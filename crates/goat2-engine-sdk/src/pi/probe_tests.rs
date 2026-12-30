@@ -41,6 +41,14 @@ fn empty_inventory_explains_how_to_sign_in_for_each_profile() {
         let probe = inventory_probe(Path::new(command), profile, None, String::new(), vec![]);
         assert_eq!(probe.auth.status, ServerProviderAuthStatus::Unauthenticated);
         assert_eq!(probe.status, ServerProviderState::Warning);
+        let [model] = probe.models.as_slice() else {
+            panic!("expected only the default model for {command}");
+        };
+        assert_eq!(model.slug, "default");
+        assert_eq!(
+            serde_json::to_value(&model.capabilities).unwrap(),
+            json!({"optionDescriptors":[]})
+        );
         let message = probe
             .message
             .expect("empty inventory needs sign-in guidance");
@@ -68,22 +76,6 @@ fn mhc_offers_no_service_tier_it_could_not_apply() {
         );
         assert_eq!(shown.contains("supportsFastMode"), offered, "{profile:?}");
         assert!(shown.contains("thinking"), "{profile:?}");
-    }
-}
-
-#[test]
-fn default_model_is_present_for_both_profiles() {
-    for (profile, name) in [
-        (PiProfile::Pi, "Pi default"),
-        (PiProfile::Omo, "OmO default"),
-    ] {
-        let model = default_model(profile);
-        assert_eq!(model.slug, "default");
-        assert_eq!(model.name, name);
-        assert_eq!(
-            serde_json::to_value(model.capabilities).unwrap(),
-            json!({"optionDescriptors":[]})
-        );
     }
 }
 

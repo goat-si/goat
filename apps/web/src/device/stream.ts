@@ -37,7 +37,6 @@ import type { DeviceScreenSize, DeviceStreamTarget } from "~/lib/deviceStream.ty
 import "../i18n/groups/surfaceView.ts";
 import { webT } from "../i18n/index.ts";
 
-// Part 13 P13-2: the screen and target shapes live in the kit, where the phone viewer feature reads them too.
 export type { DeviceScreenSize, DeviceStreamTarget };
 export type DeviceStreamStatus = "connecting" | "streaming" | "error";
 
@@ -111,11 +110,7 @@ export interface DeviceStreamEvents {
   readonly onStatus: (status: DeviceStreamStatus, detail?: string) => void;
   readonly onScreen: (screen: DeviceScreenSize) => void;
   readonly onUnauthorized: () => void;
-  /**
-   * H.264 cannot be decoded here (no WebCodecs, or the simulator's profile is
-   * unsupported); the owner should show an `<img>` instead of the canvas
-   * and attach it with `setMjpegImage` so the client can put the frames in it.
-   */
+  /** When WebCodecs cannot decode H.264, replace the canvas with an image and attach it via setMjpegImage. */
   readonly onMjpegFallback: (url: string) => void;
   /**
    * The stream moved from MJPEG back to painting the canvas, because the
@@ -916,7 +911,6 @@ export function createDeviceStreamClient(
     mjpegStopped();
   };
 
-  /** The MJPEG feed ended, failed or sent something unreadable. */
   const mjpegStopped = () => {
     if (stopped || !mjpeg) return;
     closeMjpegFeed?.();
@@ -1550,11 +1544,8 @@ export function createDeviceStreamClient(
     }
   };
 
-  /**
-   * serve-sim can be locked to WebRTC (an Expo Simulator always is), and then
-   * refuses AVCC and MJPEG; serve-emu advertises WebRTC the same way. An
-   * unreadable answer keeps the default path.
-   */
+  /** Expo Simulator requires WebRTC, and serve-sim and serve-emu advertise it alike.
+   * Keep the default transport if the probe is unreadable. */
   const probeWebRtc = async () => {
     const settings = await probeStreamSettings();
     return settings?.transport === "webrtc" ? settings : null;
@@ -1778,10 +1769,7 @@ export function createDeviceStreamClient(
     void readWebRtc(settings);
   };
 
-  /**
-   * Called once AVCC or MJPEG was refused. `locked` means serve-sim already
-   * said it streams WebRTC only, so a missing /api answer still switches.
-   */
+  /** After AVCC or MJPEG refusal, a prior WebRTC-only response still applies if /api stops answering. */
   const switchToWebRtc = async (locked: boolean) => {
     const attempt = liveAttempt;
     const settings = (await probeWebRtc()) ?? (locked ? { transport: "webrtc" as const } : null);

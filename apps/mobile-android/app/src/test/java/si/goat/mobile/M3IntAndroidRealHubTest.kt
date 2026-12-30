@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -35,9 +36,6 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPairingHttpResponse
 import si.goat.mobile.features.devtools.PrFilter
 import si.goat.mobile.core.storage.CatalogSchemaValidator
-import si.goat.mobile.core.storage.SecureSecretStore
-import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets
 import si.goat.mobile.app.CutoverMigrationState
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -49,6 +47,7 @@ class M3IntAndroidRealHubTest {
     fun path1_penQrV2DecodeAndRealHubPairingOpensManagedSocket() = runTest(UnconfinedTestDispatcher()) {
         val nowSec = 1_800_000_000L
         val qrLink = buildPenQrV2Link(
+            scheme = "goat2",
             relay = "wss://158-180-76-7.sslip.io",
             directIpv4 = byteArrayOf(100, 64, 1, 22),
             directPort = 47021,
@@ -364,44 +363,5 @@ class M3IntAndroidRealHubTest {
             ) is CatalogSchemaValidator.ValidationResult.Invalid,
         )
         assertEquals("env-a::thr-1", HostScopedThreadId.format("env-a", "thr-1"))
-    }
-
-    private fun buildPenQrV2Link(
-        relay: String,
-        directIpv4: ByteArray,
-        directPort: Int,
-        expiresAtSeconds: Long,
-    ): String {
-        val out = ByteArrayOutputStream()
-        out.write(2)
-        out.write(ByteArray(16) { (it + 1).toByte() })
-        out.write(ByteArray(32) { (it + 17).toByte() })
-        out.write(ByteArray(32) { (it + 49).toByte() })
-        out.write(((expiresAtSeconds ushr 24) and 0xFF).toInt())
-        out.write(((expiresAtSeconds ushr 16) and 0xFF).toInt())
-        out.write(((expiresAtSeconds ushr 8) and 0xFF).toInt())
-        out.write((expiresAtSeconds and 0xFF).toInt())
-        out.write(1)
-        val relayBytes = relay.toByteArray(StandardCharsets.US_ASCII)
-        out.write(relayBytes.size)
-        out.write(relayBytes)
-        out.write(1)
-        out.write(4)
-        out.write(directIpv4)
-        out.write((directPort ushr 8) and 0xFF)
-        out.write(directPort and 0xFF)
-        val encoded = PairingLinkParser.encodeBase64Url(out.toByteArray())
-        return "goat2://pair?pen=$encoded"
-    }
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = LinkedHashMap<String, String>()
-        override fun contains(key: String): Boolean = map.containsKey(key)
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
     }
 }

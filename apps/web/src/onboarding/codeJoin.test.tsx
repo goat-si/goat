@@ -7,7 +7,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, beforeAll } from "vitest";
-import type { CodeJoinOutcome, FleetSnapshot, MachineIdentity } from "@goat2/contracts-rs";
+import type { CodeJoinOutcome, FleetSnapshot, MachineIdentity, TailnetPeer } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
@@ -74,37 +74,44 @@ async function mount(fake: FakeHost) {
 function newMac(outcome: CodeJoinOutcome, identity: MachineIdentity = officeMac) {
   const fake = new FakeHost(demoWorld(), { now: () => NOW });
   fake.serveMachineIdentity(identity);
-  fake.serveTailnetPeers({
-    tailscale: "running",
-    peers: [
-      { name: "studio", address: "100.64.0.20", goat: true },
-      { name: "nas", address: "100.64.0.30", goat: false },
-    ],
-  });
+  servePeers(
+    fake,
+    { name: "studio", address: "100.64.0.20", goat: true },
+    { name: "nas", address: "100.64.0.30", goat: false },
+  );
   fake.serveCodeJoin({ code: "042917", nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", outcome });
   return fake;
+}
+
+function mini(goat: boolean): TailnetPeer {
+  return { name: "mini", address: "100.64.0.21", goat, os: "macos" };
+}
+
+function servePeers(fake: FakeHost, ...peers: TailnetPeer[]) {
+  fake.serveTailnetPeers({ tailscale: "running", peers });
 }
 
 function click(container: HTMLElement, selector: string) {
   const el = container.querySelector<HTMLButtonElement>(selector);
   expect(el, selector).not.toBeNull();
   act(() => el?.click());
+  return settle();
 }
 
-/** The Pen node the scene's code_join_start names (newMac), and another member's. */
-const JOINED_PEN = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
-const OTHER_PEN = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+// Only joinedPeer has the Pen node named by code_join_start.
+const joinedPeer = () => ({ nodeId: "test-joined-peer", name: "creative-mac", penNodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa" });
+const otherPeer = () => ({ nodeId: "test-other-peer", name: "studio", penNodeId: "bbbbbbbbbbbbbbbbbbbbbbbbbb" });
 
 /** This Mac first (no path), then remote machines as goat2-host lists them: by device id, with the Pen node each one is
  * bound to. */
-function fleetWith(remotes: ReadonlyArray<{ nodeId: string; name: string; penNodeId: string; online: boolean }>): FleetSnapshot {
-  return {
+function showFleet(fake: FakeHost, ...remotes: { nodeId: string; name: string; penNodeId: string }[]) {
+  const snapshot: FleetSnapshot = {
     machines: [
       { status: { machine: { nodeId: "office-device", name: "office-mac" }, state: "online" } },
       ...remotes.map((r) => ({
         status: {
           machine: { nodeId: r.nodeId, name: r.name },
-          state: r.online ? ("online" as const) : ("offline" as const),
+          state: "online" as const,
           path: "relay",
           lastSeenAt: NOW,
         },
@@ -112,14 +119,14 @@ function fleetWith(remotes: ReadonlyArray<{ nodeId: string; name: string; penNod
       })),
     ],
   };
+  act(() => fake.showFleetSnapshot(snapshot));
+  return settle();
 }
 
 async function joinStudio(fake: FakeHost): Promise<HTMLElement> {
   const container = await mount(fake);
-  click(container, '[data-peer-connect="100.64.0.20"]');
-  await settle();
-  click(container, '[data-onboarding-action="sas-confirm"]');
-  await settle();
+  await click(container, '[data-peer-connect="100.64.0.20"]');
+  await click(container, '[data-onboarding-action="sas-confirm"]');
   return container;
 }
 
@@ -131,11 +138,9 @@ describe("code join without an account (Part 10 #2b)", () => {
     expect(j2?.textContent).toContain("studio");
     expect(j2?.textContent).toContain("Tailscale");
     expect(j2?.textContent, "a device without GOAT is not offered").not.toContain("nas");
-    click(container, '[data-peer-connect="100.64.0.20"]');
-    await settle();
+    await click(container, '[data-peer-connect="100.64.0.20"]');
     expect(container.querySelector("[data-onboarding-sas-code]")?.textContent).toBe("042 917");
-    click(container, '[data-onboarding-action="sas-confirm"]');
-    await settle();
+    await click(container, '[data-onboarding-action="sas-confirm"]');
     expect(container.querySelector("[data-code-join-joined]")?.textContent).toContain("studio");
     const doneBtn = [...container.querySelectorAll<HTMLButtonElement>("[data-code-join-joined] button")].find((b) => b.textContent === "Done");
     expect(doneBtn).toBeDefined();
@@ -152,8 +157,7 @@ describe("code join without an account (Part 10 #2b)", () => {
   it("offers the first thread on the machine the join named, under its GOAT name", async () => {
     const fake = newMac("joined");
     const container = await joinStudio(fake);
-    act(() => fake.showFleetSnapshot(fleetWith([{ nodeId: "test-joined-peer", name: "creative-mac", penNodeId: JOINED_PEN, online: true }])));
-    await settle();
+    await showFleet(fake, joinedPeer());
     const dispatch = container.querySelector<HTMLButtonElement>("[data-code-join-dispatch]");
     expect(dispatch?.getAttribute("data-code-join-dispatch")).toBe("test-joined-peer");
     expect(dispatch?.textContent).toBe("Start a thread on creative-mac");
@@ -164,35 +168,20 @@ describe("code join without an account (Part 10 #2b)", () => {
   it("never targets another machine that shares the discovered name", async () => {
     const fake = newMac("joined");
     const container = await joinStudio(fake);
-    act(() => fake.showFleetSnapshot(fleetWith([{ nodeId: "test-other-peer", name: "studio", penNodeId: OTHER_PEN, online: true }])));
-    await settle();
+    await showFleet(fake, otherPeer());
     expect(container.querySelector("[data-code-join-joined]")?.textContent).toContain("studio");
     expect(container.querySelector("[data-code-join-dispatch]"), "no action until the joined machine is online").toBeNull();
-    act(() =>
-      fake.showFleetSnapshot(
-        fleetWith([
-          { nodeId: "test-other-peer", name: "studio", penNodeId: OTHER_PEN, online: true },
-          { nodeId: "test-joined-peer", name: "creative-mac", penNodeId: JOINED_PEN, online: true },
-        ]),
-      ),
-    );
-    await settle();
+    await showFleet(fake, otherPeer(), joinedPeer());
     expect(container.querySelector("[data-code-join-dispatch]")?.getAttribute("data-code-join-dispatch")).toBe("test-joined-peer");
   });
 
   it("a decline brings the list back with why, and a mismatch cancels", async () => {
     const fake = newMac("declined");
-    const container = await mount(fake);
-    click(container, '[data-peer-connect="100.64.0.20"]');
-    await settle();
-    click(container, '[data-onboarding-action="sas-confirm"]');
-    await settle();
+    const container = await joinStudio(fake);
     expect(container.querySelector('[data-onboarding-step="j2"]')).not.toBeNull();
     expect(container.querySelector("[data-onboarding-notice]")?.textContent).toBe("studio did not allow this Mac. Nothing changed.");
-    click(container, '[data-peer-connect="100.64.0.20"]');
-    await settle();
-    click(container, '[data-onboarding-action="sas-mismatch"]');
-    await settle();
+    await click(container, '[data-peer-connect="100.64.0.20"]');
+    await click(container, '[data-onboarding-action="sas-mismatch"]');
     expect(fake.codeJoinCalls.at(-1)).toMatchObject({ type: "code_join_finish", confirm: false });
     expect(container.querySelector('[data-onboarding-step="j2"]')).not.toBeNull();
   });
@@ -203,8 +192,7 @@ describe("code join without an account (Part 10 #2b)", () => {
     cleanup?.();
     cleanup = null;
     const container = await mount(newMac("joined"));
-    click(container, '[data-onboarding-action="back"]');
-    await settle();
+    await click(container, '[data-onboarding-action="back"]');
     expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
     expect(localStorage.getItem(CODE_JOIN_DISMISSED_KEY)).toBe("1");
   });
@@ -214,30 +202,27 @@ describe("code join without an account (Part 10 #2b)", () => {
   // Windows never takes a code join, and never comes up for a phone.
   it("lists computers that do not answer yet with what to do, Windows with why not, and rescans", async () => {
     const fake = newMac("joined");
-    fake.serveTailnetPeers({
-      tailscale: "running",
-      peers: [
-        { name: "mini", address: "100.64.0.21", goat: false, os: "macos" },
-        { name: "pc1", address: "100.64.0.22", goat: false, os: "windows" },
-        { name: "phone", address: "100.64.0.23", goat: false, os: "other" },
-      ],
-    });
+    servePeers(
+      fake,
+      mini(false),
+      { name: "pc1", address: "100.64.0.22", goat: false, os: "windows" },
+      { name: "phone", address: "100.64.0.23", goat: false, os: "other" },
+    );
     const container = await mount(fake);
     expect(container.querySelector("[data-code-join-overlay]")).not.toBeNull();
     expect(container.querySelector("[data-peer-connect]")).toBeNull();
     expect(container.querySelector('[data-peer-unreachable="100.64.0.21"]')?.textContent).toContain("Open Add a machine on that computer");
     expect(container.querySelector('[data-peer-unreachable="100.64.0.22"]')?.textContent).toContain("can't be joined with a code");
     expect(container.querySelector('[data-peer-unreachable="100.64.0.23"]')).toBeNull();
-    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "mini", address: "100.64.0.21", goat: true, os: "macos" }] });
-    click(container, '[data-onboarding-action="rescan"]');
-    await settle();
+    servePeers(fake, mini(true));
+    await click(container, '[data-onboarding-action="rescan"]');
     expect(container.querySelector('[data-peer-connect="100.64.0.21"]')).not.toBeNull();
     expect(container.querySelector("[data-peer-unreachable]")).toBeNull();
   });
 
   it("a tailnet with only phones brings nothing up", async () => {
     const fake = newMac("joined");
-    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "phone", address: "100.64.0.23", goat: false, os: "other" }] });
+    servePeers(fake, { name: "phone", address: "100.64.0.23", goat: false, os: "other" });
     const container = await mount(fake);
     expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
   });
@@ -258,11 +243,10 @@ describe("code join without an account (Part 10 #2b)", () => {
 
   it("a computer that does not answer yet hands off to Add a machine over SSH with its tailnet address", async () => {
     const fake = newMac("joined");
-    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "mini", address: "100.64.0.21", goat: false, os: "macos" }] });
+    servePeers(fake, mini(false));
     fake.serveSshConnect([], { "100.64.0.21": { nodeId: "mini-node", name: "mini" } });
     const container = await mount(fake);
-    click(container, '[data-peer-ssh="100.64.0.21"]');
-    await settle();
+    await click(container, '[data-peer-ssh="100.64.0.21"]');
     // The overlay under it is a dialog too.
     const addDialog = () => container.querySelector<HTMLElement>('[role="dialog"]:not([data-code-join-overlay])');
     const dialog = addDialog();
@@ -272,29 +256,26 @@ describe("code join without an account (Part 10 #2b)", () => {
       const found = [...(addDialog()?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.trim() === label);
       expect(found, label).toBeDefined();
       act(() => found?.click());
+      return settle();
     };
-    press("Connect");
-    await settle();
+    await press("Connect");
     expect(addDialog()?.textContent).toContain("Trust this SSH host?");
-    press("Approve");
-    await settle();
+    await press("Approve");
     // The machine joined, so this Mac is no longer alone: the gate goes away but the dialog stays to say so.
     expect(addDialog()?.textContent).toContain("mini joined your fleet.");
     expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
-    press("Done");
-    await settle();
+    await press("Done");
     expect(addDialog()).toBeNull();
     expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
   });
 
   it("without SSH on this host, a computer that does not answer yet scans again when clicked", async () => {
     const fake = newMac("joined");
-    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "mini", address: "100.64.0.21", goat: false, os: "macos" }] });
+    servePeers(fake, mini(false));
     const container = await mount(fake);
     expect(container.querySelector("[data-peer-ssh]")).toBeNull();
-    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "mini", address: "100.64.0.21", goat: true, os: "macos" }] });
-    click(container, '[data-peer-recheck="100.64.0.21"]');
-    await settle();
+    servePeers(fake, mini(true));
+    await click(container, '[data-peer-recheck="100.64.0.21"]');
     expect(container.querySelector('[data-peer-connect="100.64.0.21"]')).not.toBeNull();
   });
 
@@ -348,12 +329,10 @@ describe("the code join overlay as a dialog", () => {
       return overlay.getAttribute("aria-label");
     };
     expect(named()).toBe(container.querySelector("h1")!.textContent);
-    click(container, '[data-peer-connect="100.64.0.20"]');
-    await settle();
+    await click(container, '[data-peer-connect="100.64.0.20"]');
     expect(container.querySelector('[data-onboarding-step="j3"]')).not.toBeNull();
     expect(named()).toBe(container.querySelector("h1")!.textContent);
-    click(container, '[data-onboarding-action="sas-confirm"]');
-    await settle();
+    await click(container, '[data-onboarding-action="sas-confirm"]');
     expect(container.querySelector("[data-code-join-joined]")).not.toBeNull();
     expect(named()).toBe(container.querySelector("h2")!.textContent);
   });
@@ -378,8 +357,7 @@ describe("the code join overlay as a dialog", () => {
     expect(container.querySelector('[data-onboarding-step="j3"]')).not.toBeNull();
     expect(document.activeElement).toBe(overlayOf(container));
 
-    click(container, '[data-onboarding-action="sas-confirm"]');
-    await settle();
+    await click(container, '[data-onboarding-action="sas-confirm"]');
     expect(document.activeElement).toBe(overlayOf(container));
     act(() => void overlayOf(container).dispatchEvent(plainEscape()));
     await settle();

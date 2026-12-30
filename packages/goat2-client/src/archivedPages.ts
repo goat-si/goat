@@ -4,7 +4,6 @@
 import type { ProjectCardPage, ProjectCardRequest, ProjectCardScope, ThreadCard } from "@goat2/contracts-rs";
 import type { ProjectPageAnswer } from "./projectPages.ts";
 
-/** Threads one page asks for. */
 export const ARCHIVED_PAGE_STEP = 50;
 /** Most project scopes one read may name (ProjectCardScope in the contract). */
 const MAX_SCOPES = 200;
@@ -39,7 +38,6 @@ const UNSUPPORTED: ArchivedThreadsState = {
 };
 
 export const archivedCardKey = (id: string, nodeId?: string) => JSON.stringify([nodeId, id]);
-/** A thread row as a card or a list's own shape names it. */
 interface ArchivedRow {
   readonly id: string;
   readonly machine?: { readonly nodeId: string } | null | undefined;

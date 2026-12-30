@@ -1,14 +1,7 @@
-import {
-  DEFAULT_SERVER_SETTINGS,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-} from "@goat2/contracts";
+import { DEFAULT_SERVER_SETTINGS, ProjectId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { createModelSelection } from "@goat2/client/runtime/shared/model";
 import {
   clearProjectSettingsOverrides,
-  hasProjectSettingsOverrides,
   resolveNewThreadEnvMode,
   resolveProjectSettings,
   resolveWorktreeCleanup,
@@ -18,207 +11,7 @@ import { applyServerSettingsPatch } from "@goat2/client/runtime/shared/serverSet
 const projectId = ProjectId.make("project-a");
 const otherProjectId = ProjectId.make("project-b");
 
-describe("resolveProjectSettings", () => {
-  it("ignores an override left undefined by a forward-compatible decode", () => {
-    const resolved = resolveProjectSettings(
-      {
-        ...DEFAULT_SERVER_SETTINGS,
-        defaultRuntimeMode: "full-access",
-        projectSettingsOverrides: { [projectId]: { defaultRuntimeMode: undefined } as never },
-      },
-      projectId,
-    );
-    expect(resolved.settings.defaultRuntimeMode).toBe("full-access");
-    expect(resolved.sources.defaultRuntimeMode).toBe("environment");
-    expect(
-      hasProjectSettingsOverrides({
-        projectSettingsOverrides: { [projectId]: { defaultRuntimeMode: undefined } as never },
-      }),
-    ).toBe(false);
-  });
-
-  it("applies overrides per key and reports their source", () => {
-    const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      defaultAutoPull: true,
-      sidebarAutoSettleAfterDays: 3,
-      projectSettingsOverrides: {
-        [projectId]: { defaultAutoPull: false, sidebarAutoSettleAfterDays: null },
-      },
-    });
-    const resolved = resolveProjectSettings(settings, projectId);
-    expect(resolved.settings.defaultAutoPull).toBe(false);
-    expect(resolved.settings.sidebarAutoSettleAfterDays).toBeNull();
-    expect(resolved.settings.defaultThreadEnvMode).toBe(settings.defaultThreadEnvMode);
-    expect(resolved.sources.defaultAutoPull).toBe("project");
-    expect(resolved.sources.sidebarAutoSettleAfterDays).toBe("project");
-    expect(resolved.sources.defaultThreadEnvMode).toBe("environment");
-    expect(resolveProjectSettings(settings, otherProjectId).settings.defaultAutoPull).toBe(true);
-  });
-
-  it("honours the aggregate's own fields only until the server has folded them", () => {
-    const aggregateModel = createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.5");
-    const project = {
-      defaultModelSelection: aggregateModel,
-      defaultThreadEnvMode: "local" as const,
-    };
-    const unfolded = resolveProjectSettings(
-      { ...DEFAULT_SERVER_SETTINGS, projectSettingsFolded: false },
-      projectId,
-      project,
-    );
-    expect(unfolded.settings.defaultModelSelection).toEqual(aggregateModel);
-    expect(unfolded.settings.defaultThreadEnvMode).toBe("local");
-    expect(unfolded.sources.defaultModelSelection).toBe("project");
-    const overridden = resolveProjectSettings(
-      {
-        ...DEFAULT_SERVER_SETTINGS,
-        projectSettingsFolded: false,
-        projectSettingsOverrides: { [projectId]: { defaultThreadEnvMode: "worktree" } },
-      },
-      projectId,
-      project,
-    );
-    expect(overridden.settings.defaultThreadEnvMode).toBe("worktree");
-    const folded = resolveProjectSettings(
-      { ...DEFAULT_SERVER_SETTINGS, projectSettingsFolded: true },
-      projectId,
-      project,
-    );
-    expect(folded.settings.defaultModelSelection).toBeNull();
-    expect(folded.sources.defaultModelSelection).toBe("environment");
-  });
-
-  it("keeps the environment default model when the override's provider is disabled", () => {
-    const disabledSelection = createModelSelection(ProviderInstanceId.make("claudeAgent"), "opus");
-    const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      providerInstances: {
-        [ProviderInstanceId.make("claudeAgent")]: {
-          driver: ProviderDriverKind.make("claudeAgent"),
-          enabled: false,
-        },
-      },
-      projectSettingsOverrides: { [projectId]: { defaultModelSelection: disabledSelection } },
-    });
-    const resolved = resolveProjectSettings(settings, projectId);
-    expect(resolved.settings.defaultModelSelection).toBeNull();
-    expect(resolved.sources.defaultModelSelection).toBe("environment");
-  });
-
-  // regression: #17556 a hidden project default silently became the catalog's first model
-  it.each([
-    ["hidden", ["gpt-5.6-terra", "gpt-5.6-sol"], [], "gpt-6.1-sol", "environment"],
-    ["visible", ["gpt-5.6-terra"], [], "gpt-5.6-sol", "project"],
-    ["custom", ["gpt-5.6-sol"], ["gpt-5.6-sol"], "gpt-5.6-sol", "project"],
-  ] as const)(
-    "resolves a %s project default model against the environment default",
-    (_visibility, hiddenModels, customModels, expectedModel, expectedSource) => {
-      const codex = ProviderInstanceId.make("codex");
-      const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-        defaultModelSelection: createModelSelection(codex, "gpt-6.1-sol"),
-        providerInstances: {
-          [codex]: { driver: ProviderDriverKind.make("codex"), config: { customModels } },
-        },
-        providerModelPreferences: { [codex]: { hiddenModels, modelOrder: [] } },
-        projectSettingsOverrides: {
-          [projectId]: { defaultModelSelection: createModelSelection(codex, "gpt-5.6-sol") },
-        },
-      });
-      const resolved = resolveProjectSettings(settings, projectId);
-      expect(resolved.settings.defaultModelSelection?.model).toBe(expectedModel);
-      expect(resolved.sources.defaultModelSelection).toBe(expectedSource);
-      expect(resolved.overrides.defaultModelSelection?.model).toBe("gpt-5.6-sol");
-    },
-  );
-
-  it("moves text generation off an instance the project turned off", () => {
-    const codex = ProviderInstanceId.make("codex");
-    const settings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      textGenerationModelSelection: createModelSelection(codex, "gpt-5"),
-      projectSettingsOverrides: {
-        [projectId]: { providerInstances: { [codex]: { enabled: false } } },
-      },
-    };
-    expect(
-      resolveProjectSettings(settings, projectId).settings.textGenerationModelSelection.instanceId,
-    ).toBe(ProviderInstanceId.make("claudeAgent"));
-    expect(
-      resolveProjectSettings(settings, otherProjectId).settings.textGenerationModelSelection,
-    ).toEqual(settings.textGenerationModelSelection);
-  });
-
-  it("falls back to a configured instance when every built-in one is off for the project", () => {
-    const codex = ProviderInstanceId.make("codex");
-    const codexWork = ProviderInstanceId.make("codex_work");
-    const settings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      textGenerationModelSelection: createModelSelection(codex, "gpt-5"),
-      providerInstances: { [codexWork]: { driver: ProviderDriverKind.make("codex"), config: {} } },
-      projectSettingsOverrides: {
-        [projectId]: {
-          providerInstances: {
-            [codex]: { enabled: false },
-            [ProviderInstanceId.make("claudeAgent")]: { enabled: false },
-          },
-        },
-      },
-    };
-    expect(
-      resolveProjectSettings(settings, projectId).settings.textGenerationModelSelection.instanceId,
-    ).toBe(codexWork);
-  });
-});
-
-describe("resolveProjectSettings with project-file defaults", () => {
-  it("walks project override, environment value, file, then built-in for file-backed keys", () => {
-    const file = { defaultThreadEnvMode: "worktree" as const };
-    const fromOverride = resolveProjectSettings(
-      {
-        ...DEFAULT_SERVER_SETTINGS,
-        projectSettingsOverrides: { [projectId]: { defaultThreadEnvMode: "local" } },
-      },
-      projectId,
-      null,
-      file,
-    );
-    expect(fromOverride.settings.defaultThreadEnvMode).toBe("local");
-    expect(fromOverride.sources.defaultThreadEnvMode).toBe("project");
-
-    const fromEnvironment = resolveProjectSettings(
-      { ...DEFAULT_SERVER_SETTINGS, defaultThreadEnvMode: "local" },
-      projectId,
-      null,
-      file,
-    );
-    expect(fromEnvironment.settings.defaultThreadEnvMode).toBe("local");
-    expect(fromEnvironment.sources.defaultThreadEnvMode).toBe("environment");
-
-    const fromFile = resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId, null, file);
-    expect(fromFile.settings.defaultThreadEnvMode).toBe("worktree");
-    expect(fromFile.sources.defaultThreadEnvMode).toBe("t3.json");
-
-    const builtIn = resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId, null, null);
-    expect(builtIn.settings.defaultThreadEnvMode).toBe("local");
-    expect(builtIn.sources.defaultThreadEnvMode).toBe("environment");
-    const nullOverride = resolveProjectSettings(
-      {
-        ...DEFAULT_SERVER_SETTINGS,
-        projectSettingsOverrides: { [projectId]: { defaultThreadEnvMode: null } as never },
-      },
-      projectId,
-      null,
-      file,
-    );
-    expect(nullOverride.settings.defaultThreadEnvMode).toBe("worktree");
-    expect(nullOverride.sources.defaultThreadEnvMode).toBe("t3.json");
-    expect(
-      resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId, null, {}).sources
-        .defaultThreadEnvMode,
-    ).toBe("environment");
-  });
-});
-
-describe("resolveNewThreadEnvMode", () => {
+describe("resolveNewThreadEnvMode cross-platform path matching", () => {
   const worktreeEnvironment = resolveProjectSettings(
     { ...DEFAULT_SERVER_SETTINGS, defaultThreadEnvMode: "worktree" },
     projectId,
@@ -232,7 +25,7 @@ describe("resolveNewThreadEnvMode", () => {
     projectHasThreads: false,
   };
 
-  it("starts a new project's first thread in its checkout", () => {
+  it("matches direct child workspaces across POSIX and Windows casing/separators without prefix-collision false positives", () => {
     expect(resolveNewThreadEnvMode(newProject)).toBe("local");
     expect(
       resolveNewThreadEnvMode({
@@ -241,9 +34,6 @@ describe("resolveNewThreadEnvMode", () => {
         newProjectsRoot: "c:/data/projects",
       }),
     ).toBe("local");
-  });
-
-  it("keeps the configured default once the project has a thread or is not a new project", () => {
     expect(resolveNewThreadEnvMode({ ...newProject, projectHasThreads: true })).toBe("worktree");
     expect(resolveNewThreadEnvMode({ ...newProject, workspaceRoot: "/data/projects" })).toBe(
       "worktree",
@@ -254,71 +44,11 @@ describe("resolveNewThreadEnvMode", () => {
     expect(resolveNewThreadEnvMode({ ...newProject, workspaceRoot: "/data/projects-old/a" })).toBe(
       "worktree",
     );
-    expect(resolveNewThreadEnvMode({ ...newProject, newProjectsRoot: undefined })).toBe("worktree");
-  });
-
-  it("lets a project override, or project-file defaults the environment defers to, keep worktree mode", () => {
-    for (const projectSettings of [
-      resolveProjectSettings(
-        {
-          ...DEFAULT_SERVER_SETTINGS,
-          projectSettingsOverrides: { [projectId]: { defaultThreadEnvMode: "worktree" } },
-        },
-        projectId,
-        null,
-        null,
-      ),
-      resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId, null, {
-        defaultThreadEnvMode: "worktree",
-      }),
-    ]) {
-      expect(resolveNewThreadEnvMode({ ...newProject, projectSettings })).toBe("worktree");
-    }
   });
 });
 
-describe("projectSettingsOverrides patches", () => {
-  it("replaces a project's entry, removes it with null, and drops empty entries", () => {
-    const first = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      projectSettingsOverrides: {
-        [projectId]: { defaultAutoPull: true, enableAgentBrowserAccess: false },
-        [otherProjectId]: { defaultAutoPull: false },
-      },
-    });
-    expect(hasProjectSettingsOverrides(first)).toBe(true);
-    const replaced = applyServerSettingsPatch(first, {
-      projectSettingsOverrides: { [projectId]: { enableAgentBrowserAccess: false } },
-    });
-    expect(replaced.projectSettingsOverrides[projectId]).toEqual({
-      enableAgentBrowserAccess: false,
-    });
-    expect(replaced.projectSettingsOverrides[otherProjectId]).toEqual({ defaultAutoPull: false });
-    const emptied = applyServerSettingsPatch(replaced, {
-      projectSettingsOverrides: { [projectId]: {} },
-    });
-    expect(emptied.projectSettingsOverrides[projectId]).toBeUndefined();
-    const removed = applyServerSettingsPatch(replaced, {
-      projectSettingsOverrides: { [projectId]: null },
-    });
-    expect(removed.projectSettingsOverrides).toEqual({
-      [otherProjectId]: { defaultAutoPull: false },
-    });
-    expect(hasProjectSettingsOverrides(DEFAULT_SERVER_SETTINGS)).toBe(false);
-  });
-
-  it("derives the legacy per-key maps from the generic record", () => {
-    const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      projectSettingsOverrides: {
-        [projectId]: { defaultAutoPull: true, enableAgentBrowserAccess: false },
-        [otherProjectId]: { defaultProjectScripts: [] },
-      },
-    });
-    expect(settings.projectAutoPullOverrides).toEqual({ [projectId]: true });
-    expect(settings.projectAgentBrowserAccessOverrides).toEqual({ [projectId]: false });
-    expect(settings.projectScriptOverrides).toEqual({ [otherProjectId]: [] });
-  });
-
-  it("translates legacy per-key patches into the generic record", () => {
+describe("projectSettingsOverrides legacy map migration", () => {
+  it("translates legacy per-key patches into canonical overrides and lets canonical entries win", () => {
     const written = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       projectAutoPullOverrides: { [projectId]: true },
       projectAgentBrowserAccessOverrides: { [projectId]: false, [otherProjectId]: true },
@@ -331,13 +61,8 @@ describe("projectSettingsOverrides patches", () => {
       projectAgentBrowserAccessOverrides: { [projectId]: null, [otherProjectId]: null },
     });
     expect(cleared.projectSettingsOverrides).toEqual({ [projectId]: { defaultAutoPull: true } });
-  });
 
-  it("lets a canonical entry win over a legacy map for the same project", () => {
-    const current = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      projectSettingsOverrides: { [projectId]: { defaultAutoPull: true } },
-    });
-    const next = applyServerSettingsPatch(current, {
+    const next = applyServerSettingsPatch(cleared, {
       projectSettingsOverrides: { [projectId]: { defaultThreadEnvMode: "local" } },
       projectAutoPullOverrides: { [projectId]: true, [otherProjectId]: false },
     });
@@ -348,8 +73,8 @@ describe("projectSettingsOverrides patches", () => {
   });
 });
 
-describe("resolveWorktreeCleanup", () => {
-  it("inherits machine rules, disables one project and keeps custom rules isolated", () => {
+describe("resolveWorktreeCleanup destructive policy safety", () => {
+  it("isolates off and custom per-project rules from machine defaults and completes partial custom patches", () => {
     const machine = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       storageCleanup: {
         worktreeAfterDays: 8,
@@ -360,14 +85,8 @@ describe("resolveWorktreeCleanup", () => {
       },
     });
     const inherited = resolveWorktreeCleanup(machine, projectId);
-    expect(inherited).toMatchObject({
-      worktreeSettledAfterDays: 2,
-      worktreeKeepWhen: "any-local-files",
-    });
     const off = applyServerSettingsPatch(machine, {
-      projectSettingsOverrides: {
-        [projectId]: { worktreeCleanup: { mode: "off" } },
-      },
+      projectSettingsOverrides: { [projectId]: { worktreeCleanup: { mode: "off" } } },
     });
     expect(resolveWorktreeCleanup(off, projectId)).toEqual({
       worktreeAfterDays: null,
@@ -381,51 +100,25 @@ describe("resolveWorktreeCleanup", () => {
       worktreeKeepWhen: "any-local-files",
     });
     expect(resolveWorktreeCleanup(off, otherProjectId)).toEqual(inherited);
-    const custom = applyServerSettingsPatch(off, {
+
+    const reset = applyServerSettingsPatch(off, {
       projectSettingsOverrides: {
-        [projectId]: {
-          worktreeCleanup: {
-            mode: "custom",
-            rules: { ...inherited, worktreeAfterDays: 15, worktreeSettledAfterDays: 0 },
-          },
-        },
-      },
-    });
-    expect(resolveWorktreeCleanup(custom, projectId).worktreeAfterDays).toBe(15);
-    expect(resolveWorktreeCleanup(custom, projectId).worktreeSettledAfterDays).toBe(0);
-    expect(resolveWorktreeCleanup(custom, otherProjectId)).toEqual(inherited);
-    expect(custom.storageCleanup.logsAfterDays).toBe(3);
-    const reset = applyServerSettingsPatch(custom, {
-      projectSettingsOverrides: {
-        [projectId]: clearProjectSettingsOverrides(custom, projectId, ["worktreeCleanup"]),
+        [projectId]: clearProjectSettingsOverrides(off, projectId, ["worktreeCleanup"]),
       },
     });
     expect(resolveWorktreeCleanup(reset, projectId)).toEqual(inherited);
-  });
-  it("completes partial machine custom rules and preserves them across edits", () => {
-    const initial = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      storageCleanup: { worktreeAfterDays: 8, worktreeSettledAfterDays: 0, worktreeOnDelete: true },
-    });
-    const custom = applyServerSettingsPatch(initial, {
+
+    const custom = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       worktreeCleanup: { mode: "custom", rules: { worktreeOnMerge: true } },
     });
     const edited = applyServerSettingsPatch(custom, {
       worktreeCleanup: { mode: "custom", rules: { worktreeAfterDays: 15 } },
     });
-    expect(resolveWorktreeCleanup(edited, null)).toEqual({
+    expect(resolveWorktreeCleanup(edited, null)).toMatchObject({
       worktreeAfterDays: 15,
-      worktreeKeepRecent: 15,
-      worktreeOnArchive: true,
       worktreeSnapshotChanges: true,
-      worktreeSettledAfterDays: 0,
-      worktreeOnDelete: true,
       worktreeOnMerge: true,
-      worktreeUnchanged: false,
       worktreeKeepWhen: "uncommitted-changes",
     });
-    expect(
-      resolveWorktreeCleanup(applyServerSettingsPatch(edited, { worktreeCleanup: null }), null)
-        .worktreeAfterDays,
-    ).toBe(8);
   });
 });

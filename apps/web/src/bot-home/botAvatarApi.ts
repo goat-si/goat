@@ -1,6 +1,3 @@
-// Host HTTP client for durable custom bot avatars (`/api/bots/avatars/*`): direct image uploads,
-// adopting generated Media Studio images durably, and resolving host-relative avatar URLs (using
-// same-origin Pen-tunneled blob URLs on hosted web).
 import { useEffect, useState } from "react";
 import { sanitizeBotAvatarPath } from "@goat2/bot-face";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
@@ -49,12 +46,8 @@ export function isBotAvatarApiAvailable(): boolean {
   return resolveEndpoint() !== null;
 }
 
-/**
- * Resolves a validated host-relative bot avatar path (`/api/bots/avatars/av_<hex>.<ext>`) to a direct
- * desktop/local HTTP img src URL (appending `?machine=<nodeId>` for remote fleet bots). On hosted web
- * (`http://goat2.pen` is a virtual Pen fetch origin that browser `<img>` tags cannot reach directly),
- * this returns `null` — use `useBotAvatarSrc` instead.
- */
+/** Include the machine id for remote bots. Hosted browsers cannot load the virtual Pen origin in an <img>,
+ * so this returns null there and callers need useBotAvatarSrc. */
 export function resolveBotAvatarUrl(
   path: string | null | undefined,
   machineId?: string | null,
@@ -66,11 +59,8 @@ export function resolveBotAvatarUrl(
   return base ? `${base}${target}` : target;
 }
 
-/**
- * Resolves a validated bot avatar path to a browser-renderable `<img src>`: direct host HTTP URL on
- * desktop/local web, or a same-origin `blob:` URL fetched through the E2EE Pen tunnel on hosted web.
- * Automatically clears revoked blobs on disconnect and retries when the hosted Pen transport reopens.
- */
+/** Hosted web fetches validated avatars through the encrypted Pen tunnel and creates same-origin blob URLs.
+ * Drop revoked blobs on disconnect and retry on reconnect. */
 export function useBotAvatarSrc(
   path: string | null | undefined,
   machineId?: string | null,

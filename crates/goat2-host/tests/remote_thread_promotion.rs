@@ -4,6 +4,7 @@
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
+use tokio_tungstenite::tungstenite::Message;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,9 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{
-    ClientFrame, ItemId, MachineRef, ModelSelection, ThreadId, ThreadKind, TurnItem,
-};
+use goat2_contracts::{ClientFrame, ItemId, MachineRef, ThreadId, TurnItem};
 use goat2_host::api::{
     BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
 };
@@ -32,7 +31,11 @@ use goat2_mesh::pen::{DirectClass, PathWatch, PenPath};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::{broadcast, mpsc, watch};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -443,31 +446,10 @@ impl Mesh {
 async fn running_thread(owner: &TestHost) -> (ThreadId, String) {
     let id = owner
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            attachments: None,
-            context_records: None,
-            interaction_mode: None,
-            machine: None,
-            req_id: "start-run".into(),
-            client_request_id: "start-run".into(),
-            kind: ThreadKind::User,
-            title: Some("Streams".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("start work".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread(
+            "start-run",
+            json!({"title": "Streams", "text": "start work"}),
+        ))
         .await
         .unwrap()
         .thread_id

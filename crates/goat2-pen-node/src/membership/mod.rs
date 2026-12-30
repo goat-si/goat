@@ -84,6 +84,9 @@ pub trait RelayHooks: Send + Sync {
     }
     /// A member answered a push over `url` (a relay URL or `direct`).
     fn note_member_relay(&self, _core: &Core, _url: &str) {}
+    /// Wakes disconnected/backed-off uplinks (e.g. a relay in long 404/410 backoff) on manual
+    /// `reconnect` without disturbing healthy connected uplinks.
+    fn redial_disconnected(&self, _core: &Core) {}
 }
 
 /// The relay knowledge without P2-C: config.json's relays.

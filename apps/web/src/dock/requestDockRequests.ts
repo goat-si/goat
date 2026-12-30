@@ -1,4 +1,3 @@
-// The request dock's two host requests that hold try/finally (useRequestDock.tsx).
 import type { RuntimeRequestId } from "@goat2/contracts";
 import { readComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import { isHelperUnreachable } from "../host/computerUseViewModel.ts";

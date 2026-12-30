@@ -307,6 +307,9 @@ data class VoicePermission(val granted: Boolean, val canAskAgain: Boolean)
 class VoiceTranscriptionException(val code: String?, message: String? = null) : Exception(message)
 
 interface VoiceTranscriber {
+    /** When true, [prepare] (e.g. remote `/api/voice/prewarm`) runs non-blocking in parallel with mic startup. */
+    val preparesInParallel: Boolean get() = false
+    fun checkPreconditions(locale: String) = Unit
     suspend fun requestPermission(): VoicePermission
     suspend fun prepare(locale: String)
     suspend fun record(forDurationSeconds: Int)

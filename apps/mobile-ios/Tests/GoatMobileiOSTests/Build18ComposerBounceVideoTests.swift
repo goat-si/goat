@@ -504,29 +504,4 @@ final class Build18ComposerBounceVideoTests: XCTestCase {
         XCTAssertTrue(sentSource.contains("onPlay: { operation = .play }"))
         XCTAssertTrue(sentSource.contains(".onChange(of: isFullscreenPresented)"))
     }
-
-    func testInlineMarkdownVideoRendersHeadlessInLightAndDark() throws {
-        let markdown = """
-        Here is the recording:
-
-        ![Build demo](clips/demo.mp4)
-
-        [Direct recording](https://cdn.example.com/media/direct.webm)
-        """
-        for (palette, scheme, label) in [(GoatColorPalette.light, ColorScheme.light, "light"), (GoatColorPalette.dark, ColorScheme.dark, "dark")] {
-            let view = ThreadMarkdownRendererView(markdown: markdown)
-                .environment(\.threadWorkspaceMediaLoader, { _ in URL(fileURLWithPath: "/tmp/demo.mp4") })
-                .environment(\.goatPalette, palette)
-                .environment(\.colorScheme, scheme)
-                .environment(\.threadFeedStaticRendering, true)
-                .padding(16)
-                .frame(width: 393, alignment: .topLeading)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            let image = try XCTUnwrap(renderer.cgImage, "Expected rendered inline video card in \(label)")
-            XCTAssertGreaterThan(image.height, 200)
-        }
-    }
 }

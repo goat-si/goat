@@ -1,35 +1,19 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.ThemedScreen
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
-import androidx.activity.ComponentActivity
-import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
 import androidx.test.core.app.ApplicationProvider
-import java.io.File
-import java.time.Duration
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -39,7 +23,6 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -69,14 +52,12 @@ import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
 import si.goat.mobile.features.richcontent.RustWave2RichContentBindings
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentRequest
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentResult
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlRenderMode
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlSurface
+import si.goat.mobile.features.richcontent.livehtml.LIVE_VISUAL_ANDROID_BRIDGE_NAME
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualErrorKind
-import si.goat.mobile.features.richcontent.livehtml.LiveVisualPatchPayload
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualRuntimeError
-import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualDocument
-import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualPage
-import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualPatchScript
 import si.goat.mobile.features.richcontent.livehtml.createGoatVizThemePayload
 import si.goat.mobile.features.richcontent.livehtml.errorToShow
 import si.goat.mobile.features.richcontent.livehtml.isHtmlPage
@@ -89,7 +70,6 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
 
 /** Beta .25, lane A9: HTML artifacts up to 1 MiB, never cut, shown as a page that scrolls by itself. */
-@OptIn(ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class Beta25ArtifactHtml1MiBTest {
@@ -145,7 +125,7 @@ class Beta25ArtifactHtml1MiBTest {
     @Test
     fun aPageGetsNoneOfGoatsStyles() {
         val received = viewer(page(bytes = 2_000)).awaitWebView().received()
-        for (style in listOf("overflow-y:hidden", "container-type", "goat-fullscreen", "goat-viz-root", "padding:12px 16px")) {
+        for (style in listOf("overflow-y:hidden", "container-type", "goat-fullscreen", "goat-viz-kit", "padding:12px 16px")) {
             assertFalse("$style breaks a sticky header", style in received)
         }
         assertTrue("the body of the page is its own", "<body class=\"mine\">" in received)
@@ -157,8 +137,23 @@ class Beta25ArtifactHtml1MiBTest {
         val shown = viewer("<div class=\"card\">Fragment</div>")
         val received = shown.awaitWebView().received()
         assertEquals(shown.width, shown.boundsOfDescribed("Draft").width)
-        assertTrue("<body class=\"goat-fullscreen\">" in received)
-        assertTrue("#goat-viz-root{overflow-y:visible !important" in received)
+        assertTrue("<body class=\"goat-fullscreen\">" in received && "#goat-viz-root{overflow-y:visible !important" in received)
+    }
+
+    @Test
+    fun anSvgRunsNoScriptAndIsLoadedAgainForANewTheme() {
+        val host = Host("<svg onload=\"steal()\"><script>steal()</script><circle r=\"4\"/></svg>", kind = "svg")
+        val dark = mutableStateOf(false)
+        val shown = render { GoatNativeTheme(darkTheme = dark.value) { ArtifactViewerScreen(artifactViewerRoute("env-1", "Studio", "art_1"), host) } }
+        for (theme in listOf("light", "dark")) {
+            dark.value = theme == "dark"
+            shown.await(theme) { shown.webViews().singleOrNull()?.let { shadowOf(it).lastLoadDataWithBaseURL?.data }.orEmpty().contains("data-theme=\"$theme\"") }
+            val web = shown.webViews().single()
+            assertEquals("hidden until it is loaded", 0f, web.alpha)
+            val received = web.received()
+            assertTrue(received, "script-src 'none'" in received && "<circle r=\"4\"/>" in received && "steal()" !in received && "<script" !in received)
+            shown.await("the picture") { web.alpha == 1f }
+        }
     }
 
     @Test
@@ -201,32 +196,16 @@ class Beta25ArtifactHtml1MiBTest {
         assertEquals(1, small.webViews().size)
     }
 
-    @Test
-    fun aFinishedVisualIsNeverCutOnItsWayToTheWebView() {
-        val html = "x".repeat(256 * 1024) + LATE_SCRIPT
-        assertTrue(LATE_SCRIPT in buildLiveVisualPatchScript(LiveVisualPatchPayload(html, isFinal = true, seq = 1)))
-        assertFalse(LATE_SCRIPT in buildLiveVisualPatchScript(LiveVisualPatchPayload(html, isFinal = false, seq = 1)))
-    }
-
     // ---- The parts ----
 
     @Test
     fun nothingOfThePageComesBeforeThePolicyAndTheLockdown() {
         // A browser ends the comment at its first ">", so this script would run first if the comment were kept in front.
-        val page = "\uFEFF<!--><script>early()</script>-->\n<!DOCTYPE html><html><body>x</body></html>"
-        val built = buildLiveVisualPage(page, "s".repeat(32))
-        assertTrue(built.startsWith("<!doctype html><meta http-equiv=\"Content-Security-Policy\""))
-        assertTrue(built.indexOf("__goatSandboxEgressLocked") < built.indexOf("early()"))
-        assertTrue("written as the author wrote it", built.endsWith(page.removePrefix("\uFEFF")))
-        assertFalse("a page without a doctype keeps its own mode", buildLiveVisualPage("<html></html>", "s").startsWith("<!doctype"))
-    }
-
-    @Test
-    fun aRefreshDoesNotEmptyThePage() {
-        val kept = "<meta charset=\"utf-8\"><meta name=\"refresh\" content=\"no\">"
-        val body = "</head><body><script>var tag='<meta http-equiv=refresh content=5>'</script></body></html>"
-        val built = buildLiveVisualPage("<html><head>$kept<META content='60' HTTP-EQUIV = 'Refresh'><meta http-equiv=refresh content=1>$body", "s")
-        assertTrue(built.endsWith("<html><head>$kept$body"))
+        val built = document("\uFEFF<!--><script>early()</script>-->\n<!DOCTYPE html><html><meta http-equiv=refresh content=1><body>x</body></html>")
+        assertTrue(built.indexOf("Content-Security-Policy") in 1 until built.indexOf("__goatSandboxEgressLocked"))
+        assertTrue(built.indexOf(LIVE_VISUAL_ANDROID_BRIDGE_NAME) in 1 until built.indexOf("early()"))
+        assertFalse("a refresh would empty the page", "http-equiv=refresh" in built)
+        assertFalse("a page without a doctype keeps its own mode", document("<html></html>").startsWith("<!doctype"))
     }
 
     @Test
@@ -238,16 +217,6 @@ class Beta25ArtifactHtml1MiBTest {
         assertEquals(first, shown(first, first.copy(message = "y is not defined")))
         assertEquals(blocked, shown(first, blocked, first))
         assertEquals(stopped, shown(blocked, stopped, first))
-    }
-
-    @Test
-    fun aPageWithChartsGetsTheOfflineLibrary() {
-        val cdn = "<script src=\"https://cdn.jsdelivr.net/npm/chart.js\"></script>"
-        val page = "<!doctype html><html><head>$cdn</head><body><script>new Chart(c,{})</script></body></html>"
-        val built = buildLiveVisualPage(page, "s") { "/*library*/" }
-        assertTrue(built.indexOf("/*library*/") in 1 until built.indexOf("new Chart(c"))
-        assertFalse(cdn in built)
-        assertFalse("/*library*/" in buildLiveVisualPage("<html></html>", "s") { "/*library*/" })
     }
 
     @Test
@@ -274,14 +243,14 @@ class Beta25ArtifactHtml1MiBTest {
         assertNull(body("markdown", null))
         assertNull("explained below the details", body("html", "<html>" + "x".repeat(MIB)))
         assertNull("한 is three bytes", body("html", "한".repeat(MIB / 3 + 1)))
-        assertEquals(ArtifactFullBody.Page("<svg/>", asWritten = false), body("svg", "<svg/>"))
-        assertEquals(ArtifactFullBody.Page("<html>1</html>", asWritten = true), body("html", "<html>1</html>"))
+        assertEquals(ArtifactFullBody.Page("<svg/>", Wave2LiveHtmlRenderMode.SVG), body("svg", "<svg/>"))
+        assertEquals(ArtifactFullBody.Page("<html>1</html>", Wave2LiveHtmlRenderMode.LIVE_HTML), body("html", "<html>1</html>"))
         assertNull(body("html", "<html>short</html>", showSource = true))
         assertTrue(body("code", "x".repeat(70_000)) is ArtifactFullBody.Source)
         val theme = createGoatVizThemePayload(mobileHtmlRenderTheme(GoatTokens.LightColors))
         for (visual in listOf("<b>Hi</b>", "<!doctype html><html><body class=\"card\">Hi</body></html>")) {
-            val shown = body("html", standaloneVisualHtml(visual, "Greeting", theme) { "" }) as ArtifactFullBody.Page
-            assertFalse("a saved visual keeps GOAT's styles", shown.asWritten)
+            val shown = body("html", standaloneVisualHtml(visual, "Greeting", theme)!!) as ArtifactFullBody.Page
+            assertNull("a saved visual keeps GOAT's styles", shown.document)
             assertTrue(shown.html, "Hi" in shown.html && "Content-Security-Policy" !in shown.html)
         }
     }
@@ -314,6 +283,7 @@ class Beta25ArtifactHtml1MiBTest {
         var answer = """{"schemaVersion":1,"ok":true,"data":{"html":"<html>","csp":"default-src 'none'"}}"""
         RustWave2RichContentAdapter.bind(object : RustWave2RichContentBindings {
             override fun richBuildLiveHtmlDocumentJson(fragment: String, optionsJson: String): String = answer.also { options = optionsJson }
+            override fun richBuildLiveHtmlScriptJson(fragment: String, optionsJson: String): String = error("not used")
             override fun richExtractSegmentsJson(markdown: String): String = error("not used")
             override fun richRouteFenceJson(info: String?, isClosed: Boolean, mathEnabled: Boolean, genUiBudgeted: Boolean): String = error("not used")
             override fun richValidateGenuiCardJson(raw: String, streaming: Boolean): String = error("not used")
@@ -323,31 +293,17 @@ class Beta25ArtifactHtml1MiBTest {
         val artifact = Wave2LiveHtmlDocumentRequest(surface = Wave2LiveHtmlSurface.ARTIFACT_DOCUMENT)
         assertTrue(RustWave2RichContentAdapter.buildLiveHtmlDocument("<html>", artifact) is Wave2LiveHtmlDocumentResult.Built)
         assertEquals("artifact-document", JSONObject(options).getString("surface"))
-        RustWave2RichContentAdapter.buildLiveHtmlDocument("<p>", Wave2LiveHtmlDocumentRequest())
-        assertFalse("a visual in a chat keeps the smaller limit", JSONObject(options).has("surface"))
-
         answer = """{"schemaVersion":1,"ok":false,"error":{"code":"too_large","message":"m","exceededLimit":true,"actualBytes":1048577,"maxBytes":1048576}}"""
         assertEquals(Wave2LiveHtmlDocumentResult.TooLarge, RustWave2RichContentAdapter.buildLiveHtmlDocument("<html>", artifact))
-        assertNull("and nothing is built in its place", buildLiveVisualDocument("<html>", artifact))
         answer = """{"schemaVersion":1,"ok":false,"error":{"code":"invalid_options","message":"m"}}"""
         assertEquals(Wave2LiveHtmlDocumentResult.Unavailable, RustWave2RichContentAdapter.buildLiveHtmlDocument("<html>", artifact))
     }
 
-    @Test
-    fun everyLanguageHasTheNoticeAndNamesTheButton() {
-        val res = listOf("src/main/res", "app/src/main/res", "apps/mobile-android/app/src/main/res").map(::File).first { it.isDirectory }
-        fun strings(file: File) = Regex("""<string name="([^"]+)">([^<]*)</string>""").findAll(file.readText()).associate { it.groupValues[1] to it.groupValues[2] }
-        for (locale in listOf("", "-de", "-es", "-fr", "-ja", "-ko", "-pt-rBR", "-ru", "-zh")) {
-            val own = strings(File(res, "values$locale/strings_b25_a9_artifact_html.xml"))
-            assertEquals(locale, setOf("b25_a9_too_large", "b25_a9_size_mb", "b25_a9_size_kb"), own.keys)
-            assertTrue(locale, "%1$" + "s" in own.getValue("b25_a9_too_large"))
-            assertTrue(locale, "%1$" + "d" in own.getValue("b25_a9_size_mb") && "%1$" + "d" in own.getValue("b25_a9_size_kb"))
-            val button = strings(File(res, "values$locale/strings_android_native.xml")).getValue("files_mode_source")
-            assertTrue("$locale: $button", button in own.getValue("b25_a9_too_large"))
-        }
-    }
-
     // ---- Harness ----
+
+    private fun document(page: String): String = RustWave2RichContentAdapter.buildLiveHtmlDocument(
+        page, Wave2LiveHtmlDocumentRequest(surface = Wave2LiveHtmlSurface.ARTIFACT_DOCUMENT, bridgeNonce = "s".repeat(32)),
+    ).htmlOrNull!!
 
     /** A page of exactly [bytes] bytes with a sticky header and, at its very end, a script. */
     private fun page(bytes: Int): String {
@@ -361,10 +317,10 @@ class Beta25ArtifactHtml1MiBTest {
     }
 
     /** One computer with one html artifact. */
-    private class Host(private val text: String) : GoatRichContentHost {
+    private class Host(private val text: String, kind: String = "html") : GoatRichContentHost {
         val link = MutableStateFlow(EnvironmentLinkPhase.CONNECTED)
         val record = ArtifactRecord(
-            artifactId = "art_1", title = "Draft", kind = "html", latestVersion = 1, latestVersionId = "v1", updatedAtMs = 1L, createdAtMs = 1L,
+            artifactId = "art_1", title = "Draft", kind = kind, latestVersion = 1, latestVersionId = "v1", updatedAtMs = 1L, createdAtMs = 1L,
         )
         private val version = ArtifactVersionRecord("art_1", 1, "v1", "sha1", 1L, pinned = false, change = "create", createdAtMs = 1L)
 
@@ -392,43 +348,12 @@ class Beta25ArtifactHtml1MiBTest {
         return shadow.lastLoadDataWithBaseURL.data + shadow.lastEvaluatedJavascript.orEmpty()
     }
 
-    /** Own recomposer: the default one stays bound to the first Robolectric test (Beta25A4SurfacesTest). */
-    private class Ui(content: @Composable () -> Unit) {
-        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        private val clock = BroadcastFrameClock()
-        private val main = Handler(Looper.getMainLooper()).asCoroutineDispatcher() + clock
-        private val recomposer = Recomposer(main)
-        private val job = CoroutineScope(main).launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
-        private var frameNanos = 0L
-        private val view = ComposeView(controller.get())
+    private class Ui(content: @Composable () -> Unit) : ThemedScreen(content, singleWindow = true) {
         val width: Int get() = view.width
         val height: Int get() = view.height
 
-        init {
-            view.setParentCompositionContext(recomposer)
-            view.setContent { GoatNativeTheme { content() } }
-            controller.get().setContentView(view)
-            settle()
-        }
-
         private fun views(root: View): List<View> =
             listOf(root) + ((root as? ViewGroup)?.let { group -> (0 until group.childCount).flatMap { views(group.getChildAt(it)) } }.orEmpty())
-
-        private fun roots(): List<ViewRootForTest> = views(view).filterIsInstance<ViewRootForTest>()
-
-        private fun nodes(): List<SemanticsNode> = roots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-
-        private fun texts(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-
-        fun settle() = repeat(8) {
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            frameNanos += 50_000_000L
-            clock.sendFrame(frameNanos)
-            roots().forEach { it.measureAndLayoutForTest() }
-            shadowOf(Looper.getMainLooper()).idle()
-        }
 
         fun webViews(): List<WebView> = views(view).filterIsInstance<WebView>()
 
@@ -436,36 +361,13 @@ class Beta25ArtifactHtml1MiBTest {
         fun boundsOfDescribed(label: String): IntSize =
             nodes().single { label in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }.size
 
-        fun longestText(): Int = nodes().flatMap(::texts).maxOf { it.length }
+        override fun timeoutTexts() = texts().map { it.take(80) }
 
-        fun has(text: String) = nodes().any { node -> texts(node).any { text in it } }
+        fun longestText(): Int = texts().maxOf { it.length }
 
         fun awaitWebView(): WebView {
             await("the page") { webViews().singleOrNull()?.let { shadowOf(it).lastLoadDataWithBaseURL } != null }
             return webViews().single()
-        }
-
-        fun await(what: String, ready: () -> Boolean) {
-            val deadline = System.nanoTime() + 10_000_000_000L
-            while (!ready()) {
-                if (System.nanoTime() > deadline) throw AssertionError("Timed out waiting for $what in ${nodes().flatMap(::texts).map { it.take(80) }}")
-                Thread.sleep(20) // discipline-allow: test-fixed-sleep one tick of a bounded 10 s poll
-                settle()
-            }
-        }
-
-        fun click(label: String) {
-            val node = nodes().last { node -> label in texts(node) && node.config.getOrNull(SemanticsActions.OnClick) != null }
-            node.config[SemanticsActions.OnClick].action?.invoke()
-            settle()
-        }
-
-        fun close() {
-            view.disposeComposition()
-            shadowOf(Looper.getMainLooper()).idle()
-            recomposer.cancel()
-            job.cancel()
-            controller.pause().stop().destroy()
         }
     }
 

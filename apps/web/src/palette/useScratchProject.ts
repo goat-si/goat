@@ -1,7 +1,4 @@
-// Seam (lane F, owner new-thread brief part 1, G20) for v1 apps/web/src/hooks/useScratchProject.ts @916b5ccc1b2:
-// GOAT 2's one environment has the host's default folder (a thread started without cwd), offered as the "No project"
-// project (seam goat2/newThreadDraft.ts GOAT2_SCRATCH_PROJECT); starting a scratch thread targets the draft and
-// switches GOAT 2 to the new thread screen via PaletteHostPort.
+// "No project" uses the selected machine's default folder. Preserve that machine when opening the draft.
 import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
 import type { EnvironmentId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";

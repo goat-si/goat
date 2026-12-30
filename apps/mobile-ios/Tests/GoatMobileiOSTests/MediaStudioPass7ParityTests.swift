@@ -96,6 +96,20 @@ private actor GatedUploadMediaClient: MediaStudioClientProtocol {
 }
 
 final class MediaStudioPass7ParityTests: XCTestCase {
+    private func promptLayout(
+        fixedWidths: [CGFloat],
+        containerWidth: CGFloat,
+        trailingSizeForWidth: (CGFloat?) -> CGSize
+    ) -> MediaStudioPromptInlineWrap.Result {
+        MediaStudioPromptInlineWrap.layout(
+            fixedItemSizes: fixedWidths.map { CGSize(width: $0, height: 40) },
+            trailingSizeForWidth: trailingSizeForWidth,
+            containerWidth: containerWidth,
+            spacing: 4,
+            trailingMinWidth: 120
+        )
+    }
+
     @MainActor
     func testP7T2a12MultiSelectPhotoUploadAndInlineWrapLayout() async throws {
         let client = PreviewMediaStudioClient()
@@ -144,13 +158,9 @@ final class MediaStudioPass7ParityTests: XCTestCase {
         XCTAssertEqual(vm.capsuleHint, "Could not add image")
 
         // Inline wrap geometry (`MobileMediaPromptCapsule.tsx:160-200`).
-        let inlineFit = MediaStudioPromptInlineWrap.layout(
-            fixedItemSizes: [CGSize(width: 68, height: 40), CGSize(width: 40, height: 40)],
-            trailingSizeForWidth: { width in CGSize(width: width ?? 180, height: 36) },
-            containerWidth: 350,
-            spacing: 4,
-            trailingMinWidth: 120
-        )
+        let inlineFit = promptLayout(fixedWidths: [68, 40], containerWidth: 350) { width in
+            CGSize(width: width ?? 180, height: 36)
+        }
         XCTAssertEqual(inlineFit.frames.count, 3)
         XCTAssertEqual(inlineFit.frames[0].minY, 0, accuracy: 0.5)
         XCTAssertEqual(inlineFit.frames[1].minY, 0, accuracy: 0.5)
@@ -158,18 +168,9 @@ final class MediaStudioPass7ParityTests: XCTestCase {
         XCTAssertEqual(inlineFit.frames[2].width, 234, accuracy: 0.5)
         XCTAssertEqual(inlineFit.totalSize.height, 40, accuracy: 0.5)
 
-        let wrappedPrompt = MediaStudioPromptInlineWrap.layout(
-            fixedItemSizes: [
-                CGSize(width: 68, height: 40),
-                CGSize(width: 68, height: 40),
-                CGSize(width: 68, height: 40),
-                CGSize(width: 40, height: 40),
-            ],
-            trailingSizeForWidth: { width in CGSize(width: width ?? 180, height: 36) },
-            containerWidth: 350,
-            spacing: 4,
-            trailingMinWidth: 120
-        )
+        let wrappedPrompt = promptLayout(fixedWidths: [68, 68, 68, 40], containerWidth: 350) { width in
+            CGSize(width: width ?? 180, height: 36)
+        }
         XCTAssertEqual(wrappedPrompt.frames.count, 5)
         XCTAssertEqual(wrappedPrompt.frames[3].minY, 0, accuracy: 0.5)
         XCTAssertEqual(wrappedPrompt.frames[4].minX, 0, accuracy: 0.5)
@@ -195,13 +196,10 @@ final class MediaStudioPass7ParityTests: XCTestCase {
         // 1. Zero and negative widths clamp to 0 (never ~1.8e308).
         for width in [CGFloat(0), CGFloat(-10)] {
             probedWidths.removeAll()
-            let res = MediaStudioPromptInlineWrap.layout(
-                fixedItemSizes: [CGSize(width: 68, height: 40), CGSize(width: 40, height: 40)],
-                trailingSizeForWidth: { w in probedWidths.append(w); return CGSize(width: w ?? 120, height: 36) },
-                containerWidth: width,
-                spacing: 4,
-                trailingMinWidth: 120
-            )
+            let res = promptLayout(fixedWidths: [68, 40], containerWidth: width) { w in
+                probedWidths.append(w)
+                return CGSize(width: w ?? 120, height: 36)
+            }
             XCTAssertEqual(probedWidths, [0])
             XCTAssertEqual(res.totalSize.width, 0)
             XCTAssertTrue(res.frames.allSatisfy { $0.width == 0 && $0.width.isFinite })
@@ -210,13 +208,10 @@ final class MediaStudioPass7ParityTests: XCTestCase {
         // 2. Unbounded (.infinity and .nan) probes trailing with nil and returns finite widestRow.
         for width in [CGFloat.infinity, CGFloat.nan] {
             probedWidths.removeAll()
-            let res = MediaStudioPromptInlineWrap.layout(
-                fixedItemSizes: [CGSize(width: 68, height: 40), CGSize(width: 40, height: 40)],
-                trailingSizeForWidth: { w in probedWidths.append(w); return CGSize(width: 180, height: 36) },
-                containerWidth: width,
-                spacing: 4,
-                trailingMinWidth: 120
-            )
+            let res = promptLayout(fixedWidths: [68, 40], containerWidth: width) { w in
+                probedWidths.append(w)
+                return CGSize(width: 180, height: 36)
+            }
             XCTAssertEqual(probedWidths, [nil])
             XCTAssertTrue(res.totalSize.width.isFinite)
             XCTAssertEqual(res.totalSize.width, 68 + 4 + 40 + 4 + 180, accuracy: 0.5)
@@ -224,36 +219,24 @@ final class MediaStudioPass7ParityTests: XCTestCase {
         }
 
         // 3. Narrow width (< trailingMinWidth): clamps cleanly without overflow.
-        let narrow = MediaStudioPromptInlineWrap.layout(
-            fixedItemSizes: [CGSize(width: 40, height: 40)],
-            trailingSizeForWidth: { w in CGSize(width: w ?? 120, height: 36) },
-            containerWidth: 80,
-            spacing: 4,
-            trailingMinWidth: 120
-        )
+        let narrow = promptLayout(fixedWidths: [40], containerWidth: 80) { w in
+            CGSize(width: w ?? 120, height: 36)
+        }
         XCTAssertEqual(narrow.totalSize.width, 80, accuracy: 0.5)
         XCTAssertEqual(narrow.frames[1].minX, 0, accuracy: 0.5)
         XCTAssertEqual(narrow.frames[1].width, 80, accuracy: 0.5)
 
         // 4. Empty fixed items + multiline trailing height centers fixed items when taller.
-        let emptyFixed = MediaStudioPromptInlineWrap.layout(
-            fixedItemSizes: [],
-            trailingSizeForWidth: { w in CGSize(width: w ?? 120, height: 72) },
-            containerWidth: 300,
-            spacing: 4,
-            trailingMinWidth: 120
-        )
+        let emptyFixed = promptLayout(fixedWidths: [], containerWidth: 300) { w in
+            CGSize(width: w ?? 120, height: 72)
+        }
         XCTAssertEqual(emptyFixed.frames.count, 1)
         XCTAssertEqual(emptyFixed.frames[0], CGRect(x: 0, y: 0, width: 300, height: 72))
         XCTAssertEqual(emptyFixed.totalSize, CGSize(width: 300, height: 72))
 
-        let multilineWithChip = MediaStudioPromptInlineWrap.layout(
-            fixedItemSizes: [CGSize(width: 40, height: 40)],
-            trailingSizeForWidth: { w in CGSize(width: w ?? 120, height: 72) },
-            containerWidth: 300,
-            spacing: 4,
-            trailingMinWidth: 120
-        )
+        let multilineWithChip = promptLayout(fixedWidths: [40], containerWidth: 300) { w in
+            CGSize(width: w ?? 120, height: 72)
+        }
         XCTAssertEqual(multilineWithChip.totalSize.height, 72, accuracy: 0.5)
         XCTAssertEqual(multilineWithChip.frames[0].minY, 16, accuracy: 0.5)
         XCTAssertEqual(multilineWithChip.frames[1].minY, 0, accuracy: 0.5)

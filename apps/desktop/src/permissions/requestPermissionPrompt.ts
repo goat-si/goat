@@ -1,7 +1,4 @@
-// Person-requested macOS permission prompts (Settings > Computer use Allow): the host has the
-// computer use helper call AXIsProcessTrustedWithOptions / CGRequestScreenCaptureAccess as its
-// own process, so macOS adds the helper's switch to System Settings. This file checks the host's
-// answer and keeps the IPC handler's rules (trusted renderer, macOS only).
+// The helper must request access itself for macOS to list it in System Settings.
 
 export type ComputerUsePermissionPromptResult =
   | {
@@ -24,7 +21,6 @@ function boundedText(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_TEXT ? value : null;
 }
 
-/** Checks the host's `/lifecycle/cua/permissions/request` answer; anything else is host_unavailable. */
 export function parsePermissionPromptResult(raw: unknown): ComputerUsePermissionPromptResult {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { outcome: "host_unavailable" };
   const r = raw as Record<string, unknown>;
@@ -69,11 +65,9 @@ export function parsePermissionPromptResult(raw: unknown): ComputerUsePermission
 export interface RequestPermissionPromptDeps<E> {
   trustedInvoke(event: E): boolean;
   readonly platform: string;
-  /** POSTs to the host and resolves its JSON body (rejects when the host is unreachable). */
   requestHost(): Promise<unknown>;
 }
 
-/** IPC handler: trusted renderer on macOS only; never throws to the renderer. */
 export async function requestComputerUsePermissionPrompt<E>(
   event: E,
   deps: RequestPermissionPromptDeps<E>,

@@ -3,7 +3,7 @@ package si.goat.mobile.features.threads.newtask
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
-import si.goat.mobile.core.auth.NewTaskContextWireCodec
+import si.goat.mobile.features.threads.detail.ComposerContextWire
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerOptionValue
@@ -128,7 +128,7 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
         }
         draft.sent?.let { put("sent", JSONObject().put("at", it.atMs).putOpt("params", it.params)) }
         put("startKey", draft.startKey)
-        if (draft.contextRecords.isNotEmpty()) put("contextRecords", NewTaskContextWireCodec.encodeContextRecordsJson(draft.contextRecords))
+        if (draft.contextRecords.isNotEmpty()) put("contextRecords", ComposerContextWire.encode(draft.contextRecords))
         (draft.startResult as? NewTaskStartOutcome.Started)?.let {
             put("started", JSONObject().put("environmentId", it.thread.environmentId).put("threadId", it.thread.threadId))
         }
@@ -201,7 +201,7 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
             },
             sent = sent.takeUnless { isRefusedFolderStart },
             startKey = if (isRefusedFolderStart) java.util.UUID.randomUUID().toString() else json.optText("startKey") ?: json.getString("requestId"),
-            contextRecords = NewTaskContextWireCodec.decodeContextRecordsJson(json.optJSONArray("contextRecords")),
+            contextRecords = ComposerContextWire.decode(json.optJSONArray("contextRecords")),
             startResult = json.optJSONObject("started")?.let {
                 NewTaskStartOutcome.Started(GoatThreadRef(it.getString("environmentId"), it.getString("threadId")))
             },

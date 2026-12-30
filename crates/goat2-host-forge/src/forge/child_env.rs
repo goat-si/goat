@@ -1,10 +1,7 @@
-//! Environment every forge child keeps after `env_clear()` (fuck-powershell child-env-missing-systemroot).
-//!
-//! A Windows child started with a cleared environment and no `SystemRoot` fails deep inside the OS: Winsock
-//! cannot load its providers and CryptoAPI / CNG cannot find their DLLs, so gh (Go) or az (Python) report a TLS,
-//! DNS or socket error instead of doing their work. Each forge site that clears the environment forwards an
-//! allowlist, and every one of those lists carries [WINDOWS_BASE_ENV] (looked up with `std::env::var_os`, which is
-//! case-insensitive on Windows; on Unix none of these is normally set, so nothing more is forwarded).
+//! Include [WINDOWS_BASE_ENV] in every cleared child environment. Without SystemRoot, Windows
+//! cannot load Winsock providers or CryptoAPI/CNG DLLs, surfacing as DNS, socket or TLS failures
+//! in gh and az. `var_os` ignores case on Windows. Unix usually sets none of these
+//! (fuck-powershell child-env-missing-systemroot).
 
 /// Windows variables a cleared child needs to start, reach the network and find its own config.
 pub const WINDOWS_BASE_ENV: [&str; 12] = [
@@ -22,8 +19,7 @@ pub const WINDOWS_BASE_ENV: [&str; 12] = [
     "TMP",
 ];
 
-/// Variables a forge child that runs a provider's git or CLI keeps after `env_clear()` (native GitHub
-/// git children and provider status probes).
+/// Allowlist for provider Git children and CLI probes after `env_clear()`.
 pub(crate) const ALLOWED_ENV_VARS: &[&str] = &[
     "PATH",
     "HOME",

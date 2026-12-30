@@ -291,6 +291,41 @@ async fn fleet_sends_the_latest_snapshot_once_per_window() {
     silent(&mut ws, Duration::from_millis(WINDOW_MS as u64 + 500)).await;
 }
 
+/// Full `subscribe_fleet` respects `FULL_FLEET_MIN_PACE` (2s) even when `set_push` sets 100ms for text/cards.
+#[tokio::test]
+async fn full_fleet_enforces_minimum_pace_when_push_window_is_100ms() {
+    let (_dir, host, url) = push_host().await;
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/host_frame/fleet.json"
+    ))
+    .unwrap();
+    let snapshot: goat2_contracts::FleetSnapshot =
+        serde_json::from_value(fixture["snapshot"].clone()).unwrap();
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(snapshot.clone()));
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"set_push","coalesceMs": 100})).await;
+    write(&mut ws, json!({"type":"subscribe_fleet","subId":"f-min"})).await;
+    let first = take(&mut ws, 1).await;
+    assert_eq!(types(&first), ["fleet"]);
+
+    // Burst changes immediately; full fleet must coalesce and wait for FULL_FLEET_MIN_PACE (2s).
+    let started = tokio::time::Instant::now();
+    let mut latest = snapshot.clone();
+    latest.machines[0].status.machine.name = "burst-latest".into();
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(latest.clone()));
+    host.host_status_tick.send_modify(|n| *n += 1);
+
+    let second = take(&mut ws, 1).await;
+    let elapsed = started.elapsed();
+    let got: goat2_contracts::FleetSnapshot =
+        serde_json::from_value(second[0].0["snapshot"].clone()).unwrap();
+    assert_eq!(got, latest);
+    assert!(
+        elapsed >= Duration::from_millis(1_500),
+        "expected full subscribe_fleet to enforce >= 1.5s minimum pace under 100ms set_push, got {elapsed:?}"
+    );
+}
+
 /// (c) A client without a cursor that names the cards it holds gets only what differs, and a removal for what is gone.
 #[tokio::test]
 async fn known_cards_skip_what_the_client_holds() {

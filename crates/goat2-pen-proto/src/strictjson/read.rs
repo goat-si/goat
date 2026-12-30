@@ -126,7 +126,6 @@ impl Parser<'_> {
                 Some(c) if c == b'-' || c.is_ascii_digit() => self.number()?,
                 Some(_) => return err("invalid character looking for beginning of value"),
             };
-            // Attach the finished value to its container, closing every container that ends here.
             loop {
                 let close = match stack.last_mut() {
                     None => return Ok(v),
@@ -222,8 +221,7 @@ impl Parser<'_> {
         Ok(n)
     }
 
-    /// Computes an exact upper bound on the decoded UTF-8 byte length of the string literal starting at `self.i`
-    /// (just after the opening `"`) so the output buffer is allocated once without intermediate reallocations.
+    /// Bound decoded UTF-8 from just after the opening quote to avoid reallocating the output.
     fn string_capacity_bound(&self) -> usize {
         let mut j = self.i;
         let mut cap = 0usize;
@@ -288,8 +286,7 @@ impl Parser<'_> {
                         b'u' => {
                             let r = self.hex4()?;
                             if (0xD800..0xE000).contains(&r) {
-                                // A high surrogate followed by an escaped low one is one rune; anything else is U+FFFD and
-                                // the next escape is read on its own.
+                                // An unpaired high surrogate emits U+FFFD without consuming the next escape.
                                 if r < 0xDC00
                                     && self.b.get(self.i) == Some(&b'\\')
                                     && self.b.get(self.i + 1) == Some(&b'u')
@@ -346,7 +343,7 @@ pub fn utf8_valid(b: &[u8]) -> bool {
     std::str::from_utf8(b).is_ok()
 }
 
-// ---- Go's strictjson -------------------------------------------------------------------------------------------
+// Go's strict checks validate key spelling separately from typed field decoding.
 
 /// `strictjson.Keys`: an object's member names in order; a duplicate name is an error. Like Go's decoder it reads the
 /// first value only and refuses trailing data unless it starts with `]` or `}`.
@@ -403,9 +400,8 @@ pub fn unmarshal_nested(b: &[u8], names: &[&str]) -> Result<Value, Error> {
     parse(b)
 }
 
-/// Go's case folding of member names (`strings.EqualFold`, and `encoding/json`'s `foldName`, which agree) against an
-/// ASCII field name: ASCII letters match either case, `ſ` (U+017F) matches `s`, `K` (U+212A) matches `k`, nothing else
-/// outside ASCII matches an ASCII byte.
+/// Go `strings.EqualFold` and `encoding/json`'s `foldName` match ASCII case-insensitively.
+/// Only `ſ` (U+017F) and `K` (U+212A) also match ASCII `s` and `k`.
 pub fn fold_eq(key: &str, name: &str) -> bool {
     let mut nb = name.bytes();
     for c in key.chars() {

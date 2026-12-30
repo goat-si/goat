@@ -21,7 +21,7 @@ import { deriveCloudTaskState } from "@goat2/client/runtime/state/cloudTask";
 import { useAtomValue } from "@effect/atom-react";
 import { type DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { serverEnvironment } from "../../state/server";
-import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
+import type { EnvMode, EnvironmentOption, MachineWithoutProject } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import BaseGitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, {
@@ -36,7 +36,6 @@ import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { deferredSurface } from "../../deferredSurface.ts";
 import type { ThreadAutomationsPanelProps } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
-import type { MachineWithoutProject } from "../../lib/runOnArrival";
 import { useWebT } from "../../i18n/index.ts";
 
 const DeferredThreadAutomationsPanel = deferredSurface<ThreadAutomationsPanelProps>(

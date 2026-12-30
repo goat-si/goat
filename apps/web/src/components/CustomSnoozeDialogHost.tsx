@@ -1,6 +1,4 @@
-// The custom snooze request (v1 Sidebar.tsx "Custom…") and the host that shows its dialog. The dialog, with its
-// calendar (react-day-picker, date-fns and their locales), is its own chunk: a request fetches it, so the entry chunk
-// carries only this store (entryIsolation.ts).
+// Defer the calendar and its locales so only the snooze request store enters the initial bundle.
 import { useEffect } from "react";
 import { create } from "zustand";
 import { deferredSurface } from "../deferredSurface.ts";

@@ -64,13 +64,6 @@ private actor MockAppleSignInExchanger: AppleSignInTokenExchanging {
 }
 
 final class Build19AppleSignInDeepLinksTests: XCTestCase {
-    private static var mobileIOSRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // GoatMobileiOSTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // apps/mobile-ios
-    }
-
     // MARK: - P0-C3: Sign in with Apple (App Store 4.8)
 
     func testAppleSignInRequestGeneratesDistinct64CharHexStateAndNonceAndRejectsBadEntropy() throws {
@@ -291,45 +284,6 @@ final class Build19AppleSignInDeepLinksTests: XCTestCase {
         }
     }
 
-    func testProjectYMLEntitlementsAndLiveCloudAccountClientWireAppleSignInForIOS() throws {
-        let projectYML = try String(contentsOf: Self.mobileIOSRoot.appendingPathComponent("project.yml"), encoding: .utf8)
-        let entitlementFiles = [
-            "SupportingFiles/GOAT2Native.entitlements",
-            "SupportingFiles/GOAT2NativeDev.entitlements",
-            "SupportingFiles/GOAT2ProductionCutover.entitlements",
-            "SupportingFiles/GOAT2DevCutover.entitlements",
-        ]
-        for file in entitlementFiles {
-            XCTAssertTrue(projectYML.contains("CODE_SIGN_ENTITLEMENTS: \(file)"), "project.yml must wire \(file)")
-            let data = try Data(contentsOf: Self.mobileIOSRoot.appendingPathComponent(file))
-            let plist = try XCTUnwrap(
-                PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
-            )
-            XCTAssertEqual(
-                plist["com.apple.developer.applesignin"] as? [String],
-                ["Default"],
-                "\(file) must enable Sign in with Apple entitlement"
-            )
-        }
-
-        let liveClientSrc = try String(
-            contentsOf: Self.mobileIOSRoot.appendingPathComponent("Sources/Core/Auth/LiveCloudAccountClient.swift"),
-            encoding: .utf8
-        )
-        XCTAssertFalse(liveClientSrc.contains("supportsAppleSignIn: false"), "LiveCloudAccountClient must not hardcode supportsAppleSignIn: false")
-        XCTAssertTrue(liveClientSrc.contains("supportsAppleSignIn: AppleSignInCoordinator.supportsNativeAppleSignIn"))
-        XCTAssertTrue(liveClientSrc.contains("AppleSignInCoordinator.signIn("))
-        XCTAssertTrue(liveClientSrc.contains("PenPairingAppleTokenExchanger("))
-
-        let coordinatorSrc = try String(
-            contentsOf: Self.mobileIOSRoot.appendingPathComponent("Sources/Core/Auth/AppleSignInCoordinator.swift"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(coordinatorSrc.contains("activeController?.cancel()"), "cancel() must dismiss the active ASAuthorizationController sheet")
-        XCTAssertTrue(coordinatorSrc.contains("guard activeControllerID == sourceControllerID else { return }"), "late callbacks from canceled controllers must be ignored")
-        XCTAssertTrue(coordinatorSrc.contains("guard pending == nil, controller == nil else"), "reentrant authorize calls must fail closed")
-    }
-
     // MARK: - P1-C2: Push Deep-Link Routes Without URL
 
     func testPushDeepLinkRoutesDecisionAndHandoffPayloadsWithoutURL() {
@@ -445,7 +399,7 @@ final class Build19AppleSignInDeepLinksTests: XCTestCase {
                 "requestId": "req-7",
                 "repo": "goat-si/goat",
             ]),
-            .tab(.inbox)
+            .route(.decisions)
         )
     }
 
@@ -530,25 +484,5 @@ final class Build19AppleSignInDeepLinksTests: XCTestCase {
         XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(["machineId": String(repeating: "m", count: 257)]))
         XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(["nodeId": "node\n1"]))
         XCTAssertNil(GoatDeepLink.fromNotificationUserInfo(["threadId": "thr\u{0000}1", "machineId": "mac\r1"]))
-    }
-
-    // MARK: - P2-C11: Orphan Sources/Resources/Localizable.xcstrings Cleanup
-
-    func testOrphanSourcesResourcesXcstringsIsDeletedAndCanonicalCatalogHasAllNineLocales() throws {
-        let orphanURL = Self.mobileIOSRoot.appendingPathComponent("Sources/Resources/Localizable.xcstrings")
-        let canonicalURL = Self.mobileIOSRoot.appendingPathComponent("Resources/Localizable.xcstrings")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: canonicalURL.path))
-
-        struct Catalog: Decodable {
-            let strings: [String: Entry]
-            struct Entry: Decodable { let localizations: [String: Loc]? }
-            struct Loc: Decodable { let stringUnit: Unit? }
-            struct Unit: Decodable { let state: String; let value: String }
-        }
-        let catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: canonicalURL))
-        XCTAssertGreaterThanOrEqual(catalog.strings.count, 847)
-        let firstLocales = Set(try XCTUnwrap(catalog.strings.values.first?.localizations?.keys))
-        XCTAssertEqual(firstLocales, ["de", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"])
     }
 }

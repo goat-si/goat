@@ -40,6 +40,7 @@ import {
   SLEEP_WAKE_GRACE_MS,
   SLEEP_WAKE_JUMP_THRESHOLD_MS,
   isRecord,
+  parseCommandEffect,
   toErrorMessage,
   type BridgeConnectionStatus,
   type BridgeErrorPayload,
@@ -226,6 +227,10 @@ export class NativePortManager {
   private status: BridgeConnectionStatus = "off";
   private authenticated = false;
   private handshake: HandshakeState | null = null;
+  /** A hello waits for its challenge. The shim replays one it could not deliver, so a second would mix two handshakes. */
+  private helloSent = false;
+  /** Runs from the host's running status until it is authenticated: a hello lost with an old host has no other end. */
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private epoch: string | null = null;
   private profileKey: string | null = null;
   private hostVersion: string | null = null;
@@ -307,9 +312,15 @@ export class NativePortManager {
     this.authenticated = false;
     this.reassembler.clear();
 
+    // The host's first request can arrive while auth.ok is still being verified: until then one message at a time.
+    let handled = Promise.resolve();
     port.onMessage.addListener((message: unknown) => {
       if (this.port !== port) return;
-      void this.handlePortMessage(port, message);
+      handled = handled.then(() => {
+        const handshaking = !this.authenticated;
+        const done = this.handlePortMessage(port, message);
+        return handshaking ? done : undefined;
+      });
     });
     port.onDisconnect.addListener(() => {
       if (this.port !== port) return;
@@ -320,6 +331,7 @@ export class NativePortManager {
   }
 
   private async beginHelloHandshake(activePort: chrome.runtime.Port): Promise<void> {
+    this.helloSent = true;
     try {
       const identity = await this.deps.identityStore.loadOrCreate();
       if (this.port !== activePort) {
@@ -476,12 +488,16 @@ export class NativePortManager {
     if (t === "host_status") {
       if (msg["running"] === false) {
         this.stopHeartbeat();
+        this.clearHandshakeTimer();
         this.authenticated = false;
-        this.handshake = null;
+        if (!this.helloSent) this.handshake = null;
         this.reassembler.clear();
         this.setStatus("connecting");
       } else if (msg["running"] === true && !this.authenticated && this.port !== null) {
-        await this.beginHelloHandshake(this.port);
+        const port = this.port;
+        this.clearHandshakeTimer();
+        this.handshakeTimer = this.clock.setTimeout(() => this.disconnectInternal("handshake_timeout", true), CHALLENGE_TTL_MS);
+        if (!this.helloSent) await this.beginHelloHandshake(port);
       }
       return;
     }
@@ -546,6 +562,7 @@ export class NativePortManager {
 
     const challenge = parseAuthChallengeFrame(msg);
     if (challenge !== null) {
+      this.helloSent = false;
       const nowMs = this.clock.wallNow();
       if (Math.abs(nowMs - challenge.issuedAtMs) > MAX_CLOCK_SKEW_MS) {
         this.lastErrorCode = "clock_skew_exceeded";
@@ -577,6 +594,8 @@ export class NativePortManager {
       if (!hs.pairKeyBytes) {
         this.lastErrorCode = "invalid_proof";
         this.lastErrorMessage = "Missing local pairing key for bridge authentication.";
+        await this.deps.identityStore.replaceUnpairedInstance();
+        if (this.port !== activePort) return;
         this.setStatus("error");
         this.disconnectInternal("missing_pair_key", true);
         return;
@@ -636,13 +655,14 @@ export class NativePortManager {
 
       // Persist bootstrap pair key ONLY after mutual serverProof verification succeeds!
       if (hs.pendingBootstrapPairKey !== null) {
-        await this.deps.identityStore.persistBootstrapPairKeyOnce(hs.pendingBootstrapPairKey);
+        await this.deps.identityStore.persistBootstrapPairKeyOnce(hs.pendingBootstrapPairKey, hs.instanceId);
         if (this.port !== activePort || this.handshake !== hs) {
           return;
         }
       }
 
       this.authenticated = true;
+      this.clearHandshakeTimer();
       this.epoch = okFrame.epoch;
       this.profileKey = okFrame.profileKey;
       this.hostVersion = hs.hostVersion;
@@ -670,168 +690,73 @@ export class NativePortManager {
   }
 
   private async dispatchLifecycleReq(msg: Record<string, unknown>): Promise<void> {
-    const reqId = msg["reqId"];
     const op = msg["op"];
-    const deadlineMs = msg["deadlineMs"];
-    const budgetMs = msg["budgetMs"];
-    if (
-      typeof reqId !== "string" ||
-      typeof op !== "string" ||
-      typeof deadlineMs !== "number" ||
-      typeof budgetMs !== "number"
-    ) {
-      return;
-    }
-
-    const existing = this.reqDedupe.get(reqId);
-    if (existing !== undefined) {
-      if (existing.state === "done" && existing.response) {
-        this.sendFrame(existing.response);
-      }
-      return;
-    }
-
-    const effectiveBudgetMs = computeEffectiveBudgetMs(budgetMs);
-    if (effectiveBudgetMs <= 0) {
-      const res: OutboundBridgeFrame = {
-        v: PROTOCOL_VERSION,
-        t: "lifecycle.res",
-        reqId,
-        ok: false,
-        error: {
-          code: "timeout",
-          message: "Request budget exhausted within 1000ms safety margin.",
-          nothingSent: true,
-        },
+    if (typeof op !== "string") return;
+    await this.dispatchRequest(msg, "Lifecycle request", async (request, effectiveBudgetMs) => {
+      const frame: LifecycleReqFrame = {
+        ...request,
+        t: "lifecycle.req",
+        op: op as LifecycleOp,
+        ...(isRecord(msg["payload"]) ? { payload: msg["payload"] } : {}),
       };
-      this.reqDedupe.markDone(reqId, res);
-      this.sendFrame(res);
-      return;
-    }
-
-    this.reqDedupe.markInFlight(reqId);
-    this.inFlightRpcCount += 1;
-
-    const reqFrame: LifecycleReqFrame = {
-      v: PROTOCOL_VERSION,
-      t: "lifecycle.req",
-      reqId,
-      deadlineMs,
-      budgetMs,
-      op: op as LifecycleOp,
-      ...(isRecord(msg["payload"]) ? { payload: msg["payload"] } : {}),
-    };
-
-    let response: OutboundBridgeFrame;
-    try {
-      const value = await this.raceWithBudget(
-        this.handlers.onLifecycleReq(reqFrame, effectiveBudgetMs),
-        effectiveBudgetMs,
-        "Lifecycle request exceeded budget.",
-      );
-      response = {
-        v: PROTOCOL_VERSION,
-        t: "lifecycle.res",
-        reqId,
-        ok: true,
-        value,
-      };
-    } catch (err) {
-      response = {
-        v: PROTOCOL_VERSION,
-        t: "lifecycle.res",
-        reqId,
-        ok: false,
-        error: normalizeErrorPayload(err),
-      };
-    } finally {
-      this.inFlightRpcCount = Math.max(0, this.inFlightRpcCount - 1);
-    }
-
-    this.reqDedupe.markDone(reqId, response);
-    this.sendFrame(response);
+      const value = await this.handlers.onLifecycleReq(frame, effectiveBudgetMs);
+      return { v: PROTOCOL_VERSION, t: "lifecycle.res", reqId: request.reqId, ok: true, value };
+    });
   }
 
   private async dispatchCdpCall(msg: Record<string, unknown>): Promise<void> {
-    const reqId = msg["reqId"];
-    const tabId = msg["tabId"];
-    const method = msg["method"];
-    const deadlineMs = msg["deadlineMs"];
-    const budgetMs = msg["budgetMs"];
-    if (
-      typeof reqId !== "string" ||
-      typeof tabId !== "number" ||
-      typeof method !== "string" ||
-      typeof deadlineMs !== "number" ||
-      typeof budgetMs !== "number"
-    ) {
-      return;
-    }
+    const { tabId, method, sessionId } = msg;
+    if (typeof tabId !== "number" || typeof method !== "string") return;
+    await this.dispatchRequest(msg, "CDP call", async (request, effectiveBudgetMs) => {
+      const frame: CdpCallFrame = {
+        ...request,
+        t: msg["t"] === "cdp.send" ? "cdp.send" : "cdp.call",
+        tabId,
+        method,
+        effect: parseCommandEffect(method, msg["effect"]),
+        ...(typeof sessionId === "string" ? { sessionId } : {}),
+        ...(isRecord(msg["params"]) ? { params: msg["params"] } : {}),
+      };
+      const result = await this.handlers.onCdpCall(frame, effectiveBudgetMs);
+      return { v: PROTOCOL_VERSION, t: "cdp.res", reqId: request.reqId, ok: true, result };
+    });
+  }
+
+  /** Runs one host request at most once per id, within its budget, and answers it. */
+  private async dispatchRequest(
+    msg: Record<string, unknown>,
+    label: string,
+    run: (request: RequestEnvelope, effectiveBudgetMs: number) => Promise<OutboundBridgeFrame>,
+  ): Promise<void> {
+    const { reqId, deadlineMs, budgetMs } = msg;
+    if (typeof reqId !== "string" || typeof deadlineMs !== "number" || typeof budgetMs !== "number") return;
 
     const existing = this.reqDedupe.get(reqId);
     if (existing !== undefined) {
-      if (existing.state === "done" && existing.response) {
-        this.sendFrame(existing.response);
-      }
+      if (existing.state === "done" && existing.response) this.sendFrame(existing.response);
       return;
     }
 
+    const t = msg["t"] === "lifecycle.req" ? "lifecycle.res" : "cdp.res";
     const effectiveBudgetMs = computeEffectiveBudgetMs(budgetMs);
-    if (effectiveBudgetMs <= 0) {
-      const res: OutboundBridgeFrame = {
-        v: PROTOCOL_VERSION,
-        t: "cdp.res",
-        reqId,
-        ok: false,
-        error: {
-          code: "timeout",
-          message: "CDP call budget exhausted within 1000ms safety margin.",
-          nothingSent: true,
-        },
-      };
-      this.reqDedupe.markDone(reqId, res);
-      this.sendFrame(res);
-      return;
-    }
-
+    let response: OutboundBridgeFrame;
     this.reqDedupe.markInFlight(reqId);
     this.inFlightRpcCount += 1;
-
-    const sessionId = typeof msg["sessionId"] === "string" ? msg["sessionId"] : undefined;
-    const callFrame: CdpCallFrame = {
-      v: PROTOCOL_VERSION,
-      t: msg["t"] === "cdp.send" ? "cdp.send" : "cdp.call",
-      reqId,
-      deadlineMs,
-      budgetMs,
-      tabId,
-      method,
-      ...(sessionId !== undefined ? { sessionId } : {}),
-      ...(isRecord(msg["params"]) ? { params: msg["params"] } : {}),
-    };
-
-    let response: OutboundBridgeFrame;
     try {
-      const result = await this.raceWithBudget(
-        this.handlers.onCdpCall(callFrame, effectiveBudgetMs),
+      if (effectiveBudgetMs <= 0) {
+        throw new BridgeOperationError({
+          code: "timeout",
+          message: `${label} budget exhausted within 1000ms safety margin.`,
+          nothingSent: true,
+        });
+      }
+      response = await this.raceWithBudget(
+        run({ v: PROTOCOL_VERSION, reqId, deadlineMs, budgetMs }, effectiveBudgetMs),
         effectiveBudgetMs,
-        "CDP call exceeded budget.",
+        `${label} exceeded budget.`,
       );
-      response = {
-        v: PROTOCOL_VERSION,
-        t: "cdp.res",
-        reqId,
-        ok: true,
-        result,
-      };
     } catch (err) {
-      response = {
-        v: PROTOCOL_VERSION,
-        t: "cdp.res",
-        reqId,
-        ok: false,
-        error: normalizeErrorPayload(err),
-      };
+      response = { v: PROTOCOL_VERSION, t, reqId, ok: false, error: normalizeErrorPayload(err) };
     } finally {
       this.inFlightRpcCount = Math.max(0, this.inFlightRpcCount - 1);
     }
@@ -912,10 +837,12 @@ export class NativePortManager {
 
   private disconnectInternal(reason: string, shouldScheduleReconnect: boolean): void {
     this.stopHeartbeat();
+    this.clearHandshakeTimer();
     const port = this.port;
     this.port = null;
     this.authenticated = false;
     this.handshake = null;
+    this.helloSent = false;
     this.reassembler.clear();
 
     if (port !== null) {
@@ -947,6 +874,11 @@ export class NativePortManager {
     }, delay);
   }
 
+  private clearHandshakeTimer(): void {
+    if (this.handshakeTimer !== null) this.clock.clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = null;
+  }
+
   private clearReconnectTimer(): void {
     if (this.reconnectTimer !== null) {
       this.clock.clearTimeout(this.reconnectTimer);
@@ -954,6 +886,8 @@ export class NativePortManager {
     }
   }
 }
+
+type RequestEnvelope = Pick<CdpCallFrame, "v" | "reqId" | "deadlineMs" | "budgetMs">;
 
 function normalizeErrorPayload(err: unknown): BridgeErrorPayload {
   if (err instanceof BridgeOperationError) {

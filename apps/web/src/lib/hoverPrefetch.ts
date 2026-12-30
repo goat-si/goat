@@ -5,7 +5,6 @@
 /** How long a pointer or focus must rest on a control before its load starts. */
 export const HOVER_PREFETCH_DELAY_MS = 120;
 
-/** The parts of the Network Information API (`navigator.connection`) a speculative load reads. */
 export interface ConnectionHints {
   readonly saveData?: boolean | undefined;
   readonly effectiveType?: string | undefined;
@@ -24,7 +23,6 @@ export function allowsSpeculativeLoad(connection: ConnectionHints | null | undef
   return connection.effectiveType === undefined || !SLOW_EFFECTIVE_TYPES.has(connection.effectiveType);
 }
 
-/** The page's `navigator.connection`, when the browser has one. */
 export function navigatorConnection(): ConnectionHints | undefined {
   if (typeof navigator === "undefined") return undefined;
   return (navigator as Navigator & { readonly connection?: ConnectionHints }).connection;
@@ -39,11 +37,7 @@ export interface HoverIntent {
   readonly ref: (node: Element | null) => () => void;
 }
 
-/**
- * One control's hover intent. The connection is read when the intent starts and again when the delay ends (it can
- * change in between); a refused one arms no timer and loads nothing. `load` itself decides whether anything is
- * still left to load (a load already in flight or done).
- */
+/** The connection can change during the delay. Recheck it before loading and let the loader deduplicate requests. */
 export function createHoverIntent(
   load: () => void,
   options?: { readonly delayMs?: number; readonly connection?: () => ConnectionHints | null | undefined },

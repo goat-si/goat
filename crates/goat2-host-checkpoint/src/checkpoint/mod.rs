@@ -1,22 +1,13 @@
-//! Turn checkpoints and the Changes tab's diffs (lane P3-D, host module `checkpoint`).
-//!
-//! Before a thread's run starts, the working folder is captured as `turn/<n-1>` if that checkpoint
-//! is missing (turn 0 before the first run); when the run ends, as `turn/<n>` (GOAT v1
-//! `RunExecutionBaseline.ts`, `CheckpointService.ts:340-377` `captureBaseline`,
-//! `CheckpointCaptureService.ts:97-133`). Checkpoints are git refs
-//! `refs/goat/checkpoints/<base64url(threadId)>/turn/<n>` (v1 `checkpointing/Utils.ts:7-9`) in the
-//! thread's own repository; the thread folder keeps a rebuildable index (`checkpoints/index.json`:
-//! turn, run, commit, file list) so the Changes tab's first list needs no git call (PRD
-//! part3/diff.md section 2 and 5).
-//!
-//! Lists come first (`vcs_diff`: paths, change types and counts), patches per opened file
-//! (`vcs_patch`), cut at v1's 10,000,000 bytes.
+//! Turn checkpoints and Changes tab diffs. Git refs under
+//! `refs/goat/checkpoints/<base64url(threadId)>/turn/<n>` back a rebuildable index.
+//! `vcs_diff` lists files first. `vcs_patch` loads selected paths up to 10,000,000 bytes.
 
 mod after_run;
 pub mod authored;
 mod before_run;
 mod branch_base;
 pub mod capture;
+mod capture_probe;
 mod commit_cache;
 mod commit_diff;
 pub mod diff;
@@ -81,27 +72,20 @@ use lists::{
 };
 use viewer_lock::Place;
 
-/// v1 `CheckpointService.ts:36` (`BASELINE_CAPTURE_BUDGET`).
 pub const BASELINE_CAPTURE_BUDGET: Duration = Duration::from_secs(5);
-/// The baseline budget a new service starts with. Test builds start with a long one, so a start
-/// that must succeed never times out on a loaded machine (a Mac gate at load 80-117 timed out
-/// git past 5 s, 2026-11-30); a test that wants a timeout sets a short budget and holds a lock,
-/// so its start times out every time.
+/// Tests extend the baseline budget under load and force timeouts using a held lock.
 #[cfg(not(any(test, feature = "test-support")))]
 const INITIAL_BASELINE_BUDGET: Duration = BASELINE_CAPTURE_BUDGET;
 #[cfg(any(test, feature = "test-support"))]
 const INITIAL_BASELINE_BUDGET: Duration = Duration::from_secs(60);
-/// v1 `CheckpointService.ts:351-356`: baselines are skipped after this many timeouts in a row.
 const BASELINE_TIMEOUTS_BEFORE_SKIP: u32 = 2;
-/// The index keeps a turn's whole file list up to this many files, else totals only (v1 sends a
-/// prefix with `OrchestrationV2CheckpointFileTotals`).
+/// Cache only totals for larger file lists.
 const INDEX_FILES_MAX: usize = 2_000;
 /// Most paths one `vcs_patch` may ask for (schema bound too).
 pub const PATCH_PATHS_MAX: usize = 2_000;
 
 const INDEX_VERSION: u32 = 1;
 
-/// `threads/<id>/checkpoints/index.json`: a cache of the thread's refs (rebuilt from them).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadIndex {
@@ -114,16 +98,13 @@ struct ThreadIndex {
 struct IndexTurn {
     turn: u32,
     run_id: Option<RunId>,
-    /// `ready`, `missing`, `error` (v1 checkpoint status).
     status: String,
     commit: Option<String>,
     captured_at: String,
     /// When the run's turn was reserved (its run order; refs alone carry only commit times).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reserved_at: Option<String>,
-    /// The turn whose checkpoint is the folder this run started from (the previous run's own
-    /// checkpoint, or a baseline taken at its start); `None`: unknown, so the turn has no list
-    /// (final review r5). Also a `GOAT-Start-Turn` trailer on the run's checkpoint.
+    /// `GOAT-Start-Turn` identifies the predecessor or fresh baseline. Unknown starts have no list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,14 +118,12 @@ struct IndexTurn {
     local_commits: Option<commit_cache::TurnCommits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     totals: Option<CheckpointFileTotals>,
-    /// Classified failure reason when `status == "error"` (e.g. `disk_pressure`,
-    /// `permission_denied`, `missing_file`), surfaced in `DiffList.message` (#5532).
+    /// Stable capture failure token shown in `DiffList.message`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error_reason: Option<String>,
 }
 
-/// Classify a git/checkpoint failure message into a stable reason token so remote callers and UIs
-/// can explain why a checkpoint could not be captured or loaded (#5532).
+/// Map Git and checkpoint failures to stable client-facing tokens.
 pub(crate) fn classify_checkpoint_error(detail: &str) -> &'static str {
     let lower = detail.to_ascii_lowercase();
     if lower.contains("no space left")
@@ -240,8 +219,7 @@ impl ThreadIndex {
     }
 }
 
-/// An entry's place in run order: when its run's turn was reserved, else when its checkpoint was
-/// committed (milliseconds since the epoch; 0 when unknown).
+/// Reservation time or commit time in Unix milliseconds, zero if unknown.
 fn run_order(entry: &IndexTurn) -> i64 {
     let at = entry.reserved_at.as_deref().unwrap_or(&entry.captured_at);
     chrono::DateTime::parse_from_rfc3339(at)
@@ -284,15 +262,12 @@ fn valid_relative_git_path(path: &str) -> bool {
             .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
-/// Why a file in a thread's `checkpoints` folder (index, revert markers) was not written.
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointWriteError {
-    /// The thread folder is gone (the store deleted the thread): nothing was written and the
-    /// folder was not made again.
+    /// The thread disappeared and must never be recreated by a write.
     #[error("the thread folder is gone")]
     ThreadGone,
-    /// The thread store refused the write (goat2_win_store_write_gate): a read-only data folder,
-    /// or the thread's hot log could not be checked. Nothing was written.
+    /// Store read-only or hot log identity unverified. No write ran.
     #[error("the thread store refused the write")]
     Refused,
     #[error("checkpoint write i/o: {0}")]
@@ -329,22 +304,15 @@ type LiveInflightOutcome = Option<Result<String, ()>>;
 type LiveInflightRx = tokio::sync::watch::Receiver<LiveInflightOutcome>;
 type LiveInflightTx = tokio::sync::watch::Sender<LiveInflightOutcome>;
 
-/// The workspace claim a file restore holds while it rewrites a folder (GOAT 1 #3703): the host
-/// wires the worktree lease's restore hold here (`worktree::lease::try_restore`), so runs in the
-/// folder or inside it, removals and other restores are kept out, and a restore does not start
-/// while one of them is there. `Err` is a sentence for the person; dropping the box releases it.
+/// Exclusive worktree lease against overlapping runs, removals and restores until drop.
+/// Return a user-facing explanation on refusal.
 pub type FolderClaim =
     Arc<dyn Fn(&Path) -> Result<Box<dyn std::any::Any + Send>, String> + Send + Sync>;
 
-/// The thread store's write gate (`Store::with_thread_write_gate`, goat2_win_store_write_gate
-/// decision 2): runs the write while the thread store holds the thread's lock and its hot log
-/// passed the append's identity check, and answers false (without running it) when the store
-/// refused. The host wires it at start; unset (unit tests) writes run ungated.
+/// Write under the store's thread lock after verifying hot-log identity. False skips the write.
 pub type ThreadWriteGate = Arc<dyn Fn(&ThreadId, &mut dyn FnMut()) -> bool + Send + Sync>;
 
-/// Whether the host that owns this service still has its thread store (the host wires a weak
-/// store probe at start). A seal checks it before each side effect, so a seal that outlives its
-/// host never touches a work tree, ref or index a later host owns.
+/// Check the weak store probe before each seal side effect to protect a successor host.
 pub type HostAlive = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// How long [CheckpointService::shutdown] waits for end-of-run seals before it stops them.
@@ -352,7 +320,6 @@ pub const SEAL_SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 /// How long a stopped seal task gets to end after the stop (it ends at its next await).
 const SEAL_STOP_WAIT: Duration = Duration::from_secs(2);
 
-/// The checkpoint service: one per host.
 pub struct CheckpointService {
     data_dir: PathBuf,
     locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
@@ -363,69 +330,45 @@ pub struct CheckpointService {
     pending: Mutex<HashMap<ThreadId, Pending>>,
     /// One writer at a time per thread index file (read, change, save).
     index_locks: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
-    /// Folders seen not to be git work trees: their runs reserve no turn (no index file appears in
-    /// the threads of a bot folder).
+    /// Runs in known non-repositories skip turn reservation.
     not_repositories: Mutex<std::collections::HashSet<PathBuf>>,
     /// Bumped whenever a restore rewrote a folder: a list read that saw it move reads again.
     restore_seq: std::sync::atomic::AtomicU64,
-    /// How many seals of each thread ended: a list of that thread that saw it move reads again
-    /// (review r2). A neighbour's seal changes nothing a thread's list shows.
+    /// Retry lists only when their own thread's seal count changes.
     seals_ended: Mutex<HashMap<ThreadId, u64>>,
-    /// Commit pairs a list answered with, per thread, and the paths it listed (newest last).
     issued: Mutex<issued::IssuedRanges>,
-    /// v1 review.ts:48 (`patchReads`, 4 at once).
     patch_permits: tokio::sync::Semaphore,
-    /// v1's 5 s; tests shorten it only around a start they hold up on purpose.
     baseline_budget: std::sync::Mutex<Duration>,
-    /// Last live mid-turn snapshot per thread: (tree_oid, commit_oid) so unchanged polls keep `to`
-    /// stable and avoid needless patch refetches.
+    /// Reuse the commit for an unchanged tree to keep patch ranges stable.
     live_snapshots: Mutex<HashMap<ThreadId, (String, String)>>,
-    /// In-flight live mid-turn snapshot captures per thread so concurrent `vcs_diff` requests
-    /// coalesce onto one locked capture instead of racing git index writes.
+    /// Share one locked live capture per thread to avoid racing index writes.
     live_inflight: Mutex<HashMap<ThreadId, LiveInflightRx>>,
-    /// Identical lists of one run asked at the same time share one read (see [RunListKey]).
     run_lists: Coalescer<RunListKey, DiffList>,
-    /// How many of those reads run at once, for this machine's windows and for other machines. A read
-    /// holds its place to its end, also when its caller left, so asking and leaving again cannot pile
-    /// up git processes.
+    /// Keep local and peer permits until reads finish even if callers disconnect.
     run_list_places: Arc<tokio::sync::Semaphore>,
     peer_run_list_places: Arc<tokio::sync::Semaphore>,
     /// Taken by a viewer's read before it queues for a folder's lock (see viewer_lock.rs).
     viewer_turns: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
-    /// Baseline commit last restored onto disk per thread (cleared when a new turn starts or seals)
-    /// so post-restore `restore_safety` checks compare against the restored commit rather than a
-    /// newer turn checkpoint.
+    /// Use the last restored baseline for safety checks until a turn starts or seals.
     last_restored: Mutex<HashMap<ThreadId, String>>,
-    /// Canonical folders currently executing a `revert_checkpoint` restore; run starts wait on
-    /// these with no timeout budget so an engine never edits files concurrently with git restore
-    /// or `git clean -fd`.
+    /// Starts wait without timeout while overlapping restores rewrite or clean the folder.
     restoring: Mutex<HashMap<PathBuf, tokio::sync::watch::Receiver<bool>>>,
-    /// Folders whose run start (`before_run_with`: undo refs, baseline) is under way, each with a
-    /// flag set when it ends. A restore waits for every one that overlaps its folder (GOAT 1 #3703,
-    /// v1 `reserveTurnStart`). Locked only while `restoring` is held, never across an await.
-    /// Run starts under way by folder key; `None`: a folder that did not answer, which overlaps
-    /// every folder (fail closed).
+    /// Restores wait for overlapping starts. An unknown folder overlaps everything.
+    /// Lock only under `restoring` and never across an await.
     starting: Mutex<Vec<StartMark>>,
     next_start: std::sync::atomic::AtomicU64,
     /// Threads whose unreadable revert markers were already reported (one warning each).
     reverts_warned: Mutex<std::collections::HashSet<ThreadId>>,
-    /// Taken by a file restore for its whole rewrite (see [FolderClaim]); unset in unit tests.
     folder_claim: std::sync::OnceLock<FolderClaim>,
     /// The forge's pull requests linked to a thread, for the `pr` scope (unset: none linked).
     linked_pull_requests: std::sync::OnceLock<LinkedPullRequests>,
-    /// Every write into a thread's folder (`checkpoints/`) runs under it (see [ThreadWriteGate]).
     thread_gate: std::sync::OnceLock<ThreadWriteGate>,
-    /// See [HostAlive]; unset in unit tests (always alive).
     host_alive: std::sync::OnceLock<HostAlive>,
-    /// End-of-run seal tasks (each the follow-up task that owns its seal and the file lists),
-    /// paired with the shutdown latch so [Self::after_run] and [Self::shutdown] cannot race:
-    /// every seal released by `after_run` is seen and awaited by `shutdown`.
+    /// Register tasks under the shutdown latch so shutdown observes every released seal.
     seal_tasks: Mutex<SealTasks>,
-    /// Fast-path mirror of `seal_tasks.closing`: lets [Self::after_run] skip index writes once
-    /// shutdown started.
+    /// Mirror the shutdown latch to skip new index writes.
     closing: std::sync::atomic::AtomicBool,
-    /// Set when shutdown's wait ran out (and when it ends): seals stop before their next side
-    /// effect and are cancelled; thread-folder writes are refused.
+    /// Fence seal side effects and thread writes on shutdown timeout or completion.
     stopped: tokio::sync::watch::Sender<bool>,
     seal_shutdown_wait: Mutex<Duration>,
     /// Test-only barrier a seal awaits after taking its locks, before any side effect.
@@ -507,9 +450,7 @@ impl Drop for LiveInflightGuard<'_> {
     }
 }
 
-/// The folder's canonical path as a lock and overlap key (else its path as written), probed off
-/// the runtime workers and bounded (fs_gate, P0 2026-12-05: a folder that never answers must not
-/// park a worker at run start). `None` when the folder does not answer in time.
+/// Resolve off the runtime workers. A timeout gives `None`, other failures use the given path.
 async fn folder_key(cwd: &Path) -> Option<PathBuf> {
     let probe = cwd.to_path_buf();
     goat2_engine_api::fs_gate::probe(cwd, move || {
@@ -522,8 +463,7 @@ async fn folder_key(cwd: &Path) -> Option<PathBuf> {
 /// A run start under way: its id, its folder key (`None`: did not answer) and its end.
 type StartMark = (u64, Option<PathBuf>, tokio::sync::watch::Receiver<bool>);
 
-/// A key overlaps another unless both are known and neither holds the other (an unknown folder
-/// may be any folder).
+/// Unknown keys overlap everything. Known keys overlap at equality or containment.
 fn overlaps_key(a: Option<&Path>, b: Option<&Path>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => overlaps(a, b),
@@ -531,7 +471,6 @@ fn overlaps_key(a: Option<&Path>, b: Option<&Path>) -> bool {
     }
 }
 
-/// `a` and `b` are the same folder or one holds the other, by whole components.
 fn overlaps(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
@@ -571,7 +510,6 @@ impl Drop for RestoringGuard<'_> {
     }
 }
 
-/// A run's end capture whose seal has not finished.
 struct Pending {
     run_id: RunId,
     /// The folder it seals: as written, then resolved before the seal queues for the folder.
@@ -588,7 +526,6 @@ struct Sealed {
 /// The run before this one in the thread's durable log (`run.started` lines).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviousRun {
-    /// This is the thread's first run.
     None,
     Run(RunId),
     /// The log could not be read: no checkpoint is trusted as this run's start.
@@ -651,8 +588,7 @@ pub struct StartTask {
 }
 
 impl StartTask {
-    /// Waits until the start is marked under way in its folder (a restore that begins later waits
-    /// for this checkpoint to end), or until the task ended without marking it.
+    /// Wait until the start blocks later restores or exits without marking its folder.
     pub async fn marked(&mut self) {
         if let Some(marked) = self.marked.as_mut() {
             let _ = marked.await;
@@ -701,27 +637,49 @@ fn capture_to_git(e: CaptureError) -> GitError {
     }
 }
 
-/// The index from the thread's refs: turn numbers, commits and the run trailer.
-async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
-    let prefix = format!("{}/turn/", thread_refs_prefix(thread.as_str()));
+/// Revert-related refs present under a thread's checkpoint ref prefix.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ThreadRevertRefs {
+    pub(super) undo: Option<String>,
+    pub(super) restored: bool,
+    pub(super) redo: bool,
+}
+
+impl ThreadRevertRefs {
+    pub(super) fn is_empty(&self) -> bool {
+        self.undo.is_none() && !self.restored && !self.redo
+    }
+}
+
+/// The index and any revert-related refs from the thread's checkpoint ref prefix in one git call.
+async fn rebuild_index_and_reverts(
+    thread: &ThreadId,
+    cwd: &Path,
+) -> (ThreadIndex, ThreadRevertRefs) {
+    let base = thread_refs_prefix(thread.as_str());
+    let turn_prefix = format!("{base}/turn/");
+    let undo_name = format!("{base}/undo");
+    let restored_name = format!("{base}/restored");
+    let redo_name = format!("{base}/redo");
     let mut index = ThreadIndex {
         v: INDEX_VERSION,
         turns: Vec::new(),
     };
+    let mut reverts = ThreadRevertRefs::default();
     let Ok(out) = Git::new(
         cwd,
         [
             "for-each-ref".to_owned(),
             "--format=%(refname)%00%(objectname)%00%(committerdate:iso-strict)%00%(contents)%00%00"
                 .to_owned(),
-            prefix.clone(),
+            base,
         ],
     )
     .max_output(CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, git::Overflow::Truncate)
     .run()
     .await
     else {
-        return index;
+        return (index, reverts);
     };
     let text = out.text();
     for record in text.split("\0\0") {
@@ -732,8 +690,22 @@ async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
         else {
             continue;
         };
+        if name == undo_name {
+            if !commit.is_empty() {
+                reverts.undo = Some(commit.to_owned());
+            }
+            continue;
+        }
+        if name == restored_name {
+            reverts.restored = true;
+            continue;
+        }
+        if name == redo_name {
+            reverts.redo = true;
+            continue;
+        }
         let Some(turn) = name
-            .strip_prefix(&prefix)
+            .strip_prefix(&turn_prefix)
             .and_then(|n| n.parse::<u32>().ok())
         else {
             continue;
@@ -764,5 +736,11 @@ async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
             error_reason: None,
         });
     }
-    index
+    (index, reverts)
+}
+
+/// The index from the thread's refs: turn numbers, commits and the run trailer.
+#[cfg(test)]
+async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
+    rebuild_index_and_reverts(thread, cwd).await.0
 }

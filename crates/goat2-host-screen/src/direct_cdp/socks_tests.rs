@@ -1,6 +1,19 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+fn proxy_config(allow_loopback: bool, lookup: Option<Arc<Lookup>>) -> ProxyConfig {
+    ProxyConfig {
+        allow_loopback,
+        authorize_loopback: None,
+        policy: Arc::new(|| AgentPolicy {
+            agent_access: true,
+            blocked_hosts: vec![],
+            capture_redaction: None,
+        }),
+        lookup,
+    }
+}
+
 async fn connect(proxy: SocketAddr, host: &str, port: u16) -> (TcpStream, u8) {
     let mut s = TcpStream::connect(proxy).await.unwrap();
     s.write_all(&[5, 1, 0]).await.unwrap();
@@ -74,18 +87,9 @@ async fn proxy_refuses_blocked_dns() {
     let lookup: Arc<Lookup> = Arc::new(|_, p| {
         Box::pin(async move { Ok(vec![SocketAddr::new("10.0.0.1".parse().unwrap(), p)]) })
     });
-    let proxy = EgressProxy::start(ProxyConfig {
-        allow_loopback: true,
-        authorize_loopback: None,
-        policy: Arc::new(|| AgentPolicy {
-            agent_access: true,
-            blocked_hosts: vec![],
-            capture_redaction: None,
-        }),
-        lookup: Some(lookup),
-    })
-    .await
-    .unwrap();
+    let proxy = EgressProxy::start(proxy_config(true, Some(lookup)))
+        .await
+        .unwrap();
     let (_, code) = connect(proxy.addr, "example.org", 80).await;
     assert_eq!(code, 2);
     proxy.close().await;
@@ -93,18 +97,7 @@ async fn proxy_refuses_blocked_dns() {
 
 #[tokio::test]
 async fn drop_stops_listener_and_connections() {
-    let proxy = EgressProxy::start(ProxyConfig {
-        allow_loopback: true,
-        authorize_loopback: None,
-        policy: Arc::new(|| AgentPolicy {
-            agent_access: true,
-            blocked_hosts: vec![],
-            capture_redaction: None,
-        }),
-        lookup: None,
-    })
-    .await
-    .unwrap();
+    let proxy = EgressProxy::start(proxy_config(true, None)).await.unwrap();
     let addr = proxy.addr;
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(&[5, 1, 0]).await.unwrap();
@@ -135,18 +128,7 @@ async fn drop_stops_listener_and_connections() {
 
 #[tokio::test]
 async fn rejects_unsupported_socks_requests() {
-    let proxy = EgressProxy::start(ProxyConfig {
-        allow_loopback: false,
-        authorize_loopback: None,
-        policy: Arc::new(|| AgentPolicy {
-            agent_access: true,
-            blocked_hosts: vec![],
-            capture_redaction: None,
-        }),
-        lookup: None,
-    })
-    .await
-    .unwrap();
+    let proxy = EgressProxy::start(proxy_config(false, None)).await.unwrap();
     for (req, expected) in [([5, 2, 0, 1], 7), ([5, 1, 0, 9], 8)] {
         let mut s = TcpStream::connect(proxy.addr).await.unwrap();
         s.write_all(&[5, 1, 0]).await.unwrap();
@@ -174,12 +156,7 @@ async fn a_loopback_connection_waits_for_its_own_grant_and_no_other() {
             seen.notify_one();
             asked_port == port && flag.load(Ordering::SeqCst)
         })),
-        policy: Arc::new(|| AgentPolicy {
-            agent_access: true,
-            blocked_hosts: vec![],
-            capture_redaction: None,
-        }),
-        lookup: None,
+        ..proxy_config(true, None)
     })
     .await
     .unwrap();

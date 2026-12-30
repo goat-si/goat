@@ -86,6 +86,9 @@ impl CdpTransport for ScriptedTransport {
             "Page.getLayoutMetrics" => {
                 json!({"cssLayoutViewport": {"clientWidth": 1280, "clientHeight": 720}})
             }
+            "Page.getNavigationHistory" => json!({"currentIndex": 1, "entries": [
+                {"id": 1, "url": "https://bank.test/"}, {"id": 2, "url": "https://shop.test/"}
+            ]}),
             _ => json!({}),
         })
     }
@@ -132,7 +135,10 @@ async fn external_tab() -> (Arc<ScriptedTransport>, Arc<Browser>, DirectCdpTabPo
         transport.clone(),
         Arc::new(HeadlessChromiumLifecycle::new(transport.clone())),
         rx,
-        Arc::new(AgentPolicy::default),
+        Arc::new(|| AgentPolicy {
+            agent_access: true,
+            ..AgentPolicy::default()
+        }),
         false,
         "chrome".to_owned(),
         (8, 32),
@@ -165,6 +171,10 @@ fn updated(url: Option<&str>, title: &str, status: &str) -> TransportEvent {
         discarded: false,
         minimized: false,
     }
+}
+
+fn update_tab(browser: &Arc<Browser>, url: Option<&str>, title: &str, status: &str) {
+    handle_transport_event(browser, updated(url, title, status));
 }
 
 async fn run(port: &DirectCdpTabPort, op: &str, extra: Value) -> Value {
@@ -229,35 +239,25 @@ async fn tab_updates_invalidate_the_document_on_navigation_and_on_nothing_else()
 
     // Reload: same address, entering the loading state.
     let (doc, surface) = remember_document(&browser);
-    handle_transport_event(
-        &browser,
-        updated(Some("https://shop.test/"), "Shop", "loading"),
-    );
+    update_tab(&browser, Some("https://shop.test/"), "Shop", "loading");
     assert!(forgot_document(&browser));
     assert_eq!(generations(&browser), (doc + 1, surface + 1));
 
     // The same load goes on: a title arrives, then the page completes.
     remember_document(&browser);
-    handle_transport_event(
+    update_tab(&browser, Some("https://shop.test/"), "Shop!", "loading");
+    update_tab(&browser, Some("https://shop.test/"), "Shop!", "complete");
+    update_tab(
         &browser,
-        updated(Some("https://shop.test/"), "Shop!", "loading"),
-    );
-    handle_transport_event(
-        &browser,
-        updated(Some("https://shop.test/"), "Shop!", "complete"),
-    );
-    handle_transport_event(
-        &browser,
-        updated(Some("https://shop.test/#cart"), "Shop!", "complete"),
+        Some("https://shop.test/#cart"),
+        "Shop!",
+        "complete",
     );
     assert!(!forgot_document(&browser));
     assert_eq!(generations(&browser), (doc + 1, surface + 1));
 
     // A navigation whose loading update never came: the new address alone is enough.
-    handle_transport_event(
-        &browser,
-        updated(Some("https://shop.test/pay"), "Pay", "complete"),
-    );
+    update_tab(&browser, Some("https://shop.test/pay"), "Pay", "complete");
     assert!(forgot_document(&browser));
     assert_eq!(generations(&browser), (doc + 2, surface + 2));
 }
@@ -267,8 +267,8 @@ async fn a_loaded_background_tab_takes_input_but_blank_unloaded_and_minimized_on
     let (transport, browser, port) = external_tab().await;
     // After any navigation the tab is unpainted, and a background tab never reports a paint.
     let navigated = || {
-        handle_transport_event(&browser, updated(None, "Shop", "loading"));
-        handle_transport_event(&browser, updated(None, "Shop", "complete"));
+        update_tab(&browser, None, "Shop", "loading");
+        update_tab(&browser, None, "Shop", "complete");
     };
     navigated();
     assert_eq!(run(&port, "click", click()).await["kind"], "ok");
@@ -863,15 +863,55 @@ async fn a_screenshot_point_is_stale_after_the_tab_moved_on() {
     remember_document(&browser);
     assert_eq!(run(&port, "click", pixel.clone()).await["kind"], "ok");
     let sent = transport.sent("Input.dispatchMouseEvent");
-    handle_transport_event(
-        &browser,
-        updated(Some("https://shop.test/next"), "Next", "complete"),
-    );
+    update_tab(&browser, Some("https://shop.test/next"), "Next", "complete");
     assert_eq!(
         run(&port, "click", pixel).await["reason"],
         "stale_reference"
     );
     assert_eq!(transport.sent("Input.dispatchMouseEvent"), sent);
+}
+
+/// Only the host's own reading scripts, unchanged, are declared as anything but an act.
+#[tokio::test]
+async fn a_script_effect_is_declared_for_the_hosts_own_scripts_only() {
+    use super::script_effect::{Effect, effect_of, looking};
+    use super::scripts;
+    let call = |function: &str| {
+        let params = json!({"functionDeclaration": function});
+        effect_of("Runtime.callFunctionOn", &params)
+    };
+    let edited = format!("{} ", scripts::OBSERVE_FN);
+    for (function, effect) in [
+        (scripts::OBSERVE_FN, Effect::Read),
+        (scripts::PAGE_WITNESS_FN, Effect::Read),
+        (scripts::CENTER_BY_ID_FN, Effect::HitTest),
+        (super::ops_input::HOLDS_FOCUS_FN, Effect::Read),
+        (scripts::SET_VALUE_BY_ID_FN, Effect::Act),
+        (scripts::SELECT_OPTION_BY_ID_FN, Effect::Act),
+        (scripts::SELECT_TEXT_BY_ID_FN, Effect::Act),
+        (&edited, Effect::Act),
+        ("(function () { return document.title; })", Effect::Act),
+    ] {
+        assert_eq!(call(function), effect, "{function:.60}");
+    }
+    let observed = looking(async { call(scripts::OBSERVE_FN) }).await;
+    assert_eq!(observed, Effect::Observe);
+    let read = json!({"functionDeclaration": scripts::PAGE_WITNESS_FN});
+    assert_eq!(effect_of("Runtime.evaluate", &read), Effect::Act);
+}
+
+/// Back to an origin the person took away is refused like a navigation there.
+#[tokio::test]
+async fn history_never_leads_to_a_revoked_origin() {
+    let (transport, browser, port) = external_tab().await;
+    let session = browser.grant_session_for(THREAD).to_owned();
+    browser
+        .origin_grants
+        .revoke_origin(&session, "https://bank.test/")
+        .expect("revoked");
+    let back = run(&port, "history", json!({"direction": "back"})).await;
+    assert_eq!(back["reason"], "origin_grant_revoked", "{back}");
+    assert_eq!(transport.sent("Page.navigateToHistoryEntry"), 0);
 }
 
 /// Frames of another origin that share the page's process log on the page's own session.

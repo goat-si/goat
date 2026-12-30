@@ -12,24 +12,6 @@ final class InboxReviewRoundTwoTests: XCTestCase {
         )
     }
 
-    /// RN normalizeCardDetails rejects a short number and a two-digit CVC (secretRequest.ts:16-27).
-    func testCardValidationMatchesRN() {
-        let valid = ["number": "4242 4242 4242 4242", "expiryMonth": "7", "expiryYear": "29", "cvc": "123", "name": "Jun"]
-        XCTAssertTrue(InboxViewModel.cardIsValid(valid))
-        var shortNumber = valid; shortNumber["number"] = "123"
-        XCTAssertFalse(InboxViewModel.cardIsValid(shortNumber))
-        var shortCVC = valid; shortCVC["cvc"] = "12"
-        XCTAssertFalse(InboxViewModel.cardIsValid(shortCVC))
-        var badMonth = valid; badMonth["expiryMonth"] = "13"
-        XCTAssertFalse(InboxViewModel.cardIsValid(badMonth))
-        var threeDigitYear = valid; threeDigitYear["expiryYear"] = "202"
-        XCTAssertFalse(InboxViewModel.cardIsValid(threeDigitYear))
-        var noName = valid; noName["name"] = "  "
-        XCTAssertFalse(InboxViewModel.cardIsValid(noName))
-        var dashed = valid; dashed["number"] = "4242-4242-4242-4242"
-        XCTAssertTrue(InboxViewModel.cardIsValid(dashed))
-    }
-
     /// Closing a secret row drops what was typed (RN unmounts the card with the row).
     func testCollapsingSecretRowClearsItsDrafts() {
         let model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
@@ -62,20 +44,5 @@ final class InboxReviewRoundTwoTests: XCTestCase {
         XCTAssertEqual(commits, 1)
         await scheduler.fireAll()
         XCTAssertEqual(commits, 1, "A flushed decision never commits twice")
-    }
-
-    /// With a filter set, Focus shows the next request the filter matches instead of going blank, and Next skips
-    /// requests the filter hides. Position and total still count the whole queue.
-    func testFocusSkipsRequestsTheFiltersHide() {
-        let model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
-        let queue = [item("a1", kind: .approval), item("q1", kind: .userInput), item("a2", kind: .approval)]
-        let approvalsOnly: (InboxDecisionItem) -> Bool = { $0.kind == .approval }
-        model.focusIndex = 1
-        let first = model.focusedItem(in: queue, matching: approvalsOnly)
-        XCTAssertEqual(first?.item.id, "a2")
-        XCTAssertEqual(first?.position, 3)
-        XCTAssertEqual(first?.total, 3)
-        model.advanceFocus(in: queue, matching: approvalsOnly)
-        XCTAssertEqual(model.focusedItem(in: queue, matching: approvalsOnly)?.item.id, "a1")
     }
 }

@@ -1,5 +1,4 @@
-//! Raw-byte (`OsStrExt::as_bytes`) Unix path normalization, canonicalization, and protected-root
-//! validation so Linux Bubblewrap can pass raw `OsString` mount paths without `to_string_lossy()`.
+//! Validate Bubblewrap mount paths as raw Unix bytes to preserve non-UTF-8 names.
 
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
@@ -14,8 +13,7 @@ use crate::unix_paths::{
     candidate_home_dirs, is_symlink_loop_error, normalize_lexical_unix,
 };
 
-/// Lexically normalize a raw Unix byte path (collapsing redundant `/` and `.` segments) without
-/// lossy UTF-8 conversion.
+/// Collapse redundant `/` and `.` segments without decoding path bytes.
 pub(crate) fn normalize_lexical_unix_bytes(raw: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(raw.len().max(1));
     for seg in raw.split(|&b| b == b'/') {
@@ -136,8 +134,7 @@ fn reaches_protected_home_bytes(path: &[u8], home: &str) -> bool {
     })
 }
 
-/// Raw-byte Unix canonicalization with deepest-existing-ancestor and dangling-symlink resolution,
-/// preserving non-UTF-8 OS bytes with zero `to_string_lossy()`.
+/// Resolve dangling links and the deepest existing ancestor without decoding path bytes.
 #[cfg(unix)]
 pub(crate) fn canonicalize_unix_os_path(
     field: &'static str,

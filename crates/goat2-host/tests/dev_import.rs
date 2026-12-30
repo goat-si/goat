@@ -49,12 +49,89 @@ fn snapshot_tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
-fn populate_dev_source(
-    dev_dir: &Path,
-    repo_a: &Path,
-    repo_b: &Path,
-    missing_repo: &Path,
-) -> (String, String) {
+fn import_dirs(root: &Path) -> (PathBuf, PathBuf) {
+    let dev_dir = root.join(".goat2-dev");
+    let nightly_dir = root.join(".goat2");
+    std::fs::create_dir_all(&dev_dir).unwrap();
+    std::fs::create_dir_all(&nightly_dir).unwrap();
+    (dev_dir, nightly_dir)
+}
+
+fn write_settings(path: &Path, settings: HostSettings) {
+    std::fs::write(
+        path,
+        serde_json::to_vec(&HostSettingsFile {
+            version: HOST_SETTINGS_FILE_VERSION,
+            settings,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+fn write_projects(dir: &Path, projects: &ProjectsFile) {
+    std::fs::write(
+        dir.join("projects.json"),
+        serde_json::to_vec_pretty(projects).unwrap(),
+    )
+    .unwrap();
+}
+
+fn write_providers(dir: &Path, instances: &[ProviderInstance]) {
+    std::fs::write(
+        dir.join("provider-instances.json"),
+        serde_json::to_vec_pretty(instances).unwrap(),
+    )
+    .unwrap();
+}
+
+fn project(id: &str, title: &str, root: &Path, timestamp: &str) -> Project {
+    Project {
+        id: ProjectId::new(id),
+        title: ProjectText::parse(title).unwrap(),
+        has_custom_title: None,
+        workspace_root: ProjectText::parse(root.to_str().unwrap()).unwrap(),
+        repository_identity: None,
+        favicon_path: None,
+        project_icon: None,
+        default_model_selection: None,
+        default_thread_env_mode: None,
+        auto_pull: None,
+        repository_actions_enabled: None,
+        scripts: Vec::new(),
+        pinned_at: None,
+        member_roots: Vec::new(),
+        secrets: None,
+        created_at: timestamp.into(),
+        updated_at: timestamp.into(),
+        archived_at: None,
+        deleted_at: None,
+    }
+}
+
+fn provider(id: &str, driver: &str, name: Option<&str>) -> ProviderInstance {
+    ProviderInstance {
+        instance_id: id.into(),
+        driver: driver.into(),
+        enabled: true,
+        display_name: name.map(Into::into),
+        config: BTreeMap::new(),
+        environment: Vec::new(),
+        sign_in_environment: Vec::new(),
+        auto_enabled: None,
+        own_data_home: false,
+        secret_config: Vec::new(),
+        acp_agent_id: None,
+    }
+}
+
+fn populate_dev_source(root: &Path, dev_dir: &Path, missing: &str) -> (String, String) {
+    let repo_a = &root.join("repo-a");
+    let repo_b = &root.join("repo-b");
+    let missing_repo = root.join(missing);
+    std::fs::create_dir_all(repo_a).unwrap();
+    std::fs::create_dir_all(repo_b).unwrap();
+
     // 1. settings.json (with an external MCP server carrying a secret slot that must be cleared)
     let mut settings = HostSettings {
         goat_bot_alerts: GoatBotAlerts::Off,
@@ -89,24 +166,13 @@ fn populate_dev_source(
 
     let instances = vec![
         ProviderInstance {
-            instance_id: "codex".into(),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: Some("My Codex".into()),
             config: BTreeMap::from([("launchArgs".into(), "--fast".into())]),
-            secret_config: vec![],
             environment: vec!["OPENAI_API_KEY".into()],
             sign_in_environment: vec!["OPENAI_API_KEY".into()],
-            auto_enabled: None,
-            own_data_home: false,
+            ..provider("codex", "codex", Some("My Codex"))
         },
         ProviderInstance {
-            instance_id: "codex-work".into(),
-            driver: "codex".into(),
-            acp_agent_id: None,
             enabled: false,
-            display_name: Some("Work Codex".into()),
             config: BTreeMap::from([
                 (
                     "shadowHomePath".into(),
@@ -114,35 +180,19 @@ fn populate_dev_source(
                 ),
                 ("binaryPath".into(), "/usr/local/bin/codex".into()),
             ]),
-            secret_config: vec![],
-            environment: vec![],
-            sign_in_environment: vec![],
-            auto_enabled: None,
-            own_data_home: false,
+            ..provider("codex-work", "codex", Some("Work Codex"))
         },
         ProviderInstance {
-            instance_id: "opencode".into(),
-            driver: "opencode".into(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: None,
             config: BTreeMap::from([
                 ("serverUrl".into(), "http://127.0.0.1:4096".into()),
                 // Defense-in-depth: even if a secret config key somehow appeared in config, strip it.
                 ("serverPassword".into(), "leaked-pw".into()),
             ]),
             secret_config: vec!["serverPassword".into()],
-            environment: vec![],
-            sign_in_environment: vec![],
-            auto_enabled: None,
-            own_data_home: false,
+            ..provider("opencode", "opencode", None)
         },
     ];
-    std::fs::write(
-        dev_dir.join("provider-instances.json"),
-        serde_json::to_vec_pretty(&instances).unwrap(),
-    )
-    .unwrap();
+    write_providers(dev_dir, &instances);
     std::fs::write(
         dev_dir.join("provider-secrets.json"),
         r#"{"codex":{"OPENAI_API_KEY":"sk-live-never-copy"}}"#,
@@ -170,132 +220,43 @@ fn populate_dev_source(
 
     let old_id_a = "project_dev_old_a".to_owned();
     let old_id_b = "project_dev_old_b".to_owned();
+    let dev_project = |id: &str, title: &str, root: &Path, timestamp: &str| Project {
+        favicon_path: Some(
+            ProjectText::parse(dev_dir.join("favicons/a.png").to_str().unwrap()).unwrap(),
+        ),
+        ..project(id, title, root, timestamp)
+    };
     let projects_file = ProjectsFile {
         version: PROJECTS_FILE_VERSION,
         projects: vec![
             Project {
-                id: ProjectId::new(old_id_a.clone()),
-                title: ProjectText::parse("Repo Alpha").unwrap(),
                 has_custom_title: Some(true),
-                workspace_root: ProjectText::parse(repo_a.to_str().unwrap()).unwrap(),
-                repository_identity: None,
-                favicon_path: Some(
-                    ProjectText::parse(dev_dir.join("favicons/a.png").to_str().unwrap()).unwrap(),
-                ),
-                project_icon: None,
-                default_model_selection: None,
-                default_thread_env_mode: None,
                 auto_pull: Some(true),
-                repository_actions_enabled: None,
                 scripts: vec![setup_script],
                 pinned_at: Some("2026-12-01T00:00:00Z".into()),
-                archived_at: None,
-                member_roots: Vec::new(),
-                secrets: None,
-                created_at: "2026-12-01T00:00:00Z".into(),
-                updated_at: "2026-12-01T00:00:00Z".into(),
-                deleted_at: None,
+                ..dev_project(&old_id_a, "Repo Alpha", repo_a, "2026-12-01T00:00:00Z")
             },
+            dev_project(&old_id_b, "Repo Beta", repo_b, "2026-12-02T00:00:00Z"),
+            dev_project(
+                "project_missing",
+                "Vanished",
+                &missing_repo,
+                "2026-12-02T01:00:00Z",
+            ),
+            dev_project(
+                "project_dev_internal",
+                "Dev Managed",
+                &dev_internal_proj,
+                "2026-12-02T02:00:00Z",
+            ),
             Project {
-                id: ProjectId::new(old_id_b.clone()),
-                title: ProjectText::parse("Repo Beta").unwrap(),
-                has_custom_title: None,
-                workspace_root: ProjectText::parse(repo_b.to_str().unwrap()).unwrap(),
-                repository_identity: None,
-                favicon_path: Some(
-                    ProjectText::parse(dev_dir.join("favicons/a.png").to_str().unwrap()).unwrap(),
-                ),
-                project_icon: None,
-                default_model_selection: None,
-                default_thread_env_mode: None,
-                auto_pull: None,
-                repository_actions_enabled: None,
-                scripts: vec![],
-                pinned_at: None,
-                archived_at: None,
-                member_roots: Vec::new(),
-                secrets: None,
-                created_at: "2026-12-02T00:00:00Z".into(),
-                updated_at: "2026-12-02T00:00:00Z".into(),
-                deleted_at: None,
-            },
-            Project {
-                id: ProjectId::new("project_missing"),
-                title: ProjectText::parse("Vanished").unwrap(),
-                has_custom_title: None,
-                workspace_root: ProjectText::parse(missing_repo.to_str().unwrap()).unwrap(),
-                repository_identity: None,
-                favicon_path: Some(
-                    ProjectText::parse(dev_dir.join("favicons/a.png").to_str().unwrap()).unwrap(),
-                ),
-                project_icon: None,
-                default_model_selection: None,
-                default_thread_env_mode: None,
-                auto_pull: None,
-                repository_actions_enabled: None,
-                scripts: vec![],
-                pinned_at: None,
-                archived_at: None,
-                member_roots: Vec::new(),
-                secrets: None,
-                created_at: "2026-12-02T01:00:00Z".into(),
-                updated_at: "2026-12-02T01:00:00Z".into(),
-                deleted_at: None,
-            },
-            Project {
-                id: ProjectId::new("project_dev_internal"),
-                title: ProjectText::parse("Dev Managed").unwrap(),
-                has_custom_title: None,
-                workspace_root: ProjectText::parse(dev_internal_proj.to_str().unwrap()).unwrap(),
-                repository_identity: None,
-                favicon_path: Some(
-                    ProjectText::parse(dev_dir.join("favicons/a.png").to_str().unwrap()).unwrap(),
-                ),
-                project_icon: None,
-                default_model_selection: None,
-                default_thread_env_mode: None,
-                auto_pull: None,
-                repository_actions_enabled: None,
-                scripts: vec![],
-                pinned_at: None,
-                archived_at: None,
-                member_roots: Vec::new(),
-                secrets: None,
-                created_at: "2026-12-02T02:00:00Z".into(),
-                updated_at: "2026-12-02T02:00:00Z".into(),
-                deleted_at: None,
-            },
-            Project {
-                id: ProjectId::new("project_deleted"),
-                title: ProjectText::parse("Deleted").unwrap(),
-                has_custom_title: None,
-                workspace_root: ProjectText::parse(repo_b.to_str().unwrap()).unwrap(),
-                repository_identity: None,
-                favicon_path: Some(
-                    ProjectText::parse(dev_dir.join("favicons/a.png").to_str().unwrap()).unwrap(),
-                ),
-                project_icon: None,
-                default_model_selection: None,
-                default_thread_env_mode: None,
-                auto_pull: None,
-                repository_actions_enabled: None,
-                scripts: vec![],
-                pinned_at: None,
-                archived_at: None,
-                member_roots: Vec::new(),
-                secrets: None,
-                created_at: "2026-12-02T03:00:00Z".into(),
-                updated_at: "2026-12-02T03:00:00Z".into(),
                 deleted_at: Some("2026-12-02T04:00:00Z".into()),
+                ..dev_project("project_deleted", "Deleted", repo_b, "2026-12-02T03:00:00Z")
             },
         ],
         receipts: vec![],
     };
-    std::fs::write(
-        dev_dir.join("projects.json"),
-        serde_json::to_vec_pretty(&projects_file).unwrap(),
-    )
-    .unwrap();
+    write_projects(dev_dir, &projects_file);
 
     // 4. approved-setup-scripts.json (1 external project approval + 1 Dev-internal that must be excluded)
     let mut approved = ApprovedScriptDigests::new();
@@ -342,6 +303,9 @@ fn populate_dev_source(
     (old_id_a, old_id_b)
 }
 
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
 struct TestWsHost {
     host: Host,
     url: String,
@@ -349,6 +313,30 @@ struct TestWsHost {
 }
 
 impl TestWsHost {
+    async fn connect(&self) -> Socket {
+        tokio_tungstenite::connect_async(&self.url).await.unwrap().0
+    }
+
+    #[track_caller]
+    fn assert_import_available_without_prompt(&self) {
+        assert_eq!(
+            self.host.dev_import_status(),
+            Some(DevImportStatus {
+                available: true,
+                offer_prompt: false,
+            })
+        );
+    }
+
+    async fn import_one_approval(&self) {
+        let first = self.host.import_from_dev().await.unwrap();
+        assert_eq!(
+            first.approved_setup_scripts,
+            DevImportSectionStatus::Imported
+        );
+        assert_eq!(first.approved_setup_scripts_imported, 1);
+    }
+
     async fn stop(self) {
         self.server.abort();
         let _ = self.server.await;
@@ -384,23 +372,33 @@ async fn start_ws_host(target_dir: &Path, dev_dir: Option<&Path>) -> TestWsHost 
     }
 }
 
-async fn next_json(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-) -> Value {
+async fn subscribe(ws: &mut Socket, kind: &str, sub_id: &str, frame: &str) -> Value {
+    ws.send(Message::Text(
+        json!({"type":kind, "subId":sub_id}).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    wait_for_type(ws, frame).await
+}
+
+async fn send_command(ws: &mut Socket, kind: &str, req_id: &str, client_request_id: &str) {
+    ws.send(Message::Text(
+        json!({"type": kind, "reqId": req_id, "clientRequestId": client_request_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+}
+
+async fn next_json(ws: &mut Socket) -> Value {
     next_json_until(ws, tokio::time::Instant::now() + Duration::from_secs(5))
         .await
         .expect("ws frame timeout")
 }
 
 /// The next JSON frame, or None once `deadline` passes.
-async fn next_json_until(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-    deadline: tokio::time::Instant,
-) -> Option<Value> {
+async fn next_json_until(ws: &mut Socket, deadline: tokio::time::Instant) -> Option<Value> {
     let msg = tokio::time::timeout_at(deadline, ws.next())
         .await
         .ok()?
@@ -412,12 +410,7 @@ async fn next_json_until(
     Some(serde_json::from_str(&text).unwrap())
 }
 
-async fn wait_for_type(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-    want: &str,
-) -> Value {
+async fn wait_for_type(ws: &mut Socket, want: &str) -> Value {
     loop {
         let v = next_json(ws).await;
         if v.get("type").and_then(Value::as_str) == Some(want) {
@@ -433,9 +426,7 @@ async fn wait_for_type(
 /// a stale snapshot (ci:full 48982395043). The command wakes the feed after it commits, so a settled
 /// frame always follows.
 async fn wait_for_reply_and_status_where(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
+    ws: &mut Socket,
     settled: impl Fn(&Value) -> bool,
 ) -> (Value, Value) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -477,33 +468,16 @@ fn queue_status_tick(host: &Host) {
 #[tokio::test]
 async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secrets() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
     let repo_a = root.path().join("repo-a");
-    let repo_b = root.path().join("repo-b");
-    let missing_repo = root.path().join("does-not-exist");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
-    std::fs::create_dir_all(&repo_a).unwrap();
-    std::fs::create_dir_all(&repo_b).unwrap();
-
-    let (old_id_a, old_id_b) = populate_dev_source(&dev_dir, &repo_a, &repo_b, &missing_repo);
+    let (old_id_a, old_id_b) = populate_dev_source(root.path(), &dev_dir, "does-not-exist");
     let dev_before = snapshot_tree(&dev_dir);
 
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
-    let (mut ws, _) = tokio_tungstenite::connect_async(&running.url)
-        .await
-        .unwrap();
+    let mut ws = running.connect().await;
 
     // 1. Subscribe to host_status: fresh Nightly sees available=true, offerPrompt=true.
-    ws.send(Message::Text(
-        json!({"type": "subscribe_host_status", "subId": "hs"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
-    let initial_status = wait_for_type(&mut ws, "host_status").await;
+    let initial_status = subscribe(&mut ws, "subscribe_host_status", "hs", "host_status").await;
     assert_eq!(
         initial_status["devImport"],
         json!({"available": true, "offerPrompt": true})
@@ -511,13 +485,7 @@ async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secre
 
     // 2. Run person-only import_from_dev command over local WS.
     queue_status_tick(&running.host);
-    ws.send(Message::Text(
-        json!({"type": "import_from_dev", "reqId": "imp-1", "clientRequestId": "cid-imp-1"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_command(&mut ws, "import_from_dev", "imp-1", "cid-imp-1").await;
     let (reply, updated_status) =
         wait_for_reply_and_status_where(&mut ws, |s| s["devImport"]["offerPrompt"] == false).await;
     assert_eq!(reply["reqId"], "imp-1");
@@ -558,14 +526,7 @@ async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secre
         }
         other => panic!("unexpected mcp server: {other:?}"),
     }
-    ws.send(Message::Text(
-        json!({"type": "subscribe_settings", "subId": "sub-s"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
-    let settings_frame = wait_for_type(&mut ws, "settings").await;
+    let settings_frame = subscribe(&mut ws, "subscribe_settings", "sub-s", "settings").await;
     assert_eq!(
         settings_frame["settings"]["threadTitleInstructions"],
         "Keep titles under 6 words"
@@ -576,10 +537,13 @@ async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secre
         &std::fs::read(nightly_dir.join("provider-instances.json")).unwrap(),
     )
     .unwrap();
-    let codex = imported_instances
-        .iter()
-        .find(|i| i.instance_id == "codex")
-        .unwrap();
+    let instance = |id: &str| {
+        imported_instances
+            .iter()
+            .find(|i| i.instance_id == id)
+            .unwrap()
+    };
+    let codex = instance("codex");
     assert_eq!(codex.display_name.as_deref(), Some("My Codex"));
     assert_eq!(
         codex.config.get("launchArgs").map(String::as_str),
@@ -588,10 +552,7 @@ async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secre
     assert!(codex.environment.is_empty());
     assert!(codex.sign_in_environment.is_empty());
 
-    let codex_work = imported_instances
-        .iter()
-        .find(|i| i.instance_id == "codex-work")
-        .unwrap();
+    let codex_work = instance("codex-work");
     assert!(!codex_work.enabled);
     assert_eq!(
         codex_work.config.get("binaryPath").map(String::as_str),
@@ -602,10 +563,7 @@ async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secre
         "Dev-internal shadowHomePath must be stripped"
     );
 
-    let opencode = imported_instances
-        .iter()
-        .find(|i| i.instance_id == "opencode")
-        .unwrap();
+    let opencode = instance("opencode");
     assert_eq!(
         opencode.config.get("serverUrl").map(String::as_str),
         Some("http://127.0.0.1:4096")
@@ -637,14 +595,7 @@ async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secre
     );
     assert_eq!(alpha.scripts.len(), 1);
     assert_eq!(alpha.scripts[0].command.as_str(), "pnpm install");
-    ws.send(Message::Text(
-        json!({"type": "subscribe_projects", "subId": "sub-p"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
-    let projects_frame = wait_for_type(&mut ws, "projects").await;
+    let projects_frame = subscribe(&mut ws, "subscribe_projects", "sub-p", "projects").await;
     assert_eq!(projects_frame["projects"].as_array().unwrap().len(), 2);
 
     // 7. Verify approved setup scripts imported for repo_a only.
@@ -679,13 +630,7 @@ async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secre
     );
 
     // 10. Running a second import later never overwrites any existing file.
-    ws.send(Message::Text(
-        json!({"type": "import_from_dev", "reqId": "imp-2", "clientRequestId": "cid-imp-2"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_command(&mut ws, "import_from_dev", "imp-2", "cid-imp-2").await;
     let reply2 = wait_for_type(&mut ws, "command_result").await;
     assert_eq!(reply2["ok"], true);
     let report2 = &reply2["value"]["devImport"];
@@ -699,29 +644,15 @@ async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secre
 
     // 11. Restarting host keeps offerPrompt=false.
     let restarted = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
-    assert_eq!(
-        restarted.host.dev_import_status(),
-        Some(DevImportStatus {
-            available: true,
-            offer_prompt: false,
-        })
-    );
+    restarted.assert_import_available_without_prompt();
     restarted.stop().await;
 }
 
 #[tokio::test]
 async fn partial_existing_files_are_never_overwritten_while_missing_ones_import() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
-    let repo_a = root.path().join("repo-a");
-    let repo_b = root.path().join("repo-b");
-    let missing = root.path().join("missing");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
-    std::fs::create_dir_all(&repo_a).unwrap();
-    std::fs::create_dir_all(&repo_b).unwrap();
-    populate_dev_source(&dev_dir, &repo_a, &repo_b, &missing);
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
+    populate_dev_source(root.path(), &dev_dir, "missing");
 
     // Simulate owner's Nightly where settings.json & provider-instances.json were copied by hand,
     // while projects.json & approved-setup-scripts.json are still absent.
@@ -738,13 +669,7 @@ async fn partial_existing_files_are_never_overwritten_while_missing_ones_import(
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
     // Target is NOT fresh (already has settings.json + provider-instances.json), so offerPrompt=false,
     // but available=true so Settings > General still offers the import.
-    assert_eq!(
-        running.host.dev_import_status(),
-        Some(DevImportStatus {
-            available: true,
-            offer_prompt: false,
-        })
-    );
+    running.assert_import_available_without_prompt();
 
     let report = running.host.import_from_dev().await.unwrap();
     assert_eq!(report.settings, DevImportSectionStatus::SkippedExisting);
@@ -778,38 +703,16 @@ async fn partial_existing_files_are_never_overwritten_while_missing_ones_import(
 #[tokio::test]
 async fn dismiss_persists_once_only_prompt_while_settings_import_remains_available() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
-    let repo_a = root.path().join("repo-a");
-    let repo_b = root.path().join("repo-b");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
-    std::fs::create_dir_all(&repo_a).unwrap();
-    std::fs::create_dir_all(&repo_b).unwrap();
-    populate_dev_source(&dev_dir, &repo_a, &repo_b, &root.path().join("missing"));
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
+    populate_dev_source(root.path(), &dev_dir, "missing");
 
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
-    let (mut ws, _) = tokio_tungstenite::connect_async(&running.url)
-        .await
-        .unwrap();
-    ws.send(Message::Text(
-        json!({"type": "subscribe_host_status", "subId": "hs"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
-    let s1 = wait_for_type(&mut ws, "host_status").await;
+    let mut ws = running.connect().await;
+    let s1 = subscribe(&mut ws, "subscribe_host_status", "hs", "host_status").await;
     assert_eq!(s1["devImport"]["offerPrompt"], true);
 
     queue_status_tick(&running.host);
-    ws.send(Message::Text(
-        json!({"type": "dismiss_dev_import_offer", "reqId": "d1", "clientRequestId": "cid-d1"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_command(&mut ws, "dismiss_dev_import_offer", "d1", "cid-d1").await;
     let (res, s2) =
         wait_for_reply_and_status_where(&mut ws, |s| s["devImport"]["offerPrompt"] == false).await;
     assert_eq!(res["ok"], true);
@@ -825,13 +728,7 @@ async fn dismiss_persists_once_only_prompt_while_settings_import_remains_availab
 
     // After restart, offerPrompt stays false, and importing later from Settings works.
     let restarted = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
-    assert_eq!(
-        restarted.host.dev_import_status(),
-        Some(DevImportStatus {
-            available: true,
-            offer_prompt: false,
-        })
-    );
+    restarted.assert_import_available_without_prompt();
     let report = restarted.host.import_from_dev().await.unwrap();
     assert_eq!(report.settings, DevImportSectionStatus::Imported);
     assert_eq!(report.projects_imported, 2);
@@ -841,19 +738,8 @@ async fn dismiss_persists_once_only_prompt_while_settings_import_remains_availab
 #[tokio::test]
 async fn dev_channel_host_and_missing_source_never_offer_import() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
-    std::fs::write(
-        dev_dir.join("settings.json"),
-        serde_json::to_vec(&HostSettingsFile {
-            version: HOST_SETTINGS_FILE_VERSION,
-            settings: HostSettings::default(),
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
+    write_settings(&dev_dir.join("settings.json"), HostSettings::default());
 
     // 1. A Dev host (`.goat2-dev`) never imports from Dev.
     let dev_host = start_ws_host(&dev_dir, Some(&dev_dir)).await;
@@ -873,20 +759,9 @@ async fn dev_channel_host_and_missing_source_never_offer_import() {
 #[tokio::test]
 async fn symlink_in_dev_source_is_rejected_fail_closed() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
     let outside = root.path().join("outside.json");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
-    std::fs::write(
-        &outside,
-        serde_json::to_vec(&HostSettingsFile {
-            version: HOST_SETTINGS_FILE_VERSION,
-            settings: HostSettings::default(),
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    write_settings(&outside, HostSettings::default());
     std::os::unix::fs::symlink(&outside, dev_dir.join("settings.json")).unwrap();
 
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
@@ -936,19 +811,8 @@ fn dev_import_allowed_for_owner_paired_device_and_absent_from_mcp_catalog() {
 #[tokio::test]
 async fn corrupt_later_source_file_writes_nothing_before_failing() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
-    std::fs::write(
-        dev_dir.join("settings.json"),
-        serde_json::to_vec(&HostSettingsFile {
-            version: HOST_SETTINGS_FILE_VERSION,
-            settings: HostSettings::default(),
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
+    write_settings(&dev_dir.join("settings.json"), HostSettings::default());
     // Corrupt approved-setup-scripts.json must abort import before settings.json is written.
     std::fs::write(
         dev_dir.join(APPROVED_SETUP_SCRIPTS_FILE),
@@ -969,15 +833,8 @@ async fn corrupt_later_source_file_writes_nothing_before_failing() {
 #[tokio::test]
 async fn empty_seeded_approvals_file_still_offers_and_imports_without_overwriting_nonempty() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
-    let repo_a = root.path().join("repo-a");
-    let repo_b = root.path().join("repo-b");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
-    std::fs::create_dir_all(&repo_a).unwrap();
-    std::fs::create_dir_all(&repo_b).unwrap();
-    populate_dev_source(&dev_dir, &repo_a, &repo_b, &root.path().join("missing"));
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
+    populate_dev_source(root.path(), &dev_dir, "missing");
 
     // Simulate real Host::start startup seeding: an empty approved-setup-scripts.json with 0 entries.
     goat2_host::worktree::setup_script::seed_existing_project_approvals_once(&nightly_dir, &[])
@@ -992,12 +849,7 @@ async fn empty_seeded_approvals_file_still_offers_and_imports_without_overwritin
         "empty startup-seeded approved-setup-scripts.json must not suppress first-run offer"
     );
 
-    let first = running.host.import_from_dev().await.unwrap();
-    assert_eq!(
-        first.approved_setup_scripts,
-        goat2_contracts::DevImportSectionStatus::Imported
-    );
-    assert_eq!(first.approved_setup_scripts_imported, 1);
+    running.import_one_approval().await;
 
     let after_first = std::fs::read(nightly_dir.join(APPROVED_SETUP_SCRIPTS_FILE)).unwrap();
     let second = running.host.import_from_dev().await.unwrap();
@@ -1015,23 +867,12 @@ async fn empty_seeded_approvals_file_still_offers_and_imports_without_overwritin
 #[tokio::test]
 async fn revoking_last_approved_setup_script_is_not_restored_by_repeat_import() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
     let repo_a = root.path().join("repo-a");
-    let repo_b = root.path().join("repo-b");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
-    std::fs::create_dir_all(&repo_a).unwrap();
-    std::fs::create_dir_all(&repo_b).unwrap();
-    populate_dev_source(&dev_dir, &repo_a, &repo_b, &root.path().join("missing"));
+    populate_dev_source(root.path(), &dev_dir, "missing");
 
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
-    let first = running.host.import_from_dev().await.unwrap();
-    assert_eq!(
-        first.approved_setup_scripts,
-        goat2_contracts::DevImportSectionStatus::Imported
-    );
-    assert_eq!(first.approved_setup_scripts_imported, 1);
+    running.import_one_approval().await;
 
     // Revoke the only approved script (leaving 0 entries in approved-setup-scripts.json).
     goat2_host::worktree::setup_script::sync_project_setup_script_approval(
@@ -1058,10 +899,7 @@ async fn revoking_last_approved_setup_script_is_not_restored_by_repeat_import() 
 #[tokio::test]
 async fn credential_bearing_mcp_configs_and_launch_args_are_omitted_and_empty_dev_offers_nothing() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
 
     // 1. A Dev dir containing only an empty startup-seeded approved-setup-scripts.json must not
     //    advertise an import offer.
@@ -1082,60 +920,42 @@ async fn credential_bearing_mcp_configs_and_launch_args_are_omitted_and_empty_de
             env: BTreeMap::from([("SECRET_TOKEN".into(), McpSecretSlot::default())]),
         },
     );
-    settings.mcp_servers.insert(
-        "leaky-stdio-flag".into(),
-        McpServerConfig::Stdio {
-            enabled: true,
-            command: "mcp-cli".into(),
-            args: vec!["--api-key=sk-live-do-not-copy".into()],
-            env: BTreeMap::new(),
-        },
-    );
-    settings.mcp_servers.insert(
-        "leaky-stdio-token".into(),
-        McpServerConfig::Stdio {
-            enabled: true,
-            command: "mcp-cli".into(),
-            args: vec!["--token".into(), "secret-val".into()],
-            env: BTreeMap::new(),
-        },
-    );
-    settings.mcp_servers.insert(
-        "leaky-stdio-attached-header".into(),
-        McpServerConfig::Stdio {
-            enabled: true,
-            command: "mcp-cli".into(),
-            args: vec!["-HAuthorization:Bearer secret".into()],
-            env: BTreeMap::new(),
-        },
-    );
-    settings.mcp_servers.insert(
-        "leaky-stdio-attached-user".into(),
-        McpServerConfig::Stdio {
-            enabled: true,
-            command: "mcp-cli".into(),
-            args: vec!["-ualice:supersecret".into()],
-            env: BTreeMap::new(),
-        },
-    );
-    settings.mcp_servers.insert(
-        "leaky-stdio-proxy-user".into(),
-        McpServerConfig::Stdio {
-            enabled: true,
-            command: "mcp-cli".into(),
-            args: vec!["--proxy-user".into(), "proxyuser:proxypass".into()],
-            env: BTreeMap::new(),
-        },
-    );
-    settings.mcp_servers.insert(
-        "leaky-stdio-proxy-short".into(),
-        McpServerConfig::Stdio {
-            enabled: true,
-            command: "mcp-cli".into(),
-            args: vec!["-Uproxyuser:proxypass".into()],
-            env: BTreeMap::new(),
-        },
-    );
+    for (name, args) in [
+        (
+            "leaky-stdio-flag",
+            vec!["--api-key=sk-live-do-not-copy".into()],
+        ),
+        (
+            "leaky-stdio-token",
+            vec!["--token".into(), "secret-val".into()],
+        ),
+        (
+            "leaky-stdio-attached-header",
+            vec!["-HAuthorization:Bearer secret".into()],
+        ),
+        (
+            "leaky-stdio-attached-user",
+            vec!["-ualice:supersecret".into()],
+        ),
+        (
+            "leaky-stdio-proxy-user",
+            vec!["--proxy-user".into(), "proxyuser:proxypass".into()],
+        ),
+        (
+            "leaky-stdio-proxy-short",
+            vec!["-Uproxyuser:proxypass".into()],
+        ),
+    ] {
+        settings.mcp_servers.insert(
+            name.into(),
+            McpServerConfig::Stdio {
+                enabled: true,
+                command: "mcp-cli".into(),
+                args,
+                env: BTreeMap::new(),
+            },
+        );
+    }
     settings.mcp_servers.insert(
         "leaky-stdio-proxy-bundled".into(),
         McpServerConfig::Stdio {
@@ -1176,59 +996,30 @@ async fn credential_bearing_mcp_configs_and_launch_args_are_omitted_and_empty_de
     .unwrap();
     let instances = vec![
         ProviderInstance {
-            instance_id: "codex".into(),
-            driver: "codex".into(),
-            enabled: true,
-            display_name: Some("Codex".into()),
             config: BTreeMap::from([(
                 "launchArgs".into(),
                 "--api-key=sk-live-launch-secret --fast".into(),
             )]),
-            environment: Vec::new(),
-            sign_in_environment: Vec::new(),
-            auto_enabled: None,
-            own_data_home: false,
-            secret_config: Vec::new(),
-            acp_agent_id: None,
+            ..provider("codex", "codex", Some("Codex"))
         },
         ProviderInstance {
-            instance_id: "acp-json-args".into(),
-            driver: "acp".into(),
-            enabled: true,
-            display_name: Some("ACP JSON".into()),
             config: BTreeMap::from([(
                 "commandArgs".into(),
                 r#"["serve","--token","secret-acp-token"]"#.into(),
             )]),
-            environment: Vec::new(),
-            sign_in_environment: Vec::new(),
-            auto_enabled: None,
-            own_data_home: false,
-            secret_config: Vec::new(),
             acp_agent_id: Some("custom-acp".into()),
+            ..provider("acp-json-args", "acp", Some("ACP JSON"))
         },
         ProviderInstance {
-            instance_id: "acp-cli-args".into(),
-            driver: "acp".into(),
-            enabled: true,
-            display_name: Some("ACP CLI".into()),
             config: BTreeMap::from([(
                 "commandArgs".into(),
                 "-HAuthorization:Bearer secret".into(),
             )]),
-            environment: Vec::new(),
-            sign_in_environment: Vec::new(),
-            auto_enabled: None,
-            own_data_home: false,
-            secret_config: Vec::new(),
             acp_agent_id: Some("custom-acp-2".into()),
+            ..provider("acp-cli-args", "acp", Some("ACP CLI"))
         },
     ];
-    std::fs::write(
-        dev_dir.join("provider-instances.json"),
-        serde_json::to_vec_pretty(&instances).unwrap(),
-    )
-    .unwrap();
+    write_providers(&dev_dir, &instances);
 
     // 3. On Unix, a hostile symlink at `<nightly>/dev-import-state.json.tmp` must never truncate
     //    Dev's `settings.json` during import/dismiss.
@@ -1250,66 +1041,24 @@ async fn credential_bearing_mcp_configs_and_launch_args_are_omitted_and_empty_de
 
     let imported_settings: HostSettingsFile =
         serde_json::from_slice(&std::fs::read(nightly_dir.join("settings.json")).unwrap()).unwrap();
-    assert!(
-        imported_settings
-            .settings
-            .mcp_servers
-            .contains_key("safe-stdio")
-    );
-    assert!(
-        imported_settings
-            .settings
-            .mcp_servers
-            .contains_key("safe-http")
-    );
-    assert!(
-        !imported_settings
-            .settings
-            .mcp_servers
-            .contains_key("leaky-stdio-flag")
-    );
-    assert!(
-        !imported_settings
-            .settings
-            .mcp_servers
-            .contains_key("leaky-stdio-token")
-    );
-    assert!(
-        !imported_settings
-            .settings
-            .mcp_servers
-            .contains_key("leaky-stdio-attached-header")
-    );
-    assert!(
-        !imported_settings
-            .settings
-            .mcp_servers
-            .contains_key("leaky-stdio-attached-user")
-    );
-    assert!(
-        !imported_settings
-            .settings
-            .mcp_servers
-            .contains_key("leaky-stdio-proxy-user")
-    );
-    assert!(
-        !imported_settings
-            .settings
-            .mcp_servers
-            .contains_key("leaky-stdio-proxy-short")
-    );
-    assert!(
-        !imported_settings
-            .settings
-            .mcp_servers
-            .contains_key("leaky-stdio-proxy-bundled")
-    );
-    assert!(
-        !imported_settings
-            .settings
-            .mcp_servers
-            .contains_key("leaky-http-query")
-    );
+    let servers = &imported_settings.settings.mcp_servers;
+    assert!(servers.contains_key("safe-stdio"));
+    assert!(servers.contains_key("safe-http"));
+    for name in [
+        "leaky-stdio-flag",
+        "leaky-stdio-token",
+        "leaky-stdio-attached-header",
+        "leaky-stdio-attached-user",
+        "leaky-stdio-proxy-user",
+        "leaky-stdio-proxy-short",
+        "leaky-stdio-proxy-bundled",
+        "leaky-http-query",
+    ] {
+        assert!(
+            !servers.contains_key(name),
+            "unexpected imported server {name}"
+        );
+    }
 
     let imported_providers: Vec<ProviderInstance> = serde_json::from_slice(
         &std::fs::read(nightly_dir.join("provider-instances.json")).unwrap(),
@@ -1360,11 +1109,8 @@ async fn credential_bearing_mcp_configs_and_launch_args_are_omitted_and_empty_de
 #[tokio::test]
 async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
     let shared_repo = root.path().join("shared-repo");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
     std::fs::create_dir_all(&shared_repo).unwrap();
 
     // 1. Create a real git repository with a >24h-old Dev fork snapshot ref.
@@ -1399,34 +1145,15 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
     // 2. Register the shared repo in Dev and record a saved Dev launch referencing that snapshot.
     let projects_file = ProjectsFile {
         version: PROJECTS_FILE_VERSION,
-        projects: vec![Project {
-            id: ProjectId::new("project_dev_shared"),
-            title: ProjectText::parse("Shared Repo").unwrap(),
-            has_custom_title: None,
-            workspace_root: ProjectText::parse(shared_repo.to_str().unwrap()).unwrap(),
-            repository_identity: None,
-            favicon_path: None,
-            project_icon: None,
-            default_model_selection: None,
-            default_thread_env_mode: None,
-            auto_pull: None,
-            repository_actions_enabled: None,
-            scripts: Vec::new(),
-            pinned_at: None,
-            member_roots: Vec::new(),
-            secrets: None,
-            created_at: "2026-12-01T00:00:00Z".into(),
-            updated_at: "2026-12-01T00:00:00Z".into(),
-            archived_at: None,
-            deleted_at: None,
-        }],
+        projects: vec![project(
+            "project_dev_shared",
+            "Shared Repo",
+            &shared_repo,
+            "2026-12-01T00:00:00Z",
+        )],
         receipts: Vec::new(),
     };
-    std::fs::write(
-        dev_dir.join("projects.json"),
-        serde_json::to_vec_pretty(&projects_file).unwrap(),
-    )
-    .unwrap();
+    write_projects(&dev_dir, &projects_file);
     goat2_host::worktree::wiring::save_launch(
         &dev_dir,
         &goat2_contracts::ThreadId::from("thr_dev_fork_1".to_owned()),
@@ -1461,11 +1188,7 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
 
     let other_dev_dir = root.path().join(".goat2-dev-other");
     std::fs::create_dir_all(&other_dev_dir).unwrap();
-    std::fs::write(
-        other_dev_dir.join("projects.json"),
-        serde_json::to_vec_pretty(&projects_file).unwrap(),
-    )
-    .unwrap();
+    write_projects(&other_dev_dir, &projects_file);
     let repeat_from_other = start_ws_host(&nightly_dir, Some(&other_dev_dir)).await;
     let repeat_report = repeat_from_other.host.import_from_dev().await.unwrap();
     assert_eq!(
@@ -1516,22 +1239,14 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
 #[tokio::test]
 async fn an_import_that_turns_memory_off_is_refused_when_its_revocation_cannot_be_recorded() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
-    std::fs::write(
-        dev_dir.join("settings.json"),
-        serde_json::to_vec(&HostSettingsFile {
-            version: HOST_SETTINGS_FILE_VERSION,
-            settings: HostSettings {
-                memory_enabled: false,
-                ..Default::default()
-            },
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
+    write_settings(
+        &dev_dir.join("settings.json"),
+        HostSettings {
+            memory_enabled: false,
+            ..Default::default()
+        },
+    );
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
     assert!(running.host.memory().is_enabled());
     // The revocation record cannot be replaced: a non-empty directory sits where it goes.
@@ -1558,35 +1273,19 @@ async fn an_import_that_turns_memory_off_is_refused_when_its_revocation_cannot_b
 #[tokio::test]
 async fn an_import_that_turns_memory_off_waits_for_admitted_memory_writes_or_is_refused() {
     let root = tempfile::tempdir().unwrap();
-    let dev_dir = root.path().join(".goat2-dev");
-    let nightly_dir = root.path().join(".goat2");
-    std::fs::create_dir_all(&dev_dir).unwrap();
-    std::fs::create_dir_all(&nightly_dir).unwrap();
-    std::fs::write(
-        dev_dir.join("settings.json"),
-        serde_json::to_vec(&HostSettingsFile {
-            version: HOST_SETTINGS_FILE_VERSION,
-            settings: HostSettings {
-                memory_enabled: false,
-                ..Default::default()
-            },
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    let (dev_dir, nightly_dir) = import_dirs(root.path());
+    write_settings(
+        &dev_dir.join("settings.json"),
+        HostSettings {
+            memory_enabled: false,
+            ..Default::default()
+        },
+    );
     let running = start_ws_host(&nightly_dir, Some(&dev_dir)).await;
-    let (mut ws, _) = tokio_tungstenite::connect_async(&running.url)
-        .await
-        .unwrap();
+    let mut ws = running.connect().await;
     // A provider write that carries memory is admitted and does not finish.
     let admitted = running.host.memory().send_fence_read().await;
-    ws.send(Message::Text(
-        json!({"type": "import_from_dev", "reqId": "fenced-1", "clientRequestId": "cid-fenced-1"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_command(&mut ws, "import_from_dev", "fenced-1", "cid-fenced-1").await;
     let reply = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let Some(Ok(Message::Text(text))) = ws.next().await else {

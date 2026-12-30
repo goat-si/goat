@@ -18,11 +18,7 @@ final class S8P11FloatingMenuTests: XCTestCase {
     }
 
     func testTheComposerDrawsItsMenusOutOfFlow() throws {
-        let source = try String(
-            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().appendingPathComponent("Sources/Features/Threads/Detail/ThreadComposerBarView.swift"),
-            encoding: .utf8
-        )
+        let source = try ComposerSourceScan.threadDetailFile("ThreadComposerBarView.swift")
         XCTAssertTrue(source.contains(".composerFloatingMenus"))
     }
 }

@@ -29,7 +29,6 @@ function fieldsEqual(a: unknown, b: unknown): boolean {
   return ka.every((key) => Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
 }
 
-/** React.memo equality for the timeline body. */
 export function timelineBodyPropsEqual(a: V1ThreadTimelineBodyProps, b: V1ThreadTimelineBodyProps): boolean {
   const ra = a as unknown as Record<string, unknown>;
   const rb = b as unknown as Record<string, unknown>;
@@ -38,7 +37,6 @@ export function timelineBodyPropsEqual(a: V1ThreadTimelineBodyProps, b: V1Thread
   return keys.every((key) => key in rb && (Object.is(ra[key], rb[key]) || (FIELD_COMPARED_PROPS.has(key) && fieldsEqual(ra[key], rb[key]))));
 }
 
-/** The body's props with stable callbacks, and the conversation-link context the wrapper provides. */
 export function useStableTimelineProps(props: V1ThreadTimelineProps): { body: V1ThreadTimelineBodyProps; conversationLinkContext: TimelineConversationLinkContextValue } {
   const latest = useLatestRef(props);
   const [trampolines] = useState(() => new Map<string, Callback>());

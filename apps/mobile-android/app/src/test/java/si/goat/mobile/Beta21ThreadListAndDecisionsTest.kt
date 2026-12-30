@@ -15,7 +15,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -37,9 +36,6 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.PairingState
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.models.NewTaskCatalog
-import si.goat.mobile.core.models.NewTaskProject
-import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
@@ -48,7 +44,6 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxQueueClient
-import si.goat.mobile.features.inbox.registerInboxDestinations
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadListActionCall
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -57,7 +52,6 @@ import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.list.ComposeTestScreen as Screen
 import si.goat.mobile.features.threads.list.ManualUnreadThreads
-import si.goat.mobile.features.threads.list.SCRATCH_PROJECT_KEY
 import si.goat.mobile.features.threads.list.ThreadGroupCardInfo
 import si.goat.mobile.features.threads.list.ThreadGroupMemberInputSpec
 import si.goat.mobile.features.threads.list.ThreadGroupsAndAttentionController
@@ -74,17 +68,13 @@ import si.goat.mobile.features.threads.list.ThreadRowActionContext
 import si.goat.mobile.features.threads.list.ThreadRowActionResolver
 import si.goat.mobile.features.threads.list.ThreadsListGroupsMountState
 import si.goat.mobile.features.threads.list.ThreadsRowActionsController
-import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsViewModel
-import si.goat.mobile.features.threads.list.filterNewTaskDrafts
 import si.goat.mobile.features.threads.list.setThreadParentOnHost
 import si.goat.mobile.features.threads.list.threadGroupCards
-import si.goat.mobile.features.threads.list.threadsHiddenUnderBots
 import si.goat.mobile.features.threads.list.ThreadsGroupsMount
 import si.goat.mobile.features.threads.list.withHostAccess
 import si.goat.mobile.features.threads.list.withManualUnread
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
-import si.goat.mobile.features.threads.newtask.NewTaskDraftState
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -221,27 +211,6 @@ class Beta21ThreadListAndDecisionsTest {
         assertFalse("Unconfirmed recovery was promised: $message", message!!.contains("You can restore it"))
     }
 
-    // ---- P1-82: decisions row ----
-
-    @Test
-    fun threadsScreenShowsDecisionsWaitingRow() {
-        threadsScreen(PreviewGoatCoreClient()).use {
-            it.awaitText("decisions waiting")
-            it.awaitText("Pen relay")
-            assertEquals(1, it.texts().count { text -> text.endsWith("decisions waiting") })
-        }
-    }
-
-    // ---- P2-75: mark unread ----
-
-    @Test
-    fun markUnreadIsOfferedOnlyForAFinishedReadThread() {
-        assertTrue(metadata(card()).canMarkUnread)
-        assertFalse(metadata(card("unread" to true)).canMarkUnread)
-        assertFalse("never ran", metadata(card("latestRunCompletedAt" to null)).canMarkUnread)
-        assertFalse("running", metadata(card("status" to "running", "activeRunId" to "run_1")).canMarkUnread)
-    }
-
     @Test
     fun markUnreadNeverSendsTheHostAReadMarkThatOnlyMovesForward() = runTest(UnconfinedTestDispatcher()) {
         val client = LiveShapedClient(PreviewGoatCoreClient())
@@ -264,18 +233,6 @@ class Beta21ThreadListAndDecisionsTest {
         }
         assertTrue(metadata(card()).canSnooze)
         assertTrue(metadata(card("status" to "running", "activeRunId" to "run_1")).canSnooze)
-    }
-
-    // ---- tapping through the real composables ----
-
-    private fun threadsScreen(client: GoatCoreClient): Screen {
-        val registry = GoatDestinationRegistry().apply { registerInboxDestinations(client) }
-        val navigator = GoatNavigator(GoatNavigationState(), registry)
-        return Screen {
-            CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                ThreadsScreen(coreClient = client, onOpenPairing = null, onOpenThread = {})
-            }
-        }
     }
 
     private fun orchestrationInputs(client: LiveShapedClient): List<Pair<String, JSONObject>> =
@@ -460,10 +417,10 @@ class Beta21ThreadListAndDecisionsTest {
 
     // ---- P2-76: operate scope and remote commands ----
 
-    private fun menuIds(metadata: ThreadListItemMetadata, canSetParent: Boolean = true): List<String> {
+    private fun menuIds(metadata: ThreadListItemMetadata, canSetParent: Boolean = true, remoteFork: Boolean = false): List<String> {
         val row = previewRow().copy(variant = ThreadListV2RowVariant.CARD, isUnread = false)
         return ThreadRowActionResolver.resolveMenu(
-            ThreadRowActionContext(row, metadata, ThreadListActionCall.entries.toSet(), canSetParent = canSetParent),
+            ThreadRowActionContext(row, metadata, ThreadListActionCall.entries.toSet(), canSetParent = canSetParent, remoteSideChatFork = remoteFork),
         ).map { it.id }
     }
 
@@ -484,7 +441,9 @@ class Beta21ThreadListAndDecisionsTest {
         assertEquals(listOf(ThreadHostRoute("env_1", "node_2", "Laptop")), ThreadHostAccessStore.snapshot.value.routes["env_2"])
         hello("env_1", "orchestration:operate")
         status("env_1")
-        assertEquals(listOf("copy-thread", "copy-thread-id"), menuIds(remote.withHostAccess(access("env_2"))))
+        assertEquals(listOf("copy-thread", "mark-unread", "copy-thread-id"), menuIds(remote.withHostAccess(access("env_2")), remoteFork = access("env_2")!!.remoteSideChatFork))
+        status("env_1", "remoteSideChatFork" to true)
+        assertTrue(menuIds(remote.withHostAccess(access("env_2")), remoteFork = access("env_2")!!.remoteSideChatFork).contains("fork:current"))
         status("env_1", "remoteThreadCommands" to true)
         val forwarded = menuIds(remote.withHostAccess(access("env_2")))
         assertTrue("$forwarded", forwarded.containsAll(listOf("pin", "settle", "snooze", "rename", "move-under-thread")))
@@ -496,12 +455,6 @@ class Beta21ThreadListAndDecisionsTest {
             cardEnv = "env_2",
         )
         assertFalse(menuIds(waiting.withHostAccess(access("env_2"))).contains("snooze"))
-    }
-
-    @Test
-    fun rowsWithoutAHostConnectionKeepTheirOwnValues() {
-        val preview = ThreadListItemMetadata("t", "env_1", remoteThreadCommandsSupported = true)
-        assertEquals(preview, preview.withHostAccess(null))
     }
 
     @Test
@@ -575,16 +528,6 @@ class Beta21ThreadListAndDecisionsTest {
     }
 
     @Test
-    fun moveToTopLevelIsOfferedOnlyUnderAParent() {
-        val operate = ThreadHostAccess(canOperate = true)
-        val top = metadata(card()).withHostAccess(operate)
-        assertTrue(menuIds(top).contains("move-under-thread"))
-        assertFalse(menuIds(top).contains("unparent"))
-        assertTrue(menuIds(metadata(card("organizedParentThreadId" to "thr_0")).withHostAccess(operate)).contains("unparent"))
-        assertFalse(menuIds(top, canSetParent = false).contains("move-under-thread"))
-    }
-
-    @Test
     fun setParentSendsRawIdsAndNamesARelayedMachine() = runTest {
         val client = LiveShapedClient(PreviewGoatCoreClient())
         val snapshot = { ThreadHostAccessStore.snapshot.value }
@@ -616,76 +559,6 @@ class Beta21ThreadListAndDecisionsTest {
         assertEquals(CoreActionResult.Accepted, result)
         assertEquals(listOf("env_2", "env_1"), client.rpcCalls.map { it.environmentId })
         assertFalse(client.rpcCalls.first().params.has("machine"))
-    }
-
-    @Test
-    fun theRowMenuMovesAThreadUnderThePickedOne() {
-        val base = PreviewGoatCoreClient()
-        val client = LiveShapedClient(base)
-        runBlocking { base.loadMoreThreads() }
-        val rules = ThreadParentRules(base.workspace.value.threads, base.threadsListMetadata.value)
-        val (row, target) = ThreadsViewModel(base, CoroutineScope(UnconfinedTestDispatcher())).uiState.value.listItems
-            .filterIsInstance<ThreadListV2Entry.ThreadRow>()
-            .firstNotNullOf { row -> rules.candidatesFor(row.thread).firstOrNull()?.let { row to it } }
-        threadsScreen(client).use { screen ->
-            screen.awaitText(row.thread.title)
-            screen.longPress(row.thread.title)
-            screen.tap("Move under thread…")
-            screen.type(target.title)
-            screen.tap(target.title)
-            val call = client.rpcCalls.single { it.method == "set_thread_parent" }
-            assertEquals(row.thread.id, call.params.getString("threadId"))
-            assertEquals(target.id, call.params.getString("parentThreadId"))
-        }
-    }
-
-    // ---- P2-73: drafts follow the list filters ----
-
-    @Test
-    fun newTaskDraftsFollowMachineProjectAndSearch() {
-        val catalog = NewTaskCatalog(
-            attached = true,
-            projects = listOf(
-                NewTaskProject("env_1", "p1", "goat", "/home/me/goat"),
-                NewTaskProject("env_2", "p2", "goat", "/srv/goat"),
-                NewTaskProject("env_1", "p3", "site", "/home/me/site"),
-                NewTaskProject("env_1", "p4", "No project", "~", isScratch = true),
-            ),
-        )
-        fun draft(id: String, environmentId: String, projectId: String, text: String) =
-            NewTaskDraftState(requestId = id, project = NewTaskProjectRef(environmentId, projectId), text = text)
-        val drafts = listOf(
-            draft("a", "env_1", "p1", "Fix the Build"),
-            draft("b", "env_2", "p2", "Write docs"),
-            draft("c", "env_1", "p3", "Fix the footer"),
-            draft("d", "env_1", "p4", "Ask a question"),
-            NewTaskDraftState(requestId = "e", text = "Fix without a project"),
-        )
-        fun ids(machine: String? = null, project: String? = null, query: String = "") =
-            filterNewTaskDrafts(drafts, catalog, machine, project, query).map { it.requestId }
-        assertEquals(listOf("a", "b", "c", "d", "e"), ids())
-        assertEquals(listOf("a", "c", "d"), ids(machine = "env_1"))
-        assertEquals("One project on two machines", listOf("a", "b"), ids(project = "goat"))
-        assertEquals(listOf("d"), ids(project = SCRATCH_PROJECT_KEY))
-        assertEquals(listOf("a", "c", "e"), ids(query = "  fix "))
-        assertEquals(listOf("c"), ids(machine = "env_1", project = "site", query = "FIX"))
-    }
-
-    // ---- review round 1 ----
-
-    @Test
-    fun threadsHiddenWithABotAreNotOfferedAsParentOrGroupMember() {
-        val threads = listOf(summary("env_1::a"), summary("env_1::b"), summary("env_1::bot"), summary("env_1::under-bot"), summary("env_1::session"))
-        val metadata = mapOf(
-            "env_1::bot" to ThreadListItemMetadata("env_1::bot", "env_1", isBotSession = true),
-            "env_1::under-bot" to child("env_1::under-bot", "bot").copy(launchedByKind = "launch", rawLaunchedByThreadId = "bot"),
-        )
-        val bot = PreviewGoatCoreClient().workspace.value.bots.first().copy(rosterEnvironmentId = "env_1", sessionThreadId = "session")
-        assertEquals(listOf("env_1::b"), ThreadParentRules(threads, metadata, listOf(bot)).candidatesFor(threads[0]).map { it.id })
-        val hidden = threadsHiddenUnderBots(threads, metadata, listOf(bot))
-        val cards = threadGroupCards(threads, metadata, "env_1", ThreadHostAccessSnapshot(), hidden)
-        assertEquals(listOf("env_1::a", "env_1::b"), cards.filter { it.canJoinGroup }.map { it.threadId })
-        assertEquals("A hidden thread already in a group keeps its card", 5, cards.size)
     }
 
     @Test

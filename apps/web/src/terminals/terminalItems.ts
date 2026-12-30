@@ -1,5 +1,3 @@
-// One sidebar/launcher entry per listed terminal (lane T2): the row the host lists, this window's runtime facts for it
-// (title, live folder, Needs-you, exit), lane T3's protocol facts when present, and its machine. Pure.
 import "../i18n/groups/terminals.ts";
 import { terminalTitle as resolveTerminalTitle } from "@goat2/client";
 import type { MuxTerminalRow, TerminalRuntime } from "../surfaces.ts";

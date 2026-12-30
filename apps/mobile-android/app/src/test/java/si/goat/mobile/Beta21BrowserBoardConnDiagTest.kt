@@ -1,125 +1,56 @@
 package si.goat.mobile
 
 import android.content.Context
-import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
-import java.util.concurrent.locks.LockSupport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.*
 import org.json.JSONObject
 import org.junit.After
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.ffi.RustBoardApplyResult
-import si.goat.mobile.core.ffi.RustBoardPatch
-import si.goat.mobile.core.ffi.RustBoardProjectorHandle
-import si.goat.mobile.core.ffi.RustBoardScope
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
-import si.goat.mobile.features.liveview.overlay.Wave11FBrowserTab
-import si.goat.mobile.features.liveview.overlay.Wave11FPreviewDockStrip
-import si.goat.mobile.features.liveview.overlay.Wave11FServices
-import si.goat.mobile.features.liveview.overlay.Wave11FText
-import si.goat.mobile.features.liveview.overlay.Wave11FThreadServices
-import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
-import si.goat.mobile.features.liveview.overlay.browserFloatCursorOffset
-import si.goat.mobile.features.liveview.overlay.browserFloatSampleSize
-import si.goat.mobile.features.liveview.remotebrowser.AutomationFeedEntry
-import si.goat.mobile.features.liveview.remotebrowser.ComputerUseStopClient
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlQueue
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserCursor
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserInput
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserLiveAccess
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserOpenResult
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSource
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTab
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
+import si.goat.mobile.features.liveview.overlay.*
+import si.goat.mobile.features.liveview.remotebrowser.*
 import si.goat.mobile.features.pairing.pairing.ConnectionHopResult
 import si.goat.mobile.features.pairing.pairing.ConnectionPhase
 import si.goat.mobile.features.pairing.pairing.HostConnectionFailure
 import si.goat.mobile.features.pairing.pairing.LivePairingHost
 import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 import si.goat.mobile.features.pairing.pairing.diagnoseHostConnection
-import si.goat.mobile.features.threads.board.BoardAuthor
-import si.goat.mobile.features.threads.board.BoardEvent
-import si.goat.mobile.features.threads.board.BoardEventKind
-import si.goat.mobile.features.threads.board.BoardPlanInput
-import si.goat.mobile.features.threads.board.BoardPlanView
-import si.goat.mobile.features.threads.board.BoardPostInput
-import si.goat.mobile.features.threads.board.BoardReceiptState
-import si.goat.mobile.features.threads.board.BoardWriteResult
-import si.goat.mobile.features.threads.board.MobileWireBoardProjector
-import si.goat.mobile.features.threads.board.ProjectedBoardUpdate
-import si.goat.mobile.features.threads.board.ThreadBoardBody
-import si.goat.mobile.features.threads.board.ThreadBoardClient
-import si.goat.mobile.features.threads.board.ThreadBoardViewModel
+import si.goat.mobile.features.threads.board.*
 import si.goat.mobile.features.threads.find.HistorySearchClient
 import si.goat.mobile.features.voice.VoiceTranscriber
-import si.goat.mobile.navigation.GoatDestinationRegistry
-import si.goat.mobile.navigation.GoatNavigationState
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.*
+import si.goat.mobile.testsupport.findComposeRoots
 
 /**
  * Android Beta .21 lane A14: close a browser tab (P2-97), the browser card's live picture (P2-98), the board's
@@ -346,7 +277,8 @@ class Beta21BrowserBoardConnDiagTest {
         override fun automationFeed(environmentId: String, threadId: String): StateFlow<List<AutomationFeedEntry>> =
             MutableStateFlow(emptyList())
         override val computerUseStop: ComputerUseStopClient? = null
-        override fun board(environmentId: String, threadId: String): StateFlow<Wave11FBoardBinding?> = MutableStateFlow(null)
+        val boardFlow = MutableStateFlow<Wave11FBoardBinding?>(null)
+        override fun board(environmentId: String, threadId: String) = boardFlow
         override val historySearch: HistorySearchClient? = null
         override val voiceTranscriber: VoiceTranscriber? = null
     }
@@ -355,7 +287,7 @@ class Beta21BrowserBoardConnDiagTest {
         val source: CardSource,
         val services: CardThreadServices,
         val navigator: GoatNavigator,
-        val activity: ComponentActivity,
+        val screen: Beta25TestScreen,
     )
 
     private fun cardScene(threadId: String, vararg tabs: Wave11FBrowserTab): CardScene {
@@ -366,13 +298,12 @@ class Beta21BrowserBoardConnDiagTest {
             GoatDestinationRegistry().apply { register(GoatRouteName.ThreadBrowserPreview) {} },
         )
         val surfaces = Wave11FThreadSurfaces(Wave11FServices(remoteBrowserSource = source, thread = services), "env-1", threadId)
-        val activity = compose {
+        val screen = compose {
             CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                 GoatNativeTheme { Wave11FPreviewDockStrip(surfaces = surfaces) }
             }
         }
-        settle()
-        return CardScene(source, services, navigator, activity)
+        return CardScene(source, services, navigator, screen)
     }
 
     @Test
@@ -382,23 +313,20 @@ class Beta21BrowserBoardConnDiagTest {
         val (watchedThread, watcher) = scene.source.connected.single()
         assertTrue(watchedThread, watchedThread.endsWith("thr-1") && watchedThread.startsWith("env-1"))
         assertEquals("tab-7", watcher.uiState.value.selectedTabId)
-        assertNull("no picture before the first frame", scene.activity.node { it.tag() == PICTURE_TAG })
+        assertFalse("no picture before the first frame", scene.screen.hasTag(PICTURE_TAG))
 
         watcher.onFrame(image(1L))
-        settle()
-        assertNotNull("the live frame is drawn", scene.activity.awaitNode { it.tag() == PICTURE_TAG })
-        val card = requireNotNull(scene.activity.node { it.label() == "Open live view" })
-        val density = scene.activity.resources.displayMetrics.density
-        assertTrue("the card keeps RN's thumbnail height", card.boundsInRoot.height / density >= 112f)
-        val texts = scene.activity.texts()
+        assertTrue("the live frame is drawn", scene.screen.settleUntil { scene.screen.hasTag(PICTURE_TAG) })
+        assertTrue(scene.screen.has("Open live view"))
+        assertTrue("the card keeps RN's thumbnail height", scene.screen.boundsOf("Open live view").height >= 112f)
+        val texts = scene.screen.texts()
         assertTrue(texts.toString(), "Browser" in texts && "in GOAT browser · Mac Studio" in texts)
 
         watcher.onFrame(RemoteBrowserFrame.Unavailable("private"))
-        settle()
-        assertNull("a private page shows no picture", scene.activity.node { it.tag() == PICTURE_TAG })
+        scene.screen.settle()
+        assertFalse("a private page shows no picture", scene.screen.hasTag(PICTURE_TAG))
 
-        card.config[SemanticsActions.OnClick].action!!.invoke()
-        settle()
+        scene.screen.click("Open live view")
         assertEquals("tab-7", (scene.navigator.stack.last().route as GoatRoute.ThreadBrowserPreview).tabId)
     }
 
@@ -407,20 +335,20 @@ class Beta21BrowserBoardConnDiagTest {
         val scene = cardScene("thr-1", Wave11FBrowserTab("tab-7"))
         assertEquals(1, scene.source.open)
         scene.services.tabFlow.value = listOf(Wave11FBrowserTab("tab-8"))
-        settle()
+        scene.screen.settle()
         assertEquals("tab-8", scene.source.connected.last().second.uiState.value.selectedTabId)
         assertEquals("the old tab's feed closed", 1, scene.source.open)
         scene.services.tabFlow.value = emptyList()
-        settle()
+        scene.screen.settle()
         assertEquals(0, scene.source.open)
-        assertNull(scene.activity.node { it.label() == "Open live view" })
+        assertFalse(scene.screen.has("Open live view"))
     }
 
     /** RN ThreadBrowserFloat.tsx: a thread on another machine keeps the card but streams nothing into it. */
     @Test
     fun browserCardOfARemoteThreadStreamsNothing() {
         val scene = cardScene("goat2-remote:peer-9:thr-1", Wave11FBrowserTab("tab-7", machine = "Mac mini"))
-        assertNotNull(scene.activity.node { it.label() == "Open live view" })
+        assertTrue(scene.screen.has("Open live view"))
         assertTrue(scene.source.connected.isEmpty())
     }
 
@@ -458,59 +386,6 @@ class Beta21BrowserBoardConnDiagTest {
         val update = MobileWireBoardProjector.projectBoardUpdate(frame.toString())
         assertEquals("mail", (update as ProjectedBoardUpdate.Event).event.untrustedSource)
 
-        fun projected(source: String?) = MobileWireBoardProjector.decodeEvent(
-            JSONObject().put("eventId", "ev-5").put("seq", 5).put("text", "t").put("untrustedSource", source ?: JSONObject.NULL),
-        )!!
-        assertEquals("the Rust projection names the source directly", "web", projected("web").untrustedSource)
-        assertFalse(projected(null).isExternalContent)
-    }
-
-    /** The shipped app reads boards through Rust bindings whose Kotlin events carry no source. */
-    @Test
-    fun aRustProjectionWithoutTheSourceKeepsTheMarkOfTheRawFrame() {
-        val raw = JSONObject().put("boardId", "brd_1").put("epoch", "e1").put("highWater", 2).put(
-            "events",
-            org.json.JSONArray().put(rawEvent("ev-1", 1, JSONObject().put("kind", "trusted"))).put(rawEvent("ev-2", 2, untrusted("web"))),
-        )
-        val bare = listOf(1L, 2L).map { BoardEvent(it, "ev-$it", BoardAuthor.Member("m1"), BoardEventKind.PROGRESS, "post $it") }
-        try {
-            DirectFleetBoardUsageUniFfi.boardProjectorFactoryOverride = { BareRustProjector(bare) }
-            val native = requireNotNull(MobileWireBoardProjector.projectBoardReadResult(raw.toString()))
-            assertEquals(listOf(null, "web"), native.events.map { it.untrustedSource })
-
-            DirectFleetBoardUsageUniFfi.boardProjectorFactoryOverride = null
-            MobileWireFfi.setTestAdapter(object : MobileWireFfi.Adapter {
-                override fun projectBoardReadResultJson(rawJson: String): String = withoutProvenance(rawJson)
-                override fun projectBoardUpdateJson(rawJson: String): String = withoutProvenance(rawJson)
-            })
-            val read = requireNotNull(MobileWireBoardProjector.projectBoardReadResult(raw.toString()))
-            assertEquals(listOf(null, "web"), read.events.map { it.untrustedSource })
-            val frame = JSONObject().put("type", "board_update").put("boardId", "brd_1")
-                .put("update", JSONObject().put("type", "event").put("event", rawEvent("ev-4", 4, untrusted("mail"))))
-            val update = MobileWireBoardProjector.projectBoardUpdate(frame.toString()) as ProjectedBoardUpdate.Event
-            assertEquals("mail", update.event.untrustedSource)
-        } finally {
-            DirectFleetBoardUsageUniFfi.boardProjectorFactoryOverride = null
-            MobileWireFfi.resetTestAdapter()
-        }
-    }
-
-    private fun withoutProvenance(rawJson: String): String = JSONObject(rawJson).apply {
-        optJSONArray("events")?.let { events -> for (i in 0 until events.length()) events.getJSONObject(i).remove("provenance") }
-        optJSONObject("update")?.optJSONObject("event")?.remove("provenance")
-    }.toString()
-
-    private class BareRustProjector(private val events: List<BoardEvent>) : RustBoardProjectorHandle {
-        override fun resetSnapshotJson(scope: RustBoardScope, snapshotJson: String) = RustBoardPatch(
-            boardId = "brd_1", epoch = "e1", revision = 1L, highWaterSeq = 2L, activeMemberCount = 0, readOnly = false, tombstoned = false,
-            events = events, receipts = emptyMap(), members = emptyList(), channels = emptyList(), plan = BoardPlanView(),
-        )
-        override fun applyUpdateJson(scope: RustBoardScope, updateJson: String): RustBoardApplyResult? = null
-        override fun drainPatch(scope: RustBoardScope, fromRevision: Long): RustBoardPatch? = null
-        override fun markRead(scope: RustBoardScope, seq: Long) = false
-        override fun removeScope(scope: RustBoardScope) = true
-        override fun revision(scope: RustBoardScope): Long? = null
-        override fun scopeCount() = 0
     }
 
     @Test
@@ -522,17 +397,44 @@ class Beta21BrowserBoardConnDiagTest {
             text = "post $seq", untrustedSource = source,
         )
         vm.applySnapshot(events = listOf(post(1L, null), post(2L, "web")), receipts = emptyMap(), memberships = emptyList(), activeCount = 0)
-        val activity = compose {
+        val screen = compose {
             GoatNativeTheme {
                 Box(Modifier.fillMaxWidth().height(1600.dp)) { ThreadBoardBody(viewModel = vm, onOpenEvent = {}, wide = false) }
             }
         }
-        settle()
-        assertEquals(1, activity.texts().count { it == "External content" })
-        val external = requireNotNull(activity.node { it.label() == "Go to #2" })
-        assertEquals("a screen reader hears the mark", "External content", external.config.getOrNull(SemanticsProperties.StateDescription))
-        val trusted = requireNotNull(activity.node { it.label() == "Go to #1" })
-        assertNull(trusted.config.getOrNull(SemanticsProperties.StateDescription))
+        assertEquals(1, screen.texts().count { it == "External content" })
+        assertTrue(screen.has("Go to #2"))
+        assertEquals("a screen reader hears the mark", "External content", screen.stateDescriptionOf("Go to #2"))
+        assertTrue(screen.has("Go to #1"))
+        assertNull(screen.stateDescriptionOf("Go to #1"))
+    }
+
+    @Test
+    fun boardPollingStopsWithTheActivityAndResumesOnce() {
+        var feeds = 0
+        val services = CardThreadServices(emptyList())
+        services.boardFlow.value = object : Wave11FBoardBinding {
+            override val boardId = "brd_1"
+            override val canWrite = false
+            override val client = NoBoardClient
+            override val rescueClient = null
+            override val summary = MutableStateFlow(Wave11FBoardSummary())
+            override fun connect(viewModel: ThreadBoardViewModel): AutoCloseable {
+                feeds++
+                return AutoCloseable { feeds-- }
+            }
+        }
+        val surfaces = Wave11FThreadSurfaces(Wave11FServices(thread = services), "env-1", "thr-1").apply { openBoard() }
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
+        val screen = compose {
+            CompositionLocalProvider(LocalGoatNavigator provides navigator) { GoatNativeTheme { Wave11FBoardSheetHost(surfaces) } }
+        }
+        val lifecycle = screen.activity.lifecycle as androidx.lifecycle.LifecycleRegistry
+        assertEquals(1, feeds)
+        lifecycle.currentState = androidx.lifecycle.Lifecycle.State.CREATED
+        assertEquals(0, feeds)
+        lifecycle.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        assertEquals(1, feeds)
     }
 
     private object NoBoardClient : ThreadBoardClient {
@@ -766,58 +668,23 @@ class Beta21BrowserBoardConnDiagTest {
 
     // ---- Compose helpers ----
 
-    /**
-     * Each test drives its own recomposer: under Robolectric the process-wide one can stop getting frames after another
-     * Compose test in the same JVM (app/build.gradle.kts, isolatedComposeRobolectricPatterns).
-     */
-    private val frames = BroadcastFrameClock()
-    private val composeScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + frames)
-    private var frameTimeNanos = 0L
+    private var openScreen: Beta25TestScreen? = null
 
-    private fun compose(content: @Composable () -> Unit): ComponentActivity {
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
-        val recomposer = Recomposer(composeScope.coroutineContext)
-        composeScope.launch { recomposer.runRecomposeAndApplyChanges() }
-        activity.setContentView(ComposeView(activity).apply { setParentCompositionContext(recomposer); setContent(content) })
-        return activity
+    private fun compose(content: @Composable () -> Unit): Beta25TestScreen {
+        openScreen?.close()
+        return Beta25TestScreen(content).also { openScreen = it }
     }
 
     @After
-    fun stopComposing() = composeScope.cancel()
-
-    private fun settle() = repeat(4) {
-        ShadowLooper.idleMainLooper()
-        Snapshot.sendApplyNotifications()
-        frameTimeNanos += 16_000_000L
-        frames.sendFrame(frameTimeNanos)
+    fun stopComposing() {
+        openScreen?.close()
+        openScreen = null
     }
 
-    private fun composeRoots(view: View): List<RootForTest> = when (view) {
-        is ViewRootForTest -> listOf(view)
-        is ViewGroup -> (0 until view.childCount).flatMap { composeRoots(view.getChildAt(it)) }
-        else -> emptyList()
-    }
-
-    private fun ComponentActivity.nodes(): List<SemanticsNode> {
-        fun walk(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::walk)
-        return composeRoots(window.decorView).flatMap { walk(it.semanticsOwner.unmergedRootSemanticsNode) }
-    }
-
-    private fun ComponentActivity.node(matches: (SemanticsNode) -> Boolean): SemanticsNode? = nodes().firstOrNull(matches)
-    /** The picture decodes off the main thread: polls (up to 10 s) until it is drawn. */
-    private fun ComponentActivity.awaitNode(matches: (SemanticsNode) -> Boolean): SemanticsNode? {
-        repeat(1_000) {
-            settle()
-            node(matches)?.let { return it }
-            LockSupport.parkNanos(10_000_000L)
-        }
-        return null
-    }
-
-    private fun ComponentActivity.texts(): List<String> =
-        nodes().flatMap { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
-    private fun SemanticsNode.label(): String? = config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()
-    private fun SemanticsNode.tag(): String? = config.getOrNull(SemanticsProperties.TestTag)
+    private fun Beta25TestScreen.hasTag(tag: String): Boolean =
+        findComposeRoots(activity.window.decorView)
+            .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+            .any { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
 
     private companion object {
         const val PICTURE_TAG = "browser-float-picture"

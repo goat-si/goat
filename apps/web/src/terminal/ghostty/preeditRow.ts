@@ -2,11 +2,8 @@ import { GHOSTTY_CELL_WIDE, type GhosttyCell, type GhosttySnapshot } from "./cor
 
 let segmenter: Intl.Segmenter | undefined;
 
-/**
- * The snapshot with an IME composition in the cursor's row, underlined in the terminal's default colors, and the cursor
- * behind it. `widthOf` is the terminal's own width of one character. Null when the row cannot show it: the cursor is
- * hidden or scrolled away, or the text is wider than the row.
- */
+/** Use terminal grapheme widths for IME text.
+ * Skip the overlay if the cursor is hidden or offscreen or the text exceeds the row. */
 export function composePreedit(
   snapshot: GhosttySnapshot,
   text: string,

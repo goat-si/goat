@@ -36,7 +36,7 @@ fn all_home_files(home: &Home) -> serde_json::Value {
             let name = entry.file_name().to_string_lossy().into_owned();
             let value = serde_json::json!({
                 "mode": entry.metadata().unwrap().permissions().mode() & 0o777,
-                "bytes": std::fs::read(entry.path()).unwrap(),
+                "bytes": std::fs::read_to_string(entry.path()).unwrap(),
             });
             (name, value)
         })

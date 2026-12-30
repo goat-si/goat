@@ -17,7 +17,6 @@ import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRo
 import { ChevronDownIcon, ChevronRightIcon } from "../components/solar/index.tsx";
 import { SidebarThreadUndoNotice } from "../components/sidebar/SidebarThreadUndoNotice.tsx";
 
-/** Minimum expanded sidebar item count before switching from plain DOM list to LegendList virtualization. */
 export const SIDEBAR_VIRTUALIZE_THRESHOLD = 200;
 
 // GOAT 2 (mesh-30, PRD perf.md #14): Priority and Pinned list this many rows in non-virtualized mode, then a
@@ -55,7 +54,6 @@ export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undef
   return pinOrderKeyBetween(null, firstKey);
 }
 
-/** The provider fields the row reads (GOAT 2 ServerProviderEntry, structurally). */
 export interface Goat2SidebarProvider {
   readonly instanceId: string;
   readonly driver: string;
@@ -94,7 +92,6 @@ export function providerEntriesOf(
   return map;
 }
 
-/** Single collapsed bottom row inside Threads ("Snoozed · N"), expandable on click to reveal snoozed thread rows. */
 export function SidebarSnoozedRow({
   count,
   expanded,
@@ -132,7 +129,6 @@ export function SidebarSnoozedRow({
   );
 }
 
-/** Settled shelf "Show N more" row, also paging Priority and Pinned sections. */
 export function ShowMoreRow({
   id,
   parent,

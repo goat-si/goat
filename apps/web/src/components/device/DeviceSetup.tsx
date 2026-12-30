@@ -1,5 +1,3 @@
-// Adapted from v1 apps/web/src/components/device/DeviceSetup.tsx @ 916b5ccc1b2:
-// Stage 1 focuses setup on Local Mac iOS Simulators (omits Android/SSH/EAS platform rows).
 import { useWebT, webT } from "~/i18n/index.ts";
 import { msg, useMessages } from "gt-react";
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
@@ -39,10 +37,7 @@ export const incompleteListings = (
         (platform === "android" && status.androidDiscoveryIncomplete === true)),
   );
 
-/**
- * `hostStatus` tracks this machine; checking `hostStatuses` as well keeps readiness consistent
- * with v1's state shape.
- */
+/** Check both status fields because hostStatus only describes this machine. */
 export function deviceHubReadiness(state: DeviceServiceState) {
   const statuses = Object.values(state.hostStatuses).map((host) => host.status);
   const ready = state.hostStatus === "ready" || statuses.includes("ready");

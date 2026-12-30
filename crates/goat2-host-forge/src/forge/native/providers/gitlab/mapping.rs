@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 
 use super::model::{Check, MergeRequest};
 
-/// The pull request a call is about, as the request named it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MrKey {
     pub host: String,
@@ -60,8 +59,7 @@ pub(crate) fn safe_http_url(raw: Option<&str>) -> Option<String> {
     Some(parsed.to_string())
 }
 
-/// `gitlab.ts` `matchesPullRequestUrl`: the answer names exactly the requested merge request on the
-/// admitted origin.
+/// `gitlab.ts` requires the exact requested merge request URL on the admitted origin.
 pub(crate) fn matches_pull_request_url(value: &str, key: &MrKey, origin: &str) -> bool {
     let Ok(url) = url::Url::parse(value) else {
         return false;
@@ -81,36 +79,11 @@ pub(crate) fn matches_pull_request_url(value: &str, key: &MrKey, origin: &str) -
         == format!("/{}/-/merge_requests/{}", key.repository, key.number)
 }
 
-/// `decodeURIComponent`: a malformed escape or non-UTF-8 result is an error.
-pub(crate) fn percent_decode(value: &str) -> Result<String, ()> {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let hex = bytes.get(index + 1..index + 3).ok_or(())?;
-            let text = std::str::from_utf8(hex).map_err(|_| ())?;
-            out.push(u8::from_str_radix(text, 16).map_err(|_| ())?);
-            index += 3;
-        } else {
-            out.push(bytes[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|_| ())
-}
+pub(crate) use super::super::shared::uri::percent_decode_strict as percent_decode;
 
-/// The helper's `containsCredential` (server side): any string or object key anywhere in the
-/// answer that contains the token.
+/// `containsCredential` scans all string values and object keys for the token.
 pub(crate) fn contains_credential(value: &Value, token: &str) -> bool {
-    match value {
-        Value::String(text) => !token.is_empty() && text.contains(token),
-        Value::Array(items) => items.iter().any(|item| contains_credential(item, token)),
-        Value::Object(map) => map.iter().any(|(key, item)| {
-            (!token.is_empty() && key.contains(token)) || contains_credential(item, token)
-        }),
-        _ => false,
-    }
+    crate::forge::json_contains_secret(value, token)
 }
 
 fn label_ok(name: &str, color: Option<&str>) -> bool {
@@ -194,8 +167,7 @@ pub(crate) fn check_json(check: &Check) -> Value {
     value
 }
 
-/// `mapping.ts` `toDetail` for a GitLab `getChangeRequest` (merge request with line counts,
-/// project merge capabilities and `behindBy` from the diverged commit count).
+/// `toDetail` includes line counts, project capabilities and `behindBy` from diverged commits.
 pub(crate) fn to_detail(
     key: &MrKey,
     mr: &MergeRequest,

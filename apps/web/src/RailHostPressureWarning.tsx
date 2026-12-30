@@ -145,7 +145,6 @@ function FolderList(props: { readonly folders: StrainedMachine["folders"] }) {
   );
 }
 
-/** Each problem is explained once; each machine then lists its own problems. */
 function MachinesDetails(props: { readonly strained: ReadonlyArray<StrainedMachine> }) {
   const t = useWebT();
   const kinds = (["memory", "disk", "cpu", "folders"] as const).filter((kind) =>

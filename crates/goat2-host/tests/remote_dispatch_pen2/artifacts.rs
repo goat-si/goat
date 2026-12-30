@@ -39,14 +39,9 @@ async fn coordinator_and_worker() -> (
     ThreadId,
 ) {
     let (peer_a, peer_b, dialer_b) = linked_pair().await;
-    let (coord, caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-artifacts",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (coord, caller) = peer_a
+        .active_thread("coord-artifacts", "Coordinator", RuntimeMode::FullAccess)
+        .await;
     let launch: ThreadLaunchArgs = serde_json::from_value(json!({
         "title": "Worker",
         "host": "peer-b",
@@ -220,14 +215,9 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
         );
     }
     // A full peer (this harness's) may read any thread there, as its thread.read may.
-    let (other, _) = create_active_thread(
-        &peer_b.host,
-        &peer_b.fake,
-        "not-theirs",
-        "Other",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (other, _) = peer_b
+        .active_thread("not-theirs", "Other", RuntimeMode::FullAccess)
+        .await;
     let theirs = artifact(peer_b._dir.path(), &other, "x.log", b"x");
     let read = unwrap_ok(
         peer_a
@@ -310,60 +300,12 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
 
 #[tokio::test]
 async fn a_peer_without_artifacts_is_refused_before_anything_is_sent() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{MESH_CAP_REMOTE_ATTACHMENTS, MESH_CAP_REMOTE_DISPATCH};
-    use tokio_tungstenite::tungstenite::Message;
-    struct NoArtifacts(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for NoArtifacts {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_ATTACHMENTS.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(json!({"nodeId":"peer-b", "name":"peer-b"}))
-                        .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host
-        .set_peer_dialer(Arc::new(NoArtifacts(frames.clone())));
-    let (coord, caller) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "coord-old-peer",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (a, frames) =
+        with_older_peer(&[MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_ATTACHMENTS]).await;
+    let (coord, caller) = a
+        .active_thread("coord-old-peer", "Coordinator", RuntimeMode::FullAccess)
+        .await;
     let file = artifact(a._dir.path(), &coord, "out.log", b"log");
     let worker = ThreadId::new("thr_remote");
     assert_eq!(

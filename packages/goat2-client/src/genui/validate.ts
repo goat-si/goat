@@ -21,6 +21,8 @@ import type {
   GenUiTextStyle,
   GenUiTone,
 } from "@goat2/contracts-rs";
+import { isRecord as isPlainObject } from "../shared/records.ts";
+import { fail, GenUiReject, uniqueBy } from "./reject.ts";
 
 // This package builds without DOM or Node types; browser, Electron and Hermes provide this encoder.
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
@@ -79,22 +81,6 @@ export type GenUiParseResult =
 interface ValidationFailure {
   readonly code: string;
   readonly message: string;
-}
-
-class GenUiReject extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
-
-function fail(code: string, message: string): never {
-  throw new GenUiReject(code, message);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function isValidGenUiIdentifier(value: unknown): value is string {
@@ -400,7 +386,7 @@ function parseSelectOptions(raw: unknown): GenUiSelectOption[] {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_COLLECTION_ITEMS) {
     fail("invalid_options", "options must contain 1..=100 items");
   }
-  return raw.map((entry, idx) => {
+  const options = raw.map((entry, idx) => {
     if (!isPlainObject(entry)) fail("invalid_options", `option[${idx}] must be an object`);
     const description = optionalSafeText(`option[${idx}].description`, entry["description"]);
     return {
@@ -409,6 +395,22 @@ function parseSelectOptions(raw: unknown): GenUiSelectOption[] {
       ...(description !== undefined ? { description } : {}),
     };
   });
+  return uniqueBy("duplicate_option_value", "option.value", options, (option) => option.value);
+}
+
+function parseTabs(raw: unknown, parseChildren: (list: unknown) => GenUiNode[]): GenUiTabItem[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 12) {
+    fail("invalid_tabs", "tabs must contain 1..=12 tab items");
+  }
+  const tabs = raw.map((entry, idx) => {
+    if (!isPlainObject(entry)) fail("invalid_tabs", `tabs[${idx}] must be an object`);
+    return {
+      id: assertIdentifier(`tabs[${idx}].id`, entry["id"]),
+      label: assertSafeText(`tabs[${idx}].label`, entry["label"]),
+      children: parseChildren(entry["children"]),
+    };
+  });
+  return uniqueBy("duplicate_tab_id", "tab.id", tabs, (tab) => tab.id);
 }
 
 function parseNode(
@@ -426,7 +428,8 @@ function parseNode(
 
   const parseChildren = (list: unknown): GenUiNode[] => {
     if (!Array.isArray(list)) fail("invalid_children", `node ${id} requires children array`);
-    return list.map((child) => parseNode(child, depth + 1, counter, intents));
+    const children = list.map((child) => parseNode(child, depth + 1, counter, intents));
+    return uniqueBy("duplicate_node_id", "node.id", children, (child) => child.id);
   };
 
   switch (type) {
@@ -477,18 +480,7 @@ function parseNode(
     }
     case "tabs": {
       const stateKey = raw["stateKey"] != null ? assertIdentifier("tabs.stateKey", raw["stateKey"]) : undefined;
-      const tabsRaw = raw["tabs"];
-      if (!Array.isArray(tabsRaw) || tabsRaw.length === 0 || tabsRaw.length > 12) {
-        fail("invalid_tabs", "tabs must contain 1..=12 tab items");
-      }
-      const tabs: GenUiTabItem[] = tabsRaw.map((entry, idx) => {
-        if (!isPlainObject(entry)) fail("invalid_tabs", `tabs[${idx}] must be an object`);
-        return {
-          id: assertIdentifier(`tabs[${idx}].id`, entry["id"]),
-          label: assertSafeText(`tabs[${idx}].label`, entry["label"]),
-          children: parseChildren(entry["children"]),
-        };
-      });
+      const tabs = parseTabs(raw["tabs"], parseChildren);
       return { type, id, ...(stateKey !== undefined ? { stateKey } : {}), tabs };
     }
     case "heading": {
@@ -554,6 +546,7 @@ function parseNode(
       if (!Array.isArray(rowsRaw) || rowsRaw.length > MAX_COLLECTION_ITEMS) {
         fail("collection_too_large", "table.rows exceeds limit");
       }
+      const caption = optionalSafeText("table.caption", raw["caption"]);
       const columns: GenUiTableColumn[] = colsRaw.map((col, idx) => {
         if (!isPlainObject(col)) fail("invalid_table_columns", `table.columns[${idx}] must be an object`);
         const align = optionalEnum<GenUiAlign>(`table.columns[${idx}].align`, col["align"], ALIGN_SET);
@@ -565,13 +558,13 @@ function parseNode(
           ...(numeric !== undefined ? { numeric } : {}),
         };
       });
+      uniqueBy("duplicate_column_key", "table.column.key", columns, (column) => column.key);
       const rows: string[][] = rowsRaw.map((row, rIdx) => {
         if (!Array.isArray(row) || row.length > columns.length) {
           fail("invalid_table_row", `table.rows[${rIdx}] invalid length`);
         }
         return row.map((cell, cIdx) => assertSafeText(`table.rows[${rIdx}][${cIdx}]`, cell));
       });
-      const caption = optionalSafeText("table.caption", raw["caption"]);
       return { type, id, columns, rows, ...(caption !== undefined ? { caption } : {}) };
     }
     case "code": {

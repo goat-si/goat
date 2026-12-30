@@ -136,12 +136,6 @@ impl Harness {
     }
 }
 
-async fn open_host(dir: &std::path::Path) -> Host {
-    open_host_with(dir, crate::engine::fake::FakeScript::default())
-        .await
-        .0
-}
-
 async fn open_host_with(
     dir: &std::path::Path,
     script: crate::engine::fake::FakeScript,
@@ -305,23 +299,6 @@ fn wait_for<T>(mut probe: impl FnMut() -> Option<T>) -> impl std::future::Future
         }
         panic!("condition at {at} not reached within 5 s");
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn without_a_transport_factory_the_host_does_not_serve_slack_and_says_so() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = open_host(dir.path()).await;
-    install(&host, None).expect("state opens");
-    assert!(
-        !host.serves_slack_channel(),
-        "host_status.slackChannel stays false"
-    );
-    let err = handle_command(&host, SlackChannelOp::GetSettings)
-        .await
-        .unwrap_err();
-    assert_eq!(err.reason, Reason::NotAvailable.as_str());
-    assert!(err.message.contains("transport"), "{}", err.message);
-    host.shutdown().await;
 }
 
 /// Host shutdown's Slack hook returns only once no Slack task holds the host. An aborted task

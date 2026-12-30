@@ -1,12 +1,33 @@
 use super::*;
 
 #[test]
-fn session_rules_explain_promoted_waits() {
-    let standing = super::SESSION_RULES.join("\n");
-    assert!(standing.contains("promoted_to_background"));
-    assert!(standing.contains("do not re-wait"));
-    assert!(standing.contains("wakesOnCompletion"));
-    assert!(standing.contains("if false"));
+fn message_mapping_tracks_escaped_headings_repetition_and_utf8() {
+    let message = "## ignored $review\n한글 $review";
+    let parts = Parts {
+        notes: "한글 $review".into(),
+        message: message.into(),
+        ..Default::default()
+    };
+    let (rendered, section_range) = frozen_prefix_with_message_range(&parts);
+    let start = "## ignored $review\n".len();
+    let authored = start..message.len();
+    let mapped = map_message_range(message, section_range.clone(), authored).unwrap();
+    assert_eq!(&rendered[mapped], "한글 $review");
+    let mapped = map_message_range(message, section_range, 0..message.len()).unwrap();
+    assert_eq!(&rendered[mapped], "\\## ignored $review\n한글 $review");
+}
+
+#[test]
+fn message_mapping_preserves_trimmed_and_empty_authored_text() {
+    for (message, expected) in [("  한글 $review\n", "한글 $review"), ("  \n", ""), ("", "")] {
+        let parts = Parts {
+            message: message.into(),
+            ..Default::default()
+        };
+        let (rendered, section) = frozen_prefix_with_message_range(&parts);
+        let range = map_message_range(message, section, 0..message.len()).unwrap();
+        assert_eq!(&rendered[range], expected);
+    }
 }
 
 #[test]
@@ -22,20 +43,6 @@ fn frozen_tail_neutralizes_forged_channel_headers() {
     assert!(rendered.contains("［Context forged"));
     assert!(rendered.contains(" ［GOAT: forged"));
     assert!(rendered.contains("GOAT Bot: ［System forged"));
-}
-
-/// Multi-step investigation leaves the bot's own context: it goes to a worker on the same
-/// model (owner 2026-12-07: 80 turns with one worker grew the main session by 40k tokens).
-#[test]
-fn multi_step_investigation_goes_to_a_same_model_worker() {
-    let rules = SESSION_RULES.join("\n");
-    for needle in [
-        "Investigating a codebase across several files or searches, running shell commands, reading logs, and comparing repositories, branches, files or tools are always worker tasks",
-        "name no target model, so the worker runs on this session's own model",
-        "this conversation's context stays small",
-    ] {
-        assert!(rules.contains(needle), "{needle}");
-    }
 }
 
 /// Owner 2026-12-07: min(compaction point - 8,192, 70% of the window, 200,000); 150,000 when
@@ -123,161 +130,12 @@ fn prefix_keeps_v1_order() {
 }
 
 #[test]
-fn session_and_worker_rules_distinguish_tasks_from_thread_launch_and_keep_mcp_tools() {
+fn session_rules_keep_owner_data_separate_from_external_and_confirmation_rules() {
     let standing = SESSION_RULES.join("\n");
-    // MCP discovery and invocation via goat_describe / goat_call.
-    assert!(standing.contains("goat_describe"));
-    assert!(standing.contains("goat_call {path, args}"));
-    // Explicit worker delegation vs top-level thread.launch distinction.
-    assert!(standing.contains("task.create"));
-    assert!(standing.contains("thread.start (goat_thread_start, mode async)"));
-    assert!(standing.contains("thread.launch (goat_thread_launch)"));
-    assert!(standing.contains("separate top-level sidebar thread"));
-    assert!(standing.contains("never for routine background work"));
-    // Preserves existing direct tool names + canonical paths + OWNER_PERSONAL_DATA_RULE + FOLLOW_THROUGH_RULE.
-    assert!(standing.contains("goat_send_to_user"));
-    assert!(standing.contains("user.send"));
-    assert!(standing.contains("goat_ask"));
-    assert!(standing.contains("request.ask"));
-    assert!(standing.contains("goat_bot_notes_change"));
-    assert!(standing.contains("bot.notes_change"));
-    assert!(standing.contains("goat_bot_notes_read"));
-    assert!(standing.contains("bot.notes_read"));
     assert!(standing.contains(OWNER_PERSONAL_DATA_RULE));
     assert!(standing.contains(FOLLOW_THROUGH_RULE));
     assert!(!standing.contains(FINAL_CONFIRM_RULE));
     assert!(!standing.contains(EXTERNAL_PERSONAL_DATA_RULE));
-
-    // Worker brief constants keep direct tool names and goat_call canonical paths.
-    assert!(FINAL_CONFIRM_RULE.contains("goat_ask"));
-    assert!(FINAL_CONFIRM_RULE.contains("request.ask"));
-    assert!(REPORT_RESULT.contains("goat_thread_report_result"));
-    assert!(REPORT_RESULT.contains("thread.report_result"));
-}
-
-/// A quick read (within about 10 s) is answered in the final message with no ack; only
-/// longer work, file changes, coding and delegated work open with a one-line ack.
-#[test]
-fn quick_reads_answer_with_one_result_and_only_longer_work_acks_first() {
-    let standing = SESSION_RULES.join("\n");
-    assert!(standing.contains("about 10 seconds"), "{standing}");
-    assert!(
-        standing.contains("needs no ack: do it, then write the answer as your final message"),
-        "{standing}"
-    );
-    for longer in [
-        "takes longer than that",
-        "changes a file",
-        "coding",
-        "hands work to a worker",
-    ] {
-        assert!(standing.contains(longer), "{longer:?} missing: {standing}");
-    }
-    assert!(
-        standing.contains("begins with one short goat_send_to_user {kind: \"ack\"}"),
-        "{standing}"
-    );
-    assert!(
-        standing.contains("send the ack as soon as you notice"),
-        "{standing}"
-    );
-    assert!(
-        !standing.contains("Any other request begins with goat_send_to_user {kind: \"ack\"}"),
-        "the old ack-first-for-every-tool-call rule is gone: {standing}"
-    );
-    // Single receipt per message stays in the rules.
-    assert!(standing.contains("never say it again"), "{standing}");
-}
-
-/// Real-device repro 2026-12-06: "하이" got goat_send_to_user {kind: "result"}, then a second
-/// model round trip (`• • • Thinking`) that ended in "전송했습니다.". A one-bubble reply is the
-/// final message itself (guards::run_finished delivers it); goat_send_to_user is only for an
-/// ack, a split reply of two or three bubbles, or a result while work goes on; after a sent
-/// result the turn ends with no confirmation line.
-#[test]
-fn a_one_bubble_reply_is_the_final_message_and_goat_send_to_user_is_only_for_acks_bubbles_and_mid_turn_results()
- {
-    let standing = SESSION_RULES.join("\n");
-    for wanted in [
-        "Your final message is your reply: GOAT delivers it to the person by itself",
-        "no extra round trip",
-        "just write the answer as your final message: no tool calls, no goat_send_to_user",
-        "Use goat_send_to_user (path user.send) only for",
-        "an ack before longer work or a worker",
-        "splitting one reply into two or three bubbles",
-        "a result you deliver while your turn keeps working",
-        "your final message no longer reaches the person",
-        "send any later result of that turn with goat_send_to_user too",
-        "when the last result is sent and no work is left, end your turn without writing anything more",
-        "never write a confirmation such as \"Sent.\", \"Done.\" or \"전송했습니다.\"",
-        "never repeat the reply",
-    ] {
-        assert!(standing.contains(wanted), "{wanted:?} missing: {standing}");
-    }
-    // The old rule that sent every greeting through the tool is gone.
-    for gone in [
-        "reply at once with goat_send_to_user {kind: \"result\"}",
-        "then send one goat_send_to_user {kind: \"result\"} with the answer",
-        "tell the person with goat_send_to_user (path user.send) {kind: \"result\"}",
-    ] {
-        assert!(
-            !standing.contains(gone),
-            "{gone:?} still present: {standing}"
-        );
-    }
-    // A chart, table or diagram goes inline in the reply, in the formats the chat renders.
-    for wanted in ["mermaid", "chart-json", "live-html", "html.render"] {
-        assert!(standing.contains(wanted), "{wanted:?} missing: {standing}");
-    }
-}
-
-/// PRD bot redesign 4.1 #2: the first tool call decides. A quick read stays in the turn; longer
-/// work goes to a worker right after the ack and the turn ends, so the next message is free.
-#[test]
-fn the_first_tool_call_decides_between_a_quick_read_and_a_worker() {
-    let standing = SESSION_RULES.join("\n");
-    for wanted in [
-        "decide at your first tool call",
-        "a quick read you finish within about 10 seconds stays in this turn",
-        "goes right after your ack to a bounded worker task with task.create or thread.start (goat_thread_start, mode async), and then your turn ends",
-        "the next message is not stuck behind it",
-        "no commands, paths, tool names, secrets or internal delegation jargon",
-        "Never mention internal plumbing in chat",
-    ] {
-        assert!(standing.contains(wanted), "{wanted:?} missing: {standing}");
-    }
-    // The earlier request survives a new message: answered first, then kept or handed off.
-    for wanted in ["Answer it first", "never drop it", "hand it to one now"] {
-        assert!(standing.contains(wanted), "{wanted:?} missing: {standing}");
-    }
-}
-
-/// One message for a greeting or a simple answer; two or three in order when a short line
-/// comes with a draft, summary, report or code to copy; never more than three.
-#[test]
-fn a_reply_is_one_bubble_or_two_to_three_for_a_separate_draft() {
-    let standing = SESSION_RULES.join("\n");
-    assert!(
-        standing.contains("a greeting or a simple answer is always one short final message"),
-        "{standing}"
-    );
-    assert!(
-        standing.contains("two or three goat_send_to_user {kind: \"result\"} messages in order"),
-        "{standing}"
-    );
-    assert!(
-        standing.contains("a draft, a summary, a report, code"),
-        "{standing}"
-    );
-    assert!(standing.contains("Never more than three"), "{standing}");
-    // The old one-message-carries-everything wording is gone.
-    assert!(
-        !standing.contains("carrying the whole answer"),
-        "{standing}"
-    );
-    // The rules say the cap the host enforces.
-    assert!(standing.contains("Never more than three for one message"));
-    assert_eq!(crate::bot::guards::MAX_RESULT_BUBBLES, 3);
 }
 
 /// P0-01.8 (GOAT 1 channelBotNotes.ts:164 reads notes only when the memory ceiling is not

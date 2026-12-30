@@ -1,36 +1,18 @@
 package si.goat.mobile.features.richcontent.media
 
-import si.goat.mobile.testsupport.findComposeRoots
 import android.content.ClipboardManager
 import android.graphics.Bitmap
-import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.BroadcastFrameClock
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -38,18 +20,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallError
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.core.media.MessageAttachmentRef
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.testsupport.withIsolatedComposeHost
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -434,71 +415,5 @@ class RichMarkdownImageAndCollageTest {
         )
         // 400 / 100 = 4.0 -> clamped to MAX_LONE_ASPECT_RATIO (2.0f)
         assertEquals(2.0f, resolveCollageNaturalAspectRatio(svg), 0.001f)
-    }
-
-    /**
-     * Drives Compose with a per-test [Recomposer] and [BroadcastFrameClock] so tests never suffer
-     * from stale global Choreographer/GlobalSnapshotManager state when multiple Robolectric tests
-     * share a JVM.
-     */
-    private class IsolatedComposeHost(val activity: ComponentActivity) {
-        private val frameClock = BroadcastFrameClock()
-        private val parentJob = Job()
-        private val scope = CoroutineScope(parentJob + Dispatchers.Unconfined + frameClock)
-        private val recomposer = Recomposer(scope.coroutineContext)
-        private var frameTimeNanos = 0L
-
-        init {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                recomposer.runRecomposeAndApplyChanges()
-            }
-        }
-
-        fun setContent(content: @Composable () -> Unit) {
-            val view = ComposeView(activity).apply {
-                setParentCompositionContext(recomposer)
-                setContent(content)
-            }
-            activity.setContentView(view)
-            pumpFrames()
-        }
-
-        fun pumpFrames(count: Int = 6) {
-            val looper = shadowOf(Looper.getMainLooper())
-            repeat(count) {
-                Snapshot.sendApplyNotifications()
-                frameTimeNanos += 16_000_000L
-                frameClock.sendFrame(frameTimeNanos)
-                looper.idle()
-            }
-        }
-
-        @OptIn(ExperimentalComposeUiApi::class)
-        fun nodes(): List<SemanticsNode> {
-            pumpFrames()
-            return findComposeRoots(activity.window.decorView).flatMap { owner ->
-                owner.measureAndLayoutForTest()
-                owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
-            }
-        }
-
-        fun close() {
-            recomposer.cancel()
-            parentJob.cancel()
-        }
-
-    }
-
-    private fun withIsolatedComposeHost(block: (IsolatedComposeHost) -> Unit) {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        val host = IsolatedComposeHost(controller.get())
-        try {
-            block(host)
-        } finally {
-            host.close()
-            controller.pause().stop().destroy()
-            // Run frames the teardown posted so none is left scheduled for the next Compose class in this sandbox.
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
-        }
     }
 }

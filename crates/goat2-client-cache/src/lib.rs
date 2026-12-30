@@ -1,21 +1,7 @@
-//! GOAT 2 mobile client cache: thread baselines and stream cursors in SQLite (WAL), behind a suspension
-//! lifecycle that closes every connection before iOS suspends the app.
-//!
-//! iOS terminates a suspended app with `0xdead10cc` when it still holds a file lock in a shared container
-//! (Apple TN2408). An open SQLite WAL connection always holds such locks: a SHARED lock on the database file
-//! and the DMS lock on `-shm`, even when idle. So the safety invariant here is "no connection open" while
-//! suspended, not "no statement running": `quiesce_and_close` ends with `open_connection_count() == 0`.
-//!
-//! - One writer actor (a dedicated OS thread, never an async runtime worker) owns the only read-write connection
-//!   and runs one short `BEGIN IMMEDIATE` transaction per write; a small pool of `query_only` readers serves
-//!   reads. No caller code runs while a transaction is open.
-//! - Every connection: `journal_mode=WAL` (`DELETE` in a folder shared with a virtual machine), `busy_timeout` 50 ms, `SQLITE_FCNTL_PERSIST_WAL`,
-//!   `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, `locking_mode` NORMAL (never EXCLUSIVE).
-//! - Lifecycle: `Active -> Quiescing (pause_writes) -> Draining -> Quiescent (quiesce_and_close) -> Resuming
-//!   (resume_writes) -> Active (first admitted operation)`. Every call carries the native lifecycle generation;
-//!   older lifecycle calls are ignored and work stamped with an older generation never commits.
-//!
-//! See README.md for the native hook contract.
+//! Even idle SQLite WAL connections hold locks that can trigger iOS termination (0xdead10cc).
+//! Before suspension, `quiesce_and_close` must leave `open_connection_count() == 0`.
+//! A dedicated writer runs IMMEDIATE transactions without caller callbacks alongside
+//! query-only readers. Older generations cannot commit after resume.
 
 mod cache;
 mod cache_shell;
@@ -72,8 +58,7 @@ pub struct CacheConfig {
     pub busy_timeout: Duration,
     /// How long one write keeps retrying while another process holds the write lock before `CacheError::Busy`.
     pub write_retry_budget: Duration,
-    /// `PRAGMA journal_size_limit` on every connection. The writer also checkpoints with TRUNCATE (cutting the
-    /// `-wal` to zero bytes) after a commit leaves the file larger than this. Negative: no limit, no size trigger.
+    /// WAL limit per handle and post-commit TRUNCATE threshold. Negative disables both.
     pub journal_size_limit_bytes: i64,
 }
 
@@ -118,7 +103,6 @@ impl Phase {
     }
 }
 
-/// What a `pause_writes` or `resume_writes` call did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LifecycleOutcome {
     Applied,
@@ -147,26 +131,21 @@ pub enum QuiesceOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckpointResult {
-    /// Every WAL frame was copied into the database (`log_frames == checkpointed_frames`) and, for the TRUNCATE
-    /// checkpoint run at close, on memory pressure and past `journal_size_limit`, the WAL was reset and the `-wal`
-    /// file cut to zero bytes. Checkpoints never wait: another process holding part of the WAL leaves it incomplete.
+    /// All frames copied and, for TRUNCATE, the WAL reset to zero bytes. A reader pinning
+    /// frames can prevent completion because checkpoints never wait for readers.
     pub complete: bool,
     pub log_frames: i64,
     pub checkpointed_frames: i64,
 }
 
-/// What `ClientCache::trim_memory` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrimReport {
-    /// The cache had its writer open and trimmed it. False when nothing was open (the file is never opened for a
-    /// trim), the lifecycle is draining or quiescent, or the drain cancelled the trim before it ran.
+    /// False if no writer was open, the cache was draining or quiescent, or the trim was cancelled.
     pub ran: bool,
     /// Idle reader connections closed (each held up to 2 MiB of page cache). They reopen on the next read.
     pub closed_readers: u32,
-    /// The TRUNCATE checkpoint.
     pub checkpoint: Option<CheckpointResult>,
-    /// Free pages handed back to the file system by `PRAGMA incremental_vacuum` (0 for a file created before
-    /// incremental auto-vacuum).
+    /// Pages returned by incremental vacuum, zero on files without incremental auto-vacuum.
     pub vacuumed_pages: u64,
     pub wal_bytes_before: u64,
     pub wal_bytes_after: u64,
@@ -176,7 +155,6 @@ pub struct TrimReport {
 pub struct QuiesceReport {
     pub outcome: QuiesceOutcome,
     pub generation: u64,
-    /// Phase when the call returned.
     pub phase: Phase,
     /// Admitted writes that finished (committed or failed on their own) during the drain.
     pub drained_writes: u32,
@@ -184,7 +162,7 @@ pub struct QuiesceReport {
     pub cancelled_writes: u32,
     pub interrupted_reads: u32,
     pub deadline_expired: bool,
-    /// The PASSIVE checkpoint run before close, when time allowed.
+    /// The optional TRUNCATE checkpoint before close.
     pub checkpoint: Option<CheckpointResult>,
     /// `resume_writes` arrived during the drain; the cache is now `Resuming`.
     pub resumed_during_drain: bool,
@@ -208,10 +186,8 @@ pub struct CacheStats {
     pub tx_p99_micros: u64,
     pub tx_max_micros: u64,
     pub close_failures: u32,
-    /// Size of the persisted `-wal` file now.
     pub wal_bytes: u64,
-    /// Checkpoints that left WAL frames behind because a reader still used them. A count that keeps growing means
-    /// some connection holds a read transaction open.
+    /// Repeated incomplete checkpoints can indicate a long-lived read transaction.
     pub incomplete_checkpoints: u64,
     /// TRUNCATE checkpoints that cut the `-wal` file to zero bytes.
     pub wal_truncations: u64,

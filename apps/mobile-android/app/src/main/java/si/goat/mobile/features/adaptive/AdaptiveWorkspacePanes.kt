@@ -59,11 +59,12 @@ fun deriveAdaptiveWorkspacePanes(input: AdaptiveWorkspaceInput): AdaptiveWorkspa
     val verticalFold = separating?.takeIf { it.axis == FoldAxis.VERTICAL }?.bounds
     val horizontalFold = separating?.takeIf { it.axis == FoldAxis.HORIZONTAL }?.bounds
 
-    // AdaptiveWorkspaceLayout.tsx:303-313: below 840dp an editing composer with the soft keyboard up hides the list.
-    val composerKeyboardActive = baseLayout.usesSplitView && compactRail && input.composerEditing && input.softKeyboardVisible
+    // Sidebar collapse/fullscreen is strictly user-authoritative: opening or dismissing the soft keyboard,
+    // focusing/blurring the composer, or tapping outside never auto-collapses or auto-reopens the sidebar.
+    val composerKeyboardActive = false
     val showPrimarySidebar = !input.workspacePage &&
-        (input.listPinned || (input.sidebarPreferredVisible && !composerKeyboardActive))
-    // resolveWorkspaceChrome draws the Android rail exactly while the window is split (workspace-tabs-state.ts).
+        (input.listPinned || input.sidebarPreferredVisible)
+    // The navigation rail stays paired with the sidebar (and always beside full-width workspace pages).
     val railWidth = if (baseLayout.usesSplitView && (showPrimarySidebar || input.workspacePage)) androidRail else 0f
     val layout = alignListPaneToHinge(
         layout = baseLayout,

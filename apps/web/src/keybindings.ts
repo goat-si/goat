@@ -241,12 +241,8 @@ const ruleIdentity = (rule: ResolvedKeybindingRule) =>
   ]);
 const BUILT_IN_RULES = new Set(DEFAULT_RESOLVED_KEYBINDINGS.map(ruleIdentity));
 
-/**
- * Shortcuts for a page-scoped command whose when-clause holds. The server backfills new
- * defaults ahead of persisted rules, so on existing installs notes.new sits before the default
- * chat.new on the same keys. Later built-in defaults therefore do not shadow the page's
- * command; any rule the person added or changed still does, as everywhere else.
- */
+/** The server prepends new defaults, so an older chat shortcut could mask a page command.
+ * Only later user overrides take precedence. */
 function pageCommandShortcuts(
   keybindings: ResolvedKeybindingsConfig,
   command: KeybindingCommand,

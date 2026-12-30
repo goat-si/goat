@@ -135,18 +135,44 @@ function catalogWith(
   return { listTeamRoutines: vi.fn(async () => ({ ok: true as const, routines, issues })) };
 }
 
-function renderPanel(overrides: Partial<TeamRoutinesPanelProps> = {}): void {
-  const defaults: TeamRoutinesPanelProps = {
-    catalog: catalogWith(),
-    routines: [],
-    bots: [],
-    locale: "en",
-    onCreateScheduledRoutine: vi.fn(async () => ({ ok: true as const })),
-    onToggleEnabled: vi.fn(async () => ({ ok: true as const })),
-    onRunNow: vi.fn(async () => ({ ok: true as const })),
-    onDeleteScheduledRoutine: vi.fn(async () => ({ ok: true as const })),
+const createHandler = () => vi.fn(async (_input: CreateRoutineInput) => ({ ok: true as const }));
+const releaseCatalog = () => catalogWith([spec({ sourceFile: "release.toml" })]);
+const qaBot = () => ({ botId: "bot-qa", name: "QA Bot", threadId: "thread-qa" });
+
+function panel(overrides: Partial<TeamRoutinesPanelProps> = {}) {
+  const success = () => vi.fn(async () => ({ ok: true as const }));
+  return (
+    <TeamRoutinesPanel
+      catalog={catalogWith()}
+      routines={[]}
+      bots={[]}
+      locale="en"
+      onCreateScheduledRoutine={success()}
+      onToggleEnabled={success()}
+      onRunNow={success()}
+      onDeleteScheduledRoutine={success()}
+      {...overrides}
+    />
+  );
+}
+
+function renderPanel(overrides: Partial<TeamRoutinesPanelProps>) {
+  mount(panel(overrides));
+  return settle();
+}
+
+function draftPage(props: () => Partial<TeamRoutinesPanelProps> = () => ({})) {
+  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  root = createRoot(container);
+  const show = async (open: boolean) => {
+    act(() => root?.render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        {open ? panel(props()) : null}
+      </HostProvider>,
+    ));
+    await settle();
   };
-  mount(<TeamRoutinesPanel {...defaults} {...overrides} />);
+  return { client, show };
 }
 
 describe("team routine pure helpers", () => {
@@ -186,14 +212,8 @@ describe("team routine pure helpers", () => {
       ],
     });
     const prompt = serializeInlineTeamRoutinePrompt({
-      id: original.id,
-      name: original.name,
-      enabled: original.enabled,
+      ...original,
       schedule: { type: "interval", everyMs: 3_600_000 },
-      maxParallelSteps: original.maxParallelSteps,
-      gateScript: original.gateScript ?? null,
-      gateTimeoutMs: original.gateTimeoutMs ?? null,
-      steps: original.steps,
     });
     expect(prompt.startsWith("goat-team-routine/v1\n")).toBe(true);
     expect(parseInlineTeamRoutinePrompt(prompt)).toEqual(original);
@@ -247,21 +267,15 @@ describe("TeamRoutinesPanel", () => {
         step("publish", { dependsOn: ["test", "docs"], onFailure: "skip_dependents" }),
       ],
     });
-    const inlineSpec = spec({ id: "inline", name: "Inline team", steps: [step("solo")] });
     const inlinePrompt = serializeInlineTeamRoutinePrompt({
-      id: inlineSpec.id,
-      name: inlineSpec.name,
-      enabled: true,
+      ...spec({ id: "inline", name: "Inline team", steps: [step("solo")] }),
       schedule: { type: "interval", everyMs: 3_600_000 },
-      maxParallelSteps: 2,
-      steps: inlineSpec.steps,
     });
-    renderPanel({
+    await renderPanel({
       catalog: catalogWith([fileSpec], [{ file: "broken.toml", error: "unknown dependency" }]),
       routines: [routine({ id: "inline-schedule", prompt: inlinePrompt })],
-      bots: [{ botId: "bot-qa", name: "QA Bot", threadId: "thread-qa" }],
+      bots: [qaBot()],
     });
-    await settle();
 
     expect(container.querySelectorAll("[data-team-routine-card]")).toHaveLength(2);
     const fileCard = container.querySelector("[data-team-routine-card='release']")!;
@@ -281,9 +295,8 @@ describe("TeamRoutinesPanel", () => {
   });
 
   it("activates an unscheduled file spec through a team-routine reference", async () => {
-    const onCreate = vi.fn(async (_input: CreateRoutineInput) => ({ ok: true as const }));
-    renderPanel({ catalog: catalogWith([spec({ sourceFile: "release.toml" })]), onCreateScheduledRoutine: onCreate });
-    await settle();
+    const onCreate = createHandler();
+    await renderPanel({ catalog: releaseCatalog(), onCreateScheduledRoutine: onCreate });
     await click(button("Activate schedule"));
     expect(onCreate).toHaveBeenCalledWith({
       title: "Release team",
@@ -299,15 +312,14 @@ describe("TeamRoutinesPanel", () => {
     const onRun = vi.fn(async (_id: string) => ({ ok: true as const }));
     const onToggle = vi.fn(async (_id: string, _enabled: boolean) => ({ ok: true as const }));
     const onDelete = vi.fn(async (_id: string) => ({ ok: true as const }));
-    const scheduled = routine({ id: "scheduled-release" });
-    renderPanel({
-      catalog: catalogWith([spec({ sourceFile: "release.toml" })]),
-      routines: [scheduled],
+    const scheduled = (enabled: boolean) => ({
+      catalog: releaseCatalog(),
+      routines: [routine({ id: "scheduled-release", enabled })],
       onRunNow: onRun,
       onToggleEnabled: onToggle,
       onDeleteScheduledRoutine: onDelete,
     });
-    await settle();
+    await renderPanel(scheduled(true));
     await click(button("Run now"));
     expect(onRun).toHaveBeenCalledWith("scheduled-release");
     await click(button("Pause"));
@@ -315,18 +327,7 @@ describe("TeamRoutinesPanel", () => {
     await click(button("Remove"));
     expect(onDelete).toHaveBeenCalledWith("scheduled-release");
 
-    act(() => root?.render(
-      <TeamRoutinesPanel
-        catalog={catalogWith([spec({ sourceFile: "release.toml" })])}
-        routines={[routine({ id: "scheduled-release", enabled: false })]}
-        bots={[]}
-        locale="en"
-        onCreateScheduledRoutine={vi.fn()}
-        onToggleEnabled={onToggle}
-        onRunNow={onRun}
-        onDeleteScheduledRoutine={onDelete}
-      />,
-    ));
+    act(() => root?.render(panel({ ...scheduled(false), onCreateScheduledRoutine: vi.fn() })));
     await settle();
     await click(button("Resume"));
     expect(onToggle).toHaveBeenLastCalledWith("scheduled-release", true);
@@ -336,8 +337,7 @@ describe("TeamRoutinesPanel", () => {
     const listTeamRoutines = vi.fn()
       .mockResolvedValueOnce({ ok: false as const, kind: "error" as const, message: "Catalog offline" })
       .mockResolvedValueOnce({ ok: true as const, routines: [], issues: [] });
-    renderPanel({ catalog: { listTeamRoutines } });
-    await settle();
+    await renderPanel({ catalog: { listTeamRoutines } });
     expect(container.textContent).toContain("Could not load team routines");
     expect(container.textContent).toContain("Catalog offline");
     await click(button("Retry"));
@@ -347,12 +347,11 @@ describe("TeamRoutinesPanel", () => {
   });
 
   it("builds a scheduled inline multi-step DAG", async () => {
-    const onCreate = vi.fn(async (_input: CreateRoutineInput) => ({ ok: true as const }));
-    renderPanel({
+    const onCreate = createHandler();
+    await renderPanel({
       onCreateScheduledRoutine: onCreate,
-      bots: [{ botId: "bot-qa", name: "QA Bot", threadId: "thread-qa" }],
+      bots: [qaBot()],
     });
-    await settle();
     await click(button("New team routine"));
     change(field("Routine name"), "Release Review");
     change(field<HTMLTextAreaElement>("Step instructions"), "Prepare the release");
@@ -385,14 +384,7 @@ describe("TeamRoutinesPanel", () => {
   });
 
   it("opens a half-written team routine again after the page was left, until it is canceled", async () => {
-    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
-    const show = async (open: boolean) => {
-      act(() => root?.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{open
-        ? <TeamRoutinesPanel catalog={catalogWith()} routines={[]} bots={[]} locale="en" onCreateScheduledRoutine={async () => ({ ok: true })} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} />
-        : null}</HostProvider>));
-      await settle();
-    };
-    root = createRoot(container);
+    const { client, show } = draftPage();
     await show(true);
     await click(button("New team routine"));
     change(field("Routine name"), "Release Review");
@@ -410,15 +402,10 @@ describe("TeamRoutinesPanel", () => {
   });
 
   it("keeps what was written after a team routine was sent", async () => {
-    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
     let done = () => {};
-    const show = async (open: boolean) => {
-      act(() => root?.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{open
-        ? <TeamRoutinesPanel catalog={catalogWith()} routines={[]} bots={[]} locale="en" onCreateScheduledRoutine={() => new Promise((resolve) => { done = () => resolve({ ok: true }); })} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} />
-        : null}</HostProvider>));
-      await settle();
-    };
-    root = createRoot(container);
+    const { client, show } = draftPage(() => ({
+      onCreateScheduledRoutine: () => new Promise((resolve) => { done = () => resolve({ ok: true }); }),
+    }));
     await show(true);
     await click(button("New team routine"));
     change(field("Routine name"), "First");
@@ -434,12 +421,10 @@ describe("TeamRoutinesPanel", () => {
   });
 
   it("does not read the list of routines again for every letter typed into the builder", async () => {
-    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
     let passes = 0;
     const routines = new Proxy([routine()], { get(target, key, receiver) { if (key === Symbol.iterator) passes += 1; return Reflect.get(target, key, receiver) as unknown; } });
-    root = createRoot(container);
-    act(() => root?.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><TeamRoutinesPanel catalog={catalogWith()} routines={routines} bots={[]} locale="en" onCreateScheduledRoutine={async () => ({ ok: true })} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} /></HostProvider>));
-    await settle();
+    const { client, show } = draftPage(() => ({ routines }));
+    await show(true);
     await click(button("New team routine"));
     const before = passes;
     for (const text of ["R", "Re", "Rel"]) change(field("Routine name"), text);
@@ -449,9 +434,10 @@ describe("TeamRoutinesPanel", () => {
   });
 
   it("shows that a step's bot is gone and saves nothing for it until the person chooses", async () => {
-    const onCreate = vi.fn(async (_input: CreateRoutineInput) => ({ ok: true as const }));
-    const show = (bots: TeamRoutinesPanelProps["bots"]) => act(() => root?.render(<TeamRoutinesPanel catalog={catalogWith()} routines={[]} bots={bots} locale="en" onCreateScheduledRoutine={onCreate} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} />));
-    const qa = { botId: "bot-qa", name: "QA Bot", threadId: "thread-qa" };
+    const onCreate = createHandler();
+    const show = (bots: TeamRoutinesPanelProps["bots"]) =>
+      act(() => root?.render(panel({ bots, onCreateScheduledRoutine: onCreate })));
+    const qa = qaBot();
     root = createRoot(container);
     show([qa]);
     await settle();
@@ -472,9 +458,8 @@ describe("TeamRoutinesPanel", () => {
   });
 
   it("rejects a missing name, invalid step data, and duplicate step ids", async () => {
-    const onCreate = vi.fn(async (_input: CreateRoutineInput) => ({ ok: true as const }));
-    renderPanel({ onCreateScheduledRoutine: onCreate });
-    await settle();
+    const onCreate = createHandler();
+    await renderPanel({ onCreateScheduledRoutine: onCreate });
     await click(button("New team routine"));
     await submitBuilder();
     expect(container.textContent).toContain("Enter a name for the team routine.");
@@ -510,7 +495,7 @@ describe("TeamRoutinesPanel", () => {
       maxParallelSteps: 1,
       steps: [step("inline-step")],
     });
-    renderPanel({
+    await renderPanel({
       catalog: catalogWith([fileSpec, unresolvableFile]),
       routines: [
         routine({ id: "sched-file-1", prompt: "team-routine:release" }),
@@ -521,7 +506,6 @@ describe("TeamRoutinesPanel", () => {
       onRunNow: onRun,
       onDeleteScheduledRoutine: onDelete,
     });
-    await settle();
 
     // Expect 4 cards: 2 separate schedules for release.toml, 1 unscheduled card for mismatched other.toml, 1 distinct inline card.
     const cards = Array.from(container.querySelectorAll("[data-team-routine-card]"));
@@ -554,21 +538,7 @@ describe("TeamRoutinesPanel", () => {
   });
 
   it("loads cleanly under React StrictMode without stalling in loading state", async () => {
-    const catalog = catalogWith([spec({ sourceFile: "release.toml" })]);
-    mount(
-      <StrictMode>
-        <TeamRoutinesPanel
-          catalog={catalog}
-          routines={[]}
-          bots={[]}
-          locale="en"
-          onCreateScheduledRoutine={vi.fn(async () => ({ ok: true as const }))}
-          onToggleEnabled={vi.fn(async () => ({ ok: true as const }))}
-          onRunNow={vi.fn(async () => ({ ok: true as const }))}
-          onDeleteScheduledRoutine={vi.fn(async () => ({ ok: true as const }))}
-        />
-      </StrictMode>,
-    );
+    mount(<StrictMode>{panel({ catalog: releaseCatalog() })}</StrictMode>);
     await settle();
     expect(container.querySelector("[data-team-routine-card='release']")).not.toBeNull();
   });

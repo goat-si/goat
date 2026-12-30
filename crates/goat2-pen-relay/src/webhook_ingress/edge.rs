@@ -576,9 +576,8 @@ impl WebhookIngress {
             Ok(Ok(collected)) => collected.to_bytes(),
         };
 
-        // The registration may have changed while the body streamed in (an ingress hold, a token rotation or a
-        // re-bind). Re-read it and frame the delivery only for the binding that holds now; anything else is a
-        // retryable 503. The Hub stays the authority: a fenced or re-bound Hub refuses the store by itself.
+        // Recheck the binding after streaming because the route may have moved or rotated. Return retryable 503
+        // on change. The Hub independently checks the binding before commit.
         let now = self.table.lookup_hash(&token_hash, self.now_ms());
         if now.as_ref() != Some(&route) {
             return ack_response(EdgeAck::HubOffline, Some("migrating"));

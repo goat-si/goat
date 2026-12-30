@@ -1,5 +1,4 @@
-//! SSRF-hardened HTTPS downloader with DNS IP pinning, manual redirect handling,
-//! cross-origin credential header stripping, and streaming byte caps.
+//! HTTPS downloads pin DNS, strip credentials across origins and cap streamed bytes.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -13,8 +12,7 @@ use crate::error::MediaGenError;
 const MAX_REDIRECTS: usize = 5;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Policy controlling SSRF checks for outbound downloads.
-/// Production always uses `DownloadPolicy::strict()`.
+/// Production downloads always use `DownloadPolicy::strict()`.
 #[derive(Debug, Clone, Copy)]
 pub struct DownloadPolicy {
     allow_http_loopback: bool,
@@ -35,9 +33,7 @@ impl DownloadPolicy {
     }
 }
 
-/// Returns true only for globally routable unicast IPs (blocks loopback, RFC1918, link-local,
-/// CGNAT `100.64.0.0/10`, ULA `fc00::/7`, multicast, unspecified, documentation, and unwraps
-/// IPv4-mapped IPv6 `::ffff:0:0/96`).
+/// Accept only global unicast addresses, checking mapped IPv4 addresses as IPv4.
 pub fn is_globally_routable_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_global_v4(v4),
@@ -96,8 +92,7 @@ fn is_global_v6(ip: Ipv6Addr) -> bool {
         || is_nat64)
 }
 
-/// Download a remote media artifact URL with strict SSRF protection, DNS pinning,
-/// manual redirect following (<= 5 hops), cross-origin auth stripping, and hard `max_bytes` cap.
+/// Recheck each redirect (up to five hops) and enforce `max_bytes` while streaming.
 pub async fn download_media_url(
     initial_url: &str,
     initial_headers: HeaderMap,

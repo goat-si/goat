@@ -1,0 +1,140 @@
+package si.goat.mobile
+
+import android.content.Context
+import android.net.ConnectivityManager
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetwork
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.pairing.flow.CameraSessionCoordinator
+import si.goat.mobile.features.pairing.pairing.PairingWorkspaceSignal
+import si.goat.mobile.features.settings.machines.PhoneNetworkProbe
+
+/**
+ * Regression tests for:
+ * - LivePairingHost workspaceFlow projection filtering unrelated workspace ticks
+ * - QrCameraSession generation fencing & off-main-thread open recovery
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class PairingHostAndCameraRecoveryTest {
+
+    @Test
+    fun pairingWorkspaceSignalIgnoresUnrelatedWorkspaceTicks() {
+        val host = HostConnectionSummary(
+            id = "env-1",
+            name = "Mac Studio",
+            endpointSummary = "Direct LAN",
+            isOnline = true,
+            isActive = true,
+            routeKind = ConnectionRouteKind.DIRECT_LAN,
+        )
+        val base = WorkspaceSnapshot(
+            connectionState = CoreConnectionState.Connected("env-1", "Mac Studio", "Direct LAN", ConnectionRouteKind.DIRECT_LAN),
+            activeEnvironmentName = "Mac Studio",
+            accountInitial = "J",
+            needsYouCount = 0,
+            bots = emptyList(),
+            threads = emptyList(),
+            inboxItems = emptyList(),
+            librarySections = emptyList(),
+            hosts = listOf(host),
+            isOffline = false,
+        )
+        val streamingTick = base.copy(
+            needsYouCount = 3,
+            threads = listOf(
+                ThreadSummary(
+                    id = "thr-1",
+                    title = "Streaming reply",
+                    projectName = "goat",
+                    environmentId = "env-1",
+                    environmentName = "Mac Studio",
+                    updatedRelativeLabel = "now",
+                    isRunning = true,
+                ),
+            ),
+        )
+        assertEquals(
+            "Unrelated thread/inbox/needsYou workspace ticks must not change PairingWorkspaceSignal",
+            PairingWorkspaceSignal.from(base),
+            PairingWorkspaceSignal.from(streamingTick),
+        )
+
+        val offlineFlip = base.copy(
+            connectionState = CoreConnectionState.Disconnected,
+            isOffline = true,
+            hosts = listOf(host.copy(isOnline = false)),
+        )
+        assertNotEquals(
+            "Host connectivity change must update PairingWorkspaceSignal",
+            PairingWorkspaceSignal.from(base),
+            PairingWorkspaceSignal.from(offlineFlip),
+        )
+    }
+
+    @Test
+    fun onlyAndroidSaysThatThePhoneIsOffline() = runTest(UnconfinedTestDispatcher()) {
+        val phone = Beta34Phone(this)
+        val page = phone.client.pairingHost
+        phone.drop(phone.connect())
+        advanceTimeBy(2_000L)
+        assertTrue("The computer is away", phone.client.workspace.value.isOffline)
+        assertFalse(page.connections.value.networkOffline)
+        phone.client.didEnterBackground()
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val callbacks = shadowOf(context.getSystemService(ConnectivityManager::class.java)).networkCallbacks
+        val before = callbacks.toSet()
+        val seen = mutableListOf<Boolean>()
+        val watch = launch { PhoneNetworkProbe.changes(context).collect { seen += it } }
+        val callback = (callbacks - before).single()
+        callback.onLost(ShadowNetwork.newInstance(7))
+        callback.onAvailable(ShadowNetwork.newInstance(8))
+        watch.cancelAndJoin()
+        assertEquals(listOf(false, true), seen)
+        assertEquals("It stops listening", before, callbacks.toSet())
+        phone.client.runtime.scope.cancel()
+    }
+
+    @Test
+    fun cameraSessionCoordinatorRecoversCleanlyAfterDisconnectAndReopen() {
+        val coordinator = CameraSessionCoordinator()
+        val gen1 = coordinator.beginOpen()
+        assertTrue(coordinator.isOpen)
+
+        // Simulate transient camera disconnect (e.g. another app/call grabbed camera).
+        val disconnect = coordinator.onDeviceErrorOrDisconnect(gen1)
+        assertTrue(disconnect.notifyUnavailable)
+        assertFalse(coordinator.isOpen)
+        assertTrue(coordinator.shouldNotifyUnavailable(gen1))
+
+        // Reopen starts a fresh generation and suppresses any stale gen1 notification.
+        val gen2 = coordinator.beginOpen()
+        assertTrue(coordinator.isOpen)
+        assertFalse(coordinator.shouldNotifyUnavailable(gen1))
+        val opened = coordinator.onDeviceOpened(gen2)
+        assertTrue(opened.accept)
+        assertFalse(opened.closeResource)
+    }
+}

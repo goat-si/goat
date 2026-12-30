@@ -13,8 +13,7 @@ import si.goat.mobile.features.bots.chat.GoatBotTriggerBot
 import si.goat.mobile.features.bots.chat.GoatBotTriggerEngine
 import si.goat.mobile.features.bots.chat.GoatBotTriggerSources
 import si.goat.mobile.features.bots.chat.GoatBotTypedAddress
-import si.goat.mobile.features.bots.chat.buildBotSendContextRecords
-import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
+import si.goat.mobile.features.bots.chat.prepareBotSend
 import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
 
 /** Which bot a typed or picked "@name" writes to. */
@@ -77,13 +76,6 @@ class Beta27BotTargetTest {
     ).flatMap { it.rows }.firstOrNull { it.id == "bot:main" }
 
     @Test
-    fun theListStillOffersTheBotWhenAnEndingIsTyped() {
-        assertEquals("bot:main", pick("@GOAT에게")?.id)
-        assertEquals("bot:main", pick("@goa")?.id)
-        assertNull(pick("@GOAT에게서"))
-    }
-
-    @Test
     fun aPickAtTheStartIsTheRecipientAndAnywhereElseAReference() {
         val first = pick("@GOAT")!!
         assertEquals(GoatBotComposerTarget("main", "GOAT"), first.botTarget)
@@ -93,7 +85,8 @@ class Beta27BotTargetTest {
         assertNull("In the middle of a message a bot is only named", later.botTarget)
         assertEquals("[GOAT](goat-thread://v1/thr_goat)", later.insertText)
         assertEquals("main", later.threadRecord?.botId)
-        val sent = buildBotSendContextRecords(null, "Ask ${later.insertText}", listOf(later.threadRecord!!))
+        assumeRustLibrary()
+        val sent = checkNotNull(prepareBotSend(null, "Ask ${later.insertText}", listOf(later.threadRecord!!))).contextRecords
         assertEquals("thread", sent.getJSONObject(0).getString("kind"))
         assertEquals("thr_goat", sent.getJSONObject(0).getString("threadId"))
         assertEquals("main", sent.getJSONObject(0).getString("botId"))
@@ -104,12 +97,12 @@ class Beta27BotTargetTest {
     fun aThreadMessageThatNamesABotCarriesTheBot() {
         val record = ComposerContextWireRecord.Thread("thr_thr_goat", "thr_goat", "GOAT", botId = "main", botName = "GOAT")
         val text = "Ask [Bot: GOAT](thread:thr_goat) about it"
-        val sent = ComposerContextWireCodec.toJsonArray(ComposerContextWireCodec.collectReferencedContextRecords(text, listOf(record)))
+        assumeRustLibrary()
+        val sent = threadWire(text, listOf(record)).contextRecords
         assertEquals(1, sent.length())
         assertEquals("thread", sent.getJSONObject(0).getString("kind"))
         assertEquals("main", sent.getJSONObject(0).getString("botId"))
         assertEquals("GOAT", sent.getJSONObject(0).getString("botName"))
-        val plain = ComposerContextWireCodec.toJsonArray(ComposerContextWireCodec.collectReferencedContextRecords("[Thread: Lane](thread:thr_a)"))
-        assertTrue(plain.getJSONObject(0).isNull("botId"))
+        assertTrue(threadWire("[Thread: Lane](thread:thr_a)").contextRecords.getJSONObject(0).isNull("botId"))
     }
 }

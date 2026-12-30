@@ -1,16 +1,10 @@
-//! Pure-Rust energy/RMS Voice Activity Detection (VAD) for PCM16/f32 audio.
-//!
-//! Zero native/C dependencies: computes per-frame RMS energy with Schmitt-trigger onset/release
-//! thresholds, onset debounce, hangover hysteresis, pre-roll preservation, leading/trailing
-//! silence trimming, and end-of-speech detection.
+//! RMS voice detection for PCM16 and f32 with debounced onset, hysteresis and silence trimming.
 
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-/// Default VAD sample rate in Hz.
 pub const DEFAULT_VAD_SAMPLE_RATE_HZ: u32 = 16_000;
-/// Default VAD analysis frame duration in milliseconds (20 ms = 320 samples at 16 kHz).
 pub const DEFAULT_VAD_FRAME_DURATION_MS: u32 = 20;
 /// Default normalized RMS threshold (`[0.0, 1.0]`) to detect speech onset (~ -36.5 dBFS).
 pub const DEFAULT_SPEECH_RMS_THRESHOLD: f32 = 0.015;
@@ -22,12 +16,9 @@ pub const DEFAULT_MIN_SPEECH_FRAMES: usize = 2;
 pub const DEFAULT_HANGOVER_FRAMES: usize = 15;
 /// Default pre-roll frames kept ahead of speech onset so initial consonants are preserved (40ms).
 pub const DEFAULT_PRE_ROLL_FRAMES: usize = 2;
-/// Floor used when converting near-zero RMS amplitude to dBFS.
 const MIN_RMS_FOR_DBFS: f32 = 1e-6;
-/// Maximum pre-roll frames accepted to keep ring-buffer memory strictly bounded.
 const MAX_PRE_ROLL_FRAMES: usize = 50;
 
-/// Configuration for [`EnergyVad`] and silence trimming helpers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VadConfig {
@@ -59,7 +50,6 @@ impl Default for VadConfig {
 }
 
 impl VadConfig {
-    /// Returns a default configuration tuned for `sample_rate_hz`.
     #[must_use]
     pub fn for_sample_rate(sample_rate_hz: u32) -> Self {
         Self {
@@ -98,7 +88,6 @@ impl VadConfig {
         }
     }
 
-    /// Number of mono samples in a single VAD analysis frame.
     #[must_use]
     pub fn frame_samples(&self) -> usize {
         let cfg = self.normalized();
@@ -106,7 +95,6 @@ impl VadConfig {
         usize::try_from(samples).unwrap_or(320).max(1)
     }
 
-    /// Number of little-endian PCM16 bytes in a single VAD analysis frame.
     #[must_use]
     pub fn frame_bytes(&self) -> usize {
         self.frame_samples().saturating_mul(2)
@@ -117,25 +105,21 @@ impl VadConfig {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VadSessionOptions {
-    /// Enables energy/RMS VAD tracking and event emission for the session.
     #[serde(default)]
     pub enabled: bool,
     /// When `true`, skips forwarding pure-silence frames outside speech/pre-roll/hangover windows.
     #[serde(default)]
     pub trim_silence: bool,
-    /// When `true`, requests session finish automatically when [`VadEventKind::EndOfSpeech`] fires.
     #[serde(default)]
     pub auto_finish_on_end_of_speech: bool,
     /// Optional RMS speech activation threshold override (`0.0001..=1.0`).
     #[serde(default)]
     pub speech_rms_threshold: Option<f32>,
-    /// Optional hangover duration in milliseconds before emitting `EndOfSpeech`.
     #[serde(default)]
     pub hangover_ms: Option<u32>,
 }
 
 impl VadSessionOptions {
-    /// Builds a [`VadConfig`] for `sample_rate_hz` applying any valid client overrides.
     #[must_use]
     pub fn to_vad_config(&self, sample_rate_hz: u32) -> VadConfig {
         let mut cfg = VadConfig::for_sample_rate(sample_rate_hz);
@@ -154,7 +138,6 @@ impl VadSessionOptions {
     }
 }
 
-/// Discrete VAD state machine phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VadState {
     Silence,
@@ -170,7 +153,6 @@ impl VadState {
     }
 }
 
-/// High-level VAD transition emitted on speech boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VadEventKind {
@@ -178,7 +160,6 @@ pub enum VadEventKind {
     EndOfSpeech,
 }
 
-/// Summary of processing one PCM16 chunk through [`EnergyVad`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct VadChunkSummary {
     pub frames_processed: usize,
@@ -190,10 +171,8 @@ pub struct VadChunkSummary {
     pub speech_started: bool,
     pub end_of_speech: bool,
     pub is_speech_active: bool,
-    /// Ordered VAD boundary transitions observed while processing this chunk.
     pub events: Vec<VadEventKind>,
-    /// Number of bytes from the processed complete frames up to the stop point (equal to all
-    /// complete frame bytes unless stopped early at `EndOfSpeech`).
+    /// Bytes processed through the last complete frame or the first end-of-speech boundary.
     pub processed_bytes: usize,
     /// Filtered PCM16 bytes containing only speech, pre-roll, and hangover frames.
     pub voiced_pcm16: Vec<u8>,
@@ -207,7 +186,6 @@ impl VadChunkSummary {
     }
 }
 
-/// Result of trimming leading and trailing silence from a complete PCM16 buffer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SilenceTrimResult<'a> {
     pub trimmed: &'a [u8],
@@ -217,7 +195,6 @@ pub struct SilenceTrimResult<'a> {
     pub peak_rms: f32,
 }
 
-/// Computes normalized RMS energy (`[0.0, 1.0]`) for mono `i16` samples.
 #[must_use]
 pub fn frame_rms_i16(samples: &[i16]) -> f32 {
     if samples.is_empty() {
@@ -233,8 +210,7 @@ pub fn frame_rms_i16(samples: &[i16]) -> f32 {
     (sum_sq / samples.len() as f64).sqrt() as f32
 }
 
-/// Computes normalized RMS energy (`[0.0, 1.0]`) for little-endian mono PCM16 bytes.
-/// Any trailing odd byte is ignored safely.
+/// Normalized RMS of mono PCM16, ignoring a trailing odd byte.
 #[must_use]
 pub fn frame_rms_pcm16_le(pcm16_le: &[u8]) -> f32 {
     let sample_count = pcm16_le.len() / 2;
@@ -268,7 +244,6 @@ pub fn frame_rms_f32(samples: &[f32]) -> f32 {
     (sum_sq / samples.len() as f64).sqrt() as f32
 }
 
-/// Converts normalized RMS amplitude into dBFS (floored at [`MIN_RMS_FOR_DBFS`]).
 #[must_use]
 pub fn rms_to_dbfs(rms: f32) -> f32 {
     let clamped = if rms.is_finite() {
@@ -283,8 +258,6 @@ pub fn rms_to_dbfs(rms: f32) -> f32 {
 const MIN_NOISE_RMS: f32 = 0.003162;
 const MAX_NOISE_RMS: f32 = 0.019953;
 
-/// Streaming pure-Rust energy/RMS voice activity detector with onset debounce, hangover
-/// hysteresis, pre-roll ring buffer, and end-of-speech detection.
 #[derive(Debug, Clone)]
 pub struct EnergyVad {
     config: VadConfig,
@@ -332,8 +305,7 @@ impl EnergyVad {
         self.detected_any_speech
     }
 
-    /// Round up to complete frames. Preserve elapsed quiet time but never fire here.
-    /// Even if the new limit has passed, a voiced next frame still cancels the end.
+    /// Round up to frames and retain elapsed quiet time. The next voiced frame can still cancel the end.
     pub fn set_hangover_ms(&mut self, ms: u32) {
         self.config.hangover_frames = ms.div_ceil(self.config.frame_duration_ms) as usize;
     }
@@ -363,7 +335,6 @@ impl EnergyVad {
         };
     }
 
-    /// Resets detector state and internal buffers for a new utterance.
     pub fn reset(&mut self) {
         self.state = VadState::Silence;
         self.noise_floor = MIN_NOISE_RMS;
@@ -374,15 +345,12 @@ impl EnergyVad {
         self.onset_buffer.clear();
     }
 
-    /// Feeds an arbitrary chunk of little-endian PCM16 bytes, buffering sub-frame remainders
-    /// across calls and returning frame metrics, ordered boundary transitions, and voiced PCM16.
+    /// Buffer partial PCM16 frames across calls and return metrics, transitions and voiced audio.
     pub fn push_pcm16(&mut self, pcm16_le: &[u8]) -> VadChunkSummary {
         self.push_pcm16_with_options(pcm16_le, false)
     }
 
-    /// Feeds little-endian PCM16 bytes; when `stop_on_eos` is `true`, halts immediately at the
-    /// first [`VadEventKind::EndOfSpeech`] boundary and discards any trailing frames/remainder in
-    /// the chunk so a subsequent utterance cannot bleed into an auto-finishing turn.
+    /// With `stop_on_eos`, discard everything after the first speech end to prevent turn overlap.
     pub fn push_pcm16_with_options(
         &mut self,
         pcm16_le: &[u8],
@@ -414,7 +382,6 @@ impl EnergyVad {
             return summary;
         }
 
-        // Drain complete frames while preserving any trailing sub-frame remainder.
         let remainder = self.pending_bytes.split_off(full_bytes);
         let frames = std::mem::replace(&mut self.pending_bytes, remainder);
         let mut frame_bytes_processed = 0usize;
@@ -435,8 +402,7 @@ impl EnergyVad {
             }
         }
 
-        // Express consumed bytes strictly in terms of the current `pcm16_le` input (excluding bytes
-        // carried over from `prior_pending`) and keep it PCM16 sample-aligned.
+        // Count only sample-aligned bytes from this input, excluding prior_pending.
         let consumed_from_current = frame_bytes_processed
             .saturating_sub(prior_pending)
             .min(pcm16_le.len());
@@ -449,8 +415,7 @@ impl EnergyVad {
         summary
     }
 
-    /// Flushes any trailing buffered partial frame at end-of-stream (returns voiced bytes if the
-    /// detector is currently active in speech/hangover).
+    /// Return a trailing partial frame only during speech or hangover.
     pub fn flush_remainder(&mut self) -> Vec<u8> {
         let usable = (self.pending_bytes.len() / 2) * 2;
         let out = if usable > 0 && self.state.is_speech_active() {
@@ -524,9 +489,7 @@ impl EnergyVad {
                 false
             }
             VadState::Hangover { quiet_frames } => {
-                // Schmitt-trigger release hysteresis: while active/in hangover, any frame at or
-                // above the lower release threshold keeps speech active rather than counting as
-                // quiet.
+                // During speech or hangover, reaching the lower release threshold still counts as voiced.
                 if rms >= release {
                     summary.voiced_frames = summary.voiced_frames.saturating_add(1);
                     self.state = VadState::Speech;
@@ -564,11 +527,7 @@ fn push_pre_roll_frame(pre_roll: &mut VecDeque<Vec<u8>>, cap: usize, frame: Vec<
     pre_roll.push_back(frame);
 }
 
-/// Trims leading and trailing silence from a complete little-endian mono PCM16 buffer while
-/// preserving `pre_roll_frames` ahead of the first confirmed speech frame and `hangover_frames`
-/// after the last active speech frame.
-///
-/// Returns an empty slice with `speech_detected: false` when the entire buffer is silence.
+/// Keep pre-roll and hangover. Silence returns an empty slice with `speech_detected: false`.
 #[must_use]
 pub fn trim_silence_pcm16<'a>(pcm16_le: &'a [u8], config: &VadConfig) -> SilenceTrimResult<'a> {
     let cfg = config.normalized();
@@ -621,8 +580,7 @@ pub fn trim_silence_pcm16<'a>(pcm16_le: &'a [u8], config: &VadConfig) -> Silence
     }
 }
 
-/// Computes the trimmed `[start, end)` sample range for mono `f32` audio and whether speech was
-/// detected.
+/// Return the mono f32 sample range `[start, end)` and whether speech was detected.
 #[must_use]
 pub fn trim_silence_f32(samples: &[f32], config: &VadConfig) -> (usize, usize, bool) {
     let cfg = config.normalized();
@@ -646,8 +604,7 @@ pub fn trim_silence_f32(samples: &[f32], config: &VadConfig) -> (usize, usize, b
     (start, end, start < end)
 }
 
-/// Scans per-frame RMS values with onset debounce and hysteresis, returning the inclusive start
-/// frame (including pre-roll) and exclusive end frame (including hangover tail) of speech.
+/// Return a half-open frame range including pre-roll and hangover.
 fn find_speech_frame_bounds(rms_per_frame: &[f32], cfg: &VadConfig) -> Option<(usize, usize)> {
     let mut state = VadState::Silence;
     let mut onset_frames = 0usize;

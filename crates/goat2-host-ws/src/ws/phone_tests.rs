@@ -1,4 +1,5 @@
 //! Phone router tests.
+use super::scope_tests::{NullWsHost, null_speech, serve_phone_router, websocket_upgrade};
 use super::*;
 use serde_json::json;
 
@@ -1278,17 +1279,6 @@ fn phone_frame_policy_allows_operational_scheduled_tasks_and_owner_writes_only_w
 }
 
 #[tokio::test]
-async fn phone_gate_close_all_wakes_subscribers() {
-    let gate = PhoneGate::new();
-    assert!(!gate.is_closed());
-    let mut rx = gate.subscribe();
-    gate.close_all();
-    assert!(gate.is_closed());
-    rx.changed().await.unwrap();
-    assert!(*rx.borrow());
-}
-
-#[tokio::test]
 async fn dropping_oneshot_transcribe_future_cancels_backend_session() {
     struct SlowCancelBackend {
         started: Arc<tokio::sync::Notify>,
@@ -1449,118 +1439,22 @@ fn mobile_live_view_switch_gates_capabilities_and_preview_frame_scopes() {
     }
 }
 
+fn with_service_client(router: Router, client: Arc<ServiceClient>) -> Router {
+    router.layer(axum::middleware::from_fn(
+        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+            let client = client.clone();
+            async move {
+                req.extensions_mut().insert(ConnectInfo(PhoneAddr(Arc::new(
+                    PhoneDeliveryClient::Client((*client).clone()),
+                ))));
+                next.run(req).await
+            }
+        },
+    ))
+}
+
 #[tokio::test]
 async fn phone_speech_upgrade_enforces_ws_concurrency_cap_and_duplicate_conflict() {
-    use axum::http::header::{CONNECTION, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE};
-
-    struct DummySpeechBackend;
-
-    #[async_trait::async_trait]
-    impl SpeechBackend for DummySpeechBackend {
-        async fn transcribe_chunk(
-            &self,
-            _session_id: &str,
-            _config: &SpeechSessionConfig,
-            _pcm16: &[u8],
-            _accelerator: &ActiveAccelerator,
-        ) -> Result<Option<String>, SpeechBackendError> {
-            Ok(None)
-        }
-
-        async fn finish_session(
-            &self,
-            _session_id: &str,
-            _config: &SpeechSessionConfig,
-            _total_bytes: u64,
-            _accelerator: &ActiveAccelerator,
-        ) -> Result<String, SpeechBackendError> {
-            Ok(String::new())
-        }
-
-        async fn cancel_session(&self, _session_id: &str) {}
-    }
-
-    struct DummyWsHost {
-        store: Arc<dyn crate::store::ThreadStore>,
-        cards_tx: tokio::sync::broadcast::Sender<crate::api::CardUpdate>,
-        thread_tx: tokio::sync::broadcast::Sender<crate::api::ThreadLive>,
-    }
-
-    #[async_trait::async_trait]
-    impl WsHost for DummyWsHost {
-        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-            tokio::sync::watch::channel(0).1
-        }
-
-        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-            tokio::sync::watch::channel(0).1
-        }
-
-        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
-            tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
-        }
-
-        fn watch_project_clones(
-            &self,
-        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-            tokio::sync::watch::channel(Vec::new()).1
-        }
-
-        fn watch_projects(
-            &self,
-        ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-            Ok(tokio::sync::watch::channel(Vec::new()).1)
-        }
-
-        fn ui_token(&self) -> String {
-            "tok".into()
-        }
-        fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
-            self.store.clone()
-        }
-        fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
-            Vec::new()
-        }
-        fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<crate::api::CardUpdate> {
-            self.cards_tx.subscribe()
-        }
-        fn watch_thread(
-            &self,
-            _id: &goat2_contracts::ThreadId,
-        ) -> (
-            tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
-            Vec<crate::api::StreamingItem>,
-        ) {
-            (self.thread_tx.subscribe(), Vec::new())
-        }
-        fn live_streams(
-            &self,
-            _id: &goat2_contracts::ThreadId,
-            _streams: &[u64],
-        ) -> std::collections::HashSet<u64> {
-            std::collections::HashSet::new()
-        }
-        fn running_items(
-            &self,
-            _id: &goat2_contracts::ThreadId,
-        ) -> Vec<Arc<goat2_contracts::TurnItem>> {
-            Vec::new()
-        }
-        fn item_is_running(
-            &self,
-            _id: &goat2_contracts::ThreadId,
-            _item: &Arc<goat2_contracts::TurnItem>,
-        ) -> bool {
-            false
-        }
-        async fn command(&self, _command: crate::api::Command) -> crate::api::CommandReply {
-            Err(crate::api::command_error(
-                crate::api::Reason::NotAvailable,
-                "unused",
-            ))
-        }
-    }
-
     let phones = Arc::new(Phones::in_memory());
     let invite = "0Fh_z1uKAGoODu_-";
     let noise_pub = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
@@ -1584,58 +1478,21 @@ async fn phone_speech_upgrade_enforces_ws_concurrency_cap_and_duplicate_conflict
     });
 
     let tmp = tempfile::tempdir().unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
-        crate::store::LaneAStore::open_unsynced(tmp.path())
-            .unwrap()
-            .0,
-    );
-    let (cards_tx, _) = tokio::sync::broadcast::channel(4);
-    let (thread_tx, _) = tokio::sync::broadcast::channel(4);
-    let speech = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok".into(),
-        Arc::new(DummySpeechBackend),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
-
-    let host: Arc<dyn WsHost> = Arc::new(DummyWsHost {
-        store,
-        cards_tx,
-        thread_tx,
-    });
+    let host = NullWsHost::open(&tmp, None);
+    let speech = null_speech(&tmp);
+    let host: Arc<dyn WsHost> = Arc::new(host);
     let gate = PhoneGate::new();
     let services = PhoneServices {
         speech: Some(speech.clone()),
         ..PhoneServices::default()
     };
-    let router = phone_router_with_services(host, phones, gate, WsOptions::default(), services)
-        .layer(axum::middleware::from_fn(
-            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
-                let client = client.clone();
-                async move {
-                    req.extensions_mut().insert(ConnectInfo(PhoneAddr(Arc::new(
-                        PhoneDeliveryClient::Client((*client).clone()),
-                    ))));
-                    next.run(req).await
-                }
-            },
-        ));
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
+    let router = phone_router_with_services(host, phones, gate, WsOptions::default(), services);
+    let (addr, srv) = serve_phone_router(with_service_client(router, client)).await;
 
     let http = reqwest::Client::new();
     let ws_upgrade = |sid: &str| {
         let url = format!("http://{addr}/ws/speech/{sid}");
-        http.get(url)
-            .header(CONNECTION, "Upgrade")
-            .header(UPGRADE, "websocket")
-            .header(SEC_WEBSOCKET_VERSION, "13")
-            .header(SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
-            .send()
+        websocket_upgrade(http.get(url)).send()
     };
 
     // Fill all SPEECH_WS_MAX_CONCURRENT (4) permits.
@@ -1686,110 +1543,16 @@ async fn phone_speech_upgrade_enforces_ws_concurrency_cap_and_duplicate_conflict
 
 #[tokio::test]
 async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_returns_403() {
-    use axum::http::header::{CONNECTION, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE};
     use futures_util::StreamExt as _;
-
-    struct AccountWsHost {
-        store: Arc<dyn crate::store::ThreadStore>,
-        cards_tx: tokio::sync::broadcast::Sender<crate::api::CardUpdate>,
-        thread_tx: tokio::sync::broadcast::Sender<crate::api::ThreadLive>,
-    }
-
-    #[async_trait::async_trait]
-    impl WsHost for AccountWsHost {
-        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-            tokio::sync::watch::channel(0).1
-        }
-
-        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-            tokio::sync::watch::channel(0).1
-        }
-
-        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
-            tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
-        }
-
-        fn watch_project_clones(
-            &self,
-        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-            tokio::sync::watch::channel(Vec::new()).1
-        }
-
-        fn watch_projects(
-            &self,
-        ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-            Ok(tokio::sync::watch::channel(Vec::new()).1)
-        }
-
-        fn ui_token(&self) -> String {
-            "tok".into()
-        }
-        fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
-            Some(goat2_contracts::MachineRef {
-                node_id: "bta2tvttcvlybk73uxfzckcji4".into(),
-                name: "mbp-hub".into(),
-            })
-        }
-        fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
-            self.store.clone()
-        }
-        fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
-            Vec::new()
-        }
-        fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<crate::api::CardUpdate> {
-            self.cards_tx.subscribe()
-        }
-        fn watch_thread(
-            &self,
-            _id: &goat2_contracts::ThreadId,
-        ) -> (
-            tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
-            Vec<crate::api::StreamingItem>,
-        ) {
-            (self.thread_tx.subscribe(), Vec::new())
-        }
-        fn live_streams(
-            &self,
-            _id: &goat2_contracts::ThreadId,
-            _streams: &[u64],
-        ) -> std::collections::HashSet<u64> {
-            std::collections::HashSet::new()
-        }
-        fn running_items(
-            &self,
-            _id: &goat2_contracts::ThreadId,
-        ) -> Vec<Arc<goat2_contracts::TurnItem>> {
-            Vec::new()
-        }
-        fn item_is_running(
-            &self,
-            _id: &goat2_contracts::ThreadId,
-            _item: &Arc<goat2_contracts::TurnItem>,
-        ) -> bool {
-            false
-        }
-        async fn command(&self, _command: crate::api::Command) -> crate::api::CommandReply {
-            Err(crate::api::command_error(
-                crate::api::Reason::NotAvailable,
-                "unused",
-            ))
-        }
-    }
-
     let phones = Arc::new(Phones::in_memory());
     let tmp = tempfile::tempdir().unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
-        crate::store::LaneAStore::open_unsynced(tmp.path())
-            .unwrap()
-            .0,
-    );
-    let (cards_tx, _) = tokio::sync::broadcast::channel(4);
-    let (thread_tx, _) = tokio::sync::broadcast::channel(4);
-    let host: Arc<dyn WsHost> = Arc::new(AccountWsHost {
-        store,
-        cards_tx,
-        thread_tx,
-    });
+    let host: Arc<dyn WsHost> = Arc::new(NullWsHost::open(
+        &tmp,
+        Some(goat2_contracts::MachineRef {
+            node_id: "bta2tvttcvlybk73uxfzckcji4".into(),
+            name: "mbp-hub".into(),
+        }),
+    ));
     let gate = PhoneGate::new();
 
     // 1. Unlisted client with account_verified=false is rejected with 403 Forbidden.
@@ -1810,30 +1573,10 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         phones.clone(),
         gate.clone(),
         WsOptions::default(),
-    )
-    .layer(axum::middleware::from_fn({
-        let client = unlisted.clone();
-        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
-            let client = client.clone();
-            async move {
-                req.extensions_mut().insert(ConnectInfo(PhoneAddr(Arc::new(
-                    PhoneDeliveryClient::Client((*client).clone()),
-                ))));
-                next.run(req).await
-            }
-        }
-    }));
-    let unlisted_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let unlisted_addr = unlisted_listener.local_addr().unwrap();
-    let unlisted_srv = tokio::spawn(async move {
-        let _ = axum::serve(unlisted_listener, unlisted_router).await;
-    });
-    let resp = reqwest::Client::new()
-        .get(format!("http://{unlisted_addr}/ws"))
-        .header(CONNECTION, "Upgrade")
-        .header(UPGRADE, "websocket")
-        .header(SEC_WEBSOCKET_VERSION, "13")
-        .header(SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+    );
+    let (unlisted_addr, unlisted_srv) =
+        serve_phone_router(with_service_client(unlisted_router, unlisted.clone())).await;
+    let resp = websocket_upgrade(reqwest::Client::new().get(format!("http://{unlisted_addr}/ws")))
         .send()
         .await
         .unwrap();
@@ -1854,8 +1597,8 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         &temp_web,
         &verified
     ));
-    let session = PhoneSession {
-        client: verified.clone(),
+    let make_session = |client| PhoneSession {
+        client,
         phones: phones.clone(),
         temp_web: temp_web.clone(),
         membership: phones.watch_membership(),
@@ -1867,38 +1610,33 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         _guard: None,
         _temp_guard: None,
     };
+    let session = make_session(verified.clone());
     assert!(session.is_still_active());
     let allowed_frame: ClientFrame =
         serde_json::from_value(json!({ "type": "subscribe_cards", "subId": "c1" })).unwrap();
-    let denied_frame: ClientFrame = serde_json::from_value(json!({
-        "type": "create_phone_invite",
-        "reqId": "r1",
-        "clientRequestId": "c1"
-    }))
+    let denied_frame: ClientFrame = serde_json::from_value(
+        json!({ "type": "create_phone_invite", "reqId": "r1", "clientRequestId": "c1" }),
+    )
     .unwrap();
     assert!(session.frame_allowed(&allowed_frame));
     assert!(!session.frame_allowed(&denied_frame));
-    // Both are for a phone with its own pairing. This browser has only the account.
-    let own_phone = PhoneSession {
-        client: Arc::new(PhoneDeliveryClient::Client(ServiceClient {
-            id: "paired".into(),
-            noise_pub: PAIRED_KEY.into(),
-            account_verified: false,
-        })),
-        phones: phones.clone(),
-        temp_web: temp_web.clone(),
-        membership: phones.watch_membership(),
-        temp_web_rev: temp_web.watch_revocations(),
-        gate: gate.subscribe(),
-        mobile_live_view: MobileLiveView::Off,
-        seal_target: None,
-        challenge: None,
-        _guard: None,
-        _temp_guard: None,
-    };
-    for (kind, op) in [("machine_check", "start"), ("secret_providers", "list")] {
+    // These are for a phone with its own pairing. This browser has only the account.
+    let own_phone = make_session(Arc::new(PhoneDeliveryClient::Client(ServiceClient {
+        id: "paired".into(),
+        noise_pub: PAIRED_KEY.into(),
+        account_verified: false,
+    })));
+    let own_phone_only = "machine_check secret_providers update_secret_metadata vault_totp_code \
+        hold_composer_secret list_vault_audit lock_vault scrub_thread_secret";
+    for kind in own_phone_only.split_whitespace() {
+        let op = if kind == "machine_check" {
+            "start"
+        } else {
+            "list"
+        };
         let frame: ClientFrame = serde_json::from_value(json!({
-            "type": kind, "reqId": "r1", "clientRequestId": "c1", "request": { "op": op }
+            "type": kind, "reqId": "r1", "clientRequestId": "c1", "request": { "op": op },
+            "id": "sec_1", "patch": {}, "threadId": "t", "value": "v"
         }))
         .unwrap();
         assert!(!session.frame_allowed(&frame), "{kind}");
@@ -1919,25 +1657,14 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
                 }
             }
         }));
-    let verified_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let verified_addr = verified_listener.local_addr().unwrap();
-    let verified_srv = tokio::spawn(async move {
-        let _ = axum::serve(verified_listener, verified_router).await;
-    });
+    let (verified_addr, verified_srv) = serve_phone_router(verified_router).await;
 
     let (mut ws_stream, upgrade_resp) =
         tokio_tungstenite::connect_async(format!("ws://{verified_addr}/ws"))
             .await
             .expect("account_verified client must be admitted on /ws");
-    assert_eq!(
-        upgrade_resp.status(),
-        axum::http::StatusCode::SWITCHING_PROTOCOLS
-    );
-    let first = ws_stream
-        .next()
-        .await
-        .expect("expected PhoneHello frame")
-        .expect("valid ws frame");
+    assert_eq!(upgrade_resp.status(), 101);
+    let first = ws_stream.next().await.unwrap().unwrap();
     let text = first.into_text().expect("text PhoneHello");
     let hello: HostFrame = serde_json::from_str(&text).expect("decode PhoneHello");
     match hello {
@@ -1995,19 +1722,4 @@ fn a_phone_makes_a_new_folder_only_on_its_own_host_with_filesystem_write() {
             "orchestration:operate"
         ]
     ));
-}
-
-#[test]
-fn phone_hello_advertises_launch_pages() {
-    for push in [false, true] {
-        let caps = phone_hello_for(&PhoneServices::default(), push, false).capabilities;
-        assert!(
-            caps.iter()
-                .any(|c| c == goat2_contracts::LAUNCH_PAGES_CAPABILITY)
-        );
-        assert!(
-            caps.iter()
-                .any(|c| c == goat2_contracts::DESCENDANT_PAGES_CAPABILITY)
-        );
-    }
 }

@@ -2,8 +2,10 @@
 // onDetach state transitions, and bounded screenshot capture helpers for DebuggerManager.
 
 import { capConsoleEvent } from "./consoleEventCaps.ts";
-import { ISOLATED_WORLD_NAME, type HumanYieldManager } from "./humanYield.ts";
+import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
+import type { HumanYieldManager } from "./humanYield.ts";
 import type { ClockAdapter } from "./nativePort.ts";
+import { trackDialog } from "./tabCommandQueue.ts";
 import { BridgeOperationError, PROTOCOL_VERSION, isRecord, type DetachReason } from "./protocol.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import { classifyWithheldTabUrl } from "./extensionOriginBarrier.ts";
@@ -15,7 +17,6 @@ import {
   REATTACH_DEADLINE_MS,
   isFatalAttachRefusal,
   mapCdpCommandError,
-  sanitizeCdpDialogLocation,
   type AttachedTabRuntime,
   type DebuggerChromeApi,
   type DebuggerManagerCallbacks,
@@ -411,6 +412,16 @@ export async function handleDebuggerDetachHelper(
   }
 }
 
+/** Longest a page takes to come back after the agent went to it in the history. */
+const HISTORY_RESTORE_MS = 5_000;
+
+/** Whether a page came back from the cache without the agent asking for it. */
+function restoredUnasked(ctx: SessionHelperContext, runtime: AttachedTabRuntime, isRestore: boolean): boolean {
+  const askedAt = runtime.wentThroughHistoryAt;
+  runtime.wentThroughHistoryAt = null;
+  return isRestore && (askedAt === null || ctx.clock.monoNow() - askedAt > HISTORY_RESTORE_MS);
+}
+
 export function handleDebuggerEventHelper(
   ctx: SessionHelperContext,
   source: ChromeDebuggee,
@@ -420,7 +431,7 @@ export function handleDebuggerEventHelper(
   const tabId = source.tabId;
   if (tabId === undefined) return;
   const runtime = ctx.attachedTabs.get(tabId);
-  const safeParams = params ?? {};
+  const safeParams = { ...params };
 
   if (!runtime) {
     if (method.startsWith("Network.")) {
@@ -482,32 +493,15 @@ export function handleDebuggerEventHelper(
         runtime.isolatedWorlds.clear();
         const frameUrl = typeof frame?.["url"] === "string" ? frame["url"] : undefined;
         ctx.revokeVaultForTabExceptUrl?.(tabId, frameUrl);
-        ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: isBfCacheRestore });
+        ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: restoredUnasked(ctx, runtime, isBfCacheRestore) });
         ctx.humanYield.resetOverlayForNavigation(tabId);
-        void ctx.humanYield.mountOverlayAndWatch(tabId);
+        void ctx.humanYield.mountOverlayAndWatch(tabId, isBfCacheRestore);
       } else if (isBfCacheRestore) {
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: true });
       }
-    } else if (method === "Page.javascriptDialogOpening") {
-      const dialogSeq = ctx.nextDialogSeq();
-      const location = sanitizeCdpDialogLocation(safeParams["url"]);
-      runtime.pendingDialogs.push({
-        dialogSeq,
-        type: typeof safeParams["type"] === "string" ? safeParams["type"] : "alert",
-        message: typeof safeParams["message"] === "string" ? safeParams["message"] : "",
-        ...(location.origin !== undefined ? { origin: location.origin } : {}),
-        ...(location.url !== undefined ? { url: location.url } : {}),
-      });
-      ctx.callbacks.emitCdpEvent({
-        v: PROTOCOL_VERSION,
-        t: "cdp.event",
-        tabId,
-        ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
-        method,
-        params: { ...safeParams, dialogSeq },
-      });
-      return;
     }
+    const dialogSeq = trackDialog(ctx, runtime, source.sessionId, method, safeParams);
+    if (dialogSeq !== undefined) safeParams["dialogSeq"] = dialogSeq;
   }
 
   ctx.callbacks.emitCdpEvent({

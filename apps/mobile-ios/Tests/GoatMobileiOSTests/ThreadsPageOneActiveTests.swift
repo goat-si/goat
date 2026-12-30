@@ -46,7 +46,7 @@ final class ThreadsPageOneActiveTests: XCTestCase {
         }
         let vm = F.viewModel()
         await vm.loadPage(fetch: host.fetch)
-        vm.notePriorityRows(["held"])
+        vm.notePriorityRows(["held": false])
         let snapshot = WorkspaceSnapshot(
             accountInitials: "J", activeMachine: nil, machines: [], bots: [],
             threads: [F.thread("held"), F.thread("selected"), F.thread("other"), F.thread("gone", archived: true)],
@@ -113,7 +113,7 @@ final class ThreadsPageOneActiveTests: XCTestCase {
         }
         let vm = F.viewModel()
         await vm.loadPage(fetch: host.fetch)
-        vm.notePriorityRows(["sub-0", "side-0"])
+        vm.notePriorityRows(["sub-0": false, "side-0": false])
         let listed = vm.listedThreads(snapshot: snapshot, selectedThreadID: "sub-0")
         XCTAssertEqual(listed.map(\.id), ["t0", "parent-0", "child-running"])
         let browseRows = vm.layout(threads: listed + [hiddenSubagent, sideChat], selectedThreadID: "sub-0").rows.map(\.thread.id)

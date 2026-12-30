@@ -12,7 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::stream;
 use goat2_contracts::sidecar::{
-    SidecarBackpressurePolicy, SidecarHealthPayload, SidecarOutboundMessage, SidecarSlotState,
+    SidecarBackpressurePolicy, SidecarEventEnvelope, SidecarHealthPayload, SidecarOutboundMessage,
+    SidecarSlotState, SidecarSlotSummary,
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -322,37 +323,38 @@ struct MockSidecarServer {
     server_task: tokio::task::JoinHandle<()>,
 }
 
+async fn wait_for_count(notify: &Notify, counter: &AtomicUsize, count: usize, message: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let notified = notify.notified();
+        if counter.load(Ordering::SeqCst) >= count {
+            return;
+        }
+        tokio::time::timeout_at(deadline, notified)
+            .await
+            .expect(message);
+    }
+}
+
 impl MockSidecarServer {
     async fn start_with_streams(
         expected_token: &str,
         receivers: Vec<mpsc::UnboundedReceiver<SseWireItem>>,
     ) -> Self {
-        let state = Arc::new(MockServerState {
-            expected_token: expected_token.to_owned(),
-            unauthorized_status: AtomicU16::new(401),
-            health_status_code: AtomicU16::new(200),
-            health_payload_status: Mutex::new("ok".to_owned()),
-            health_calls: AtomicUsize::new(0),
-            health_notify: Notify::new(),
-            messages_status_code: AtomicU16::new(200),
-            redirect_all: AtomicBool::new(false),
-            sse_connections: AtomicUsize::new(0),
-            sse_connected_notify: Notify::new(),
-            sse_connect_gates: Mutex::new(VecDeque::new()),
-            recorded_last_event_ids: Mutex::new(Vec::new()),
-            outbound_messages: Mutex::new(Vec::new()),
-            outbound_notify: Notify::new(),
-            shutdown_calls: AtomicUsize::new(0),
-            shutdown_notify: Notify::new(),
-            shutdown_release: Mutex::new(None),
-            sse_behavior: SseStreamBehavior::Live {
+        Self::bind_and_serve(
+            expected_token,
+            SseStreamBehavior::Live {
                 rx_slot: Mutex::new(VecDeque::from(receivers)),
             },
-        });
-        Self::bind_and_serve(state).await
+        )
+        .await
     }
 
     async fn start_redirect_server(expected_token: &str) -> Self {
+        Self::bind_and_serve(expected_token, SseStreamBehavior::Redirect).await
+    }
+
+    async fn bind_and_serve(expected_token: &str, sse_behavior: SseStreamBehavior) -> Self {
         let state = Arc::new(MockServerState {
             expected_token: expected_token.to_owned(),
             unauthorized_status: AtomicU16::new(401),
@@ -361,7 +363,7 @@ impl MockSidecarServer {
             health_calls: AtomicUsize::new(0),
             health_notify: Notify::new(),
             messages_status_code: AtomicU16::new(200),
-            redirect_all: AtomicBool::new(true),
+            redirect_all: AtomicBool::new(matches!(sse_behavior, SseStreamBehavior::Redirect)),
             sse_connections: AtomicUsize::new(0),
             sse_connected_notify: Notify::new(),
             sse_connect_gates: Mutex::new(VecDeque::new()),
@@ -371,12 +373,8 @@ impl MockSidecarServer {
             shutdown_calls: AtomicUsize::new(0),
             shutdown_notify: Notify::new(),
             shutdown_release: Mutex::new(None),
-            sse_behavior: SseStreamBehavior::Redirect,
+            sse_behavior,
         });
-        Self::bind_and_serve(state).await
-    }
-
-    async fn bind_and_serve(state: Arc<MockServerState>) -> Self {
         // Bind TcpListener BEFORE spawning axum::serve so the port is guaranteed live.
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -413,42 +411,33 @@ impl MockSidecarServer {
     }
 
     async fn wait_for_sse_connections(&self, count: usize) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let notified = self.state.sse_connected_notify.notified();
-            if self.state.sse_connections.load(Ordering::SeqCst) >= count {
-                return;
-            }
-            tokio::time::timeout_at(deadline, notified)
-                .await
-                .expect("timed out waiting for SSE connection");
-        }
+        wait_for_count(
+            &self.state.sse_connected_notify,
+            &self.state.sse_connections,
+            count,
+            "timed out waiting for SSE connection",
+        )
+        .await;
     }
 
     async fn wait_for_health_calls(&self, count: usize) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let notified = self.state.health_notify.notified();
-            if self.state.health_calls.load(Ordering::SeqCst) >= count {
-                return;
-            }
-            tokio::time::timeout_at(deadline, notified)
-                .await
-                .expect("timed out waiting for health probe");
-        }
+        wait_for_count(
+            &self.state.health_notify,
+            &self.state.health_calls,
+            count,
+            "timed out waiting for health probe",
+        )
+        .await;
     }
 
     async fn wait_for_shutdown_calls(&self, count: usize) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let notified = self.state.shutdown_notify.notified();
-            if self.state.shutdown_calls.load(Ordering::SeqCst) >= count {
-                return;
-            }
-            tokio::time::timeout_at(deadline, notified)
-                .await
-                .expect("timed out waiting for shutdown call");
-        }
+        wait_for_count(
+            &self.state.shutdown_notify,
+            &self.state.shutdown_calls,
+            count,
+            "timed out waiting for shutdown call",
+        )
+        .await;
     }
 
     async fn stop(mut self) {
@@ -599,6 +588,62 @@ fn fast_slot_config(slot_id: &str, base_url: &str, token: SidecarSecret) -> Side
     cfg
 }
 
+async fn wait_for_healthy(slot: &SidecarSlot, message: &str) -> SidecarSlotSummary {
+    slot.wait_for_summary(Duration::from_secs(3), |s| {
+        s.state == SidecarSlotState::Healthy && s.healthy
+    })
+    .await
+    .expect(message)
+}
+
+async fn wait_for_healthy_state(slot: &SidecarSlot, message: &str) {
+    slot.wait_for_summary(Duration::from_secs(3), |s| {
+        s.state == SidecarSlotState::Healthy
+    })
+    .await
+    .expect(message);
+}
+
+async fn receive_event(
+    rx: &mut mpsc::Receiver<SidecarEventEnvelope>,
+    timeout: &str,
+    expected: &str,
+) -> SidecarEventEnvelope {
+    tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect(timeout)
+        .expect(expected)
+}
+
+fn send_burst(tx: &mpsc::UnboundedSender<SseWireItem>, prefix: &str, count: usize) {
+    for i in 1..=count {
+        tx.send(SseWireItem {
+            id: Some(format!("{prefix}-{i}")),
+            event: Some("burst".into()),
+            data: format!(r#"{{"n":{i}}}"#),
+        })
+        .unwrap();
+    }
+}
+
+fn wire_event(id: Option<&str>, event: &str, data: &str) -> SseWireItem {
+    SseWireItem {
+        id: id.map(str::to_owned),
+        event: Some(event.into()),
+        data: data.into(),
+    }
+}
+
+fn outbound_message(request_id: &str, kind: &str, text: Option<String>) -> SidecarOutboundMessage {
+    SidecarOutboundMessage {
+        request_id: request_id.into(),
+        kind: kind.into(),
+        thread_id: None,
+        text,
+        metadata: None,
+    }
+}
+
 // ============================================================================
 // Integration tests against local loopback axum HTTP+SSE servers
 // ============================================================================
@@ -611,12 +656,7 @@ async fn integration_happy_path_sse_auth_and_outbound_round_trip() {
     let cfg = fast_slot_config("happy-1", server.url(), test_secret());
     let (slot, mut events_rx) = SidecarSlot::start(cfg).expect("start slot");
 
-    let summary = slot
-        .wait_for_summary(Duration::from_secs(3), |s| {
-            s.state == SidecarSlotState::Healthy && s.healthy
-        })
-        .await
-        .expect("slot becomes healthy");
+    let summary = wait_for_healthy(&slot, "slot becomes healthy").await;
     assert_eq!(summary.id, "happy-1");
     assert_eq!(summary.base_url, server.url());
     assert_eq!(
@@ -637,19 +677,18 @@ async fn integration_happy_path_sse_auth_and_outbound_round_trip() {
     })
     .unwrap();
 
-    let first = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-        .await
-        .expect("receive first event timeout")
-        .expect("first event");
+    let first = receive_event(&mut events_rx, "receive first event timeout", "first event").await;
     assert_eq!(first.slot_id, "happy-1");
     assert_eq!(first.event_id.as_deref(), Some("evt-1"));
     assert_eq!(first.event_type, "bot.message");
     assert_eq!(first.payload, json!({"text": "hello from sidecar"}));
 
-    let second = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-        .await
-        .expect("receive second event timeout")
-        .expect("second event");
+    let second = receive_event(
+        &mut events_rx,
+        "receive second event timeout",
+        "second event",
+    )
+    .await;
     assert_eq!(second.event_id.as_deref(), Some("evt-2"));
     assert_eq!(second.event_type, "message");
     assert_eq!(second.payload, json!("plain text payload"));
@@ -722,13 +761,7 @@ async fn integration_unauthorized_401_and_403_never_leak_bearer_token() {
         );
 
         let send_err = slot
-            .send_message(SidecarOutboundMessage {
-                request_id: "r1".into(),
-                kind: "ping".into(),
-                thread_id: None,
-                text: None,
-                metadata: None,
-            })
+            .send_message(outbound_message("r1", "ping", None))
             .await
             .unwrap_err();
         assert_eq!(send_err, SidecarError::Unauthorized { status });
@@ -753,34 +786,20 @@ async fn integration_reconnect_propagates_last_event_id() {
     let (slot, mut events_rx) = SidecarSlot::start(cfg).expect("start slot");
 
     server.wait_for_sse_connections(1).await;
-    tx1.send(SseWireItem {
-        id: Some("evt-100".into()),
-        event: Some("chat".into()),
-        data: r#"{"seq":1}"#.into(),
-    })
-    .unwrap();
+    tx1.send(wire_event(Some("evt-100"), "chat", r#"{"seq":1}"#))
+        .unwrap();
 
-    let first = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-        .await
-        .expect("first event timeout")
-        .expect("first event");
+    let first = receive_event(&mut events_rx, "first event timeout", "first event").await;
     assert_eq!(first.event_id.as_deref(), Some("evt-100"));
 
     // Close the first SSE stream to trigger automatic reconnect.
     drop(tx1);
 
     server.wait_for_sse_connections(2).await;
-    tx2.send(SseWireItem {
-        id: Some("evt-101".into()),
-        event: Some("chat".into()),
-        data: r#"{"seq":2}"#.into(),
-    })
-    .unwrap();
+    tx2.send(wire_event(Some("evt-101"), "chat", r#"{"seq":2}"#))
+        .unwrap();
 
-    let second = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-        .await
-        .expect("second event timeout")
-        .expect("second event");
+    let second = receive_event(&mut events_rx, "second event timeout", "second event").await;
     assert_eq!(second.event_id.as_deref(), Some("evt-101"));
 
     let recorded_ids = server.state.recorded_last_event_ids.lock().unwrap().clone();
@@ -812,11 +831,7 @@ async fn integration_health_watchdog_degrades_and_recovers() {
     cfg.heartbeat_timeout = Duration::from_secs(5);
     let (slot, _events_rx) = SidecarSlot::start(cfg).expect("start slot");
 
-    slot.wait_for_summary(Duration::from_secs(3), |s| {
-        s.state == SidecarSlotState::Healthy && s.healthy
-    })
-    .await
-    .expect("initial healthy state");
+    wait_for_healthy(&slot, "initial healthy state").await;
 
     // Flip /health to 503 Service Unavailable -> watchdog marks slot Degraded.
     server.state.health_status_code.store(503, Ordering::SeqCst);
@@ -847,11 +862,7 @@ async fn integration_health_watchdog_degrades_and_recovers() {
     .expect("degraded on unhealthy payload");
 
     *server.state.health_payload_status.lock().unwrap() = "ok".to_owned();
-    slot.wait_for_summary(Duration::from_secs(3), |s| {
-        s.state == SidecarSlotState::Healthy && s.healthy
-    })
-    .await
-    .expect("recovered healthy after payload ok");
+    wait_for_healthy(&slot, "recovered healthy after payload ok").await;
 
     drop(tx);
     slot.stop().await.unwrap();
@@ -868,11 +879,7 @@ async fn integration_oversized_sse_event_triggers_bounded_error_without_oom() {
     cfg.max_sse_event_bytes = 256;
     let (slot, _events_rx) = SidecarSlot::start(cfg).expect("start slot");
 
-    slot.wait_for_summary(Duration::from_secs(3), |s| {
-        s.state == SidecarSlotState::Healthy
-    })
-    .await
-    .expect("healthy");
+    wait_for_healthy_state(&slot, "healthy").await;
 
     // Emit an event larger than max_sse_line_bytes (256).
     tx.send(SseWireItem {
@@ -909,20 +916,9 @@ async fn integration_backpressure_drop_newest_and_block_with_timeout() {
         cfg.backpressure_policy = SidecarBackpressure::DropNewest;
         let (slot, mut events_rx) = SidecarSlot::start(cfg).expect("start slot");
 
-        slot.wait_for_summary(Duration::from_secs(3), |s| {
-            s.state == SidecarSlotState::Healthy
-        })
-        .await
-        .expect("healthy");
+        wait_for_healthy_state(&slot, "healthy").await;
 
-        for i in 1..=8 {
-            tx.send(SseWireItem {
-                id: Some(format!("e-{i}")),
-                event: Some("burst".into()),
-                data: format!(r#"{{"n":{i}}}"#),
-            })
-            .unwrap();
-        }
+        send_burst(&tx, "e", 8);
 
         let summary = slot
             .wait_for_summary(Duration::from_secs(3), |s| {
@@ -954,20 +950,9 @@ async fn integration_backpressure_drop_newest_and_block_with_timeout() {
         cfg.backpressure_policy = SidecarBackpressure::BlockWithTimeout(Duration::from_millis(25));
         let (slot, _events_rx) = SidecarSlot::start(cfg).expect("start slot");
 
-        slot.wait_for_summary(Duration::from_secs(3), |s| {
-            s.state == SidecarSlotState::Healthy
-        })
-        .await
-        .expect("healthy");
+        wait_for_healthy_state(&slot, "healthy").await;
 
-        for i in 1..=4 {
-            tx.send(SseWireItem {
-                id: Some(format!("b-{i}")),
-                event: Some("burst".into()),
-                data: format!(r#"{{"n":{i}}}"#),
-            })
-            .unwrap();
-        }
+        send_burst(&tx, "b", 4);
 
         let summary = slot
             .wait_for_summary(Duration::from_secs(3), |s| {
@@ -1025,18 +1010,8 @@ async fn integration_graceful_shutdown_idempotent_and_registry_shutdown_all() {
     assert_eq!(summaries[0].id, "slot-a");
     assert_eq!(summaries[1].id, "slot-b");
 
-    slot1
-        .wait_for_summary(Duration::from_secs(3), |s| {
-            s.state == SidecarSlotState::Healthy
-        })
-        .await
-        .expect("slot-a healthy");
-    slot2
-        .wait_for_summary(Duration::from_secs(3), |s| {
-            s.state == SidecarSlotState::Healthy
-        })
-        .await
-        .expect("slot-b healthy");
+    wait_for_healthy_state(&slot1, "slot-a healthy").await;
+    wait_for_healthy_state(&slot2, "slot-b healthy").await;
 
     // Unregister and stop slot-a; verify /shutdown called once and second stop() is idempotent.
     assert!(registry.unregister_and_stop("slot-a").await.unwrap());
@@ -1050,13 +1025,7 @@ async fn integration_graceful_shutdown_idempotent_and_registry_shutdown_all() {
 
     // Outbound send on a stopped slot fails with SlotStopped.
     let err = slot1
-        .send_message(SidecarOutboundMessage {
-            request_id: "after-stop".into(),
-            kind: "reply".into(),
-            thread_id: None,
-            text: None,
-            metadata: None,
-        })
+        .send_message(outbound_message("after-stop", "reply", None))
         .await
         .unwrap_err();
     assert_eq!(err, SidecarError::SlotStopped);
@@ -1091,13 +1060,7 @@ async fn integration_redirect_302_rejected_fail_closed() {
     );
     assert_eq!(
         client
-            .send_message(&SidecarOutboundMessage {
-                request_id: "r1".into(),
-                kind: "ping".into(),
-                thread_id: None,
-                text: None,
-                metadata: None,
-            })
+            .send_message(&outbound_message("r1", "ping", None))
             .await
             .unwrap_err(),
         SidecarError::RedirectRejected { status: 302 }
@@ -1166,22 +1129,11 @@ async fn integration_stalled_sse_stream_times_out_and_reconnects_despite_ok_heal
     let (slot, mut events_rx) = SidecarSlot::start(cfg).expect("start slot");
 
     server.wait_for_sse_connections(1).await;
-    slot.wait_for_summary(Duration::from_secs(3), |s| {
-        s.state == SidecarSlotState::Healthy && s.healthy
-    })
-    .await
-    .expect("initial healthy state");
+    wait_for_healthy(&slot, "initial healthy state").await;
 
-    tx1.send(SseWireItem {
-        id: Some("evt-before-stall".into()),
-        event: Some("ping".into()),
-        data: r#"{"seq":1}"#.into(),
-    })
-    .unwrap();
-    let first = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-        .await
-        .expect("first event timeout")
-        .expect("first event");
+    tx1.send(wire_event(Some("evt-before-stall"), "ping", r#"{"seq":1}"#))
+        .unwrap();
+    let first = receive_event(&mut events_rx, "first event timeout", "first event").await;
     assert_eq!(first.event_id.as_deref(), Some("evt-before-stall"));
 
     // Keep tx1 alive and silent (stalled SSE stream) while /health keeps returning 200 OK.
@@ -1215,16 +1167,9 @@ async fn integration_stalled_sse_stream_times_out_and_reconnects_despite_ok_heal
     assert!(recorded_ids.len() >= 2);
     assert_eq!(recorded_ids[1].as_deref(), Some("evt-before-stall"));
 
-    tx2.send(SseWireItem {
-        id: Some("evt-after-stall".into()),
-        event: Some("ping".into()),
-        data: r#"{"seq":2}"#.into(),
-    })
-    .unwrap();
-    let second = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-        .await
-        .expect("second event timeout")
-        .expect("second event");
+    tx2.send(wire_event(Some("evt-after-stall"), "ping", r#"{"seq":2}"#))
+        .unwrap();
+    let second = receive_event(&mut events_rx, "second event timeout", "second event").await;
     assert_eq!(second.event_id.as_deref(), Some("evt-after-stall"));
 
     let recovered = slot
@@ -1253,22 +1198,11 @@ async fn integration_unauthorized_on_health_or_send_immediately_stops_open_sse_s
         cfg.heartbeat_timeout = Duration::from_secs(5);
         let (slot, mut events_rx) = SidecarSlot::start(cfg).expect("start slot");
 
-        slot.wait_for_summary(Duration::from_secs(3), |s| {
-            s.state == SidecarSlotState::Healthy && s.healthy
-        })
-        .await
-        .expect("slot healthy");
+        wait_for_healthy(&slot, "slot healthy").await;
 
-        tx.send(SseWireItem {
-            id: Some("e-1".into()),
-            event: Some("chat".into()),
-            data: r#"{"ok":true}"#.into(),
-        })
-        .unwrap();
-        let ev = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-            .await
-            .expect("recv first event")
-            .expect("first event");
+        tx.send(wire_event(Some("e-1"), "chat", r#"{"ok":true}"#))
+            .unwrap();
+        let ev = receive_event(&mut events_rx, "recv first event", "first event").await;
         assert_eq!(ev.event_id.as_deref(), Some("e-1"));
 
         // Flip /health to 401 Unauthorized while SSE remains open.
@@ -1281,11 +1215,11 @@ async fn integration_unauthorized_on_health_or_send_immediately_stops_open_sse_s
         .expect("slot enters Failed on /health 401");
 
         // Attempt to push another SSE event after Failed; it must never be delivered.
-        let _ = tx.send(SseWireItem {
-            id: Some("after-health-401".into()),
-            event: Some("chat".into()),
-            data: r#"{"should_not_deliver":true}"#.into(),
-        });
+        let _ = tx.send(wire_event(
+            Some("after-health-401"),
+            "chat",
+            r#"{"should_not_deliver":true}"#,
+        ));
 
         // The SSE loop must halt immediately and close the inbound channel without delivering
         // further events.
@@ -1312,11 +1246,7 @@ async fn integration_unauthorized_on_health_or_send_immediately_stops_open_sse_s
         cfg.heartbeat_timeout = Duration::from_secs(10);
         let (slot, mut events_rx) = SidecarSlot::start(cfg).expect("start slot");
 
-        slot.wait_for_summary(Duration::from_secs(3), |s| {
-            s.state == SidecarSlotState::Healthy && s.healthy
-        })
-        .await
-        .expect("slot healthy");
+        wait_for_healthy(&slot, "slot healthy").await;
 
         server
             .state
@@ -1324,24 +1254,18 @@ async fn integration_unauthorized_on_health_or_send_immediately_stops_open_sse_s
             .store(401, Ordering::SeqCst);
 
         let err = slot
-            .send_message(SidecarOutboundMessage {
-                request_id: "req-401".into(),
-                kind: "reply".into(),
-                thread_id: None,
-                text: Some("hi".into()),
-                metadata: None,
-            })
+            .send_message(outbound_message("req-401", "reply", Some("hi".into())))
             .await
             .unwrap_err();
         assert_eq!(err, SidecarError::Unauthorized { status: 401 });
         assert_eq!(slot.summary().state, SidecarSlotState::Failed);
 
         // Attempt to push another SSE event after Failed; it must never be delivered.
-        let _ = tx.send(SseWireItem {
-            id: Some("after-send-401".into()),
-            event: Some("chat".into()),
-            data: r#"{"should_not_deliver":true}"#.into(),
-        });
+        let _ = tx.send(wire_event(
+            Some("after-send-401"),
+            "chat",
+            r#"{"should_not_deliver":true}"#,
+        ));
 
         let closed = tokio::time::timeout(Duration::from_secs(2), events_rx.recv())
             .await
@@ -1369,11 +1293,7 @@ async fn integration_concurrent_stop_awaits_full_drain() {
     cfg.shutdown_timeout = Duration::from_secs(5);
     let (slot, _events_rx) = SidecarSlot::start(cfg).expect("start slot");
 
-    slot.wait_for_summary(Duration::from_secs(3), |s| {
-        s.state == SidecarSlotState::Healthy && s.healthy
-    })
-    .await
-    .expect("slot healthy");
+    wait_for_healthy(&slot, "slot healthy").await;
 
     let slot1 = Arc::clone(&slot);
     let mut stop1 = tokio::spawn(async move { slot1.stop().await });
@@ -1428,30 +1348,16 @@ async fn integration_empty_sse_id_resets_last_event_id_and_omits_header_on_recon
     server.wait_for_sse_connections(1).await;
 
     // 1. Set last_event_id to "evt-set".
-    tx1.send(SseWireItem {
-        id: Some("evt-set".into()),
-        event: Some("chat".into()),
-        data: r#"{"step":1}"#.into(),
-    })
-    .unwrap();
-    let e1 = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-        .await
-        .expect("e1 timeout")
-        .expect("e1");
+    tx1.send(wire_event(Some("evt-set"), "chat", r#"{"step":1}"#))
+        .unwrap();
+    let e1 = receive_event(&mut events_rx, "e1 timeout", "e1").await;
     assert_eq!(e1.event_id.as_deref(), Some("evt-set"));
     assert_eq!(slot.summary().last_event_id.as_deref(), Some("evt-set"));
 
     // 2. Explicit empty `id:` field resets last_event_id to None.
-    tx1.send(SseWireItem {
-        id: Some(String::new()),
-        event: Some("chat".into()),
-        data: r#"{"step":2}"#.into(),
-    })
-    .unwrap();
-    let e2 = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-        .await
-        .expect("e2 timeout")
-        .expect("e2");
+    tx1.send(wire_event(Some(""), "chat", r#"{"step":2}"#))
+        .unwrap();
+    let e2 = receive_event(&mut events_rx, "e2 timeout", "e2").await;
     assert_eq!(e2.event_id, None);
     assert_eq!(
         slot.summary().last_event_id,
@@ -1475,29 +1381,14 @@ async fn integration_empty_sse_id_resets_last_event_id_and_omits_header_on_recon
 
     // 4. Set an id on conn 2, reconnect to conn 3, send a frame with NO id: field, and verify
     //    the prior id is preserved (distinguishing absent id: from explicit empty id:).
-    tx2.send(SseWireItem {
-        id: Some("evt-keep".into()),
-        event: Some("chat".into()),
-        data: r#"{"step":3}"#.into(),
-    })
-    .unwrap();
-    let _ = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-        .await
-        .expect("e3 timeout")
-        .expect("e3");
+    tx2.send(wire_event(Some("evt-keep"), "chat", r#"{"step":3}"#))
+        .unwrap();
+    let _ = receive_event(&mut events_rx, "e3 timeout", "e3").await;
     drop(tx2);
 
     server.wait_for_sse_connections(3).await;
-    tx3.send(SseWireItem {
-        id: None,
-        event: Some("chat".into()),
-        data: r#"{"step":4}"#.into(),
-    })
-    .unwrap();
-    let _ = tokio::time::timeout(Duration::from_secs(3), events_rx.recv())
-        .await
-        .expect("e4 timeout")
-        .expect("e4");
+    tx3.send(wire_event(None, "chat", r#"{"step":4}"#)).unwrap();
+    let _ = receive_event(&mut events_rx, "e4 timeout", "e4").await;
     assert_eq!(
         slot.summary().last_event_id.as_deref(),
         Some("evt-keep"),
@@ -1522,11 +1413,7 @@ async fn integration_registry_register_after_shutdown_all_fails_closed() {
             test_secret(),
         ))
         .expect("register before shutdown_all");
-    slot.wait_for_summary(Duration::from_secs(3), |s| {
-        s.state == SidecarSlotState::Healthy
-    })
-    .await
-    .expect("slot healthy");
+    wait_for_healthy_state(&slot, "slot healthy").await;
 
     registry.shutdown_all().await.unwrap();
     assert!(registry.is_empty());

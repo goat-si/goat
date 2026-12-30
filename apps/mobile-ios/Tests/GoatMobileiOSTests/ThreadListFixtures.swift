@@ -3,6 +3,13 @@ import Foundation
 
 /// Shared thread list fixtures for the Threads tab suites.
 enum ThreadListFixtures {
+    /// The rank of one row that nothing holds.
+    static func priorityRank(_ thread: ThreadSummary, lifecycle: ThreadListLifecycle = ThreadListLifecycle()) -> Int? {
+        var input = ThreadListPartitionInput(threads: [thread])
+        input.lifecycle.lifecycles = [thread.id: lifecycle]
+        return ThreadListPartition.build(input).rows.first?.priorityRank
+    }
+
     /// An idle thread that the person brought back from the shelf. Without it an idle thread stands in the shelf.
     static var kept: ThreadListLifecycle {
         var lifecycle = ThreadListLifecycle()

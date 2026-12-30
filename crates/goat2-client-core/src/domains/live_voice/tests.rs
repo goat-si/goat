@@ -40,7 +40,9 @@ fn byok_provider_catalog_covers_all_four_providers_with_safe_metadata() {
     assert_eq!(ByokProvider::parse_slug("unknown"), None);
     for meta in catalog {
         assert!(!meta.consumer_oauth_proxying_allowed);
-        assert!(!meta.curated_voices.is_empty());
+        let account = meta.provider == ByokProvider::Elevenlabs;
+        assert_eq!(meta.curated_voices.is_empty(), account);
+        assert_eq!(meta.default_voice.is_empty(), account);
         assert!(!meta.official_host.is_empty());
     }
 }
@@ -102,8 +104,9 @@ fn byok_auth_guard_accepts_valid_keys_and_redacts_all_debug_surfaces() {
         assert_eq!(header.expose_value(), expected_val);
         assert!(!format!("{header:?}").contains(sample));
 
+        let voice = (endpoint == ByokDirectEndpointKind::Tts).then_some("custom_id");
         let direct =
-            build_direct_provider_auth_spec(provider, endpoint, sample, None, None).expect("spec");
+            build_direct_provider_auth_spec(provider, endpoint, sample, voice, None).expect("spec");
         assert!(!format!("{direct:?}").contains(sample));
 
         let put_req = build_byok_key_put_request(provider, sample).expect("put key");
@@ -189,13 +192,12 @@ fn official_provider_url_guard_enforces_exact_hosts_tls_and_no_secret_query() {
     assert!(
         validate_official_provider_url(ByokProvider::Xai, "wss://api.x.ai/v1/realtime").is_ok()
     );
-    assert!(
-        validate_official_provider_url(
-            ByokProvider::Elevenlabs,
-            "https://api.elevenlabs.io/v1/voices"
-        )
-        .is_ok()
+    let endpoint = |kind| ByokProvider::Elevenlabs.direct_endpoint_url(kind, None, None);
+    assert_eq!(
+        endpoint(ByokDirectEndpointKind::Voices).unwrap(),
+        "https://api.elevenlabs.io/v1/voices"
     );
+    assert!(endpoint(ByokDirectEndpointKind::Tts).is_err());
 
     for bad_url in [
         "http://api.openai.com/v1/realtime/calls",

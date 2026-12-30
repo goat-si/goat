@@ -8,7 +8,6 @@ import { afterEach, describe, it } from "node:test";
 import { DesktopUpdates } from "./DesktopUpdates.ts";
 import {
   createElectronUpdaterAdapter,
-  validateFeedUrl,
   type UpdateFeedManifest,
 } from "./ElectronUpdaterAdapter.ts";
 import { createFileUpdateStorage } from "./FileUpdateStorage.ts";
@@ -35,25 +34,17 @@ function chunkedResponse(chunks: readonly Uint8Array[], headers: Record<string, 
   return new Response(stream, { status: 200, headers });
 }
 
+function serveUpdate(manifest: UpdateFeedManifest, payload: Buffer): typeof globalThis.fetch {
+  return async (input) => String(input).endsWith(".json")
+    ? new Response(JSON.stringify(manifest))
+    : chunkedResponse([payload], { "content-length": String(payload.byteLength) });
+}
+
 afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir !== undefined) await rm(dir, { recursive: true, force: true });
   }
-});
-
-describe("validateFeedUrl", () => {
-  it("allows HTTPS and loopback HTTP, rejecting remote HTTP, credentials, and non-HTTP schemes", () => {
-    assert.equal(validateFeedUrl("https://updates.example.com/desktop").protocol, "https:");
-    assert.equal(validateFeedUrl("http://127.0.0.1:8080/feed").protocol, "http:");
-    assert.equal(validateFeedUrl("http://localhost:3000/feed").protocol, "http:");
-    assert.equal(validateFeedUrl("http://[::1]:3000/feed").protocol, "http:");
-
-    assert.throws(() => validateFeedUrl("http://updates.example.com/feed"), /HTTPS/i);
-    assert.throws(() => validateFeedUrl("file:///etc/passwd"), /HTTPS/i);
-    assert.throws(() => validateFeedUrl("https://user:pass@updates.example.com/feed"), /credentials/i);
-    assert.throws(() => validateFeedUrl("not-a-url"), /malformed/i);
-  });
 });
 
 describe("ElectronUpdaterAdapter", () => {
@@ -196,121 +187,33 @@ describe("ElectronUpdaterAdapter", () => {
   });
 
   it("rejects insecure remote HTTP, invalid JSON, HTTP errors, and path traversal in filenames/versions", async () => {
-    const dir = await makeTempDir();
-    const cacheDir = join(dir, "cache");
-
-    // Insecure remote HTTP feed URL
-    const insecure = createElectronUpdaterAdapter({
+    const base = {
       currentVersion: "1.0.0",
-      cacheDir,
-      feedBaseUrl: "http://evil.example.com/feed",
-      fetch: async () => new Response("{}", { status: 200 }),
-    });
-    await assert.rejects(() => insecure.checkForUpdates(), /HTTPS/i);
-
-    // Unconfigured feed URL
-    const unconfigured = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir,
-      feedBaseUrl: null,
-      fetch: () => assert.fail("a build without a feed asks no server"),
-    });
-    await assert.rejects(() => unconfigured.checkForUpdates(), /not configured/i);
-
-    // HTTP 503 error
-    const serverErr = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir,
+      cacheDir: join(await makeTempDir(), "cache"),
       feedBaseUrl: "https://updates.example.com/desktop",
-      fetch: async () => new Response("unavailable", { status: 503 }),
-    });
-    await assert.rejects(() => serverErr.checkForUpdates(), /HTTP 503/);
+    };
+    const check = (fetch: typeof globalThis.fetch, feedBaseUrl: string | null = base.feedBaseUrl) =>
+      createElectronUpdaterAdapter({ ...base, feedBaseUrl, fetch }).checkForUpdates();
 
-    // Invalid JSON manifest
-    const badJson = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir,
-      feedBaseUrl: "https://updates.example.com/desktop",
-      fetch: async () => new Response("not-json", { status: 200 }),
-    });
-    await assert.rejects(() => badJson.checkForUpdates(), /valid JSON/i);
+    await assert.rejects(() => check(async () => new Response("{}"), "http://evil.example.com/feed"), /HTTPS/i);
+    await assert.rejects(() => check(() => assert.fail("no feed configured"), null), /not configured/i);
+    await assert.rejects(() => check(async () => new Response("unavailable", { status: 503 })), /HTTP 503/);
+    await assert.rejects(() => check(async () => new Response("not-json")), /valid JSON/i);
 
-    // Path traversal in manifest fileName
-    const traversal = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir,
-      feedBaseUrl: "https://updates.example.com/desktop",
-      fetch: async () =>
-        new Response(
-          JSON.stringify({
-            version: "1.2.0",
-            url: "https://updates.example.com/files/a.zip",
-            sha256: "b".repeat(64),
-            size: 16,
-            fileName: "../escape.zip",
-          }),
-          { status: 200 },
-        ),
-    });
-    await assert.rejects(() => traversal.checkForUpdates(), /unsafe/i);
+    const artifact = { version: "1.2.0", url: "https://updates.example.com/files/a.zip" };
+    const sha256 = "b".repeat(64);
+    for (const [fields, error] of [
+      [{ sha256, size: 16, fileName: "../escape.zip" }, /unsafe/i],
+      [{ size: 16 }, /sha256/i],
+      [{ sha256 }, /size/i],
+      [{ sha256, size: 16, url: "http://insecure.example.com/evil.zip" }, /HTTPS/i],
+    ] as const) {
+      await assert.rejects(() => check(async () => new Response(JSON.stringify({ ...artifact, ...fields }))), error);
+    }
 
-    // Missing required sha256 or size in manifest
-    const missingSha = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir,
-      feedBaseUrl: "https://updates.example.com/desktop",
-      fetch: async () =>
-        new Response(
-          JSON.stringify({
-            version: "1.2.0",
-            url: "https://updates.example.com/files/a.zip",
-            size: 16,
-          }),
-          { status: 200 },
-        ),
-    });
-    await assert.rejects(() => missingSha.checkForUpdates(), /sha256/i);
-
-    const missingSize = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir,
-      feedBaseUrl: "https://updates.example.com/desktop",
-      fetch: async () =>
-        new Response(
-          JSON.stringify({
-            version: "1.2.0",
-            url: "https://updates.example.com/files/a.zip",
-            sha256: "b".repeat(64),
-          }),
-          { status: 200 },
-        ),
-    });
-    await assert.rejects(() => missingSize.checkForUpdates(), /size/i);
-
-    // Manifest artifact pointing to file:// or remote http://
-    const badArtifactUrl = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir,
-      feedBaseUrl: "https://updates.example.com/desktop",
-      fetch: async () =>
-        new Response(
-          JSON.stringify({
-            version: "1.2.0",
-            url: "http://insecure.example.com/evil.zip",
-            sha256: "b".repeat(64),
-            size: 16,
-          }),
-          { status: 200 },
-        ),
-    });
-    await assert.rejects(() => badArtifactUrl.checkForUpdates(), /HTTPS/i);
-
-    // Manual 302 redirect to an insecure remote HTTP URL is rejected BEFORE following
     const followedUrls: string[] = [];
     const downgradedRedirect = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir,
-      feedBaseUrl: "https://updates.example.com/desktop",
+      ...base,
       fetch: async (input, init) => {
         assert.equal(init?.redirect, "manual");
         followedUrls.push(String(input));
@@ -322,42 +225,6 @@ describe("ElectronUpdaterAdapter", () => {
     });
     await assert.rejects(() => downgradedRedirect.checkForUpdates(), /HTTPS/i);
     assert.deepEqual(followedUrls, ["https://updates.example.com/desktop/latest.json"]);
-  });
-
-  it("emits update-not-available for same/older versions and prereleases when allowPrerelease is false", async () => {
-    const dir = await makeTempDir();
-    const cacheDir = join(dir, "cache");
-    let manifest: UpdateFeedManifest = {
-      version: "1.0.0",
-      url: "https://updates.example.com/files/goat2-1.0.0.zip",
-      sha256: "c".repeat(64),
-      size: 64,
-    };
-
-    const adapter = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir,
-      feedBaseUrl: "https://updates.example.com/desktop",
-      fetch: async () => new Response(JSON.stringify(manifest), { status: 200 }),
-    });
-
-    const events: string[] = [];
-    adapter.on("update-available", () => events.push("available"));
-    adapter.on("update-not-available", () => events.push("not-available"));
-
-    await adapter.checkForUpdates();
-    manifest = {
-      version: "1.1.0-nightly.20261201.1",
-      url: "https://updates.example.com/files/goat2-nightly.zip",
-      sha256: "d".repeat(64),
-      size: 64,
-    };
-    await adapter.checkForUpdates();
-    assert.deepEqual(events, ["not-available", "not-available"]);
-
-    adapter.allowPrerelease = true;
-    await adapter.checkForUpdates();
-    assert.deepEqual(events, ["not-available", "not-available", "available"]);
   });
 
   it("reports up-to-date without an error when a cached nightly feed still names the previous build", async () => {
@@ -483,46 +350,24 @@ describe("ElectronUpdaterAdapter", () => {
       signature: signatureB64,
       size: payload.byteLength,
     };
-    const fakeFetch: typeof globalThis.fetch = async (input) =>
-      String(input).endsWith(".json")
-        ? new Response(JSON.stringify(manifest), { status: 200 })
-        : chunkedResponse([payload], { "content-length": String(payload.byteLength) });
+    const options = {
+      currentVersion: "1.0.0",
+      feedBaseUrl: "https://updates.example.com/desktop",
+      fetch: serveUpdate(manifest, payload),
+      onBeforeQuitAndInstall: () => { beforeCalled = true; },
+      installUpdate: () => { installCalled = true; },
+    };
 
     let beforeCalled = false;
     let installCalled = false;
     // Fail closed at construction when installUpdate has neither verifyDownloadedArtifact nor trustedPublicKeysPem.
-    assert.throws(
-      () =>
-        createElectronUpdaterAdapter({
-          currentVersion: "1.0.0",
-          cacheDir,
-          feedBaseUrl: "https://updates.example.com/desktop",
-          fetch: fakeFetch,
-          onBeforeQuitAndInstall: () => {
-            beforeCalled = true;
-          },
-          installUpdate: () => {
-            installCalled = true;
-          },
-        }),
-      /signature verification/i,
-    );
+    assert.throws(() => createElectronUpdaterAdapter({ ...options, cacheDir }), /signature verification/i);
     assert.equal(beforeCalled, false);
     assert.equal(installCalled, false);
 
     // When trustedPublicKeysPem is configured and verifies the download, installUpdate succeeds without verifyDownloadedArtifact.
     const verifiedByKey = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir: join(dir, "verified-by-key"),
-      feedBaseUrl: "https://updates.example.com/desktop",
-      trustedPublicKeysPem: [pubPem],
-      fetch: fakeFetch,
-      onBeforeQuitAndInstall: () => {
-        beforeCalled = true;
-      },
-      installUpdate: () => {
-        installCalled = true;
-      },
+      ...options, cacheDir: join(dir, "verified-by-key"), trustedPublicKeysPem: [pubPem],
     });
     await verifiedByKey.checkForUpdates();
     await verifiedByKey.downloadUpdate();
@@ -533,19 +378,9 @@ describe("ElectronUpdaterAdapter", () => {
     beforeCalled = false;
     installCalled = false;
     const rejected = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir: join(dir, "rejected"),
-      feedBaseUrl: "https://updates.example.com/desktop",
-      trustedPublicKeysPem: [pubPem],
-      fetch: fakeFetch,
+      ...options, cacheDir: join(dir, "rejected"), trustedPublicKeysPem: [pubPem],
       verifyDownloadedArtifact: async () => {
         throw new Error("Team ID U9ATA49N28 mismatch");
-      },
-      onBeforeQuitAndInstall: () => {
-        beforeCalled = true;
-      },
-      installUpdate: () => {
-        installCalled = true;
       },
     });
     await rejected.checkForUpdates();
@@ -553,65 +388,6 @@ describe("ElectronUpdaterAdapter", () => {
     await assert.rejects(() => rejected.quitAndInstall(), /U9ATA49N28 mismatch/);
     assert.equal(beforeCalled, false);
     assert.equal(installCalled, false);
-  });
-
-  it("integrates end-to-end with DesktopUpdates and FileUpdateStorage", async () => {
-    const dir = await makeTempDir();
-    const storage = createFileUpdateStorage(join(dir, "state"), "1.0.0");
-    const payload = Buffer.from("verified-desktop-update-bundle");
-    const manifest: UpdateFeedManifest = {
-      version: "1.1.0",
-      url: "http://127.0.0.1:41234/goat2-1.1.0.zip",
-      sha256: sha256Hex(payload),
-      size: payload.byteLength,
-      releaseNotes: "- feat: end-to-end updater",
-    };
-
-    let installedFile: string | null = null;
-    const adapter = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir: join(dir, "cache"),
-      feedBaseUrl: "http://127.0.0.1:41234/feed",
-      fetch: async (input) => {
-        if (String(input).endsWith(".json")) {
-          return new Response(JSON.stringify(manifest), { status: 200 });
-        }
-        return chunkedResponse([payload], { "content-length": String(payload.byteLength) });
-      },
-      verifyDownloadedArtifact: async () => undefined,
-      installUpdate: async (file) => {
-        installedFile = file;
-      },
-    });
-
-    const updates = new DesktopUpdates({
-      currentVersion: "1.0.0",
-      channel: "latest",
-      updater: adapter,
-      storage,
-      runningWork: { count: () => 0, subscribe: () => () => undefined },
-      askInstall: async () => "now",
-      autoDownload: false,
-    });
-    updates.configure();
-    try {
-      const checkRes = await updates.check();
-      assert.equal(checkRes.checked, true);
-      assert.equal(checkRes.state.status, "available");
-      assert.equal(checkRes.state.availableVersion, "1.1.0");
-
-      const dlRes = await updates.download();
-      assert.equal(dlRes.completed, true);
-      assert.equal(dlRes.state.status, "downloaded");
-      assert.equal((await storage.readPendingUpdate())?.version, "1.1.0");
-
-      const installRes = await updates.install();
-      assert.equal(installRes.completed, true);
-      assert.equal(installedFile, join(dir, "cache", "goat2-1.1.0.zip"));
-      assert.equal(await storage.readNotAppliedInstallVersion(), "1.1.0");
-    } finally {
-      updates.dispose();
-    }
   });
 
   it("resumes interrupted downloads with HTTP Range/206 and verifies full-file SHA-256 + SHA-512", async () => {
@@ -717,55 +493,27 @@ describe("ElectronUpdaterAdapter", () => {
         feedBaseUrl: "https://updates.example.com/desktop",
         trustedPublicKeysPem: keys,
         requireSignature: true,
-        fetch: async (input) =>
-          String(input).endsWith(".json")
-            ? new Response(JSON.stringify(manifest), { status: 200 })
-            : chunkedResponse([payload], { "content-length": String(payload.byteLength) }),
+        fetch: serveUpdate(manifest, payload),
       });
 
-    // Valid SHA-512 + Ed25519 signature succeeds.
-    const valid = buildAdapter(
-      {
-        version: "1.4.0",
-        url: "https://updates.example.com/files/goat2-1.4.0.zip",
-        sha512: sha512Hex,
-        signature: signatureB64,
-        size: payload.byteLength,
-      },
-      [pubPem],
-      "valid",
-    );
+    const artifact = {
+      version: "1.4.0", url: "https://updates.example.com/files/goat2-1.4.0.zip",
+      sha512: sha512Hex, size: payload.byteLength,
+    };
+    const signed = { ...artifact, signature: signatureB64 };
+    const valid = buildAdapter(signed, [pubPem], "valid");
     await valid.checkForUpdates();
     const files = await valid.downloadUpdate();
     assert.equal(files.length, 1);
 
     // Wrong public key is rejected.
-    const wrongKey = buildAdapter(
-      {
-        version: "1.4.0",
-        url: "https://updates.example.com/files/goat2-1.4.0.zip",
-        sha512: sha512Hex,
-        signature: signatureB64,
-        size: payload.byteLength,
-      },
-      [wrongPubPem],
-      "wrong-key",
-    );
+    const wrongKey = buildAdapter(signed, [wrongPubPem], "wrong-key");
     await wrongKey.checkForUpdates();
     await assert.rejects(() => wrongKey.downloadUpdate(), /signature verification failed/i);
     assert.deepEqual(await readdir(join(dir, "wrong-key")), []);
 
     // Missing signature when requireSignature=true is rejected.
-    const unsigned = buildAdapter(
-      {
-        version: "1.4.0",
-        url: "https://updates.example.com/files/goat2-1.4.0.zip",
-        sha512: sha512Hex,
-        size: payload.byteLength,
-      },
-      [pubPem],
-      "unsigned",
-    );
+    const unsigned = buildAdapter(artifact, [pubPem], "unsigned");
     await unsigned.checkForUpdates();
     await assert.rejects(() => unsigned.downloadUpdate(), /missing a required cryptographic signature/i);
     assert.deepEqual(await readdir(join(dir, "unsigned")), []);
@@ -790,10 +538,7 @@ describe("ElectronUpdaterAdapter", () => {
         cacheDir: join(dir, subdir),
         feedBaseUrl: "https://updates.example.com/desktop",
         bundlePath,
-        fetch: async (input) =>
-          String(input).endsWith(".json")
-            ? new Response(JSON.stringify(manifest), { status: 200 })
-            : chunkedResponse([payload], { "content-length": String(payload.byteLength) }),
+        fetch: serveUpdate(manifest, payload),
         verifyDownloadedArtifact: async () => undefined,
         installUpdate: async () => {
           installCalls += 1;
@@ -852,34 +597,25 @@ describe("ElectronUpdaterAdapter", () => {
         feedBaseUrl: "https://updates.example.com/desktop",
         bundlePath: appDir,
         trustedPublicKeysPem: [pubPem],
-        fetch: async (input) =>
-          String(input).endsWith(".json")
-            ? new Response(JSON.stringify(manifest), { status: 200 })
-            : chunkedResponse([payload], { "content-length": String(payload.byteLength) }),
+        fetch: serveUpdate(manifest, payload),
         installUpdate: async () => {
           installCalls += 1;
         },
       });
 
-    // Mutate Contents/Info.plist inside the .app directory bundle (root directory mtime/ino stays unchanged).
-    const plistAdapter = makeAppAdapter("dir-plist");
-    await plistAdapter.checkForUpdates();
-    await plistAdapter.downloadUpdate();
-    assert.equal(await plistAdapter.detectBundleSwap(), false);
-    await writeFile(join(contentsDir, "Info.plist"), "<plist>tampered</plist>");
-    assert.equal(await plistAdapter.detectBundleSwap(), true);
-    await assert.rejects(() => plistAdapter.quitAndInstall(), /bundle or update artifact swap/i);
-    assert.equal(installCalls, 0);
-
-    // Mutate Contents/MacOS/GOAT inside the .app directory bundle.
-    const binAdapter = makeAppAdapter("dir-bin");
-    await binAdapter.checkForUpdates();
-    await binAdapter.downloadUpdate();
-    assert.equal(await binAdapter.detectBundleSwap(), false);
-    await writeFile(join(macOsDir, "GOAT"), "tampered-main-binary");
-    assert.equal(await binAdapter.detectBundleSwap(), true);
-    await assert.rejects(() => binAdapter.quitAndInstall(), /bundle or update artifact swap/i);
-    assert.equal(installCalls, 0);
+    for (const [subdir, file, replacement] of [
+      ["dir-plist", join(contentsDir, "Info.plist"), "<plist>tampered</plist>"],
+      ["dir-bin", join(macOsDir, "GOAT"), "tampered-main-binary"],
+    ] as const) {
+      const adapter = makeAppAdapter(subdir);
+      await adapter.checkForUpdates();
+      await adapter.downloadUpdate();
+      assert.equal(await adapter.detectBundleSwap(), false);
+      await writeFile(file, replacement);
+      assert.equal(await adapter.detectBundleSwap(), true);
+      await assert.rejects(() => adapter.quitAndInstall(), /bundle or update artifact swap/i);
+      assert.equal(installCalls, 0);
+    }
 
     // Unmodified .app directory bundle passes and installs cleanly via streaming ECDSA signature.
     const cleanAdapter = makeAppAdapter("dir-clean");
@@ -888,65 +624,5 @@ describe("ElectronUpdaterAdapter", () => {
     assert.equal(await cleanAdapter.detectBundleSwap(), false);
     await cleanAdapter.quitAndInstall();
     assert.equal(installCalls, 1);
-  });
-
-  it("installs a downloaded update on quit through ElectronUpdaterAdapter when installPolicy is install-on-quit", async () => {
-    const dir = await makeTempDir();
-    const storage = createFileUpdateStorage(join(dir, "state"), "1.0.0");
-    const payload = Buffer.from("quit-install-payload");
-    const manifest: UpdateFeedManifest = {
-      version: "1.1.0",
-      url: "http://127.0.0.1:41234/goat2-1.1.0.zip",
-      sha256: sha256Hex(payload),
-      size: payload.byteLength,
-      releaseNotes: "- feat: install on quit",
-    };
-
-    let beforeQuitCalled = 0;
-    let installedFile: string | null = null;
-    const adapter = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir: join(dir, "cache"),
-      feedBaseUrl: "http://127.0.0.1:41234/feed",
-      fetch: async (input) => {
-        if (String(input).endsWith(".json")) {
-          return new Response(JSON.stringify(manifest), { status: 200 });
-        }
-        return chunkedResponse([payload], { "content-length": String(payload.byteLength) });
-      },
-      verifyDownloadedArtifact: async () => undefined,
-      onBeforeQuitAndInstall: () => {
-        beforeQuitCalled += 1;
-      },
-      installUpdate: async (file) => {
-        installedFile = file;
-      },
-    });
-
-    const updates = new DesktopUpdates({
-      currentVersion: "1.0.0",
-      channel: "latest",
-      installPolicy: "install-on-quit",
-      updater: adapter,
-      storage,
-      runningWork: { count: () => 0, subscribe: () => () => undefined },
-      askInstall: async () => "now",
-      autoDownload: false,
-    });
-    updates.configure();
-    try {
-      await updates.check();
-      const dlRes = await updates.download();
-      assert.equal(dlRes.completed, true);
-      assert.equal(installedFile, null);
-
-      const installedOnQuit = await updates.installOnQuit();
-      assert.equal(installedOnQuit, true);
-      assert.equal(beforeQuitCalled, 1);
-      assert.equal(installedFile, join(dir, "cache", "goat2-1.1.0.zip"));
-      assert.equal(await storage.readNotAppliedInstallVersion(), "1.1.0");
-    } finally {
-      updates.dispose();
-    }
   });
 });

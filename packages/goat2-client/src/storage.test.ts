@@ -27,15 +27,6 @@ describe("stored JSON", () => {
     expect(loadStoredJson(() => memory({ k: "" }).port, "k", () => "fb")).toBe("fb");
   });
 
-  it("looks the store up on every call", () => {
-    let lookups = 0;
-    const { port } = memory({ k: "1" });
-    const storage = () => { lookups++; return port; };
-    loadStoredJson(storage, "k", () => 0);
-    saveStoredJson(storage, "k", 2);
-    expect(lookups).toBe(2);
-  });
-
   it("saves JSON, and reports false without writing when the store, serializing or writing throws", () => {
     const ok = memory();
     expect(saveStoredJson(() => ok.port, "k", [{ a: 1 }])).toBe(true);

@@ -3,7 +3,8 @@
 // inline Decisions (Options A-D, descriptions, recommended badge, required profile, keyboard 1-4,
 // free-text input, Not now, Submit answer), inline Approvals (Approve / Always allow / Deny),
 // inline Questions, search/filter, auto-advance, empty state, and InboxMode shell integration.
-import { act, createElement } from "react";
+import type { DecisionItem, DecisionPending } from "@goat2/contracts-rs";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { loadDeferredSurfaces } from "../surfaces.ts";
@@ -51,6 +52,77 @@ function setNativeInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+function recordResolutions() {
+  const calls: Goat2InboxResolve[] = [];
+  uninstallPort = installGoat2InboxPort({
+    resolve: async (body) => {
+      calls.push(body);
+      return { ok: true };
+    },
+  });
+  return calls;
+}
+
+function pendingItem(
+  threadId: string,
+  requestId: string,
+  threadTitle: string,
+  {
+    at = "2026-12-06T01:00:00Z", questions = [], approval, ...details
+  }: Pick<DecisionItem, "title" | "context"> & {
+    kind: "approval" | "question" | "resend";
+    at?: string;
+    questions?: DecisionPending["questions"];
+    approval?: DecisionPending["approval"];
+  },
+): DecisionItem {
+  return {
+    id: `pending:${threadId}:${requestId}`,
+    source: "pending_request",
+    counted: true,
+    dock: { threadId, requestId },
+    from: { threadId, threadTitle },
+    options: [],
+    recommended: null,
+    expiresAt: null,
+    status: "open",
+    answer: null,
+    answeredBy: null,
+    createdAt: at,
+    updatedAt: at,
+    humanRequired: true,
+    routedTo: "person",
+    pending: { threadId, requestId, questions, ...(approval ? { approval } : {}) },
+    ...details,
+  };
+}
+
+function publishInbox(...items: DecisionItem[]) {
+  setGoat2InboxSource({
+    connected: true, waiting: [], cards: {}, threads: {},
+    inbox: { loaded: true, items, unavailable: null },
+  });
+}
+
+function mountWithHost(view: ReactNode = createElement(InboxScreen, { onOpenThread: () => {} })) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
+  function render(children: ReactNode) {
+    root.render(createElement(HostProvider, {
+      value: { client, desktop: false, build: null, now: FIXED_NOW },
+      children,
+    }));
+  }
+  act(() => render(view));
+  function close() {
+    act(() => root.unmount());
+    client.close();
+  }
+  return { container, render, close };
+}
+
 // The surfaces these tests render are deferred chunks (P4-C); production preloads them after the first frame.
 beforeAll(loadDeferredSurfaces);
 
@@ -90,14 +162,13 @@ describe("InboxScreen at fleet scale", () => {
     const machine = { nodeId: "peer", name: "Peer" };
     const card = waitingCard("same", "2026-12-05T00:00:00Z", machine);
     const key = threadKey(card.id, machine);
-    const open = [{ type: "request.opened", requestId: "req", runId: "r", itemId: null, kind: "approval", summary: "Approve it", at: card.updatedAt }] as unknown as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>["threads"][string]["open"];
+    const open = [{
+      type: "request.opened", requestId: "req", runId: "r", itemId: null,
+      kind: "approval", summary: "Approve it", at: card.updatedAt,
+    }];
     setGoat2InboxSource({ connected: true, waiting: [key], cards: { [key]: card }, threads: { [key]: { open, items: {}, caughtUp: true } } });
     const opened = vi.fn();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
-    act(() => root.render(createElement(HostProvider, { value: { client, desktop: false, build: null, now: FIXED_NOW }, children: createElement(InboxScreen, { onOpenThread: opened }) })));
+    const { container, close } = mountWithHost(createElement(InboxScreen, { onOpenThread: opened }));
     const row = container.querySelector("[data-inbox-item]") as HTMLButtonElement | null;
     expect(row).not.toBeNull();
     expect(row?.textContent).toContain("Thread same");
@@ -107,8 +178,7 @@ describe("InboxScreen at fleet scale", () => {
     expect(openBtn).not.toBeNull();
     act(() => openBtn?.click());
     expect(opened).toHaveBeenCalledWith(key);
-    act(() => root.unmount());
-    client.close();
+    close();
   });
 
   it("lists one row per unloaded waiting thread of 100 machines, names the machine and opens the thread from detail", () => {
@@ -152,70 +222,28 @@ describe("InboxScreen at fleet scale", () => {
   });
 
   it("renders parent-routed items, excludes them from badge count, and reflects live escalations from SubscribeInbox (B-F09)", () => {
-    const personItem = {
-      id: "pending:t-person:req-1",
-      source: "pending_request" as const,
-      kind: "approval" as const,
-      counted: true,
-      dock: { threadId: "t-person", requestId: "req-1" },
-      from: { threadId: "t-person", threadTitle: "Deploy Service" },
+    const personItem = pendingItem("t-person", "req-1", "Deploy Service", {
+      kind: "approval",
       title: "Approve prod deploy",
       context: "kubectl apply",
-      options: [],
-      recommended: null,
-      expiresAt: null,
-      status: "open" as const,
-      answer: null,
-      answeredBy: null,
-      createdAt: "2026-12-06T01:00:00Z",
-      updatedAt: "2026-12-06T01:00:00Z",
-      humanRequired: true,
-      routedTo: "person" as const,
-      pending: {
-        threadId: "t-person",
-        requestId: "req-1",
-        questions: [],
-        approval: { kind: "command" as const, prompt: "kubectl apply" },
-      },
-    };
-    const parentRoutedItem = {
-      id: "pending:t-worker:req-2",
-      source: "pending_request" as const,
-      kind: "question" as const,
-      counted: false,
-      dock: { threadId: "t-worker", requestId: "req-2" },
-      from: {
-        threadId: "t-worker",
-        threadTitle: "API Worker",
-        parentThreadId: "t-lead",
-        parentThreadTitle: "Release Lead",
-      },
+      approval: { kind: "command", prompt: "kubectl apply" },
+    });
+    const worker = pendingItem("t-worker", "req-2", "API Worker", {
+      kind: "question",
       title: "Use REST or GraphQL?",
       context: "Schema choice",
-      options: [],
-      recommended: null,
-      expiresAt: null,
-      status: "open" as const,
-      answer: null,
-      answeredBy: null,
-      createdAt: "2026-12-06T00:55:00Z",
-      updatedAt: "2026-12-06T00:55:00Z",
+      at: "2026-12-06T00:55:00Z",
+      questions: [{ id: "q1", header: "API", question: "Use REST or GraphQL?", options: [] }],
+    });
+    const parentRoutedItem: DecisionItem = {
+      ...worker,
+      from: { ...worker.from, parentThreadId: "t-lead", parentThreadTitle: "Release Lead" },
+      counted: false,
       humanRequired: false,
-      routedTo: "parent" as const,
-      pending: {
-        threadId: "t-worker",
-        requestId: "req-2",
-        questions: [{ id: "q1", header: "API", question: "Use REST or GraphQL?", options: [] }],
-      },
+      routedTo: "parent",
     };
 
-    setGoat2InboxSource({
-      connected: true,
-      waiting: [],
-      cards: {},
-      threads: {},
-      inbox: { loaded: true, items: [personItem, parentRoutedItem], unavailable: null },
-    } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
+    publishInbox(personItem, parentRoutedItem);
 
     let latestSummary = { count: -1, total: -1 };
     function Harness() {
@@ -223,18 +251,7 @@ describe("InboxScreen at fleet scale", () => {
       return createElement(InboxScreen, { onOpenThread: () => {} });
     }
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
-    act(() =>
-      root.render(
-        createElement(HostProvider, {
-          value: { client, desktop: false, build: null, now: FIXED_NOW },
-          children: createElement(Harness),
-        }),
-      ),
-    );
+    const { container, render, close } = mountWithHost(createElement(Harness));
 
     expect(latestSummary).toEqual({ count: 1, total: 2 });
     expect(container.querySelector("[data-inbox-loading]")).toBeNull();
@@ -248,31 +265,16 @@ describe("InboxScreen at fleet scale", () => {
     expect(container.querySelector("[data-inbox-parent-handling]")?.textContent).toContain("Release Lead");
 
     // Parent escalates item to person -> badge count jumps to 2 and escalation metadata renders live
-    act(() => {
-      setGoat2InboxSource({
-        connected: true,
-        waiting: [],
-        cards: {},
-        threads: {},
-        inbox: {
-          loaded: true,
-          items: [
-            personItem,
-            {
-              ...parentRoutedItem,
-              counted: true,
-              routedTo: "person" as const,
-              escalation: {
-                by: "Release Lead",
-                at: "2026-12-06T01:05:00Z",
-                reason: "Needs product owner call",
-              },
-            },
-          ],
-          unavailable: null,
-        },
-      } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
-    });
+    act(() => publishInbox(personItem, {
+      ...parentRoutedItem,
+      counted: true,
+      routedTo: "person",
+      escalation: {
+        by: "Release Lead",
+        at: "2026-12-06T01:05:00Z",
+        reason: "Needs product owner call",
+      },
+    }));
 
     expect(latestSummary).toEqual({ count: 2, total: 2 });
     expect(container.querySelector("[data-inbox-escalation]")?.textContent).toContain("Needs product owner call");
@@ -282,37 +284,20 @@ describe("InboxScreen at fleet scale", () => {
     const remoteMachine = { nodeId: "peer-tokyo", name: "Tokyo Mac" };
     const opened = vi.fn();
     act(() => {
-      setGoat2InboxSource({
-        connected: true,
-        waiting: [],
-        cards: {},
-        threads: {},
-        inbox: {
-          loaded: true,
-          items: [
-            {
-              ...personItem,
-              machine: remoteMachine,
-              id: "pending:t-remote:req-r9",
-              dock: { threadId: "t-remote", requestId: "req-r9" },
-              from: { threadId: "t-remote", threadTitle: "Remote Build" },
-              pending: {
-                threadId: "t-remote",
-                requestId: "req-r9",
-                questions: [],
-                approval: { kind: "command" as const, prompt: "cargo test" },
-              },
-            },
-          ],
-          unavailable: null,
+      publishInbox({
+        ...personItem,
+        machine: remoteMachine,
+        id: "pending:t-remote:req-r9",
+        dock: { threadId: "t-remote", requestId: "req-r9" },
+        from: { threadId: "t-remote", threadTitle: "Remote Build" },
+        pending: {
+          threadId: "t-remote",
+          requestId: "req-r9",
+          questions: [],
+          approval: { kind: "command", prompt: "cargo test" },
         },
-      } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
-      root.render(
-        createElement(HostProvider, {
-          value: { client, desktop: false, build: null, now: FIXED_NOW },
-          children: createElement(InboxScreen, { onOpenThread: opened }),
-        }),
-      );
+      });
+      render(createElement(InboxScreen, { onOpenThread: opened }));
     });
     const remoteRow = container.querySelector("[data-inbox-item]") as HTMLButtonElement | null;
     expect(remoteRow?.textContent).toContain("Remote Build");
@@ -320,20 +305,13 @@ describe("InboxScreen at fleet scale", () => {
     act(() => (container.querySelector("[data-inbox-open-thread]") as HTMLButtonElement | null)?.click());
     expect(opened).toHaveBeenCalledWith(threadKey("t-remote", remoteMachine));
 
-    act(() => root.unmount());
-    client.close();
+    close();
   });
 });
 
 describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Empty state", () => {
   it("renders full Decision options A..D, descriptions, recommended tag, required profile, free-text input, and submits both option and custom text", async () => {
-    const resolvedCalls: Goat2InboxResolve[] = [];
-    uninstallPort = installGoat2InboxPort({
-      resolve: async (body) => {
-        resolvedCalls.push(body);
-        return { ok: true };
-      },
-    });
+    const resolvedCalls = recordResolutions();
 
     const decisionThreadCard = waitingCard("t-dec", "2026-12-06T01:00:00Z");
     decisionThreadCard.title = "Grok Bot Archive Test";
@@ -356,32 +334,13 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
       at: "2026-12-06T01:00:00Z",
     };
 
-    const secondApproval = {
-      id: "pending:t-app:req-app-1",
-      source: "pending_request" as const,
-      kind: "approval" as const,
-      counted: true,
-      dock: { threadId: "t-app", requestId: "req-app-1" },
-      from: { threadId: "t-app", threadTitle: "Release Pipeline" },
+    const secondApproval = pendingItem("t-app", "req-app-1", "Release Pipeline", {
+      kind: "approval",
       title: "pnpm publish --tag next",
       context: "Publishes release candidate",
-      options: [],
-      recommended: null,
-      expiresAt: null,
-      status: "open" as const,
-      answer: null,
-      answeredBy: null,
-      createdAt: "2026-12-06T01:05:00Z",
-      updatedAt: "2026-12-06T01:05:00Z",
-      humanRequired: true,
-      routedTo: "person" as const,
-      pending: {
-        threadId: "t-app",
-        requestId: "req-app-1",
-        questions: [],
-        approval: { kind: "command" as const, prompt: "pnpm publish --tag next" },
-      },
-    };
+      at: "2026-12-06T01:05:00Z",
+      approval: { kind: "command", prompt: "pnpm publish --tag next" },
+    });
 
     const durableDecisionHostItem = {
       id: "decision:t-dec:req-arch-1",
@@ -408,22 +367,11 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
       connected: true,
       waiting: ["t-dec"],
       cards: { "t-dec": decisionThreadCard },
-      threads: { "t-dec": { open: [decisionOpen as never], items: {}, caughtUp: true } },
+      threads: { "t-dec": { open: [decisionOpen], items: {}, caughtUp: true } },
       inbox: { loaded: true, items: [durableDecisionHostItem, secondApproval], unavailable: null },
-    } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
+    });
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
-    act(() =>
-      root.render(
-        createElement(HostProvider, {
-          value: { client, desktop: false, build: null, now: FIXED_NOW },
-          children: createElement(InboxScreen, { onOpenThread: () => {} }),
-        }),
-      ),
-    );
+    const { container, close } = mountWithHost();
 
     // Verify full decision card rendered inline
     expect(container.querySelector("[data-inbox-required-profile='owner']")?.textContent).toContain("Required profile: owner");
@@ -486,103 +434,40 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
     act(() => (container.querySelector("[data-inbox-not-now]") as HTMLButtonElement).click());
     expect(resolvedCalls).toHaveLength(callsBeforeSkip);
 
-    act(() => root.unmount());
-    client.close();
+    close();
   });
 
   it("renders and submits Approvals (Approve / Always allow / Deny) and Questions inline, plus search, filter, and empty state", async () => {
-    const resolvedCalls: Goat2InboxResolve[] = [];
-    uninstallPort = installGoat2InboxPort({
-      resolve: async (body) => {
-        resolvedCalls.push(body);
-        return { ok: true };
-      },
-    });
+    const resolvedCalls = recordResolutions();
 
-    const approvalItem = {
-      id: "pending:t-app:req-app",
-      source: "pending_request" as const,
-      kind: "approval" as const,
-      counted: true,
-      dock: { threadId: "t-app", requestId: "req-app" },
-      from: { threadId: "t-app", threadTitle: "DB Migration" },
+    const approvalItem = pendingItem("t-app", "req-app", "DB Migration", {
+      kind: "approval",
       title: "Run alembic upgrade head",
       context: "Applies pending schema migration",
-      options: [],
-      recommended: null,
-      expiresAt: null,
-      status: "open" as const,
-      answer: null,
-      answeredBy: null,
-      createdAt: "2026-12-06T01:00:00Z",
-      updatedAt: "2026-12-06T01:00:00Z",
-      humanRequired: true,
-      routedTo: "person" as const,
-      pending: {
-        threadId: "t-app",
-        requestId: "req-app",
-        questions: [],
-        approval: { kind: "command" as const, prompt: "alembic upgrade head" },
-      },
-    };
-    const questionItem = {
-      id: "pending:t-q:req-q",
-      source: "pending_request" as const,
-      kind: "question" as const,
-      counted: true,
-      dock: { threadId: "t-q", requestId: "req-q" },
-      from: { threadId: "t-q", threadTitle: "Frontend Polish" },
+      approval: { kind: "command", prompt: "alembic upgrade head" },
+    });
+    const questionItem = pendingItem("t-q", "req-q", "Frontend Polish", {
+      kind: "question",
       title: "Which theme token set should we target?",
       context: "",
-      options: [],
-      recommended: null,
-      expiresAt: null,
-      status: "open" as const,
-      answer: null,
-      answeredBy: null,
-      createdAt: "2026-12-06T01:02:00Z",
-      updatedAt: "2026-12-06T01:02:00Z",
-      humanRequired: true,
-      routedTo: "person" as const,
-      pending: {
-        threadId: "t-q",
-        requestId: "req-q",
-        questions: [
-          {
-            id: "theme_q",
-            header: "Theme",
-            question: "Which theme token set should we target?",
-            options: [
-              { label: "Carbon", description: "Neutral carbon light + OLED dark" },
-              { label: "Legacy", description: "Previous palette" },
-            ],
-            multiSelect: false,
-            allowCustomAnswer: true,
-          },
-        ],
-      },
-    };
+      at: "2026-12-06T01:02:00Z",
+      questions: [
+        {
+          id: "theme_q",
+          header: "Theme",
+          question: "Which theme token set should we target?",
+          options: [
+            { label: "Carbon", description: "Neutral carbon light + OLED dark" },
+            { label: "Legacy", description: "Previous palette" },
+          ],
+          multiSelect: false,
+          allowCustomAnswer: true,
+        },
+      ],
+    });
 
-    setGoat2InboxSource({
-      connected: true,
-      waiting: [],
-      cards: {},
-      threads: {},
-      inbox: { loaded: true, items: [approvalItem, questionItem], unavailable: null },
-    } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
-    act(() =>
-      root.render(
-        createElement(HostProvider, {
-          value: { client, desktop: false, build: null, now: FIXED_NOW },
-          children: createElement(InboxScreen, { onOpenThread: () => {} }),
-        }),
-      ),
-    );
+    publishInbox(approvalItem, questionItem);
+    const { container, close } = mountWithHost();
 
     // Filter to Questions only
     act(() => (container.querySelector("[data-inbox-filter='questions']") as HTMLButtonElement).click());
@@ -625,46 +510,30 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
     expect(container.querySelectorAll("[data-inbox-item]")).toHaveLength(2);
 
     // An empty inbox stays one line in every category.
-    act(() => {
-      setGoat2InboxSource({
-        connected: true,
-        waiting: [],
-        cards: {},
-        threads: {},
-        inbox: { loaded: true, items: [], unavailable: null },
-      });
-    });
+    act(() => publishInbox());
     expect(container.querySelector("[data-inbox-empty]")?.textContent).toContain("All caught up");
     for (const filter of ["all", "decisions", "approvals", "questions"]) {
       act(() => container.querySelector<HTMLButtonElement>(`[data-inbox-filter="${filter}"]`)!.click());
       expect(railList?.textContent).toBe("Nothing waiting on you.");
     }
 
-    act(() => root.unmount());
-    client.close();
+    close();
   });
 
   it.each([
     ["1", "Resend", "resend"],
     ["2", "Drop", "dropped"],
   ])("answers a failed engine start with key %s (%s) as outcome %s, without its thread loaded", async (key, label, outcome) => {
-    const resolvedCalls: Goat2InboxResolve[] = [];
-    uninstallPort = installGoat2InboxPort({ resolve: async (body) => { resolvedCalls.push(body); return { ok: true }; } });
-    setGoat2InboxSource({
-      connected: true, waiting: [], cards: {}, threads: {},
-      inbox: { loaded: true, unavailable: null, items: [{
-        id: "pending:t-r:resend:r1", source: "pending_request", kind: "resend", counted: true,
-        dock: { threadId: "t-r", requestId: "resend:r1" }, from: { threadId: "t-r", threadTitle: "Release train" },
-        title: "The engine could not start. Retry or drop?", context: "Codex is not signed in.", options: [], recommended: null,
-        expiresAt: null, status: "open", answer: null, answeredBy: null, createdAt: "2026-12-06T01:00:00Z", updatedAt: "2026-12-06T01:00:00Z",
-        humanRequired: false, routedTo: "person", pending: { threadId: "t-r", requestId: "resend:r1", questions: [] },
-      }] },
-    } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
-    act(() => root.render(createElement(HostProvider, { value: { client, desktop: false, build: null, now: FIXED_NOW }, children: createElement(InboxScreen, { onOpenThread: () => {} }) })));
+    const resolvedCalls = recordResolutions();
+    publishInbox({
+      ...pendingItem("t-r", "resend:r1", "Release train", {
+        kind: "resend",
+        title: "The engine could not start. Retry or drop?",
+        context: "Codex is not signed in.",
+      }),
+      humanRequired: false,
+    });
+    const { container, close } = mountWithHost();
 
     const card = container.querySelector("[data-inbox-question-card='resend:r1']")!;
     expect(card.textContent).toContain("Codex is not signed in.");
@@ -680,18 +549,11 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
     expect(card.querySelector("[data-inbox-option][data-selected='true']")?.getAttribute("data-inbox-option")).toBe(label);
     await act(async () => submit().click());
     expect(resolvedCalls).toEqual([{ threadId: "t-r", requestId: "resend:r1", outcome }]);
-    act(() => root.unmount());
-    client.close();
+    close();
   });
 
   it("mounts InboxMode with unified P.Frame left sidebar + floating detail well", () => {
-    setGoat2InboxSource({
-      connected: true,
-      waiting: [],
-      cards: {},
-      threads: {},
-      inbox: { loaded: true, items: [], unavailable: null },
-    });
+    publishInbox();
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);

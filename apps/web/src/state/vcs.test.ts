@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AsyncResult } from "effect/reactivity";
-import type { ClientFrame, GitStatusResult, HostFrame } from "@goat2/contracts-rs";
-import { HostClient } from "../host/client.ts";
-import { memoryStorage } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
+import type { CommandValue, GitStatusResult, HostFrame } from "@goat2/contracts-rs";
+import { makeHarness } from "../forge/testing/forgePortTestHarness.ts";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { EnvironmentId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
@@ -35,34 +33,33 @@ const SAMPLE_STATUS: GitStatusResult = {
   pr: null,
 };
 
-function makeHarness() {
-  const sent: ClientFrame[] = [];
-  let frameCb: ((frame: HostFrame) => void) | null = null;
-  let stateCb: ((state: ConnectionState) => void) | null = null;
-  const transport = {
-    send(frame) {
-      sent.push(frame);
-    },
-    onFrame(cb) {
-      frameCb = cb;
-      return () => {
-        frameCb = null;
-      };
-    },
-    onState(cb) {
-      stateCb = cb;
-      return () => {
-        stateCb = null;
-      };
-    },
-    close() {},
-  } as Transport;
-  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null } as unknown as ConstructorParameters<typeof HostClient>[1]);
+function connectRefs() {
+  const h = makeHarness();
+  h.open();
+  setGoat2RefsClient(h.client);
+
+  function enableForge() {
+    // A host answers each subscription, including the client's own connection subscription.
+    for (const sub of h.sent.filter((frame) => frame.type === "subscribe_host_status")) {
+      h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
+    }
+  }
+
+  function reply(frame: { reqId: string } | undefined, value: CommandValue) {
+    if (!frame) throw new Error("Missing VCS request");
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value });
+  }
+
+  return { ...h, enableForge, reply };
+}
+
+function singleRef(name: string, { current, hasPrimaryRemote }: { current: boolean; hasPrimaryRemote: boolean }) {
   return {
-    client,
-    sent,
-    open: () => stateCb?.("open"),
-    emit: (frame: HostFrame) => frameCb?.(frame),
+    refs: [{ name, current, isDefault: true, isRemote: false, worktreePath: null }],
+    isRepo: true,
+    hasPrimaryRemote,
+    nextCursor: null,
+    totalCount: 1,
   };
 }
 
@@ -73,9 +70,7 @@ afterEach(() => {
 
 describe("vcs seam branch operations", () => {
   it("wires createRef and createGoat2Branch to git_create_branch and bumps refs + workspace revisions", async () => {
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefs();
 
     const cwd = "/repo-create-branch";
     const refsBefore = goat2RefsRevision();
@@ -93,20 +88,9 @@ describe("vcs seam branch operations", () => {
       checkout: true,
       cwdOnlyIntent: "local_draft",
     });
-    if (frame?.type === "git_create_branch") {
-      h.emit({
-        type: "command_result",
-        reqId: frame.reqId,
-        ok: true,
-        value: {
-          gitCreateBranch: {
-            branch: "feat/new-branch",
-            checkedOut: true,
-            commitSha: "abcdef1234567890",
-          },
-        },
-      });
-    }
+    h.reply(frame, {
+      gitCreateBranch: { branch: "feat/new-branch", checkedOut: true, commitSha: "abcdef1234567890" },
+    });
 
     const result = await pending;
     expect(AsyncResult.isSuccess(result)).toBe(true);
@@ -131,20 +115,9 @@ describe("vcs seam branch operations", () => {
       startPoint: "deadbeef1234",
       checkout: false,
     });
-    if (restoreFrame?.type === "git_create_branch") {
-      h.emit({
-        type: "command_result",
-        reqId: restoreFrame.reqId,
-        ok: true,
-        value: {
-          gitCreateBranch: {
-            branch: "feat/restored",
-            checkedOut: false,
-            commitSha: "deadbeef1234",
-          },
-        },
-      });
-    }
+    h.reply(restoreFrame, {
+      gitCreateBranch: { branch: "feat/restored", checkedOut: false, commitSha: "deadbeef1234" },
+    });
     await expect(restorePromise).resolves.toEqual({
       branch: "feat/restored",
       checkedOut: false,
@@ -153,9 +126,7 @@ describe("vcs seam branch operations", () => {
   });
 
   it("wires switchRef and checkoutGoat2Branch to git_checkout_branch and bumps revisions", async () => {
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefs();
 
     const cwd = "/repo-checkout-branch";
     const refsBefore = goat2RefsRevision();
@@ -172,20 +143,9 @@ describe("vcs seam branch operations", () => {
       branch: "origin/feat/remote",
       cwdOnlyIntent: "local_draft",
     });
-    if (frame?.type === "git_checkout_branch") {
-      h.emit({
-        type: "command_result",
-        reqId: frame.reqId,
-        ok: true,
-        value: {
-          gitCheckoutBranch: {
-            branch: "feat/remote",
-            upstreamRef: "origin/feat/remote",
-            commitSha: "112233445566",
-          },
-        },
-      });
-    }
+    h.reply(frame, {
+      gitCheckoutBranch: { branch: "feat/remote", upstreamRef: "origin/feat/remote", commitSha: "112233445566" },
+    });
 
     const result = await pending;
     expect(AsyncResult.isSuccess(result)).toBe(true);
@@ -197,26 +157,12 @@ describe("vcs seam branch operations", () => {
 
     const helperPromise = checkoutGoat2Branch({ cwd, branch: "main" });
     const helperFrame = h.sent.filter((f) => f.type === "git_checkout_branch").at(-1);
-    if (helperFrame?.type === "git_checkout_branch") {
-      h.emit({
-        type: "command_result",
-        reqId: helperFrame.reqId,
-        ok: true,
-        value: {
-          gitCheckoutBranch: {
-            branch: "main",
-            commitSha: "998877665544",
-          },
-        },
-      });
-    }
+    h.reply(helperFrame, { gitCheckoutBranch: { branch: "main", commitSha: "998877665544" } });
     await expect(helperPromise).resolves.toMatchObject({ branch: "main" });
   });
 
   it("wires deleteRef and deleteGoat2Branch to git_delete_branch and surfaces unmerged errors", async () => {
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefs();
 
     const cwd = "/repo-delete-branch";
     const refsBefore = goat2RefsRevision();
@@ -230,20 +176,9 @@ describe("vcs seam branch operations", () => {
       branch: "feat/merged",
       force: false,
     });
-    if (safeFrame?.type === "git_delete_branch") {
-      h.emit({
-        type: "command_result",
-        reqId: safeFrame.reqId,
-        ok: true,
-        value: {
-          gitDeleteBranch: {
-            branch: "feat/merged",
-            forced: false,
-            deletedSha: "cafebabe00112233",
-          },
-        },
-      });
-    }
+    h.reply(safeFrame, {
+      gitDeleteBranch: { branch: "feat/merged", forced: false, deletedSha: "cafebabe00112233" },
+    });
     await expect(safePending).resolves.toEqual({
       branch: "feat/merged",
       forced: false,
@@ -275,9 +210,7 @@ describe("vcs seam branch operations", () => {
   });
 
   it("wires refreshLocalStatusForPicker to bump refs and query git_status when connected", async () => {
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefs();
 
     const refsBefore = goat2RefsRevision();
     const pending = vcsEnvironment.refreshLocalStatusForPicker.run(appAtomRegistry, {
@@ -286,14 +219,7 @@ describe("vcs seam branch operations", () => {
     });
     const statusFrame = h.sent.find((f) => f.type === "git_status");
     expect(statusFrame).toMatchObject({ type: "git_status", cwd: "/repo", includePr: false });
-    if (statusFrame?.type === "git_status") {
-      h.emit({
-        type: "command_result",
-        reqId: statusFrame.reqId,
-        ok: true,
-        value: { gitStatus: SAMPLE_STATUS },
-      });
-    }
+    h.reply(statusFrame, { gitStatus: SAMPLE_STATUS });
 
     const refreshed = await pending;
     expect(goat2RefsRevision()).toBeGreaterThan(refsBefore);
@@ -305,13 +231,17 @@ describe("vcs seam branch operations", () => {
   });
 
   it("enforces branch delete eligibility and parses unmerged branch error prompts", () => {
-    expect(isBranchEligibleForDelete({ name: "feat/old", current: false, isDefault: false, isRemote: false }, "feat/current")).toBe(true);
-    expect(isBranchEligibleForDelete({ name: "feat/current", current: false, isDefault: false, isRemote: false }, "feat/current")).toBe(false);
-    expect(isBranchEligibleForDelete({ name: "feat/active", current: true, isDefault: false, isRemote: false }, "feat/other")).toBe(false);
-    expect(isBranchEligibleForDelete({ name: "develop", current: false, isDefault: true, isRemote: false }, "feat/other")).toBe(false);
-    expect(isBranchEligibleForDelete({ name: "main", current: false, isDefault: false, isRemote: false }, "feat/other")).toBe(false);
-    expect(isBranchEligibleForDelete({ name: "master", current: false, isDefault: false, isRemote: false }, "feat/other")).toBe(false);
-    expect(isBranchEligibleForDelete({ name: "origin/feat/old", current: false, isDefault: false, isRemote: true }, "feat/other")).toBe(false);
+    type Flags = { current?: boolean; isDefault?: boolean; isRemote?: boolean };
+    const eligible = (name: string, currentBranch: string, flags: Flags = {}) =>
+      isBranchEligibleForDelete({ name, current: false, isDefault: false, isRemote: false, ...flags }, currentBranch);
+
+    expect(eligible("feat/old", "feat/current")).toBe(true);
+    expect(eligible("feat/current", "feat/current")).toBe(false);
+    expect(eligible("feat/active", "feat/other", { current: true })).toBe(false);
+    expect(eligible("develop", "feat/other", { isDefault: true })).toBe(false);
+    expect(eligible("main", "feat/other")).toBe(false);
+    expect(eligible("master", "feat/other")).toBe(false);
+    expect(eligible("origin/feat/old", "feat/other", { isRemote: true })).toBe(false);
 
     const hostUnmerged = parseUnmergedBranchError(
       new Error("Branch 'feat/wip' is not fully merged. Pass force: true to delete it anyway."),
@@ -332,18 +262,13 @@ describe("vcs seam branch operations", () => {
 
   it("populates vcsEnvironment.branch when a slow git_status reply arrives after the normal command deadline", async () => {
     vi.useFakeTimers();
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefs();
 
     const atom = vcsEnvironment.branch({ environmentId: GOAT2_ENVIRONMENT_ID, input: { cwd: "/slow-branch-repo" } });
     expect(atom).not.toBeNull();
     if (!atom) return;
     const unsub = appAtomRegistry.subscribe(atom, () => {});
-    // The client keeps one host_status subscription per connection besides the feature's own; a host answers each.
-    for (const sub of h.sent.filter((frame) => frame.type === "subscribe_host_status")) {
-      if (sub.type === "subscribe_host_status") h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
-    }
+    h.enableForge();
     const req = h.sent.find((frame) => frame.type === "git_status");
     expect(req?.type).toBe("git_status");
 
@@ -353,14 +278,7 @@ describe("vcs seam branch operations", () => {
     expect(h.sent.filter((frame) => frame.type === "git_status")).toHaveLength(1);
 
     // Late reply for req arrives: branch atom populates cleanly without needing manual retry.
-    if (req?.type === "git_status") {
-      h.emit({
-        type: "command_result",
-        reqId: req.reqId,
-        ok: true,
-        value: { gitStatus: { ...SAMPLE_STATUS, refName: "goat2" } },
-      } as HostFrame);
-    }
+    h.reply(req, { gitStatus: { ...SAMPLE_STATUS, refName: "goat2" } });
     await Promise.resolve();
     await Promise.resolve();
     const result = appAtomRegistry.get(atom);
@@ -374,31 +292,18 @@ describe("vcs seam branch operations", () => {
 
   it("emits local status immediately for vcsEnvironment.status while includePr lookup is delayed or fails", async () => {
     vi.useFakeTimers();
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefs();
 
     const atom = vcsEnvironment.status({ environmentId: GOAT2_ENVIRONMENT_ID, input: { cwd: "/local-first-status" } });
     expect(atom).not.toBeNull();
     if (!atom) return;
     const unsub = appAtomRegistry.subscribe(atom, () => {});
-    for (const sub of h.sent.filter((frame) => frame.type === "subscribe_host_status")) {
-      if (sub.type === "subscribe_host_status") {
-        h.emit({ type: "host_status", subId: sub.subId, forge: true } as HostFrame);
-      }
-    }
+    h.enableForge();
 
     // 1. Local status (includePr: false) is sent first and resolves immediately.
     const localReq = h.sent.find((frame) => frame.type === "git_status");
     expect(localReq).toMatchObject({ type: "git_status", cwd: "/local-first-status", includePr: false });
-    if (localReq?.type === "git_status") {
-      h.emit({
-        type: "command_result",
-        reqId: localReq.reqId,
-        ok: true,
-        value: { gitStatus: { ...SAMPLE_STATUS, refName: "feat/local-first", pr: null } },
-      } as HostFrame);
-    }
+    h.reply(localReq, { gitStatus: { ...SAMPLE_STATUS, refName: "feat/local-first", pr: null } });
     await Promise.resolve();
     await Promise.resolve();
 
@@ -439,9 +344,7 @@ describe("vcs seam branch operations", () => {
 
   it("isolates remote environmentId reads from local git_status and forwards machine on list_refs", async () => {
     __resetNewThreadDraftForTests();
-    const h = makeHarness();
-    h.open();
-    setGoat2RefsClient(h.client);
+    const h = connectRefs();
     const remoteEnv = EnvironmentId.make("studio-node");
     targetNewThreadMachine({ nodeId: "studio-node", name: "Mac Studio" });
 
@@ -470,22 +373,7 @@ describe("vcs seam branch operations", () => {
       cwd: "/shared/repo",
       machine: { nodeId: "studio-node", name: "Mac Studio" },
     });
-    if (remoteFrame?.type === "list_refs") {
-      h.emit({
-        type: "command_result",
-        reqId: remoteFrame.reqId,
-        ok: true,
-        value: {
-          listRefs: {
-            refs: [{ name: "remote-main", current: false, isDefault: true, isRemote: false, worktreePath: null }],
-            isRepo: true,
-            hasPrimaryRemote: true,
-            nextCursor: null,
-            totalCount: 1,
-          },
-        },
-      } as HostFrame);
-    }
+    h.reply(remoteFrame, { listRefs: singleRef("remote-main", { current: false, hasPrimaryRemote: true }) });
     const remoteAnswer = await remotePending;
     expect(AsyncResult.isSuccess(remoteAnswer)).toBe(true);
     if (AsyncResult.isSuccess(remoteAnswer)) {
@@ -499,22 +387,7 @@ describe("vcs seam branch operations", () => {
     const localFrame = h.sent.filter((frame) => frame.type === "list_refs").at(-1);
     expect(localFrame).toMatchObject({ type: "list_refs", cwd: "/shared/repo" });
     expect((localFrame as { machine?: unknown }).machine).toBeUndefined();
-    if (localFrame?.type === "list_refs") {
-      h.emit({
-        type: "command_result",
-        reqId: localFrame.reqId,
-        ok: true,
-        value: {
-          listRefs: {
-            refs: [{ name: "local-main", current: true, isDefault: true, isRemote: false, worktreePath: null }],
-            isRepo: true,
-            hasPrimaryRemote: false,
-            nextCursor: null,
-            totalCount: 1,
-          },
-        },
-      } as HostFrame);
-    }
+    h.reply(localFrame, { listRefs: singleRef("local-main", { current: true, hasPrimaryRemote: false }) });
     const localAnswer = await localPending;
     expect(AsyncResult.isSuccess(localAnswer)).toBe(true);
     if (AsyncResult.isSuccess(localAnswer)) {

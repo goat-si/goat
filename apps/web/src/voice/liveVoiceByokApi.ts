@@ -1,6 +1,7 @@
 // External store and authenticated HTTP client for Live Voice BYOK providers:
 // ElevenLabs, OpenAI, Gemini, and Grok (xAI).
 // API keys are sent write-only to the host encrypted vault and never stored in browser state.
+import { authHeaders } from "../host/authHeaders.ts";
 import { useSyncExternalStore } from "react";
 import type {
   LiveVoiceByokConfigSnapshot,
@@ -30,12 +31,8 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
-function authHeaders(withJson = false): Record<string, string> {
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (withJson) headers["Content-Type"] = "application/json";
-  const token = hostAuthToken();
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  return headers;
+function voiceHeaders(withJson: boolean): Record<string, string> {
+  return { Accept: "application/json", ...authHeaders(hostAuthToken() ?? "", withJson) };
 }
 
 function isConfigSnapshot(value: unknown): value is LiveVoiceByokConfigSnapshot {
@@ -68,7 +65,7 @@ export async function fetchLiveVoiceByokConfig(
   if (!base) return { kind: "offline" };
   const response = await fetchImpl(`${base}/api/speech/live/providers`, {
     method: "GET",
-    headers: authHeaders(false),
+    headers: voiceHeaders(false),
   });
   if (!response.ok) {
     throw new Error(await readErrorMessage(response, `Request failed (${response.status})`));
@@ -121,7 +118,7 @@ export async function saveLiveVoiceProviderKey(
   if (!base) throw new Error(webT("composerView.voiceHostOffline"));
   const response = await fetchImpl(`${base}/api/speech/live/providers/${encodeURIComponent(provider)}/key`, {
     method: "PUT",
-    headers: authHeaders(true),
+    headers: voiceHeaders(true),
     body: JSON.stringify({ apiKey }),
   });
   if (!response.ok) {
@@ -143,7 +140,7 @@ export async function removeLiveVoiceProviderKey(
   if (!base) throw new Error(webT("composerView.voiceHostOffline"));
   const response = await fetchImpl(`${base}/api/speech/live/providers/${encodeURIComponent(provider)}/key`, {
     method: "DELETE",
-    headers: authHeaders(false),
+    headers: voiceHeaders(false),
   });
   if (!response.ok) {
     throw new Error(await readErrorMessage(response, webT("composerView.voiceKeyRemoveFailed", { status: response.status })));
@@ -164,7 +161,7 @@ export async function updateLiveVoiceHostSettings(
   if (!base) throw new Error(webT("composerView.voiceHostOffline"));
   const response = await fetchImpl(`${base}/api/speech/live/settings`, {
     method: "PUT",
-    headers: authHeaders(true),
+    headers: voiceHeaders(true),
     body: JSON.stringify(settings),
   });
   if (!response.ok) {
@@ -186,9 +183,9 @@ export async function fetchLiveVoiceProviderVoices(
   if (!base) return [];
   const response = await fetchImpl(`${base}/api/speech/live/providers/${encodeURIComponent(provider)}/voices`, {
     method: "GET",
-    headers: authHeaders(false),
+    headers: voiceHeaders(false),
   });
-  if (!response.ok) return [];
+  if (!response.ok) throw new Error(await readErrorMessage(response, webT("composerView.voiceBadStatus")));
   const json: unknown = await response.json();
   if (!Array.isArray(json)) return [];
   return json.filter(

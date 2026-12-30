@@ -9,22 +9,13 @@ import { threadKey } from "./threadIdentity.ts";
 import { watchNeedsYouCount } from "../notifications/needsYouBadge.ts";
 import { demoWorld } from "./demoWorld.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "./wire.ts";
-import type { AccessRefusal, ConnectionState, Transport } from "./transport.ts";
+import { ScriptedTransport } from "./__tests__/clientFixtures.ts";
+import type { AccessRefusal } from "./transport.ts";
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
+class RemoteTransport extends ScriptedTransport {
   private refusalCbs = new Set<(reason: AccessRefusal) => void>();
-  send(frame: ClientFrame) { this.sent.push(frame); }
-  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-  onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
   onRefusal(cb: (reason: AccessRefusal) => void) { this.refusalCbs.add(cb); return () => { this.refusalCbs.delete(cb); }; }
   refuse(reason: AccessRefusal) { for (const cb of this.refusalCbs) cb(reason); this.close(); }
-  open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
 }
 
 const base = demoWorld().threads["t-main"]!.card;
@@ -36,7 +27,7 @@ const bot = demoWorld().bots ? Object.values(demoWorld().bots)[0] : undefined;
 
 /** A client caught up on one local card, one card each from machines m2 and m3, and a bot. */
 function caughtUp() {
-  const t = new ScriptedTransport();
+  const t = new RemoteTransport();
   const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });
   t.open();
   const sub = lastSubscribe(t);
@@ -91,7 +82,7 @@ describe("remote cards (R-D)", () => {
     const key = remoteKey("on-m2", "m2");
     const stop = client.watchThread(key);
     t.refuse("authentication");
-    t.sent = [];
+    t.sent.length = 0;
     t.open();
     const sub = lastSubscribe(t);
     expect(sub.after).toBeNull();
@@ -117,7 +108,7 @@ describe("remote cards (R-D)", () => {
   // still handles one without forgetting the local cards the host already sent (defensive).
   it("a cold start from the cache: a machine's reset forgets only that machine's cards; local ones the host sent stay", () => {
     const cache: CacheStorage = { load: () => ({ cards: { local: card("local", 1), "on-m2": card("on-m2", 7, "m2"), "old-m2": card("old-m2", 6, "m2") }, bots: {} }), save: () => {} };
-    const t = new ScriptedTransport();
+    const t = new RemoteTransport();
     const client = new HostClient(t, { outbox: memoryStorage(), cache, demo: null });
     t.open();
     const sub = lastSubscribe(t);

@@ -457,6 +457,8 @@ internal object DirectWave20ComposerSubagentMappers {
 
     fun toFfiComposerSendSerializeOptions(v: RustComposerSendSerializeOptions): FfiComposerSendSerializeOptions = FfiComposerSendSerializeOptions(
         structuredRecords = v.structuredRecords,
+        keepThreadLinks = v.keepThreadLinks,
+        targetEnvironmentId = v.targetEnvironmentId,
     )
 
     fun mapError(v: FfiComposerContextException): RustComposerContextError = when (v) {

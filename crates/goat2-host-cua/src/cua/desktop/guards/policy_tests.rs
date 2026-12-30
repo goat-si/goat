@@ -3,7 +3,7 @@
 // Guard-level portions are covered below; driver dispatch, binding and focus confirmation are not.
 
 use super::*;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 // v1 DesktopInputGuards.strict.test.ts:62-78.
 #[test]
 fn strict_modes_and_replace() {

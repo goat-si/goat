@@ -57,7 +57,6 @@ import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsPolicy
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsStore
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -68,6 +67,7 @@ import si.goat.mobile.features.threads.list.ThreadsViewModel
 import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 /**
  * Beta .14 red-first regression suite for 100-machine CPU & RAM killers:
@@ -84,17 +84,6 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta14HundredMachineCpuRamTest {
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = java.util.concurrent.ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private class FakeLifecycleOwner : LifecycleOwner {
         private val registry = LifecycleRegistry(this)
@@ -176,7 +165,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun dedupCardsAcrossMultiEnvPrefersDirectHostOverRelayedCopies() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         val envIds = (0 until 25).map { "env-$it" }.toTypedArray()
         seedHosts(store, *envIds)
@@ -269,7 +258,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun mergeCardsCursorDeltaUpdatesTopLevelEpochAndCardSeqWhilePreservingRemotes() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
@@ -347,7 +336,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun singleCardFlushTriggersSingleThreadsViewModelProjectionNotDouble() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
@@ -433,7 +422,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun persistedCardBaselinesNeverExceed512KiBInSharedPreferences() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val prefs = ctx.getSharedPreferences("goat2_cards_cursors_v1", Context.MODE_PRIVATE)
         val store = InMemorySecretStore()
         val envIds = (0 until 100).map { "env-m$it" }.toTypedArray()
@@ -508,7 +497,7 @@ class Beta14HundredMachineCpuRamTest {
             )
         }
 
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         val envIds = (0 until 10).map { "env-p$it" }.toTypedArray()
         seedHosts(store, *envIds)
@@ -625,7 +614,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun onStopRunsSingleQuiesceAndCloseAcrossDriverAndLiveClient() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()
@@ -690,7 +679,7 @@ class Beta14HundredMachineCpuRamTest {
         assertEquals("set_push", pushFrame!!.getString("type"))
         assertEquals(300, pushFrame.getInt("coalesceMs"))
 
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-push", "env-legacy")
         val bridge = FakeNativeClientBridge()
@@ -779,7 +768,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun asyncRegistrationRaceStillInvokesSingleQuiesceAndMemoryTrimSeparatesOwnership() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-race")
         val bridge = FakeNativeClientBridge()
@@ -812,7 +801,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun boundedBaselineStoreEnforces512KiBUtf8AcrossColdStartOfflineHostsAndKoreanText() {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val prefs = ctx.getSharedPreferences("goat2_cards_cursors_v1", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
         val store = LiveGoatCoreClientCardsPolicy.createBoundedBaselineStore(prefs)
@@ -835,7 +824,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun shadowedRelayedIdleCardDoesNotTerminateDirectActiveStreamOrOverwritePinOrder() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-direct", "env-relay")
         val bridge = FakeNativeClientBridge()
@@ -963,7 +952,7 @@ class Beta14HundredMachineCpuRamTest {
 
     @Test
     fun metadataChangeWithCacheSummaryUpdateStillReachesThreadsViewModel() = runTest {
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val ctx = oneVaultContext()
         val store = InMemorySecretStore()
         seedHosts(store, "env-home")
         val bridge = FakeNativeClientBridge()

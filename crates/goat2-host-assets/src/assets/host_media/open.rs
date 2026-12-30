@@ -1,5 +1,3 @@
-//! Platform-specific TOCTOU-safe opening and UNC/network root containment for host media.
-
 use std::fs::File;
 use std::path::Path;
 #[cfg(windows)]

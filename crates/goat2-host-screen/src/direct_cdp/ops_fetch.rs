@@ -9,20 +9,21 @@
 
 use super::dynamic_secrets::DynamicSecretRedactor;
 use super::outcome::{fits_value_budget, ok_value, refused};
+use super::scripts::TAB_FETCH_FN;
 use super::tab::{OpError, TabHandle};
 use base64::Engine as _;
+use goat2_host_kit::pdf_text;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
 
 const MAX_FETCH_BODY_BYTES: u64 = 262_144;
 /// A PDF is read whole up to the tab.pdf() size cap; its text is extracted on the host.
-const MAX_FETCH_PDF_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const MAX_FETCH_PDF_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FETCH_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_MAX_CHARS: u64 = 16_384;
 const MAX_FETCH_CHARS: u64 = 131_072;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-const TAB_FETCH_FN: &str = include_str!("js/tab_fetch.js");
 
 /// Why a fetch that never got a response failed (tabFetch.ts classifyFetchError).
 fn classify(message: &str, cross_origin: bool) -> &'static str {
@@ -191,7 +192,7 @@ pub(crate) async fn fetch_value(
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(encoded)
                 .unwrap_or_default();
-            let pdf = super::pdf_text::extract(&bytes, truncated);
+            let pdf = pdf_text::extract(&bytes, truncated, MAX_FETCH_PDF_BYTES);
             truncated |= pdf.truncated;
             pdf_info = Some(pdf.info());
             pdf.text
@@ -271,7 +272,7 @@ pub(crate) async fn read_pdf_into(
             if matches!(parsed.scheme(), "http" | "https")
                 && super::egress::is_allowed_navigation_url(&raw_url, handle.browser.egress) =>
         {
-            match fetch_value(handle, &parsed, "text", super::pdf_text::MAX_TEXT_CHARS).await {
+            match fetch_value(handle, &parsed, "text", pdf_text::MAX_TEXT_CHARS).await {
                 Ok(value) => Some(value),
                 Err(refusal)
                     if refusal.get("reason").and_then(Value::as_str)

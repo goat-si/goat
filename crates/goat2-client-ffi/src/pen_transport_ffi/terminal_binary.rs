@@ -520,6 +520,9 @@ impl PenTransportManager {
                         .into(),
                 });
             }
+            if let Some(work) = slot.inbound.work() {
+                work.touched();
+            }
             let frame = super::pen_encode_terminal_input_frame(
                 terminal_id,
                 data,

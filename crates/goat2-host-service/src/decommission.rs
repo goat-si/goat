@@ -137,11 +137,7 @@ impl FinalizeEffects for SystemEffects {
     }
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+use goat2_host_kit::primitives::now_ms;
 
 /// How long a host the keepalive had just started may take to come up and stop again.
 const STARTED_HOST_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
@@ -441,23 +437,12 @@ pub fn finalize_argv(exe: &Path, plan_path: &Path, digest: &str) -> Vec<String> 
 /// The digest of a plan file with this content.
 #[must_use]
 pub fn plan_digest(text: &[u8]) -> String {
-    use sha2::Digest as _;
-    let digest = sha2::Sha256::digest(text);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    goat2_host_kit::primitives::sha256_hex(text)
 }
 
 /// Agents may have put a link at `path`, so a new file takes its place. Nothing is written through it.
 fn write_receipt(path: &Path, text: &str) -> std::io::Result<()> {
-    let new = path.with_extension(format!("{}.new", uuid::Uuid::new_v4().simple()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&new)?;
-    std::io::Write::write_all(&mut file, text.as_bytes())?;
-    drop(file);
-    std::fs::rename(&new, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&new);
-    })
+    goat2_host_kit::durable_fs::write_file_atomic(path, text.as_bytes())
 }
 
 /// Writes `plan` to the temp folder (outside every wipe target) and starts the finalizer detached.

@@ -1,7 +1,6 @@
 import { desktopText, localizeHostBlocked, type DesktopTextId } from "../i18n/desktopText.ts";
 import type { HostState } from "../hostSupervisor.ts";
 
-/** Windows load once the host's address and token are known. */
 export function hostReady(state: HostState): boolean {
   return state.phase === "ready" && state.announce !== null;
 }

@@ -3,10 +3,13 @@
 //! `provider.diagnose`, `provider.addable_list`, `provider.set_enabled`, `provider.update`,
 //! `provider.set_default`, `provider.check` with `host`).
 
+#[path = "support/start_thread.rs"]
+mod start_thread;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,12 +17,10 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     ClientFrame, HostFrame, HostSettings, LogEvent, MachineRef, MeshHello,
-    ProviderEnvironmentPatch, ProviderInstanceId, ProviderProbeResult, RequestKind, RequestOpened,
-    RequestOrigin, RequestOutcome, RuntimeMode, ThreadKind, TurnItem,
+    ProviderEnvironmentPatch, ProviderInstanceId, ProviderProbeResult, RequestId, RequestKind,
+    RequestOpened, RequestOrigin, RequestOutcome, RuntimeMode, ThreadId,
 };
-use goat2_host::api::{
-    BotProfile, CardUpdate, Command, CommandReply, McpHost, StreamingItem, ThreadLive, WsHost,
-};
+use goat2_host::api::{Command, CommandReply, McpHost, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::EngineFactory;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -29,7 +30,7 @@ use goat2_host::mcp::remote_dispatch::{
 };
 use goat2_host::providers::ProviderList;
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::{LaneAStore, ThreadStore};
+use goat2_host::store::LaneAStore;
 use goat2_host::ws::WsOptions;
 use goat2_host::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_REMOTE_SETTINGS, Peer, PeerAccess, PeerIo, PeerRole,
@@ -37,7 +38,7 @@ use goat2_host::ws::peer::{
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 fn sample_probe(version: &str, model: &str) -> ProviderProbeResult {
@@ -62,63 +63,14 @@ struct BoundHost {
     host: Host,
 }
 
+#[path = "support/remote_pair.rs"]
+pub mod remote_pair;
+
 #[async_trait]
 impl WsHost for BoundHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_attention(&self.host)
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_host_status(&self.host)
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        WsHost::watch_project_clones(&self.host)
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        WsHost::watch_projects(&self.host)
-    }
-
-    fn ui_token(&self) -> String {
-        self.host.ui_token()
-    }
-    fn store(&self) -> Arc<dyn ThreadStore> {
-        self.host.store().clone()
-    }
-    fn bots(&self) -> Vec<BotProfile> {
-        self.host.bots()
-    }
-    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-        self.host.watch_cards()
-    }
-    fn watch_thread(
-        &self,
-        id: &goat2_contracts::ThreadId,
-    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-        self.host.watch_thread(id)
-    }
-    fn live_streams(&self, id: &goat2_contracts::ThreadId, streams: &[u64]) -> HashSet<u64> {
-        WsHost::live_streams(&self.host, id, streams)
-    }
-    fn running_items(&self, id: &goat2_contracts::ThreadId) -> Vec<Arc<TurnItem>> {
-        self.host.running_items(id)
-    }
-    fn item_is_running(&self, id: &goat2_contracts::ThreadId, item: &Arc<TurnItem>) -> bool {
-        self.host.item_is_running(id, item)
-    }
+    remote_pair::host_views!();
     async fn command(&self, frame: Command) -> CommandReply {
         self.host.command(frame).await
-    }
-    fn this_machine(&self) -> Option<MachineRef> {
-        self.host.this_machine()
-    }
-    fn watch_settings(&self) -> watch::Receiver<HostSettings> {
-        WsHost::watch_settings(&self.host)
     }
     fn watch_providers(&self) -> watch::Receiver<ProviderList> {
         WsHost::watch_providers(&self.host)
@@ -256,6 +208,71 @@ struct TestHost {
     host: Host,
     codex: FakeEngine,
     _dir: tempfile::TempDir,
+}
+
+impl TestHost {
+    fn settings(&self) -> HostSettings {
+        WsHost::watch_settings(&self.host).borrow().clone()
+    }
+
+    async fn seed_provider(
+        &self,
+        key: &str,
+        instance: &str,
+        display_name: Option<String>,
+        enabled: bool,
+        environment: Vec<ProviderEnvironmentPatch>,
+    ) {
+        self.host
+            .command(ClientFrame::SetProviderInstance {
+                req_id: key.into(),
+                client_request_id: key.into(),
+                create_only: false,
+                machine: None,
+                instance_id: ProviderInstanceId::new(instance),
+                driver: "codex".into(),
+                acp_agent_id: None,
+                enabled,
+                display_name,
+                config: Default::default(),
+                environment,
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn seed_sensitive_provider(
+        &self,
+        key: &str,
+        refresh: &str,
+        display_name: String,
+        name: &str,
+        value: &str,
+    ) {
+        self.seed_provider(
+            key,
+            "codex-b",
+            Some(display_name),
+            true,
+            vec![ProviderEnvironmentPatch {
+                name: name.into(),
+                value: Some(value.into()),
+                sensitive: Some(true),
+            }],
+        )
+        .await;
+        self.host
+            .command(ClientFrame::RefreshProviders {
+                cwd: None,
+                req_id: refresh.into(),
+                client_request_id: refresh.into(),
+                instance_id: Some(ProviderInstanceId::new("codex-b")),
+                refresh_models: Some(true),
+                machine: None,
+            })
+            .await
+            .unwrap();
+    }
 }
 
 async fn open_host_with_extra_drivers(
@@ -412,31 +429,13 @@ impl McpMesh {
         let reply = self
             .a
             .host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                req_id: format!("st-{title}"),
-                client_request_id: format!("st-{title}"),
-                kind: ThreadKind::User,
-                title: Some(title.to_owned()),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(goat2_contracts::ModelSelection {
-                    instance_id: ProviderInstanceId::new("codex"),
-                    model: "gpt-a-model".into(),
-                    options: None,
+            .command(start_thread::start_thread(
+                &format!("st-{title}"),
+                serde_json::json!({
+                    "reqId": format!("st-{title}"), "title": title, "runtimeMode": mode, "text": "go",
+                    "modelSelection": {"instanceId": "codex", "model": "gpt-a-model"}
                 }),
-                runtime_mode: Some(mode),
-                cwd: Some("/tmp".into()),
-                text: Some("go".into()),
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-                context_records: None,
-                interaction_mode: None,
-                attachments: None,
-                machine: None,
-            })
+            ))
             .await
             .unwrap();
         let tid = reply.thread_id.unwrap();
@@ -467,11 +466,83 @@ impl McpMesh {
         (tid, token)
     }
 
+    async fn session(&self, title: &str, mode: RuntimeMode) -> McpThread<'_> {
+        let (id, token) = self.start_thread(title, mode).await;
+        McpThread {
+            mesh: self,
+            id,
+            token,
+        }
+    }
+
     async fn close(self) {
         self.peer_server.abort();
         self.mcp_server.abort();
         self.a.host.shutdown().await;
         self.b.host.shutdown().await;
+    }
+}
+
+struct McpThread<'a> {
+    mesh: &'a McpMesh,
+    id: ThreadId,
+    token: String,
+}
+
+impl McpThread<'_> {
+    async fn call(&self, path: &str, args: Value) -> Value {
+        goat_call(&self.mesh.mcp_url, &self.token, path, args).await
+    }
+
+    async fn update_b(&self, key: &str, patch: Value) -> Value {
+        self.call(
+            "environment.settings_update",
+            json!({
+                "host": "device-b", "patch": patch, "clientRequestId": key
+            }),
+        )
+        .await
+    }
+
+    async fn approve(
+        &self,
+        request_id: RequestId,
+        req_id: &str,
+        key: &str,
+        outcome: RequestOutcome,
+    ) {
+        self.mesh
+            .a
+            .host
+            .command(ClientFrame::ResolveRequest {
+                machine: None,
+                req_id: req_id.into(),
+                client_request_id: key.into(),
+                thread_id: self.id.clone(),
+                request_id,
+                outcome,
+                text: None,
+                answers: None,
+                option_id: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    fn approvals(&self) -> impl Iterator<Item = RequestOpened> {
+        self.mesh
+            .a
+            .host
+            .store()
+            .read_after(&self.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|line| match line.event {
+                LogEvent::RequestOpened(opened) if opened.kind == RequestKind::Approval => {
+                    Some(opened)
+                }
+                _ => None,
+            })
     }
 }
 
@@ -507,105 +578,27 @@ async fn goat_call(mcp_url: &str, token: &str, path: &str, args: Value) -> Value
 #[tokio::test]
 async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate_approvals() {
     let mesh = McpMesh::new().await;
-    let (_tid, full_token) = mesh.start_thread("full", RuntimeMode::FullAccess).await;
+    let full = mesh.session("full", RuntimeMode::FullAccess).await;
 
-    // Seed a distinct setting on Mac B only.
-    mesh.b
-        .host
-        .command(ClientFrame::UpdateSettings {
-            github_account_choices: None,
-            github_account_choice_patch: None,
-            pull_request_watch_policy: None,
-            req_id: "seed-b".into(),
-            client_request_id: "seed-b".into(),
-            provider_order: None,
-            set_model_favorites: None,
-            allowed_model_providers: None,
-            driver_default_accounts: None,
-            provider_account_order: None,
-            paused_accounts: None,
-            automatic_account_switching: None,
-            exclude_api_keys_from_auto_switch: None,
-            codex_allow_extra_credits: None,
-            running_session_switch_policy: None,
-            claude_oauth_usage_checks: None,
-            remote_live_access: None,
-            notifications: None,
-            machine: None,
-            goat_bot_alerts: None,
-            proactive_bot: None,
-            storage_cleanup: None,
-            worktree_cleanup: None,
-            snooze_presets: None,
-            snooze_limited_threads: None,
-            auto_resume_limited_threads: None,
-            sidebar_auto_settle_on_merge: None,
-            sidebar_auto_settle_keep_pull_requests: None,
-            keep_awake_while_agents_work: None,
-            keep_awake_display: None,
-            artifact_storage_limit_gib: None,
-            project_server_idle_minutes: None,
-            project_server_max_per_project: None,
-            project_server_max_global: None,
-            project_server_memory_cap_mib: None,
-            hub_standby_replication: None,
-            hub_standby_machines: None,
-            lan_connections: None,
-            public_webhook_base_url: None,
-            direct_mode: None,
-            automatic_runtime_updates: None,
-            automatic_server_updates: None,
-            automatic_update_window: None,
-            computer_use_enabled: None,
-            cua_strict_input_guards: None,
-            enable_computer_screen_capture: None,
-            final_confirm: None,
-            vault_fence_enabled: None,
-            enforce_workspace_transfer_in_full_access: None,
-            default_execution_machine: None,
-            prompt_suggestions: None,
-            enable_agent_browser_access: None,
-            blocked_browser_hosts: None,
-            browser_capture_redaction: None,
-            show_agent_cursor: None,
-            cursor_name_label: None,
-            cursor_window_border: None,
-            new_worktrees_start_from_origin: Some(false),
-            text_generation_model_selection: None,
-            source_control_writing_style: None,
-            source_control_custom_instructions: None,
-            follow_change_request_templates: None,
-            thread_title_instructions: Some("Mac B title rules".into()),
-            disabled_global_skills: None,
-            agent_tool_listing: None,
-            enable_agent_theme_writes: None,
-            mcp_lazy_start_servers: None,
-            mcp_eager_servers: None,
-            disabled_built_in_skills: None,
-            memory_enabled: None,
-            memory_sync_enabled: None,
-            memory_episodic_retention: None,
-            memory_dream_enabled: None,
-            memory_dream_require_l1_approval: None,
-            memory_dream_model: None,
-            memory_dream_authorized_providers: None,
-            memory_semantic_enabled: None,
-            automatic_git_fetch_interval: None,
-        })
-        .await
-        .unwrap();
+    let seed: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings",
+        "reqId": "seed-b", "clientRequestId": "seed-b",
+        "newWorktreesStartFromOrigin": false, "threadTitleInstructions": "Mac B title rules"
+    }))
+    .unwrap();
+    mesh.b.host.command(seed).await.unwrap();
 
-    // 1. Read remote settings on Mac B via MCP.
-    let read_b = goat_call(
-        &mesh.mcp_url,
-        &full_token,
-        "environment.settings_read",
-        json!({
-            "host": "device-b",
-            "keys": ["newWorktreesStartFromOrigin", "threadTitleInstructions", "computerUseEnabled"]
-        }),
-    )
-    .await;
+    let read_b = full
+        .call(
+            "environment.settings_read",
+            json!({
+                "host": "device-b",
+                "keys": [
+                    "newWorktreesStartFromOrigin", "threadTitleInstructions", "computerUseEnabled"
+                ]
+            }),
+        )
+        .await;
     assert_eq!(read_b["status"], "ok", "{read_b}");
     assert_eq!(read_b["value"]["machine"]["nodeId"], "device-b", "{read_b}");
     let entries = read_b["value"]["settings"].as_array().unwrap();
@@ -623,128 +616,62 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
     );
     assert_eq!(find_val("computerUseEnabled"), Some(json!(true)));
 
-    // 2. Update settings on Mac B via MCP; Mac A must remain unchanged.
-    let upd_b = goat_call(
-        &mesh.mcp_url,
-        &full_token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "computerUseEnabled": false },
-            "clientRequestId": "mcp-upd-b-1"
-        }),
-    )
-    .await;
+    let upd_b = full
+        .update_b("mcp-upd-b-1", json!({ "computerUseEnabled": false }))
+        .await;
     assert_eq!(upd_b["status"], "ok", "{upd_b}");
     assert_eq!(upd_b["value"]["machine"]["nodeId"], "device-b", "{upd_b}");
     assert!(
-        WsHost::watch_settings(&mesh.a.host)
-            .borrow()
-            .computer_use_enabled,
+        mesh.a.settings().computer_use_enabled,
         "Mac A must stay untouched"
     );
     assert!(
-        !WsHost::watch_settings(&mesh.b.host)
-            .borrow()
-            .computer_use_enabled,
+        !mesh.b.settings().computer_use_enabled,
         "Mac B must be updated"
     );
 
-    // 3. Disallowed / unknown keys fail BEFORE approval even on remote target.
-    let (gated_tid, gated_token) = mesh
-        .start_thread("gated", RuntimeMode::ApprovalRequired)
+    let gated = mesh.session("gated", RuntimeMode::ApprovalRequired).await;
+    let bad_key = gated
+        .update_b("bad-key-remote", json!({ "notARealKey": true }))
         .await;
-    let bad_key = goat_call(
-        &mesh.mcp_url,
-        &gated_token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "notARealKey": true },
-            "clientRequestId": "bad-key-remote"
-        }),
-    )
-    .await;
     assert_eq!(bad_key["status"], "error", "{bad_key}");
 
-    // 4. Local "Always allow" (`AcceptForSession`) must NOT silently authorize remote Mac B.
-    let local_needs = goat_call(
-        &mesh.mcp_url,
-        &gated_token,
-        "environment.settings_update",
-        json!({
-            "patch": { "computerUseEnabled": false },
-            "clientRequestId": "gated-upd-local"
-        }),
-    )
-    .await;
+    // An AcceptForSession on A must leave B gated.
+    let local_patch = json!({
+        "patch": { "computerUseEnabled": false },
+        "clientRequestId": "gated-upd-local"
+    });
+    let local_needs = gated
+        .call("environment.settings_update", local_patch.clone())
+        .await;
     assert_eq!(local_needs["status"], "needs_human", "{local_needs}");
     let local_handoff = local_needs["handoff"]["handoffId"]
         .as_str()
         .expect("local handoffId")
         .to_owned();
-    mesh.a
-        .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "ans-local".into(),
-            client_request_id: "ans-local".into(),
-            thread_id: gated_tid.clone(),
-            request_id: local_handoff.into(),
-            outcome: RequestOutcome::AcceptForSession,
-            text: None,
-            answers: None,
-            option_id: None,
-        })
-        .await
-        .unwrap();
-    let local_ok = goat_call(
-        &mesh.mcp_url,
-        &gated_token,
-        "environment.settings_update",
-        json!({
-            "patch": { "computerUseEnabled": false },
-            "clientRequestId": "gated-upd-local"
-        }),
-    )
-    .await;
+    gated
+        .approve(
+            local_handoff.into(),
+            "ans-local",
+            "ans-local",
+            RequestOutcome::AcceptForSession,
+        )
+        .await;
+    let local_ok = gated.call("environment.settings_update", local_patch).await;
     assert_eq!(local_ok["status"], "ok", "{local_ok}");
 
-    // Outside full-access, remote update still opens a separate approval card naming Mac B.
-    let needs = goat_call(
-        &mesh.mcp_url,
-        &gated_token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "newWorktreesStartFromOrigin": true },
-            "clientRequestId": "gated-upd-b"
-        }),
-    )
-    .await;
+    let patch = json!({"newWorktreesStartFromOrigin": true});
+    let needs = gated.update_b("gated-upd-b", patch.clone()).await;
     assert_eq!(needs["status"], "needs_human", "{needs}");
     let handoff_id = needs["handoff"]["handoffId"]
         .as_str()
         .expect("handoffId present")
         .to_owned();
-    let opened: RequestOpened = mesh
-        .a
-        .host
-        .store()
-        .read_after(&gated_tid, 0)
-        .unwrap()
-        .into_iter()
-        .filter_map(|line| match line.event {
-            LogEvent::RequestOpened(opened)
-                if opened.kind == RequestKind::Approval
-                    && opened.origin == Some(RequestOrigin::Engine)
-                    && opened.request_id.as_str() == handoff_id =>
-            {
-                Some(opened)
-            }
-            _ => None,
+    let opened = gated
+        .approvals()
+        .find(|opened| {
+            opened.origin == Some(RequestOrigin::Engine) && opened.request_id.as_str() == handoff_id
         })
-        .next()
         .expect("expected pending approval request");
     let prompt_text = format!(
         "{} {}",
@@ -755,39 +682,12 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
         prompt_text.contains("device-b") || prompt_text.contains("Mac B"),
         "approval prompt must name remote machine: {prompt_text}"
     );
-    // Approve once and retry with the exact same clientRequestId (must not have been burned).
-    mesh.a
-        .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "ans-1".into(),
-            client_request_id: "ans-1".into(),
-            thread_id: gated_tid,
-            request_id: handoff_id.into(),
-            outcome: RequestOutcome::Accept,
-            text: None,
-            answers: None,
-            option_id: None,
-        })
-        .await
-        .unwrap();
-    let approved = goat_call(
-        &mesh.mcp_url,
-        &gated_token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "newWorktreesStartFromOrigin": true },
-            "clientRequestId": "gated-upd-b"
-        }),
-    )
-    .await;
+    gated
+        .approve(handoff_id.into(), "ans-1", "ans-1", RequestOutcome::Accept)
+        .await;
+    let approved = gated.update_b("gated-upd-b", patch).await;
     assert_eq!(approved["status"], "ok", "{approved}");
-    assert!(
-        WsHost::watch_settings(&mesh.b.host)
-            .borrow()
-            .new_worktrees_start_from_origin
-    );
+    assert!(mesh.b.settings().new_worktrees_start_from_origin);
 
     mesh.close().await;
 }
@@ -805,11 +705,7 @@ fn setting_step(id: &str, host: Option<&str>, key: &str, value: Value) -> Value 
 #[tokio::test]
 async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
     let mesh = McpMesh::new().await;
-    let suggestions = |host: &TestHost| {
-        WsHost::watch_settings(&host.host)
-            .borrow()
-            .prompt_suggestions
-    };
+    let suggestions = |host: &TestHost| host.settings().prompt_suggestions;
     let plan = |value: bool| {
         let steps = [
             setting_step("here", None, "promptSuggestions", json!(value)),
@@ -817,12 +713,11 @@ async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
         ];
         json!({ "schema": 1, "steps": steps, "maxParallel": 2 })
     };
-    let (_, full) = mesh.start_thread("full", RuntimeMode::FullAccess).await;
-    let call = async |token: &str, path: &str, args: Value| {
-        goat_call(&mesh.mcp_url, token, path, args).await
-    };
+    let full = mesh.session("full", RuntimeMode::FullAccess).await;
 
-    let preview = call(&full, "control.plan", json!({ "plan": plan(false) })).await;
+    let preview = full
+        .call("control.plan", json!({ "plan": plan(false) }))
+        .await;
     assert_eq!(preview["status"], "ok", "{preview}");
     let preview = &preview["value"];
     assert_eq!(preview["plan"]["steps"][1]["host"], "device-b", "{preview}");
@@ -833,12 +728,12 @@ async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
     let args = json!({
         "plan": preview["plan"], "planHash": preview["planHash"], "clientRequestId": "two-1",
     });
-    let ran = call(&full, "control.run", args.clone()).await;
+    let ran = full.call("control.run", args.clone()).await;
     assert_eq!(ran["value"]["state"], "applied", "{ran}");
     assert!(!suggestions(&mesh.a) && !suggestions(&mesh.b));
-    let replayed = call(&full, "control.run", args).await;
+    let replayed = full.call("control.run", args).await;
     assert_eq!(replayed["value"]["runId"], ran["value"]["runId"]);
-    let status = call(&full, "control.status", json!({})).await;
+    let status = full.call("control.status", json!({})).await;
     let machines = status["value"]["machines"].as_array().unwrap();
     assert_eq!(machines.len(), 2, "{status}");
     assert!(
@@ -850,36 +745,27 @@ async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["steps"][1]["holds"], json!(true), "{status}");
 
-    let (thread, gated) = mesh
-        .start_thread("gated", RuntimeMode::ApprovalRequired)
-        .await;
+    let gated = mesh.session("gated", RuntimeMode::ApprovalRequired).await;
     let args = json!({ "plan": plan(true), "clientRequestId": "two-2" });
     let mut asked = Vec::new();
     for round in 0..2 {
-        let needs = call(&gated, "control.run", args.clone()).await;
+        let needs = gated.call("control.run", args.clone()).await;
         assert_eq!(needs["status"], "needs_human", "{needs}");
         assert_eq!(needs["handoff"]["kind"], "approval", "{needs}");
         assert!(!suggestions(&mesh.a) && !suggestions(&mesh.b));
         let id = needs["handoff"]["handoffId"].as_str().unwrap().to_owned();
         assert!(!asked.contains(&id), "each machine has its own card");
         asked.push(id.clone());
-        mesh.a
-            .host
-            .command(ClientFrame::ResolveRequest {
-                machine: None,
-                req_id: "answer".into(),
-                client_request_id: format!("answer-{round}"),
-                thread_id: thread.clone(),
-                request_id: id.into(),
-                outcome: RequestOutcome::Accept,
-                text: None,
-                answers: None,
-                option_id: None,
-            })
-            .await
-            .unwrap();
+        gated
+            .approve(
+                id.into(),
+                "answer",
+                &format!("answer-{round}"),
+                RequestOutcome::Accept,
+            )
+            .await;
     }
-    let ran = call(&gated, "control.run", args).await;
+    let ran = gated.call("control.run", args).await;
     assert_eq!(ran["value"]["state"], "applied", "{ran}");
     assert!(suggestions(&mesh.a) && suggestions(&mesh.b));
 
@@ -900,10 +786,10 @@ async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
     let args = json!({
         "plan": { "schema": 1, "steps": steps, "maxParallel": 1 }, "clientRequestId": "two-3",
     });
-    let (thread, token) = mesh.start_thread("asks", RuntimeMode::FullAccess).await;
+    let asks = mesh.session("asks", RuntimeMode::FullAccess).await;
     let click = async {
         let id = loop {
-            let open = mesh.a.host.store().fold(&thread).unwrap().open_requests;
+            let open = mesh.a.host.store().fold(&asks.id).unwrap().open_requests;
             if let Some(request) = open.first() {
                 assert!(request.context.as_ref().unwrap().contains("Mac B"));
                 break request.request_id.clone();
@@ -912,20 +798,10 @@ async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
         assert!(suggestions(&mesh.a), "nothing runs before the click");
-        let frame = ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "answer".into(),
-            client_request_id: "answer-click".into(),
-            thread_id: thread.clone(),
-            request_id: id,
-            outcome: RequestOutcome::Accept,
-            text: None,
-            answers: None,
-            option_id: None,
-        };
-        mesh.a.host.command(frame).await.unwrap();
+        asks.approve(id, "answer", "answer-click", RequestOutcome::Accept)
+            .await;
     };
-    let both = async { tokio::join!(call(&token, "control.run", args.clone()), click) };
+    let both = async { tokio::join!(asks.call("control.run", args.clone()), click) };
     let (ran, ()) = tokio::time::timeout(Duration::from_secs(30), both)
         .await
         .expect("the click applies the plan");
@@ -938,59 +814,29 @@ async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
     assert_eq!(steps[2]["state"], "failed", "{ran}");
     assert_eq!(steps[2]["reason"], "identity_unconfirmed", "{ran}");
     assert!(!ran.to_string().contains("someone@"), "{ran}");
-    let replayed = call(&token, "control.run", args).await;
+    let replayed = asks.call("control.run", args).await;
     assert_eq!(replayed["value"]["receiptId"], ran["value"]["receiptId"]);
 
     mesh.close().await;
 }
 
-/// #4146: an agent never turns computer use on, on another machine either. The refusal
-/// (`setting_person_only_enable`) comes from validating the patch on the sending host, before the
-/// write gate, so an approval-required thread gets no approval card for it, a full-access thread is
-/// refused too, and Mac B stays off.
+/// #4146: enabling computer use is person-only, even before the approval gate.
 #[tokio::test]
 async fn mcp_remote_agent_cannot_turn_computer_use_on_before_any_approval() {
     let mesh = McpMesh::new().await;
-    let (_full_tid, full_token) = mesh.start_thread("full", RuntimeMode::FullAccess).await;
-    let (gated_tid, gated_token) = mesh
-        .start_thread("gated", RuntimeMode::ApprovalRequired)
+    let full = mesh.session("full", RuntimeMode::FullAccess).await;
+    let gated = mesh.session("gated", RuntimeMode::ApprovalRequired).await;
+    let b_enabled = || mesh.b.settings().computer_use_enabled;
+    let off = full
+        .update_b("cu-off-b", json!({ "computerUseEnabled": false }))
         .await;
-    let b_enabled = || {
-        WsHost::watch_settings(&mesh.b.host)
-            .borrow()
-            .computer_use_enabled
-    };
-
-    // An agent may turn computer use off on Mac B.
-    let off = goat_call(
-        &mesh.mcp_url,
-        &full_token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "computerUseEnabled": false },
-            "clientRequestId": "cu-off-b"
-        }),
-    )
-    .await;
     assert_eq!(off["status"], "ok", "{off}");
     assert!(!b_enabled(), "Mac B must be off");
 
-    for (token, key) in [
-        (&gated_token, "cu-on-b-gated"),
-        (&full_token, "cu-on-b-full"),
-    ] {
-        let on = goat_call(
-            &mesh.mcp_url,
-            token,
-            "environment.settings_update",
-            json!({
-                "host": "device-b",
-                "patch": { "computerUseEnabled": true },
-                "clientRequestId": key
-            }),
-        )
-        .await;
+    for (session, key) in [(&gated, "cu-on-b-gated"), (&full, "cu-on-b-full")] {
+        let on = session
+            .update_b(key, json!({"computerUseEnabled": true}))
+            .await;
         assert_eq!(on["status"], "error", "{key}: {on}");
         assert_eq!(
             on["error"]["reason"], "setting_person_only_enable",
@@ -1003,26 +849,13 @@ async fn mcp_remote_agent_cannot_turn_computer_use_on_before_any_approval() {
         assert!(!b_enabled(), "{key}: Mac B must stay off");
     }
 
-    let approvals: Vec<RequestOpened> = mesh
-        .a
-        .host
-        .store()
-        .read_after(&gated_tid, 0)
-        .unwrap()
-        .into_iter()
-        .filter_map(|line| match line.event {
-            LogEvent::RequestOpened(opened) if opened.kind == RequestKind::Approval => Some(opened),
-            _ => None,
-        })
-        .collect();
+    let approvals: Vec<_> = gated.approvals().collect();
     assert!(
         approvals.is_empty(),
         "no approval card before the refusal: {approvals:?}"
     );
     assert!(
-        WsHost::watch_settings(&mesh.a.host)
-            .borrow()
-            .computer_use_enabled,
+        mesh.a.settings().computer_use_enabled,
         "Mac A stays as it was"
     );
 
@@ -1032,54 +865,24 @@ async fn mcp_remote_agent_cannot_turn_computer_use_on_before_any_approval() {
 #[tokio::test]
 async fn mcp_remote_providers_list_diagnose_addable_update_default_and_check() {
     let mesh = McpMesh::new().await;
-    let (_tid, token) = mesh.start_thread("prov", RuntimeMode::FullAccess).await;
+    let full = mesh.session("prov", RuntimeMode::FullAccess).await;
 
     const SECRET_CANARY: &str = "sk-remote-mcp-canary-secret-999";
     mesh.b
         .codex
         .set_probe_for("codex-b", Ok(sample_probe("2.5.0-b", "gpt-b-second")));
     mesh.b
-        .host
-        .command(ClientFrame::SetProviderInstance {
-            req_id: "add-b".into(),
-            client_request_id: "add-b".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-b"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: Some("Remote Account B".into()),
-            config: Default::default(),
-            environment: vec![ProviderEnvironmentPatch {
-                name: "REMOTE_KEY".into(),
-                value: Some(SECRET_CANARY.into()),
-                sensitive: Some(true),
-            }],
-        })
-        .await
-        .unwrap();
-    mesh.b
-        .host
-        .command(ClientFrame::RefreshProviders {
-            cwd: None,
-            req_id: "ref-b-init".into(),
-            client_request_id: "ref-b-init".into(),
-            instance_id: Some(ProviderInstanceId::new("codex-b")),
-            refresh_models: Some(true),
-            machine: None,
-        })
-        .await
-        .unwrap();
-
-    // 1. provider.list on Mac B returns Mac B's instances/models and never leaks secrets.
-    let list_b = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.list",
-        json!({ "host": "device-b" }),
-    )
-    .await;
+        .seed_sensitive_provider(
+            "add-b",
+            "ref-b-init",
+            "Remote Account B".into(),
+            "REMOTE_KEY",
+            SECRET_CANARY,
+        )
+        .await;
+    let list_b = full
+        .call("provider.list", json!({ "host": "device-b" }))
+        .await;
     assert_eq!(list_b["status"], "ok", "{list_b}");
     assert!(!list_b.to_string().contains(SECRET_CANARY));
     assert_eq!(list_b["value"]["machine"]["nodeId"], "device-b", "{list_b}");
@@ -1091,28 +894,21 @@ async fn mcp_remote_providers_list_diagnose_addable_update_default_and_check() {
         "remote provider.list must include codex-b: {list_b}"
     );
 
-    // 2. provider.diagnose on Mac B
-    let diag_b = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.diagnose",
-        json!({ "host": "device-b", "instanceId": "codex-b" }),
-    )
-    .await;
+    let diag_b = full
+        .call(
+            "provider.diagnose",
+            json!({ "host": "device-b", "instanceId": "codex-b" }),
+        )
+        .await;
     assert_eq!(diag_b["status"], "ok", "{diag_b}");
     assert!(!diag_b.to_string().contains(SECRET_CANARY));
     assert_eq!(diag_b["value"]["machine"]["nodeId"], "device-b");
     assert_eq!(diag_b["value"]["diagnoses"][0]["instanceId"], "codex-b");
     assert_eq!(diag_b["value"]["diagnoses"][0]["ready"], true);
 
-    // 3. provider.addable_list on Mac B reports environmentId = device-b
-    let addable_b = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.addable_list",
-        json!({ "host": "device-b" }),
-    )
-    .await;
+    let addable_b = full
+        .call("provider.addable_list", json!({ "host": "device-b" }))
+        .await;
     assert_eq!(addable_b["status"], "ok", "{addable_b}");
     assert_eq!(
         addable_b["value"]["environmentId"], "device-b",
@@ -1120,19 +916,17 @@ async fn mcp_remote_providers_list_diagnose_addable_update_default_and_check() {
     );
     assert!(!addable_b.to_string().contains(SECRET_CANARY));
 
-    // 4. provider.set_enabled disables codex-b on Mac B only.
-    let dis = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_enabled",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-b",
-            "enabled": false,
-            "clientRequestId": "dis-b-1"
-        }),
-    )
-    .await;
+    let dis = full
+        .call(
+            "provider.set_enabled",
+            json!({
+                "host": "device-b",
+                "instanceId": "codex-b",
+                "enabled": false,
+                "clientRequestId": "dis-b-1"
+            }),
+        )
+        .await;
     assert_eq!(dis["status"], "ok", "{dis}");
     let b_after_dis = mesh.b.host.current_providers().unwrap();
     assert!(
@@ -1143,85 +937,75 @@ async fn mcp_remote_providers_list_diagnose_addable_update_default_and_check() {
             .enabled
     );
 
-    // 5. provider.update re-enables codex-b and sets codeMode = off on Mac B (rejects binaryPath).
-    let bad_upd = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.update",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-b",
-            "binaryPath": "/tmp/evil",
-            "clientRequestId": "evil-bin-1"
-        }),
-    )
-    .await;
+    let bad_upd = full
+        .call(
+            "provider.update",
+            json!({
+                "host": "device-b",
+                "instanceId": "codex-b",
+                "binaryPath": "/tmp/evil",
+                "clientRequestId": "evil-bin-1"
+            }),
+        )
+        .await;
     assert_eq!(
         bad_upd["status"], "error",
         "binaryPath must stay person-only: {bad_upd}"
     );
 
-    let upd = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.update",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-b",
-            "enabled": true,
-            "codeMode": "off",
-            "clientRequestId": "upd-b-1"
-        }),
-    )
-    .await;
+    let upd = full
+        .call(
+            "provider.update",
+            json!({
+                "host": "device-b",
+                "instanceId": "codex-b",
+                "enabled": true,
+                "codeMode": "off",
+                "clientRequestId": "upd-b-1"
+            }),
+        )
+        .await;
     assert_eq!(upd["status"], "ok", "{upd}");
     assert_eq!(upd["value"]["codeMode"], "off");
     assert_eq!(upd["value"]["enabled"], true);
 
-    // 6. provider.set_default updates textGenerationModelSelection on Mac B only.
-    let def = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_default",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-b",
-            "model": "gpt-b-second",
-            "clientRequestId": "def-b-1"
-        }),
-    )
-    .await;
+    let def = full
+        .call(
+            "provider.set_default",
+            json!({
+                "host": "device-b",
+                "instanceId": "codex-b",
+                "model": "gpt-b-second",
+                "clientRequestId": "def-b-1"
+            }),
+        )
+        .await;
     assert_eq!(def["status"], "ok", "{def}");
-    let b_sel = WsHost::watch_settings(&mesh.b.host)
-        .borrow()
-        .text_generation_model_selection
-        .clone();
+    let b_sel = mesh.b.settings().text_generation_model_selection;
     assert_eq!(b_sel.instance_id.as_str(), "codex-b");
     assert_eq!(b_sel.model, "gpt-b-second");
     assert_ne!(
-        WsHost::watch_settings(&mesh.a.host)
-            .borrow()
+        mesh.a
+            .settings()
             .text_generation_model_selection
             .instance_id
             .as_str(),
         "codex-b"
     );
 
-    // 7. provider.check refreshes codex-b on Mac B.
     mesh.b
         .codex
         .set_probe_for("codex-b", Ok(sample_probe("3.0.0-b", "gpt-b-second")));
-    let chk = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.check",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-b",
-            "clientRequestId": "chk-b-1"
-        }),
-    )
-    .await;
+    let chk = full
+        .call(
+            "provider.check",
+            json!({
+                "host": "device-b",
+                "instanceId": "codex-b",
+                "clientRequestId": "chk-b-1"
+            }),
+        )
+        .await;
     assert_eq!(chk["status"], "ok", "{chk}");
     assert_eq!(chk["value"]["machine"]["nodeId"], "device-b");
     assert_eq!(chk["value"]["providers"][0]["instanceId"], "codex-b");
@@ -1287,17 +1071,12 @@ impl PeerDialer for OutdatedOrDropDialer {
 #[tokio::test]
 async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_outcome() {
     let mesh = McpMesh::new().await;
-    let (_tid, token) = mesh.start_thread("fail", RuntimeMode::FullAccess).await;
+    let full = mesh.session("fail", RuntimeMode::FullAccess).await;
 
-    // 1. PeerRole::Worker denied fail-closed on Mac B (cannot read or mutate Mac B).
     mesh.access.set_member_role("node-a", PeerRole::Worker);
-    let denied = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_read",
-        json!({ "host": "device-b" }),
-    )
-    .await;
+    let denied = full
+        .call("environment.settings_read", json!({ "host": "device-b" }))
+        .await;
     assert_eq!(denied["status"], "error", "{denied}");
     assert!(
         matches!(
@@ -1307,108 +1086,64 @@ async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_o
         "PeerRole::Worker must fail closed on Mac B: {denied}"
     );
     assert!(!denied.to_string().contains("computerUseEnabled"));
-    let denied_write = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "computerUseEnabled": false },
-            "clientRequestId": "worker-denied-write"
-        }),
-    )
-    .await;
+    let denied_write = full
+        .update_b(
+            "worker-denied-write",
+            json!({ "computerUseEnabled": false }),
+        )
+        .await;
     assert_eq!(denied_write["status"], "error", "{denied_write}");
     assert!(
-        WsHost::watch_settings(&mesh.b.host)
-            .borrow()
-            .computer_use_enabled,
+        mesh.b.settings().computer_use_enabled,
         "Worker write must never modify Mac B"
     );
     mesh.access.set_member_role("node-a", PeerRole::Peer);
 
-    // 2. Offline peer returns retryable peer_unreachable and releases clientRequestId so retry succeeds.
     mesh.dialer
         .online
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    let offline = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "computerUseEnabled": false },
-            "clientRequestId": "retry-after-offline-key"
-        }),
-    )
-    .await;
+    let offline = full
+        .update_b(
+            "retry-after-offline-key",
+            json!({ "computerUseEnabled": false }),
+        )
+        .await;
     assert_eq!(offline["status"], "error", "{offline}");
     assert_eq!(offline["error"]["reason"], "peer_unreachable", "{offline}");
     mesh.dialer
         .online
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let retried = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "computerUseEnabled": false },
-            "clientRequestId": "retry-after-offline-key"
-        }),
-    )
-    .await;
+    let retried = full
+        .update_b(
+            "retry-after-offline-key",
+            json!({ "computerUseEnabled": false }),
+        )
+        .await;
     assert_eq!(
         retried["status"], "ok",
         "retrying the same clientRequestId after pre-send peer_unreachable must succeed: {retried}"
     );
 
-    // 3. Outdated peer lacking ui_remote_settings/1 returns remote_outdated before sending.
     mesh.a.host.set_peer_dialer(Arc::new(OutdatedOrDropDialer {
         drop_after_receive: false,
     }));
-    let outdated = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "computerUseEnabled": false },
-            "clientRequestId": "outdated-key-1"
-        }),
-    )
-    .await;
+    let outdated = full
+        .update_b("outdated-key-1", json!({ "computerUseEnabled": false }))
+        .await;
     assert_eq!(outdated["status"], "error", "{outdated}");
     assert_eq!(outdated["error"]["reason"], "remote_outdated", "{outdated}");
 
-    // 4. Mid-flight socket drop during mutating write returns unknown_outcome and keeps key locked.
     mesh.a.host.set_peer_dialer(Arc::new(OutdatedOrDropDialer {
         drop_after_receive: true,
     }));
-    let dropped = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "computerUseEnabled": false },
-            "clientRequestId": "dropped-key-1"
-        }),
-    )
-    .await;
+    let dropped = full
+        .update_b("dropped-key-1", json!({ "computerUseEnabled": false }))
+        .await;
     assert_eq!(dropped["status"], "error", "{dropped}");
     assert_eq!(dropped["error"]["reason"], "unknown_outcome", "{dropped}");
-    let replay = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_update",
-        json!({
-            "host": "device-b",
-            "patch": { "computerUseEnabled": false },
-            "clientRequestId": "dropped-key-1"
-        }),
-    )
-    .await;
+    let replay = full
+        .update_b("dropped-key-1", json!({ "computerUseEnabled": false }))
+        .await;
     assert_eq!(replay["status"], "error", "{replay}");
     assert_eq!(replay["error"]["reason"], "outcome_unknown", "{replay}");
 
@@ -1418,9 +1153,7 @@ async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_o
 #[tokio::test]
 async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
     let mesh = McpMesh::new().await;
-    let (_tid, token) = mesh
-        .start_thread("redact-remote", RuntimeMode::FullAccess)
-        .await;
+    let full = mesh.session("redact-remote", RuntimeMode::FullAccess).await;
 
     // A secret stored ONLY on Mac B (never known to Mac A) and embedded inside Mac B's
     // provider probe metadata, displayName, model/option descriptors, and HostSettings text.
@@ -1488,125 +1221,22 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
     };
     mesh.b.codex.set_capabilities(leaky_caps);
 
-    // Store REMOTE_ONLY_SECRET ONLY on Mac B's provider secrets and embed it in displayName.
     mesh.b
-        .host
-        .command(ClientFrame::SetProviderInstance {
-            req_id: "add-secret-b".into(),
-            client_request_id: "add-secret-b".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-b"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: Some(format!("Remote Display {REMOTE_ONLY_SECRET}")),
-            config: Default::default(),
-            environment: vec![ProviderEnvironmentPatch {
-                name: "REMOTE_ONLY_API_KEY".into(),
-                value: Some(REMOTE_ONLY_SECRET.into()),
-                sensitive: Some(true),
-            }],
-        })
-        .await
-        .unwrap();
-    mesh.b
-        .host
-        .command(ClientFrame::RefreshProviders {
-            cwd: None,
-            req_id: "ref-secret-b".into(),
-            client_request_id: "ref-secret-b".into(),
-            instance_id: Some(ProviderInstanceId::new("codex-b")),
-            refresh_models: Some(true),
-            machine: None,
-        })
-        .await
-        .unwrap();
-    // Also embed REMOTE_ONLY_SECRET inside Mac B's threadTitleInstructions setting.
-    mesh.b
-        .host
-        .command(ClientFrame::UpdateSettings {
-            github_account_choices: None,
-            github_account_choice_patch: None,
-            pull_request_watch_policy: None,
-            req_id: "set-title-b".into(),
-            client_request_id: "set-title-b".into(),
-            provider_order: None,
-            set_model_favorites: None,
-            allowed_model_providers: None,
-            driver_default_accounts: None,
-            provider_account_order: None,
-            paused_accounts: None,
-            automatic_account_switching: None,
-            exclude_api_keys_from_auto_switch: None,
-            codex_allow_extra_credits: None,
-            running_session_switch_policy: None,
-            claude_oauth_usage_checks: None,
-            remote_live_access: None,
-            notifications: None,
-            machine: None,
-            goat_bot_alerts: None,
-            proactive_bot: None,
-            storage_cleanup: None,
-            worktree_cleanup: None,
-            snooze_presets: None,
-            snooze_limited_threads: None,
-            auto_resume_limited_threads: None,
-            sidebar_auto_settle_on_merge: None,
-            sidebar_auto_settle_keep_pull_requests: None,
-            keep_awake_while_agents_work: None,
-            keep_awake_display: None,
-            artifact_storage_limit_gib: None,
-            project_server_idle_minutes: None,
-            project_server_max_per_project: None,
-            project_server_max_global: None,
-            project_server_memory_cap_mib: None,
-            hub_standby_replication: None,
-            hub_standby_machines: None,
-            lan_connections: None,
-            public_webhook_base_url: None,
-            direct_mode: None,
-            automatic_runtime_updates: None,
-            automatic_server_updates: None,
-            automatic_update_window: None,
-            computer_use_enabled: None,
-            cua_strict_input_guards: None,
-            enable_computer_screen_capture: None,
-            final_confirm: None,
-            vault_fence_enabled: None,
-            enforce_workspace_transfer_in_full_access: None,
-            default_execution_machine: None,
-            prompt_suggestions: None,
-            enable_agent_browser_access: None,
-            blocked_browser_hosts: None,
-            browser_capture_redaction: None,
-            show_agent_cursor: None,
-            cursor_name_label: None,
-            cursor_window_border: None,
-            new_worktrees_start_from_origin: None,
-            text_generation_model_selection: None,
-            source_control_writing_style: None,
-            source_control_custom_instructions: None,
-            follow_change_request_templates: None,
-            thread_title_instructions: Some(format!("Prefix with {REMOTE_ONLY_SECRET}")),
-            disabled_global_skills: None,
-            agent_tool_listing: None,
-            enable_agent_theme_writes: None,
-            mcp_lazy_start_servers: None,
-            mcp_eager_servers: None,
-            disabled_built_in_skills: None,
-            memory_enabled: None,
-            memory_sync_enabled: None,
-            memory_episodic_retention: None,
-            memory_dream_enabled: None,
-            memory_dream_require_l1_approval: None,
-            memory_dream_model: None,
-            memory_dream_authorized_providers: None,
-            memory_semantic_enabled: None,
-            automatic_git_fetch_interval: None,
-        })
-        .await
-        .unwrap();
+        .seed_sensitive_provider(
+            "add-secret-b",
+            "ref-secret-b",
+            format!("Remote Display {REMOTE_ONLY_SECRET}"),
+            "REMOTE_ONLY_API_KEY",
+            REMOTE_ONLY_SECRET,
+        )
+        .await;
+    let seed: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings",
+        "reqId": "set-title-b", "clientRequestId": "set-title-b",
+        "threadTitleInstructions": format!("Prefix with {REMOTE_ONLY_SECRET}")
+    }))
+    .unwrap();
+    mesh.b.host.command(seed).await.unwrap();
 
     for (path, args) in [
         (
@@ -1628,7 +1258,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             }),
         ),
     ] {
-        let res = goat_call(&mesh.mcp_url, &token, path, args).await;
+        let res = full.call(path, args).await;
         assert_eq!(res["status"], "ok", "{path}: {res}");
         let raw = res.to_string();
         assert!(
@@ -1637,14 +1267,9 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
         );
     }
 
-    // Verify safe model remained while secret-embedding model slug & option were filtered.
-    let list = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.list",
-        json!({ "host": "device-b" }),
-    )
-    .await;
+    let list = full
+        .call("provider.list", json!({ "host": "device-b" }))
+        .await;
     let codex_b = list["value"]["providers"]
         .as_array()
         .unwrap()
@@ -1659,80 +1284,37 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
     );
     assert_eq!(models[0]["id"], "gpt-b-safe");
 
-    // Verify provider writes (set_enabled, update, set_default) NEVER overwrite Mac B's
-    // authoritative displayName with the redacted snapshot value!
+    // Writes must preserve the authoritative display name despite the redacted snapshot.
     let expected_display = Some(format!("Remote Display {REMOTE_ONLY_SECRET}"));
-    let set_en = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_enabled",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-b",
-            "enabled": false,
-            "clientRequestId": "preserve-disp-1"
-        }),
-    )
-    .await;
-    assert_eq!(set_en["status"], "ok", "{set_en}");
-    assert_eq!(
-        WsHost::current_providers(&mesh.b.host)
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .find(|p| p.instance_id.as_str() == "codex-b")
-            .and_then(|p| p.display_name.clone()),
-        expected_display,
-        "provider.set_enabled must preserve Mac B's original displayName"
-    );
-
-    let upd = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.update",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-b",
-            "codeMode": "off",
-            "clientRequestId": "preserve-disp-2"
-        }),
-    )
-    .await;
-    assert_eq!(upd["status"], "ok", "{upd}");
-    assert_eq!(
-        WsHost::current_providers(&mesh.b.host)
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .find(|p| p.instance_id.as_str() == "codex-b")
-            .and_then(|p| p.display_name.clone()),
-        expected_display,
-        "provider.update must preserve Mac B's original displayName"
-    );
-
-    let set_def = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_default",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-b",
-            "model": "gpt-b-safe",
-            "clientRequestId": "preserve-disp-3"
-        }),
-    )
-    .await;
-    assert_eq!(set_def["status"], "ok", "{set_def}");
-    assert_eq!(
-        WsHost::current_providers(&mesh.b.host)
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .find(|p| p.instance_id.as_str() == "codex-b")
-            .and_then(|p| p.display_name.clone()),
-        expected_display,
-        "provider.set_default must preserve Mac B's original displayName"
-    );
+    for (path, mut args) in [
+        (
+            "provider.set_enabled",
+            json!({"enabled": false, "clientRequestId": "preserve-disp-1"}),
+        ),
+        (
+            "provider.update",
+            json!({"codeMode": "off", "clientRequestId": "preserve-disp-2"}),
+        ),
+        (
+            "provider.set_default",
+            json!({"model": "gpt-b-safe", "clientRequestId": "preserve-disp-3"}),
+        ),
+    ] {
+        args["host"] = json!("device-b");
+        args["instanceId"] = json!("codex-b");
+        let res = full.call(path, args).await;
+        assert_eq!(res["status"], "ok", "{path}: {res}");
+        assert_eq!(
+            WsHost::current_providers(&mesh.b.host)
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .find(|p| p.instance_id.as_str() == "codex-b")
+                .and_then(|p| p.display_name.clone()),
+            expected_display,
+            "{path} must preserve Mac B's original displayName"
+        );
+    }
 
     mesh.close().await;
 }
@@ -1740,33 +1322,51 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
 #[tokio::test]
 async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_failure() {
     let mesh = McpMesh::new().await;
-    let (_tid, token) = mesh
-        .start_thread("partial-default", RuntimeMode::FullAccess)
+    let full = mesh
+        .session("partial-default", RuntimeMode::FullAccess)
         .await;
 
-    // 1. Create a disabled provider on Mac B. Dialer will succeed for fetch (dial #1) and enable
-    // (dial #2), then fail on dial #3 (update_settings). The outer clientRequestId MUST NOT be
-    // released even though dial #3 failed pre-send, and the error must disclose partial enable.
+    let set_default = async |instance: &str, model: Option<&str>, key: &str| {
+        let mut args = json!({"host": "device-b", "instanceId": instance, "clientRequestId": key});
+        if let Some(model) = model {
+            args["model"] = json!(model);
+        }
+        full.call("provider.set_default", args).await
+    };
+    let reuse_locally = async |key: &str| {
+        let args = json!({
+            "host": "local",
+            "instanceId": "codex",
+            "model": "gpt-a-model",
+            "clientRequestId": key
+        });
+        full.call("provider.set_default", args).await
+    };
+    let check_enable = |res: &Value| {
+        assert_eq!(res["status"], "error", "{res}");
+        let details = &res["error"]["details"];
+        assert_eq!(details["partialSideEffect"], true, "{res}");
+        assert_eq!(details["enabledApplied"], true, "{res}");
+    };
+    let check_dial_failure = |res: &Value| {
+        check_enable(res);
+        assert_ne!(res["error"]["reason"], "peer_unreachable", "{res}");
+        assert_eq!(res["error"]["details"]["defaultUpdated"], false, "{res}");
+    };
+
+    // Dial 1 fetches, dial 2 enables, dial 3 fails before sending the settings update.
     mesh.b
         .codex
         .set_probe_for("codex-part", Ok(sample_probe("2.5.0", "gpt-part")));
     mesh.b
-        .host
-        .command(ClientFrame::SetProviderInstance {
-            req_id: "add-part".into(),
-            client_request_id: "add-part".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-part"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: false,
-            display_name: Some("Partial Test".into()),
-            config: Default::default(),
-            environment: Vec::new(),
-        })
-        .await
-        .unwrap();
+        .seed_provider(
+            "add-part",
+            "codex-part",
+            Some("Partial Test".into()),
+            false,
+            Vec::new(),
+        )
+        .await;
 
     mesh.dialer
         .dials
@@ -1775,36 +1375,8 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .fail_from_dial
         .store(3, std::sync::atomic::Ordering::SeqCst);
 
-    let failed = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_default",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-part",
-            "model": "gpt-part",
-            "clientRequestId": "partial-key-1"
-        }),
-    )
-    .await;
-    assert_eq!(failed["status"], "error", "{failed}");
-    assert_ne!(
-        failed["error"]["reason"], "peer_unreachable",
-        "must not return nothing-ran peer_unreachable after enable succeeded: {failed}"
-    );
-    assert_eq!(
-        failed["error"]["details"]["partialSideEffect"], true,
-        "error must disclose partialSideEffect: {failed}"
-    );
-    assert_eq!(
-        failed["error"]["details"]["enabledApplied"], true,
-        "error must disclose enabledApplied: {failed}"
-    );
-    assert_eq!(
-        failed["error"]["details"]["defaultUpdated"], false,
-        "error must disclose defaultUpdated=false: {failed}"
-    );
-    // Confirm enable actually took effect on Mac B.
+    let failed = set_default("codex-part", Some("gpt-part"), "partial-key-1").await;
+    check_dial_failure(&failed);
     let enabled_on_b = WsHost::current_providers(&mesh.b.host)
         .as_deref()
         .unwrap_or_default()
@@ -1813,31 +1385,17 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .map(|p| p.enabled);
     assert_eq!(enabled_on_b, Some(true));
 
-    // Re-enable dialer and attempt to reuse partial-key-1 with DIFFERENT arguments/host:
-    // MUST fail with idempotency_mismatch (outer key must NOT have been released!).
     mesh.dialer
         .fail_from_dial
         .store(0, std::sync::atomic::Ordering::SeqCst);
-    let reused_diff = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_default",
-        json!({
-            "host": "local",
-            "instanceId": "codex",
-            "model": "gpt-a-model",
-            "clientRequestId": "partial-key-1"
-        }),
-    )
-    .await;
+    let reused_diff = reuse_locally("partial-key-1").await;
     assert_eq!(reused_diff["status"], "error", "{reused_diff}");
     assert_eq!(
         reused_diff["error"]["reason"], "idempotency_mismatch",
         "outer key must stay locked after partial enable: {reused_diff}"
     );
 
-    // 2. Disabled provider with no cached models where the post-enable refresh dial fails:
-    // must also preserve outer key and disclose partial enable (not release as peer_unreachable).
+    // No cached models. Dial 3 fails during the post-enable refresh.
     let empty_probe: ProviderProbeResult = serde_json::from_value(json!({
         "installed": true,
         "version": "2.5.0",
@@ -1851,117 +1409,41 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         .codex
         .set_probe_for("codex-refresh-drop", Ok(empty_probe.clone()));
     mesh.b
-        .host
-        .command(ClientFrame::SetProviderInstance {
-            req_id: "add-ref-drop".into(),
-            client_request_id: "add-ref-drop".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-refresh-drop"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: false,
-            display_name: None,
-            config: Default::default(),
-            environment: Vec::new(),
-        })
-        .await
-        .unwrap();
+        .seed_provider(
+            "add-ref-drop",
+            "codex-refresh-drop",
+            None,
+            false,
+            Vec::new(),
+        )
+        .await;
     mesh.dialer
         .dials
         .store(0, std::sync::atomic::Ordering::SeqCst);
     mesh.dialer
         .fail_from_dial
         .store(3, std::sync::atomic::Ordering::SeqCst);
-    let refresh_drop = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_default",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-refresh-drop",
-            "clientRequestId": "partial-refresh-drop-key"
-        }),
-    )
-    .await;
-    assert_eq!(refresh_drop["status"], "error", "{refresh_drop}");
-    assert_ne!(refresh_drop["error"]["reason"], "peer_unreachable");
-    assert_eq!(refresh_drop["error"]["details"]["partialSideEffect"], true);
-    assert_eq!(refresh_drop["error"]["details"]["enabledApplied"], true);
-    assert_eq!(refresh_drop["error"]["details"]["defaultUpdated"], false);
+    let refresh_drop = set_default("codex-refresh-drop", None, "partial-refresh-drop-key").await;
+    check_dial_failure(&refresh_drop);
     mesh.dialer
         .fail_from_dial
         .store(0, std::sync::atomic::Ordering::SeqCst);
-    let reuse_refresh_key = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_default",
-        json!({
-            "host": "local",
-            "instanceId": "codex",
-            "model": "gpt-a-model",
-            "clientRequestId": "partial-refresh-drop-key"
-        }),
-    )
-    .await;
+    let reuse_refresh_key = reuse_locally("partial-refresh-drop-key").await;
     assert_eq!(
         reuse_refresh_key["error"]["reason"], "idempotency_mismatch",
         "key must stay locked after post-enable refresh dial failure: {reuse_refresh_key}"
     );
 
-    // 3. Disabled provider with ZERO discovered models: model_required after enable must disclose
-    // partial side effect and keep the outer key locked.
+    // With no models, only the first attempt has an enable side effect.
     mesh.b.codex.set_probe_for("codex-empty", Ok(empty_probe));
     mesh.b
-        .host
-        .command(ClientFrame::SetProviderInstance {
-            req_id: "add-empty".into(),
-            client_request_id: "add-empty".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-empty"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: false,
-            display_name: None,
-            config: Default::default(),
-            environment: Vec::new(),
-        })
-        .await
-        .unwrap();
+        .seed_provider("add-empty", "codex-empty", None, false, Vec::new())
+        .await;
 
-    let no_model = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_default",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-empty",
-            "clientRequestId": "partial-key-2"
-        }),
-    )
-    .await;
-    assert_eq!(no_model["status"], "error", "{no_model}");
+    let no_model = set_default("codex-empty", None, "partial-key-2").await;
+    check_enable(&no_model);
     assert_eq!(no_model["error"]["reason"], "model_required", "{no_model}");
-    assert_eq!(
-        no_model["error"]["details"]["partialSideEffect"], true,
-        "model_required after enable must disclose partial side effect: {no_model}"
-    );
-    assert_eq!(no_model["error"]["details"]["enabledApplied"], true);
-
-    // 3. Already-enabled provider with zero discovered models: no enable write needed, so
-    // model_required has NO partialSideEffect.
-    let no_model_already_enabled = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_default",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-empty",
-            "clientRequestId": "clean-key-3"
-        }),
-    )
-    .await;
+    let no_model_already_enabled = set_default("codex-empty", None, "clean-key-3").await;
     assert_eq!(
         no_model_already_enabled["status"], "error",
         "{no_model_already_enabled}"
@@ -1975,69 +1457,35 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
         "already-enabled provider should fail before any mutation: {no_model_already_enabled}"
     );
 
-    // 4. Disabled provider where enable succeeds (dial #2) and final UpdateSettings drops
-    // mid-flight (dial #3 -> unknown_outcome): defaultUpdated MUST be "unknown" (not false).
+    // Dial 3 drops after receiving the write, so its outcome is unknown.
     mesh.b
         .codex
         .set_probe_for("codex-drop-upd", Ok(sample_probe("2.5.0", "gpt-drop-upd")));
     mesh.b
-        .host
-        .command(ClientFrame::SetProviderInstance {
-            req_id: "add-drop-upd".into(),
-            client_request_id: "add-drop-upd".into(),
-            create_only: false,
-            machine: None,
-            instance_id: ProviderInstanceId::new("codex-drop-upd"),
-            driver: "codex".into(),
-            acp_agent_id: None,
-            enabled: false,
-            display_name: None,
-            config: Default::default(),
-            environment: Vec::new(),
-        })
-        .await
-        .unwrap();
+        .seed_provider("add-drop-upd", "codex-drop-upd", None, false, Vec::new())
+        .await;
     mesh.dialer
         .dials
         .store(0, std::sync::atomic::Ordering::SeqCst);
     mesh.dialer
         .drop_after_receive_dial
         .store(3, std::sync::atomic::Ordering::SeqCst);
-    let drop_upd = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_default",
-        json!({
-            "host": "device-b",
-            "instanceId": "codex-drop-upd",
-            "model": "gpt-drop-upd",
-            "clientRequestId": "partial-unknown-default-key"
-        }),
+    let drop_upd = set_default(
+        "codex-drop-upd",
+        Some("gpt-drop-upd"),
+        "partial-unknown-default-key",
     )
     .await;
     mesh.dialer
         .drop_after_receive_dial
         .store(0, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(drop_upd["status"], "error", "{drop_upd}");
+    check_enable(&drop_upd);
     assert_eq!(drop_upd["error"]["reason"], "unknown_outcome", "{drop_upd}");
-    assert_eq!(drop_upd["error"]["details"]["partialSideEffect"], true);
-    assert_eq!(drop_upd["error"]["details"]["enabledApplied"], true);
     assert_eq!(
         drop_upd["error"]["details"]["defaultUpdated"], "unknown",
         "mid-flight drop on final UpdateSettings must report defaultUpdated=\"unknown\": {drop_upd}"
     );
-    let reuse_unknown_key = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.set_default",
-        json!({
-            "host": "local",
-            "instanceId": "codex",
-            "model": "gpt-a-model",
-            "clientRequestId": "partial-unknown-default-key"
-        }),
-    )
-    .await;
+    let reuse_unknown_key = reuse_locally("partial-unknown-default-key").await;
     assert_eq!(
         reuse_unknown_key["error"]["reason"], "idempotency_mismatch",
         "key must stay locked after unknown_outcome on final UpdateSettings: {reuse_unknown_key}"
@@ -2049,65 +1497,51 @@ async fn mcp_remote_set_default_preserves_key_and_discloses_partial_enable_on_fa
 #[tokio::test]
 async fn mcp_remote_resolve_target_rejects_local_remote_name_collision() {
     let mesh = McpMesh::new_custom("Shared Studio", "Shared Studio", &[], &[]).await;
-    let (_tid, token) = mesh.start_thread("collide", RuntimeMode::FullAccess).await;
+    let full = mesh.session("collide", RuntimeMode::FullAccess).await;
 
-    let read_ambig = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_read",
-        json!({ "host": "Shared Studio" }),
-    )
-    .await;
+    let read_ambig = full
+        .call(
+            "environment.settings_read",
+            json!({ "host": "Shared Studio" }),
+        )
+        .await;
     assert_eq!(read_ambig["status"], "error", "{read_ambig}");
     assert_eq!(
         read_ambig["error"]["reason"], "ambiguous_host",
         "matching local and remote display names must fail closed as ambiguous_host: {read_ambig}"
     );
 
-    let write_ambig = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_update",
-        json!({
-            "host": "Shared Studio",
-            "patch": { "newWorktreesStartFromOrigin": false },
-            "clientRequestId": "ambig-write-1"
-        }),
-    )
-    .await;
+    let write_ambig = full
+        .call(
+            "environment.settings_update",
+            json!({
+                "host": "Shared Studio",
+                "patch": { "newWorktreesStartFromOrigin": false },
+                "clientRequestId": "ambig-write-1"
+            }),
+        )
+        .await;
     assert_eq!(write_ambig["status"], "error", "{write_ambig}");
     assert_eq!(
         write_ambig["error"]["reason"], "ambiguous_host",
         "{write_ambig}"
     );
-    // Neither host was mutated.
-    assert!(
-        WsHost::watch_settings(&mesh.a.host)
-            .borrow()
-            .new_worktrees_start_from_origin
-    );
-    assert!(
-        WsHost::watch_settings(&mesh.b.host)
-            .borrow()
-            .new_worktrees_start_from_origin
-    );
+    assert!(mesh.a.settings().new_worktrees_start_from_origin);
+    assert!(mesh.b.settings().new_worktrees_start_from_origin);
 
-    // Explicit device IDs and "local" remain unambiguous.
-    let read_local = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_read",
-        json!({ "host": "device-a", "keys": ["newWorktreesStartFromOrigin"] }),
-    )
-    .await;
+    let read_local = full
+        .call(
+            "environment.settings_read",
+            json!({ "host": "device-a", "keys": ["newWorktreesStartFromOrigin"] }),
+        )
+        .await;
     assert_eq!(read_local["status"], "ok", "{read_local}");
-    let read_remote = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_read",
-        json!({ "host": "device-b", "keys": ["newWorktreesStartFromOrigin"] }),
-    )
-    .await;
+    let read_remote = full
+        .call(
+            "environment.settings_read",
+            json!({ "host": "device-b", "keys": ["newWorktreesStartFromOrigin"] }),
+        )
+        .await;
     assert_eq!(read_remote["status"], "ok", "{read_remote}");
     assert_eq!(read_remote["value"]["machine"]["nodeId"], "device-b");
 
@@ -2116,39 +1550,30 @@ async fn mcp_remote_resolve_target_rejects_local_remote_name_collision() {
 
 #[tokio::test]
 async fn mcp_remote_addable_list_uses_target_host_drivers_not_local() {
-    // Mac A has codex + grok; Mac B has ONLY codex.
     let mesh = McpMesh::new_custom("Mac A", "Mac B", &["grok"], &[]).await;
-    let (_tid, token) = mesh
-        .start_thread("addable-diff", RuntimeMode::FullAccess)
-        .await;
+    let full = mesh.session("addable-diff", RuntimeMode::FullAccess).await;
 
-    let addable_local = goat_call(&mesh.mcp_url, &token, "provider.addable_list", json!({})).await;
+    let addable_local = full.call("provider.addable_list", json!({})).await;
     assert_eq!(addable_local["status"], "ok", "{addable_local}");
-    let local_drivers: Vec<&str> = addable_local["value"]["drivers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|d| d["driver"].as_str())
-        .collect();
+    fn drivers(list: &Value) -> Vec<&str> {
+        list["value"]["drivers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|d| d["driver"].as_str())
+            .collect()
+    }
+    let local_drivers = drivers(&addable_local);
     assert!(
         local_drivers.contains(&"grok"),
         "local addable_list must include local grok driver: {local_drivers:?}"
     );
 
-    let addable_remote = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "provider.addable_list",
-        json!({ "host": "device-b" }),
-    )
-    .await;
+    let addable_remote = full
+        .call("provider.addable_list", json!({ "host": "device-b" }))
+        .await;
     assert_eq!(addable_remote["status"], "ok", "{addable_remote}");
-    let remote_drivers: Vec<&str> = addable_remote["value"]["drivers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|d| d["driver"].as_str())
-        .collect();
+    let remote_drivers = drivers(&addable_remote);
     assert!(
         remote_drivers.contains(&"codex"),
         "remote addable_list must include remote codex driver: {remote_drivers:?}"
@@ -2343,14 +1768,13 @@ async fn mcp_remote_and_local_provider_lifecycle_end_to_end() {
 #[tokio::test]
 async fn an_agent_never_changes_the_vault_fence() {
     let mesh = McpMesh::new().await;
-    let (_tid, token) = mesh.start_thread("full", RuntimeMode::FullAccess).await;
-    let schema = goat_call(
-        &mesh.mcp_url,
-        &token,
-        "environment.settings_schema",
-        json!({ "keys": ["vaultFenceEnabled"] }),
-    )
-    .await;
+    let full = mesh.session("full", RuntimeMode::FullAccess).await;
+    let schema = full
+        .call(
+            "environment.settings_schema",
+            json!({ "keys": ["vaultFenceEnabled"] }),
+        )
+        .await;
     assert_eq!(schema["status"], "ok", "{schema}");
     assert_eq!(schema["value"]["settings"][0]["writableBy"], "person_only");
 
@@ -2363,8 +1787,7 @@ async fn an_agent_never_changes_the_vault_fence() {
             if let Some(host) = host {
                 args["host"] = json!(host);
             }
-            let refused =
-                goat_call(&mesh.mcp_url, &token, "environment.settings_update", args).await;
+            let refused = full.call("environment.settings_update", args).await;
             assert_eq!(refused["status"], "error", "{refused}");
             assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
             assert_eq!(

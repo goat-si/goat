@@ -19,7 +19,7 @@ import {
 } from "./drivers.ts";
 import { isSafeOverrideKey } from "./priceOverrides.ts";
 
-export interface SnapshotTokenSplit {
+interface SnapshotTokenSplit {
   readonly totalTokens: number;
   readonly uncachedInputTokens: number;
   readonly cachedInputTokens: number;
@@ -35,7 +35,7 @@ export interface SnapshotCategoryCost {
   readonly output: number;
 }
 
-export interface SnapshotCostResult {
+interface SnapshotCostResult {
   readonly costUsd: number | null;
   readonly cacheSavingsUsd: number;
   readonly costSource: UsageCostSource;

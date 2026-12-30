@@ -127,6 +127,36 @@ describe("resolveThreadDetailsQuota", () => {
     expect(quota.summary).toMatchObject({ id: "3p-5h", remaining: 2 });
   });
 
+  it.each(["local", "remote"] as const)("suppresses Aside built-in subscription quota windows on a %s thread", (place) => {
+    const asideWindows = [
+      { id: "weekly", kind: "weekly" as const, label: "Free · Weekly", usedPercent: 100, exhausted: true, modelIds: [], resetsAt: "2027-01-01T00:00:00.000Z" },
+    ];
+    expect(resolveOn(place, asideWindows, "aside")).toEqual({ windows: [], summary: null, accountLabel: null });
+    for (const instanceId of ["aside-2", "aside-work"]) {
+      const entry = makeEntry({ instanceId, driver: "aside", windows: asideWindows });
+      const quota = place === "local"
+        ? resolveThreadDetailsQuota({ card: makeCard({ providerInstanceId: instanceId }), entries: [entry], feed: LIVE_FEED, fleetUsage: EMPTY_FLEET, now: NOW })
+        : resolveThreadDetailsQuota({
+            card: makeCard({ providerInstanceId: instanceId, machine: STUDIO }),
+            entries: [],
+            feed: LIVE_FEED,
+            fleetUsage: {
+              supported: true,
+              live: true,
+              machines: [{
+                machine: STUDIO,
+                state: "online",
+                lastSeenAt: "2026-12-13T12:00:00.000Z",
+                providers: [{ instanceId, driver: "aside", usage: entry.usage! }],
+              }],
+              refusal: null,
+            },
+            now: NOW,
+          });
+      expect(quota).toEqual({ windows: [], summary: null, accountLabel: null });
+    }
+  });
+
   it("resolves a single local primary account cleanly without redundant accountLabel", () => {
     const primary = makeEntry({ instanceId: "antigravity", usedPercent: 24 });
     const result = resolveThreadDetailsQuota({

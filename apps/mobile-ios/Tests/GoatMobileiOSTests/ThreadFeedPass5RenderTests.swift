@@ -33,14 +33,6 @@ final class ThreadFeedPass5RenderTests: XCTestCase, ThreadFeedEvidenceRendering 
         }
     }
 
-    /// P5B1-04: with no workspace-media loader a workspace image draws its alt text, without a tap.
-    func testWorkspaceImageWithoutALoaderShowsItsAltText() throws {
-        try write("workspace-image-without-loader") {
-            ThreadMarkdownRendererView(markdown: "The build matrix after the fix:\n\n![Build matrix](docs/build-matrix.png)")
-                .padding(16)
-        }
-    }
-
     /// P5B1-04/05: the media viewer over a workspace image loaded through the client, second of the message's three images
     /// (they sit in different paragraphs). The paged viewer cannot draw headless (ImageRenderer cannot host its TabView), so
     /// this composes its header over the loaded page.

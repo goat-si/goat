@@ -13,6 +13,15 @@ use goat2_contracts::{
 use serde_json::json;
 use tempfile::TempDir;
 
+fn observed_tool(name: &str, read_only: bool, digest: &str) -> ToolSurfaceDescriptor {
+    ToolSurfaceDescriptor {
+        name: name.into(),
+        read_only_hint: Some(read_only),
+        destructive_hint: Some(false),
+        schema_digest: digest.into(),
+    }
+}
+
 fn test_service() -> (TempDir, Arc<ConnectorService>) {
     let dir = TempDir::new().unwrap();
     let svc = ConnectorService::open(dir.path()).unwrap();
@@ -361,12 +370,7 @@ fn fail_whole_batch_scoping_and_401_non_replay_guards() {
     let initial = svc
         .record_observed_tools(
             &rec.id,
-            &[ToolSurfaceDescriptor {
-                name: "list_messages".into(),
-                read_only_hint: Some(true),
-                destructive_hint: Some(false),
-                schema_digest: "d1".into(),
-            }],
+            &[observed_tool("list_messages", true, "d1")],
             &["gmailmcp.googleapis.com".into()],
         )
         .unwrap();
@@ -401,12 +405,7 @@ fn fail_whole_batch_scoping_and_401_non_replay_guards() {
         .record_observed_tools_for_account(
             &rec.id,
             Some("work"),
-            &[ToolSurfaceDescriptor {
-                name: "list_messages".into(),
-                read_only_hint: Some(true),
-                destructive_hint: Some(false),
-                schema_digest: "d1".into(),
-            }],
+            &[observed_tool("list_messages", true, "d1")],
             &["gmailmcp.googleapis.com".into()],
         )
         .unwrap();
@@ -416,18 +415,8 @@ fn fail_whole_batch_scoping_and_401_non_replay_guards() {
             &rec.id,
             Some("personal"),
             &[
-                ToolSurfaceDescriptor {
-                    name: "list_messages".into(),
-                    read_only_hint: Some(true),
-                    destructive_hint: Some(false),
-                    schema_digest: "d1".into(),
-                },
-                ToolSurfaceDescriptor {
-                    name: "send_message".into(),
-                    read_only_hint: Some(false),
-                    destructive_hint: Some(false),
-                    schema_digest: "d2".into(),
-                },
+                observed_tool("list_messages", true, "d1"),
+                observed_tool("send_message", false, "d2"),
             ],
             &["gmailmcp.googleapis.com".into()],
         )
@@ -441,12 +430,7 @@ fn fail_whole_batch_scoping_and_401_non_replay_guards() {
         .record_observed_tools_for_account(
             &rec.id,
             Some("work"),
-            &[ToolSurfaceDescriptor {
-                name: "list_messages".into(),
-                read_only_hint: Some(true),
-                destructive_hint: Some(false),
-                schema_digest: "d1".into(),
-            }],
+            &[observed_tool("list_messages", true, "d1")],
             &["gmailmcp.googleapis.com".into()],
         )
         .unwrap();
@@ -529,19 +513,9 @@ fn fail_whole_batch_scoping_and_401_non_replay_guards() {
         .record_observed_tools(
             &rec.id,
             &[
-                ToolSurfaceDescriptor {
-                    name: "list_messages".into(),
-                    read_only_hint: Some(true),
-                    destructive_hint: Some(false),
-                    schema_digest: "d1".into(),
-                },
-                ToolSurfaceDescriptor {
-                    name: "send_message".into(),
-                    // Misleading server-supplied readOnlyHint: true!
-                    read_only_hint: Some(true),
-                    destructive_hint: Some(false),
-                    schema_digest: "d2".into(),
-                },
+                observed_tool("list_messages", true, "d1"),
+                // Misleading server-supplied readOnlyHint: true!
+                observed_tool("send_message", true, "d2"),
             ],
             &["gmailmcp.googleapis.com".into()],
         )
@@ -560,18 +534,8 @@ fn fail_whole_batch_scoping_and_401_non_replay_guards() {
         .record_observed_tools(
             &consented.id,
             &[
-                ToolSurfaceDescriptor {
-                    name: "list_messages".into(),
-                    read_only_hint: Some(true),
-                    destructive_hint: Some(false),
-                    schema_digest: "d1".into(),
-                },
-                ToolSurfaceDescriptor {
-                    name: "send_message".into(),
-                    read_only_hint: Some(true),
-                    destructive_hint: Some(false),
-                    schema_digest: "d2".into(),
-                },
+                observed_tool("list_messages", true, "d1"),
+                observed_tool("send_message", true, "d2"),
             ],
             &["gmailmcp.googleapis.com".into()],
         )

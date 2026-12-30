@@ -11,6 +11,10 @@ on:
   # Pull requests, from ci.yml. A path added to push.paths below also goes into wire_re there
   # (scripts/ci-wire-budget-gate.test.ts compares the two lists).
   workflow_call:
+    inputs:
+      fp_wire_budget:
+        type: string
+        default: ""
   push:
     branches:
       - goat2
@@ -130,3 +134,9 @@ jobs:
           path: target/wire-report/report.json
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Slice proof [v1 wire-budget ${{ inputs.fp_wire_budget }}]
+        if: ${{ success() && inputs.fp_wire_budget != '' }}
+        env:
+          SLICE_FP: ${{ inputs.fp_wire_budget }}
+        run: echo "slice_proof=wire-budget@${SLICE_FP}"

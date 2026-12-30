@@ -295,8 +295,19 @@ impl LocalDeviceHost {
             && let Some(emulator) = sdk.emulator
         {
             let mut cameras = Vec::new();
-            let emulated = regex::Regex::new(r"\bemulated\b").expect("valid regex");
-            let imagefile = regex::Regex::new(r"\bimagefile\b").expect("valid regex");
+            let contains_word = |haystack: &str, word: &str| {
+                haystack.match_indices(word).any(|(start, _)| {
+                    let prev_ok = haystack[..start]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+                    let next_ok = haystack[start + word.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+                    prev_ok && next_ok
+                })
+            };
             for (facing, value) in [
                 ("front", "-camera-front emulated"),
                 ("back", "-camera-back emulated"),
@@ -310,8 +321,8 @@ impl LocalDeviceHost {
                         String::from_utf8_lossy(&output.stderr)
                     );
                     if output.status.success()
-                        && emulated.is_match(&help)
-                        && !imagefile.is_match(&help)
+                        && contains_word(&help, "emulated")
+                        && !contains_word(&help, "imagefile")
                     {
                         cameras.push(value);
                     }

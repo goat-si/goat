@@ -78,11 +78,7 @@ export interface CdpLocalStorageImportClient {
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
 }
 
-/**
- * Imports `localStorage` key/value entries inside a dedicated Chromium isolated world
- * (`Page.createIsolatedWorld`), verifying exact origin match and keeping imported secrets
- * isolated from main-world page globals.
- */
+// Check the origin and write in an isolated world so page overrides cannot intercept the import.
 export async function importLocalStorageInIsolatedWorld(
   client: CdpLocalStorageImportClient,
   input: LocalStorageImportInput,

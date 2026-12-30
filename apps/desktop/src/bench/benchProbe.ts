@@ -1,18 +1,5 @@
-// Part 14 P14-0 bench mode, the preload's side (bundled into preload.cjs; bench/desktopBench.ts is main's side). The
-// preload calls installPreloadBenchProbe only when main answered goat2:host-info with bench: true, which main does only
-// when bench mode was asked for, and only to a trusted top frame. Without it this page gets no listener, observer or
-// channel from here. Every timing is a duration on this renderer's own clock (event.timeStamp and performance.now()
-// share it), sent to main as data; main never subtracts receipt times:
-//   C8  a composer keydown, from this window capture listener (installed before any page script) to the window bubble
-//       listener below, so the composer's own handlers run in between; a keydown that never bubbles back
-//       (stopPropagation) is counted as missed;
-//   A8  a composer keydown, from its timeStamp to the first task after the next animation frame;
-//   A3  the Enter keydown that sends, to a new user row in the timeline (thread-created);
-//   A4  the same keydown, to the first assistant row that was not on screen before and whose answer body has text
-//       (first-word). The body is [data-thread-find-text="true"], which the timeline renders only once the message has
-//       text: a row's hidden "GOAT" author heading, an empty streaming row and "(empty response)" are not a word.
-// It reads the page through the same stable hooks the e2e suite uses: [data-testid="composer-editor"] (aria-disabled)
-// and [data-timeline-row-kind="message"][data-message-role=...].
+// C8 spans keydown capture to bubble. A8 runs from the event timestamp to the task after the next frame.
+// A3 (new user row) and A4 (first answer text) both start at the Enter keydown that sent the prompt.
 
 export interface BenchProbeElement {
   closest(selector: string): unknown;
@@ -23,7 +10,6 @@ export interface BenchProbeElement {
   readonly textContent: string | null;
 }
 
-/** The page APIs the probe uses (the preload's globals; tests pass fakes). */
 export interface BenchProbeDom {
   readonly addWindowListener: (type: "keydown", listener: (event: KeyboardEvent) => void, capture: boolean) => void;
   readonly querySelector: (selector: string) => BenchProbeElement | null;
@@ -43,9 +29,7 @@ export interface BenchProbeIpc {
 
 export interface BenchProbeDeps {
   readonly ipc: BenchProbeIpc;
-  /** The host endpoint's status as the preload holds it: usable needs "ready". */
   readonly hostStatus: () => string;
-  /** Calls back on every host endpoint change (the preload's own listener set). */
   readonly onHostChange: (listener: () => void) => void;
   /** process.getProcessMemoryInfo() of this renderer, KB. */
   readonly memory: () => Promise<{ readonly private: number }>;
@@ -156,7 +140,6 @@ export function installBenchProbe(deps: BenchProbeDeps): void {
   check();
 }
 
-/** The preload's entry: the page's real DOM, this renderer's memory info, the preload's IPC and host endpoint. */
 export function installPreloadBenchProbe(ipc: BenchProbeIpc, hostStatus: () => string, hostListeners: { add(listener: () => void): unknown }): void {
   installBenchProbe({
     ipc,

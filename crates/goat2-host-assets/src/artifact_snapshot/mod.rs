@@ -15,7 +15,7 @@ pub mod revocation;
 mod tests;
 
 use goat2_contracts::ArtifactSnapshotErrorCode;
-use sha2::{Digest, Sha256};
+pub use goat2_host_kit::primitives::sha256_hex;
 
 /// A refusal of the P2-P4 cores: a stable code and fixed text that never quotes artifact text,
 /// keys or paths.
@@ -30,16 +30,6 @@ pub(crate) fn refuse(code: ArtifactSnapshotErrorCode, detail: &'static str) -> S
     SnapshotError { code, detail }
 }
 
-/// Lowercase hex SHA-256 of `bytes`.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
-
 /// 32 lowercase hex digits from the system CSPRNG (128 bits).
 pub(crate) fn random_hex_128() -> Result<String, SnapshotError> {
     use ring::rand::SecureRandom;
@@ -47,5 +37,5 @@ pub(crate) fn random_hex_128() -> Result<String, SnapshotError> {
     ring::rand::SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| refuse(ArtifactSnapshotErrorCode::IoError, "no system randomness"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(goat2_host_kit::primitives::hex_encode(&bytes))
 }

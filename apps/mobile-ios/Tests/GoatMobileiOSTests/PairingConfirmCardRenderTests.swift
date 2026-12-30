@@ -1,4 +1,3 @@
-import ImageIO
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
@@ -14,7 +13,7 @@ final class PairingConfirmCardRenderTests: XCTestCase {
             return XCTFail("pair link")
         }
         let params = try XCTUnwrap(route.pairingParams).values
-        for (palette, scheme, suffix) in [(GoatColorPalette.light, ColorScheme.light, "light"), (GoatColorPalette.dark, ColorScheme.dark, "dark")] {
+        for (palette, scheme, suffix) in PairingRender.themes {
             let model = PairingViewModel(
                 client: SpyPairingClient(), identity: .preview, route: AddEnvironmentRoute(settingsParams: params),
                 services: PairingServices(
@@ -24,32 +23,7 @@ final class PairingConfirmCardRenderTests: XCTestCase {
             )
             await model.load()
             XCTAssertEqual(model.incomingLink, .ready(machine: "mac-studio"))
-            let view = VStack(spacing: 0) {
-                Capsule().fill(palette.border.color).frame(width: 36, height: 5).padding(.top, 6)
-                Text(route.title ?? "")
-                    .font(.headline)
-                    .foregroundStyle(palette.foreground.color)
-                    .padding(.vertical, 14)
-                AddEnvironmentContent(viewModel: model, onOpenSettings: {})
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 36)
-            }
-            .frame(width: 393, alignment: .topLeading)
-            .fixedSize(horizontal: false, vertical: true)
-            .background(palette.screen.color)
-            .environment(\.goatPalette, palette)
-            .environment(\.colorScheme, scheme)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 3
-            let image = try XCTUnwrap(renderer.cgImage, suffix)
-            XCTAssertGreaterThan(image.height, 300)
-            if let dir = ProcessInfo.processInfo.environment["PAIRING_EVIDENCE_DIR"] {
-                let url = URL(fileURLWithPath: dir).appendingPathComponent("headless-camera-link-confirm-\(suffix).png")
-                let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-                CGImageDestinationAddImage(destination, image, nil)
-                XCTAssertTrue(CGImageDestinationFinalize(destination))
-            }
+            try PairingRender.sheet(model, title: route.title ?? "", palette: palette, scheme: scheme, name: "headless-camera-link-confirm-\(suffix)")
         }
     }
 }

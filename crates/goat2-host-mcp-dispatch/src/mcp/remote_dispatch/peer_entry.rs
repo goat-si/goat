@@ -679,6 +679,7 @@ pub async fn handle_peer_rpc_with_access(
         brain_fence,
     } = req;
     let meta = goat2_host_peer::audit::peer_rpc_audit_metadata(&body);
+    let read_only = goat2_host_peer::audit::is_read_only_peer_rpc(&body);
     let role = access.and_then(|a| a.member_role(&peer.node_id));
     // From the Pool's main bot an agent write runs only when this machine's Pool record confirms
     // the sender's brain fence now, and then inside that confirmation's deadline.
@@ -704,12 +705,13 @@ pub async fn handle_peer_rpc_with_access(
             PeerRpcResponse::err(req_id, code, reason, refusal.to_string(), retryable)
         }
     };
-    goat2_host_peer::audit::record_peer_rpc_audit(
+    goat2_host_peer::audit::record_peer_rpc_audit_with_sync(
         &host.options().data_dir,
         &peer.node_id,
         role,
         &meta,
         &resp,
+        !resp.ok || !read_only,
     );
     resp
 }

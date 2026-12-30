@@ -95,6 +95,7 @@ async fn a_page_carries_the_title_its_read_saw() {
         observations: &mut observations,
         known_windows: None,
         epoch: &mut epoch,
+        secure_fields: &mut Default::default(),
     };
     let whole = run_observe(
         &PrivateTree,

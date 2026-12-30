@@ -1,31 +1,13 @@
-// observe(): the page content an agent may read (lane P3-B; schema agreed in outline with P3-S, 2026-11-30). The CDP
-// lease carries no page text (AutomationPort.ts); this snapshot is the only content path. The implementation walks the
-// tab's frames and elements (same-origin frames only) into an ObservationDraft; finalizeObservation turns that into
-// the Observation the agent gets. finalizeObservation is pure, so the rules below are tested here.
-//
-// Rules:
-// 1. Sensitive elements (P3-V isSensitiveField, contenteditable / CSS-masked fields included; classified by the
-//    implementation) keep role, ids, geometry, states and the field kind; their name, text, href and value go
-//    (omitted "sensitive"). No text-entry field ever carries its value: fields say only whether they are filled.
-// 2. A cross-origin frame keeps its ids and is marked omitted "cross_origin"; its elements never reach the draft.
-//    Closed shadow roots and anything the walk cannot place are "closed_shadow" / "unresolved".
-// 3. Every string slot (title, URL, frame URLs, names, text runs, hrefs, option labels) is masked on its own with
-//    the tab's dynamic secrets (current sensitive-field values, values GOAT filled, cookie values; v1 pageSecrets)
-//    and P3-V's redactText. Then the masked slots are joined in output order, once with no separator and once with a
-//    space, and masked again: a secret split across slots changes the joined text, and every slot overlapping the
-//    changed window is replaced whole. This over-masks around a split, never under-masks.
-// 4. Caps: maxElements and maxTextChars (counted after masking). Past a cap elements are dropped (omitted "cap") and
-//    text is cut with a marker; truncated and omitted counts tell the agent content was withheld.
-//
-// Residual (documented, not claimed): a page that re-encodes a secret itself (hex, base64, reversed, split by
-// characters it inserts) is not recognised; masking covers the value verbatim, its JSON / URL / form-encoded forms
-// (percent escapes in either case) and digit runs of numeric secrets. Geometry numbers are page-controlled.
+// Pure observation/log finalization: strips sensitive/cross-origin content, masks dynamic secrets
+// and static redaction rules across joined slots (over-masks around split secrets, fails closed), and enforces caps.
 import type { AgentTabRef } from "./AutomationPort.ts";
 import { MIN_SECRET_LENGTH } from "./cookieValues.ts";
 import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
 import { isOutsideViewport } from "./ObservationElementMeta.ts";
 import { dottedPattern, maskSecrets, type Cookies } from "./pageSecrets.ts";
-import { isSensitiveOriginHost } from "../sensitiveOriginHosts.ts";
+import { isSensitiveOopifOrigin, type FenceOptions } from "../sensitiveOriginHosts.ts";
+
+export { isSensitiveOopifOrigin };
 
 export const OBSERVATION_VERSION = 1 as const;
 
@@ -46,26 +28,22 @@ export interface ObservedFrame {
   readonly name?: string;
   readonly id?: string;
   readonly bounds?: Rect;
-  /** Stitched frame alias (e.g. "f1") for observed safe cross-origin OOPIFs. */
   readonly frameAlias?: string;
   readonly omitted?: Extract<OmitReason, "cross_origin" | "unresolved">;
 }
 
 export const FIELD_KINDS = ["text", "password", "email", "number", "tel", "url", "search", "date", "textarea", "contenteditable", "select", "checkbox", "radio", "range", "file", "other"] as const;
 
-/** A form control's state; never the text a person or the page typed. */
+/** Form control state; never carries typed text values. */
 export interface FieldState {
   readonly kind: (typeof FIELD_KINDS)[number];
   readonly filled: boolean;
   readonly required?: boolean;
   readonly checked?: boolean;
-  /** select only: the chosen options' labels (masked like any text). */
   readonly selected?: ReadonlyArray<string>;
-  /** An empty text field's placeholder when it adds to the name (page text, masked like a name). */
   readonly placeholder?: string;
 }
 
-/** Allow-listed tree attributes plus focus, occlusion, and semantic form states. */
 export const ELEMENT_STATES = ["active", "checked", "mixed", "disabled", "expanded", "collapsed", "pressed", "selected", "focused", "pointer", "occluded", "offscreen", "readonly", "required", "invalid", "modal"] as const;
 export type ElementState = (typeof ELEMENT_STATES)[number];
 
@@ -73,19 +51,15 @@ export interface ObservedElement {
   readonly frameId: string;
   readonly backendNodeId: number;
   readonly parentBackendNodeId: number | null;
-  /** ARIA role (computed); "text" for a text run, "generic" when none. */
   readonly role: string;
   readonly name?: string;
-  /** Visible text run of this node (not of its descendants), in DOM order. */
   readonly text?: string;
   readonly href?: string;
   readonly field?: FieldState;
   readonly states?: ReadonlyArray<ElementState>;
-  /** Heading level (1-6). */
   readonly level?: number;
   readonly bounds?: Rect;
   readonly clip?: Rect;
-  /** Stitched OOPIF element ref (e.g. "f1e42"). */
   readonly stitchedRef?: string;
   readonly omitted?: OmitReason;
 }
@@ -95,12 +69,9 @@ export interface Observation {
   readonly ref: AgentTabRef;
   readonly surfaceGeneration: number;
   readonly url: string; readonly title: string; readonly contentType?: "application/pdf";
-  /** An open JavaScript dialog: its type, sequence number and masked message (v1 status.dialog). */
   readonly dialog?: ObservedDialog; readonly recentAlerts?: ReadonlyArray<string>;
   readonly frames: ReadonlyArray<ObservedFrame>;
-  /** The page's scroll offset, which the document-relative element bounds include; absent when it is not known. */
   readonly scroll?: ScrollOffset;
-  /** DOM order (frames in tree order, each frame's elements in document order). */
   readonly elements: ReadonlyArray<ObservedElement>;
   readonly truncated: boolean;
   readonly omitted: { readonly total: number; readonly byReason: Readonly<Partial<Record<OmitReason, number>>> };
@@ -111,19 +82,14 @@ export interface ObservedDialog { readonly seq?: number; readonly type: "alert" 
 
 export interface ObservationLimits {
   readonly maxElements: number;
-  /** All text slots together, counted after masking. */
   readonly maxTextChars: number;
-  /** Frames kept (each carries a URL slot); further frames and their elements count as "cap". */
   readonly maxFrames: number;
-  /** Chosen option labels kept per select. */
   readonly maxSelected: number;
-  /** Per slot: names 1024, text runs 4096, URLs 8192 (v1 ScreenObservations.ts:511-596). */
   readonly maxNameChars: number;
   readonly maxRunChars: number;
   readonly maxUrlChars: number;
 }
 
-/** v1 screen observe caps: 4096 elements, tree <= 128 KB (ScreenObservations.ts:511-596, 619 @916b5ccc1b2). */
 export const DEFAULT_OBSERVATION_LIMITS: ObservationLimits = {
   maxElements: 4096,
   maxFrames: 256,
@@ -135,7 +101,6 @@ export const DEFAULT_OBSERVATION_LIMITS: ObservationLimits = {
 };
 export const TRUNCATION_MARKER = "…[truncated]";
 
-/** What the implementation's walk hands over: raw strings, sensitivity decided per element. */
 export interface ObservationDraft {
   readonly ref: AgentTabRef;
   readonly surfaceGeneration: number;
@@ -144,24 +109,17 @@ export interface ObservationDraft {
   readonly frames: ReadonlyArray<ObservedFrame>;
   readonly scroll?: ScrollOffset;
   readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>;
-  /** Elements the producer did not emit (its own budget): counted as cap, and the observation is truncated. */
   readonly omittedCap?: number;
 }
 
 export interface ObservationMasking {
-  /** Dynamic secrets (v1 maskSecrets over the tab's field values, filled values and cookies). */
   readonly maskDynamic: (text: string) => string;
-  /** P3-V redactText. */
   readonly redactText: (text: string) => string;
   readonly replacement: string;
-  /**
-   * How far past a slot's cap the raw text is kept for masking: at least MASK_LOOKAHEAD and at least the longest form
-   * of any known value (review FAIL on 13dc2f5, P1-1), so a value that starts before a cut is always masked whole.
-   */
+  /** Raw lookahead past a slot cap so secrets starting before the cut are still masked whole. */
   readonly lookahead: number;
 }
 
-/** The longest form dottedPattern matches for value (verbatim, JSON, URL- and form-encoded). */
 export function longestForm(value: string): number {
   let longest = Math.max(value.length, JSON.stringify(value).length);
   for (const encode of [encodeURIComponent, encodeURI, (text: string) => new URLSearchParams({ v: text }).toString().slice(2)])
@@ -169,12 +127,6 @@ export function longestForm(value: string): number {
   return longest;
 }
 
-/**
- * The masking the implementation builds per observe()/logs() call. Field values (current sensitive fields and values
- * GOAT filled) match in every encoded form; cookie values of MIN_SECRET_LENGTH or more match in those forms too
- * (review FAIL on 31aea68, P1-4: a cookie value written URL-encoded in either hex case), and every cookie value as v1
- * masked it (cookieValues.ts).
- */
 export function buildObservationMasking(input: {
   readonly fieldValues: ReadonlyArray<string>;
   readonly cookies: Cookies;
@@ -197,7 +149,7 @@ export type Slot = { readonly get: () => string; readonly set: (value: string) =
 const STATES: ReadonlySet<string> = new Set(ELEMENT_STATES);
 const KINDS: ReadonlySet<string> = new Set(FIELD_KINDS);
 const DIALOG_TYPES: ReadonlySet<string> = new Set(["alert", "confirm", "prompt", "beforeunload"]);
-// Every string outside the masked slots is a closed-set member or a protocol id (review P1-1 on 428fdaf).
+// Every non-masked string field is validated against a closed allowlist or protocol ID pattern.
 const FRAME_ID = /^[0-9A-Za-z._-]{1,64}$/;
 const FRAME_ALIAS = /^f[1-9]\d{0,4}$/;
 export const STITCHED_REF_PATTERN = /^f[1-9]\d{0,4}e[1-9]\d{0,9}$/;
@@ -222,11 +174,7 @@ function validRect(rect: Rect | undefined): Rect | undefined {
     : undefined;
 }
 
-/**
- * Roles the agent may see (review P1-1 on 428fdaf: a page-chosen role string was neither masked nor counted): WAI-ARIA
- * 1.2 roles, the Chromium computed roles for plain text and generic containers, and "text" for a text run. Anything
- * else becomes "generic".
- */
+/** Closed role allowlist (unrecognized page-chosen roles become "generic" so unmasked strings cannot leak). */
 export const ARIA_ROLES: ReadonlySet<string> = new Set([
   "alert", "alertdialog", "application", "article", "banner", "blockquote", "button", "caption", "cell", "checkbox",
   "code", "columnheader", "combobox", "complementary", "contentinfo", "definition", "deletion", "dialog", "directory",
@@ -238,11 +186,9 @@ export const ARIA_ROLES: ReadonlySet<string> = new Set([
   "tablist", "tabpanel", "term", "textbox", "time", "timer", "toolbar", "tooltip", "tree", "treegrid", "treeitem",
   "StaticText", "LineBreak", "text", "iframe", "Iframe", "RootWebArea", "WebArea", "LabelText", "ListMarker", "canvas",
 ]);
-// v1 strips data: payloads to their media type (S/ServerBrowserPage.ts:325-364 @916b5ccc1b2).
 const DATA_URL = /data:([\w.+-]+\/[\w.+-]+)?[^\s"'<>)]*/gi;
 const stripDataUrls = (text: string) => text.replace(DATA_URL, (_, type: string | undefined) => `data:${type ?? ""},…`);
 
-/** The agent's snapshot from a draft: sensitivity, masking, joined re-check, caps (rules 1-4 above). */
 export function finalizeObservation(
   draft: ObservationDraft,
   masking: ObservationMasking,
@@ -257,7 +203,6 @@ export function finalizeObservation(
     byReason.cap = Math.floor(draft.omittedCap);
   }
 
-  // Collections are capped before anything is copied (review FAIL on 13dc2f5, P2-4).
   const cappedFrames = draft.frames.length - Math.min(draft.frames.length, limits.maxFrames);
   if (cappedFrames > 0) {
     truncated = true;
@@ -299,8 +244,6 @@ export function finalizeObservation(
   type Mutable = { -readonly [K in keyof ObservedElement]: ObservedElement[K] };
   const elements: Mutable[] = [];
   for (let index = 0; index < draft.elements.length; index++) {
-    // Past maxElements kept, or past MAX_INSPECTED_FACTOR x maxElements read (rejected ones included), nothing more is
-    // read: the rest are counted at once (review P2-2 on 428fdaf, P2-1 on 0101c9f).
     if (elements.length >= limits.maxElements || index >= limits.maxElements * MAX_INSPECTED_FACTOR) {
       truncated = true;
       byReason.cap = (byReason.cap ?? 0) + (draft.elements.length - index);
@@ -308,7 +251,6 @@ export function finalizeObservation(
     }
     const element = draft.elements[index] as ObservationDraft["elements"][number];
     if (!knownFrames.has(element.frameId) || omittedFrames.has(element.frameId)) {
-      // An element of a frame past maxFrames counts as cap; one of an unknown frame as unresolved.
       count(omittedFrames.has(element.frameId) ? "cross_origin" : cappedFrames > 0 ? "cap" : "unresolved");
       continue;
     }
@@ -330,8 +272,7 @@ export function finalizeObservation(
       elements.push(base);
       continue;
     }
-    // Strict mode (owner decision 2026-11-30, after a history reset until the tab navigates): fields and editable
-    // elements carry no text and no state text; only kind and filled.
+    // Strict mode (after a history reset until navigation): fields/editables omit all text and state text.
     if (options.strict && (element.field !== undefined || element.role === "textbox" || element.role === "searchbox" || element.role === "combobox")) {
       count("strict");
       base.omitted = "strict";
@@ -406,12 +347,7 @@ export function finalizeObservation(
   };
 }
 
-/**
- * Masks every slot (data URLs stripped, dynamic secrets, P3-V rules), runs the joined re-check, then cuts each slot to
- * its own cap and all slots together to totalChars, in output order. Cuts come after masking, so a cut never leaves
- * part of a secret the full text would have masked. Slots past the total budget are emptied (one marker in all, at
- * the cut). Returns whether anything was cut and which slots were emptied.
- */
+// Masks before capping so truncation never leaves an unmasked secret prefix behind.
 export function maskAndCapSlots(
   slots: ReadonlyArray<Slot>,
   masking: ObservationMasking,
@@ -419,8 +355,6 @@ export function maskAndCapSlots(
 ): { readonly cut: boolean; readonly emptied: ReadonlySet<Slot> } {
   const mask = (text: string) => masking.redactText(masking.maskDynamic(text));
   const lookahead = Math.max(MASK_LOOKAHEAD, masking.lookahead);
-  // Bounded work: before masking each slot keeps its cap plus lookahead (a known value that starts before the cap is
-  // still whole), and slots that start past the total budget plus lookahead are emptied unread.
   let cut = false;
   let raw = 0;
   const emptied = new Set<Slot>();
@@ -464,14 +398,9 @@ export function maskAndCapSlots(
 }
 
 const MAX_JOIN_ROUNDS = 8;
-/** Longer than any secret form masking must see whole (dynamic values, P3-V tokens). */
 export const MASK_LOOKAHEAD = 4096;
 
-/**
- * Rule 3's joined re-check. For each separator the masked slots are joined; if masking the joined text changes it,
- * every slot overlapping the window between the common prefix and common suffix is replaced whole, and the check
- * repeats. If it does not settle in MAX_JOIN_ROUNDS rounds every slot is replaced (fail closed).
- */
+/** Re-masks joined slots to catch secrets split across slots; fails closed by replacing all writable slots after MAX_JOIN_ROUNDS. */
 export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string) => string, replacement: string): void {
   const markers = [replacement, "••••••••", "[redacted]"].filter((m) => m.length > 0);
   const splitRe = markers.length > 0 ? new RegExp(markers.map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
@@ -479,7 +408,7 @@ export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string)
     let changed = false;
     for (const separator of ["", " "]) {
       const values = slots.map((slot) => slot.get());
-      // B0: in "" join, insert space after any slot ending with a redaction marker so value-run regexes cannot cascade.
+      // Insert a space after any slot ending with a redaction marker in "" join so value-run regexes cannot cascade.
       const joinedParts: string[] = []; let joinedLength = 0; const starts: number[] = [];
       for (let i = 0; i < values.length; i++) {
         starts.push(joinedLength); const value = values[i] as string; joinedParts.push(value); joinedLength += value.length;
@@ -494,7 +423,7 @@ export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string)
       let start = 0, endJoined = joined.length, endMasked = masked.length;
       while (start < joined.length && start < masked.length && joined[start] === masked[start]) start++;
       while (endJoined > start && endMasked > start && joined[endJoined - 1] === masked[endMasked - 1]) { endJoined--; endMasked--; }
-      // B1: isolate disjoint changed spans via unique unchanged inter-marker anchors (fail closed to [start, endJoined)).
+      // Isolate disjoint changed spans via unique unchanged inter-marker anchors (fail closed to [start, endJoined)).
       const spans: Array<readonly [number, number]> = [];
       const parts = splitRe && endJoined > start ? masked.slice(start, endMasked).split(splitRe) : [];
       if (parts.length > 2) {
@@ -516,11 +445,6 @@ export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string)
   for (const slot of slots) if (!slot.readOnly) slot.set(replacement);
 }
 
-// logs(): what the page printed, failed or could not load, for the agent (v1 logs, C/previewAutomation.ts:504-574 and
-// S/ServerBrowserDiagnostics.ts:37-72 @916b5ccc1b2). Bounded and masked as one stream like observe(): entries carry a
-// sequence number, timestamp, kind and masked text only; no headers or bodies. Network entries keep method, status
-// and the URL without credentials, query values or fragment.
-
 export const LOGS_VERSION = 1 as const;
 
 export const LOG_KINDS = ["console.log", "console.info", "console.warn", "console.error", "console.debug", "exception", "network_failed"] as const;
@@ -539,36 +463,29 @@ export interface Logs {
   readonly version: typeof LOGS_VERSION;
   readonly ref: AgentTabRef;
   readonly entries: ReadonlyArray<LogEntry>;
-  /** The next since value: the highest seq returned, or since when nothing was returned. */
   readonly next: number;
   readonly truncated: boolean;
-  /** dropped: entries the buffer no longer holds (v1 droppedCount); omitted: newer entries not returned yet (call again with next). */
   readonly dropped: number;
   readonly omitted: number;
 }
 
 export interface LogsLimits {
-  /** Entries per call (v1 limit <= 100). */
   readonly maxEntries: number;
   readonly maxTextChars: number;
   readonly maxEntryChars: number;
   readonly maxUrlChars: number;
 }
 
-/** v1: 100 entries per call, 24,000-byte budget, text 2k, URL 2,048. */
 export const DEFAULT_LOGS_LIMITS: LogsLimits = { maxEntries: 100, maxTextChars: 24_000, maxEntryChars: 2048, maxUrlChars: 2048 };
 
-/** How many draft elements finalizeObservation reads per element it may keep. */
 export const MAX_INSPECTED_FACTOR = 4;
 
-/** Entries a tab keeps for logs() (v1: 200 per stream, three streams). */
 export const LOG_BUFFER = 600;
 
 export const HTTP_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"]);
 
-/** A URL without credentials, query values or fragment (v1 S/ServerBrowserDiagnostics.ts:45-72); unparsable -> "". */
+/** Strips credentials, query values, and fragment from a log URL (unparsable or oversized -> ""). */
 export function scrubLogUrl(raw: string, maxChars: number = DEFAULT_LOGS_LIMITS.maxUrlChars): string {
-  // Too long to show anyway: dropped before parsing (review P2-3 on 428fdaf).
   if (raw.length > maxChars) return "";
   try {
     const url = new URL(raw);
@@ -586,14 +503,10 @@ export function scrubLogUrl(raw: string, maxChars: number = DEFAULT_LOGS_LIMITS.
 const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s()<>"'`]+/gi;
 const LINE_COL = /(:\d+){1,2}$/;
 
-/**
- * Every URL inside log text (stack traces, console strings) scrubbed like a network URL: no credentials, query values
- * or fragment (review P1 on a2706b1: presigned signatures in stack URLs); a trailing :line:col is kept. A URL too long
- * to show becomes "[url]".
- */
+/** Scrubs URLs embedded in log/stack text (e.g. presigned query signatures), preserving trailing :line:col when query-free. */
 export function scrubUrlsInText(text: string, maxUrlChars: number = DEFAULT_LOGS_LIMITS.maxUrlChars): string {
   return text.replace(URL_IN_TEXT, (found) => {
-    // :line:col is kept only for a URL without query or fragment: in a query it can be part of a value (review P3).
+    // Only keep :line:col when there is no query/fragment so query values cannot leak.
     const tail = LINE_COL.exec(found)?.[0] ?? "";
     const location = tail && !/[?#]/.test(found.slice(0, -tail.length)) ? tail : "";
     const base = location ? found.slice(0, -location.length) : found;
@@ -602,7 +515,6 @@ export function scrubUrlsInText(text: string, maxUrlChars: number = DEFAULT_LOGS
   });
 }
 
-/** The entries after since (and/or at or after sinceTimestampMs), oldest first, limited, scrubbed, masked as one stream and capped. */
 export function finalizeLogs(
   input: {
     readonly ref: AgentTabRef;
@@ -614,7 +526,6 @@ export function finalizeLogs(
   masking: ObservationMasking,
   limits: LogsLimits = DEFAULT_LOGS_LIMITS,
 ): Logs {
-  // The producer keeps at most LOG_BUFFER entries; anything more is cut here before any work (review P2-2 on 428fdaf).
   const buffer = input.entries.length > LOG_BUFFER ? input.entries.slice(-LOG_BUFFER) : input.entries;
   const fresh = buffer
     .filter((entry) => {
@@ -647,10 +558,8 @@ export function finalizeLogs(
   entries.forEach((entry, index) => textSlots.set(entry, entrySlots[index] as Slot));
   const capped = maskAndCapSlots(slots, masking, limits.maxTextChars);
   const truncated = capped.cut || omitted > 0;
-  // Entries the total budget emptied are left out and counted; they come with the next call.
   const kept = entries.filter((entry) => !capped.emptied.has(textSlots.get(entry) as Slot));
   omitted += entries.length - kept.length;
-  // next is the last entry returned, so entries left out by the limit or the budget come with the next call.
   const last = kept.at(-1);
   return {
     version: LOGS_VERSION,
@@ -658,7 +567,6 @@ export function finalizeLogs(
     entries: kept,
     next: last ? last.seq : input.since,
     truncated,
-    // Entries cut by the input buffer count as dropped too (review P2-2 on 0101c9f).
     dropped: input.dropped + (input.entries.length - buffer.length),
     omitted,
   };
@@ -671,7 +579,6 @@ const slotOf = (holder: Writable, key: string, max: number): Slot => ({
   max,
 });
 
-/** The finished observation's strings in output order, for the delivery session (DeliverySession.ts) to check. */
 export function observationSlots(observation: Observation): Slot[] {
   const root = observation as unknown as Writable;
   const slots: Slot[] = [slotOf(root, "title", Infinity), slotOf(root, "url", Infinity)];
@@ -693,7 +600,6 @@ export function observationSlots(observation: Observation): Slot[] {
   return slots;
 }
 
-/** The finished logs' strings in output order. */
 export function logsSlots(logs: Logs): Slot[] {
   const slots: Slot[] = [];
   for (const entry of logs.entries) {
@@ -703,45 +609,9 @@ export function logsSlots(logs: Logs): Slot[] {
   return slots;
 }
 
-// BD-201: Safe non-sensitive cross-origin OOPIF observation (GOAT 1 BrowserFrameSessionRegistry caps +
-// f<n>e<m> frame stitching) with strict fail-closed exclusion of auth/payment/password-manager/fenced origins.
 export const OOPIF_MIN_EDGE = 10;
 export const OOPIF_MAX_IFRAMES = 100;
 export const OOPIF_MAX_DEPTH = 5;
-
-const SENSITIVE_OOPIF_HOST_LABEL_RE =
-  /^(?:auth|oauth|login|signin|sso|idp|identity|passkey|pay|payment|payments|checkout|billing|pg|card|vault|cert)\./i;
-
-/** Fail-closed origin check: excludes auth, payment, password-manager, CAPTCHA, fenced, and non-HTTP(S) origins. */
-export function isSensitiveOopifOrigin(
-  urlOrOrigin: string,
-  options?: {
-    readonly fencedOrigins?: ReadonlySet<string>;
-    readonly isFencedOrigin?: (origin: string) => boolean;
-  },
-): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(urlOrOrigin);
-  } catch {
-    return true;
-  }
-  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin === "null") return true;
-  if (parsed.username !== "" || parsed.password !== "") return true;
-  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
-  if (!host) return true;
-  if (SENSITIVE_OOPIF_HOST_LABEL_RE.test(host)) return true;
-  if (isSensitiveOriginHost(host)) return true;
-  if (options?.fencedOrigins?.has(parsed.origin)) return true;
-  if (options?.isFencedOrigin) {
-    try {
-      if (options.isFencedOrigin(parsed.origin)) return true;
-    } catch {
-      return true;
-    }
-  }
-  return false;
-}
 
 export function formatStitchedRef(frameIndex: number, backendNodeId: number): string {
   return `f${frameIndex}e${backendNodeId}`;
@@ -758,9 +628,7 @@ export interface OopifTargetDescriptor {
   readonly depth: number;
   readonly name?: string;
   readonly id?: string;
-  /** Its content box in the viewport of the tab (DOM.getBoxModel). */
   readonly bounds?: Rect;
-  /** Tab CSS pixels per CSS pixel inside the frame: CSS transforms on the iframes around it. */
   readonly scale?: { readonly x: number; readonly y: number };
 }
 
@@ -769,23 +637,49 @@ export interface ScrollOffset {
   readonly y: number;
 }
 
+interface FrameRead {
+  readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>;
+  readonly frames?: ReadonlyArray<ObservedFrame>;
+  readonly scroll?: ScrollOffset;
+}
+
 /**
- * Reads the safe cross-origin frames into the draft. Element bounds are DOMSnapshot's: relative to the document, not
- * to what is scrolled into view. A frame's box is in the tab's viewport, so an element of the frame lands in the tab's
- * document at box + the tab's scroll + (element - the frame's own scroll) * the frame's scale.
+ * Leaves the frames inside a child frame that stay closed, and the frames below them, as omissions without content. Sharing
+ * the origin of an ordinary frame does not make its checkout or sign-in page one.
  */
+function withholdFencedSubframes(read: FrameRead, rootId: string, fence: FenceOptions): FrameRead {
+  const parents = new Map((read.frames ?? []).map((frame) => [frame.frameId, frame.parentFrameId]));
+  const isFenced = ({ frameId, url }: ObservedFrame): boolean =>
+    frameId !== rootId && url !== undefined && !/^(?:$|about:(?:blank|srcdoc))/i.test(url) && isSensitiveOopifOrigin(url, fence);
+  const fenced = new Set((read.frames ?? []).filter(isFenced).map((frame) => frame.frameId));
+  if (fenced.size === 0) return read;
+  const isWithheld = (frameId: string): boolean => {
+    let at: string | null | undefined = frameId;
+    for (let hops = 0; at && at !== rootId && hops <= parents.size; hops += 1) {
+      if (fenced.has(at)) return true;
+      at = parents.get(at);
+    }
+    return false;
+  };
+  return {
+    ...read,
+    frames: (read.frames ?? []).map((frame) => (isWithheld(frame.frameId) ? { frameId: frame.frameId, parentFrameId: frame.parentFrameId, omitted: "cross_origin" } : frame)),
+    elements: read.elements.filter((el) => !isWithheld(el.frameId)),
+  };
+}
+
+/** Stitches safe cross-origin OOPIFs into the draft, translating frame-local document bounds into root-document coordinates. */
 export async function collectSafeOopifObservations(input: {
   readonly baseDraft: ObservationDraft;
   readonly send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   readonly attachedTargets: ReadonlyArray<OopifTargetDescriptor>;
   readonly readFrame: (
     target: OopifTargetDescriptor & { readonly origin: string; readonly frameAlias: string },
-  ) => Promise<ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }> | { readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>; readonly frames?: ReadonlyArray<ObservedFrame>; readonly scroll?: ScrollOffset }>;
+  ) => Promise<FrameRead["elements"] | FrameRead>;
   readonly fencedOrigins?: ReadonlySet<string>;
   readonly isFencedOrigin?: (origin: string) => boolean;
   readonly keepAutoAttach?: boolean;
   readonly rootScroll?: ScrollOffset;
-  /** The tab's viewport: elements outside it are marked offscreen. */
   readonly viewport?: { readonly width: number; readonly height: number };
 }): Promise<ObservationDraft> {
   await input.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
@@ -798,6 +692,10 @@ export async function collectSafeOopifObservations(input: {
     }
     const elements: Array<ObservedElement & { readonly sensitive?: boolean }> = [...input.baseDraft.elements];
     let observedCount = 0;
+    const fence = {
+      ...(input.fencedOrigins ? { fencedOrigins: input.fencedOrigins } : {}),
+      ...(input.isFencedOrigin ? { isFencedOrigin: input.isFencedOrigin } : {}),
+    };
 
     for (const target of input.attachedTargets) {
       if (target.type !== "iframe") continue;
@@ -811,10 +709,7 @@ export async function collectSafeOopifObservations(input: {
         !origin ||
         tooSmall ||
         overCap ||
-        isSensitiveOopifOrigin(target.url, {
-          ...(input.fencedOrigins ? { fencedOrigins: input.fencedOrigins } : {}),
-          ...(input.isFencedOrigin ? { isFencedOrigin: input.isFencedOrigin } : {}),
-        });
+        isSensitiveOopifOrigin(target.url, fence);
 
       const ensureOmittedFrame = () => {
         if (!framesById.has(target.frameId)) frameOrder.push(target.frameId);
@@ -838,9 +733,7 @@ export async function collectSafeOopifObservations(input: {
       const frameAlias = `f${frameIndex}`;
       try {
         const readResult = await input.readFrame({ ...target, origin, frameAlias });
-        const childElements = "elements" in readResult ? readResult.elements : readResult;
-        const extraFrames = "elements" in readResult ? readResult.frames : undefined;
-        const scroll = "elements" in readResult ? readResult.scroll : undefined;
+        const { elements: childElements, frames: extraFrames, scroll } = withholdFencedSubframes("elements" in readResult ? readResult : { elements: readResult }, target.frameId, fence);
         observedCount += 1;
         if (!framesById.has(target.frameId)) frameOrder.push(target.frameId);
         framesById.set(target.frameId, {
@@ -885,7 +778,6 @@ export async function collectSafeOopifObservations(input: {
   }
 }
 
-/** Extracts a subtree-scoped observation by root backendNodeId and/or frameId. */
 export function scopeObservation(
   observation: Observation,
   options: { readonly rootBackendNodeId?: number; readonly frameId?: string },
@@ -928,7 +820,6 @@ export interface ObservationDiff {
   readonly lines: ReadonlyArray<string>;
 }
 
-/** Computes a compact element + line-level diff against the tab's previous observation snapshot. */
 export function diffObservations(previous: Observation | null, current: Observation): ObservationDiff {
   if (previous === null) {
     return {

@@ -1,5 +1,3 @@
-// HostClient layer 9: access refusal, connection state changes (reconnect and resubscribe), full sync and deferred remote
-// panel watches. The pure transitions and resets live in @goat2/client connectionLifecycle.ts.
 import { LOST_BEFORE_ANSWER, connectionTransition, detachWatches, failPendingCommands, foldFullSyncFrame, freshThreadSubscriptions, resumeViewsAwaitingMachine, reviseThreadViews, settlePendingWaiters, startCardsSubscription, syncDeferredPanelWatches } from "../connectionLifecycle.ts";
 import { emptyState, emptyThread } from "../hostStore.ts";
 import type { ClientFrame, HostFrame, MachineRef, ProjectCardRequest, ThreadCard } from "@goat2/contracts-rs";
@@ -250,6 +248,7 @@ export abstract class HostClientConnection extends HostClientForge {
     this.pageAnswers.length = 0;
     this.projectPages.reset();
     this.transientPageCards.clear();
+    this.terminalScopes.clear();
     this.cache?.setRefusal?.(reason);
     this.cache?.clear?.();
     this.set({ state: emptyState(), fromCache: false, accessRefused: reason });
@@ -257,7 +256,7 @@ export abstract class HostClientConnection extends HostClientForge {
 
   /** The feeds that follow the connection themselves: onOpen subscribes again, onClosed forgets the subscription. */
   private connectionFeeds(): ReadonlyArray<{ onOpen(): void; onClosed(): void }> {
-    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.threadGroupsFeed, this.groupRollupsFeed, this.hostStatusFeed, this.remoteSettingsFeeds, ...this.joinedFeeds];
+    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetSummaryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.threadGroupsFeed, this.groupRollupsFeed, this.hostStatusFeed, this.remoteSettingsFeeds, ...this.joinedFeeds];
   }
 
   /** Adds a feed whose code loads after the client. It opens, closes and hears frames like the client's own feeds. */

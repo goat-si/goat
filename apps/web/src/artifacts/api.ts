@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 import type { ArtifactPreviewsValue, ArtifactDeletedValue, ArtifactSavedValue, ArtifactRecord, ArtifactRender, ArtifactRenderShell, ArtifactShareAction, ArtifactSharesValue, ArtifactVersionRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
-import { EMPTY_ARTIFACTS_FEED, artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
+import { EMPTY_ARTIFACTS_FEED, artifactsScopeKey, type ArtifactsFeed } from "@goat2/client";
 import type { CommandResult } from "../host/wire.ts";
 import { webT } from "../i18n/index.ts";
 import { forgetDeletedArtifact } from "./offline/deferredCopies.ts";
@@ -79,22 +79,6 @@ export function createArtifact(client: HostClient, input: CreateArtifactInput, c
     ...(input.threadId ? { threadId: input.threadId } : {}),
     ...machineField(input.machine),
   }, clientRequestId).then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, webT("appError.artifactSave")));
-}
-
-export interface PromoteArtifactInput {
-  readonly threadId: string;
-  readonly path: string;
-  readonly title?: string | null;
-  readonly machine?: MachineRef | null;
-}
-
-/** Copies one of the thread's files (workspace, thread or scratch folder) into a new artifact. */
-export function promoteArtifact(client: HostClient, input: PromoteArtifactInput, clientRequestId: string): Promise<ArtifactAnswer<ArtifactWrite>> {
-  return send(client, {
-    type: "artifact_promote", threadId: input.threadId, path: input.path,
-    ...(input.title ? { title: input.title } : {}),
-    ...machineField(input.machine),
-  }, clientRequestId).then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, webT("appError.artifactPageSave")));
 }
 
 /** Makes version latest+1 with the text of 'version'; history is kept. */

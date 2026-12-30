@@ -97,6 +97,16 @@ fn make_signed_webhook_request(
     }
 }
 
+fn read_only_share(thread_id: ThreadId, ttl_seconds: u32) -> GuestShareCreateInput {
+    GuestShareCreateInput {
+        thread_id,
+        scope: GuestShareScope::ThreadReadOnly,
+        ttl_seconds,
+        snapshot_seq: None,
+        label: None,
+    }
+}
+
 #[test]
 fn guest_share_issue_and_verify_happy_paths() {
     let clock = FakeClock::new(1_764_624_000_000);
@@ -133,13 +143,7 @@ fn guest_share_issue_and_verify_happy_paths() {
     assert!(verified_snap.read_only);
 
     let (ro_token, ro_record) = service
-        .issue(GuestShareCreateInput {
-            thread_id: thread_id.clone(),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: 300,
-            snapshot_seq: None,
-            label: None,
-        })
+        .issue(read_only_share(thread_id.clone(), 300))
         .expect("issue read-only share");
 
     let verified_ro = service
@@ -261,13 +265,7 @@ fn guest_share_expiry_and_clock_skew_enforced() {
     let thread_id = ThreadId::from("thr-expiry");
 
     let (token, record) = service
-        .issue(GuestShareCreateInput {
-            thread_id: thread_id.clone(),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: 120,
-            snapshot_seq: None,
-            label: None,
-        })
+        .issue(read_only_share(thread_id.clone(), 120))
         .expect("issue share");
 
     // 1 ms before expiry is valid
@@ -307,35 +305,23 @@ fn guest_share_input_validation_bounds() {
     let service = GuestShareService::with_clock(test_signing_key(0x55), clock.clock_fn());
 
     assert_eq!(
-        service.issue(GuestShareCreateInput {
-            thread_id: ThreadId::from("   "),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: 300,
-            snapshot_seq: None,
-            label: None,
-        }),
+        service.issue(read_only_share(ThreadId::from("   "), 300)),
         Err(ShareLinkError::InvalidThreadId)
     );
 
     assert_eq!(
-        service.issue(GuestShareCreateInput {
-            thread_id: ThreadId::from("thr-1"),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: MIN_SHARE_TTL_SECS - 1,
-            snapshot_seq: None,
-            label: None,
-        }),
+        service.issue(read_only_share(
+            ThreadId::from("thr-1"),
+            MIN_SHARE_TTL_SECS - 1
+        )),
         Err(ShareLinkError::InvalidTtl)
     );
 
     assert_eq!(
-        service.issue(GuestShareCreateInput {
-            thread_id: ThreadId::from("thr-1"),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: MAX_SHARE_TTL_SECS + 1,
-            snapshot_seq: None,
-            label: None,
-        }),
+        service.issue(read_only_share(
+            ThreadId::from("thr-1"),
+            MAX_SHARE_TTL_SECS + 1
+        )),
         Err(ShareLinkError::InvalidTtl)
     );
 
@@ -381,31 +367,13 @@ fn guest_share_revocation_single_idempotent_and_bulk_thread() {
     let thread_b = ThreadId::from("thr-b");
 
     let (tok_a1, rec_a1) = service
-        .issue(GuestShareCreateInput {
-            thread_id: thread_a.clone(),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: 600,
-            snapshot_seq: None,
-            label: None,
-        })
+        .issue(read_only_share(thread_a.clone(), 600))
         .expect("issue a1");
     let (tok_a2, _) = service
-        .issue(GuestShareCreateInput {
-            thread_id: thread_a.clone(),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: 600,
-            snapshot_seq: None,
-            label: None,
-        })
+        .issue(read_only_share(thread_a.clone(), 600))
         .expect("issue a2");
     let (tok_b1, _) = service
-        .issue(GuestShareCreateInput {
-            thread_id: thread_b.clone(),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: 600,
-            snapshot_seq: None,
-            label: None,
-        })
+        .issue(read_only_share(thread_b.clone(), 600))
         .expect("issue b1");
 
     // Revoke unknown id
@@ -448,13 +416,7 @@ fn guest_share_cross_thread_isolation_and_unknown_share_fail_closed() {
     let thread_b = ThreadId::from("thr-b");
 
     let (token, _) = service
-        .issue(GuestShareCreateInput {
-            thread_id: thread_a.clone(),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: 600,
-            snapshot_seq: None,
-            label: None,
-        })
+        .issue(read_only_share(thread_a.clone(), 600))
         .expect("issue for thread_a");
 
     // Cross-thread verification must fail closed
@@ -584,13 +546,7 @@ fn guest_share_debug_and_errors_redact_sensitive_material() {
     let service = GuestShareService::with_clock(key.clone(), clock.clock_fn());
 
     let (token, _) = service
-        .issue(GuestShareCreateInput {
-            thread_id: ThreadId::from("thr-debug"),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: 300,
-            snapshot_seq: None,
-            label: None,
-        })
+        .issue(read_only_share(ThreadId::from("thr-debug"), 300))
         .expect("issue token");
 
     let key_dbg = format!("{key:?}");
@@ -627,13 +583,7 @@ fn guest_share_signing_key_loads_from_secret_store() {
     let thread_id = ThreadId::from("thr-store");
 
     let (tok, _) = svc1
-        .issue(GuestShareCreateInput {
-            thread_id: thread_id.clone(),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: 300,
-            snapshot_seq: None,
-            label: None,
-        })
+        .issue(read_only_share(thread_id.clone(), 300))
         .expect("issue");
     // svc2 shares the persisted key, so signature verification succeeds and fails closed only at
     // registry lookup (`RevokedOrUnknown`) rather than `InvalidSignature`.
@@ -807,19 +757,23 @@ fn webhook_hold_rejects_post_hmac_without_leaking_hold_state_to_unauthenticated_
     );
 }
 
-#[test]
-fn webhook_invalid_signature_rejected_without_poisoning_replay_cache() {
+fn signed_gateway(id: &str, key: &[u8]) -> (FakeClock, WebhookIngressGateway, WebhookSecret) {
     let clock = FakeClock::new(1_764_624_000_000);
     let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
-    let secret = WebhookSecret::new(b"real_webhook_secret").expect("secret");
-    let wrong_secret = WebhookSecret::new(b"wrong_webhook_secret").expect("wrong secret");
-
+    let secret = WebhookSecret::new(key).expect("secret");
     gateway
         .register_endpoint(WebhookEndpoint::new(
-            default_webhook_config("wh-sig"),
+            default_webhook_config(id),
             secret.clone(),
         ))
         .expect("register");
+    (clock, gateway, secret)
+}
+
+#[test]
+fn webhook_invalid_signature_rejected_without_poisoning_replay_cache() {
+    let (_, gateway, secret) = signed_gateway("wh-sig", b"real_webhook_secret");
+    let wrong_secret = WebhookSecret::new(b"wrong_webhook_secret").expect("wrong secret");
 
     let ts = "1764624000";
     let body = br#"{"id":1}"#;
@@ -888,15 +842,7 @@ fn webhook_invalid_signature_rejected_without_poisoning_replay_cache() {
 
 #[test]
 fn webhook_missing_signature_rejected() {
-    let clock = FakeClock::new(1_764_624_000_000);
-    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
-    let secret = WebhookSecret::new(b"sig_required_secret").expect("secret");
-    gateway
-        .register_endpoint(WebhookEndpoint::new(
-            default_webhook_config("wh-missing-sig"),
-            secret,
-        ))
-        .expect("register");
+    let (_, gateway, _) = signed_gateway("wh-missing-sig", b"sig_required_secret");
 
     let mut headers = BTreeMap::new();
     headers.insert("X-Webhook-Timestamp".to_owned(), "1764624000".to_owned());
@@ -936,15 +882,7 @@ fn webhook_missing_signature_rejected() {
 
 #[test]
 fn webhook_replay_window_timestamp_checks() {
-    let clock = FakeClock::new(1_764_624_000_000); // 1764624000 secs
-    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
-    let secret = WebhookSecret::new(b"ts_window_secret").expect("secret");
-    gateway
-        .register_endpoint(WebhookEndpoint::new(
-            default_webhook_config("wh-ts"),
-            secret.clone(),
-        ))
-        .expect("register");
+    let (_, gateway, secret) = signed_gateway("wh-ts", b"ts_window_secret");
 
     let now_secs = 1_764_624_000_i64;
     let body = b"{}";
@@ -1017,15 +955,7 @@ fn webhook_replay_window_timestamp_checks() {
 
 #[test]
 fn webhook_replay_deduplication_by_delivery_id_and_fallback_digest() {
-    let clock = FakeClock::new(1_764_624_000_000);
-    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
-    let secret = WebhookSecret::new(b"replay_dedup_secret").expect("secret");
-    gateway
-        .register_endpoint(WebhookEndpoint::new(
-            default_webhook_config("wh-replay"),
-            secret.clone(),
-        ))
-        .expect("register");
+    let (clock, gateway, secret) = signed_gateway("wh-replay", b"replay_dedup_secret");
 
     let ts1 = "1764624000";
     let body = br#"{"action":"opened"}"#;
@@ -1612,15 +1542,7 @@ fn webhook_unsigned_timestamp_mode_blocks_mutated_timestamp_replay() {
 
 #[test]
 fn webhook_delivery_id_bounds_enforced_pre_hmac() {
-    let clock = FakeClock::new(1_764_624_000_000);
-    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
-    let secret = WebhookSecret::new(b"dlv_bounds_secret").expect("secret");
-    gateway
-        .register_endpoint(WebhookEndpoint::new(
-            default_webhook_config("wh-dlv"),
-            secret.clone(),
-        ))
-        .expect("register");
+    let (_, gateway, secret) = signed_gateway("wh-dlv", b"dlv_bounds_secret");
 
     let oversized = "a".repeat(MAX_DELIVERY_ID_LEN + 1);
     let req_long =
@@ -1645,15 +1567,7 @@ fn webhook_delivery_id_bounds_enforced_pre_hmac() {
 
 #[test]
 fn webhook_replay_cache_capacity_fails_closed_without_evicting_live_entries() {
-    let clock = FakeClock::new(1_764_624_000_000);
-    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
-    let secret = WebhookSecret::new(b"replay_cap_secret").expect("secret");
-    gateway
-        .register_endpoint(WebhookEndpoint::new(
-            default_webhook_config("wh-cap"),
-            secret.clone(),
-        ))
-        .expect("register");
+    let (clock, gateway, secret) = signed_gateway("wh-cap", b"replay_cap_secret");
     gateway.set_max_replay_entries_for_test("wh-cap", 2);
 
     let ts = "1764624000";
@@ -2402,13 +2316,7 @@ fn gateway_store_enables_full_sync_secure_delete_and_preserves_memory_on_storage
     let share_svc = GuestShareService::with_store(key, clock.clock_fn(), Arc::clone(&store))
         .expect("share service");
     let (tok, _) = share_svc
-        .issue(GuestShareCreateInput {
-            thread_id: thread_id.clone(),
-            scope: GuestShareScope::ThreadReadOnly,
-            ttl_seconds: 600,
-            snapshot_seq: None,
-            label: None,
-        })
+        .issue(read_only_share(thread_id.clone(), 600))
         .expect("issue");
 
     let gw = WebhookIngressGateway::with_store(clock.clock_fn(), Arc::clone(&store))

@@ -5,10 +5,18 @@
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import type { FleetFeed } from "@goat2/client";
 
-export function knowLocalNode(client: { watchFleet: (cb: (feed: FleetFeed) => void) => () => void }, nodeId: string): void {
+export function knowLocalNode(
+  client: {
+    watchFleet: (cb: (feed: FleetFeed) => void) => () => void;
+    watchFleetSummary?: (cb: (feed: FleetFeed) => void) => () => void;
+  },
+  nodeId: string,
+): void {
   const snapshot = { localNodeId: nodeId, machines: [{ status: { machine: { nodeId, name: "This machine" }, state: "online", version: "0.0.0+test" } }] } as unknown as FleetSnapshot;
-  client.watchFleet = (cb) => {
+  const watch = (cb: (feed: FleetFeed) => void) => {
     cb({ snapshot, unavailable: null });
     return () => {};
   };
+  client.watchFleet = watch;
+  client.watchFleetSummary = watch;
 }

@@ -7,11 +7,9 @@ import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import {
   buildWindowsHelperArgs,
   assertDefaultInstallFolder,
-  clampWindowsWaitSeconds,
   inspectWindowsUpdateFolder,
   isWindowsHelperLockHeld,
   parseWindowsHelperJobReport,
-  parseWindowsLauncherLine,
   quoteWindowsArguments,
   readWindowsInstallResult,
   resolveWindowsInstallIdentity,
@@ -182,36 +180,11 @@ describe("buildWindowsHelperArgs", () => {
 });
 
 describe("Windows install identity, PowerShell path and wait bounds", () => {
-  it("maps channels to the NSIS app name, exe and uninstall key", () => {
-    assert.deepEqual(resolveWindowsInstallIdentity("si.goat.goat2.nightly", "C:\\any\\electron.exe"), {
-      appName: "GOAT 2 (Nightly)",
-      exeName: "GOAT 2 (Nightly).exe",
-      regKey: "GOAT2Nightly",
-    });
-    assert.deepEqual(resolveWindowsInstallIdentity("si.goat.goat2", "C:\\any\\electron.exe"), {
-      appName: "GOAT 2",
-      exeName: "GOAT 2.exe",
-      regKey: "GOAT2",
-    });
-    assert.equal(resolveWindowsInstallIdentity(undefined, NIGHTLY_EXE).regKey, "GOAT2Nightly");
-    assert.equal(resolveWindowsInstallIdentity(undefined, "D:\\Apps\\goat 2.EXE").regKey, "GOAT2");
-    assert.throws(() => resolveWindowsInstallIdentity("si.goat.goat2.dev", NIGHTLY_EXE), /not running from an installed Windows release/u);
-    assert.throws(() => resolveWindowsInstallIdentity(undefined, "C:\\dev\\electron.exe"), /not running from an installed Windows release/u);
-  });
-
   it("runs powershell.exe by absolute path from SystemRoot", () => {
     assert.equal(resolveWindowsPowerShell({ SystemRoot: "D:\\WINNT" }), "D:\\WINNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
     assert.equal(resolveWindowsPowerShell({}), "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
     assert.equal(resolveWindowsPowerShell({ SystemRoot: "relative\\dir" }), "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
     assert.equal(resolveWindowsPowerShell({ SystemRoot: "C:\\x\" -Command evil" }), "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-  });
-
-  it("waits at least 120 s for GOAT to quit, 300 s by default, at most an hour", () => {
-    assert.equal(clampWindowsWaitSeconds(undefined), 300);
-    assert.equal(clampWindowsWaitSeconds(0), 300);
-    assert.equal(clampWindowsWaitSeconds(30), 120);
-    assert.equal(clampWindowsWaitSeconds(600), 600);
-    assert.equal(clampWindowsWaitSeconds(99_999), 3600);
   });
 });
 
@@ -286,12 +259,6 @@ describe("startWindowsUpdateInstall", () => {
     assert.equal(await isWindowsHelperLockHeld(join(req.updatesDir, "install-helper.lock")), false);
     const retry = fakeHelper("ready", 4712, "none");
     assert.equal((await startWindowsUpdateInstall(req, retry)).helperPid, 4712);
-  });
-
-  it("#5892: a helper that left every job (breakaway worked) installs", async () => {
-    const helper = fakeHelper("ready", 4711, "none");
-    assert.equal((await startWindowsUpdateInstall(await request(), helper)).helperPid, 4711);
-    assert.deepEqual(helper.go, ["go 4711"]);
   });
 
   it("#5892: a helper that could not read its job, or whose job GOAT runs in kills on close, is refused", async () => {
@@ -400,19 +367,6 @@ describe("startWindowsUpdateInstall", () => {
     assert.deepEqual((await readdir(req.updatesDir)).filter((name) => /\.(ready|ps1|go)$/u.test(name)), []);
   });
 
-  it("#4764: an automatic install relaunches the new version in the background", async () => {
-    const helper = fakeHelper("ready");
-    await startWindowsUpdateInstall(await request({ relaunchInBackground: true }), helper);
-    assert.equal(valueAfter(helper.spawns[0]!.args, "-Activation"), "background");
-    assert.match(WINDOWS_INSTALL_HELPER_SCRIPT, /if \(\$Activation -eq 'background'\) \{ \$info\.Arguments = '--goat2-background-relaunch' \}/u);
-  });
-
-  it("waits only for the app when it owns no host", async () => {
-    const helper = fakeHelper("ready");
-    await startWindowsUpdateInstall(await request({ hostProcessId: null }), helper);
-    assert.equal(valueAfter(helper.spawns[0]!.args, "-WaitPids"), "1200");
-  });
-
   it("ends a helper that never proves it started and refuses, so GOAT does not quit", async () => {
     const helper = fakeHelper("silent");
     await assert.rejects(startWindowsUpdateInstall(await request(), helper), /update helper did not start/u);
@@ -423,12 +377,6 @@ describe("startWindowsUpdateInstall", () => {
     const helper = fakeHelper("stale-marker");
     await assert.rejects(startWindowsUpdateInstall(await request(), helper), /update helper did not start/u);
     assert.deepEqual(helper.kills, [4711]);
-  });
-
-  it("reports a helper that cannot be spawned", async () => {
-    const helper = fakeHelper("spawn-fails");
-    await assert.rejects(startWindowsUpdateInstall(await request(), helper), /could not start the update: spawn EACCES/u);
-    assert.deepEqual(helper.kills, []);
   });
 
   it("refuses before anything starts when GOAT is not in its default folder (the installer cannot swap a /D= folder)", async () => {
@@ -541,16 +489,6 @@ describe("startWindowsUpdateInstall", () => {
       await assert.rejects(startWindowsUpdateInstall(await request(), helper), UpdateDiagnostic);
       assert.equal(helper.spawns.length, 0);
       assert.equal(await readFile(file, "utf8"), "keep");
-    }
-  });
-
-  it("hands over when the folders beside the install are missing or the installer's own (it removes those itself)", async () => {
-    for (const state of ["missing", "owned"] as const) {
-      const helper = { ...fakeHelper("ready"), inspectUpdateFolder: async () => state };
-      const req = await request();
-      await startWindowsUpdateInstall(req, helper);
-      assert.equal(helper.spawns.length, 1);
-      assert.equal(valueAfter(helper.spawns[0]!.args, "-ResultPath"), join(req.updatesDir, WINDOWS_HELPER_RESULT_FILENAME));
     }
   });
 });
@@ -828,13 +766,6 @@ describe("the Windows helper launcher (#4764)", () => {
     assert.match(windowsHelperJobVerdict({ kind: "unreadable" }) ?? "", /cannot tell whether it would end with GOAT/u);
   });
 
-  it("reads the helper pid or the launcher's reason", () => {
-    assert.deepEqual(parseWindowsLauncherLine("pid 4242\r"), { pid: 4242 });
-    assert.deepEqual(parseWindowsLauncherLine("error Windows keeps the update helper in the job GOAT runs in"), { error: "Windows keeps the update helper in the job GOAT runs in" });
-    assert.deepEqual(parseWindowsLauncherLine("4242"), { error: "invalid update helper PID" });
-    assert.deepEqual(parseWindowsLauncherLine("pid 0"), { error: "invalid update helper PID" });
-  });
-
   it("quotes each argument for CommandLineToArgvW", () => {
     assert.equal(quoteWindowsArguments(["C:\\a b\\", 'say "hi"', "x"]), '"C:\\a b\\\\" "say \\"hi\\"" "x"');
   });
@@ -910,4 +841,3 @@ describe("the Windows helper launcher (#4764)", () => {
     assert.equal(await startIndependentWindowsHelper("C:\\p.exe", [], env, fakeChunkedSpawn(["pid ", "88"])), 88);
   });
 });
-

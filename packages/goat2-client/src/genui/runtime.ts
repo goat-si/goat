@@ -1,4 +1,3 @@
-// Pure Zone-A deterministic state engine, 5-binding evaluator, and 8-intent resolver for GenUI Interactive Cards.
 import type {
   GenUiCardSpec,
   GenUiComputedOp,
@@ -165,7 +164,6 @@ export function createGenUiCardState(spec: GenUiCardSpec): GenUiCardState {
   return { values, dismissed: false };
 }
 
-/** Pure state reducer for local GenUI card interactions. */
 export function reduceGenUiCardState(
   spec: GenUiCardSpec,
   state: GenUiCardState,
@@ -197,7 +195,6 @@ export function evaluateGenUiBindings(
   const textOverrides = new Map<string, string>();
   const bindings = spec.bindings ?? [];
 
-  // Pass 1: value defaults & node->key map
   for (const binding of bindings) {
     if (binding.kind === "value") {
       valueKeyByNodeId.set(binding.nodeId, binding.stateKey);
@@ -207,7 +204,7 @@ export function evaluateGenUiBindings(
     }
   }
 
-  // Pass 2: single-pass computed derivations (cycle-free by construction)
+  // Single-pass computed derivations (cycle-free by construction)
   for (const binding of bindings) {
     if (binding.kind === "computed" && isValidGenUiIdentifier(binding.targetKey)) {
       const sources = binding.sourceKeys.map((k) => ownStateValue(values, k));
@@ -215,7 +212,6 @@ export function evaluateGenUiBindings(
     }
   }
 
-  // Pass 3: visibility, disabled, and plain-text template overrides
   for (const binding of bindings) {
     if (binding.kind === "visibility") {
       const visible = evalCondition(binding.op, ownStateValue(values, binding.stateKey), binding.compareTo);

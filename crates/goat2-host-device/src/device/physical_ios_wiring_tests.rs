@@ -630,10 +630,133 @@ impl Fixture {
             .await
             .unwrap()
     }
+    async fn get(&self, url: &str, token: &str) -> reqwest::Response {
+        self.client
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn configure(&self, body: Value) -> reqwest::Response {
+        self.post(&format!("{}/api/device/configure", self.base), UI, body)
+            .await
+    }
+
+    async fn operator_control(&self, udid: &str, allow: bool) -> reqwest::Response {
+        self.post(
+            &format!("{}/api/device/physical-ios/{udid}/control-mode", self.base),
+            UI,
+            json!({"allowControl": allow}),
+        )
+        .await
+    }
+
+    async fn media_ticket(&self) -> Value {
+        self.client
+            .post(format!("{}/api/device-hub/ticket", self.base))
+            .bearer_auth(UI)
+            .header("Origin", "goat2://app")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    async fn enable_agent(&self, project: &str) -> String {
+        enable_device_support(&self.service, true).await;
+        self.service
+            .issue_physical_ios_agent_token(Some(project))
+            .unwrap()
+    }
+
+    async fn open_phone(&self, thread: &str) {
+        self.service
+            .open(super::DeviceOpenInput {
+                host_id: Some("local".into()),
+                thread_id: thread.into(),
+                device_id: UDID.into(),
+                platform: super::DevicePlatform::Ios,
+                boot: None,
+            })
+            .await
+            .expect("open physical iOS session");
+    }
+
+    async fn agent_target(
+        &self,
+        thread: &str,
+    ) -> Result<super::AgentDeviceTargetInfo, super::DeviceError> {
+        self.service
+            .agent_target(thread, "local", UDID, super::DevicePlatform::Ios, None)
+            .await
+    }
+
+    fn sidecar_stops(&self) -> usize {
+        self.backend
+            .calls()
+            .iter()
+            .filter(|c| **c == BackendCall::StopSidecar)
+            .count()
+    }
+
+    #[track_caller]
+    fn assert_no_input(&self) {
+        assert!(
+            !self
+                .backend
+                .calls()
+                .iter()
+                .any(|c| matches!(c, BackendCall::SendInput { .. }))
+        );
+    }
+
+    async fn restart(&self) -> Arc<DeviceService> {
+        let data_dir = self._dir.path().to_path_buf();
+        let backend = self.backend.clone();
+        self.service.shutdown_all().await;
+        let factory: PhysicalIosFactory =
+            Arc::new(move || Ok(Arc::new(PhysicalIosService::new(backend.clone()))));
+        let restarted = DeviceService::with_host_and_physical_ios(
+            data_dir,
+            UI.into(),
+            FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]),
+            DeviceIdleConfig::default(),
+            factory,
+        );
+        enable_device_support(&restarted, true).await;
+        restarted
+    }
+
     async fn finish(self) {
         self.service.shutdown_all().await;
         self.server.abort();
     }
+}
+
+fn config_argument(target: &super::AgentDeviceTargetInfo) -> &str {
+    let idx = target
+        .target_args
+        .iter()
+        .position(|a| a == "--config")
+        .expect("--config flag present");
+    &target.target_args[idx + 1]
+}
+
+fn read_agent_config(target: &super::AgentDeviceTargetInfo) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(config_argument(target)).unwrap()).unwrap()
+}
+
+fn wait_auth_reason(state: &super::DeviceServiceState) -> Option<&str> {
+    state
+        .devices
+        .iter()
+        .find(|d| d.id == UDID)
+        .and_then(|d| d.wait_auth.as_ref())
+        .map(|w| w.reason.as_str())
 }
 
 async fn expect_code(response: reqwest::Response, status: StatusCode, code: &str) {
@@ -669,12 +792,8 @@ async fn physical_ios_wiring_authentication_and_zero_eager_initialization() {
     );
     assert_eq!(response.headers()["x-content-type-options"], "nosniff");
     assert_eq!(
-        f.client
-            .get(format!("{}/api/device/state", f.base))
-            .bearer_auth(UI)
-            .send()
+        f.get(&format!("{}/api/device/state", f.base), UI)
             .await
-            .unwrap()
             .status(),
         StatusCode::OK
     );
@@ -689,7 +808,7 @@ async fn physical_ios_wiring_authentication_and_zero_eager_initialization() {
         StatusCode::OK
     );
     expect_code(
-        f.client.get(&devices).bearer_auth(UI).send().await.unwrap(),
+        f.get(&devices, UI).await,
         StatusCode::SERVICE_UNAVAILABLE,
         "sidecar_unavailable",
     )
@@ -727,11 +846,7 @@ async fn physical_ios_wiring_authentication_and_zero_eager_initialization() {
 #[tokio::test]
 async fn physical_ios_wiring_agent_access_control_and_project_revocation() {
     let f = Fixture::read_only(UI).await;
-    enable_device_support(&f.service, true).await;
-    let agent = f
-        .service
-        .issue_physical_ios_agent_token(Some("proj-a"))
-        .unwrap();
+    let agent = f.enable_agent("proj-a").await;
     assert_eq!(agent.len(), 64);
     assert_ne!(agent, UI);
     assert_eq!(
@@ -741,16 +856,7 @@ async fn physical_ios_wiring_agent_access_control_and_project_revocation() {
             .unwrap()
     );
     let devices = format!("{}/api/device/physical-ios/devices", f.base);
-    assert_eq!(
-        f.client
-            .get(&devices)
-            .bearer_auth(&agent)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
+    assert_eq!(f.get(&devices, &agent).await.status(), StatusCode::OK);
     let observe = json!({"includeImage":false,"includeGrid":false,"includeOcr":false,"includeAx":false,"axIncludeFrames":false});
     assert_eq!(
         f.post(&f.physical("observe"), &agent, observe)
@@ -777,13 +883,7 @@ async fn physical_ios_wiring_agent_access_control_and_project_revocation() {
         .await;
     }
     assert_eq!(
-        f.post(
-            &f.physical("control-mode"),
-            UI,
-            json!({"allowControl":true})
-        )
-        .await
-        .status(),
+        f.operator_control(UDID, true).await.status(),
         StatusCode::OK
     );
     assert_eq!(
@@ -807,23 +907,13 @@ async fn physical_ios_wiring_agent_access_control_and_project_revocation() {
         StatusCode::OK
     );
     assert_eq!(
-        f.post(
-            &format!("{}/api/device/configure", f.base),
-            UI,
-            json!({"projectAgentAccess":{"proj-a":false}})
-        )
-        .await
-        .status(),
+        f.configure(json!({"projectAgentAccess":{"proj-a":false}}))
+            .await
+            .status(),
         StatusCode::OK
     );
     assert_eq!(
-        f.client
-            .get(&devices)
-            .bearer_auth(&agent)
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        f.get(&devices, &agent).await.status(),
         StatusCode::UNAUTHORIZED
     );
     f.finish().await;
@@ -833,17 +923,7 @@ async fn physical_ios_wiring_agent_access_control_and_project_revocation() {
 async fn physical_ios_wiring_shared_ticket_permissions_and_stream_revocation() {
     let f = Fixture::new(UI).await;
     enable_device_support(&f.service, true).await;
-    let ticket: Value = f
-        .client
-        .post(format!("{}/api/device-hub/ticket", f.base))
-        .bearer_auth(UI)
-        .header("Origin", "goat2://app")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let ticket = f.media_ticket().await;
     let ticket = ticket["ticket"].as_str().unwrap();
     let screenshot = format!("{}?wsTicket={ticket}", f.physical("screenshot"));
     let response = f.client.get(&screenshot).send().await.unwrap();
@@ -851,13 +931,7 @@ async fn physical_ios_wiring_shared_ticket_permissions_and_stream_revocation() {
     assert_eq!(response.headers()["content-type"], "image/png");
     assert_eq!(&response.bytes().await.unwrap()[..8], b"\x89PNG\r\n\x1a\n");
     assert_eq!(
-        f.client
-            .get(&screenshot)
-            .bearer_auth("invalid")
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        f.get(&screenshot, "invalid").await.status(),
         StatusCode::UNAUTHORIZED
     );
     for action in ["resume", "control-mode", "act"] {
@@ -909,13 +983,7 @@ async fn physical_ios_wiring_shared_ticket_permissions_and_stream_revocation() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        f.post(
-            &format!("{}/api/device/configure", f.base),
-            UI,
-            json!({"enabled":false})
-        )
-        .await
-        .status(),
+        f.configure(json!({"enabled":false})).await.status(),
         StatusCode::OK
     );
     let closed = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
@@ -936,73 +1004,29 @@ async fn physical_ios_wiring_lifecycle_generations_and_shutdown() {
     let f = Fixture::new(UI).await;
     enable_device_support(&f.service, false).await;
     let devices = format!("{}/api/device/physical-ios/devices", f.base);
-    assert_eq!(
-        f.client
-            .get(&devices)
-            .bearer_auth(UI)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
+    assert_eq!(f.get(&devices, UI).await.status(), StatusCode::OK);
     assert_eq!(f.factory_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
-        f.post(
-            &format!("{}/api/device/configure", f.base),
-            UI,
-            json!({"enabled":false})
-        )
-        .await
-        .status(),
+        f.configure(json!({"enabled":false})).await.status(),
         StatusCode::OK
     );
-    assert_eq!(
-        f.backend
-            .calls()
-            .iter()
-            .filter(|c| **c == BackendCall::StopSidecar)
-            .count(),
-        1
-    );
+    assert_eq!(f.sidecar_stops(), 1);
     expect_code(
-        f.client.get(&devices).bearer_auth(UI).send().await.unwrap(),
+        f.get(&devices, UI).await,
         StatusCode::SERVICE_UNAVAILABLE,
         "sidecar_unavailable",
     )
     .await;
     assert_eq!(
-        f.post(
-            &format!("{}/api/device/configure", f.base),
-            UI,
-            json!({"enabled":true})
-        )
-        .await
-        .status(),
+        f.configure(json!({"enabled":true})).await.status(),
         StatusCode::OK
     );
-    assert_eq!(
-        f.client
-            .get(&devices)
-            .bearer_auth(UI)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
+    assert_eq!(f.get(&devices, UI).await.status(), StatusCode::OK);
     assert_eq!(f.factory_calls.load(Ordering::SeqCst), 2);
     f.service.shutdown_all().await;
-    assert_eq!(
-        f.backend
-            .calls()
-            .iter()
-            .filter(|c| **c == BackendCall::StopSidecar)
-            .count(),
-        2
-    );
+    assert_eq!(f.sidecar_stops(), 2);
     expect_code(
-        f.client.get(&devices).bearer_auth(UI).send().await.unwrap(),
+        f.get(&devices, UI).await,
         StatusCode::SERVICE_UNAVAILABLE,
         "sidecar_unavailable",
     )
@@ -1016,20 +1040,11 @@ async fn physical_ios_wiring_lists_devices_and_rejects_simulator_operations() {
     let f = Fixture::new(UI).await;
     enable_device_support(&f.service, false).await;
     let response = f
-        .client
-        .get(format!("{}/api/device/physical-ios/devices", f.base))
-        .bearer_auth(UI)
-        .send()
-        .await
-        .unwrap();
+        .get(&format!("{}/api/device/physical-ios/devices", f.base), UI)
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
     for response in [
-        f.client
-            .get(format!("{}/api/device/state", f.base))
-            .bearer_auth(UI)
-            .send()
-            .await
-            .unwrap(),
+        f.get(&format!("{}/api/device/state", f.base), UI).await,
         f.post(&format!("{}/api/device/list", f.base), UI, json!({}))
             .await,
     ] {
@@ -1070,11 +1085,7 @@ async fn physical_ios_wiring_lists_devices_and_rejects_simulator_operations() {
 #[tokio::test]
 async fn physical_ios_wiring_wifi_pairing_validates_lan_and_persists_host() {
     let f = Fixture::new(UI).await;
-    enable_device_support(&f.service, true).await;
-    let agent = f
-        .service
-        .issue_physical_ios_agent_token(Some("proj-a"))
-        .unwrap();
+    let agent = f.enable_agent("proj-a").await;
     assert_eq!(
         f.post(
             &f.physical("pair-wifi"),
@@ -1090,12 +1101,11 @@ async fn physical_ios_wiring_wifi_pairing_validates_lan_and_persists_host() {
         wifi_host: Some("192.168.1.42".into())
     }));
     let response: Value = f
-        .client
-        .get(format!("{}/api/device/physical-ios/devices", f.base))
-        .bearer_auth(&agent)
-        .send()
+        .get(
+            &format!("{}/api/device/physical-ios/devices", f.base),
+            &agent,
+        )
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -1130,13 +1140,7 @@ async fn physical_ios_wiring_lists_without_simulator_availability() {
             .available
     );
     let f = Fixture::with_host(UI, host).await;
-    let configured = f
-        .post(
-            &format!("{}/api/device/configure", f.base),
-            UI,
-            json!({"enabled": true}),
-        )
-        .await;
+    let configured = f.configure(json!({"enabled": true})).await;
     assert_eq!(configured.status(), StatusCode::OK);
     assert!(f.service.is_enabled_and_active());
     let response = f
@@ -1304,17 +1308,7 @@ async fn physical_ios_agent_token_route_and_inflight_revocation() {
     )
     .await;
     assert_eq!(f.factory_calls.load(Ordering::SeqCst), calls_disabled_agent);
-    let ticket: Value = f
-        .client
-        .post(format!("{}/api/device-hub/ticket", f.base))
-        .bearer_auth(UI)
-        .header("Origin", "goat2://app")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let ticket = f.media_ticket().await;
     let ticket = ticket["ticket"].as_str().unwrap();
     expect_code(
         f.client
@@ -1345,13 +1339,7 @@ async fn physical_ios_agent_token_route_and_inflight_revocation() {
     )
     .await;
     assert_eq!(
-        f.post(
-            &f.physical("control-mode"),
-            UI,
-            json!({"allowControl":true})
-        )
-        .await
-        .status(),
+        f.operator_control(UDID, true).await.status(),
         StatusCode::OK
     );
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -1377,13 +1365,9 @@ async fn physical_ios_agent_token_route_and_inflight_revocation() {
         .await
         .unwrap();
     assert_eq!(
-        f.post(
-            &format!("{}/api/device/configure", f.base),
-            UI,
-            json!({"projectAgentAccess":{"proj-a":false}})
-        )
-        .await
-        .status(),
+        f.configure(json!({"projectAgentAccess":{"proj-a":false}}))
+            .await
+            .status(),
         StatusCode::OK
     );
     release.notify_one();
@@ -1393,12 +1377,7 @@ async fn physical_ios_agent_token_route_and_inflight_revocation() {
         "unauthorized",
     )
     .await;
-    assert!(
-        !f.backend
-            .calls()
-            .iter()
-            .any(|c| matches!(c, BackendCall::SendInput { .. }))
-    );
+    f.assert_no_input();
     // Revoking agent access must ALSO fence the sidecar with revoke_control(udid, epoch > 0).
     assert!(
         f.backend
@@ -1435,12 +1414,7 @@ async fn physical_ios_agent_token_route_and_inflight_revocation() {
         .unwrap_err();
     assert_eq!(stale_lease_err, PhysicalIosError::Unauthorized);
     assert!(phys.acquire_control_lock(UDID, "operator", 10).is_ok());
-    assert!(
-        !f.backend
-            .calls()
-            .iter()
-            .any(|c| matches!(c, BackendCall::SendInput { .. }))
-    );
+    f.assert_no_input();
     expect_code(
         f.post(&f.physical("control-lock"), &token, json!({"ttlSecs":10}))
             .await,
@@ -1457,13 +1431,7 @@ async fn physical_ios_old_generation_cannot_record_devices() {
     enable_device_support(&f.service, true).await;
     let old = f.service.resolve_physical_ios().unwrap();
     assert_eq!(
-        f.post(
-            &format!("{}/api/device/configure", f.base),
-            UI,
-            json!({"enabled":false})
-        )
-        .await
-        .status(),
+        f.configure(json!({"enabled":false})).await.status(),
         StatusCode::OK
     );
     enable_device_support(&f.service, true).await;
@@ -1732,7 +1700,7 @@ async fn physical_ios_discovery_503_names_the_usbmuxd_step_only_when_known() {
     f.backend.state.lock().unwrap().list_devices_error = Some(PhysicalIosError::NeedsSetup(
         PhysicalIosRecovery::UsbmuxdUnreachable,
     ));
-    let response = f.client.get(&devices).bearer_auth(UI).send().await.unwrap();
+    let response = f.get(&devices, UI).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(
         response.headers()["cache-control"]
@@ -1766,7 +1734,7 @@ async fn physical_ios_discovery_503_names_the_usbmuxd_step_only_when_known() {
         Some(PhysicalIosError::SidecarUnavailable(
             "usbmuxd socket /var/run/usbmuxd is unavailable".into(),
         ));
-    let response = f.client.get(&devices).bearer_auth(UI).send().await.unwrap();
+    let response = f.get(&devices, UI).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["code"], "sidecar_unavailable");
@@ -1896,28 +1864,14 @@ async fn device_service_routes_physical_ios_open_screenshot_and_sensitive_policy
     assert!(!phys.block_sensitive_apps());
 
     // HTTP POST /api/device/configure accepts, persists, emits, and forwards blockSensitiveApps.
-    let res = f
-        .client
-        .post(format!("{}/api/device/configure", f.base))
-        .bearer_auth(UI)
-        .json(&json!({"blockSensitiveApps": true}))
-        .send()
-        .await
-        .unwrap();
+    let res = f.configure(json!({"blockSensitiveApps": true})).await;
     assert_eq!(res.status(), StatusCode::OK);
     let body: Value = res.json().await.unwrap();
     assert_eq!(body["blockSensitiveApps"], true);
     assert!(f.service.block_sensitive_apps());
     assert!(phys.block_sensitive_apps());
 
-    let res_off = f
-        .client
-        .post(format!("{}/api/device/configure", f.base))
-        .bearer_auth(UI)
-        .json(&json!({"blockSensitiveApps": false}))
-        .send()
-        .await
-        .unwrap();
+    let res_off = f.configure(json!({"blockSensitiveApps": false})).await;
     assert_eq!(res_off.status(), StatusCode::OK);
     let body_off: Value = res_off.json().await.unwrap();
     assert_eq!(body_off["blockSensitiveApps"], false);
@@ -1935,17 +1889,7 @@ async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_r
 
     // Control-mode, pause, and resume immediately sync DeviceServiceState & broadcast SSE.
     let mut rx = f.service.subscribe();
-    let res = f
-        .client
-        .post(format!(
-            "{}/api/device/physical-ios/{UDID}/control-mode",
-            f.base
-        ))
-        .bearer_auth(UI)
-        .json(&json!({"allowControl": true}))
-        .send()
-        .await
-        .unwrap();
+    let res = f.operator_control(UDID, true).await;
     assert_eq!(res.status(), StatusCode::OK);
     let sse_ctrl = tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
@@ -1960,14 +1904,7 @@ async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_r
         Some(true)
     );
 
-    let res = f
-        .client
-        .post(format!("{}/api/device/physical-ios/{UDID}/pause", f.base))
-        .bearer_auth(UI)
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
+    let res = f.post(&f.physical("pause"), UI, json!({})).await;
     assert_eq!(res.status(), StatusCode::OK);
     let sse_pause = tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
@@ -1995,34 +1932,11 @@ async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_r
         .await
         .expect("SSE broadcast on wait_auth")
         .unwrap();
-    assert_eq!(
-        sse_wait
-            .devices
-            .iter()
-            .find(|d| d.id == UDID)
-            .and_then(|d| d.wait_auth.as_ref())
-            .map(|w| w.reason.as_str()),
-        Some("Face ID required")
-    );
+    assert_eq!(wait_auth_reason(&sse_wait), Some("Face ID required"));
     let refreshed = f.service.list(false, None).await.unwrap();
-    assert_eq!(
-        refreshed
-            .devices
-            .iter()
-            .find(|d| d.id == UDID)
-            .and_then(|d| d.wait_auth.as_ref())
-            .map(|w| w.reason.as_str()),
-        Some("Face ID required")
-    );
+    assert_eq!(wait_auth_reason(&refreshed), Some("Face ID required"));
 
-    let res = f
-        .client
-        .post(format!("{}/api/device/physical-ios/{UDID}/resume", f.base))
-        .bearer_auth(UI)
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
+    let res = f.post(&f.physical("resume"), UI, json!({})).await;
     assert_eq!(res.status(), StatusCode::OK);
     let post_resume = f.service.state().await;
     let dev = post_resume.devices.iter().find(|d| d.id == UDID).unwrap();
@@ -2032,16 +1946,8 @@ async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_r
     // pair-wifi with enabled: false does NOT invoke pair_wifi_with_host.
     f.backend.state.lock().unwrap().calls.clear();
     let res = f
-        .client
-        .post(format!(
-            "{}/api/device/physical-ios/{UDID}/pair-wifi",
-            f.base
-        ))
-        .bearer_auth(UI)
-        .json(&json!({"enabled": false}))
-        .send()
-        .await
-        .unwrap();
+        .post(&f.physical("pair-wifi"), UI, json!({"enabled": false}))
+        .await;
     assert_eq!(res.status(), StatusCode::OK);
     let body: Value = res.json().await.unwrap();
     assert_eq!(body["paired"], false);
@@ -2059,14 +1965,7 @@ async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_r
     // DeviceService::agent_target routes physical iOS directly without simulator daemon,
     // writes a 0600 scoped credential file, and verifies the issued bearer token.
     let target_info = f
-        .service
-        .agent_target(
-            "thr-phys-mcp",
-            "local",
-            UDID,
-            super::DevicePlatform::Ios,
-            None,
-        )
+        .agent_target("thr-phys-mcp")
         .await
         .expect("agent_target must route physical iOS without simulator daemon");
     assert_eq!(target_info.command, "physical-ios-bridge");
@@ -2082,14 +1981,7 @@ async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_r
             .contains(r#"{"command": {"type": "launchApp", "bundleId": "com.apple.Preferences"}}"#),
         "physical-ios quick_start must show exact /act {{\"command\": ...}} wrapper shape"
     );
-    let cfg_idx = target_info
-        .target_args
-        .iter()
-        .position(|a| a == "--config")
-        .expect("--config flag present");
-    let cfg_path = &target_info.target_args[cfg_idx + 1];
-    let cfg_json: Value =
-        serde_json::from_str(&std::fs::read_to_string(cfg_path).unwrap()).unwrap();
+    let cfg_json = read_agent_config(&target_info);
     let token = cfg_json["bearerToken"].as_str().unwrap();
     assert!(!target_info.quick_start.contains(token));
     assert_eq!(
@@ -2109,25 +2001,10 @@ async fn physical_ios_agent_config_includes_base_url_when_known_and_redacts_toke
     // 1. Explicit local host URL set on DeviceService -> written as `baseUrl` alongside `basePath`.
     f.service.set_local_host_base_url("http://127.0.0.1:41234/");
     let target_explicit = f
-        .service
-        .agent_target(
-            "thr-phys-baseurl-explicit",
-            "local",
-            UDID,
-            super::DevicePlatform::Ios,
-            None,
-        )
+        .agent_target("thr-phys-baseurl-explicit")
         .await
         .expect("agent_target with explicit local host baseUrl");
-    let cfg_idx = target_explicit
-        .target_args
-        .iter()
-        .position(|a| a == "--config")
-        .expect("--config flag present");
-    let cfg_json: Value = serde_json::from_str(
-        &std::fs::read_to_string(&target_explicit.target_args[cfg_idx + 1]).unwrap(),
-    )
-    .unwrap();
+    let cfg_json = read_agent_config(&target_explicit);
     assert_eq!(
         cfg_json["baseUrl"].as_str(),
         Some("http://127.0.0.1:41234"),
@@ -2159,25 +2036,10 @@ async fn physical_ios_agent_config_includes_base_url_when_known_and_redacts_toke
     enable_device_support(&f2.service, true).await;
     let _ = f2.service.list(false, None).await.unwrap();
     let target_host_json = f2
-        .service
-        .agent_target(
-            "thr-phys-baseurl-hostjson",
-            "local",
-            UDID,
-            super::DevicePlatform::Ios,
-            None,
-        )
+        .agent_target("thr-phys-baseurl-hostjson")
         .await
         .expect("agent_target falling back to data_dir/host.json");
-    let cfg_idx2 = target_host_json
-        .target_args
-        .iter()
-        .position(|a| a == "--config")
-        .expect("--config flag present");
-    let cfg_json2: Value = serde_json::from_str(
-        &std::fs::read_to_string(&target_host_json.target_args[cfg_idx2 + 1]).unwrap(),
-    )
-    .unwrap();
+    let cfg_json2 = read_agent_config(&target_host_json);
     assert_eq!(
         cfg_json2["baseUrl"].as_str(),
         Some("http://127.0.0.1:45678"),
@@ -2198,24 +2060,8 @@ async fn physical_ios_agent_config_includes_base_url_when_known_and_redacts_toke
 async fn an_unplugged_iphone_ends_its_session_and_credentials_after_two_complete_listings() {
     let f = Fixture::new(UI).await;
     enable_device_support(&f.service, true).await;
-    f.service
-        .open(super::DeviceOpenInput {
-            host_id: Some("local".into()),
-            thread_id: "thr-unplugged".into(),
-            device_id: UDID.into(),
-            platform: super::DevicePlatform::Ios,
-            boot: None,
-        })
-        .await
-        .expect("open physical iOS session");
-    f.service
-        .agent_target(
-            "thr-unplugged",
-            "local",
-            UDID,
-            super::DevicePlatform::Ios,
-            None,
-        )
+    f.open_phone("thr-unplugged").await;
+    f.agent_target("thr-unplugged")
         .await
         .expect("agent_target for physical iOS");
     let [config, _] =
@@ -2251,33 +2097,12 @@ async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_rel
 
     // 1. open -> agent_target -> close must succeed cleanly,
     // leave zero pending agent_releaser entries, and delete the issued credential file.
-    f.service
-        .open(super::DeviceOpenInput {
-            host_id: Some("local".into()),
-            thread_id: "thr-phys-close".into(),
-            device_id: UDID.into(),
-            platform: super::DevicePlatform::Ios,
-            boot: None,
-        })
-        .await
-        .expect("open physical iOS session");
+    f.open_phone("thr-phys-close").await;
     let target_info = f
-        .service
-        .agent_target(
-            "thr-phys-close",
-            "local",
-            UDID,
-            super::DevicePlatform::Ios,
-            None,
-        )
+        .agent_target("thr-phys-close")
         .await
         .expect("agent_target for physical iOS");
-    let cfg_idx = target_info
-        .target_args
-        .iter()
-        .position(|a| a == "--config")
-        .expect("--config flag present");
-    let cfg_path = std::path::PathBuf::from(&target_info.target_args[cfg_idx + 1]);
+    let cfg_path = std::path::PathBuf::from(config_argument(&target_info));
     assert!(cfg_path.exists(), "issued physical iOS config must exist");
     // A build before the rename left the same session's token under its old name.
     let [current, earlier] =
@@ -2334,23 +2159,8 @@ async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_rel
     std::fs::remove_file(&old).unwrap();
 
     // 2. configure(agent_access_enabled: false) deletes issued physical iOS configs.
-    let target_info2 = f
-        .service
-        .agent_target(
-            "thr-phys-revoke",
-            "local",
-            UDID,
-            super::DevicePlatform::Ios,
-            None,
-        )
-        .await
-        .unwrap();
-    let cfg_idx2 = target_info2
-        .target_args
-        .iter()
-        .position(|a| a == "--config")
-        .unwrap();
-    let cfg_path2 = std::path::PathBuf::from(&target_info2.target_args[cfg_idx2 + 1]);
+    let target_info2 = f.agent_target("thr-phys-revoke").await.unwrap();
+    let cfg_path2 = std::path::PathBuf::from(config_argument(&target_info2));
     assert!(cfg_path2.exists());
     f.service
         .configure(super::DeviceConfigureInput {
@@ -2367,23 +2177,8 @@ async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_rel
     // 3. emergency_stop_physical_sessions deletes issued physical iOS configs.
     enable_device_support(&f.service, true).await;
     let _ = f.service.list(false, None).await.unwrap();
-    let target_info3 = f
-        .service
-        .agent_target(
-            "thr-phys-estop",
-            "local",
-            UDID,
-            super::DevicePlatform::Ios,
-            None,
-        )
-        .await
-        .unwrap();
-    let cfg_idx3 = target_info3
-        .target_args
-        .iter()
-        .position(|a| a == "--config")
-        .unwrap();
-    let cfg_path3 = std::path::PathBuf::from(&target_info3.target_args[cfg_idx3 + 1]);
+    let target_info3 = f.agent_target("thr-phys-estop").await.unwrap();
+    let cfg_path3 = std::path::PathBuf::from(config_argument(&target_info3));
     assert!(cfg_path3.exists());
     let _ = f.service.emergency_stop_physical_sessions().await;
     assert!(
@@ -2392,23 +2187,8 @@ async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_rel
     );
 
     // 4. configure(enabled: false) deletes issued physical iOS configs.
-    let target_info4 = f
-        .service
-        .agent_target(
-            "thr-phys-disable",
-            "local",
-            UDID,
-            super::DevicePlatform::Ios,
-            None,
-        )
-        .await
-        .unwrap();
-    let cfg_idx4 = target_info4
-        .target_args
-        .iter()
-        .position(|a| a == "--config")
-        .unwrap();
-    let cfg_path4 = std::path::PathBuf::from(&target_info4.target_args[cfg_idx4 + 1]);
+    let target_info4 = f.agent_target("thr-phys-disable").await.unwrap();
+    let cfg_path4 = std::path::PathBuf::from(config_argument(&target_info4));
     assert!(cfg_path4.exists());
     f.service
         .configure(super::DeviceConfigureInput {
@@ -2466,12 +2246,8 @@ async fn physical_ios_policy_changes_publish_to_state_and_events_immediately() {
     let f = Fixture::read_only(UI).await;
     enable_device_support(&f.service, true).await;
     let listed = f
-        .client
-        .get(format!("{}/api/device/physical-ios/devices", f.base))
-        .bearer_auth(UI)
-        .send()
-        .await
-        .unwrap();
+        .get(&format!("{}/api/device/physical-ios/devices", f.base), UI)
+        .await;
     assert_eq!(listed.status(), StatusCode::OK);
     let before = physical_summary(&f.service);
     assert_eq!(
@@ -2504,13 +2280,7 @@ async fn physical_ios_policy_changes_publish_to_state_and_events_immediately() {
     };
 
     assert_eq!(
-        f.post(
-            &f.physical("control-mode"),
-            UI,
-            json!({"allowControl": true})
-        )
-        .await
-        .status(),
+        f.operator_control(UDID, true).await.status(),
         StatusCode::OK
     );
     let s = physical_summary(&f.service);
@@ -2522,12 +2292,8 @@ async fn physical_ios_policy_changes_publish_to_state_and_events_immediately() {
         StatusCode::OK
     );
     let state: Value = f
-        .client
-        .get(format!("{}/api/device/state", f.base))
-        .bearer_auth(UI)
-        .send()
+        .get(&format!("{}/api/device/state", f.base), UI)
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
@@ -2555,13 +2321,7 @@ async fn physical_ios_policy_changes_publish_to_state_and_events_immediately() {
     // Partial failure: the policy flips to read-only before the sidecar revocation fails.
     f.backend.state.lock().unwrap().revoke_error =
         Some(PhysicalIosError::UpstreamError("revoke failed".into()));
-    let response = f
-        .post(
-            &f.physical("control-mode"),
-            UI,
-            json!({"allowControl": false}),
-        )
-        .await;
+    let response = f.operator_control(UDID, false).await;
     assert!(!response.status().is_success());
     assert_eq!(physical_summary(&f.service).allow_control, Some(false));
     expect_event(false, false);
@@ -2633,59 +2393,35 @@ async fn input_ticket_requires_udid_is_single_use_scoped_and_revoked_on_device_d
     let f = Fixture::new(UI).await;
     enable_device_support(&f.service, true).await;
     assert_eq!(
-        f.post(
-            &f.physical("control-mode"),
-            UI,
-            json!({"allowControl": true})
-        )
-        .await
-        .status(),
+        f.operator_control(UDID, true).await.status(),
         StatusCode::OK
     );
     const OTHER_UDID: &str = "00008140-001A2B3C4D5E6F7B";
     assert_eq!(
-        f.post(
-            &format!(
-                "{}/api/device/physical-ios/{OTHER_UDID}/control-mode",
-                f.base
-            ),
-            UI,
-            json!({"allowControl": true})
-        )
-        .await
-        .status(),
+        f.operator_control(OTHER_UDID, true).await.status(),
         StatusCode::OK
     );
 
     let input_ticket_url = format!("{}/api/device/physical-ios/input-ticket", f.base);
+    let input_ticket_request = || {
+        f.client
+            .post(&input_ticket_url)
+            .header("Origin", "goat2://app")
+            .bearer_auth(UI)
+    };
 
     // 1. Missing body / missing udid / invalid udid -> 400 Bad Request.
-    let missing_body = f
-        .client
-        .post(&input_ticket_url)
-        .header("Origin", "goat2://app")
-        .bearer_auth(UI)
-        .send()
-        .await
-        .unwrap();
+    let missing_body = input_ticket_request().send().await.unwrap();
     assert_eq!(missing_body.status(), StatusCode::BAD_REQUEST);
 
-    let missing_udid = f
-        .client
-        .post(&input_ticket_url)
-        .header("Origin", "goat2://app")
-        .bearer_auth(UI)
+    let missing_udid = input_ticket_request()
         .json(&json!({}))
         .send()
         .await
         .unwrap();
     assert_eq!(missing_udid.status(), StatusCode::BAD_REQUEST);
 
-    let invalid_udid = f
-        .client
-        .post(&input_ticket_url)
-        .header("Origin", "goat2://app")
-        .bearer_auth(UI)
+    let invalid_udid = input_ticket_request()
         .json(&json!({"udid": "../bad-udid!"}))
         .send()
         .await
@@ -2783,14 +2519,7 @@ async fn input_ticket_requires_udid_is_single_use_scoped_and_revoked_on_device_d
 
     // 6. Mint an unused ticket, then disable device support via POST /api/device/configure.
     let unused_ticket_a = mint(UDID).await;
-    let disable_res = f
-        .client
-        .post(format!("{}/api/device/configure", f.base))
-        .bearer_auth(UI)
-        .json(&json!({"enabled": false}))
-        .send()
-        .await
-        .unwrap();
+    let disable_res = f.configure(json!({"enabled": false})).await;
     assert_eq!(disable_res.status(), StatusCode::OK);
 
     // Active WS admitted by ticket1 must close immediately on disable!
@@ -2806,13 +2535,7 @@ async fn input_ticket_requires_udid_is_single_use_scoped_and_revoked_on_device_d
     // Re-enable device support + control mode; unused_ticket_a must STILL be refused (401).
     enable_device_support(&f.service, true).await;
     assert_eq!(
-        f.post(
-            &f.physical("control-mode"),
-            UI,
-            json!({"allowControl": true})
-        )
-        .await
-        .status(),
+        f.operator_control(UDID, true).await.status(),
         StatusCode::OK
     );
     let revoked_unused_a = connect_input(UDID, "inputTicket", &unused_ticket_a)
@@ -2846,13 +2569,7 @@ async fn input_ticket_requires_udid_is_single_use_scoped_and_revoked_on_device_d
     );
     enable_device_support(&f.service, true).await;
     assert_eq!(
-        f.post(
-            &f.physical("control-mode"),
-            UI,
-            json!({"allowControl": true})
-        )
-        .await
-        .status(),
+        f.operator_control(UDID, true).await.status(),
         StatusCode::OK
     );
     let revoked_unused_b = connect_input(UDID, "inputTicket", &unused_ticket_b)
@@ -2869,11 +2586,7 @@ async fn input_ticket_requires_udid_is_single_use_scoped_and_revoked_on_device_d
 #[tokio::test]
 async fn phone_relay_local_act_uses_the_authenticated_principal_on_a_locked_phone() {
     let f = Fixture::read_only(UI).await;
-    enable_device_support(&f.service, true).await;
-    let agent = f
-        .service
-        .issue_physical_ios_agent_token(Some("proj-a"))
-        .unwrap();
+    let agent = f.enable_agent("proj-a").await;
     f.service
         .settings_physical_ios_control_mode(UDID, true)
         .await
@@ -3028,31 +2741,13 @@ async fn physical_ios_usb_default_and_saved_disable_survive_restart() {
     let _ = f.service.list(false, None).await.unwrap();
     assert_eq!(physical_summary(&f.service).allow_control, Some(true));
 
-    let res = f
-        .post(
-            &f.physical("control-mode"),
-            UI,
-            json!({"allowControl": false}),
-        )
-        .await;
+    let res = f.operator_control(UDID, false).await;
     assert_eq!(res.status(), StatusCode::OK);
     let _ = f.service.list(false, None).await.unwrap();
     assert_eq!(physical_summary(&f.service).allow_control, Some(false));
 
     // Restart: a new device service over the same data folder and phone.
-    let data_dir = f._dir.path().to_path_buf();
-    let backend = f.backend.clone();
-    f.service.shutdown_all().await;
-    let factory: PhysicalIosFactory =
-        Arc::new(move || Ok(Arc::new(PhysicalIosService::new(backend.clone()))));
-    let restarted = DeviceService::with_host_and_physical_ios(
-        data_dir,
-        UI.into(),
-        FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]),
-        DeviceIdleConfig::default(),
-        factory,
-    );
-    enable_device_support(&restarted, true).await;
+    let restarted = f.restart().await;
     let _ = restarted.list(false, None).await.unwrap();
     assert_eq!(physical_summary(&restarted).allow_control, Some(false));
     let phys = restarted.resolve_physical_ios().unwrap();
@@ -3073,29 +2768,11 @@ async fn physical_ios_enable_whose_save_fails_keeps_a_revoked_phone_read_only() 
     let f = Fixture::new(UI).await;
     enable_device_support(&f.service, true).await;
     let _ = f.service.list(false, None).await.unwrap();
-    let res = f
-        .post(
-            &f.physical("control-mode"),
-            UI,
-            json!({"allowControl": false}),
-        )
-        .await;
+    let res = f.operator_control(UDID, false).await;
     assert_eq!(res.status(), StatusCode::OK);
 
-    let data_dir = f._dir.path().to_path_buf();
-    let backend = f.backend.clone();
-    f.service.shutdown_all().await;
-    let factory: PhysicalIosFactory =
-        Arc::new(move || Ok(Arc::new(PhysicalIosService::new(backend.clone()))));
-    let restarted = DeviceService::with_host_and_physical_ios(
-        data_dir.clone(),
-        UI.into(),
-        FakeDeviceHost::new(vec![FakeHubDevice::ios(SIM, "Simulator").booted()]),
-        DeviceIdleConfig::default(),
-        factory,
-    );
-    enable_device_support(&restarted, true).await;
-    let config = data_dir.join("device").join("config.json");
+    let restarted = f.restart().await;
+    let config = f._dir.path().join("device").join("config.json");
     std::fs::remove_file(&config).unwrap();
     std::fs::create_dir_all(&config).unwrap();
     let phys = restarted.resolve_physical_ios().unwrap();
@@ -3137,13 +2814,7 @@ async fn person_input_socket_yields_the_agent_and_releases_hid_after_the_first_t
     let bridge = Arc::new(HumanInputBridge::default());
     f.service.attach_human_input_sink(bridge.sink());
     assert_eq!(
-        f.post(
-            &f.physical("control-mode"),
-            UI,
-            json!({"allowControl": true})
-        )
-        .await
-        .status(),
+        f.operator_control(UDID, true).await.status(),
         StatusCode::OK
     );
     let ticket = f

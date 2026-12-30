@@ -30,7 +30,6 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideoFile
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.GoatSpinner
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.BotLibraryContent
@@ -144,7 +144,7 @@ internal fun GoatBotHomeFilesSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CircularProgressIndicator(
+                    GoatSpinner(
                         modifier = Modifier.size(16.dp),
                         color = colors.foregroundMuted,
                         strokeWidth = 2.dp,
@@ -582,7 +582,7 @@ internal fun GoatBotFilePreviewSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.foregroundMuted)
+                        GoatSpinner(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.foregroundMuted)
                         Text(
                             text = if (isKo) "미리보기 불러오는 중…" else "Loading preview…",
                             style = MaterialTheme.typography.bodyMedium,
@@ -638,7 +638,7 @@ internal fun GoatBotFilePreviewSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.foregroundMuted)
+                                GoatSpinner(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.foregroundMuted)
                                 Text(
                                     text = if (isKo) "미리보기 불러오는 중…" else "Loading preview…",
                                     style = MaterialTheme.typography.bodyMedium,

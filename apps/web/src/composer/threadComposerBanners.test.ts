@@ -32,6 +32,18 @@ function makeCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
   };
 }
 
+function launch(
+  via: "delegate_task" | "thread_launch",
+  environmentId: string | null = null,
+  environmentLabel: string | null = null,
+): NonNullable<ThreadCard["launchedBy"]> {
+  return { kind: "launch", threadId: "parent", environmentId, environmentLabel, threadTitle: "Parent", via };
+}
+
+function shellRows(shells: ReturnType<typeof deriveChildInputShells>) {
+  return shells.map((s) => ({ id: String(s.id), title: s.title, approval: s.hasPendingApprovals }));
+}
+
 describe("threadComposerBanners pure derivations", () => {
   it("derives GOAT 1 ComposerTasksProgress from latest todo_list, keeps durationMs, ignores proposed_plan, and hides completed idle list", () => {
     const planItem: TurnItem = item("t1", "r1", "plan-1", T, {
@@ -111,28 +123,35 @@ describe("threadComposerBanners pure derivations", () => {
       { instanceId: "acp:kimi", driver: "acpRegistry" },
     ] as const;
 
+    const goose = () => ({
+      instanceId: "acp:goose",
+      providerDriver: "acpRegistry",
+      engineDriver: { acpRegistry: { agentId: "goose" } },
+      sessionId: "sess-goose",
+    } as const);
     const cases = [
       { instanceId: "codex", providerDriver: "codex", engineDriver: "codex", sessionId: "sess-codex" },
       { instanceId: "antigravity", providerDriver: "antigravity", engineDriver: "antigravity", sessionId: "sess-ag" },
       { instanceId: "aside", providerDriver: "aside", engineDriver: "aside", sessionId: "sess-aside" },
-      { instanceId: "acp:goose", providerDriver: "acpRegistry", engineDriver: { acpRegistry: { agentId: "goose" } }, sessionId: "sess-goose" },
+      goose(),
     ] as const;
 
-    for (const c of cases) {
-      const lines: LogLine[] = [
-        {
-          type: "run.started",
-          seq: 1,
-          at: T,
-          runId: "r1",
-          inputIds: [],
-          generation: 1,
-          engineRef: { driver: c.engineDriver, id: c.sessionId },
-        } as unknown as LogLine,
-        { type: "item.completed", seq: 2, at: T, runId: "r1", item: unfinishedTodo } as unknown as LogLine,
-        { type: "run.finished", seq: 3, at: T, runId: "r1", outcome: "completed" } as unknown as LogLine,
-      ];
+    const settledRun = (c: typeof cases[number], seq: number): LogLine[] => [
+      {
+        type: "run.started",
+        seq,
+        at: T,
+        runId: "r1",
+        inputIds: [],
+        generation: 1,
+        engineRef: { driver: c.engineDriver, id: c.sessionId },
+      } as unknown as LogLine,
+      { type: "item.completed", seq: seq + 1, at: T, runId: "r1", item: unfinishedTodo } as unknown as LogLine,
+      { type: "run.finished", seq: seq + 2, at: T, runId: "r1", outcome: "completed" } as unknown as LogLine,
+    ];
 
+    for (const c of cases) {
+      const lines = settledRun(c, 1);
       expect(
         deriveComposerTasksPresentation(lines, {}, false, {
           providerDriver: c.providerDriver,
@@ -152,17 +171,7 @@ describe("threadComposerBanners pure derivations", () => {
     // Switching from one ACP registry agent to another invalidates the previous agent's settled todo_list.
     const acpSwitchLines: LogLine[] = [
       { type: "thread.created", seq: 1, at: T, engine: { providerInstanceId: "acp:goose" } } as unknown as LogLine,
-      {
-        type: "run.started",
-        seq: 2,
-        at: T,
-        runId: "r1",
-        inputIds: [],
-        generation: 1,
-        engineRef: { driver: { acpRegistry: { agentId: "goose" } }, id: "sess-goose" },
-      } as unknown as LogLine,
-      { type: "item.completed", seq: 3, at: T, runId: "r1", item: unfinishedTodo } as unknown as LogLine,
-      { type: "run.finished", seq: 4, at: T, runId: "r1", outcome: "completed" } as unknown as LogLine,
+      ...settledRun(goose(), 2),
     ];
     expect(
       deriveComposerTasksPresentation(acpSwitchLines, {}, false, {
@@ -192,21 +201,11 @@ describe("threadComposerBanners pure derivations", () => {
       }),
     };
 
-    expect(
-      derivePendingBackgroundWorkTasks({
-        parentThreadId: "parent",
-        cards,
-        isParentRunning: true,
-        fenced: false,
-      }),
-    ).toEqual([]);
+    const tasks = (isParentRunning: boolean) =>
+      derivePendingBackgroundWorkTasks({ parentThreadId: "parent", cards, isParentRunning, fenced: false });
 
-    const idleTasks = derivePendingBackgroundWorkTasks({
-      parentThreadId: "parent",
-      cards,
-      isParentRunning: false,
-      fenced: false,
-    });
+    expect(tasks(true)).toEqual([]);
+    const idleTasks = tasks(false);
     expect(idleTasks).toHaveLength(1);
     expect(idleTasks[0]).toMatchObject({
       taskId: "childA",
@@ -271,21 +270,14 @@ describe("threadComposerBanners pure derivations", () => {
       }),
       c2: makeCard("c2", {
         title: "Question child",
-        launchedBy: {
-          kind: "launch",
-          threadId: "parent",
-          environmentId: null,
-          environmentLabel: null,
-          threadTitle: "Parent",
-          via: "delegate_task",
-        },
+        launchedBy: launch("delegate_task"),
         status: "needs_you",
         needsYou: { kind: "question", summary: "Which target?" },
         updatedAt: "2026-12-03T08:02:00.000Z",
       }),
     };
     const shells = deriveChildInputShells({ parentThreadId: "parent", cards });
-    expect(shells.map((s) => ({ id: String(s.id), title: s.title, approval: s.hasPendingApprovals }))).toEqual([
+    expect(shellRows(shells)).toEqual([
       { id: "c1", title: "Approval child", approval: true },
       { id: "c2", title: "Question child", approval: false },
     ]);
@@ -323,7 +315,7 @@ describe("threadComposerBanners pure derivations", () => {
         { childThreadId: "childC", title: "Idle agent", needsYou: false },
       ],
     });
-    expect(shells.map((s) => ({ id: String(s.id), title: s.title, approval: s.hasPendingApprovals }))).toEqual([
+    expect(shellRows(shells)).toEqual([
       { id: "childA", title: "Database migration worker", approval: true },
       // No card to read a kind from: the banner treats it as an approval, as the legacy component did.
       { id: "childB", title: "Docs agent", approval: true },
@@ -339,14 +331,7 @@ describe("threadComposerBanners pure derivations", () => {
         title: "Remote build worker",
         machine: studio,
         // Launched on the Mac Studio by this (origin) machine's parent: the launch names the origin's node id.
-        launchedBy: {
-          kind: "launch",
-          threadId: "parent",
-          environmentId: "peer-a",
-          environmentLabel: "Origin Host",
-          threadTitle: "Parent",
-          via: "delegate_task",
-        },
+        launchedBy: launch("delegate_task", "peer-a", "Origin Host"),
         status: "needs_you",
         openAsks: 1,
         needsYou: { kind: "approval", summary: "Approve remote deploy?" },
@@ -354,14 +339,7 @@ describe("threadComposerBanners pure derivations", () => {
       }),
       launchedLane: makeCard("launchedLane", {
         title: "Launched feature lane",
-        launchedBy: {
-          kind: "launch",
-          threadId: "parent",
-          environmentId: null,
-          environmentLabel: null,
-          threadTitle: "Parent",
-          via: "thread_launch",
-        },
+        launchedBy: launch("thread_launch"),
         status: "needs_you",
         needsYou: { kind: "question", summary: "Which branch target?" },
         updatedAt: "2026-12-03T08:02:00.000Z",
@@ -369,14 +347,7 @@ describe("threadComposerBanners pure derivations", () => {
       bothLinks: makeCard("bothLinks", {
         title: "Dual-linked worker",
         parent: { threadId: "parent", byItemId: "i-both" },
-        launchedBy: {
-          kind: "launch",
-          threadId: "parent",
-          environmentId: null,
-          environmentLabel: null,
-          threadTitle: "Parent",
-          via: "delegate_task",
-        },
+        launchedBy: launch("delegate_task"),
         status: "needs_you",
         needsYou: { kind: "decision", summary: "Pick migration path" },
         updatedAt: "2026-12-03T08:03:00.000Z",
@@ -390,7 +361,7 @@ describe("threadComposerBanners pure derivations", () => {
         { childThreadId: "bothLinks", title: "Dual-linked worker", needsYou: true },
       ],
     });
-    expect(shells.map((s) => ({ id: String(s.id), title: s.title, approval: s.hasPendingApprovals }))).toEqual([
+    expect(shellRows(shells)).toEqual([
       { id: remoteKey, title: "Remote build worker", approval: true },
       { id: "launchedLane", title: "Launched feature lane", approval: false },
       { id: "bothLinks", title: "Dual-linked worker", approval: false },
@@ -413,46 +384,27 @@ describe("threadComposerBanners pure derivations", () => {
     clearDismissedBranchMismatchesForTests();
     const key = branchMismatchKey("t1", { threadBranch: "feat/a", currentBranch: "main" });
     expect(key).toBe("t1:feat/a:main");
-    expect(
+    const visible = (composerHasContent: boolean, wasShownForCurrentMismatch: boolean) =>
       shouldShowBranchMismatchBanner({
         hasMismatch: true,
         isDismissed: isBranchMismatchDismissedForSession(key),
-        composerHasContent: false,
-        wasShownForCurrentMismatch: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldShowBranchMismatchBanner({
-        hasMismatch: true,
-        isDismissed: isBranchMismatchDismissedForSession(key),
-        composerHasContent: true,
-        wasShownForCurrentMismatch: false,
-      }),
-    ).toBe(true);
+        composerHasContent,
+        wasShownForCurrentMismatch,
+      });
+
+    expect(visible(false, false)).toBe(false);
+    expect(visible(true, false)).toBe(true);
     dismissBranchMismatchForSession(key!);
     expect(isBranchMismatchDismissedForSession(key)).toBe(true);
-    expect(
-      shouldShowBranchMismatchBanner({
-        hasMismatch: true,
-        isDismissed: isBranchMismatchDismissedForSession(key),
-        composerHasContent: true,
-        wasShownForCurrentMismatch: true,
-      }),
-    ).toBe(false);
+    expect(visible(true, true)).toBe(false);
   });
 
   it("maps GOAT 2 ThreadCard.startHold into GOAT 1 copy when unfenced and matching activeRunId", () => {
     expect(extractThreadStartHold(makeCard("p"))).toBeNull();
 
-    const unowned = makeCard("p", {
-      status: "running",
-      activeRunId: "run-1",
-      startHold: {
-        runId: "run-1",
-        reason: "unowned_turn",
-        nativeTurnId: "native-9",
-      },
-    });
+    const held = (startHold: NonNullable<ThreadCard["startHold"]>) =>
+      makeCard("p", { status: "running", activeRunId: startHold.runId, startHold });
+    const unowned = held({ runId: "run-1", reason: "unowned_turn", nativeTurnId: "native-9" });
     expect(extractThreadStartHold(unowned)).toEqual({
       runId: "run-1",
       reason: "unowned_turn",
@@ -462,14 +414,7 @@ describe("threadComposerBanners pure derivations", () => {
         "Codex is working on turn native-9 that no message here started, such as a goal continuation. This message starts when it ends.",
     });
 
-    const survivor = makeCard("p", {
-      status: "running",
-      activeRunId: "run-2",
-      startHold: {
-        runId: "run-2",
-        reason: "restart_survivor",
-      },
-    });
+    const survivor = held({ runId: "run-2", reason: "restart_survivor" });
     expect(extractThreadStartHold(survivor)).toEqual({
       runId: "run-2",
       reason: "restart_survivor",
@@ -480,18 +425,9 @@ describe("threadComposerBanners pure derivations", () => {
     });
 
     // Fenced or mismatched runId is suppressed.
-    expect(
-      extractThreadStartHold({
-        ...unowned,
-        fenced: { at: T, reason: "log_write_failed" },
-      }),
-    ).toBeNull();
-    expect(
-      extractThreadStartHold({
-        ...unowned,
-        activeRunId: "run-other",
-      }),
-    ).toBeNull();
+    const fenced: ThreadCard = { ...unowned, fenced: { at: T, reason: "log_write_failed" } };
+    expect(extractThreadStartHold(fenced)).toBeNull();
+    expect(extractThreadStartHold({ ...unowned, activeRunId: "run-other" })).toBeNull();
   });
 });
 

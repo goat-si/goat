@@ -4,6 +4,7 @@ use super::super::dynamic_secrets::DynamicSecrets;
 use super::super::outcome::{fits_value_budget, ok_value, refused};
 use super::super::png_mask::{self, MaskRect, PixelBox};
 use super::super::redact;
+use super::super::script_effect::{MOVE_FN, ORIGIN_FN, STILL_FN};
 use super::super::scripts;
 use super::super::tab::{OpError, TabHandle};
 use super::known_secrets;
@@ -11,8 +12,6 @@ use base64::Engine as _;
 use goat2_contracts::browser_capture_redaction::{BrowserCaptureRedaction, is_loopback_origin};
 use goat2_contracts::screen_relay::ScreenTabScreenshotRegion;
 use serde_json::{Map, Value, json};
-
-const ORIGIN_FN: &str = "(function () { return String(window.origin); })";
 
 /// What a capture hides, from the person's setting and the page the tab shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -324,17 +323,28 @@ pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
                 .await
         }
     };
+    let attached = handle.external_tab_id.is_some();
+    let within = TabHandle {
+        deadline,
+        ..handle.clone()
+    };
     if on {
-        call("Animation.enable", json!({})).await.map_err(|_| ())?;
-        call("Animation.setPlaybackRate", json!({"playbackRate": 0}))
-            .await
-            .map_err(|_| ())?;
+        if !attached {
+            call("Animation.enable", json!({})).await.map_err(|_| ())?;
+            call("Animation.setPlaybackRate", json!({"playbackRate": 0}))
+                .await
+                .map_err(|_| ())?;
+        }
         call(
             "Emulation.setScriptExecutionDisabled",
             json!({"value": true}),
         )
         .await
         .map_err(|_| ())?;
+        // After the scripts, so none starts another animation. No answer means it still moves: refuse.
+        if attached && within.call_world(STILL_FN, &[]).await != Ok(Value::Bool(true)) {
+            return Err(());
+        }
     } else {
         let disabled = handle
             .with_tab(|t| {
@@ -350,6 +360,12 @@ pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
             json!({"value": disabled}),
         )
         .await;
+        if attached {
+            let moved = within.call_world(MOVE_FN, &[]).await;
+            return scripts
+                .map_err(|_| ())
+                .and(moved.map(|_| ()).map_err(|_| ()));
+        }
         let rate = call("Animation.setPlaybackRate", json!({"playbackRate": 1})).await;
         let _ = call("Animation.disable", json!({})).await;
         scripts.and(rate).map_err(|_| ())?;

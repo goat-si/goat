@@ -21,6 +21,7 @@ import { threadKeyParts } from "../host/threadIdentity.ts";
 import type { CommandResult, TerminalSummary } from "../host/wire.ts";
 import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminalCommandValue } from "./terminal";
 import { terminalRuntime } from "../terminal/terminalRuntime";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 
 /** Where an open or close was asked from: each place shows only its own failures. */
 export type TerminalPlace = "drawer" | "panel";
@@ -62,7 +63,6 @@ export class ThreadTerminals {
   /** Terminals this client closed: the host keeps listing them (not live), no list brings them back. Host ids are never
    * reused, so the set is never cleared. */
   private readonly closedHere = new Set<string>();
-  /** The terminal ids each place (drawer layout, terminal tab) holds, by owner. */
   private readonly kept = new Map<string, ReadonlyArray<string>>();
   private holdSyncQueued = false;
   private readonly holds = new Map<string, () => void>();
@@ -139,8 +139,22 @@ export class ThreadTerminals {
       }
       this.connected = open;
     };
-    this.stopClient = this.client.subscribe(onHost);
+    const subscribeConn =
+      typeof this.client.subscribeConnection === "function" ? this.client.subscribeConnection : this.client.subscribe;
+    this.stopClient = subscribeConn(onHost);
     onHost();
+  }
+
+  isIdle(): boolean {
+    return (
+      this.users === 0 &&
+      this.listeners.size === 0 &&
+      this.stopClient === null &&
+      this.kept.size === 0 &&
+      !this.listing &&
+      !this.opening &&
+      this.closing.size === 0
+    );
   }
 
   /** A place (drawer or terminal tab) holds these terminal ids: while it does, a finished one keeps its host watch so the
@@ -282,10 +296,7 @@ export class ThreadTerminals {
     return this.openWith(place, placeTerminal, () => this.client.terminalOpen({ threadId: this.threadId, ...(cwd === null ? {} : { cwd }), ...grid }), options);
   }
 
-  /** P3-T TUI hand-off: terminal_open_tui for the thread's native session, placed and reported like launch (one open at a
-   * time, queued behind an in-flight list or open; the host's refusal becomes place's error). The TUI terminal is an
-   * ordinary terminal of the thread. A grid function is read when the frame is sent (after any wait), so it measures the
-   * drawer as it is then. */
+  /** Measure the drawer when sending terminal_open_tui because it can resize while a list or open is in flight. */
   async launchTui(
     place: TerminalPlace,
     placeTerminal: (terminal: TerminalSummary) => void,
@@ -387,19 +398,61 @@ export function adoptDrawerTerminalIds(
   ];
 }
 
+export const MAX_IDLE_THREAD_TERMINAL_REGISTRIES = 64;
 const registries = new WeakMap<HostClient, Map<string, ThreadTerminals>>();
+const activeRegistryMaps = new Set<WeakRef<Map<string, ThreadTerminals>>>();
+
+function pruneIdleRegistries(byThread: Map<string, ThreadTerminals>, maxIdle: number): number {
+  let idleCount = 0;
+  for (const entry of byThread.values()) {
+    if (entry.isIdle()) idleCount += 1;
+  }
+  if (idleCount <= maxIdle) return 0;
+  let evicted = 0;
+  let toDrop = idleCount - maxIdle;
+  for (const [key, entry] of byThread) {
+    if (toDrop <= 0) break;
+    if (!entry.isIdle()) continue;
+    byThread.delete(key);
+    evicted += 1;
+    toDrop -= 1;
+  }
+  return evicted;
+}
+
+registerIdleReclaimer((pass) => {
+  const keep = pass.reason === "memory-watchdog" ? 0 : 16;
+  for (const ref of [...activeRegistryMaps]) {
+    const map = ref.deref();
+    if (!map) {
+      activeRegistryMaps.delete(ref);
+      continue;
+    }
+    pruneIdleRegistries(map, keep);
+  }
+});
 
 export function threadTerminals(client: HostClient, threadId: string): ThreadTerminals {
-  const byThread = registries.get(client) ?? new Map<string, ThreadTerminals>();
-  registries.set(client, byThread);
+  let byThread = registries.get(client);
+  if (!byThread) {
+    byThread = new Map<string, ThreadTerminals>();
+    registries.set(client, byThread);
+    activeRegistryMaps.add(new WeakRef(byThread));
+  }
   const existing = byThread.get(threadId);
-  if (existing) return existing;
+  if (existing) {
+    byThread.delete(threadId);
+    byThread.set(threadId, existing);
+    return existing;
+  }
   const created = new ThreadTerminals(client, threadId);
   byThread.set(threadId, created);
+  if (byThread.size > MAX_IDLE_THREAD_TERMINAL_REGISTRIES) {
+    pruneIdleRegistries(byThread, MAX_IDLE_THREAD_TERMINAL_REGISTRIES);
+  }
   return created;
 }
 
-/** Uses the thread's terminal registry while mounted (no host or no thread: none). */
 export function useThreadTerminals(client: HostClient | null, threadId: string | null) {
   const registry = client === null || threadId === null ? null : threadTerminals(client, threadId);
   const state = useSyncExternalStore(registry?.hold ?? noSubscribe, registry?.getState ?? initialState);

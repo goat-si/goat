@@ -3,23 +3,17 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-/** Temp entries with this prefix are GOAT's own; one left in a sandbox is a test leak. */
 const LEAK_PREFIX = "goat-";
 const SANDBOX_PREFIX = "goat-test-";
-/** The temp directory the first sandbox was made in, so a reused worker never nests sandboxes. */
+/** Preserves the original parent dir so reused workers never nest sandboxes. */
 const PARENT_ENV = "GOAT_TEST_PARENT_TMPDIR";
-/** "fail" turns a leak into a failed test file; anything else only prints it. CI sets "fail". */
 export const GUARD_ENV = "GOAT_TEST_TMP_GUARD";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const WINDOWS_TEMP_ENV_KEYS = ["TMPDIR", "TEMP", "TMP"] as const;
 const POSIX_TEMP_ENV_KEYS = ["TMPDIR"] as const;
 
-/**
- * macOS's `sockaddr_un.sun_path` holds 104 bytes including the terminating NUL.
- * The sandbox leaves room for a socket at `<sandbox>/goat2-<12-hex>/<24-hex>.sock`, the longest
- * path a test may bind inside it.
- */
+// macOS sockaddr_un.sun_path holds 104 bytes including NUL; leave room for `<sandbox>/goat2-<12-hex>/<24-hex>.sock`.
 const DARWIN_SUN_PATH_BYTES = 103;
 const LONGEST_SANDBOX_SOCKET_RELATIVE_PATH = NodePath.posix.join(
   `${SANDBOX_PREFIX}XXXXXX`,
@@ -27,15 +21,7 @@ const LONGEST_SANDBOX_SOCKET_RELATIVE_PATH = NodePath.posix.join(
   `${"0".repeat(24)}.sock`,
 );
 
-/**
- * Where a test file's sandbox goes, given the temp directory it inherited.
- *
- * A caller-chosen `TMPDIR`, such as a CI job's private temp directory, is kept whenever
- * Unix sockets inside the sandbox still fit `sun_path`. When the inherited path is so
- * long that adding the sandbox segment would push socket paths past macOS's 104-byte
- * `sun_path` limit (as macOS's `/private/var/folders/xx/…/T` default does), the sandbox
- * falls back to `/tmp` so socket tests do not fail with `EINVAL`.
- */
+/** Falls back to `/tmp` on macOS when inherited `TMPDIR` would push test Unix sockets past `sun_path` (EINVAL). */
 export const sandboxParentFor = (
   platform: NodeJS.Platform,
   inherited: string,
@@ -61,7 +47,6 @@ const sandboxParent = (platform: NodeJS.Platform): string =>
 
 export interface TestTempSandbox {
   readonly directory: string;
-  /** Restores the process temp env, deletes the sandbox, and returns the leaked goat-* entries it held. */
   readonly close: () => ReadonlyArray<string>;
 }
 
@@ -69,18 +54,10 @@ const removeQuietly = (path: string) => {
   try {
     NodeFS.rmSync(path, { recursive: true, force: true, maxRetries: 3 });
   } catch {
-    // Best effort: a process exiting must not throw over a temp directory.
+    // Best effort on exit.
   }
 };
 
-/**
- * Point `os.tmpdir()` at a fresh directory for the rest of this test file.
- *
- * Everything that honors os.tmpdir(), including spawned servers that inherit the
- * environment, then writes inside it. Closing the sandbox reports what a test left
- * behind and deletes it; process exit and termination signals delete it too, so a
- * crashed or interrupted worker does not leave its temp files on the host.
- */
 export const enterTestTempSandbox = (
   // oxlint-disable-next-line goat/no-global-process-runtime -- Every test config loads this setup, and HostProcess imports node:sea, which mobile tests cannot bundle.
   platform: NodeJS.Platform = NodeOS.platform(),
@@ -139,7 +116,6 @@ export const enterTestTempSandbox = (
   };
 };
 
-/** The guard's report, worded for a CI log. */
 export const describeLeaks = (leaked: ReadonlyArray<string>): string =>
   [
     `This test file left ${leaked.length} ${LEAK_PREFIX}* temp entr${leaked.length === 1 ? "y" : "ies"} behind.`,

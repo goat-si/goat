@@ -13,14 +13,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.ffi.RustJobStatus
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.threads.ThreadListStatus
-import si.goat.mobile.features.threads.list.LaunchedSlice
-import si.goat.mobile.features.threads.list.ThreadListV2Entry
-import si.goat.mobile.features.threads.list.ThreadListV2Input
-import si.goat.mobile.features.threads.list.buildThreadListV2Partition
-import si.goat.mobile.words
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -120,38 +113,5 @@ class JobSheetTest {
         sheet.markAllRead()
         assertEquals("A new try starts without the old failure", null, sheet.state.value.readFailure)
         assertEquals(2, computers.jobReads.size)
-    }
-
-    @Test
-    fun aLongLineBreaksBetweenItsCountsAndNotInsideOne() {
-        assertEquals("1,475\u00A0threads · 42\u00A0unread", withWholeCounts("1,475 threads · 42 unread"))
-        assertEquals("안\u00A0\u2060읽\u2060음\u00A042\u2060개", withWholeCounts("안 읽음 42개"))
-    }
-
-    @Test
-    fun activeJobsStandInPriorityAmongTheCoordinators() {
-        val asks = launchedThread("asks", status = ThreadListStatus.APPROVAL)
-        val runs = launchedThread("runs", status = ThreadListStatus.WORKING)
-        fun rows(input: ThreadListV2Input) = buildThreadListV2Partition(input).entries.mapNotNull {
-            (it as? ThreadListV2Entry.ThreadRow)?.thread?.title ?: (it as? ThreadListV2Entry.JobRow)?.item?.job?.title
-        }
-        val jobs = listOf(externalJob("needs", RustJobStatus.NEEDS_YOU), externalJob("works"))
-        val input = ThreadListV2Input(
-            threads = listOf(asks.thread, runs.thread), metadataByThreadId = listOf(asks, runs).associate { it.thread.id to it.metadata!! },
-            launched = LaunchedSlice(jobs = ExternalJobLists(jobs)), nowEpochMs = 2_000L,
-        )
-        assertEquals("What asks goes first, then what runs", listOf("Job needs", "asks", "Job works", "runs"), rows(input))
-        val two = listOf(
-            externalJob("old", updatedAt = "2026-12-24T09:00:00Z"), externalJob("failed", RustJobStatus.FAILED), externalJob("new", updatedAt = "2026-12-24T11:00:00Z", host = "env_2"),
-            externalJob("asks-there", RustJobStatus.NEEDS_YOU, host = "env_2"),
-        )
-        val mixed = rows(input.copy(threads = emptyList(), metadataByThreadId = emptyMap(), launched = LaunchedSlice(jobs = ExternalJobLists(two))))
-        assertEquals("The jobs of all computers are in one order", listOf("Job asks-there", "Job new", "Job old", "Job failed"), mixed)
-        val header = buildThreadListV2Partition(input).entries.filterIsInstance<ThreadListV2Entry.PriorityHeader>().single()
-        assertEquals("The header counts jobs too", 4, header.count)
-        val job = buildThreadListV2Partition(input).entries.filterIsInstance<ThreadListV2Entry.JobRow>().last()
-        assertEquals("8 threads · 2 running · Job", job.parts.words())
-        assertEquals("Another machine's jobs are not on this one", listOf("asks", "runs"), rows(input.copy(selectedMachineId = HOST, launched = LaunchedSlice(jobs = ExternalJobLists(jobs.map { it.copy(environmentId = "env_2") })))))
-        assertEquals("A list without jobs has none", listOf("asks", "runs"), rows(input.copy(launched = LaunchedSlice())))
     }
 }

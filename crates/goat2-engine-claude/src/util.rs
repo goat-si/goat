@@ -1,5 +1,6 @@
 //! Small helpers: timestamps, ids, base64.
 
+pub use goat2_engine_api::tool_media::encode_base64_standard as base64;
 pub use goat2_engine_api::{
     normalize_rfc3339, now_ms, now_rfc3339, parse_rfc3339_ms, rfc3339_after, rfc3339_ms,
 };
@@ -7,33 +8,6 @@ pub use goat2_engine_api::{
 /// A random UUID v4 string.
 pub fn uuid() -> String {
     uuid::Uuid::new_v4().to_string()
-}
-
-/// Standard base64 with padding.
-pub fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        out.push(TABLE[(n >> 18) as usize & 63] as char);
-        out.push(TABLE[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 /// Diagnostic text without credentials: the GOAT MCP bearer token and any credential recognized
@@ -112,38 +86,20 @@ fn redact_bearer_runs_case_insensitive(text: &str) -> String {
     out
 }
 
-/// Reads a regular file without following a symlink at its final component (`O_NOFOLLOW`), so a
-/// file swapped for a symlink after the host checked it is refused.
+/// Reads a saved attachment ([read_regular_capped_no_follow]), so a file swapped for a symlink after
+/// the host checked it is refused. The cap is the largest upload the host takes of any kind.
+///
+/// [read_regular_capped_no_follow]: goat2_engine_api::tool_media::read_regular_capped_no_follow
 pub fn read_no_follow(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let mut file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    goat2_engine_api::tool_media::read_regular_capped_no_follow(
+        path,
+        goat2_contracts::limits::ATTACHMENT_FILE_MAX_BYTES,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn base64_matches_rfc4648_vectors() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-    }
 
     #[test]
     fn rfc3339_epoch() {

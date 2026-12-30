@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -62,7 +63,6 @@ import si.goat.mobile.features.prs.data.PullRequestRef
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.inbox.InboxQueueViewModel
 import si.goat.mobile.features.inbox.InboxUndoClock
-import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.app.CutoverMigrationState
 
 /**
@@ -79,19 +79,6 @@ import si.goat.mobile.app.CutoverMigrationState
 @Config(sdk = [34])
 class LiveTF4AndroidInterfacesInboxCommandValueTest {
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean {
-            map.remove(key)
-            return true
-        }
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private fun attachLiveClient(
         bridge: FakeNativeClientBridge,

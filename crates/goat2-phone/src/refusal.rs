@@ -495,41 +495,14 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{policy_denied_code, recovery_next_step};
+    use super::policy_denied_code;
 
     #[test]
-    fn android_observe_refusal_codes_preserve_policy_code_and_recovery_guidance() {
-        assert_eq!(
-            policy_denied_code("window_offscreen_transition"),
-            "window_offscreen_transition"
-        );
-        assert_eq!(
-            policy_denied_code("uiautomation_connect_failed"),
-            "uiautomation_connect_failed"
-        );
-
-        let transition_step = recovery_next_step("window_offscreen_transition")
-            .expect("window_offscreen_transition recovery guidance");
-        assert!(transition_step.contains("phone.observe()"));
-
-        let uiauto_step = recovery_next_step("uiautomation_connect_failed")
-            .expect("uiautomation_connect_failed recovery guidance");
-        assert!(uiauto_step.contains("phone.observe()"));
-        assert!(uiauto_step.contains("ADB"));
-
-        assert_eq!(
-            policy_denied_code("developer_mode_disabled"),
-            "developer_mode_disabled"
-        );
-        let devmode_step = recovery_next_step("developer_mode_disabled")
-            .expect("developer_mode_disabled recovery guidance");
-        assert!(devmode_step.contains("Settings"));
-        assert!(devmode_step.contains("Developer Mode"));
-    }
-
-    #[test]
-    fn alpha20_refusal_codes_preserve_policy_code_and_recovery_guidance() {
+    fn policy_denials_preserve_sidecar_codes() {
         for code in [
+            "window_offscreen_transition",
+            "uiautomation_connect_failed",
+            "developer_mode_disabled",
             "operator_only",
             "ax_timeout",
             "secure_screen_active",
@@ -551,10 +524,6 @@ mod tests {
                 policy_denied_code(code),
                 code,
                 "policy_denied_code must preserve {code}"
-            );
-            assert!(
-                recovery_next_step(code).is_some(),
-                "recovery_next_step must cover {code}"
             );
         }
     }

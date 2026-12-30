@@ -1,9 +1,11 @@
 import SwiftUI
 
-/// Native port of the GOAT 2 live browser screen (Goat2LiveViewScreen in BrowserPreviewRouteScreen.tsx),
-/// presented full screen like the RN ThreadBrowserPreview route (Stack.tsx fullScreenModal): Close, the
-/// centered title and the Tabs menu on top, the "You are controlling" strip, the live picture or its status,
-/// and the floating control dock.
+/// Native GOAT 2 live browser & desktop screen:
+/// - Unified secondary-surface close grammar: leading `chevron.down` collapses the view without killing the
+///   session; trailing controls expose the Tabs Management Sheet and an explicit Close Tab action (with clear
+///   personal-PC-tab explanation instead of silently vanishing).
+/// - Dark neutral canvas stage (`palette.terminalCanvas`) around the live viewport for high legibility in Light & Dark.
+/// - Mode-split dock: clean View Mode vs expanded Direct Control Mode.
 public struct RemoteBrowserScreenView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
@@ -13,8 +15,9 @@ public struct RemoteBrowserScreenView: View {
     @Bindable private var viewModel: RemoteBrowserViewModel
     private let onClose: (() -> Void)?
     private let managesLifecycle: Bool
-    /// Closing a tab ends it on the computer, so the menu item only asks; this dialog does it.
+    /// Closing a tab ends it on the computer, so the control asks first; this dialog does it.
     @State private var confirmsCloseTab = false
+    @State private var showsTabsSheet = false
 
     public init(viewModel: RemoteBrowserViewModel, onClose: (() -> Void)? = nil, managesLifecycle: Bool = true) {
         self.viewModel = viewModel
@@ -25,16 +28,18 @@ public struct RemoteBrowserScreenView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
-            if viewModel.hasControlLease {
-                controllingStrip
-            }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            if viewModel.showsDock { RemoteBrowserControlDock(viewModel: viewModel) }
+                .background(stageBackground)
+            if viewModel.showsDock {
+                RemoteBrowserControlDock(
+                    viewModel: viewModel,
+                    onOpenTabsSheet: { showsTabsSheet = true },
+                    onRequestCloseTab: { confirmsCloseTab = true }
+                )
+            }
         }
-        .background(palette.sheet.color.ignoresSafeArea())
+        .background(palette.sheet.color.ignoresSafeArea(edges: .bottom))
         .task {
             if managesLifecycle, viewModel.loadState == .idle { await viewModel.load() }
         }
@@ -43,6 +48,10 @@ public struct RemoteBrowserScreenView: View {
         }
         .onChange(of: viewModel.closedLastTab) { _, closed in
             if closed { onClose?() }
+        }
+        .sheet(isPresented: $showsTabsSheet) {
+            RemoteBrowserTabsSheet(viewModel: viewModel)
+                .environment(\.goatPalette, palette)
         }
         .confirmationDialog(
             RemoteBrowserL10n.closeTabConfirmTitle(locale: language),
@@ -62,28 +71,32 @@ public struct RemoteBrowserScreenView: View {
         }
     }
 
+    /// Dark neutral canvas behind live pictures so remote pages stand out cleanly without bright white margins.
+    private var stageBackground: Color {
+        if viewModel.loadState == .live, viewModel.frame != nil, viewModel.unavailableReason == nil {
+            return palette.terminalCanvas.color
+        }
+        return palette.sheet.color
+    }
+
     // MARK: Header
 
     private var header: some View {
         ZStack {
-            Text(viewModel.surface.title)
-                .font(.headline)
-                .foregroundStyle(palette.foreground.color)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
+            headerTitle
             RemoteBrowserGlassGroup(spacing: 8) {
-                HStack {
+                HStack(spacing: 6) {
                     if let onClose {
-                        RemoteBrowserIconButton(symbol: "xmark", label: t(.closeView), floating: true, action: onClose)
+                        RemoteBrowserIconButton(
+                            symbol: "chevron.down",
+                            label: RemoteBrowserL10n.collapseViewLabel(locale: language),
+                            floating: true,
+                            action: onClose
+                        )
+                        .accessibilityIdentifier("remote-browser-collapse")
                     }
                     Spacer(minLength: 8)
-                    if viewModel.showsTabMenu {
-                        tabsMenu
-                    } else if viewModel.canOpenPage, !viewModel.showsOpenPage {
-                        RemoteBrowserIconButton(symbol: "plus", label: t(.newTab), floating: true) {
-                            viewModel.requestNewTab()
-                        }
-                    }
+                    trailingControls
                 }
             }
         }
@@ -91,77 +104,74 @@ public struct RemoteBrowserScreenView: View {
         .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
     }
 
-    private var tabsMenu: some View {
-        Menu {
-            Picker(t(.tabs), selection: Binding<String?>(
-                get: { viewModel.activeTabId },
-                set: { next in if let next { viewModel.selectTab(next) } }
-            )) {
-                ForEach(Array(viewModel.tabs.enumerated()), id: \.element.id) { index, tab in
-                    Text(viewModel.tabLabel(at: index)).tag(Optional(tab.id))
+    @ViewBuilder
+    private var headerTitle: some View {
+        let titleText = activeHeaderTitle
+        if viewModel.showsTabsSheetTrigger {
+            Button { showsTabsSheet = true } label: {
+                HStack(spacing: 4) {
+                    Text(titleText)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.foreground.color)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.foregroundMuted.color)
                 }
+                .padding(.horizontal, 10)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
             }
-            .pickerStyle(.inline)
-            if viewModel.canOpenPage {
-                Button { viewModel.requestNewTab() } label: {
-                    Label(t(.newTab), systemImage: "plus")
+            .buttonStyle(.plain)
+            .padding(.horizontal, 92)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityLabel(titleText)
+            .accessibilityHint(t(.tabs))
+        } else {
+            Text(titleText)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(palette.foreground.color)
+                .lineLimit(1)
+                .padding(.horizontal, 60)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var activeHeaderTitle: String {
+        if viewModel.surface == .browser,
+           let activeId = viewModel.activeTabId,
+           let index = viewModel.tabs.firstIndex(where: { $0.id == activeId }) {
+            return viewModel.tabLabel(at: index, locale: language)
+        }
+        return viewModel.surface.title(locale: language)
+    }
+
+    @ViewBuilder
+    private var trailingControls: some View {
+        if viewModel.showsTabsSheetTrigger {
+            Button { showsTabsSheet = true } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.on.square")
+                        .font(.system(size: 14, weight: .medium))
+                    if !viewModel.tabs.isEmpty {
+                        Text(verbatim: "\(viewModel.tabs.count)")
+                            .font(.system(size: 12, weight: .semibold))
+                            .goatTabularDigits()
+                    }
                 }
-            }
-            if viewModel.showsCloseActiveTab {
-                Divider()
-                Button(role: .destructive) {
-                    confirmsCloseTab = true
-                } label: {
-                    Label(
-                        viewModel.isClosingTab ? t(.closingTab) : t(.closeTab),
-                        systemImage: "xmark.square"
-                    )
-                }
-                .disabled(viewModel.isClosingTab)
-            }
-        } label: {
-            Image(systemName: "square.on.square")
-                .font(.body.weight(.medium))
                 .foregroundStyle(palette.icon.color)
-                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                .remoteBrowserFloatingChrome(Circle())
-        }
-        .menuIndicator(.hidden)
-        .buttonStyle(.plain)
-        .accessibilityLabel(t(.tabs))
-    }
-
-    private var controllingStrip: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                controllingLabel
-                Spacer(minLength: 8)
-                controllingHint
+                .padding(.horizontal, viewModel.tabs.isEmpty ? 0 : 10)
+                .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                .remoteBrowserFloatingChrome(Capsule())
             }
-            VStack(alignment: .leading, spacing: 2) {
-                controllingLabel
-                controllingHint
+            .buttonStyle(.plain)
+            .accessibilityLabel(t(.tabs))
+            .accessibilityIdentifier("remote-browser-header-tabs")
+        } else if viewModel.canOpenPage, !viewModel.showsOpenPage {
+            RemoteBrowserIconButton(symbol: "plus", label: t(.newTab), floating: true) {
+                viewModel.requestNewTab()
             }
         }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.recessedTray.color)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var controllingLabel: some View {
-        Label(t(.controlling), systemImage: "cursorarrow")
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(palette.foreground.color)
-            .lineLimit(1)
-    }
-
-    private var controllingHint: some View {
-        Text(t(.controllingHint))
-            .font(.footnote)
-            .foregroundStyle(palette.foregroundMuted.color)
-            .lineLimit(1)
     }
 
     // MARK: Picture
@@ -183,11 +193,10 @@ public struct RemoteBrowserScreenView: View {
                     agentCursor: viewModel.agentCursor,
                     isInteractive: viewModel.hasControlLease,
                     interactionEpoch: viewModel.interactionEpoch,
-                    pageLabel: viewModel.surface.title,
+                    pageLabel: viewModel.surface.title(locale: language),
                     onIntent: { intent, size in viewModel.handle(intent, containerSize: size) }
                 )
-                .aspectRatio(frame.height > 0 ? CGFloat(frame.width) / CGFloat(frame.height) : 16 / 10, contentMode: .fit)
-                .goatCardStyle(palette, radius: 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if viewModel.showsEmptyState {
                 emptyState
             } else if let reason = viewModel.unavailableReason {

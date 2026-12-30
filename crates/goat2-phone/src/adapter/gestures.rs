@@ -6,9 +6,7 @@ use super::*;
 use crate::protocol::{ScrollDirection, ScrollUntilVisibleOptions};
 
 impl Goat2PhoneAdapter {
-    /// Attempts an atomic `tap_point` RPC when backed by a sidecar that explicitly advertises
-    /// `capabilities.tapPoint: true`. Returns `None` when the caller should fall back to paced
-    /// `TouchBegin` + dwell + `TouchEnd` live input.
+    /// Require `capabilities.tapPoint: true`. On `None`, use TouchBegin, dwell and TouchEnd.
     pub async fn try_atomic_tap_point(
         &self,
         target: impl Into<CommandTarget>,
@@ -20,11 +18,9 @@ impl Goat2PhoneAdapter {
             .await
     }
 
-    /// Same as [`Self::try_atomic_tap_point`], called immediately after `coverRecheck` cleared a
-    /// `target_covered` (`NotSent`) refusal from `act(Tap)`: reuses the foreground/surface
-    /// verification just performed milliseconds earlier without repeating `probe_foreground` or
-    /// `observe_background`, while still enforcing taint, curtain, control epoch, policy, cached
-    /// secure-box screening, and on-dispatch `expectedForegroundBundle`.
+    /// Reuse foreground and surface checks only after clearing an unsent `target_covered` refusal.
+    /// Still check taint, curtain, epoch, policy, cached secure boxes and dispatch binding to
+    /// `expectedForegroundBundle`.
     pub async fn try_atomic_tap_point_after_cover_recheck(
         &self,
         target: impl Into<CommandTarget>,
@@ -158,8 +154,7 @@ impl Goat2PhoneAdapter {
         let verified_fg = match preverified_cover_fg {
             Some(fg) => fg,
             None => {
-                // Require fresh AX secure-box screening for raw coordinate taps whenever the sidecar
-                // does not advertise on-device atomic secure screening.
+                // Without atomic device screening, raw taps need fresh AX secure boxes.
                 let require_fresh_secure_boxes = !caps.atomic_swipe_secure_screening;
                 match self
                     .verify_sidecar_mutation_foreground(
@@ -224,12 +219,8 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Bounded multi-step fallback for `scroll_until_visible` when the attached sidecar does not
-    /// implement the native `scroll_until_visible` RPC.
-    ///
-    /// Once any swipe has been delivered (`swipes_performed > 0`), subsequent errors or refusals
-    /// never downgrade to `ActionEffect::NotSent` (so callers and the idempotency ledger never
-    /// replay already-delivered swipes), and each swipe derives a fresh step-scoped `command_id`.
+    /// Bound the fallback when native scrolling is unavailable. Give each swipe a fresh command ID
+    /// and never return `NotSent` after delivery, or retries could replay swipes.
     pub(super) async fn scroll_until_visible_sidecar(
         &self,
         target: &CommandTarget,
@@ -287,8 +278,7 @@ impl Goat2PhoneAdapter {
             }
         }
 
-        // Graceful fallback: bounded observe -> match -> swipe loop. Every observation renumbers
-        // the elements, so an @eN ref alone would name whatever holds that number next.
+        // Each observation renumbers elements, so a bare @eN cannot identify a scroll target.
         if options
             .target_text
             .as_deref()
@@ -446,9 +436,8 @@ impl Goat2PhoneAdapter {
     }
 }
 
-/// A search that ended without the target, with every swipe confirmed, is an answer and no failure:
-/// the caller reads `found: false` and why. The receipt names no snapshot, so refs the caller still
-/// holds keep the snapshot they came from, and it carries no free text of the sidecar.
+/// A confirmed search miss reports `found: false` and a reason without driver text or a new
+/// snapshot that would rebind refs.
 fn scroll_miss(
     options: &ScrollUntilVisibleOptions,
     reason: &'static str,
@@ -474,8 +463,7 @@ fn scroll_miss(
     }
 }
 
-/// Why the sidecar's own scroll ended without the target, or `None` when its receipt is anything
-/// else: a match, an unknown effect, or a guard, lock or curtain stop.
+/// Explain only completed misses, excluding matches, uncertainty and safety stops.
 fn native_miss_reason(receipt: &CommandReceipt) -> Option<&'static str> {
     if receipt.effect == ActionEffect::Unknown || receipt.verdict == CommandVerdict::Unverifiable {
         return None;
@@ -484,7 +472,6 @@ fn native_miss_reason(receipt: &CommandReceipt) -> Option<&'static str> {
         Some("scroll_not_found") => Some("scroll_not_found"),
         Some("scroll_max_swipes_reached") => Some("scroll_max_swipes_reached"),
         Some("scroll_at_edge") => Some("scroll_at_edge"),
-        // Unsent, this is the usual refusal: no swipe ran.
         Some("deadline_exceeded") if receipt.effect == ActionEffect::Done => {
             Some("deadline_exceeded")
         }
@@ -497,7 +484,6 @@ fn native_miss_reason(receipt: &CommandReceipt) -> Option<&'static str> {
     }
 }
 
-/// The refusal code of a screen the scroll must not go on with, read from a fresh observation.
 fn guarded_screen(detail: &Value) -> Option<&'static str> {
     let on = |key: &str| detail.get(key).and_then(Value::as_bool) == Some(true);
     if on("privacyCurtainActive") {
@@ -625,7 +611,6 @@ fn find_matching_element_ref(
     None
 }
 
-/// The screen's size in points, from any place an observation reports it.
 pub(crate) fn extract_viewport_dims(detail: &Value) -> Option<(f64, f64)> {
     let size = |from: &Value, width: &str, height: &str| {
         let side = |key: &str| {

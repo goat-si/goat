@@ -3,43 +3,22 @@ package si.goat.mobile
 import si.goat.mobile.Beta17RemoteFixtures.Companion.HUB_ENV
 import si.goat.mobile.Beta17RemoteFixtures.Companion.HUB_CWD
 import si.goat.mobile.Beta17RemoteFixtures.Companion.REMOTE_NODE
-import si.goat.mobile.Beta17RemoteFixtures.Companion.REMOTE_NAME
 import si.goat.mobile.Beta17RemoteFixtures.Companion.REMOTE_CWD
 import si.goat.mobile.Beta17RemoteFixtures.Companion.REMOTE_THREAD_ID
-import si.goat.mobile.testsupport.LinkedSecretStore as InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.auth.ConnectionRouteKind
-import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.ffi.NativeChangeKind
-import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.CutoverPairedMachineRecord
-import si.goat.mobile.core.storage.CutoverPairedMachineStore
-import si.goat.mobile.core.storage.SecureSecretStore
-import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.features.bots.GoatBotLibraryClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
-import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfacesFilesAndPrs
 import si.goat.mobile.features.devtools.LiveTerminalFrameState
-import si.goat.mobile.features.devtools.PrActionKind
-import si.goat.mobile.features.devtools.PrFilter
-import si.goat.mobile.features.devtools.PrMergeMethod
-import si.goat.mobile.features.devtools.PrState
 
 /**
  * Red-first regression suite for Android Beta .17 silent wire bugs (`AUDIT_B18_SILENT_WIRE_BUGS_DONE`):

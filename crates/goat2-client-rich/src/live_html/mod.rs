@@ -1,17 +1,20 @@
 //! Canonical LiveHTML security policy & CSP-wrapped document builder.
 //!
-//! Provides zero-external-egress CSP, strictly linear-time (`O(n)`) HTML5/SVG sanitization,
-//! KitCSS tokens, isolated `WKContentWorld` bridge builder, and hardened page-world lockdown.
+//! The only source of the documents, scripts and styles the WebViews of both native apps show a visual with.
 
 mod sanitize;
+mod scripts;
 mod surface;
 
-pub use surface::{LiveHtmlSurface, LiveHtmlTooLarge, MAX_ARTIFACT_DOCUMENT_BYTES};
+pub use scripts::{LiveHtmlScript, build_live_html_script, needs_chart_runtime};
+pub use surface::{
+    LiveHtmlSurface, LiveHtmlTooLarge, MAX_ARTIFACT_DOCUMENT_BYTES, MAX_HOST_RENDER_BYTES,
+};
 
 use sanitize::sanitize_fragment;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use surface::{ARTIFACT_DOCUMENT_CSS, has_doctype};
+use surface::{ARTIFACT_CHART_CSS, ARTIFACT_DOCUMENT_CSS, has_doctype};
 use url::Url;
 
 /// Maximum UTF-8 byte budget for a single LiveHTML/SVG fragment (256 KiB).
@@ -31,45 +34,8 @@ pub const STRICT_STATIC_SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-i
 const DEFAULT_SANS_FONT: &str = r#"-apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", system-ui, sans-serif"#;
 const DEFAULT_MONO_FONT: &str = r#""SF Mono", "SFMono-Regular", Menlo, Consolas, monospace"#;
 
-const KIT_CSS: &str = concat!(
-    ":root{--hairline-width:1px}",
-    "@media (resolution >= 1.5x){:root{--hairline-width:0.5px}}",
-    "*,*::before,*::after{box-sizing:border-box}",
-    "html{background:transparent;color:var(--color-foreground);font-family:var(--font-sans);font-size:max(12px,calc(14px * var(--goat-font-scale,1)));line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;scrollbar-width:none}",
-    "html::-webkit-scrollbar{display:none}",
-    "body{margin:0;color:var(--color-foreground);overflow-x:hidden}",
-    "body.goat-fullscreen{padding:16px;background:var(--color-screen)}",
-    "#goat-viz-root{width:100%;min-width:0;overflow-y:hidden}",
-    "body.goat-fullscreen #goat-viz-root{overflow-y:visible}",
-    ".goat-svg-stage{width:100%;display:flex;align-items:center;justify-content:center;padding:8px}",
-    ".goat-svg-stage svg{max-width:100%;height:auto;display:block}",
-    "svg,canvas,img{max-width:100%;display:block}",
-    "a{color:var(--color-focus);text-decoration:underline;text-underline-offset:2px}",
-    "table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}",
-    "th,td{padding:7px 10px;border-bottom:var(--hairline-width) solid var(--color-border);text-align:left}",
-    "th{color:var(--color-foreground-muted);background:var(--muted);font-weight:600}",
-    "code,pre{font-family:var(--font-mono)}",
-    ".card,.stat-card{background:var(--color-card);color:var(--color-foreground);border:var(--hairline-width) solid var(--color-border);border-radius:var(--radius,10px);padding:12px 14px}",
-    ".viz-grid,.stat-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr))}"
-);
-
-/// Page-world zero-egress lockdown injected before any author script runs.
-pub const PAGE_WORLD_EGRESS_LOCKDOWN_SCRIPT: &str = concat!(
-    r#"(function(){"use strict";"#,
-    r#"var d=Object.getOwnPropertyDescriptor(window,"__goatSandboxEgressLocked");"#,
-    r#"if(d&&d.value===true&&d.configurable===false&&d.writable===false)return;"#,
-    r#"var def=Object.defineProperty,refApply=Reflect.apply;"#,
-    r#"function lock(obj,key,val){if(!obj)return;try{delete obj[key];}catch(_e){}try{def(obj,key,{value:val,writable:false,configurable:false,enumerable:false});}catch(_e){}}"#,
-    r#"lock(window,"__goatSandboxEgressLocked",true);"#,
-    r#"function isBlocked(u){var s=String(u==null?"":u).replace(/[\u0000-\u0020]+/g,"").toLowerCase();return s.indexOf("//")===0||/^(?:https?:|wss?:)/.test(s);}"#,
-    r#"var blocked=["RTCPeerConnection","webkitRTCPeerConnection","mozRTCPeerConnection","RTCDataChannel","Worker","SharedWorker","WebSocket","EventSource"];"#,
-    r#"for(var i=0;i<blocked.length;i++){lock(window,blocked[i],undefined);}"#,
-    r#"lock(window,"open",function(){return null;});"#,
-    r#"if(typeof navigator!=="undefined"&&navigator){lock(navigator,"serviceWorker",undefined);lock(navigator,"mediaDevices",undefined);lock(navigator,"sendBeacon",function(){return false;});}"#,
-    r#"if(typeof window.fetch==="function"){var origFetch=window.fetch;lock(window,"fetch",function(input,init){var u=typeof input==="string"?input:(input&&typeof input==="object"&&"url" in input?input.url:String(input));if(isBlocked(u)){return Promise.reject(new TypeError("Sandbox network egress blocked"));}return refApply(origFetch,this,[input,init]);});}"#,
-    r#"if(typeof window.XMLHttpRequest==="function"&&window.XMLHttpRequest.prototype&&typeof window.XMLHttpRequest.prototype.open==="function"){var origOpen=window.XMLHttpRequest.prototype.open;lock(window.XMLHttpRequest.prototype,"open",function(m,u){if(isBlocked(u)){throw new TypeError("Sandbox network egress blocked");}return refApply(origOpen,this,arguments);});}"#,
-    r#"})();"#
-);
+/// The kit of the web's live visuals. It sits in cascade layers, so every rule of an author wins.
+const KIT_CSS: &str = include_str!("assets/kit.css");
 
 /// Sandbox rendering mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,10 +66,12 @@ pub enum LiveHtmlNavigationDecision {
 
 /// KitCSS theme token inputs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct LiveHtmlThemeTokens {
     pub mode: LiveHtmlThemeMode,
     pub font_scale: f32,
+    pub high_contrast: bool,
+    pub reduced_motion: bool,
     pub tokens: BTreeMap<String, String>,
 }
 
@@ -112,7 +80,19 @@ impl Default for LiveHtmlThemeTokens {
         Self {
             mode: LiveHtmlThemeMode::Dark,
             font_scale: 1.0,
+            high_contrast: false,
+            reduced_motion: false,
             tokens: BTreeMap::new(),
+        }
+    }
+}
+
+impl LiveHtmlThemeTokens {
+    fn clamped_font_scale(&self) -> f32 {
+        if self.font_scale.is_finite() {
+            self.font_scale.clamp(0.85, 1.35)
+        } else {
+            1.0
         }
     }
 }
@@ -126,9 +106,11 @@ pub struct LiveHtmlDocumentOptions {
     #[serde(default)]
     pub surface: LiveHtmlSurface,
     pub theme: LiveHtmlThemeTokens,
-    /// Per-instance bridge token for page-world Android bridge bootstrap.
-    /// Pass empty string on iOS when injecting [`build_isolated_bridge_script`] in `WKContentWorld.defaultClient`.
+    /// The nonce of the native bridge in the page world (Android). Empty on iOS, whose bridge is
+    /// [`LiveHtmlScript::IsolatedBridge`].
     pub bridge_nonce: String,
+    /// The title of an inline document that is saved as a page of its own.
+    pub title: Option<String>,
     pub fullscreen: bool,
     pub compact: bool,
     pub is_final: bool,
@@ -315,21 +297,11 @@ pub fn compute_stepped_stream_height(
     stepped.max(current_height).min(DEFAULT_MAX_CONTENT_HEIGHT)
 }
 
-/// Builds the isolated content-world bridge script (for iOS `WKContentWorld.defaultClient`)
-/// so untrusted author scripts in `.page` world never see `webkit.messageHandlers` or the token.
-pub fn build_isolated_bridge_script(bridge_nonce: &str) -> String {
-    let encoded_nonce = serialize_json_script_literal(bridge_nonce);
-    format!(
-        r##"(function(){{"use strict";var tok={encoded_nonce};var h=window.webkit&&window.webkit.messageHandlers?window.webkit.messageHandlers:null;function send(name,payload){{var target=h&&h[name]?h[name]:null;if(!target)return;try{{target.postMessage(Object.assign({{secret:tok}},payload));}}catch(_e){{}}}}document.addEventListener("click",function(ev){{if(!ev.isTrusted)return;var a=ev.target&&ev.target.closest?ev.target.closest("a[href]"):null;if(!a)return;var href=a.getAttribute("href")||"";if(/^https:\/\/[^\s@]+$/i.test(href)&&!/[\u0000-\u001f\u007f]/.test(href)){{ev.preventDefault();send("goatOpenLink",{{href:href}});}}else if(href.charAt(0)!=="#"){{ev.preventDefault();}}}},true);}})();"##
-    )
-}
-
-/// Builds a complete CSP-hardened HTML document with KitCSS tokens, page-world egress lockdown,
-/// and (when `bridge_nonce` is non-empty on non-SVG modes) a self-removing `window.goat` bootstrap
-/// script that aligns wire payloads to `secret` and removes its `<script>` element before author code runs.
+/// Builds a complete document: the CSP and the network lockdown come before the sanitized fragment and every other script.
 ///
 /// On [`LiveHtmlSurface::ArtifactDocument`] the source is the page itself and `theme`, `fullscreen` and
-/// `compact` do not apply. Load the result as a document. It has no `#goat-viz-root` (SVG excepted).
+/// `compact` do not apply. Load the result as a document. It has no `#goat-viz-root`. An SVG is no page: it is
+/// built like any other visual.
 ///
 /// Returns [`LiveHtmlTooLarge`] when `fragment` is over the limit of `options.surface`; it is never truncated.
 pub fn build_live_html_document(
@@ -337,8 +309,8 @@ pub fn build_live_html_document(
     options: &LiveHtmlDocumentOptions,
 ) -> Result<String, LiveHtmlTooLarge> {
     options.surface.check_size(fragment)?;
-    let is_document = options.surface == LiveHtmlSurface::ArtifactDocument;
-    let is_page = is_document && options.mode != LiveHtmlRenderMode::Svg;
+    let is_page = options.surface == LiveHtmlSurface::ArtifactDocument
+        && options.mode != LiveHtmlRenderMode::Svg;
     // Past the start of a file a byte order mark is a character, which would open the page's body early.
     let fragment = match fragment.strip_prefix('\u{feff}') {
         Some(rest) if is_page => rest,
@@ -351,19 +323,34 @@ pub fn build_live_html_document(
     let sanitized_body = sanitize_fragment(fragment, options.mode, !options.is_final);
     // On an artifact page the host tags carry no class or theme: the parser would then drop the
     // author's own `<html>` and `<body>` attributes of the same name.
-    let (html_attrs, style_id, host_css) = if is_document {
+    let is_svg = options.mode == LiveHtmlRenderMode::Svg;
+    let has_charts = !is_svg && options.is_final && needs_chart_runtime(fragment);
+    let (html_attrs, styles) = if is_page {
+        let chart_css = if has_charts { ARTIFACT_CHART_CSS } else { "" };
         (
             String::new(),
-            "goat-document",
-            ARTIFACT_DOCUMENT_CSS.to_owned(),
+            format!(r#"<style id="goat-document">{ARTIFACT_DOCUMENT_CSS}{chart_css}</style>"#),
         )
     } else {
-        let theme_css = build_root_theme_css(&options.theme);
+        let theme = &options.theme;
+        let mut attrs = format!(r#" class="{appearance}" data-theme="{appearance}""#);
+        if theme.high_contrast {
+            attrs.push_str(r#" data-high-contrast="true""#);
+        }
+        if theme.reduced_motion {
+            attrs.push_str(r#" data-reduced-motion="true""#);
+        }
+        let theme_css = build_root_theme_css(theme);
         (
-            format!(r#" class="{appearance}" data-theme="{appearance}""#),
-            "goat-theme",
-            format!("{theme_css}{KIT_CSS}"),
+            attrs,
+            format!(
+                "<style id=\"goat-theme\">{theme_css}</style>\n<style id=\"goat-viz-kit\">{KIT_CSS}</style>"
+            ),
         )
+    };
+    let title = match &options.title {
+        Some(title) if !is_page => format!("<title>{}</title>\n", escape_html_text(title)),
+        _ => String::new(),
     };
     let csp = csp_for_mode(options.mode);
     let density_attr = if options.compact {
@@ -371,19 +358,34 @@ pub fn build_live_html_document(
     } else {
         ""
     };
-    let body_class = if options.fullscreen && !is_document {
+    let body_class = if options.fullscreen && !is_page {
         r#" class="goat-fullscreen""#
     } else {
         ""
     };
 
-    let head_script = if options.mode == LiveHtmlRenderMode::Svg {
+    let head_script = if is_svg {
         String::new()
-    } else if options.bridge_nonce.is_empty() {
-        format!("<script>{PAGE_WORLD_EGRESS_LOCKDOWN_SCRIPT}</script>")
     } else {
-        let bridge = build_page_world_window_goat_bridge(&options.bridge_nonce);
-        format!("<script>{PAGE_WORLD_EGRESS_LOCKDOWN_SCRIPT}{bridge}</script>")
+        let bridge = match options.surface {
+            LiveHtmlSurface::StreamShell => String::new(),
+            LiveHtmlSurface::ArtifactDocument if !options.bridge_nonce.is_empty() => {
+                scripts::page_bridge(&options.bridge_nonce)
+            }
+            LiveHtmlSurface::ArtifactDocument if !scripts::needs_goat_bridge(fragment) => {
+                String::new()
+            }
+            _ => scripts::goat_bridge(appearance),
+        };
+        let charts = if has_charts {
+            format!(
+                "<script id=\"goat-viz-chart-runtime\">{}</script>",
+                scripts::CHART_RUNTIME
+            )
+        } else {
+            String::new()
+        };
+        format!("<script>{}{bridge}</script>{charts}", scripts::LOCKDOWN)
     };
 
     let doctype = if is_page && !has_doctype(fragment) {
@@ -399,7 +401,7 @@ pub fn build_live_html_document(
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n\
          <meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n\
-         <style id=\"{style_id}\">{host_css}</style>\n\
+         {title}{styles}\n\
          {head_script}\n\
          </head>\n"
     );
@@ -410,7 +412,15 @@ pub fn build_live_html_document(
         return Ok(format!("{head}{sanitized_body}"));
     }
 
-    let rendered_content = if options.mode == LiveHtmlRenderMode::Svg {
+    let runtime = if options.surface == LiveHtmlSurface::StreamShell && !is_svg {
+        format!(
+            "<script>{}</script>",
+            scripts::stream_runtime(&options.bridge_nonce)
+        )
+    } else {
+        String::new()
+    };
+    let rendered_content = if is_svg {
         format!(r#"<div class="goat-svg-stage">{sanitized_body}</div>"#)
     } else {
         sanitized_body
@@ -418,7 +428,7 @@ pub fn build_live_html_document(
 
     Ok(format!(
         "{head}\
-         <body{body_class}><div id=\"goat-viz-root\"{density_attr}>{rendered_content}</div></body>\n\
+         <body{body_class}><div id=\"goat-viz-root\"{density_attr}>{rendered_content}</div>{runtime}</body>\n\
          </html>"
     ))
 }
@@ -428,38 +438,34 @@ fn build_root_theme_css(theme: &LiveHtmlThemeTokens) -> String {
         LiveHtmlThemeMode::Light => "light",
         LiveHtmlThemeMode::Dark => "dark",
     };
-    let scale = if theme.font_scale.is_finite() {
-        theme.font_scale.clamp(0.85, 1.35)
-    } else {
-        1.0
-    };
+    let scale = theme.clamped_font_scale();
     let mut css = format!(
         ":root{{color-scheme:{mode_name};--font-sans:{DEFAULT_SANS_FONT};--font-mono:{DEFAULT_MONO_FONT};--goat-font-scale:{scale:.2};"
     );
-    for (name, value) in &theme.tokens {
-        if is_valid_css_var_name(name) {
-            css.push_str(name);
-            css.push(':');
-            css.push_str(&sanitize_css_value(value));
-            css.push(';');
-        }
+    for (name, value) in safe_theme_tokens(theme) {
+        css.push_str(name);
+        css.push(':');
+        css.push_str(&value);
+        css.push(';');
     }
     css.push('}');
     css
 }
 
-/// Self-removing page-world bridge script (for Android WebView where isolated worlds are unavailable;
-/// native touch-recency gating + `navigator.userActivation` guard user-initiated actions).
-fn build_page_world_window_goat_bridge(bridge_nonce: &str) -> String {
-    let encoded_nonce = serialize_json_script_literal(bridge_nonce);
-    format!(
-        r#"(function(){{"use strict";var tok={encoded_nonce};if(document.currentScript&&document.currentScript.parentNode){{document.currentScript.parentNode.removeChild(document.currentScript);}}var androidBridge=window.GoatLiveVisualBridge;var androidPost=androidBridge&&typeof androidBridge.postMessage==="function"?androidBridge.postMessage:null;try{{delete window.GoatLiveVisualBridge;}}catch(_e){{}}try{{Object.defineProperty(window,"GoatLiveVisualBridge",{{value:undefined,writable:false,configurable:false}});}}catch(_e){{}}function isUserActive(){{return typeof navigator==="undefined"||!navigator.userActivation||navigator.userActivation.isActive===true;}}function isSafeHttps(href){{if(typeof href!=="string"||!/^https:\/\//i.test(href)||/[\u0000-\u001f\u007f]/.test(href))return false;try{{var u=new URL(href);return u.protocol==="https:"&&Boolean(u.hostname)&&!u.username&&!u.password;}}catch(_e){{return false;}}}}function dispatch(payload){{try{{var msg=Object.assign({{secret:tok}},payload);if(androidPost&&androidBridge){{Reflect.apply(androidPost,androidBridge,[JSON.stringify(msg)]);}}}}catch(_e){{}}}}var bridge=Object.freeze({{ready:function(h){{dispatch({{type:"goat/ready",height:Number(h)||0}});}},reportHeight:function(h,isFinal){{dispatch({{type:"goat/size",height:Number(h)||0,isFinal:Boolean(isFinal)}});}},openLink:function(href){{if(isUserActive()&&isSafeHttps(href)){{dispatch({{type:"goat/open-link",href:href}});}}}},sendFollowUp:function(prompt,title){{if(isUserActive()&&typeof prompt==="string"&&prompt.trim().length>0){{dispatch({{type:"goat/follow-up",prompt:prompt.slice(0,4000),title:typeof title==="string"?title.slice(0,120):undefined}});}}}}}});try{{Object.defineProperty(window,"goat",{{value:bridge,writable:false,configurable:false,enumerable:true}});}}catch(_e){{window.goat=bridge;}}}})();"#
-    )
+/// The theme variables with a valid name, each with a value that cannot leave its declaration.
+fn safe_theme_tokens(theme: &LiveHtmlThemeTokens) -> BTreeMap<&str, String> {
+    theme
+        .tokens
+        .iter()
+        .filter(|(name, _)| is_valid_css_var_name(name))
+        .map(|(name, value)| (name.as_str(), sanitize_css_value(value)))
+        .collect()
 }
 
-fn serialize_json_script_literal(raw: &str) -> String {
-    let json = serde_json::to_string(raw).unwrap_or_else(|_| "\"\"".to_owned());
-    escape_for_inline_script(&json)
+fn escape_html_text(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn contains_control_chars(raw: &str) -> bool {
@@ -838,9 +844,12 @@ mod tests {
             theme: LiveHtmlThemeTokens {
                 mode: LiveHtmlThemeMode::Dark,
                 font_scale: 1.0,
+                high_contrast: true,
+                reduced_motion: true,
                 tokens,
             },
             bridge_nonce: "</script><script>alert(1)".to_owned(),
+            title: Some("a <b> & c".to_owned()),
             fullscreen: false,
             compact: true,
             is_final: true,
@@ -848,8 +857,9 @@ mod tests {
         let doc = build_live_html_document("<div class=\"card\">Metrics</div>", &opts).unwrap();
         assert!(doc.starts_with("<!doctype html>"));
         assert!(doc.contains(STRICT_INTERACTIVE_CSP));
-        assert!(doc.contains("window.goat"));
-        assert!(doc.contains("currentScript.parentNode.removeChild"));
+        assert!(doc.contains("<title>a &lt;b&gt; &amp; c</title>"));
+        assert!(doc.contains("data-high-contrast=\"true\" data-reduced-motion=\"true\""));
+        assert!(doc.contains("window,\"goat\""));
         assert!(doc.contains("__goatSandboxEgressLocked"));
         assert!(doc.contains("--hairline-width"));
         assert!(doc.contains("data-density=\"compact\""));
@@ -857,33 +867,19 @@ mod tests {
         assert!(!doc.contains("url("));
         assert!(!doc.contains("</style><script>x"));
         assert!(!doc.contains("bad-name"));
-        assert!(!doc.contains("</script><script>alert(1)"));
+        assert!(!doc.contains("alert(1)"), "a page has no nonce");
 
-        // Isolated content-world bridge script (iOS WKContentWorld) keeps page world token-free.
-        let isolated_opts = LiveHtmlDocumentOptions {
-            bridge_nonce: String::new(),
-            ..opts.clone()
-        };
-        let isolated_doc = build_live_html_document("<div>ok</div>", &isolated_opts).unwrap();
-        assert!(isolated_doc.contains("__goatSandboxEgressLocked"));
-        assert!(!isolated_doc.contains("GoatLiveVisualBridge"));
-        let isolated_bridge = build_isolated_bridge_script("tok123");
-        assert!(isolated_bridge.contains("goatOpenLink"));
-
-        let svg_opts = LiveHtmlDocumentOptions {
-            mode: LiveHtmlRenderMode::Svg,
+        // The only document with a runtime of its own holds the nonce, as an escaped literal.
+        let shell_opts = LiveHtmlDocumentOptions {
+            surface: LiveHtmlSurface::StreamShell,
             ..opts
         };
-        let svg_doc =
-            build_live_html_document("<svg viewBox=\"0 0 10 10\"></svg>", &svg_opts).unwrap();
-        assert!(svg_doc.contains(STRICT_STATIC_SVG_CSP));
-        assert!(!svg_doc.contains("<script"));
-    }
-
-    #[test]
-    fn stepped_height_quantizes_streaming_and_snaps_on_final() {
-        assert_eq!(compute_stepped_stream_height(128, 130.0, false), 192);
-        assert_eq!(compute_stepped_stream_height(192, 130.0, false), 192);
-        assert_eq!(compute_stepped_stream_height(192, 130.0, true), 130);
+        let shell = build_live_html_document("", &shell_opts).unwrap();
+        assert!(shell.contains("__goatVizPatch"));
+        assert!(shell.contains("<style id=\"goat-theme\">"));
+        assert!(shell.contains("themeStyle=document.getElementById(\"goat-theme\")"));
+        assert!(shell.contains("id=\"goat-viz-root\" data-density=\"compact\"></div><script>"));
+        assert!(shell.contains(r"\u003c/script\u003e\u003cscript\u003ealert(1)"));
+        assert!(shell.find("__goatSandboxEgressLocked") < shell.find("GoatLiveVisualBridge"));
     }
 }

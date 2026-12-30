@@ -1,7 +1,4 @@
-//! Writing one git config value while another git may hold `.git/config.lock`.
-//!
-//! Git takes the lock before it reads or changes the file, so a refused write left nothing behind and
-//! can be repeated. Another git holds it only for a moment. Every other failure is returned at once.
+//! Git takes `.git/config.lock` before reading or writing. Only lock refusal is safe to retry.
 
 use std::future::Future;
 use std::path::Path;
@@ -28,11 +25,8 @@ fn wait_after(attempt: u32) -> Duration {
     Duration::from_millis(base + rand::rng().random_range(0..=base / 2))
 }
 
-/// Runs one git config write, up to [ATTEMPTS] times while the config lock is taken.
-///
-/// `still_wanted` runs before each repeat and checks again what the caller checked before the first
-/// try: the process that held the lock may have written the same key. When it says no, the lock
-/// refusal is returned.
+/// Try up to [ATTEMPTS] writes. Recheck `still_wanted` before retrying because the lock holder
+/// may have changed the key. Return the lock refusal if no longer wanted.
 pub(in crate::forge) async fn write<'a, F: Future<Output = bool>>(
     git: &Git,
     operation: &'static str,

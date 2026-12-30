@@ -2,23 +2,15 @@
 
 use super::*;
 
-/// Where the helper's physical Esc tap stands (NEW-P1-ESC). The desktop shell drops its bare
-/// global Escape (which also fires on the Esc the driver synthesizes) while
-/// `escape_tap_available` is true, so through a helper that flag must mean a tap that is running
-/// now: the helper's `{"escapeTap": true}` frame on the overlay channel of the current driver
-/// start. The hello's and the probes' `inputMonitoring` is a permission
-/// (`CGPreflightListenEventAccess`) and `CGEvent.tapCreate` can still fail, so they never set it.
-/// A helper older than the frame never reports one, so the flag stays false and the desktop keeps
-/// its bare Escape fallback.
+/// Only the current overlay channel can confirm a live helper tap. Even with `inputMonitoring`
+/// permission (`CGPreflightListenEventAccess`), `CGEvent.tapCreate` can fail. Older helpers that
+/// never report a tap leave the desktop shortcut active.
 pub(super) struct HelperEscapeTap {
     /// The tap state comes from a helper's overlay channel (else the host-process rules apply).
     helper_mode: std::sync::atomic::AtomicBool,
-    /// The last Input Monitoring permission a helper reported, so a newly granted one arms a single
-    /// driver restart that makes the next helper start its tap.
+    /// Restart once on a new grant so the next helper can start its tap.
     permission: std::sync::atomic::AtomicBool,
-    /// The driver start whose overlay channel may report; an older channel's frames and close are
-    /// ignored. Held while such a report writes `escape_tap_available`, so a closing old channel
-    /// never overwrites a newer channel's report.
+    /// Hold through publication so stale frames and closes cannot overwrite a newer tap.
     epoch: std::sync::Mutex<u64>,
 }
 
@@ -52,11 +44,8 @@ impl HelperEscapeTap {
 }
 
 impl CuaAppEngine {
-    /// The overlay-channel tap reporter for the driver about to start. Each call begins a new
-    /// channel epoch: through a helper the tap counts as gone until this start's channel reports
-    /// `escapeTap: true`, and an older channel's frames and close no longer count. A report sets
-    /// `escape_tap_available` and publishes it; it never arms a driver restart (the helper that
-    /// reports already runs its tap). The channel's close reports false.
+    /// Start a new channel epoch with the helper tap unavailable until confirmed. Publish
+    /// reports without restarting the driver. Channel close reports false.
     pub(super) fn helper_escape_tap_reporter(&self) -> crate::cua::driver::EscapeTapCallback {
         let state = self.helper_escape_tap.clone();
         let epoch = {
@@ -97,10 +86,7 @@ impl CuaAppEngine {
         })
     }
 
-    /// A helper's Input Monitoring permission from its hello, a grants check or a status probe.
-    /// Permission is no running tap, so it never makes `escape_tap_available` true. A missing
-    /// permission means no tap can run, so the flag drops to false. A newly granted permission
-    /// while no tap runs arms one driver restart so the next helper starts its tap (`DF-705`).
+    /// Losing permission clears the tap. A grant without a live tap arms one restart.
     pub(super) fn note_helper_input_monitoring(&self, granted: bool) {
         self.helper_escape_tap.set_helper_mode(true);
         let prev = self
@@ -127,9 +113,7 @@ impl CuaAppEngine {
         }
     }
 
-    /// Builds the `on_emergency_stop` and `on_human_input` callbacks shared by `McpStdio` helper
-    /// channels and `EmbeddedDaemon` transport paths (`DF-705`, `WL-106`/`WL-207`), and the
-    /// helper's Esc tap reporter for the driver start they are built for.
+    /// Shared stop and input callbacks for both transports, plus this start's tap reporter.
     pub(super) fn build_driver_callbacks(&self) -> DriverCallbacks {
         let stop_handle = self.stop_handle();
         let in_flight_calls = self.in_flight_calls.clone();
@@ -226,10 +210,8 @@ impl CuaAppEngine {
         }
     }
 
-    /// Triggers the active `EmbeddedDaemon` emergency-stop callback (or fails closed directly via
-    /// `self.stop_handle()` when `self.embedded_callbacks` is `None`), respecting the
-    /// active/pending-approval guard. Returns `true` when emergency stop was triggered
-    /// (`WL-106`/`WL-207`).
+    /// Trigger the daemon callback or stop directly if absent. Return whether the active or
+    /// pending approval guard allowed the stop.
     pub fn trigger_embedded_daemon_emergency_stop(&self, reason: &str) -> bool {
         let in_flight = self
             .in_flight_calls
@@ -281,9 +263,7 @@ impl CuaAppEngine {
         true
     }
 
-    /// Reports a human-input event into the active `EmbeddedDaemon` `on_human_input` callback
-    /// (or handles it directly when `self.embedded_callbacks` is `None`), returning `true` when
-    /// processed (`WL-106`/`WL-207`).
+    /// Return whether the daemon callback or its direct fallback handled the input.
     pub fn report_embedded_daemon_human_input(
         &self,
         at: i64,
@@ -316,10 +296,8 @@ impl CuaAppEngine {
         true
     }
 
-    /// Inspects an `EmbeddedDaemon` driver reply envelope for embedded safety signals
-    /// (`personStop`, `emergency_stopped`, `aborted_by_user`, `humanInput`) and dispatches them.
-    /// Returns `true` when a hard stop signal (`personStop` / `emergency_stopped` /
-    /// `aborted_by_user`) was present in `structuredContent` (even when `isError` is `false`).
+    /// Dispatch `humanInput` and hard stops from `structuredContent`. Return true for
+    /// `personStop`, `emergency_stopped` or `aborted_by_user` even when `isError` is false.
     pub(super) fn dispatch_embedded_daemon_signals_for_driver(
         &self,
         driver: &CuaDriver,
@@ -454,10 +432,8 @@ impl CuaAppEngine {
         self.activity_tx.subscribe()
     }
 
-    /// Handles OS session lock / unlock (or wake / user-did-become-active) transitions.
-    /// Always invalidates the readiness cache; on lock halts active sessions gracefully
-    /// (`SIGTERM`-first so `HeldJournal` releases modifiers); on unlock never lifts an explicit
-    /// human emergency stop and never overwrites helper Input Monitoring with host-process TCC.
+    /// Always invalidate readiness. Lock sends SIGTERM first so `HeldJournal` releases
+    /// modifiers. Unlock preserves manual stops and the helper's own Input Monitoring grant.
     pub async fn on_session_lock(&self, locked: bool, reasons: &[String]) {
         tracing::info!(
             target: "goat2_host::cua::engine",

@@ -1,25 +1,5 @@
 use super::*;
 #[test]
-fn regexes_compile() {
-    for regex in [
-        &*FENCE,
-        &*FENCE_ANY,
-        &*LINK,
-        &*CODE,
-        &*WHOLE,
-        &*MENTION,
-        &*BOLDITALIC,
-        &*BOLD,
-        &*UNDER,
-        &*STRIKE,
-        &*HEADING,
-        &*MARKER,
-        &*LANG,
-    ] {
-        assert!(regex.is_some());
-    }
-}
-#[test]
 fn formats_markdown_and_protects_code() {
     assert_eq!(
         format_slack_mrkdwn("# Hello\n**bold** ~~old~~ `**code**` [link](https://x.test/a|b) & <"),

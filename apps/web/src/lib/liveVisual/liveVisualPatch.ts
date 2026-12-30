@@ -65,7 +65,7 @@ export interface LiveVisualPatchDispatchContext {
   readonly getChartRuntimeLoadingPort: () => MessagePort | null;
   readonly setChartRuntimeLoadingPort: (port: MessagePort | null) => void;
   readonly nextSeq: () => number;
-  readonly markPatchedNow: () => void;
+  readonly markPatchedNow?: () => void;
 }
 
 export function dispatchLiveVisualPatch(ctx: LiveVisualPatchDispatchContext): void {
@@ -98,7 +98,7 @@ export function dispatchLiveVisualPatch(ctx: LiveVisualPatchDispatchContext): vo
           ctx.setChartRuntimeSent(true);
         }
         const seq = ctx.nextSeq();
-        ctx.markPatchedNow();
+        ctx.markPatchedNow?.();
         port.postMessage(goatVizPatchMessage(currentClipped.html, current.isFinal, seq, runtimeJs));
       },
       () => {
@@ -110,7 +110,7 @@ export function dispatchLiveVisualPatch(ctx: LiveVisualPatchDispatchContext): vo
           WIDGET_STREAM_MAX_BYTES,
         );
         const seq = ctx.nextSeq();
-        ctx.markPatchedNow();
+        ctx.markPatchedNow?.();
         port.postMessage(goatVizPatchMessage(currentClipped.html, current.isFinal, seq));
       },
     );
@@ -118,6 +118,6 @@ export function dispatchLiveVisualPatch(ctx: LiveVisualPatchDispatchContext): vo
   }
 
   const seq = ctx.nextSeq();
-  ctx.markPatchedNow();
+  ctx.markPatchedNow?.();
   port.postMessage(goatVizPatchMessage(clipped.html, latest.isFinal, seq));
 }

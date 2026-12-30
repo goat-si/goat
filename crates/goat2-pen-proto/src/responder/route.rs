@@ -1,14 +1,8 @@
-//! The admission dispatch of `pen/internal/daemon/accept.go:46-147` as a pure function: which admission path a message 1
-//! takes, from its kind and payload and a few facts the node knows.
-//!
-//! Go's dispatch runs in `handleOpen`'s admit closure (`accept.go:114-147`) and then `Daemon.admit` (`:46-88`). [`route`]
-//! returns the path; the decisions that need node state (a code-join reservation, a pairing invite's budget, a client
-//! list, an invite book lookup, an account slot) stay with the caller, as in Go.
-//!
-//! Client admission (`Route::Client`) and account-assertion or temporary-web admission depend on the payload's
-//! `assertion` and `tempWebGrant`, which `SessionPayload` carries since X-2 (`SessionPayload::client_credential`).
-//! Checking them is the admitting lane's (P2-G, P2-H), and a node's length check does not cover a grant
-//! (`goat2-pen-node` `respond::canonical`), so `Route::Client` only names the path.
+//! `handleOpen` (`accept.go:114-147`) dispatches before `Daemon.admit` (`:46-88`) in
+//! `pen/internal/daemon/accept.go:46-147`. Callers check reservations, budgets, client lists,
+//! invites and slots. [`Route::Client`] only selects a path. Admission must verify any
+//! `assertion` or `tempWebGrant` from `SessionPayload::client_credential`. The node's length check in
+//! `goat2-pen-node` `respond::canonical` excludes grants.
 
 use crate::identity::{valid_node_name, valid_service_name};
 use crate::noise::{KIND_ACCOUNT, KIND_JOIN, KIND_SESSION, SessionPayload};

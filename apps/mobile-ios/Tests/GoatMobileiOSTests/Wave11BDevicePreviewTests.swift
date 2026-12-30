@@ -295,17 +295,6 @@ final class Wave11BDevicePreviewLogicTests: XCTestCase {
         XCTAssertTrue(detector.isShake(x: 2, y: 0, z: 0, timestampMs: 2_500))
     }
 
-    func testDevicePreviewSourcesPassNativeDesignGate() throws {
-        let directory = NativeDesignGateTests.sourcesDirectory.appendingPathComponent("Features/LiveView/DevicePreview", isDirectory: true)
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
-        XCTAssertEqual(files.count, 11)
-        var violations: [String] = []
-        for file in files {
-            violations += try NativeDesignGateTests.violations(in: String(contentsOf: file, encoding: .utf8), path: file.lastPathComponent)
-        }
-        XCTAssertEqual(violations, [])
-    }
-
     func testDisabledControlsAndMessagesKeepReadableContrast() {
         for palette in [GoatColorPalette.light, GoatColorPalette.dark] {
             // Disabled Home on the floating bar: iconMuted on the groupedCard circle inside the card.

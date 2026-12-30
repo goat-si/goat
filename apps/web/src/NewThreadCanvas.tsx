@@ -1,11 +1,6 @@
 import { useWebLocale, webT } from "./i18n/index";
-// GOAT 2 seam (lane F, owner new-thread brief part 1 slice 2): the new thread's v1 canvas and details card. v1 wraps the
-// chat in ChatCanvas (ThreadFindProvider.tsx:18) and floats ThreadDetailsPanel in it (ChatView.tsx:4011-4092 @916b5ccc1b2):
-// the workspace row (BranchToolbar panel layout), Open in, the project's scripts with Add project script, and Select ref.
-// Props are v1's for a draft; GOAT 2 has one machine and no editors list from the host. Script edits use update_project.
-// The header's thread panel control (NewThreadDetailsToggle.tsx) shows, hides or (narrow canvas) opens it as a popover.
-// GOAT 2 difference: the composer remains normal-flow rather than an overlay. The draft keeps its hero and composer
-// centered in the full canvas; started threads consume ChatCanvas's lane insets to clear an inline card.
+// Adapted from v1 ChatView.tsx:4011-4092 @916b5ccc1b2. Keep the draft composer in normal flow
+// and centered across the full canvas. Only started threads need insets for the inline details card.
 import { ProjectId, type ThreadId } from "@goat2/contracts";
 import { useEffect, type ReactNode } from "react";
 import { useCloudDraft } from "./cloud-agents/cloudDraftStore.ts";

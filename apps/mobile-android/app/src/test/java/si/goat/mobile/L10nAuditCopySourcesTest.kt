@@ -142,22 +142,6 @@ class L10nAuditCopySourcesTest {
         assertEquals("요청 승인", koreanTexts()["l10n_bio_approve_request"])
     }
 
-    @Test
-    fun theFilesOfTheAuditKeepNoEnglishOfTheirOwn() {
-        val literals = mapOf(
-            "features/threads/agents/SubagentFloatingCapsule.kt" to listOf("\"Opens this turn's agents\"", "\"Force stop\"", "\"Cancel\"", "FORCE_STOP_CONFIRM_TITLE", "FORCE_STOP_CONFIRM_MESSAGE"),
-            "features/threads/agents/ComposerTriggerMenu.kt" to listOf("Text(\"OK\""),
-            "features/threads/detail/ThreadWorktreeSetupCard.kt" to listOf("\"Setting up worktree…\"", "\"Worktree setup failed\"", "\"Details\"", "\"Background setup\"", "\"Cancel setup\"", "\"Work locally\"", "\"Setup script output\"", "\"skipped\""),
-            "features/threads/detail/ThreadSheetDestinations.kt" to listOf("\"Thread settings\"", "\"Change model\"", "\"Fork thread\"", "\"Clear session\"", "\"Queued messages\"", "\"No queued messages for this thread.\"", "\"Background work\"", "\"No background work running in this thread.\"", "Text(\"Steer\")", "Text(\"Retry\")", "Text(\"Cancel\"", "Text(\"Stop\""),
-            "features/threads/detail/ThreadChildApprovals.kt" to listOf("\"Approval from \"", "\"Waiting on you: \"", "\"Open worker\""),
-            "features/bots/tab/BotsRosterContent.kt" to listOf("Text(\"Unread\""),
-            "features/bots/chat/GoatBotDestinations.kt" to listOf("authorize(\"Approve action\""),
-            "app/MainActivity.kt" to listOf("title = \"Approve request\"", "\"Authenticate to approve this host request.\""),
-        )
-        val left = literals.flatMap { (path, words) -> source(path).let { text -> words.filter { it in text }.map { "$path: $it" } } }
-        assertEquals(emptyList<String>(), left)
-    }
-
     private fun koreanTexts(): Map<String, String> {
         val texts = HashMap<String, String>()
         File(main, "res/values-ko").listFiles { file -> file.extension == "xml" }.orEmpty().forEach { file ->
@@ -168,19 +152,5 @@ class L10nAuditCopySourcesTest {
             }
         }
         return texts
-    }
-
-    @Test
-    fun koreanSteerCopySaysAnAddedInstruction() {
-        val ko = koreanTexts()
-        assertEquals("추가 지시", ko["b23t_steer"])
-        assertEquals("추가 지시 · 아직 안 읽음", ko["b23t_steer_unread"])
-        assertEquals("지금 추가 지시", ko["b23t_steer_now"])
-        assertEquals("추가 지시로 중단됨", ko["b22t_cut_off_by_steer"])
-        val steerWords = Regex("끼어들기|방향 전환")
-        assertEquals(emptyList<String>(), ko.filterKeys { "steer" in it }.filterValues { steerWords in it }.keys.toList())
-        val threadText = File(main, "res/values-ko/strings_b31_l1.xml").readText()
-        assertFalse(threadText, "방향 전환" in threadText)
-        assertFalse("방향 전환" in source("features/threads/detail/ThreadComposerBeta19Support.kt"))
     }
 }

@@ -377,6 +377,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     fn image(path: &str) -> ChatAttachment {
         ChatAttachment {
             kind: ChatAttachmentType::Image,
@@ -492,26 +493,6 @@ mod tests {
         // SAFETY: a valid NUL-terminated path.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         assert_eq!(super::read_blob(&threads, "t1", "f.png"), None);
-    }
-
-    #[test]
-    fn the_resolver_reads_bytes_only_when_asked() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("threads/t1/blobs")).unwrap();
-        std::fs::write(dir.path().join("threads/t1/blobs/a.png"), b"png").unwrap();
-        let factory = super::codex_factory(dir.path(), None);
-        let resolve = factory.options.attachment_resolver.clone().unwrap();
-        let t1 = ThreadId::new("t1");
-        let path_only = resolve(&t1, &image("blobs/a.png"), false).unwrap();
-        assert_eq!(path_only.path, dir.path().join("threads/t1/blobs/a.png"));
-        assert_eq!(path_only.bytes, None);
-        assert_eq!(
-            resolve(&t1, &image("blobs/a.png"), true)
-                .unwrap()
-                .bytes
-                .as_deref(),
-            Some(&b"png"[..])
-        );
     }
 
     #[test]

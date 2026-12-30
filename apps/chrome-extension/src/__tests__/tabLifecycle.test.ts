@@ -41,6 +41,10 @@ function createLifecycleHarness() {
       opLog.push(`remove:${tabId}`);
       tabs.delete(tabId);
     },
+    discardTab: async (tabId) => {
+      opLog.push(`discard:${tabId}`);
+      return tabs.get(tabId);
+    },
     groupTabs: async (options) => {
       const ids = Array.isArray(options.tabIds) ? options.tabIds : [options.tabIds];
       const gid = options.groupId ?? nextGroupId++;
@@ -131,6 +135,10 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
     h.opLog.length = 0;
     await h.manager.closeTab(t1.externalTabId);
     expect(h.opLog).toEqual([`ungroup:${t1.externalTabId}`, `remove:${t1.externalTabId}`]);
+    // Only a page no person can have work in is unloaded first, which skips its "leave this page?".
+    h.opLog.length = 0;
+    await h.manager.closeTab(t2.externalTabId, { unusedByPerson: true });
+    expect(h.opLog.slice(-2)).toEqual([`discard:${t2.externalTabId}`, `remove:${t2.externalTabId}`]);
   });
 
   it("never groups pinned tabs", async () => {

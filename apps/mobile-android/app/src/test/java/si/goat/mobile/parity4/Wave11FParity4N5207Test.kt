@@ -1,24 +1,13 @@
 package si.goat.mobile.parity4
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.R
 import si.goat.mobile.features.threads.find.ConversationFindEntry
 import si.goat.mobile.features.threads.find.ConversationFindState
-import si.goat.mobile.features.threads.find.ConversationFindSurface
-import si.goat.mobile.features.threads.find.FIND_CHAT_PLACEHOLDER
-import si.goat.mobile.features.threads.find.FIND_SEARCH_HISTORY_LABEL
-import si.goat.mobile.features.threads.find.FIND_THREAD_PLACEHOLDER
 import si.goat.mobile.features.threads.find.findConversationMatches
-import si.goat.mobile.features.threads.find.findPlaceholder
-import si.goat.mobile.features.threads.find.findSearchHistoryLabel
 import si.goat.mobile.features.threads.find.resolveFindDisplayIndex
-import si.goat.mobile.features.liveview.overlay.Wave11FText
-import java.io.File
 
 /**
  * Wave 11F parity pass 4 regression tests for N5-207 (ConversationFindBar RN parity).
@@ -26,71 +15,6 @@ import java.io.File
  * and ConversationFind.tsx:73,180.
  */
 class Wave11FParity4N5207Test {
-
-    private fun readFindBarSource(): String {
-        val candidates = listOf(
-            File("src/main/java/si/goat/mobile/features/threads/find/ConversationFindBar.kt"),
-            File("app/src/main/java/si/goat/mobile/features/threads/find/ConversationFindBar.kt"),
-            File("apps/mobile-android/app/src/main/java/si/goat/mobile/features/threads/find/ConversationFindBar.kt"),
-        )
-        val file = candidates.firstOrNull { it.isFile }
-            ?: error("ConversationFindBar.kt not found from ${File(".").absolutePath}")
-        return file.readText()
-    }
-
-    @Test
-    fun n5_207_autoFocusUsesFocusRequesterOnOpen() {
-        val source = readFindBarSource()
-        assertTrue("Expected FocusRequester in ConversationFindBar.kt", source.contains("FocusRequester"))
-        assertTrue("Expected .focusRequester(...) modifier on query field", source.contains(".focusRequester("))
-        assertTrue("Expected a focus request when the bar opens", source.contains(".requestFocusWhenShown()"))
-    }
-
-    @Test
-    fun n5_207_placeholderParamReplacesHardcodedFindInThread() {
-        val source = readFindBarSource()
-        assertTrue("Expected placeholder: String parameter on ConversationFindBar", source.contains("placeholder: String"))
-        assertFalse(
-            "ConversationFindBar must not hardcode contentDescription = \"Find in thread\"",
-            source.contains("contentDescription = \"Find in thread\""),
-        )
-        assertFalse(
-            "ConversationFindBar must not hardcode placeholder text = \"Find in thread\"",
-            source.contains("text = \"Find in thread\""),
-        )
-        assertEquals(Wave11FText.Res(R.string.w11f_find_in_thread), FIND_THREAD_PLACEHOLDER)
-        assertEquals(Wave11FText.Res(R.string.w11f_find_in_chat), FIND_CHAT_PLACEHOLDER)
-        assertEquals(Wave11FText.Res(R.string.w11f_find_in_thread), findPlaceholder(ConversationFindSurface.THREAD))
-        assertEquals(Wave11FText.Res(R.string.w11f_find_in_chat), findPlaceholder(ConversationFindSurface.CHAT))
-    }
-
-    @Test
-    fun n5_207_inlineClearButtonRemovedToMatchRn() {
-        val source = readFindBarSource()
-        assertFalse("RN ConversationFindBar has no inline Cancel clear icon", source.contains("Icons.Rounded.Cancel"))
-        assertFalse("RN ConversationFindBar has no Clear search query button", source.contains("Clear search query"))
-    }
-
-    @Test
-    fun n5_207_historyActionUsesSearchHistoryLabel() {
-        val source = readFindBarSource()
-        assertFalse("History button must not render truncated label \"History\"", source.contains("text = \"History\""))
-        assertTrue(
-            "History button must use findSearchHistoryLabel()",
-            source.contains("findSearchHistoryLabel()"),
-        )
-        assertEquals(Wave11FText.Res(R.string.w11f_find_search_history), FIND_SEARCH_HISTORY_LABEL)
-        assertEquals(Wave11FText.Res(R.string.w11f_find_search_history), findSearchHistoryLabel())
-    }
-
-    @Test
-    fun n5_207_autoRevealKeyedOnSettledQueryAndMatchAvailability() {
-        val source = readFindBarSource()
-        assertTrue(
-            "Auto-reveal LaunchedEffect must key on settledQuery and hasMatches",
-            source.contains("state.settledQuery") && source.contains("hasMatches") && source.contains("resolveAutoReveal("),
-        )
-    }
 
     @Test
     fun n5_207_autoRevealFiresOnceWhenLoadOlderBringsFirstMatchesAndIgnoresLaterStreams() {

@@ -564,7 +564,7 @@ fn same_secret(a: &str, b: &str) -> bool {
 fn parse_token(token: &str) -> Option<(ThreadId, String, String)> {
     let (rest, secret) = token.rsplit_once('.')?;
     let (thread, attachment) = rest.rsplit_once('.')?;
-    let hex = secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit());
+    let hex = goat2_host_kit::primitives::is_sha256_hex(secret);
     (hex && valid_attachment_id(attachment) && !thread.is_empty()).then(|| {
         (
             ThreadId::from(thread),
@@ -574,35 +574,8 @@ fn parse_token(token: &str) -> Option<(ThreadId, String, String)> {
     })
 }
 
-#[cfg(unix)]
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::File::open(dir)?.sync_all()
-}
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn file_sha256(path: &Path) -> std::io::Result<(u64, String)> {
-    use sha2::Digest;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = sha2::Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut size = 0u64;
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        size += n as u64;
-        hasher.update(&buf[..n]);
-    }
-    Ok((size, hex(&hasher.finalize())))
-}
+use goat2_host_kit::durable_fs::sync_parent_dir as sync_dir;
+use goat2_host_kit::primitives::{hex_encode as hex, sha256_file as file_sha256};
 
 impl AttachmentUploads {
     pub fn new(threads_dir: PathBuf, assets: Arc<AssetService>, clock: Clock) -> Self {
@@ -795,22 +768,8 @@ impl AttachmentUploads {
     /// Written whole (temp + rename) and synced, so a restart finds this or the previous record.
     fn write_record(thread_dir: &Path, record: &Record) -> Result<(), ()> {
         let dir = Self::uploads_dir(thread_dir).map_err(|_| ())?;
-        let path = dir.join(RECORD_FILE);
-        let tmp = dir.join(format!("{RECORD_FILE}.tmp-{:08x}", rand::random::<u32>()));
-        let bytes = serde_json::to_vec(record).map_err(|_| ())?;
-        let written = (|| {
-            use std::io::Write;
-            let mut f = super::create_owner_only_file(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, &path)?;
-            sync_dir(&dir)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(());
-        }
-        Ok(())
+        goat2_host_kit::durable_fs::write_json_atomic_private(&dir.join(RECORD_FILE), record, false)
+            .map_err(|_| ())
     }
 }
 

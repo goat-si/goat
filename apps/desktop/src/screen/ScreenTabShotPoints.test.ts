@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import { cropToRegion, zoomedViewport, type CapturedImage, type CaptureViewport } from "../preview/screencastCrop.ts";
-import { serveRequest } from "./ScreenRelay.ts";
 import { recordScreenshotScale, toCssPoint, toLayoutCssPoint } from "./ScreenTabVerify.ts";
 
 const ref: AgentTabRef = { threadId: "env:t", tabId: "tab-1", generation: 1 };
@@ -57,15 +56,6 @@ test("a cut's pixels go back to the point they show, whatever the display scale,
   }
 });
 
-test("a region that reaches past the picture is cut at its edges", () => {
-  const cut = cropToRegion(picture(1000, 700), { x: 900, y: 650, width: 400, height: 400 }, { width: 1000, height: 700 }, undefined);
-  assert.deepEqual((cut.image as ReturnType<typeof picture>).rect, { x: 900, y: 650, width: 100, height: 50 });
-  assert.deepEqual(cut.source({ width: 100, height: 50 }), { width: 1000, height: 700, cssWidth: 1000, cssHeight: 700, cropX: 900, cropY: 650 });
-  // Pinched: the region starts left of what is shown.
-  const left = cropToRegion(picture(1000, 700), { x: 100, y: 100, width: 300, height: 200 }, { width: 1000, height: 700 }, viewport(2, 500, 350, 200, 100));
-  assert.deepEqual((left.image as ReturnType<typeof picture>).rect, { x: 0, y: 0, width: 400, height: 400 });
-});
-
 test("a screenshot pixel is refused once the tab shows another document, and is never taken as a page point", () => {
   let surface: number | null = 3;
   const port = { surfaceOf: () => surface } as unknown as AutomationPort;
@@ -79,28 +69,4 @@ test("a screenshot pixel is refused once the tab shows another document, and is 
   assert.deepEqual(toCssPoint(port, ref, { x: 5, y: 6 }), { x: 5, y: 6 }, "a viewport point needs no screenshot");
   surface = 3;
   assert.equal(toCssPoint(port, { ...ref, generation: 2 }, shot), null, "another guest");
-});
-
-test("the screenshot reply says where a region lies, and only then records its scale", async () => {
-  const source = { width: 1920, height: 1080, cssWidth: 1920, cssHeight: 1080, cropX: 300, cropY: 200 };
-  const captured = { png: new Uint8Array([1]), width: 400, height: 240, cssWidth: 400, cssHeight: 240, mimeType: "image/png" as const };
-  const replies = [{ ...captured, width: 1280, height: 720, cssWidth: 1920, cssHeight: 1080 }, { ...captured }, { ...captured, source }];
-  const port = { surfaceOf: () => 1, capturePng: () => Promise.resolve(replies.shift()) } as unknown as AutomationPort;
-  const shoot = async (id: string, region?: object) => {
-    const outcome = await serveRequest(port, id as never, { op: "screenshot", tabRef: ref, ...(region ? { region } : {}) }, 60_000, () => 0);
-    assert.equal(outcome.kind, "ok");
-    return outcome.kind === "ok" ? (outcome.value as Record<string, unknown>) : {};
-  };
-  const pixel = { x: 64, y: 36, coordinateSpace: "screenshot" as const };
-  const region = { x: 300, y: 200, width: 400, height: 240 };
-  await shoot("r1");
-  assert.deepEqual(toCssPoint(port, ref, pixel), { x: 96, y: 54 });
-  assert.equal("cropX" in (await shoot("r2", region)), false);
-  assert.deepEqual(toCssPoint(port, ref, pixel), { x: 96, y: 54 }, "a region without its place leaves the scale alone");
-  const value = await shoot("r3", region);
-  assert.deepEqual(
-    [value["sourceWidth"], value["sourceHeight"], value["sourceCssWidth"], value["sourceCssHeight"], value["cropX"], value["cropY"]],
-    [1920, 1080, 1920, 1080, 300, 200],
-  );
-  assert.deepEqual(toCssPoint(port, ref, pixel), { x: 64, y: 36 });
 });

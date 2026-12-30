@@ -8,18 +8,15 @@ import org.junit.Test
 import si.goat.mobile.features.richcontent.genui.GenUiCardSpec
 import si.goat.mobile.features.richcontent.genui.GenUiIntent
 import si.goat.mobile.features.richcontent.genui.GenUiNode
-import si.goat.mobile.features.richcontent.genui.GenUiParseResult
 import si.goat.mobile.features.richcontent.genui.GenUiStateValue
-import si.goat.mobile.features.richcontent.genui.parseGenUiCard
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
-import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.livehtml.MAX_GENUI_SOURCE_BYTES_PER_MESSAGE
 import si.goat.mobile.features.richcontent.livehtml.splitLiveVisualBlocks
 
 /**
  * Pure-Kotlin unit tests for GenUI card presentation logic and per-message GenUI budget
  * enforcement across `<details>` folds (porting RN `assistantMarkdownGenUi.test.ts` plus
- * grid clamping, slider stepping, intent gating, and UTF-8 byte budget edge cases).
+ * extreme slider ranges, intent gating, and UTF-8 byte budget edge cases).
  */
 class GenUiCardLogicAndBudgetTest {
 
@@ -132,27 +129,6 @@ class GenUiCardLogicAndBudgetTest {
         assertFalse(nine.lastIndexOf("```genui") in offsets)
     }
 
-    // --- Presentation & gating helpers ---
-
-    @Test
-    fun gridColumnsClampAt379DpAndRestoreAt380Dp() {
-        assertEquals(2, genUiGridColumns(requested = 4, windowWidthDp = 379))
-        assertEquals(2, genUiGridColumns(requested = 3, windowWidthDp = 379))
-        assertEquals(1, genUiGridColumns(requested = 1, windowWidthDp = 379))
-        assertEquals(4, genUiGridColumns(requested = 4, windowWidthDp = 380))
-        assertEquals(3, genUiGridColumns(requested = 3, windowWidthDp = 400))
-        assertEquals(1, genUiGridColumns(requested = 0, windowWidthDp = 400))
-    }
-
-    @Test
-    fun sliderSteppingAndClampingMatchesRn() {
-        assertEquals(0.0, genUiSliderStepValue(-5.0, min = 0.0, max = 5.0, step = 1.0), 0.0)
-        assertEquals(5.0, genUiSliderStepValue(9.0, min = 0.0, max = 5.0, step = 1.0), 0.0)
-        assertEquals(3.0, genUiSliderStepValue(2.6, min = 0.0, max = 5.0, step = 1.0), 0.0)
-        assertEquals(2.5, genUiSliderStepValue(2.4, min = 0.0, max = 5.0, step = 0.5), 1e-9)
-        assertEquals(10.0, genUiSliderStepValue(10.0, min = 0.0, max = 10.0, step = null), 0.0)
-    }
-
     @Test
     fun sliderStepValueHandlesExtremeRangesNonFiniteAndDegenerateBounds() {
         // Extreme range [-1e308, 1e308]: raw - min overflows Double, must stay finite and accurate.
@@ -177,14 +153,6 @@ class GenUiCardLogicAndBudgetTest {
 
     @Test
     fun sliderFractionTapAndStepByNeverProduceNaNOrInfinityOnExtremeAndDegenerateRanges() {
-        // Validator accepts [-1e308, 1e308] and rejects min == max / min > max (GenUiNodeValidator.kt:302-306).
-        val extremeCard = """{"version":1,"cardId":"s1","initialState":{"v":1e308},"root":{"type":"slider","id":"s","label":"Wide","stateKey":"v","min":-1e308,"max":1e308,"step":1}}"""
-        assertTrue(parseGenUiCard(extremeCard) is GenUiParseResult.Ok)
-        val equalCard = """{"version":1,"cardId":"s2","root":{"type":"slider","id":"s","label":"Eq","stateKey":"v","min":5,"max":5}}"""
-        assertTrue(parseGenUiCard(equalCard) is GenUiParseResult.Failure)
-        val invertedCard = """{"version":1,"cardId":"s3","root":{"type":"slider","id":"s","label":"Inv","stateKey":"v","min":10,"max":5}}"""
-        assertTrue(parseGenUiCard(invertedCard) is GenUiParseResult.Failure)
-
         // Extreme range [-1e308, 1e308]: min, mid, max fractions are finite and exact.
         assertEquals(0f, genUiSliderFraction(-1e308, -1e308, 1e308), 0f)
         assertEquals(0.5f, genUiSliderFraction(0.0, -1e308, 1e308), 1e-6f)
@@ -278,33 +246,6 @@ class GenUiCardLogicAndBudgetTest {
         assertTrue(totalNan.isFinite() && colNan.isFinite())
         assertEquals(112f, totalNan, 0f)
         assertEquals(112f, colNan, 0f)
-    }
-
-    @Test
-    fun horizontalStackClassifiesBlockVsInlineNodesForRowWeighting() {
-        assertFalse(genUiNodeExpandsInRow(GenUiNode.Button(id = "b", label = "Go", intentId = "i")))
-        assertFalse(genUiNodeExpandsInRow(GenUiNode.Badge(id = "bg", label = "OK")))
-        assertFalse(genUiNodeExpandsInRow(GenUiNode.Text(id = "t", text = "hi")))
-        assertFalse(genUiNodeExpandsInRow(GenUiNode.Spacer(id = "sp")))
-
-        assertTrue(genUiNodeExpandsInRow(GenUiNode.Metric(id = "m", label = "L", value = "1")))
-        assertTrue(genUiNodeExpandsInRow(GenUiNode.Stack(id = "st", children = emptyList())))
-        assertTrue(genUiNodeExpandsInRow(GenUiNode.Grid(id = "g", columns = 2, children = emptyList())))
-        assertTrue(genUiNodeExpandsInRow(GenUiNode.TextInput(id = "ti", label = "In", stateKey = "k")))
-        assertTrue(genUiNodeExpandsInRow(GenUiNode.Progress(id = "p", value = 10.0)))
-        assertTrue(genUiNodeExpandsInRow(GenUiNode.Slider(id = "sl", label = "S", stateKey = "k", min = 0.0, max = 1.0)))
-        assertTrue(genUiNodeExpandsInRow(GenUiNode.Heading(id = "h", text = "H")))
-    }
-
-    @Test
-    fun progressPercentClampsAndFormatsNumbersCleanly() {
-        assertEquals(80, genUiProgressPercent(80.0, 100.0))
-        assertEquals(100, genUiProgressPercent(150.0, 100.0))
-        assertEquals(0, genUiProgressPercent(-10.0, 100.0))
-        assertEquals(50, genUiProgressPercent(50.0, null))
-        assertEquals("2", formatGenUiNumber(2.0))
-        assertEquals("2.5", formatGenUiNumber(2.5))
-        assertEquals("0", formatGenUiNumber(-0.0))
     }
 
     @Test

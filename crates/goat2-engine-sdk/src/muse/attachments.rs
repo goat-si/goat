@@ -3,8 +3,9 @@
 use crate::attachments::AttachmentResolver;
 use goat2_contracts::{ChatAttachmentType, ThreadId};
 use goat2_engine_api::EngineInput;
+use goat2_engine_api::tool_media::{encode_base64_standard, read_regular_capped_no_follow};
 use serde_json::{Value, json};
-use std::{fs::OpenOptions, io::Read, path::Path};
+use std::{io::ErrorKind, path::Path};
 
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_TOTAL_IMAGE_BYTES: u64 = 80 * 1024 * 1024;
@@ -94,7 +95,7 @@ pub(crate) fn build_input_parts(
                 text.push_str("\n\n");
             }
             text.push_str(&context);
-            images.push(json!({"type":"image","base64Data":base64(&bytes),"mediaType":mime}));
+            images.push(json!({"type":"image","base64Data":encode_base64_standard(&bytes),"mediaType":mime}));
         }
         if !text.is_empty() {
             parts.push(json!({"type":"text","text":text}));
@@ -107,71 +108,16 @@ pub(crate) fn build_input_parts(
     Ok(parts)
 }
 
-/// Open the final component without following a symlink, inspect the handle, and bound the read.
+/// The image's bytes ([read_regular_capped_no_follow]); an empty file is no image.
 fn read_image(path: &Path, cap: u64) -> Result<Vec<u8>, &'static str> {
     if cap == 0 {
         return Err(LARGE);
     }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    match read_regular_capped_no_follow(path, cap) {
+        Ok(bytes) if !bytes.is_empty() => Ok(bytes),
+        Err(error) if error.kind() == ErrorKind::FileTooLarge => Err(LARGE),
+        _ => Err(UNREADABLE),
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
-    } // FILE_FLAG_OPEN_REPARSE_POINT
-    let file = options.open(path).map_err(|_| UNREADABLE)?;
-    let metadata = file.metadata().map_err(|_| UNREADABLE)?;
-    if !metadata.is_file() || metadata.len() == 0 {
-        return Err(UNREADABLE);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err(UNREADABLE);
-        }
-    }
-    if metadata.len() > cap {
-        return Err(LARGE);
-    }
-    let mut bytes = Vec::new();
-    file.take(cap + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| UNREADABLE)?;
-    if bytes.len() as u64 > cap {
-        return Err(LARGE);
-    }
-    if bytes.is_empty() {
-        return Err(UNREADABLE);
-    }
-    Ok(bytes)
-}
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        result.push(char::from(ALPHABET[((n >> 18) & 63) as usize]));
-        result.push(char::from(ALPHABET[((n >> 12) & 63) as usize]));
-        result.push(if chunk.len() > 1 {
-            char::from(ALPHABET[((n >> 6) & 63) as usize])
-        } else {
-            '='
-        });
-        result.push(if chunk.len() > 2 {
-            char::from(ALPHABET[(n & 63) as usize])
-        } else {
-            '='
-        });
-    }
-    result
 }
 
 #[cfg(test)]
@@ -273,7 +219,7 @@ mod tests {
         );
     }
     #[test]
-    fn relative_paths_and_base64_padding() {
+    fn relative_paths_are_refused() {
         let thread = ThreadId::from("t");
         let relative: AttachmentResolver = Arc::new(|_, _| Some("relative/a.png".into()));
         assert_eq!(
@@ -288,9 +234,6 @@ mod tests {
             ),
             Err("Muse image attachment is missing".into())
         );
-        assert_eq!(base64(&[0]), "AA==");
-        assert_eq!(base64(&[0, 1]), "AAE=");
-        assert_eq!(base64(&[0, 1, 2]), "AAEC");
     }
 
     #[test]
@@ -329,6 +272,10 @@ mod tests {
             Err(TOTAL.into())
         );
         assert_eq!(read_image(&image, 3), Err(LARGE));
+        assert_eq!(read_image(&image, 0), Err(LARGE));
+        let empty = dir.join("empty.png");
+        std::fs::write(&empty, [])?;
+        assert_eq!(read_image(&empty, 100), Err(UNREADABLE));
         assert_eq!(read_image(&dir, 100), Err(UNREADABLE));
         #[cfg(unix)]
         {

@@ -1,13 +1,11 @@
 package si.goat.mobile
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.test.core.app.ApplicationProvider
-import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
@@ -27,7 +25,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -306,6 +303,10 @@ class Beta23ThreadsTopCollapseParityTest {
             .map { it / DENSITY }
     }
 
+    /** The columns of [bitmap] that hold a pixel of another colour than [ground], in dp. */
+    private fun columnsWithout(bitmap: Bitmap, ground: Int): List<Float> =
+        (0 until bitmap.width).filter { x -> (0 until bitmap.height).any { y -> bitmap.getPixel(x, y) != ground } }.map { it / DENSITY }
+
     @Test
     fun aCoordinatorHasOneLineAndATapShowsItsThreadsInASheet() {
         val parent = thread("thr_1", "Launcher")
@@ -340,7 +341,8 @@ class Beta23ThreadsTopCollapseParityTest {
             assertEquals("Only the idle thread shows a time", listOf("1m"), texts.filter { Regex("\\d+[smh]( .*)?|\\d+:\\d+").matches(it) })
             val row = screen.boundsOf("Fix the relay")
             val drawn = screen.capture().let { Bitmap.createBitmap(it, 0, row.top.toInt(), it.width, row.height.toInt()) }
-            val face = columnsOf(drawn, colors.foreground).filter { it < 45f }
+            // The library draws a shaded face and the stand-in a flat one, so this looks for anything drawn there.
+            val face = columnsWithout(drawn, drawn.getPixel(0, 0)).filter { it < 45f }
             assertTrue("GOAT's face stands before the title, not a dot: $face", face.min() >= 20f && face.max() <= 40f && face.max() - face.min() > 12f)
         }
     }
@@ -425,42 +427,6 @@ class Beta23ThreadsTopCollapseParityTest {
     private fun TestScope.settle(ms: Long) {
         advanceTimeBy(ms)
         runCurrent()
-    }
-
-    // ---- renders ----
-
-    /** Writes the reported screen in light and dark for a person to look at. Set A8_RENDER_DIR to run it. */
-    @Test
-    fun rendersTheReportedScreen() {
-        val out = System.getenv("A8_RENDER_DIR")?.takeIf { it.isNotBlank() }?.let(::File)
-        assumeTrue("set A8_RENDER_DIR to write the renders", out != null)
-        out!!.mkdirs()
-        val bots = listOf(botWork(title = "릴레이 재연결 수정"), botWork(id = "thr_bot2", title = "베타 빌드 확인"))
-        val scene = listOf(
-            thread("thr_1", "근데 디자인이 좀 잡히긴했는데 aside 화면", ThreadListStatus.WORKING, children = 627, childrenRunning = 7),
-            thread("thr_2", "~/developer/new/700* 에 ima2-gen 폴더", ThreadListStatus.WORKING, children = 5, childrenRunning = 3),
-            thread("thr_3", "ocx 유휴 상태 CPU 과점유 원인", ThreadListStatus.APPROVAL, children = 3, childrenRunning = 1, project = "opencodex"),
-            thread("thr_4", "GOAT2GOAT", pinned = true),
-            thread("thr_5", "릴리스 노트 정리"),
-        )
-        val children = (1..3).map { thread("thr_c$it", "하위 작업 $it", if (it == 1) ThreadListStatus.WORKING else ThreadListStatus.READY) }
-        val metadata = scene.map { meta(it) } + children.map { meta(it, launchedBy = "thr_3") } + bots.map { meta(it, isBotCoding = true) }
-        for (night in listOf("notnight", "night")) for (hasGroup in listOf(false, true)) {
-            reset()
-            speakKorean(night)
-            screen(ListClient(threads = scene + children + bots, metadata = metadata)).use { screen ->
-                sendGroups(*if (hasGroup) arrayOf(group("g1", "릴리스 준비", "thr_4", "thr_5")) else emptyArray())
-                sendAttention(listOf(event(1, "thr_x", "finished"), event(2, "thr_y", "finished"), event(3, "thr_z", "failed")))
-                screen.settle()
-                fun write(name: String) = File(out, "$name-$night.png").outputStream().use { screen.capture().compress(Bitmap.CompressFormat.PNG, 100, it) }
-                write(if (hasGroup) "groups" else "folded")
-                if (!hasGroup) {
-                    screen.tap("봇, 2개 실행 중")
-                    screen.tap("스레드 3")
-                    write("unfolded")
-                }
-            }
-        }
     }
 
     private companion object {

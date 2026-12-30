@@ -1,4 +1,4 @@
-//! Crash-safe, idempotent, race-free one-time legacy cutover state machine.
+//! Resume interrupted imports from durable migration phases.
 
 use rusqlite::Connection;
 
@@ -10,18 +10,12 @@ use crate::legacy_import::sources::{
 use crate::legacy_import::{MigrationPhase, MigrationReport};
 use crate::shell_cards::{self, MAX_SHELL_CARD_BATCH_OPS};
 
-/// Protected durable KV namespace storing cutover state (`NEVER` wiped by `clear_volatile()`
-/// and blocked from generic KV mutations).
+/// Only cutover can mutate this durable namespace.
 pub const CUTOVER_NAMESPACE: &str = RESERVED_CUTOVER_NAMESPACE;
-/// Key holding JSON-encoded `MigrationPhase`.
 pub const CUTOVER_PHASE_KEY: &str = "phase";
-/// Key holding JSON-encoded `MigrationReport` (including `CleanupManifest`).
 pub const CUTOVER_REPORT_KEY: &str = "report";
 
-/// Reads the current persisted `MigrationReport` and `MigrationPhase` from `kv_entries`.
-///
-/// Fails closed if the phase is `ImportedPendingCleanup` or `Complete` while the persisted
-/// report is missing, malformed, or phase-inconsistent (never fabricating an empty manifest).
+/// Pending cleanup and completed imports require a valid report matching the stored phase.
 pub fn read_migration_report_on_conn(
     conn: &Connection,
     now_ms: i64,
@@ -121,11 +115,8 @@ fn persist_phase_and_report(
     Ok(())
 }
 
-/// Applies pre-staged legacy data inside the caller's active `BEGIN IMMEDIATE` transaction.
-///
-/// Double-checks `cutover/phase` under the write lock so concurrent callers never double-import.
-/// If a prior run crashed in `Importing`, idempotent upserts safely complete and advance the
-/// marker to `ImportedPendingCleanup`.
+/// Recheck the phase under the caller's IMMEDIATE lock to prevent double import.
+/// Idempotent upserts let a crashed `Importing` phase resume safely.
 pub fn apply_staged_import(
     conn: &Connection,
     staged: &StagedLegacyImport,
@@ -169,7 +160,6 @@ pub fn apply_staged_import(
     Ok(final_report)
 }
 
-/// Convenience helper for callers holding a direct connection inside a transaction.
 pub fn run_legacy_import_on_conn(
     conn: &Connection,
     sources: &LegacyImportSources,
@@ -186,10 +176,7 @@ pub fn run_legacy_import_on_conn(
     apply_staged_import(conn, &staged, now_ms)
 }
 
-/// Marks legacy cleanup verified and transitions `ImportedPendingCleanup -> Complete`.
-///
-/// Idempotent when already `Complete` (with a valid persisted report). Fails closed if migration
-/// has not reached `ImportedPendingCleanup` or if the persisted report is missing/corrupt.
+/// Require a valid report in `ImportedPendingCleanup` or `Complete`. Repeated confirmation is safe.
 pub fn confirm_cleanup_complete_on_conn(
     conn: &Connection,
     now_ms: i64,

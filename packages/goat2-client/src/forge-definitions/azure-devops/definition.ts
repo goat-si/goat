@@ -15,9 +15,7 @@ const CHECKOUT_COMMAND = /^az\s+repos\s+pr\s+checkout\s+(.+)$/i;
 const CHANGE_REQUEST_REFERENCE =
   /^https:\/\/(?:dev\.azure\.com\/[^/\s]+(?:\/[^/\s]+)?|[^/\s]+\.visualstudio\.com(?:\/DefaultCollection)?(?:\/[^/\s]+)?)\/_git\/[^/\s]+\/pullrequest\/(\d+)(?:[/?#].*)?$/i;
 
-// `ssh.dev.azure.com` is the default SSH clone host (git@ssh.dev.azure.com:v3/org/project/repo),
-// so any `*.dev.azure.com` subdomain is Azure. Legacy hosts stay under `.visualstudio.com`,
-// including `vs-ssh.visualstudio.com`.
+// `ssh.dev.azure.com` and legacy `*.visualstudio.com` (including `vs-ssh`) are Azure DevOps hosts.
 function isAzureHostname(hostname: string): boolean {
   return (
     hostname === "dev.azure.com" ||
@@ -26,12 +24,7 @@ function isAzureHostname(hostname: string): boolean {
   );
 }
 
-/**
- * Azure alone addresses one repository under two names that share no part: `ssh.dev.azure.com` and
- * `v3/{org}/{project}/{repo}` over SSH, against `dev.azure.com` and `{org}/{project}/_git/{repo}`
- * everywhere a person sees it. A project cloned over SSH would otherwise be a different repository
- * to every comparison made against a pull request URL, which arrives in the web spelling.
- */
+// Azure SSH (`ssh.dev.azure.com/v3/org/project/repo`) differs completely from web (`dev.azure.com/org/project/_git/repo`).
 function repositoryKeyFromRemote(key: string): string | null {
   const match =
     /^(ssh\.dev\.azure\.com|vs-ssh\.visualstudio\.com)\/v3\/([^/]+)\/([^/]+)\/([^/]+)$/u.exec(key);
@@ -45,7 +38,6 @@ function repositoryKeyFromRemote(key: string): string | null {
     : `${organization}.visualstudio.com/${project}/_git/${repository}`;
 }
 
-/** Every spelling of an Azure DevOps Services repository, on `dev.azure.com`. */
 function canonicalRepositoryKey(key: string): string | null {
   const canonical = key
     .replace(
@@ -135,10 +127,7 @@ export const definition = defineSourceControl({
     isAzureHostname(hostname)
       ? { kind: KIND, name: "Azure DevOps", baseUrl: `https://${host}` }
       : null,
-  /**
-   * `az repos pr list --repository` takes a name; organisation and project come from checkout.
-   * Decode the remote URL's name segment: `az` treats escapes literally and returns 404.
-   */
+  /** Decode URL-escaped repo names: `az` treats escapes literally and returns 404. */
   repositorySelector: (identity) => {
     const segments = (identity.displayName ?? "").split("/").filter((part) => part !== "_git");
     const name = identity.name || segments.at(-1);

@@ -18,17 +18,6 @@ internal const val HTML_RENDER_DEFAULT_FONT_MONO: String =
 private val LIGHT_CHART_EXTRAS = listOf("#0d9488", "#d97706", "#9333ea", "#e11d48", "#65a30d")
 private val DARK_CHART_EXTRAS = listOf("#2dd4bf", "#fbbf24", "#c084fc", "#fb7185", "#a3e635")
 
-internal val LIVE_VISUAL_CONTRAST_FALLBACKS: Map<String, Map<String, String>> = mapOf(
-    "light" to mapOf(
-        "mutedForeground" to "#555e6b",
-        "foreground" to "#15171b",
-    ),
-    "dark" to mapOf(
-        "mutedForeground" to "#9ba3b3",
-        "foreground" to "#f1f2f5",
-    ),
-)
-
 data class LiveVisualSafeAreaInsets(
     val top: Int = 0,
     val right: Int = 0,
@@ -47,12 +36,10 @@ data class MobileHtmlRenderTheme(
 )
 
 data class GoatVizThemePayload(
-    val type: String = "goat/theme",
     val mode: String,
     val highContrast: Boolean,
     val reducedMotion: Boolean,
     val fontScale: Float,
-    val safeAreaInsets: LiveVisualSafeAreaInsets,
     val tokens: Map<String, String>,
 )
 
@@ -188,46 +175,9 @@ fun mobileHtmlRenderTheme(
 
 fun createGoatVizThemePayload(theme: MobileHtmlRenderTheme): GoatVizThemePayload =
     GoatVizThemePayload(
-        type = "goat/theme",
         mode = if (theme.mode == "light") "light" else "dark",
         highContrast = theme.highContrast,
         reducedMotion = theme.reducedMotion,
         fontScale = clampMobileFontScale(theme.fontScale),
-        safeAreaInsets = normalizeSafeAreaInsets(theme.safeAreaInsets),
         tokens = theme.variables,
     )
-
-/**
- * Generates a reload-free script snippet updating theme tokens, font scale, safe-area insets,
- * high-contrast, and reduced-motion flags inside the live WebView.
- * Mirrors `apps/mobile/src/lib/htmlRenderTheme.ts:buildGoatVizThemeInjectScript`.
- */
-fun buildGoatVizThemeInjectScript(theme: MobileHtmlRenderTheme): String {
-    val payload = createGoatVizThemePayload(theme)
-    val payloadMap = linkedMapOf<String, Any?>(
-        "type" to payload.type,
-        "mode" to payload.mode,
-        "highContrast" to payload.highContrast,
-        "reducedMotion" to payload.reducedMotion,
-        "fontScale" to payload.fontScale,
-        "safeAreaInsets" to linkedMapOf(
-            "top" to payload.safeAreaInsets.top,
-            "right" to payload.safeAreaInsets.right,
-            "bottom" to payload.safeAreaInsets.bottom,
-            "left" to payload.safeAreaInsets.left,
-        ),
-        "tokens" to payload.tokens,
-    )
-    val encodedPayload = serializeScriptValue(payloadMap)
-    val hostContextMessage = serializeScriptValue(
-        linkedMapOf<String, Any?>(
-            "jsonrpc" to "2.0",
-            "method" to "ui/notifications/host-context-changed",
-            "params" to linkedMapOf<String, Any?>(
-                "theme" to payload.mode,
-                "styles" to linkedMapOf<String, Any?>("variables" to payload.tokens),
-            ),
-        ),
-    )
-    return "(function(){var p=$encodedPayload;if(typeof window.__goatVizApplyTheme===\"function\"){window.__goatVizApplyTheme(p);}else if(typeof window.__goatVizTheme===\"function\"){window.__goatVizTheme(p);}else{window.postMessage(p,\"*\");window.postMessage($hostContextMessage,\"*\");}})();true;"
-}

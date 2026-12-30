@@ -1,8 +1,3 @@
-// GOAT 2 seam (lane F, owner 2026-11-30; compact redesign 2026-12-01): the rail's bottom-left account & quick-actions
-// avatar popover (ChatGPT macOS + Synara AccountFooterControl pattern). Keeps the popover compact (identity header,
-// Settings with shortcut hint, Keyboard shortcuts, live 3-way Theme picker synced with Settings › Appearance via
-// useTheme(), and a clickable build row opening Settings › About); the full 14-item Settings sidebar lives inside
-// Settings mode.
 import { RAIL_REORDER_KEYS } from "./ui-state/workspaceRailOrder.ts";
 import { useState, useSyncExternalStore } from "react";
 import type { FleetMachine } from "@goat2/contracts-rs";
@@ -74,7 +69,6 @@ export interface DerivedRailAccountIdentity {
 
 export interface DeriveRailAccountIdentityInput {
   readonly identity?: RailAccountIdentity | null | undefined;
-  /** The owner name and account state from the host (Part 10 identity_read), when it answered. */
   readonly owner?: { readonly ownerName: string; readonly anonymous: boolean } | null | undefined;
   readonly hostStatus: AccountHostStatus | null;
   readonly localMachine: FleetMachine | null;
@@ -135,6 +129,16 @@ interface FleetClientStore {
 
 const fleetStoreCache = new WeakMap<HostClient, FleetClientStore>();
 
+function sameRailLocalMachine(a: FleetMachine | null, b: FleetMachine | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.status.machine.nodeId === b.status.machine.nodeId &&
+    a.status.machine.name === b.status.machine.name &&
+    a.status.state === b.status.state
+  );
+}
+
 function getFleetClientStore(client: HostClient): FleetClientStore {
   const existing = fleetStoreCache.get(client);
   if (existing !== undefined) return existing;
@@ -145,10 +149,11 @@ function getFleetClientStore(client: HostClient): FleetClientStore {
     subscribe: (onStoreChange: () => void) => {
       store.listeners.add(onStoreChange);
       if (store.stopWatch === null) {
-        store.stopWatch = client.watchFleet((feed) => {
+        const watch = typeof client.watchFleetSummary === "function" ? client.watchFleetSummary.bind(client) : client.watchFleet.bind(client);
+        store.stopWatch = watch((feed) => {
           if (feed.snapshot === null) return;
           const next = findLocalFleetMachine(feed.snapshot);
-          if (store.localMachine !== next) {
+          if (!sameRailLocalMachine(store.localMachine, next)) {
             store.localMachine = next;
             for (const listener of [...store.listeners]) listener();
           }
@@ -300,7 +305,7 @@ export function RailAccountMenu({
   const [menuOpen, setMenuOpen] = useState(false);
   const client = useOptionalHostClient();
   const hostStatus = useSyncExternalStore(
-    client ? client.subscribe : noopSubscribe,
+    client ? (client.subscribeConnection ?? client.subscribe) : noopSubscribe,
     client ? () => readAccountHostStatus(client) : getNullHostStatus,
     client ? () => readAccountHostStatus(client) : getNullHostStatus,
   );

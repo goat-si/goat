@@ -182,14 +182,4 @@ mod tests {
             "a run's end enforces it"
         );
     }
-
-    #[test]
-    fn dir_has_extension_reads_one_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!dir_has_extension(&dir.path().join("missing"), "json"));
-        std::fs::write(dir.path().join("a.tmp"), "").unwrap();
-        assert!(!dir_has_extension(dir.path(), "json"));
-        std::fs::write(dir.path().join("b.json"), "{}").unwrap();
-        assert!(dir_has_extension(dir.path(), "json"));
-    }
 }

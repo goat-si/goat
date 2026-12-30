@@ -13,11 +13,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import si.goat.mobile.testsupport.LinkedSecretStore
+import si.goat.mobile.testsupport.foregroundApplication
 import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.library.projects.ApprovalCodec
@@ -32,13 +33,7 @@ class UnavailableSettingsDispatchTest {
     @Test
     fun neverSendsDefaultSnapshotToConnectedComputer() = runTest {
         RustWave2SettingsAdapter.setOverridesForTests(storeFactory = { UnavailableSettingsStore() })
-        val values = mutableMapOf<String, String>()
-        val secrets = object : SecureSecretStore {
-            override fun getString(key: String) = values[key]
-            override fun putString(key: String, value: String): Boolean { values[key] = value; return true }
-            override fun remove(key: String) = values.remove(key) != null
-            override fun contains(key: String) = values.containsKey(key)
-        }
+        val secrets = LinkedSecretStore()
         secrets.putString(LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS, JSONArray().put(
             JSONObject().put("environmentId", "env-hub-1").put("label", "Host").put("nodeId", "node-env-hub-1")
                 .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 })).put("deviceId", "phone-dev-1")
@@ -48,6 +43,9 @@ class UnavailableSettingsDispatchTest {
         val appContext = RuntimeEnvironment.getApplication()
         val client = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, secretStore = secrets,
             ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = appContext)
+        runCurrent()
+        assertTrue("An app in the background dials nothing", bridge.openedManagedSockets.isEmpty())
+        foregroundApplication()
         runCurrent()
         SettingsSuiteViewModelHolder().forClient(client, appContext)
         val socketId = bridge.openedManagedSockets.last().second.socketId

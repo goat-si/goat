@@ -1,16 +1,6 @@
-// GOAT 2 seam (lane F, gap G11): the open thread's header breadcrumb, v1 ChatHeader.tsx's markup at 916b5ccc1b2
-// (:330-372 container and project crumb, :421 title item) with the lifted WorkspaceBreadcrumb and MiddleTruncate, so the
-// project name middle-truncates inside half the row and the title takes the rest and ellipsizes before the window controls.
-// GOAT 2 differences: the project crumb is plain text with the full name on hover (v1 makes it a "New thread in
-// <project>" button; a GOAT 2 card's project can be a folder name with no host project to target yet), and the title is
-// plain text (v1's title button opens the thread actions menu and renames on double click; GOAT 2 has those on the
-// sidebar row). The row has no right padding: v1's pr-24 / pr-10 (right panel open) keeps the panel controls clear of a
-// row that also holds notes and side chat, while GOAT 2's ThreadFrame gives every header control its own column
-// (data-window-controls) beside this one.
-// Width budget (owner report 2026-12-09): the open thread's title gets the room first. With a parent crumb each
-// ancestor (project, parent) is capped at a quarter of the row (and a fixed rem cap on wide rows), so a long parent title
-// (a first-message fallback can run past 100 characters) ellipsizes with its full text in the tooltip, and the title
-// keeps the larger share of the row instead of shrinking to its 40px floor.
+// Adapted from v1 ChatHeader.tsx @916b5ccc1b2. A project label may be just a folder with no target.
+// Cap both ancestors at a quarter each so a long parent title leaves room for the current thread.
+// ThreadFrame reserves a separate column for window controls.
 import { MiddleTruncate } from "./components/ui/middle-truncate";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSeparator, WorkspaceBreadcrumbText } from "./components/WorkspaceBreadcrumb";
 import { V1Boundary } from "./V1Boundary";

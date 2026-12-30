@@ -1,11 +1,6 @@
-//! Whether the phone may be locked although its screen contents look usable.
-//!
-//! Two reads can be wrong about that. An accessibility snapshot can still list the last unlocked app
-//! while the display is off or shows only the always-on clock: the display then decides, and the leak
-//! guard refuses such a frame as `device_locked` (see [crate::guards::reports_device_locked]). And a
-//! lock the host remembers from an earlier read can be over: then the driver is asked once, for a
-//! bounded time. Only its clear "unlocked" ends the remembered lock. That a passcode is set says
-//! nothing about either.
+//! Off and always-on displays override stale unlocked accessibility trees
+//! ([crate::guards::reports_device_locked]). Only an explicit unlocked reply to one bounded driver
+//! query clears a remembered lock. A configured passcode says nothing about current lock state.
 
 use std::future::Future;
 
@@ -13,16 +8,11 @@ use super::home_escape::HOME_ESCAPE_LOCK_TIMEOUT;
 use super::*;
 use crate::guards::reports_device_locked;
 
-/// What became of a lock remembered from an earlier read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CachedLock {
-    /// None was remembered.
     None,
-    /// This daemon says the phone is unlocked now.
     Ended(UdsPeerIdentity),
-    /// The daemon says it is still locked.
     Confirmed,
-    /// No clear answer in time.
     Unconfirmed,
 }
 
@@ -37,7 +27,6 @@ fn refused(method: &str, code: &str, reason: &str) -> CommandReceipt {
     }
 }
 
-/// The driver could not answer because the phone is locked, or because it cannot rule that out.
 fn names_lock(code: &str) -> bool {
     matches!(
         code.trim().to_ascii_lowercase().as_str(),
@@ -45,8 +34,7 @@ fn names_lock(code: &str) -> bool {
     )
 }
 
-/// [names_lock] for a failed call. Not every call knows these codes: then the error text starts with
-/// `"<code>:"`. The free text after it is never searched.
+/// Match [names_lock] codes or a leading `<code>:` only. Never search free text.
 pub(super) fn error_names_lock(err: &PhoneError) -> bool {
     match err {
         PhoneError::PolicyDenied { code, .. } => names_lock(code),
@@ -66,8 +54,7 @@ pub(super) fn locked_refusal(method: &str) -> CommandReceipt {
 }
 
 impl Goat2PhoneAdapter {
-    /// Remembers the lock a live read reports, also when that read is refused and never becomes the
-    /// last observation. An older, unlocked observation must not vouch for the phone after it.
+    /// A refused frame's lock overrides an older unlocked observation.
     pub(super) fn note_lock_evidence(&self, device_id: &str, detail: &Value) {
         if reports_device_locked(detail) {
             self.remember_lock(device_id);
@@ -90,15 +77,13 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// [Self::note_lock_evidence] for a call that failed.
     pub(super) fn note_error_lock(&self, device_id: &str, err: &PhoneError) {
         if error_names_lock(err) {
             self.remember_lock(device_id);
         }
     }
 
-    /// Ends the trust in the last clean observation after a newer look was refused, whoever took it:
-    /// the next input has to read the screen live. The snapshot itself stays, so refs still say what they aimed at.
+    /// Force a live check after a refused read, retaining the snapshot for ref resolution.
     pub(super) fn distrust_last_observation(&self, device_id: &str) {
         if let Some(seen) = self
             .last_observed
@@ -146,8 +131,7 @@ impl Goat2PhoneAdapter {
             .ok()
     }
 
-    /// Asks the daemon once whether a remembered lock is over, and forgets the lock when it is. The
-    /// lock state then counts as unknown, so the next input reads the screen live.
+    /// A confirmed unlock resets cached state to unknown, forcing live input checks.
     pub(super) async fn confirm_cached_lock(&self, device_id: &str) -> CachedLock {
         if !self.remembers_lock(device_id) {
             return CachedLock::None;
@@ -169,10 +153,8 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Runs `check`, the live check of the screen before an input, for a phone that may be remembered
-    /// as locked. The question about the lock comes first, so that the screen is read last. Without a
-    /// clear answer the check still runs, because what it finds says more than the lock does, but
-    /// passing it is not enough.
+    /// Ask about a remembered lock first so the live screen check runs last. An ambiguous lock
+    /// answer still allows a more specific refusal but never authorizes input.
     pub(super) async fn behind_lock_gate<T>(
         &self,
         device_id: &str,
@@ -223,8 +205,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Whether a quick live read shows a locked phone, for `openApp`, which checks no screen. A driver
-    /// without that read, or one that does not answer, decides about the launch itself.
+    /// For `openApp`, defer to the driver if a quick live lock check is unavailable.
     pub(super) async fn probe_shows_lock(&self, device_id: &str) -> bool {
         if !self.sidecar_capabilities().await.probe_foreground {
             return false;

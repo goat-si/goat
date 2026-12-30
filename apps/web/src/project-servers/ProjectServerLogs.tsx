@@ -13,7 +13,6 @@ import { createProjectServerLog, type ProjectServersClient } from "./projectServ
 import { addressText } from "./serverText.ts";
 import "../i18n/groups/projectServers.ts";
 
-/** Closer to the end than this still counts as the end. */
 const FOLLOW_SLACK_PX = 24;
 
 function Output({ text }: { readonly text: string }) {

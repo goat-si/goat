@@ -595,7 +595,6 @@ export function buildCodexHooksUpdateCommand(
   };
 }
 
-/** Extracts a typed `CodexHooksResult` from a `CommandResult.value`. */
 export function readCodexHooksResult(value: unknown): CodexHooksResult | null {
   if (!value || typeof value !== "object") return null;
   const candidate = (value as { codexHooks?: unknown }).codexHooks;

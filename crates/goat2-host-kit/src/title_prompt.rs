@@ -489,39 +489,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trivial_first_messages_are_short_greetings_acks_and_pings() {
-        for text in [
-            "hi",
-            "Hi!",
-            "ok",
-            "OK.",
-            "test",
-            "testing 123",
-            "hello there",
-            "thanks!",
-            "👍",
-            "?",
-            "안녕하세요",
-            "ㅎㅇ",
-            "테스트",
-            "  ok thank you  ",
-        ] {
-            assert!(trivial_first_message(text), "{text:?} is trivial");
-        }
-        for text in [
-            "fix the login bug",
-            "hi, can you fix the build",
-            "test the parser",
-            "ok now refactor this module",
-            "왜 빌드가 실패해?",
-            "hello hello hello hello",
-            "deploy",
-        ] {
-            assert!(!trivial_first_message(text), "{text:?} has task content");
-        }
-    }
-
-    #[test]
     fn limit_title_message_keeps_both_ends_and_never_splits_a_pair() {
         assert_eq!(limit_title_message("short", 100), "short");
         let long = "a".repeat(100);
@@ -570,30 +537,6 @@ mod tests {
             format_thread_title_context(&[with_files]),
             "USER:\nsee\n[Attachments: a.png]"
         );
-    }
-
-    #[test]
-    fn the_prompts_are_v1s_with_the_project_and_instructions() {
-        let p = build_thread_title_prompt(&TitlePromptInput {
-            message: "the sidebar flickers",
-            project_title: Some("web"),
-            previous_title: None,
-            instructions: "  Use Title Case  ",
-        });
-        assert!(p.starts_with(
-            "Generate a title that will help the user recognize this GOAT thread weeks later.\n"
-        ));
-        assert!(p.contains("- Never include the project name (\"web\"); the UI already shows it next to the title. Avoid quotes, labels, filler, and trailing punctuation.\n"));
-        assert!(p.ends_with("This is the one case where a PR or issue number belongs in the title.\n\nUser message:\nthe sidebar flickers\n\nAdditional instructions:\nUse Title Case"));
-        let r = build_thread_title_prompt(&TitlePromptInput {
-            message: "USER:\nfix it",
-            project_title: None,
-            previous_title: Some("Old \"title\""),
-            instructions: "",
-        });
-        assert!(r.starts_with("Regenerate the title for an existing GOAT thread so the user can recognize it weeks later.\nThe previous title was \"Old \\\"title\\\"\".\n"));
-        assert!(r.contains("- Avoid project names already visible in the UI, PR numbers, quotes, labels, filler, and trailing punctuation.\n"));
-        assert!(r.ends_with("not the PR lifecycle.\n\nThread contents:\nUSER:\nfix it"));
     }
 
     #[test]

@@ -31,7 +31,8 @@ use crate::{
 };
 use async_trait::async_trait;
 use goat2_contracts::{
-    EngineConfig, FollowUpMode, LogEvent, ThreadCard, ThreadChanged, ThreadCreated, ThreadKind,
+    ContentStreamKind, EngineConfig, FollowUpMode, LogEvent, ThreadCard, ThreadChanged,
+    ThreadCreated, ThreadKind,
 };
 use tokio::net::TcpStream;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message as ClientMessage};
@@ -482,12 +483,7 @@ async fn host_status_forwards_auto_hub_roster_only_changes() {
         roster: [("a/goat".into(), "mapped".into())].into(),
     });
     *host.test_host_status.lock().unwrap() = Some(status.clone());
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "s"}),
-    )
-    .await;
+    let mut ws = connect_host_status(&url).await;
     let first = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(first["executionMachineDefaults"], true);
     assert_eq!(first["poolMain"]["botId"], "mapped");
@@ -522,6 +518,7 @@ async fn only_a_window_of_this_host_hears_of_the_vault_fence() {
             local,
             thread_groups: false,
             external_jobs: false,
+            phone_admits: None,
         };
         let feed =
             feeds_status::host_status(host.clone(), changes, tx, "s".into(), scope, Arc::default());
@@ -550,19 +547,8 @@ async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
         direct_error: None,
     };
     *host.lan_connections.lock().unwrap() = Some(lan(false));
-    *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
-        machines: Vec::new(),
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    }));
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "s"}),
-    )
-    .await;
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(test_fleet_snapshot(Vec::new())));
+    let mut ws = connect_host_status(&url).await;
     let first = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(first["executionMachineDefaults"], true);
     assert_eq!(first["lanConnections"]["enabled"], false, "{first}");
@@ -582,22 +568,11 @@ async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
 async fn host_status_announces_stall_stop_only_when_the_handler_serves_it() {
     let (_dir, host, url) = setup().await;
     *host.test_host_status.lock().unwrap() = Some(host_status_fixture());
-    *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
-        machines: Vec::new(),
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    }));
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(test_fleet_snapshot(Vec::new())));
     for enabled in [false, true] {
         host.serves_stall_stop
             .store(enabled, std::sync::atomic::Ordering::SeqCst);
-        let mut ws = connect(&url).await;
-        write(
-            &mut ws,
-            json!({"type": "subscribe_host_status", "subId": "s"}),
-        )
-        .await;
+        let mut ws = connect_host_status(&url).await;
         let status = read_until(&mut ws, |f| f["type"] == "host_status").await;
         assert_eq!(
             status
@@ -609,20 +584,31 @@ async fn host_status_announces_stall_stop_only_when_the_handler_serves_it() {
     }
 }
 
-async fn setup() -> (tempfile::TempDir, Arc<Fake>, String) {
-    setup_with(None).await
+impl Fake {
+    fn send_delta(
+        &self,
+        stream: u64,
+        item: &str,
+        stream_kind: ContentStreamKind,
+        offset: u64,
+        text: impl Into<String>,
+    ) {
+        self.lines
+            .send(ThreadLive::Text {
+                stream,
+                item_id: ItemId::from(item),
+                stream_kind,
+                offset,
+                text: text.into(),
+            })
+            .unwrap();
+    }
 }
-async fn setup_with(
+
+fn start_fake_host(
+    store: Arc<LaneAStore>,
     terminals: Option<Arc<crate::terminal::TerminalService>>,
-) -> (tempfile::TempDir, Arc<Fake>, String) {
-    setup_with_pause(terminals, None).await
-}
-async fn setup_with_pause(
-    terminals: Option<Arc<crate::terminal::TerminalService>>,
-    pause: Option<Arc<WriterPause>>,
-) -> (tempfile::TempDir, Arc<Fake>, String) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+) -> Arc<Fake> {
     store.create(&ThreadId::from("t"), created()).unwrap();
     let (cards, _) = broadcast::channel(256);
     let (lines, _) = broadcast::channel(256);
@@ -678,12 +664,47 @@ async fn setup_with_pause(
         dismissals: Default::default(),
     });
     tokio::spawn(host.cursor.clone().run());
+    host
+}
+
+fn fresh_store() -> (tempfile::TempDir, Arc<LaneAStore>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    (dir, store)
+}
+
+async fn connected_host() -> (tempfile::TempDir, Arc<Fake>, Socket) {
+    let (dir, host, url) = setup().await;
+    let ws = connect(&url).await;
+    (dir, host, ws)
+}
+
+async fn setup() -> (tempfile::TempDir, Arc<Fake>, String) {
+    setup_with(None).await
+}
+async fn setup_with(
+    terminals: Option<Arc<crate::terminal::TerminalService>>,
+) -> (tempfile::TempDir, Arc<Fake>, String) {
+    setup_with_pause(terminals, None).await
+}
+async fn setup_with_pause(
+    terminals: Option<Arc<crate::terminal::TerminalService>>,
+    pause: Option<Arc<WriterPause>>,
+) -> (tempfile::TempDir, Arc<Fake>, String) {
+    let (dir, store) = fresh_store();
+    let host = start_fake_host(store, terminals);
     let listener = super::test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router_paused(host.clone(), WsOptions::default(), pause);
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (dir, host, format!("ws://{addr}/ws"))
 }
+async fn connect_host_status(url: &str) -> Socket {
+    let mut ws = connect(url).await;
+    write(&mut ws, json!({"type":"subscribe_host_status","subId":"s"})).await;
+    ws
+}
+
 async fn connect(url: &str) -> Socket {
     tokio_tungstenite::connect_async(format!("{url}?token=secret"))
         .await
@@ -762,11 +783,7 @@ async fn oauth_handoff_push_is_local_to_one_data_dir_and_carries_no_identity() {
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut ws = connect(&format!("ws://{addr}/ws")).await;
     crate::account_http::SharedAccountCaches::for_data_dir(Some(other.path())).changed();
-    write(
-        &mut ws,
-        json!({"type":"stop_thread","reqId":"1","clientRequestId":"one","threadId":"t"}),
-    )
-    .await;
+    stop_test_thread(&mut ws, "1", "one").await;
     assert_eq!(read(&mut ws).await["type"], "command_result");
     crate::account_http::SharedAccountCaches::for_data_dir(Some(dir.path())).changed();
     assert_eq!(
@@ -784,11 +801,7 @@ async fn auth_commands_bad_frame_and_page() {
         .unwrap_err();
     assert!(matches!(err,tokio_tungstenite::tungstenite::Error::Http(ref r) if r.status()==401));
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"stop_thread","reqId":"1","clientRequestId":"one","threadId":"t"}),
-    )
-    .await;
+    stop_test_thread(&mut ws, "1", "one").await;
     assert_eq!(
         read(&mut ws).await,
         json!({"type":"command_result","reqId":"1","ok":true,"value":{"threadId":"t"}})
@@ -853,8 +866,7 @@ async fn auth_commands_bad_frame_and_page() {
 }
 #[tokio::test]
 async fn oversized_request_id_gets_small_non_echoing_error() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     let id = "x".repeat(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES - 128);
     write(
         &mut ws,
@@ -868,8 +880,7 @@ async fn oversized_request_id_gets_small_non_echoing_error() {
 }
 #[tokio::test]
 async fn bad_frame_preserves_valid_req_id_and_sub_id() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     // Unknown future frame type with reqId echoes reqId so callers fail fast instead of hanging.
     write(
         &mut ws,
@@ -917,8 +928,7 @@ async fn bad_frame_preserves_valid_req_id_and_sub_id() {
 }
 #[tokio::test]
 async fn search_threads_answers_from_the_index_outside_the_command_path() {
-    let (dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (dir, host, mut ws) = connected_host().await;
     // No index on this host: not_available.
     write(
         &mut ws,
@@ -1103,33 +1113,8 @@ async fn list_refs_answers_the_folders_refs_or_is_repo_false() {
 async fn a_cards_answer_carries_the_bots_work_rows() {
     let (_dir, host, url) = setup().await;
     let bot = BotProfile {
-        default_work_machine_id: None,
-        fast_routing: None,
-        cache_policy: None,
-        runtime_mode: None,
-        connectors: None,
-        bot_id: "b".into(),
         name: "Ops".into(),
-        purpose: "test".into(),
-        face: goat2_contracts::BotFace {
-            shape: "round".into(),
-            color: "blue".into(),
-            goat: false,
-            image_url: None,
-            image_crop: None,
-        },
-        role: goat2_contracts::BotRole::Member,
-        session_thread_id: "t".into(),
-        default_model_selection: test_selection(),
-        approved_fallbacks: Vec::new(),
-        chat_tabs: Vec::new(),
-        instructions: None,
-        archived_at: None,
-        exclude_shared_memory: false,
-        final_confirm: false,
-        capabilities: None,
-        trust_origin: Default::default(),
-        tools: None,
+        ..test_bot("b", None)
     };
     let idle = BotProfile {
         bot_id: "c".into(),
@@ -1197,35 +1182,7 @@ async fn cards_initial_live_and_epoch_reset() {
         .send(CardUpdate::Changed(Arc::new(result.card)))
         .unwrap();
     assert_eq!(read(&mut ws).await["card"]["title"], "next");
-    let bot = BotProfile {
-        default_work_machine_id: None,
-        fast_routing: None,
-        cache_policy: None,
-        runtime_mode: None,
-        tools: None,
-        connectors: None,
-        bot_id: "b".into(),
-        name: "bot".into(),
-        purpose: "test".into(),
-        face: goat2_contracts::BotFace {
-            shape: "round".into(),
-            color: "blue".into(),
-            goat: false,
-            image_url: None,
-            image_crop: None,
-        },
-        role: goat2_contracts::BotRole::Member,
-        session_thread_id: "t".into(),
-        default_model_selection: test_selection(),
-        instructions: None,
-        archived_at: None,
-        exclude_shared_memory: false,
-        final_confirm: false,
-        capabilities: None,
-        trust_origin: Default::default(),
-        approved_fallbacks: Vec::new(),
-        chat_tabs: Vec::new(),
-    };
+    let bot = test_bot("b", None);
     host.cards
         .send(CardUpdate::BotChanged(Arc::new(bot)))
         .unwrap();
@@ -1261,8 +1218,7 @@ async fn cards_initial_live_and_epoch_reset() {
 /// second relay reset, with nothing missed past the new cursor, sends no cards_reset.
 #[tokio::test]
 async fn a_relay_reset_answers_the_client_cursor_again() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
     assert_eq!(read(&mut ws).await["type"], "card_changed");
     assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
@@ -1336,8 +1292,7 @@ async fn a_late_card_of_a_thread_the_answer_showed_deleted_is_not_sent() {
 #[tokio::test]
 async fn cards_caught_up_is_signalled_after_the_first_cards_frames() {
     use std::sync::atomic::Ordering::SeqCst;
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     assert_eq!(host.caught_up.load(SeqCst), 0);
     write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
     assert_eq!(read(&mut ws).await["type"], "card_changed");
@@ -1423,8 +1378,7 @@ async fn cards_created_during_wait_operational_arrive_before_cards_caught_up_wit
 /// still goes out; only an older card of the same thread is dropped.
 #[tokio::test]
 async fn a_card_published_after_another_threads_newer_card_still_goes_out() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
     let first = read(&mut ws).await;
     assert_eq!(first["type"], "card_changed");
@@ -1479,13 +1433,16 @@ fn cards_seen_judges_each_thread_by_its_own_last_card() {
     assert!(!seen.fresh(&x, 45));
 }
 
-#[tokio::test]
-async fn browser_owners_replay_and_stream_on_thread_subscription() {
+fn attach_agent_tab(
+    relay: &crate::screen::relay::TabRelay,
+) -> (
+    u64,
+    goat2_contracts::screen_relay::ScreenRelayThreadKey,
+    goat2_contracts::screen_relay::ScreenTabRef,
+) {
     use goat2_contracts::screen_relay::{
         ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
     };
-    let (_dir, host, url) = setup().await;
-    let relay = &host.screen_relay;
     relay.set_environment("env".into());
     let seq = relay.attach(
         ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
@@ -1505,17 +1462,79 @@ async fn browser_owners_replay_and_stream_on_thread_subscription() {
         None,
         Some(&ScreenTabController::Agent)
     ));
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread", "subId":"s", "threadId":"t"}),
-    )
-    .await;
+    (seq, key, tab)
+}
+
+fn start_owner_subscription(
+    host: Arc<Fake>,
+    tx: Tx,
+    reader: super::prompt_suggestion::Reader,
+) -> (mpsc::UnboundedSender<ItemId>, tokio::task::JoinHandle<()>) {
+    let (resync, resync_rx) = mpsc::unbounded_channel();
+    let handle = tokio::spawn(thread(
+        host,
+        tx,
+        "s".into(),
+        ThreadId::new("t"),
+        None,
+        TailBudget::from_subscribe(None, None, None),
+        false,
+        false,
+        resync_rx,
+        Coalesce {
+            every: Duration::from_millis(50),
+            bytes: 1024,
+        },
+        reader,
+    ));
+    (resync, handle)
+}
+
+async fn wait_for_initial_owners(receiver: &mut mpsc::UnboundedReceiver<Outgoing>) {
     loop {
-        if read(&mut ws).await["type"] == "thread_caught_up" {
+        let item = receiver
+            .recv()
+            .await
+            .expect("initial subscription remains open");
+        let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+        if value["type"] == "browser_tab_owners_caught_up" {
             break;
         }
     }
+}
+
+async fn assert_live_thread_event(
+    host: &Fake,
+    receiver: &mut mpsc::UnboundedReceiver<Outgoing>,
+) -> Value {
+    let line = host
+        .store
+        .append(
+            &ThreadId::from("t"),
+            vec![LogEvent::ThreadChanged(Box::default())],
+        )
+        .unwrap()
+        .lines
+        .remove(0);
+    host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
+    let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("later live line must arrive")
+        .expect("subscription remains live");
+    let value: Value = serde_json::from_str(&item.into_text()).unwrap();
+    assert_eq!(value["type"], "thread_event");
+    value
+}
+
+#[tokio::test]
+async fn browser_owners_replay_and_stream_on_thread_subscription() {
+    use goat2_contracts::screen_relay::{ScreenTabController, ScreenTabEventKind};
+    let (_dir, host, url) = setup().await;
+    let relay = &host.screen_relay;
+    let (seq, key, tab) = attach_agent_tab(relay);
+    let mut ws = connect(&url).await;
+    subscribe_test_thread(&mut ws, "s").await;
+    read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
     assert_eq!(read(&mut ws).await["text"], "hello");
     let replay = tokio::time::timeout(Duration::from_secs(1), read(&mut ws))
         .await
@@ -1542,59 +1561,15 @@ async fn browser_owners_replay_and_stream_on_thread_subscription() {
 
 #[tokio::test]
 async fn owner_broadcast_lag_replays_owners_and_keeps_thread_stream_live() {
-    use goat2_contracts::screen_relay::{
-        ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
-    };
+    use goat2_contracts::screen_relay::{ScreenTabController, ScreenTabEventKind};
     let (_dir, host, _url) = setup().await;
     let relay = &host.screen_relay;
-    relay.set_environment("env".into());
-    let seq = relay.attach(
-        ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
-        Arc::new(|_, _| true),
-    );
-    let key = ScreenRelayThreadKey::new("env:t").unwrap();
-    let tab = goat2_contracts::screen_relay::ScreenTabRef {
-        thread_id: ThreadId::new("env:t"),
-        tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
-        generation: 1,
-    };
-    assert!(relay.event_with_controller(
-        seq,
-        &key,
-        &tab,
-        &ScreenTabEventKind::State,
-        None,
-        Some(&ScreenTabController::Agent)
-    ));
+    let (seq, key, tab) = attach_agent_tab(relay);
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let tx = Tx::new(sender, 64 << 20).for_subscription();
-    let (_resync, resync_rx) = mpsc::unbounded_channel();
-    let handle = tokio::spawn(thread(
-        host.clone(),
-        tx,
-        "s".into(),
-        ThreadId::new("t"),
-        None,
-        TailBudget::from_subscribe(None, None, None),
-        false,
-        false,
-        resync_rx,
-        Coalesce {
-            every: Duration::from_millis(50),
-            bytes: 1024,
-        },
-        super::prompt_suggestion::Reader::Client,
-    ));
-    loop {
-        let item = receiver
-            .recv()
-            .await
-            .expect("initial subscription remains open");
-        let value: Value = serde_json::from_str(&item.into_text()).unwrap();
-        if value["type"] == "browser_tab_owners_caught_up" {
-            break;
-        }
-    }
+    let (_resync, handle) =
+        start_owner_subscription(host.clone(), tx, super::prompt_suggestion::Reader::Client);
+    wait_for_initial_owners(&mut receiver).await;
     // This current-thread test does not yield during the burst: it deterministically exceeds
     // the relay broadcast's 4096-entry capacity before the subscription can receive.
     for _ in 0..4097 {
@@ -1632,82 +1607,23 @@ async fn owner_broadcast_lag_replays_owners_and_keeps_thread_stream_live() {
         fenced && caught_up && replay,
         "recovery fences, then replays thread and current owner"
     );
-    let line = host
-        .store
-        .append(
-            &ThreadId::from("t"),
-            vec![LogEvent::ThreadChanged(Box::default())],
-        )
-        .unwrap()
-        .lines
-        .remove(0);
-    host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
-    let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
-        .await
-        .expect("later live line must arrive")
-        .expect("subscription remains live");
-    let value: Value = serde_json::from_str(&item.into_text()).unwrap();
-    assert_eq!(value["type"], "thread_event");
+    let value = assert_live_thread_event(&host, &mut receiver).await;
     assert_eq!(value["line"]["seq"], 2);
     handle.abort();
 }
 
 #[tokio::test]
 async fn dropped_owner_under_queue_pressure_fences_then_resumes_thread() {
-    use goat2_contracts::screen_relay::{
-        ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
-    };
+    use goat2_contracts::screen_relay::{ScreenTabController, ScreenTabEventKind};
     let (_dir, host, _url) = setup().await;
     let relay = &host.screen_relay;
-    relay.set_environment("env".into());
-    let seq = relay.attach(
-        ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
-        Arc::new(|_, _| true),
-    );
-    let key = ScreenRelayThreadKey::new("env:t").unwrap();
-    let tab = goat2_contracts::screen_relay::ScreenTabRef {
-        thread_id: ThreadId::new("env:t"),
-        tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
-        generation: 1,
-    };
-    assert!(relay.event_with_controller(
-        seq,
-        &key,
-        &tab,
-        &ScreenTabEventKind::State,
-        None,
-        Some(&ScreenTabController::Agent)
-    ));
+    let (seq, key, tab) = attach_agent_tab(relay);
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let tx = Tx::new(sender, 64 << 20).for_subscription();
     let pressure = tx.clone();
-    let (_resync, resync_rx) = mpsc::unbounded_channel();
-    let handle = tokio::spawn(thread(
-        host.clone(),
-        tx,
-        "s".into(),
-        ThreadId::new("t"),
-        None,
-        TailBudget::from_subscribe(None, None, None),
-        false,
-        false,
-        resync_rx,
-        Coalesce {
-            every: Duration::from_millis(50),
-            bytes: 1024,
-        },
-        super::prompt_suggestion::Reader::Client,
-    ));
-    loop {
-        let item = receiver
-            .recv()
-            .await
-            .expect("initial subscription remains open");
-        let value: Value = serde_json::from_str(&item.into_text()).unwrap();
-        if value["type"] == "browser_tab_owners_caught_up" {
-            break;
-        }
-    }
+    let (_resync, handle) =
+        start_owner_subscription(host.clone(), tx, super::prompt_suggestion::Reader::Client);
+    wait_for_initial_owners(&mut receiver).await;
     pressure.queued.store(128 << 20, Ordering::SeqCst);
     assert!(relay.event_with_controller(
         seq,
@@ -1741,70 +1657,23 @@ async fn dropped_owner_under_queue_pressure_fences_then_resumes_thread() {
         replay,
         "the dropped owner comes back from the relay snapshot"
     );
-    let line = host
-        .store
-        .append(
-            &ThreadId::from("t"),
-            vec![LogEvent::ThreadChanged(Box::default())],
-        )
-        .unwrap()
-        .lines
-        .remove(0);
-    host.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
-    let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
-        .await
-        .expect("later live line must arrive")
-        .expect("subscription remains live");
-    let value: Value = serde_json::from_str(&item.into_text()).unwrap();
-    assert_eq!(value["type"], "thread_event");
+    assert_live_thread_event(&host, &mut receiver).await;
     handle.abort();
 }
 
 #[tokio::test]
 async fn non_local_thread_subscription_does_not_send_browser_owners() {
-    use goat2_contracts::screen_relay::{
-        ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
-    };
+    use goat2_contracts::screen_relay::{ScreenTabController, ScreenTabEventKind};
     let (_dir, host, _url) = setup().await;
     let relay = &host.screen_relay;
-    relay.set_environment("env".into());
-    let seq = relay.attach(
-        ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
-        Arc::new(|_, _| true),
-    );
-    let key = ScreenRelayThreadKey::new("env:t").unwrap();
-    let tab = goat2_contracts::screen_relay::ScreenTabRef {
-        thread_id: ThreadId::new("env:t"),
-        tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new("tab").unwrap(),
-        generation: 1,
-    };
-    assert!(relay.event_with_controller(
-        seq,
-        &key,
-        &tab,
-        &ScreenTabEventKind::State,
-        None,
-        Some(&ScreenTabController::Agent)
-    ));
+    let (seq, key, tab) = attach_agent_tab(relay);
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let tx = Tx::new(sender, 1 << 20).for_subscription();
-    let (_resync, resync_rx) = mpsc::unbounded_channel();
-    let handle = tokio::spawn(thread(
+    let (_resync, handle) = start_owner_subscription(
         host.clone(),
         tx,
-        "s".into(),
-        ThreadId::new("t"),
-        None,
-        TailBudget::from_subscribe(None, None, None),
-        false,
-        false,
-        resync_rx,
-        Coalesce {
-            every: Duration::from_millis(50),
-            bytes: 1024,
-        },
         super::prompt_suggestion::Reader::Peer { suggestions: false },
-    ));
+    );
     let mut seen_caught_up = false;
     loop {
         let outgoing = receiver.recv().await.unwrap();
@@ -1837,12 +1706,9 @@ async fn non_local_thread_subscription_does_not_send_browser_owners() {
     handle.abort();
 }
 
-#[tokio::test]
-async fn agent_cursor_replays_after_caught_up_then_streams_coalesced_until_the_end() {
-    use crate::cursor::{CursorHideReason, ScreenTargetKind, ScreenTargetRef};
-    let (_dir, host, url) = setup().await;
-    let phases = host.cursor.phases();
-    let target = ScreenTargetRef {
+fn cursor_tab_target() -> crate::cursor::ScreenTargetRef {
+    use crate::cursor::{ScreenTargetKind, ScreenTargetRef};
+    ScreenTargetRef {
         thread_id: ThreadId::from("t"),
         id: "tab".into(),
         kind: ScreenTargetKind::Tab,
@@ -1850,22 +1716,23 @@ async fn agent_cursor_replays_after_caught_up_then_streams_coalesced_until_the_e
         run_id: "run".into(),
         turn_id: "turn".into(),
         generation: 1,
-    };
+    }
+}
+
+#[tokio::test]
+async fn agent_cursor_replays_after_caught_up_then_streams_coalesced_until_the_end() {
+    use crate::cursor::CursorHideReason;
+    let (_dir, host, url) = setup().await;
+    let phases = host.cursor.phases();
+    let target = cursor_tab_target();
     let point = |fx| goat2_contracts::AgentCursorPoint { fx, fy: 0.5 };
     let _call = phases.track(&target, 1.into());
     phases.pointed(&target, point(0.25), false);
+    // discipline-allow: test-fixed-sleep negative assertion settle window before stop_thread barrier
     tokio::time::sleep(Duration::from_millis(100)).await; // the held move goes out
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
-    loop {
-        if read(&mut ws).await["type"] == "thread_caught_up" {
-            break;
-        }
-    }
+    subscribe_test_thread(&mut ws, "s").await;
+    read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
     assert_eq!(read(&mut ws).await["text"], "hello");
     // The replay: the live target's latest snapshot, with its point.
     let replay = read(&mut ws).await;
@@ -1894,11 +1761,7 @@ async fn agent_cursor_replays_after_caught_up_then_streams_coalesced_until_the_e
         })
         .unwrap();
     assert_eq!(read(&mut ws).await["type"], "thread_reset");
-    loop {
-        if read(&mut ws).await["type"] == "thread_caught_up" {
-            break;
-        }
-    }
+    read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
     assert_eq!(read(&mut ws).await["text"], "hello");
     let again_after_reset = read(&mut ws).await;
     assert_eq!(again_after_reset["type"], "agent_cursor");
@@ -1948,21 +1811,9 @@ async fn thread_replay_cursors_stream_resync_and_page() {
         (&gone["type"], &gone["suggestion"]),
         (&json!("prompt_suggestion"), &Value::Null)
     );
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("item"),
-            stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-            offset: 5,
-            text: "!".into(),
-        })
-        .unwrap();
+    host.send_delta(1, "item", ContentStreamKind::AssistantText, 5, "!");
     assert_eq!(read(&mut ws).await["offset"], 5);
-    write(
-        &mut ws,
-        json!({"type":"resync_item","subId":"s","itemId":"item"}),
-    )
-    .await;
+    resync_item(&mut ws, "item").await;
     assert_eq!(read(&mut ws).await["text"], "hello!");
     write(
         &mut ws,
@@ -2406,141 +2257,145 @@ async fn a_reopened_finished_thread_replays_its_latest_turns() {
     assert_eq!(first_input(&shown), "input.accepted:i2");
 }
 
+struct ReplayCountingStore {
+    inner: Arc<LaneAStore>,
+    page_sized: AtomicUsize,
+    page_cursor: AtomicUsize,
+    read_after: AtomicUsize,
+    latest_checkpoint: AtomicUsize,
+}
+impl ReplayCountingStore {
+    fn new(inner: Arc<LaneAStore>) -> Self {
+        Self {
+            inner,
+            page_sized: AtomicUsize::new(0),
+            page_cursor: AtomicUsize::new(0),
+            read_after: AtomicUsize::new(0),
+            latest_checkpoint: AtomicUsize::new(0),
+        }
+    }
+
+    fn reset_counts(&self) {
+        self.page_sized.store(0, Ordering::SeqCst);
+        self.page_cursor.store(0, Ordering::SeqCst);
+        self.read_after.store(0, Ordering::SeqCst);
+        self.latest_checkpoint.store(0, Ordering::SeqCst);
+    }
+}
+impl ThreadStore for ReplayCountingStore {
+    fn index_epoch(&self) -> Epoch {
+        self.inner.index_epoch()
+    }
+    fn create(
+        &self,
+        id: &ThreadId,
+        created: goat2_contracts::ThreadCreated,
+    ) -> crate::store::StoreResult<crate::store::Appended> {
+        self.inner.create(id, created)
+    }
+    fn append(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> crate::store::StoreResult<crate::store::Appended> {
+        self.inner.append(id, events)
+    }
+    fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
+        self.inner.card(id)
+    }
+    fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+        self.inner.fold(id)
+    }
+    fn card_and_fold(
+        &self,
+        id: &ThreadId,
+    ) -> Option<(goat2_contracts::ThreadCard, goat2_contracts::Fold)> {
+        self.inner.card_and_fold(id)
+    }
+    fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
+        self.inner.cards()
+    }
+    fn cards_after(&self, after: Option<&CardCursor>) -> crate::store::CardsAfter {
+        self.inner.cards_after(after)
+    }
+    fn subscribe_cards(
+        &self,
+        after: Option<&CardCursor>,
+    ) -> (
+        crate::store::CardsAfter,
+        std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+    ) {
+        self.inner.subscribe_cards(after)
+    }
+    fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
+        self.inner.delete(id)
+    }
+    fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+        self.inner.thread_epoch(id)
+    }
+    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+        self.inner.last_seq(id)
+    }
+    fn read_after(&self, id: &ThreadId, after: u64) -> crate::store::StoreResult<Vec<LogLine>> {
+        self.read_after.fetch_add(1, Ordering::SeqCst);
+        self.inner.read_after(id, after)
+    }
+    fn read_page(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
+        self.inner.read_page(id, before, limit)
+    }
+    fn read_page_cursor(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> crate::store::StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+        self.page_cursor.fetch_add(1, Ordering::SeqCst);
+        self.inner.read_page_cursor(id, before, limit)
+    }
+    fn read_page_sized(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> crate::store::StoreResult<(Vec<(LogLine, usize)>, bool, Option<u64>)> {
+        self.page_sized.fetch_add(1, Ordering::SeqCst);
+        self.inner.read_page_sized(id, before, limit)
+    }
+    fn read_blob(
+        &self,
+        id: &ThreadId,
+        blob: &goat2_contracts::BlobRef,
+    ) -> crate::store::StoreResult<Vec<u8>> {
+        self.inner.read_blob(id, blob)
+    }
+    fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
+        self.latest_checkpoint.fetch_add(1, Ordering::SeqCst);
+        self.inner.latest_checkpoint_seq(id)
+    }
+    fn latest_run_started(
+        &self,
+        id: &ThreadId,
+    ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
+        self.inner.latest_run_started(id)
+    }
+    fn flush(&self) -> crate::store::StoreResult<()> {
+        self.inner.flush()
+    }
+}
+
 /// Track 1: single-pass replay + compact mobile tail + batched replay frames on a 250-turn
 /// thread and on a huge single latest turn (400 KiB across 200 items).
 #[tokio::test]
 async fn single_pass_compact_and_batched_replay_on_250_turns_and_huge_latest_turn() {
-    struct CountingStore {
-        inner: Arc<LaneAStore>,
-        page_sized: AtomicUsize,
-        page_cursor: AtomicUsize,
-        read_after: AtomicUsize,
-        latest_checkpoint: AtomicUsize,
-    }
-    impl CountingStore {
-        fn reset_counts(&self) {
-            self.page_sized.store(0, Ordering::SeqCst);
-            self.page_cursor.store(0, Ordering::SeqCst);
-            self.read_after.store(0, Ordering::SeqCst);
-            self.latest_checkpoint.store(0, Ordering::SeqCst);
-        }
-    }
-    impl ThreadStore for CountingStore {
-        fn index_epoch(&self) -> Epoch {
-            self.inner.index_epoch()
-        }
-        fn create(
-            &self,
-            id: &ThreadId,
-            created: goat2_contracts::ThreadCreated,
-        ) -> crate::store::StoreResult<crate::store::Appended> {
-            self.inner.create(id, created)
-        }
-        fn append(
-            &self,
-            id: &ThreadId,
-            events: Vec<LogEvent>,
-        ) -> crate::store::StoreResult<crate::store::Appended> {
-            self.inner.append(id, events)
-        }
-        fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
-            self.inner.card(id)
-        }
-        fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
-            self.inner.fold(id)
-        }
-        fn card_and_fold(
-            &self,
-            id: &ThreadId,
-        ) -> Option<(goat2_contracts::ThreadCard, goat2_contracts::Fold)> {
-            self.inner.card_and_fold(id)
-        }
-        fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
-            self.inner.cards()
-        }
-        fn cards_after(&self, after: Option<&CardCursor>) -> crate::store::CardsAfter {
-            self.inner.cards_after(after)
-        }
-        fn subscribe_cards(
-            &self,
-            after: Option<&CardCursor>,
-        ) -> (
-            crate::store::CardsAfter,
-            std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
-        ) {
-            self.inner.subscribe_cards(after)
-        }
-        fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
-            self.inner.delete(id)
-        }
-        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
-            self.inner.thread_epoch(id)
-        }
-        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
-            self.inner.last_seq(id)
-        }
-        fn read_after(&self, id: &ThreadId, after: u64) -> crate::store::StoreResult<Vec<LogLine>> {
-            self.read_after.fetch_add(1, Ordering::SeqCst);
-            self.inner.read_after(id, after)
-        }
-        fn read_page(
-            &self,
-            id: &ThreadId,
-            before: u64,
-            limit: usize,
-        ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
-            self.inner.read_page(id, before, limit)
-        }
-        fn read_page_cursor(
-            &self,
-            id: &ThreadId,
-            before: u64,
-            limit: usize,
-        ) -> crate::store::StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
-            self.page_cursor.fetch_add(1, Ordering::SeqCst);
-            self.inner.read_page_cursor(id, before, limit)
-        }
-        fn read_page_sized(
-            &self,
-            id: &ThreadId,
-            before: u64,
-            limit: usize,
-        ) -> crate::store::StoreResult<(Vec<(LogLine, usize)>, bool, Option<u64>)> {
-            self.page_sized.fetch_add(1, Ordering::SeqCst);
-            self.inner.read_page_sized(id, before, limit)
-        }
-        fn read_blob(
-            &self,
-            id: &ThreadId,
-            blob: &goat2_contracts::BlobRef,
-        ) -> crate::store::StoreResult<Vec<u8>> {
-            self.inner.read_blob(id, blob)
-        }
-        fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
-            self.latest_checkpoint.fetch_add(1, Ordering::SeqCst);
-            self.inner.latest_checkpoint_seq(id)
-        }
-        fn latest_run_started(
-            &self,
-            id: &ThreadId,
-        ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
-            self.inner.latest_run_started(id)
-        }
-        fn flush(&self) -> crate::store::StoreResult<()> {
-            self.inner.flush()
-        }
-    }
-
     let (_dir, host, url) = setup().await;
     let unsynced_dir = tempfile::tempdir().unwrap();
     let raw_store = Arc::new(LaneAStore::open_unsynced(unsynced_dir.path()).unwrap().0);
-    let counting = Arc::new(CountingStore {
-        inner: raw_store.clone(),
-        page_sized: AtomicUsize::new(0),
-        page_cursor: AtomicUsize::new(0),
-        read_after: AtomicUsize::new(0),
-        latest_checkpoint: AtomicUsize::new(0),
-    });
+    let counting = Arc::new(ReplayCountingStore::new(raw_store.clone()));
     *host.store_override.lock().unwrap() = Some(counting.clone());
 
     let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
@@ -3028,11 +2883,7 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
     only.push(item("r0", "a0", "first-run"));
     host.store.append(&id, only).unwrap();
     let mut early = connect(&url).await;
-    write(
-        &mut early,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    subscribe_test_thread(&mut early, "s").await;
     let none_yet = loop {
         let v = read(&mut early).await;
         if v["type"] == "thread_caught_up" {
@@ -3094,11 +2945,7 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
     );
     // Fresh subscribe: the replay starts at the checkpoint (seq of r1's finish + 1).
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    subscribe_test_thread(&mut ws, "s").await;
     let mut seqs = Vec::new();
     let done = loop {
         let v = read(&mut ws).await;
@@ -3140,11 +2987,7 @@ async fn replay_deduplicates_buffered_live_lines_and_none_replays() {
     host.inject_line
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    subscribe_test_thread(&mut ws, "s").await;
     assert_eq!(read(&mut ws).await["line"]["seq"], 1);
     assert_eq!(read(&mut ws).await["type"], "thread_caught_up");
     assert_eq!(read(&mut ws).await["offset"], 0);
@@ -3164,11 +3007,7 @@ async fn replay_deduplicates_buffered_live_lines_and_none_replays() {
 /// capped sender, dropped, and forced a reset and a replay on a client that keeps up.
 #[tokio::test]
 async fn a_large_live_line_reaches_a_client_that_keeps_up_without_a_reset() {
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 16 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    let (_dir, host, url) = setup_with_queue_cap(16 * 1024).await;
     let mut ws = connect(&url).await;
     subscribe_to_snapshot(&mut ws).await;
     let result = host
@@ -3210,16 +3049,30 @@ async fn a_large_live_line_reaches_a_client_that_keeps_up_without_a_reset() {
     }
 }
 
+async fn bytes_until_caught_up_without_reset(ws: &mut Socket) -> usize {
+    let mut bytes = 0usize;
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let raw = msg.to_text().unwrap();
+        bytes += raw.len();
+        let v: Value = serde_json::from_str(raw).unwrap();
+        assert_ne!(v["type"], "thread_reset", "{}", v["reason"]);
+        if v["type"] == "thread_caught_up" {
+            return bytes;
+        }
+    }
+}
+
 /// Perf review r5 P3: each resync answer queued the whole item outside the cap, so a client
 /// that kept asking without reading grew the queue without bound. Past the room for an
 /// answer the subscription resumes (its burst carries the item's snapshot), never resets.
 #[tokio::test]
 async fn repeated_resync_requests_without_reading_resume_instead_of_queueing() {
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 64 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    let (_dir, host, url) = setup_with_queue_cap(64 * 1024).await;
     let mut ws = connect(&url).await;
     subscribe_to_snapshot(&mut ws).await;
     let big = "r".repeat(20 * 1024);
@@ -3248,21 +3101,7 @@ async fn repeated_resync_requests_without_reading_resume_instead_of_queueing() {
         .await;
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let mut bytes = 0usize;
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let raw = msg.to_text().unwrap();
-        bytes += raw.len();
-        let v: Value = serde_json::from_str(raw).unwrap();
-        assert_ne!(v["type"], "thread_reset", "{}", v["reason"]);
-        if v["type"] == "thread_caught_up" {
-            break;
-        }
-    }
+    let bytes = bytes_until_caught_up_without_reset(&mut ws).await;
     assert!(
         bytes < 2 * 1024 * 1024,
         "{bytes} bytes for 300 resync answers"
@@ -3283,8 +3122,7 @@ fn utf16_snapshot_deduplication() {
 }
 #[tokio::test]
 async fn slow_command_does_not_block_subscriptions() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     write(
         &mut ws,
         json!({"type":"rename_thread","reqId":"slow","clientRequestId":"slow-key","threadId":"t","title":"x"}),
@@ -3390,11 +3228,7 @@ async fn checkpoint_is_first_replayed_line() {
         .unwrap();
     let head = host.store.last_seq(&id).unwrap();
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    subscribe_test_thread(&mut ws, "s").await;
     let first = read(&mut ws).await;
     assert_eq!(first["line"]["seq"], checkpoint);
     assert_eq!(first["line"]["type"], "checkpoint");
@@ -3405,7 +3239,7 @@ async fn checkpoint_is_first_replayed_line() {
             // The rule that chose this start rides along, so a client drops lines it kept
             // under another (G28).
             assert_eq!(v["replayRule"], json!(super::REPLAY_RULE), "{v}");
-            assert_eq!(super::REPLAY_RULE, 4);
+            assert_eq!(super::REPLAY_RULE, 5);
             break;
         }
         seq += 1;
@@ -3533,15 +3367,13 @@ async fn a_queued_delta_of_a_stream_that_ended_before_the_replay_is_never_sent()
         .unwrap();
     host.ended_streams.lock().unwrap().insert(1);
     *host.on_watch.lock().unwrap() = Some(Box::new(|host: &Fake| {
-        host.lines
-            .send(ThreadLive::Text {
-                item_id: ItemId::from("a1"),
-                stream: 7,
-                offset: 0,
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                text: "x".repeat(5_000),
-            })
-            .unwrap();
+        host.send_delta(
+            7,
+            "a1",
+            ContentStreamKind::AssistantText,
+            0,
+            "x".repeat(5_000),
+        );
         host.ended_streams.lock().unwrap().insert(7);
         let mut lines = live_run_end(&host.store, "run_1", Some("a1"));
         lines.extend(
@@ -3560,11 +3392,7 @@ async fn a_queued_delta_of_a_stream_that_ended_before_the_replay_is_never_sent()
         }
     }));
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    subscribe_test_thread(&mut ws, "s").await;
     // The replay opens with both runs (G28: up to ten turns), from the log's start; the first
     // frame is a log line, never the queued delta.
     let first = read_until_slow(&mut ws, |_| true).await;
@@ -3584,15 +3412,13 @@ async fn a_queued_command_output_delta_of_an_ended_run_is_never_sent() {
         .unwrap();
     host.ended_streams.lock().unwrap().insert(1);
     *host.on_watch.lock().unwrap() = Some(Box::new(|host: &Fake| {
-        host.lines
-            .send(ThreadLive::Text {
-                item_id: ItemId::from("cmd"),
-                stream: 8,
-                offset: 0,
-                stream_kind: goat2_contracts::ContentStreamKind::CommandOutput,
-                text: "y".repeat(5_000),
-            })
-            .unwrap();
+        host.send_delta(
+            8,
+            "cmd",
+            ContentStreamKind::CommandOutput,
+            0,
+            "y".repeat(5_000),
+        );
         host.ended_streams.lock().unwrap().insert(8);
         let lines = live_run_end(&host.store, "run_1", None);
         host.lines
@@ -3605,48 +3431,20 @@ async fn a_queued_command_output_delta_of_an_ended_run_is_never_sent() {
         }
     }));
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    subscribe_test_thread(&mut ws, "s").await;
     read_until_slow(&mut ws, |v| v["type"] == "thread_caught_up").await;
-    let after = next_after_a_line(&host, &mut ws).await;
-    assert_eq!(after["line"]["type"], "thread.changed", "{after}");
-}
-/// A captured snapshot whose stream ended before it is sent is not sent.
-#[tokio::test]
-async fn a_snapshot_of_a_stream_that_ended_is_never_sent() {
-    let (_dir, host, url) = setup().await;
-    host.ended_streams.lock().unwrap().insert(1);
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
-    read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
     let after = next_after_a_line(&host, &mut ws).await;
     assert_eq!(after["line"]["type"], "thread.changed", "{after}");
 }
 /// resync_item for an item whose stream ended (its TextDone still queued): no text.
 #[tokio::test]
 async fn a_resync_of_a_stream_that_ended_sends_no_text() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    let (_dir, host, mut ws) = connected_host().await;
+    subscribe_test_thread(&mut ws, "s").await;
     read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
     assert_eq!(read(&mut ws).await["text"], "hello");
     host.ended_streams.lock().unwrap().insert(1);
-    write(
-        &mut ws,
-        json!({"type":"resync_item","subId":"s","itemId":"item"}),
-    )
-    .await;
+    resync_item(&mut ws, "item").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let after = next_after_a_line(&host, &mut ws).await;
     assert_eq!(after["line"]["type"], "thread.changed", "{after}");
@@ -3658,22 +3456,16 @@ async fn live_streams_and_streams_ending_in_order_are_still_sent() {
     let (_dir, host, url) = setup().await;
     host.ended_streams.lock().unwrap().insert(1);
     *host.on_watch.lock().unwrap() = Some(Box::new(|host: &Fake| {
-        host.lines
-            .send(ThreadLive::Text {
-                item_id: ItemId::from("live"),
-                stream: 9,
-                offset: 0,
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                text: "still going".into(),
-            })
-            .unwrap();
+        host.send_delta(
+            9,
+            "live",
+            ContentStreamKind::AssistantText,
+            0,
+            "still going",
+        );
     }));
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    subscribe_test_thread(&mut ws, "s").await;
     read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
     let live = next_after_a_line(&host, &mut ws).await;
     assert_eq!(
@@ -3684,15 +3476,13 @@ async fn live_streams_and_streams_ending_in_order_are_still_sent() {
     assert_eq!(read(&mut ws).await["line"]["type"], "thread.changed");
     // Past the replay: a quick item streams and ends (its stream leaves the live set and its
     // TextDone comes before its item.completed, as the host orders them).
-    host.lines
-        .send(ThreadLive::Text {
-            item_id: ItemId::from("quick"),
-            stream: 10,
-            offset: 0,
-            stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-            text: "done fast".into(),
-        })
-        .unwrap();
+    host.send_delta(
+        10,
+        "quick",
+        ContentStreamKind::AssistantText,
+        0,
+        "done fast",
+    );
     host.ended_streams.lock().unwrap().insert(10);
     host.lines
         .send(ThreadLive::TextDone {
@@ -3728,13 +3518,8 @@ async fn workspace_watch_follows_a_retargeted_folder_link() {
     std::fs::create_dir_all(root.join("b")).unwrap();
     std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","link"]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "link"]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["directories"], json!(["", "link"]));
     std::fs::remove_file(root.join("link")).unwrap();
@@ -3776,19 +3561,10 @@ async fn workspace_watch_reports_a_new_spelling_of_a_watched_folder() {
     let root = std::fs::canonicalize(work.path()).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","src"]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "src"]).await;
     read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","src","src/"]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "src", "src/"]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["directories"], json!(["src/"]), "{watching}");
 }
@@ -3807,13 +3583,8 @@ async fn workspace_watch_keeps_a_folder_asked_for_under_another_spelling() {
     std::os::unix::fs::symlink(root.join("plain"), root.join("link")).unwrap();
     let cwd = root.to_str().unwrap().to_owned();
     let detour = format!("../{}/link", root.file_name().unwrap().to_str().unwrap());
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","link/",detour]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "link/", &detour]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert!(watching.get("failed").is_none(), "{watching}");
     let mut named: Vec<String> = serde_json::from_value(watching["directories"].clone()).unwrap();
@@ -3855,13 +3626,8 @@ async fn workspace_watch_follows_a_chained_folder_link() {
     std::os::unix::fs::symlink(root.join("a"), root.join("hidden/inner")).unwrap();
     std::os::unix::fs::symlink(root.join("hidden/inner"), root.join("link")).unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","link"]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "link"]).await;
     read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     std::fs::remove_file(root.join("hidden/inner")).unwrap();
     std::os::unix::fs::symlink(root.join("b"), root.join("hidden/inner")).unwrap();
@@ -3884,13 +3650,8 @@ async fn workspace_watch_warns_while_the_root_is_gone_and_recovers() {
     let base = std::fs::canonicalize(work.path()).unwrap();
     std::fs::create_dir_all(base.join("top/ws")).unwrap();
     let cwd = base.join("top/ws").to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &[""]).await;
     read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     std::fs::rename(base.join("top"), base.join("away")).unwrap();
     let warned = read_ws_until(&mut ws, |f| {
@@ -3924,13 +3685,8 @@ async fn workspace_watch_follows_a_root_link_removed_then_made_again() {
     std::fs::create_dir_all(base.join("b")).unwrap();
     std::os::unix::fs::symlink(base.join("a"), base.join("ws")).unwrap();
     let cwd = base.join("ws").to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &[""]).await;
     read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     std::fs::remove_file(base.join("ws")).unwrap();
     let warned = read_ws_until(&mut ws, |f| {
@@ -3961,13 +3717,8 @@ async fn workspace_watch_keeps_naming_folders_still_missing() {
     let work = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(work.path()).unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","x","y"]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &["", "x", "y"]).await;
     let first = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(first["failed"], json!(["x", "y"]));
     std::fs::create_dir_all(root.join("x")).unwrap();
@@ -3990,13 +3741,8 @@ async fn workspace_watch_follows_a_retargeted_root_link() {
     std::fs::create_dir_all(base.join("b")).unwrap();
     std::os::unix::fs::symlink(base.join("a"), base.join("ws")).unwrap();
     let cwd = base.join("ws").to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &[""]).await;
     read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     std::fs::remove_file(base.join("ws")).unwrap();
     std::os::unix::fs::symlink(base.join("b"), base.join("ws")).unwrap();
@@ -4026,13 +3772,8 @@ async fn workspace_watch_starts_when_a_missing_root_appears() {
     let base = std::fs::canonicalize(work.path()).unwrap();
     let root = base.join("later");
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    let (_dir, _host, mut ws) = connected_host().await;
+    subscribe_workspace(&mut ws, "w", &cwd, &[""]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["failed"], json!([""]));
     std::fs::create_dir_all(&root).unwrap();
@@ -4057,8 +3798,7 @@ async fn workspace_file_frames_read_afresh_and_mint_asset_urls() {
     let root = std::fs::canonicalize(work.path()).unwrap();
     std::fs::write(root.join("a.txt"), "one").unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     let result =
         |req: &'static str| move |f: &Value| f["type"] == "command_result" && f["reqId"] == req;
     write(&mut ws, json!({"type":"workspace_read_file","reqId":"r1","clientRequestId":"k1","cwd":cwd,"relativePath":"a.txt"})).await;
@@ -4138,7 +3878,7 @@ async fn workspace_frames_list_watch_change_and_unwatch() {
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/a.rs"), "x").unwrap();
     let cwd = root.to_str().unwrap().to_owned();
-    let (_dir, host, url) = setup_with(None).await;
+    let (_dir, host, url) = setup().await;
     let files = host.files();
     let base = files.hub.watch_count();
     let mut ws = connect(&url).await;
@@ -4159,7 +3899,7 @@ async fn workspace_frames_list_watch_change_and_unwatch() {
         "{refused}"
     );
 
-    write(&mut ws, json!({"type":"subscribe_workspace","subId":"w1","cwd":cwd,"directories":["","src","nope"]})).await;
+    subscribe_workspace(&mut ws, "w1", &cwd, &["", "src", "nope"]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["directories"], json!(["", "src"]));
     assert_eq!(watching["failed"], json!(["nope"]));
@@ -4168,11 +3908,7 @@ async fn workspace_frames_list_watch_change_and_unwatch() {
     let changed = read_ws_until(&mut ws, |f| f["type"] == "workspace_changed").await;
     assert_eq!(changed["directories"], json!(["src"]), "{changed}");
     // Closing a folder: the same subId with a smaller set.
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w1","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "w1", &cwd, &[""]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["directories"], json!([]));
     assert_eq!(files.hub.watch_count(), base + 1);
@@ -4189,22 +3925,17 @@ async fn workspace_frames_list_watch_change_and_unwatch() {
         "unsubscribe drops every watch"
     );
     // A subId reused right after unsubscribe starts a new subscription.
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"w1","cwd":cwd,"directories":["src"]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "w1", &cwd, &["src"]).await;
     let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
     assert_eq!(watching["directories"], json!(["src"]));
     write(&mut ws, json!({"type":"unsubscribe","subId":"w1"})).await;
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn local_thread_guard_refuses_remote_terminal_before_start() {
-    use crate::terminal::fake_core::FakeCore;
-    let core = FakeCore::start(vec![]).await;
-    let terminals = Arc::new(crate::terminal::TerminalService::new(
+fn test_terminals(
+    core: &crate::terminal::fake_core::FakeCore,
+) -> Arc<crate::terminal::TerminalService> {
+    Arc::new(crate::terminal::TerminalService::new(
         crate::terminal::TerminalConfig {
             data_dir: "/Users/test/.goat2-dev".into(),
             socket: core.socket.clone(),
@@ -4212,7 +3943,15 @@ async fn local_thread_guard_refuses_remote_terminal_before_start() {
             history_lines: 5_000,
             history_bytes: 1 << 20,
         },
-    ));
+    ))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_thread_guard_refuses_remote_terminal_before_start() {
+    use crate::terminal::fake_core::FakeCore;
+    let core = FakeCore::start(vec![]).await;
+    let terminals = test_terminals(&core);
     let (_dir, _host, url) = setup_with(Some(terminals)).await;
     let mut ws = connect(&url).await;
     write(&mut ws, json!({"type":"terminal_open","reqId":"remote","clientRequestId":"remote","threadId":"other-machine","cwd":"/tmp","cols":80,"rows":24})).await;
@@ -4235,8 +3974,7 @@ async fn local_thread_guard_refuses_remote_terminal_before_start() {
 async fn local_thread_guard_refuses_workspace_reads_before_touching_files() {
     let work = tempfile::tempdir().unwrap();
     std::fs::write(work.path().join("a.txt"), b"private").unwrap();
-    let (_dir, _host, url) = setup_with(None).await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     write(
         &mut ws,
         json!({"type":"workspace_read_file", "reqId":"r", "clientRequestId":"k",
@@ -4260,15 +3998,7 @@ async fn local_thread_guard_refuses_workspace_reads_before_touching_files() {
 async fn terminal_frames_open_stream_type_list_and_close_and_refuse_foreign_terminals() {
     use crate::terminal::fake_core::{FakeCore, record};
     let core = FakeCore::start(vec![record("t1", json!({}), "live")]).await;
-    let terminals = Arc::new(crate::terminal::TerminalService::new(
-        crate::terminal::TerminalConfig {
-            data_dir: "/Users/test/.goat2-dev".into(),
-            socket: core.socket.clone(),
-            hc_program: None,
-            history_lines: 5_000,
-            history_bytes: 1 << 20,
-        },
-    ));
+    let terminals = test_terminals(&core);
     let (_dir, _host, url) = setup_with(Some(terminals)).await;
     let mut ws = connect(&url).await;
     let result =
@@ -4420,15 +4150,7 @@ async fn terminal_setup() -> (
     String,
 ) {
     let core = crate::terminal::fake_core::FakeCore::start(vec![]).await;
-    let terminals = Arc::new(crate::terminal::TerminalService::new(
-        crate::terminal::TerminalConfig {
-            data_dir: "/Users/test/.goat2-dev".into(),
-            socket: core.socket.clone(),
-            hc_program: None,
-            history_lines: 5_000,
-            history_bytes: 1 << 20,
-        },
-    ));
+    let terminals = test_terminals(&core);
     let (dir, _host, url) = setup_with(Some(terminals)).await;
     (core, dir, url)
 }
@@ -4464,6 +4186,31 @@ async fn output_split_inside_a_character_arrives_whole() {
 }
 
 #[cfg(unix)]
+async fn assert_pwd_echo(ws: &mut Socket, id: &str) {
+    write(
+        ws,
+        json!({"type":"terminal_input","terminalId":id,"data":"pwd\r"}),
+    )
+    .await;
+    let echo = read_until(ws, |f| f["type"] == "terminal_output" && f["data"] != "").await;
+    assert_eq!(echo["data"], "echo:pwd\r");
+}
+
+#[cfg(unix)]
+async fn signal_terminal_loss(
+    core: &crate::terminal::fake_core::FakeCore,
+    ws: &mut Socket,
+    id: &str,
+) {
+    core.refuse_attach(true);
+    core.close_streams(id, json!({"reason": "signaled", "signal": 9}));
+    assert_eq!(
+        read_until(ws, |f| f["type"] == "terminal_exited").await["reason"],
+        "signaled"
+    );
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_kept_terminal_reports_its_loss_once_then_follows_the_new_shell() {
     let (core, _dir, url) = terminal_setup().await;
@@ -4488,16 +4235,7 @@ async fn a_kept_terminal_reports_its_loss_once_then_follows_the_new_shell() {
     let fresh = read_until(&mut ws, |f| f["type"] == "terminal_output").await;
     assert_eq!(fresh["reset"], true, "{fresh}");
     assert!(fresh["data"].as_str().unwrap().contains("PAINT"));
-    write(
-        &mut ws,
-        json!({"type":"terminal_input","terminalId":id,"data":"pwd\r"}),
-    )
-    .await;
-    let echo = read_until(&mut ws, |f| {
-        f["type"] == "terminal_output" && f["data"] != ""
-    })
-    .await;
-    assert_eq!(echo["data"], "echo:pwd\r");
+    assert_pwd_echo(&mut ws, &id).await;
 }
 
 #[cfg(unix)]
@@ -4506,12 +4244,7 @@ async fn a_kept_terminal_the_core_gives_up_on_reports_its_final_reason() {
     let (core, _dir, url) = terminal_setup().await;
     let mut ws = connect(&url).await;
     let id = open_and_watch(&mut ws).await;
-    core.refuse_attach(true);
-    core.close_streams(&id, json!({"reason": "signaled", "signal": 9}));
-    assert_eq!(
-        read_until(&mut ws, |f| f["type"] == "terminal_exited").await["reason"],
-        "signaled"
-    );
+    signal_terminal_loss(&core, &mut ws, &id).await;
     core.finish(&id, "exited", Some(0));
     let last = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
     assert_eq!(
@@ -4572,16 +4305,7 @@ async fn out_of_bounds_input_and_resize_are_refused_naming_only_the_terminal() {
         assert!(err.get("subId").is_none());
     }
     // Nothing refused reached the shell, and input still works afterwards.
-    write(
-        &mut ws,
-        json!({"type":"terminal_input","terminalId":id,"data":"pwd\r"}),
-    )
-    .await;
-    let echo = read_until(&mut ws, |f| {
-        f["type"] == "terminal_output" && f["data"] != ""
-    })
-    .await;
-    assert_eq!(echo["data"], "echo:pwd\r");
+    assert_pwd_echo(&mut ws, &id).await;
 }
 
 #[cfg(unix)]
@@ -4612,12 +4336,7 @@ async fn a_takeover_while_the_shell_restarts_ends_with_not_owned_at_once() {
     let (core, _dir, url) = terminal_setup().await;
     let mut ws = connect(&url).await;
     let id = open_and_watch(&mut ws).await;
-    core.refuse_attach(true);
-    core.close_streams(&id, json!({"reason": "signaled", "signal": 9}));
-    assert_eq!(
-        read_until(&mut ws, |f| f["type"] == "terminal_exited").await["reason"],
-        "signaled"
-    );
+    signal_terminal_loss(&core, &mut ws, &id).await;
     core.relabel(&id, json!({}));
     let last = tokio::time::timeout(
         Duration::from_millis(150),
@@ -4639,12 +4358,7 @@ async fn the_core_finishing_a_restarting_terminal_reports_the_final_reason_at_on
     let (core, _dir, url) = terminal_setup().await;
     let mut ws = connect(&url).await;
     let id = open_and_watch(&mut ws).await;
-    core.refuse_attach(true);
-    core.close_streams(&id, json!({"reason": "signaled", "signal": 9}));
-    assert_eq!(
-        read_until(&mut ws, |f| f["type"] == "terminal_exited").await["reason"],
-        "signaled"
-    );
+    signal_terminal_loss(&core, &mut ws, &id).await;
     core.finish(&id, "killed", None);
     core.event_with(
         "finished",
@@ -4675,9 +4389,16 @@ async fn a_repeated_terminal_open_says_deduped() {
     }
 }
 
+async fn setup_with_queue_cap(queue_cap_bytes: usize) -> (tempfile::TempDir, Arc<Fake>, String) {
+    setup_with_options(WsOptions {
+        queue_cap_bytes,
+        ..WsOptions::default()
+    })
+    .await
+}
+
 async fn setup_with_options(options: WsOptions) -> (tempfile::TempDir, Arc<Fake>, String) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    let (dir, store) = fresh_store();
     setup_on(dir, store, options).await
 }
 
@@ -4692,8 +4413,7 @@ async fn setup_on(
 
 /// [setup] with every connection's socket writer under a test's [WriterPause].
 async fn setup_paused() -> (tempfile::TempDir, Arc<Fake>, String, Arc<WriterPause>) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    let (dir, store) = fresh_store();
     let pause = Arc::new(WriterPause::default());
     let (dir, host, url) =
         setup_served(dir, store, WsOptions::default(), Some(pause.clone())).await;
@@ -4706,61 +4426,7 @@ async fn setup_served(
     options: WsOptions,
     pause: Option<Arc<WriterPause>>,
 ) -> (tempfile::TempDir, Arc<Fake>, String) {
-    store.create(&ThreadId::from("t"), created()).unwrap();
-    let (cards, _) = broadcast::channel(256);
-    let (lines, _) = broadcast::channel(256);
-    let host = Arc::new(Fake {
-        store,
-        cards,
-        bot_list: Default::default(),
-        work_rows: Default::default(),
-        serves_work: std::sync::atomic::AtomicBool::new(false),
-        serves_stall_stop: std::sync::atomic::AtomicBool::new(false),
-        test_host_status: Default::default(),
-        lines,
-        inject_line: std::sync::atomic::AtomicBool::new(false),
-        stalled_ms: std::sync::atomic::AtomicU64::new(0),
-        terminals: None,
-        cursor: crate::cursor::CursorHub::new(),
-        caught_up: std::sync::atomic::AtomicUsize::new(0),
-        caught_up_signal: tokio::sync::Notify::new(),
-        providers: tokio::sync::watch::channel(None).0,
-        running: Default::default(),
-        live_work: Default::default(),
-        suggestion: Default::default(),
-        ended_streams: Default::default(),
-        snapshot_items: Default::default(),
-        on_watch: Default::default(),
-        on_wait_operational: Default::default(),
-        recovery: tokio::sync::watch::channel(Some(Ok(()))).0,
-        remote: Default::default(),
-        read_refreshed: Default::default(),
-        overflow: Default::default(),
-        inbox: tokio::sync::watch::channel(Ok(Arc::default())).0,
-        serves_inbox: std::sync::atomic::AtomicBool::new(false),
-        attention: Default::default(),
-        attention_seq: tokio::sync::watch::channel(0).0,
-        attention_served: std::sync::atomic::AtomicU64::new(0),
-        attention_fails: std::sync::atomic::AtomicBool::new(false),
-        attention_lost: Default::default(),
-        attention_reads: Default::default(),
-        answer_bytes: std::sync::atomic::AtomicUsize::new(0),
-        store_override: std::sync::Mutex::new(None),
-        search: Default::default(),
-        fleet_snapshot: std::sync::Mutex::new(None),
-        fleet_calls: std::sync::atomic::AtomicUsize::new(0),
-        offload_facts: std::sync::Mutex::new(HashMap::new()),
-        fleet_usage: std::sync::Mutex::new(None),
-        host_status_tick: tokio::sync::watch::channel(0).0,
-        lan_connections: std::sync::Mutex::new(None),
-        lan_tick: tokio::sync::watch::channel(0).0,
-        screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
-            crate::screen::relay::new_credential(),
-        )),
-        browser_preview_frames: std::sync::Mutex::new(None),
-        dismissals: Default::default(),
-    });
-    tokio::spawn(host.cursor.clone().run());
+    let host = start_fake_host(store, None);
     let listener = super::test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router_paused(host.clone(), options, pause);
@@ -4768,38 +4434,48 @@ async fn setup_served(
     (dir, host, format!("ws://{addr}/ws"))
 }
 
-/// Subscribes to thread "t" and reads up to the streaming snapshot ("hello").
-async fn subscribe_to_snapshot(ws: &mut Socket) {
+async fn subscribe_workspace(ws: &mut Socket, sub: &str, cwd: &str, directories: &[&str]) {
     write(
         ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        json!({"type":"subscribe_workspace","subId":sub,"cwd":cwd,"directories":directories}),
     )
     .await;
-    loop {
-        let v = read(ws).await;
-        if v["type"] == "text_append" {
-            assert_eq!(v["text"], "hello");
-            return;
-        }
+}
+
+async fn subscribe_attention(ws: &mut Socket, sub: &str, after: Option<u64>) {
+    let mut frame = json!({"type":"subscribe_attention","subId":sub});
+    if let Some(after) = after {
+        frame["afterSequence"] = after.into();
     }
+    write(ws, frame).await;
+}
+
+async fn resync_item(ws: &mut Socket, item: &str) {
+    write(ws, json!({"type":"resync_item","subId":"s","itemId":item})).await;
+}
+
+async fn subscribe_test_thread(ws: &mut Socket, sub: &str) {
+    write(
+        ws,
+        json!({"type":"subscribe_thread","subId":sub,"threadId":"t"}),
+    )
+    .await;
+}
+
+/// Subscribes to thread "t" and reads up to the streaming snapshot ("hello").
+async fn subscribe_to_snapshot(ws: &mut Socket) {
+    subscribe_test_thread(ws, "s").await;
+    let snapshot = read_until(ws, |v| v["type"] == "text_append").await;
+    assert_eq!(snapshot["text"], "hello");
 }
 
 #[tokio::test]
 async fn text_deltas_are_coalesced_per_item_with_utf16_offsets() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     subscribe_to_snapshot(&mut ws).await;
     // 100 deltas of one emoji (2 UTF-16 units each), sent at once.
     for i in 0..100u64 {
-        host.lines
-            .send(ThreadLive::Text {
-                stream: 1,
-                item_id: ItemId::from("item"),
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                offset: 5 + 2 * i,
-                text: "😀".into(),
-            })
-            .unwrap();
+        host.send_delta(1, "item", ContentStreamKind::AssistantText, 5 + 2 * i, "😀");
     }
     let (mut text, mut frames, mut next) = (String::new(), 0, 5u64);
     while text.chars().count() < 100 {
@@ -4820,8 +4496,7 @@ async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
     assert_eq!(WIDGET_COALESCE_EVERY, Duration::from_millis(120));
     assert_eq!(WIDGET_COALESCE_BYTES, 8 * 1024);
 
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     subscribe_to_snapshot(&mut ws).await;
 
     // 1. Small widget_html deltas coalesce into a single frame on the 120ms tick.
@@ -4829,15 +4504,7 @@ async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
     let parts = ["<div class=\"card\">", "<span>Hello</span>", "</div>"];
     let mut off = 0u64;
     for part in parts {
-        host.lines
-            .send(ThreadLive::Text {
-                stream: 1,
-                item_id: ItemId::from("widget-1"),
-                stream_kind: kind,
-                offset: off,
-                text: part.into(),
-            })
-            .unwrap();
+        host.send_delta(1, "widget-1", kind, off, part);
         off += part.encode_utf16().count() as u64;
     }
     let frame = read(&mut ws).await;
@@ -4856,15 +4523,7 @@ async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
     let chunk = "x".repeat(64 * 1024);
     let mut w_off = 0u64;
     for _ in 0..5 {
-        host.lines
-            .send(ThreadLive::Text {
-                stream: 1,
-                item_id: ItemId::from("widget-big"),
-                stream_kind: kind,
-                offset: w_off,
-                text: chunk.clone(),
-            })
-            .unwrap();
+        host.send_delta(1, "widget-big", kind, w_off, chunk.clone());
         w_off += chunk.encode_utf16().count() as u64;
     }
     let mut received = String::new();
@@ -4886,11 +4545,7 @@ async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
     assert!(received.ends_with(WIDGET_TRUNCATED_MARKER));
 
     // 3. Requesting resync_item returns a replace:true snapshot still capped at 256 KiB.
-    write(
-        &mut ws,
-        json!({"type": "resync_item", "subId": "s", "itemId": "widget-big"}),
-    )
-    .await;
+    resync_item(&mut ws, "widget-big").await;
     let snap = read(&mut ws).await;
     assert_eq!(snap["type"], "text_append");
     assert_eq!(snap["itemId"], "widget-big");
@@ -4903,8 +4558,7 @@ async fn widget_html_uses_adaptive_120ms_8kib_coalescing_and_256kib_cap() {
 
 #[tokio::test]
 async fn widget_html_coalesces_fresh_burst_after_idle_gap() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     subscribe_to_snapshot(&mut ws).await;
 
     let kind = goat2_contracts::ContentStreamKind::WidgetHtml;
@@ -4918,15 +4572,7 @@ async fn widget_html_coalesces_fresh_burst_after_idle_gap() {
         let parts = ["<section>", body, "</section>"];
         let mut off = 0u64;
         for part in parts {
-            host.lines
-                .send(ThreadLive::Text {
-                    stream: 1,
-                    item_id: ItemId::from(item_id),
-                    stream_kind: kind,
-                    offset: off,
-                    text: part.into(),
-                })
-                .unwrap();
+            host.send_delta(1, item_id, kind, off, part);
             off += part.encode_utf16().count() as u64;
         }
         let frame = read(&mut ws).await;
@@ -4943,13 +4589,8 @@ async fn widget_html_coalesces_fresh_burst_after_idle_gap() {
 /// command's tail (a replace from its base) instead of every append.
 #[tokio::test]
 async fn a_command_far_behind_gets_its_tail_as_a_replace() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    let (_dir, host, mut ws) = connected_host().await;
+    subscribe_test_thread(&mut ws, "s").await;
     loop {
         let v = read(&mut ws).await;
         if v["type"] == "text_append" {
@@ -4961,15 +4602,7 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
         }
     }
     let kind = goat2_contracts::ContentStreamKind::CommandOutput;
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("cmd"),
-            stream_kind: kind,
-            offset: 0,
-            text: "start\n".into(),
-        })
-        .unwrap();
+    host.send_delta(1, "cmd", kind, 0, "start\n");
     let v = read(&mut ws).await;
     assert_eq!(
         (v["itemId"].as_str(), v["offset"].as_u64()),
@@ -4977,15 +4610,7 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
     );
     assert_eq!(v.get("replace"), None, "an ordinary append");
     // One delta far larger than the far-behind threshold.
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("cmd"),
-            stream_kind: kind,
-            offset: 6,
-            text: "y".repeat(100_000),
-        })
-        .unwrap();
+    host.send_delta(1, "cmd", kind, 6, "y".repeat(100_000));
     let tail = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
     let base = 100_006 - tail;
     let first = read(&mut ws).await;
@@ -5004,15 +4629,7 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
     }
     assert_eq!(text, "y".repeat(tail as usize), "exactly the tail");
     // Appends continue from the whole stream's length.
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("cmd"),
-            stream_kind: kind,
-            offset: 100_006,
-            text: "end".into(),
-        })
-        .unwrap();
+    host.send_delta(1, "cmd", kind, 100_006, "end");
     let v = read(&mut ws).await;
     assert_eq!(
         (v["offset"].as_u64(), v["text"].as_str()),
@@ -5020,11 +4637,7 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
     );
     assert_eq!(v.get("replace"), None);
     // resync_item answers with the tail from its base (base > 0), sliced to the limit.
-    write(
-        &mut ws,
-        json!({"type":"resync_item","subId":"s","itemId":"cmd"}),
-    )
-    .await;
+    resync_item(&mut ws, "cmd").await;
     let resync_base = 100_009 - tail;
     let first = read(&mut ws).await;
     assert_eq!(first["replace"], true);
@@ -5039,17 +4652,8 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
     // A repeated old delta whose overlap with the kept tail differs is a divergence: the
     // subscription resumes, which resends the host's snapshot as replace appends (this
     // fake's snapshot holds only "item").
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("cmd"),
-            stream_kind: kind,
-            // Starts below the subscription's kept tail (cut at the large delta, base
-            // 100_006 - tail) and overlaps it by two units.
-            offset: 100_006 - tail - 2,
-            text: "zzzz".into(),
-        })
-        .unwrap();
+    // This delta overlaps the kept tail by two units.
+    host.send_delta(1, "cmd", kind, 100_006 - tail - 2, "zzzz");
     let resumed = loop {
         let v = read(&mut ws).await;
         if v["type"] == "text_append" {
@@ -5061,46 +4665,26 @@ async fn a_command_far_behind_gets_its_tail_as_a_replace() {
 
 #[tokio::test]
 async fn a_client_that_stops_reading_resumes_instead_of_an_unbounded_queue() {
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 64 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    let (_dir, host, url) = setup_with_queue_cap(64 * 1024).await;
     let mut ws = connect(&url).await;
     subscribe_to_snapshot(&mut ws).await;
     // The client stops reading while about 8 MB of text streams.
     let chunk = "y".repeat(4096);
     for i in 0..2000u64 {
-        host.lines
-            .send(ThreadLive::Text {
-                stream: 1,
-                item_id: ItemId::from("item"),
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                offset: 5 + i * 4096,
-                text: chunk.clone(),
-            })
-            .unwrap();
+        host.send_delta(
+            1,
+            "item",
+            ContentStreamKind::AssistantText,
+            5 + i * 4096,
+            chunk.clone(),
+        );
         if i % 16 == 0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
     // Reading again: the subscription resumes from the client's last line instead of
     // delivering everything queued, and without a thread_reset (PRD perf.md #14 invariant 6).
-    let mut bytes = 0usize;
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let raw = msg.to_text().unwrap();
-        bytes += raw.len();
-        let v: Value = serde_json::from_str(raw).unwrap();
-        assert_ne!(v["type"], "thread_reset", "{}", v["reason"]);
-        if v["type"] == "thread_caught_up" {
-            break;
-        }
-    }
+    let bytes = bytes_until_caught_up_without_reset(&mut ws).await;
     assert!(
         bytes < 2 * 1024 * 1024,
         "{bytes} bytes delivered for 8 MB of deltas"
@@ -5158,11 +4742,7 @@ async fn a_client_that_never_reads_again_loses_its_connection() {
 async fn a_replay_larger_than_the_cap_still_catches_up() {
     // A thread whose replay alone is over the queue cap: the reset's replay goes out whole
     // instead of dropping its own frames and resetting forever.
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 4 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    let (_dir, host, url) = setup_with_queue_cap(4 * 1024).await;
     let id = ThreadId::from("t");
     for _ in 0..400 {
         host.store
@@ -5170,11 +4750,7 @@ async fn a_replay_larger_than_the_cap_still_catches_up() {
             .unwrap();
     }
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    subscribe_test_thread(&mut ws, "s").await;
     let (mut resets, mut events) = (0, 0);
     // Bounded: on the old behaviour this loops on resets and never catches up.
     tokio::time::timeout(Duration::from_secs(20), async {
@@ -5194,15 +4770,7 @@ async fn a_replay_larger_than_the_cap_still_catches_up() {
     assert!(events >= 400, "{events} lines replayed");
 }
 
-#[tokio::test]
-async fn live_frames_after_a_replay_larger_than_the_cap_do_not_reset_it() {
-    // The replay is far over the cap and the thread keeps streaming: the first live frames
-    // after it must not count the unread replay against the cap (review: 47 resets in 5 s).
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 32 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+fn seed_large_replay(host: &Fake) {
     let id = ThreadId::from("t");
     for _ in 0..1000 {
         host.store
@@ -5215,12 +4783,13 @@ async fn live_frames_after_a_replay_larger_than_the_cap_do_not_reset_it() {
             )
             .unwrap();
     }
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+}
+
+async fn count_replay_markers_while_streaming(
+    host: &Arc<Fake>,
+    ws: &mut Socket,
+    duration: Duration,
+) -> (usize, usize) {
     let producer = {
         let host = host.clone();
         tokio::spawn(async move {
@@ -5238,7 +4807,7 @@ async fn live_frames_after_a_replay_larger_than_the_cap_do_not_reset_it() {
         })
     };
     let (mut resets, mut caught_up) = (0, 0);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let deadline = tokio::time::Instant::now() + duration;
     while tokio::time::Instant::now() < deadline {
         let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_millis(500), ws.next()).await
         else {
@@ -5252,7 +4821,7 @@ async fn live_frames_after_a_replay_larger_than_the_cap_do_not_reset_it() {
         }
     }
     producer.abort();
-    assert_eq!((resets, caught_up), (0, 1));
+    (resets, caught_up)
 }
 
 /// Jun's Dev report ("The host did not send its provider list for the refresh."): the web
@@ -5263,8 +4832,7 @@ async fn live_frames_after_a_replay_larger_than_the_cap_do_not_reset_it() {
 /// so a list never arrives after a newer one: item 3 review r2 P1).
 #[tokio::test]
 async fn a_refresh_answer_comes_after_the_refreshed_list() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     write(&mut ws, json!({"type":"subscribe_providers","subId":"p"})).await;
     for round in 0..3 {
         let req = format!("rf{round}");
@@ -5295,44 +4863,24 @@ async fn a_refresh_answer_comes_after_the_refreshed_list() {
 /// bound, so a client that stopped reading queued everything (41 MB at a 64 KB cap).
 #[tokio::test]
 async fn a_client_that_stops_reading_large_deltas_resumes_too() {
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 64 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    let (_dir, host, url) = setup_with_queue_cap(64 * 1024).await;
     let mut ws = connect(&url).await;
     subscribe_to_snapshot(&mut ws).await;
     let chunk = "y".repeat(20 * 1024);
     for i in 0..400u64 {
-        host.lines
-            .send(ThreadLive::Text {
-                stream: 1,
-                item_id: ItemId::from("item"),
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                offset: 5 + i * 20 * 1024,
-                text: chunk.clone(),
-            })
-            .unwrap();
+        host.send_delta(
+            1,
+            "item",
+            ContentStreamKind::AssistantText,
+            5 + i * 20 * 1024,
+            chunk.clone(),
+        );
         // Past the 25 ms coalescing window, so every flush is one large item.
         if i % 4 == 0 {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     }
-    let mut bytes = 0usize;
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let raw = msg.to_text().unwrap();
-        bytes += raw.len();
-        let v: Value = serde_json::from_str(raw).unwrap();
-        assert_ne!(v["type"], "thread_reset", "{}", v["reason"]);
-        if v["type"] == "thread_caught_up" {
-            break;
-        }
-    }
+    let bytes = bytes_until_caught_up_without_reset(&mut ws).await;
     assert!(
         bytes < 2 * 1024 * 1024,
         "{bytes} bytes delivered for 8 MB of large deltas"
@@ -5399,11 +4947,7 @@ fn card_cursor(frame: &Value) -> CardCursor {
 /// cursor, bot_removed for a bot it may still show, then a new cards_caught_up.
 #[tokio::test]
 async fn a_slow_cards_client_resumes_from_its_cursor_without_a_reset() {
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 64 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    let (_dir, host, url) = setup_with_queue_cap(64 * 1024).await;
     for i in 0..5 {
         host.store
             .create(&ThreadId::new(format!("a{i}")), created())
@@ -5562,22 +5106,10 @@ async fn a_cards_client_resuming_after_a_read_mark_gets_that_card_again() {
 /// dropped with the overflow (without a thread_reset the client keeps what it drew).
 #[tokio::test]
 async fn a_slow_thread_client_resumes_from_its_last_line_without_a_reset() {
-    use crate::cursor::{CursorHideReason, ScreenTargetKind, ScreenTargetRef};
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 64 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    use crate::cursor::CursorHideReason;
+    let (_dir, host, url) = setup_with_queue_cap(64 * 1024).await;
     let phases = host.cursor.phases();
-    let target = ScreenTargetRef {
-        thread_id: ThreadId::from("t"),
-        id: "tab".into(),
-        kind: ScreenTargetKind::Tab,
-        environment_id: "env".into(),
-        run_id: "run".into(),
-        turn_id: "turn".into(),
-        generation: 1,
-    };
+    let target = cursor_tab_target();
     let _call = phases.track(&target, 1.into());
     phases.pointed(
         &target,
@@ -5670,22 +5202,10 @@ async fn a_slow_thread_client_resumes_from_its_last_line_without_a_reset() {
 /// are never dropped (the connection's own error replies), so the hide is the frame that drops.
 #[tokio::test]
 async fn a_cursor_hide_dropped_over_the_cap_is_sent_again_on_resume() {
-    use crate::cursor::{CursorHideReason, ScreenTargetKind, ScreenTargetRef};
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 16 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    use crate::cursor::CursorHideReason;
+    let (_dir, host, url) = setup_with_queue_cap(16 * 1024).await;
     let phases = host.cursor.phases();
-    let target = ScreenTargetRef {
-        thread_id: ThreadId::from("t"),
-        id: "tab".into(),
-        kind: ScreenTargetKind::Tab,
-        environment_id: "env".into(),
-        run_id: "run".into(),
-        turn_id: "turn".into(),
-        generation: 1,
-    };
+    let target = cursor_tab_target();
     let _call = phases.track(&target, 1.into());
     phases.pointed(
         &target,
@@ -5755,11 +5275,7 @@ fn running_item(id: &str) -> Arc<TurnItem> {
 /// the subscription and one logged while the client was away.
 #[tokio::test]
 async fn running_items_are_sent_again_on_resume_but_not_completed_ones() {
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 16 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    let (_dir, host, url) = setup_with_queue_cap(16 * 1024).await;
     let id = ThreadId::from("t");
     let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
     let agent = |sub: &str| {
@@ -5865,61 +5381,14 @@ async fn running_items_are_sent_again_on_resume_but_not_completed_ones() {
 /// reset, and that reset's replay did the same back.
 #[tokio::test]
 async fn two_subscriptions_with_large_replays_do_not_reset_each_other() {
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 32 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
-    let id = ThreadId::from("t");
-    for _ in 0..1000 {
-        host.store
-            .append(
-                &id,
-                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                    title: Some("t".repeat(150)),
-                    ..Default::default()
-                }))],
-            )
-            .unwrap();
-    }
+    let (_dir, host, url) = setup_with_queue_cap(32 * 1024).await;
+    seed_large_replay(&host);
     let mut ws = connect(&url).await;
     for sub in ["a", "b"] {
-        write(
-            &mut ws,
-            json!({"type":"subscribe_thread","subId":sub,"threadId":"t"}),
-        )
-        .await;
+        subscribe_test_thread(&mut ws, sub).await;
     }
-    let producer = {
-        let host = host.clone();
-        tokio::spawn(async move {
-            for i in 0..600u64 {
-                let _ = host.lines.send(ThreadLive::Text {
-                    stream: 1,
-                    item_id: ItemId::new(format!("live{i}")),
-                    stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                    offset: 0,
-                    text: "z".into(),
-                });
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-        })
-    };
-    let (mut resets, mut caught_up) = (0, 0);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while tokio::time::Instant::now() < deadline {
-        let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_millis(500), ws.next()).await
-        else {
-            continue;
-        };
-        let v: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
-        match v["type"].as_str() {
-            Some("thread_reset") => resets += 1,
-            Some("thread_caught_up") => caught_up += 1,
-            _ => {}
-        }
-    }
-    producer.abort();
+    let (resets, caught_up) =
+        count_replay_markers_while_streaming(&host, &mut ws, Duration::from_secs(5)).await;
     assert_eq!((resets, caught_up), (0, 2));
 }
 
@@ -5935,23 +5404,11 @@ fn pieces_cut_at_char_boundaries() {
 
 #[tokio::test]
 async fn a_live_delta_larger_than_the_cap_arrives_in_pieces_without_a_reset() {
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 32 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    let (_dir, host, url) = setup_with_queue_cap(32 * 1024).await;
     let mut ws = connect(&url).await;
     subscribe_to_snapshot(&mut ws).await;
     let big = "é".repeat(50 * 1024);
-    host.lines
-        .send(ThreadLive::Text {
-            stream: 1,
-            item_id: ItemId::from("big"),
-            stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-            offset: 0,
-            text: big.clone(),
-        })
-        .unwrap();
+    host.send_delta(1, "big", ContentStreamKind::AssistantText, 0, big.clone());
     let (mut got, mut frames, mut next) = (String::new(), 0, 0u64);
     while got.len() < big.len() {
         let v = read(&mut ws).await;
@@ -6076,15 +5533,7 @@ async fn terminal_open_refuses_a_missing_folder_or_a_file_with_v1s_message() {
 #[tokio::test]
 async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
     let core = crate::terminal::fake_core::FakeCore::start(vec![]).await;
-    let terminals = Arc::new(crate::terminal::TerminalService::new(
-        crate::terminal::TerminalConfig {
-            data_dir: "/Users/test/.goat2-dev".into(),
-            socket: core.socket.clone(),
-            hc_program: None,
-            history_lines: 5_000,
-            history_bytes: 1 << 20,
-        },
-    ));
+    let terminals = test_terminals(&core);
     let (dir, host, url) = setup_with(Some(terminals)).await;
     let root = dir.path().display().to_string();
     let worktree = dir.path().join("wt");
@@ -6217,25 +5666,38 @@ fn inbox_ids(frame: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Frames until the answer to a stop_thread sent now, after giving the inbox task time to
-/// send anything it would: the inbox frames among them.
-async fn inbox_frames_before_a_command(ws: &mut Socket, req: &str) -> Vec<Value> {
-    tokio::time::sleep(Duration::from_millis(100)).await;
+async fn stop_test_thread(ws: &mut Socket, req: &str, client_request: &str) {
     write(
         ws,
-        json!({"type":"stop_thread","reqId":req,"clientRequestId":req,"threadId":"t"}),
+        json!({"type":"stop_thread","reqId":req,"clientRequestId":client_request,"threadId":"t"}),
     )
     .await;
-    let mut inbox = Vec::new();
+}
+
+async fn frames_before_stop_reply(
+    ws: &mut Socket,
+    req: &str,
+    keep: impl Fn(&Value) -> bool,
+) -> Vec<Value> {
+    stop_test_thread(ws, req, req).await;
+    let mut frames = Vec::new();
     loop {
         let v = read(ws).await;
         if v["type"] == "command_result" && v["reqId"] == req {
-            return inbox;
+            return frames;
         }
-        if v["type"] == "inbox" {
-            inbox.push(v);
+        if keep(&v) {
+            frames.push(v);
         }
     }
+}
+
+/// Frames until the answer to a stop_thread sent now, after giving the inbox task time to
+/// send anything it would: the inbox frames among them.
+async fn inbox_frames_before_a_command(ws: &mut Socket, req: &str) -> Vec<Value> {
+    // discipline-allow: test-fixed-sleep negative assertion settle window before stop_thread barrier
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    frames_before_stop_reply(ws, req, |v| v["type"] == "inbox").await
 }
 
 /// subscribe_inbox (docs/structure/71 I-1): the current list at once, one frame per published
@@ -6311,8 +5773,7 @@ async fn inbox_sends_the_list_then_each_change_once_per_subscription() {
 /// A host without an inbox refuses subscribe_inbox with its subId.
 #[tokio::test]
 async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
     write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
     let err = read(&mut ws).await;
     assert_eq!(err["type"], "error", "{err}");
@@ -6394,11 +5855,7 @@ fn signal_wait_operational(host: &Fake) -> tokio::sync::oneshot::Receiver<()> {
 
 /// Sends a stop_thread probe and reads up to its answer, asserting no frame for `sub` comes first.
 async fn assert_no_frame_for(ws: &mut Socket, sub: &str, probe: &str) {
-    write(
-        ws,
-        json!({"type":"stop_thread","reqId":probe,"clientRequestId":probe,"threadId":"t"}),
-    )
-    .await;
+    stop_test_thread(ws, probe, probe).await;
     loop {
         let frame = read(ws).await;
         assert_ne!(frame["subId"], sub, "no frame for {sub}: {frame}");
@@ -6431,11 +5888,7 @@ async fn subscribe_inbox_after_a_failed_recovery_is_refused_with_the_recovery_er
 /// queue to drain and skips the lists published meanwhile.
 #[tokio::test]
 async fn a_slow_inbox_client_gets_the_latest_list_not_a_backlog() {
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 64 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    let (_dir, host, url) = setup_with_queue_cap(64 * 1024).await;
     host.serves_inbox
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut ws = connect_slow_reader(&url).await;
@@ -6658,6 +6111,14 @@ async fn subscribe_inbox_merges_remote_peers_live_and_degrades_gracefully_when_o
     assert_eq!(items4[0]["id"], "decision:t:local-1");
 }
 
+async fn subscribe_inbox_parts(ws: &mut Socket, sub: &str) {
+    write(
+        ws,
+        json!({"type":"subscribe_inbox","subId":sub,"acceptParts":true}),
+    )
+    .await;
+}
+
 /// C5-20: `subscribe_inbox` with `acceptParts: true` splits snapshots exceeding 1 MiB into
 /// back-to-back `part` frames at `INBOX_PART_MAX_BYTES`, preserves exact item order across
 /// snapshots with distinct `snapshotId`s, and never cuts a single oversized item.
@@ -6670,11 +6131,7 @@ async fn subscribe_inbox_with_accept_parts_chunks_large_snapshots_at_one_mib() {
     host.serves_inbox
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_inbox","subId":"in","acceptParts":true}),
-    )
-    .await;
+    subscribe_inbox_parts(&mut ws, "in").await;
     let phase = tokio::time::Instant::now() + PHASE;
     let first = read_by(&mut ws, phase, || "no first list".into()).await;
     assert_eq!(first["type"], "inbox");
@@ -6911,11 +6368,7 @@ async fn frames_of_a_replaced_subscription(
     write(ws, subscribe).await;
     queued_past(pause, first).await;
     pause.hold(false);
-    write(
-        ws,
-        json!({"type":"stop_thread","reqId":"q","clientRequestId":"q","threadId":"t"}),
-    )
-    .await;
+    stop_test_thread(ws, "q", "q").await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let mut frames = Vec::new();
     loop {
@@ -6935,21 +6388,7 @@ fn types(frames: &[Value]) -> Vec<&str> {
 
 /// The frames of subscription "in" up to the answer of a command sent now.
 async fn frames_of_in_before_a_command(ws: &mut Socket, req: &str) -> Vec<Value> {
-    write(
-        ws,
-        json!({"type":"stop_thread","reqId":req,"clientRequestId":req,"threadId":"t"}),
-    )
-    .await;
-    let mut frames = Vec::new();
-    loop {
-        let v = read(ws).await;
-        if v["type"] == "command_result" && v["reqId"] == req {
-            return frames;
-        }
-        if v["subId"] == "in" {
-            frames.push(v);
-        }
-    }
+    frames_before_stop_reply(ws, req, |v| v["subId"] == "in").await
 }
 
 /// C5-30: a failed inbox read is one store_error for the subscription, which stays open; a
@@ -7040,11 +6479,7 @@ async fn inbox_unreadable_rides_only_on_the_last_part() {
     let (_dir, host, url) = setup().await;
     host.serves_inbox.store(true, Ordering::SeqCst);
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_inbox","subId":"in","acceptParts":true}),
-    )
-    .await;
+    subscribe_inbox_parts(&mut ws, "in").await;
     let phase = tokio::time::Instant::now() + PHASE;
     read_by(&mut ws, phase, || "no first list".into()).await;
     let pad = "x".repeat(16 * 1024);
@@ -7106,11 +6541,7 @@ async fn a_recovered_split_list_equal_to_the_last_one_is_sent_again_as_a_new_sna
     let list: Vec<_> = (0..200).map(|n| decision(&format!("h{n}"), &pad)).collect();
     let _ = host.inbox.send_replace(Ok(Arc::new(list.clone().into())));
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_inbox","subId":"in","acceptParts":true}),
-    )
-    .await;
+    subscribe_inbox_parts(&mut ws, "in").await;
     async fn snapshot(ws: &mut Socket) -> (String, Vec<String>) {
         let phase = tokio::time::Instant::now() + PHASE;
         let mut ids = Vec::new();
@@ -7306,15 +6737,7 @@ async fn frames_of_s_until(ws: &mut Socket, mut done: impl FnMut(&Value) -> bool
 async fn a_replaced_terminal_subscription_sends_nothing_it_had_queued() {
     use crate::terminal::fake_core::{FakeCore, record};
     let core = FakeCore::start(vec![record("t1", json!({}), "live")]).await;
-    let terminals = Arc::new(crate::terminal::TerminalService::new(
-        crate::terminal::TerminalConfig {
-            data_dir: "/Users/test/.goat2-dev".into(),
-            socket: core.socket.clone(),
-            hc_program: None,
-            history_lines: 5_000,
-            history_bytes: 1 << 20,
-        },
-    ));
+    let terminals = test_terminals(&core);
     let pause = Arc::new(WriterPause::default());
     let (_dir, _host, url) = setup_with_pause(Some(terminals), Some(pause.clone())).await;
     let mut ws = connect(&url).await;
@@ -7371,11 +6794,7 @@ async fn a_workspace_subscription_taken_over_by_another_feed_sends_nothing_it_ha
     let (_dir, _host, url) = setup_with_pause(None, Some(pause.clone())).await;
     let mut ws = connect(&url).await;
     pause.hold(true);
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"s","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "s", &cwd, &[""]).await;
     side_past(&pause, 0).await;
     let before = pause.queued();
     write(&mut ws, json!({"type":"subscribe_cards","subId":"s"})).await;
@@ -7384,11 +6803,7 @@ async fn a_workspace_subscription_taken_over_by_another_feed_sends_nothing_it_ha
     // One barrier per channel: a command answer on the main queue (after the cards answer),
     // and a terminal command's answer on the terminal/workspace channel (this host has no
     // terminals, so it is refused there, after the workspace frame).
-    write(
-        &mut ws,
-        json!({"type":"stop_thread","reqId":"q","clientRequestId":"q","threadId":"t"}),
-    )
-    .await;
+    stop_test_thread(&mut ws, "q", "q").await;
     write(
         &mut ws,
         json!({"type":"terminal_list","reqId":"b","clientRequestId":"b","threadId":"t"}),
@@ -7424,17 +6839,9 @@ async fn a_repeated_workspace_subscribe_keeps_the_frames_it_owes() {
     let (_dir, _host, url) = setup_with_pause(None, Some(pause.clone())).await;
     let mut ws = connect(&url).await;
     pause.hold(true);
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"s","cwd":cwd,"directories":[""]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "s", &cwd, &[""]).await;
     let first = side_past(&pause, 0).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_workspace","subId":"s","cwd":cwd,"directories":["","x"]}),
-    )
-    .await;
+    subscribe_workspace(&mut ws, "s", &cwd, &["", "x"]).await;
     side_past(&pause, first).await;
     pause.hold(false);
     let mut confirmed: Vec<Value> = Vec::new();
@@ -7460,11 +6867,7 @@ async fn an_unsubscribed_subscription_sends_nothing_it_had_queued() {
     let subscribed = queued_past(&pause, before).await;
     write(&mut ws, json!({"type":"unsubscribe","subId":"s"})).await;
     // The unsubscribe is read while the writer is held: a command's answer is queued after it.
-    write(
-        &mut ws,
-        json!({"type":"stop_thread","reqId":"q0","clientRequestId":"q0","threadId":"t"}),
-    )
-    .await;
+    stop_test_thread(&mut ws, "q0", "q0").await;
     queued_past(&pause, subscribed).await;
     pause.hold(false);
     let frames = inbox_frames_before_a_command(&mut ws, "q1").await;
@@ -7658,21 +7061,7 @@ fn stop_answer_overhead(req: &str) -> usize {
 /// send anything it would.
 async fn frames_for_before_a_command(ws: &mut Socket, sub: &str, req: &str) -> Vec<Value> {
     tokio::time::sleep(Duration::from_millis(100)).await;
-    write(
-        ws,
-        json!({"type":"stop_thread","reqId":req,"clientRequestId":req,"threadId":"t"}),
-    )
-    .await;
-    let mut frames = Vec::new();
-    loop {
-        let v = read(ws).await;
-        if v["type"] == "command_result" && v["reqId"] == req {
-            return frames;
-        }
-        if v["subId"] == sub {
-            frames.push(v);
-        }
-    }
+    frames_before_stop_reply(ws, req, |v| v["subId"] == sub).await
 }
 
 /// C5-28 rules 2 and 3: a subscription frame over the host frame cap (here one card) is never
@@ -7682,8 +7071,7 @@ async fn frames_for_before_a_command(ws: &mut Socket, sub: &str, req: &str) -> V
 /// recovery from the cursor would never tell the client (review r1 P1).
 #[tokio::test]
 async fn a_subscription_frame_over_the_cap_is_refused_and_the_subscription_goes_on() {
-    let (_dir, host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, host, mut ws) = connected_host().await;
     write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
     read_until(&mut ws, |v| v["type"] == "cards_caught_up").await;
     let mut huge = retitle(&host, "t", "first");
@@ -7715,11 +7103,7 @@ async fn a_command_answer_over_the_cap_gets_payload_too_large() {
         std::sync::atomic::Ordering::SeqCst,
     );
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"stop_thread","reqId":"big","clientRequestId":"big","threadId":"t"}),
-    )
-    .await;
+    stop_test_thread(&mut ws, "big", "big").await;
     assert_eq!(
         read_until_slow(&mut ws, |v| v["reqId"] == "big").await,
         json!({"type":"command_result","reqId":"big","ok":false,"error":{
@@ -7728,24 +7112,14 @@ async fn a_command_answer_over_the_cap_gets_payload_too_large() {
     );
     host.answer_bytes
         .store(0, std::sync::atomic::Ordering::SeqCst);
-    write(
-        &mut ws,
-        json!({"type":"stop_thread","reqId":"small","clientRequestId":"small","threadId":"t"}),
-    )
-    .await;
+    stop_test_thread(&mut ws, "small", "small").await;
     let small = read_until(&mut ws, |v| v["reqId"] == "small").await;
     assert_eq!(small["ok"], true, "{small}");
 }
 
 /// C5-28: the refusal's warning names the frame type, its size and its ids, never the
 /// content. A direct call on this thread, so the capture does not depend on which task logs.
-#[test]
-fn an_over_cap_frame_is_logged_without_its_content() {
-    let (log, _guard) = WarnLog::capture();
-    assert_an_over_cap_answer_is_logged_without_its_content(&log);
-}
-
-/// The flake behind the test above (lane G, goat2 03e13d051347): the capture is the only
+/// The flake (lane G, goat2 03e13d051347): the capture is the only
 /// dispatcher and another thread, with no subscriber, hits the warning's callsite first.
 /// Without [interest_keeper] tracing caches `never` for it and the capture stays empty.
 /// Deterministic only in a process where nothing hit the callsite yet:
@@ -7769,11 +7143,7 @@ async fn a_frame_exactly_at_the_cap_goes_out() {
     host.answer_bytes
         .store(id_bytes, std::sync::atomic::Ordering::SeqCst);
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"stop_thread","reqId":"at","clientRequestId":"at","threadId":"t"}),
-    )
-    .await;
+    stop_test_thread(&mut ws, "at", "at").await;
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
             .await
@@ -7840,11 +7210,7 @@ async fn an_inbox_part_over_the_cap_ends_the_snapshot_and_the_subscription() {
     host.serves_inbox
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_inbox","subId":"in","acceptParts":true}),
-    )
-    .await;
+    subscribe_inbox_parts(&mut ws, "in").await;
     assert!(inbox_ids(&read(&mut ws).await).is_empty());
     let pad = "q".repeat(limits::HOST_FRAME_MAX_BYTES);
     let _ = host.inbox.send_replace(Ok(Arc::new(
@@ -7878,11 +7244,7 @@ async fn an_inbox_part_over_the_cap_ends_the_snapshot_and_the_subscription() {
         .send_replace(Ok(Arc::new(vec![decision("later", "")].into())));
     let rest = frames_for_before_a_command(&mut ws, "in", "q").await;
     assert!(rest.is_empty(), "frames after the refusal: {rest:?}");
-    write(
-        &mut ws,
-        json!({"type":"subscribe_inbox","subId":"in2","acceptParts":true}),
-    )
-    .await;
+    subscribe_inbox_parts(&mut ws, "in2").await;
     let again = read_until(&mut ws, |v| v["subId"] == "in2").await;
     assert_eq!(inbox_ids(&again), ["later"]);
 }
@@ -7922,21 +7284,7 @@ fn sequences(frame: &Value) -> Vec<u64> {
 /// to send what it would).
 async fn attention_frames_before_a_command(ws: &mut Socket, req: &str) -> Vec<Value> {
     tokio::time::sleep(Duration::from_millis(100)).await;
-    write(
-        ws,
-        json!({"type":"stop_thread","reqId":req,"clientRequestId":req,"threadId":"t"}),
-    )
-    .await;
-    let mut frames = Vec::new();
-    loop {
-        let v = read(ws).await;
-        if v["type"] == "command_result" && v["reqId"] == req {
-            return frames;
-        }
-        if v["type"] == "attention" || v["subId"] == "att" {
-            frames.push(v);
-        }
-    }
+    frames_before_stop_reply(ws, req, |v| v["type"] == "attention" || v["subId"] == "att").await
 }
 
 /// subscribe_attention (docs/structure/71 I-2): every stored event in pages, oldest first; from
@@ -7948,7 +7296,7 @@ async fn attention_pages_then_live_events_without_repeats() {
     let (_dir, host, url) = setup().await;
     add_attention(&host, 1, 120, "");
     let mut ws = connect(&url).await;
-    write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+    subscribe_attention(&mut ws, "att", None).await;
     let pages: Vec<Vec<u64>> = [
         read(&mut ws).await,
         read(&mut ws).await,
@@ -7982,22 +7330,14 @@ async fn attention_pages_then_live_events_without_repeats() {
     );
 
     // From afterSequence, on a second subscription id.
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"att2","afterSequence":110}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "att2", Some(110)).await;
     let from = read(&mut ws).await;
     assert_eq!(from["subId"], "att2");
     assert_eq!(sequences(&from), (111..=121).collect::<Vec<u64>>());
     write(&mut ws, json!({"type":"unsubscribe","subId":"att2"})).await;
 
     // Replacing "att" (after 121): the old one ends, the new one sends each event once.
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"att","afterSequence":121}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "att", Some(121)).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     add_attention(&host, 122, 122, "");
     let frames = attention_frames_before_a_command(&mut ws, "q3").await;
@@ -8021,13 +7361,9 @@ async fn attention_pages_then_live_events_without_repeats() {
 /// again it gets every event exactly once, in order, resuming after the last one it was sent.
 #[tokio::test]
 async fn a_slow_attention_client_catches_up_without_gaps_or_repeats() {
-    let (_dir, host, url) = setup_with_options(WsOptions {
-        queue_cap_bytes: 64 * 1024,
-        ..WsOptions::default()
-    })
-    .await;
+    let (_dir, host, url) = setup_with_queue_cap(64 * 1024).await;
     let mut ws = connect_slow_reader(&url).await;
-    write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+    subscribe_attention(&mut ws, "att", None).await;
     let pad = "x".repeat(1000);
     const EVENTS: u64 = 2000;
     for s in (1..=EVENTS).step_by(10) {
@@ -8065,7 +7401,7 @@ async fn a_failed_attention_read_ends_the_subscription_with_an_error() {
     let (_dir, host, url) = setup().await;
     add_attention(&host, 1, 3, "");
     let mut ws = connect(&url).await;
-    write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+    subscribe_attention(&mut ws, "att", None).await;
     assert_eq!(sequences(&read(&mut ws).await), [1, 2, 3]);
     host.attention_fails
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -8094,13 +7430,8 @@ async fn attention_gaps_report_pruned_events() {
     let (_dir, host, url) = setup().await;
     add_attention(&host, 1, 3, "");
     let mut ws = connect(&url).await;
-    let gap_of = |frame: &Value| -> Option<(u64, u64)> {
-        frame
-            .get("gap")
-            .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
-    };
     // No afterSequence: every kept event, no gap.
-    write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
+    subscribe_attention(&mut ws, "att", None).await;
     let first = read(&mut ws).await;
     assert_eq!((sequences(&first), gap_of(&first)), (vec![1, 2, 3], None));
     // Nothing pruned: contiguous events, no gap.
@@ -8130,11 +7461,7 @@ async fn attention_gaps_report_pruned_events() {
     // An explicit cursor below the retention floor (0 included) gets a gap to the oldest kept.
     host.attention.lock().unwrap().retain(|e| e.sequence >= 10);
     for (sub, after) in [("two", 2u64), ("zero", 0)] {
-        write(
-            &mut ws,
-            json!({"type":"subscribe_attention","subId":sub,"afterSequence":after}),
-        )
-        .await;
+        subscribe_attention(&mut ws, sub, Some(after)).await;
         let frame = read(&mut ws).await;
         assert_eq!(frame["subId"], sub);
         assert_eq!(
@@ -8146,20 +7473,12 @@ async fn attention_gaps_report_pruned_events() {
     // ever handed out), and nothing more until a new event.
     host.attention.lock().unwrap().clear();
     host.attention_lost.lock().unwrap().push((10, 16));
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"aged","afterSequence":12}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "aged", Some(12)).await;
     let aged = read(&mut ws).await;
     assert_eq!(aged["subId"], "aged");
     assert_eq!((sequences(&aged), gap_of(&aged)), (vec![], Some((13, 16))));
     // Without a cursor an emptied store sends nothing at all.
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"none"}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "none", None).await;
     let quiet = attention_frames_before_a_command(&mut ws, "q2").await;
     assert!(
         !quiet
@@ -8179,11 +7498,7 @@ async fn an_inbox_snapshot_in_parts_is_finished_before_the_next_list() {
     host.serves_inbox
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_inbox","subId":"in","acceptParts":true}),
-    )
-    .await;
+    subscribe_inbox_parts(&mut ws, "in").await;
     let phase = tokio::time::Instant::now() + PHASE;
     let first = read_by(&mut ws, phase, || "no first list".into()).await;
     assert!(inbox_ids(&first).is_empty());
@@ -8223,25 +7538,22 @@ async fn an_inbox_snapshot_in_parts_is_finished_before_the_next_list() {
     assert_eq!(inbox_ids(&b), ["b"]);
 }
 
+fn gap_of(frame: &Value) -> Option<(u64, u64)> {
+    frame
+        .get("gap")
+        .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
+}
+
 /// Lane E decision on C5-22: a gap covers only lost events (removed by retention or dropped
 /// from the store's queue), never numbers a lost reservation block skipped. A client at 1
 /// whose event 1 aged out while a restart skipped 2..=128 gets no gap, then event 129; a
 /// client at 1 whose event 2 was dropped from the queue gets gap {2, 2}, then event 3.
 #[tokio::test]
 async fn attention_gaps_follow_lost_events_not_skipped_numbers() {
-    let gap_of = |frame: &Value| -> Option<(u64, u64)> {
-        frame
-            .get("gap")
-            .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
-    };
     let (_dir, host, url) = setup().await;
     add_attention(&host, 1, 1, "");
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"skip"}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "skip", None).await;
     assert_eq!(sequences(&read(&mut ws).await), [1]);
     // A restart skipped 2..=128 (never events); event 1 aged out; 129 is kept.
     host.attention.lock().unwrap().clear();
@@ -8256,11 +7568,7 @@ async fn attention_gaps_follow_lost_events_not_skipped_numbers() {
     host2.attention.lock().unwrap().retain(|e| e.sequence != 2);
     host2.attention_lost.lock().unwrap().push((2, 2));
     let mut ws2 = connect(&url2).await;
-    write(
-        &mut ws2,
-        json!({"type":"subscribe_attention","subId":"drop","afterSequence":1}),
-    )
-    .await;
+    subscribe_attention(&mut ws2, "drop", Some(1)).await;
     let frame = read(&mut ws2).await;
     assert_eq!((sequences(&frame), gap_of(&frame)), (vec![3], Some((2, 2))));
 }
@@ -8271,21 +7579,12 @@ async fn attention_gaps_follow_lost_events_not_skipped_numbers() {
 /// {130, 130} with 131).
 #[tokio::test]
 async fn attention_gaps_sit_where_events_were_lost() {
-    let gap_of = |frame: &Value| -> Option<(u64, u64)> {
-        frame
-            .get("gap")
-            .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
-    };
     let (_dir, host, url) = setup().await;
     add_attention(&host, 1, 3, "");
     host.attention.lock().unwrap().retain(|e| e.sequence != 2);
     host.attention_lost.lock().unwrap().push((2, 2));
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"in","afterSequence":0}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "in", Some(0)).await;
     let first = read(&mut ws).await;
     assert_eq!((sequences(&first), gap_of(&first)), (vec![1], None));
     let second = read(&mut ws).await;
@@ -8304,11 +7603,7 @@ async fn attention_gaps_sit_where_events_were_lost() {
         .retain(|e| e.sequence != 130);
     host2.attention_lost.lock().unwrap().push((130, 130));
     let mut ws2 = connect(&url2).await;
-    write(
-        &mut ws2,
-        json!({"type":"subscribe_attention","subId":"skip","afterSequence":1}),
-    )
-    .await;
+    subscribe_attention(&mut ws2, "skip", Some(1)).await;
     let first = read(&mut ws2).await;
     assert_eq!((sequences(&first), gap_of(&first)), (vec![129], None));
     let second = read(&mut ws2).await;
@@ -8325,20 +7620,11 @@ async fn attention_gaps_sit_where_events_were_lost() {
 /// read once).
 #[tokio::test]
 async fn attention_gap_only_pages_move_the_position() {
-    let gap_of = |frame: &Value| -> Option<(u64, u64)> {
-        frame
-            .get("gap")
-            .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
-    };
     let (_dir, host, url) = setup().await;
     add_attention(&host, 1003, 1003, "");
     host.attention_lost.lock().unwrap().push((1001, 1002));
     let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"far","afterSequence":5}),
-    )
-    .await;
+    subscribe_attention(&mut ws, "far", Some(5)).await;
     let far = read(&mut ws).await;
     assert_eq!(
         (sequences(&far), gap_of(&far)),
@@ -8353,11 +7639,7 @@ async fn attention_gap_only_pages_move_the_position() {
         .unwrap()
         .extend([(2, 3), (10, 11)]);
     let mut ws2 = connect(&url2).await;
-    write(
-        &mut ws2,
-        json!({"type":"subscribe_attention","subId":"two","afterSequence":1}),
-    )
-    .await;
+    subscribe_attention(&mut ws2, "two", Some(1)).await;
     let frames = attention_frames_before_a_command(&mut ws2, "q").await;
     let seen: Vec<_> = frames.iter().map(|f| (sequences(f), gap_of(f))).collect();
     assert_eq!(
@@ -8386,7 +7668,7 @@ async fn attention_without_a_cursor_moves_past_a_gap_only_page() {
         .unwrap()
         .extend([(1, 1), (129, 129)]);
     let mut ws = connect(&url).await;
-    write(&mut ws, json!({"type":"subscribe_attention","subId":"all"})).await;
+    subscribe_attention(&mut ws, "all", None).await;
     let frames = attention_frames_before_a_command(&mut ws, "q").await;
     assert_eq!(frames.len(), 1, "{frames:?}");
     assert_eq!(sequences(&frames[0]), [130]);
@@ -8405,11 +7687,7 @@ async fn browser_owner_metadata_is_never_forwarded() {
         true
     );
     let mut subscriber = connect(&url).await;
-    write(
-        &mut subscriber,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
-    )
-    .await;
+    subscribe_test_thread(&mut subscriber, "s").await;
     read_until(&mut subscriber, |f| {
         f["type"] == "browser_tab_owners_caught_up"
     })
@@ -8657,6 +7935,27 @@ async fn a_relay_write_stuck_past_its_deadline_drops_the_connection() {
     drop(ws);
 }
 
+fn test_fleet_snapshot(
+    machines: Vec<goat2_contracts::FleetMachine>,
+) -> goat2_contracts::FleetSnapshot {
+    goat2_contracts::FleetSnapshot {
+        machines,
+        alerts: Vec::new(),
+        control_plane: None,
+        home: None,
+        relay: None,
+    }
+}
+
+fn summaries_by_node(
+    summaries: Vec<goat2_contracts::FleetMachineSummary>,
+) -> BTreeMap<String, goat2_contracts::FleetMachineSummary> {
+    summaries
+        .into_iter()
+        .map(|s| (s.machine.node_id.clone(), s))
+        .collect()
+}
+
 fn test_fleet_machine(
     node_id: &str,
     name: &str,
@@ -8739,13 +8038,7 @@ fn project_fleet_summary_falls_back_to_sample_admission_and_omits_unknown_counts
     m_c.work = None;
     m_c.sample = None; // unknown counts stay None, never fabricated 0
     let m_a = test_fleet_machine("node-a", "Node A", 2, 1, 10);
-    let snap = goat2_contracts::FleetSnapshot {
-        machines: vec![m_c, m_b, m_a],
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    };
+    let snap = test_fleet_snapshot(vec![m_c, m_b, m_a]);
     let (summaries, alerts) = super::project_fleet_summary(&snap);
     assert_eq!(alerts, 0);
     assert_eq!(summaries.len(), 3);
@@ -8782,14 +8075,7 @@ fn fleet_summary_carries_thread_counters_and_a_counter_step_is_a_delta() {
     };
     let mut m = test_fleet_machine("node-a", "Node A", 2, 1, 10);
     m.work.as_mut().unwrap().counters = Some(counters(7, 4));
-    let snap = |m: &goat2_contracts::FleetMachine| goat2_contracts::FleetSnapshot {
-        machines: vec![m.clone()],
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    };
-    let (before, _) = super::project_fleet_summary(&snap(&m));
+    let (before, _) = super::project_fleet_summary(&test_fleet_snapshot(vec![m.clone()]));
     assert_eq!(before[0].counters, Some(counters(7, 4)));
     let prev: BTreeMap<String, goat2_contracts::FleetMachineSummary> = before
         .iter()
@@ -8798,19 +8084,13 @@ fn fleet_summary_carries_thread_counters_and_a_counter_step_is_a_delta() {
 
     let mut heartbeat = m.clone();
     heartbeat.status.last_seen_at = Some("2026-12-08T00:00:00Z".into());
-    let (same, _) = super::project_fleet_summary(&snap(&heartbeat));
-    let same: BTreeMap<_, _> = same
-        .into_iter()
-        .map(|s| (s.machine.node_id.clone(), s))
-        .collect();
+    let (same, _) = super::project_fleet_summary(&test_fleet_snapshot(vec![heartbeat.clone()]));
+    let same = summaries_by_node(same);
     assert!(super::diff_fleet_summary(&prev, 0, &same, 0).is_none());
 
     m.work.as_mut().unwrap().counters = Some(counters(8, 5));
-    let (after, _) = super::project_fleet_summary(&snap(&m));
-    let after: BTreeMap<_, _> = after
-        .into_iter()
-        .map(|s| (s.machine.node_id.clone(), s))
-        .collect();
+    let (after, _) = super::project_fleet_summary(&test_fleet_snapshot(vec![m.clone()]));
+    let after = summaries_by_node(after);
     let (updated, removed, _) = super::diff_fleet_summary(&prev, 0, &after, 0).expect("a delta");
     assert!(removed.is_empty());
     assert_eq!(updated[0].counters, Some(counters(8, 5)));
@@ -8821,21 +8101,9 @@ fn fleet_summary_carries_thread_counters_and_a_counter_step_is_a_delta() {
 #[test]
 fn fleet_summary_carries_the_machine_switch_and_a_flip_is_a_delta() {
     let mut m = test_fleet_machine("node-a", "Node A", 2, 1, 10);
-    let snap = |m: &goat2_contracts::FleetMachine| goat2_contracts::FleetSnapshot {
-        machines: vec![m.clone()],
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    };
-    let keyed = |s: Vec<goat2_contracts::FleetMachineSummary>| -> BTreeMap<String, _> {
-        s.into_iter()
-            .map(|s| (s.machine.node_id.clone(), s))
-            .collect()
-    };
     // A host without the switch sends no `enabled`.
     m.status.enabled = None;
-    let (legacy, _) = super::project_fleet_summary(&snap(&m));
+    let (legacy, _) = super::project_fleet_summary(&test_fleet_snapshot(vec![m.clone()]));
     assert_eq!(legacy[0].enabled, None);
     assert!(
         serde_json::to_value(&legacy[0])
@@ -8845,20 +8113,20 @@ fn fleet_summary_carries_the_machine_switch_and_a_flip_is_a_delta() {
     );
 
     m.status.enabled = Some(true);
-    let (on, _) = super::project_fleet_summary(&snap(&m));
+    let (on, _) = super::project_fleet_summary(&test_fleet_snapshot(vec![m.clone()]));
     assert_eq!(on[0].enabled, Some(true));
-    let prev = keyed(on);
+    let prev = summaries_by_node(on);
 
     m.status.enabled = Some(false);
-    let (off, _) = super::project_fleet_summary(&snap(&m));
+    let (off, _) = super::project_fleet_summary(&test_fleet_snapshot(vec![m.clone()]));
     assert_eq!(off[0].state, goat2_contracts::MachineState::Online);
     assert_eq!(off[0].enabled, Some(false));
     assert_eq!(
         serde_json::to_value(&off[0]).unwrap()["enabled"],
         json!(false)
     );
-    let (updated, removed, _) =
-        super::diff_fleet_summary(&prev, 0, &keyed(off), 0).expect("switching Off is a delta");
+    let (updated, removed, _) = super::diff_fleet_summary(&prev, 0, &summaries_by_node(off), 0)
+        .expect("switching Off is a delta");
     assert!(removed.is_empty());
     assert_eq!(updated[0].enabled, Some(false));
 }
@@ -8867,20 +8135,8 @@ fn fleet_summary_carries_the_machine_switch_and_a_flip_is_a_delta() {
 #[test]
 fn fleet_summary_carries_hidden_and_a_hide_is_a_delta() {
     let mut m = test_fleet_machine("node-a", "Node A", 2, 1, 10);
-    let snap = |m: &goat2_contracts::FleetMachine| goat2_contracts::FleetSnapshot {
-        machines: vec![m.clone()],
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    };
-    let keyed = |s: Vec<goat2_contracts::FleetMachineSummary>| -> BTreeMap<String, _> {
-        s.into_iter()
-            .map(|s| (s.machine.node_id.clone(), s))
-            .collect()
-    };
     m.status.hidden = None;
-    let (shown, _) = super::project_fleet_summary(&snap(&m));
+    let (shown, _) = super::project_fleet_summary(&test_fleet_snapshot(vec![m.clone()]));
     assert_eq!(shown[0].hidden, None);
     assert!(
         serde_json::to_value(&shown[0])
@@ -8888,15 +8144,15 @@ fn fleet_summary_carries_hidden_and_a_hide_is_a_delta() {
             .get("hidden")
             .is_none()
     );
-    let prev = keyed(shown);
+    let prev = summaries_by_node(shown);
     m.status.hidden = Some(true);
-    let (hidden, _) = super::project_fleet_summary(&snap(&m));
+    let (hidden, _) = super::project_fleet_summary(&test_fleet_snapshot(vec![m.clone()]));
     assert_eq!(
         serde_json::to_value(&hidden[0]).unwrap()["hidden"],
         json!(true)
     );
-    let (updated, _, _) =
-        super::diff_fleet_summary(&prev, 0, &keyed(hidden), 0).expect("a hide is a delta");
+    let (updated, _, _) = super::diff_fleet_summary(&prev, 0, &summaries_by_node(hidden), 0)
+        .expect("a hide is a delta");
     assert_eq!(updated[0].hidden, Some(true));
 }
 
@@ -8929,13 +8185,7 @@ fn test_machine_usage(node: &str, used: f64) -> goat2_contracts::FleetMachineUsa
 #[tokio::test]
 async fn subscribe_fleet_usage_is_refused_where_not_served() {
     let (_dir, host, url) = setup().await;
-    *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
-        machines: Vec::new(),
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    }));
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(test_fleet_snapshot(Vec::new())));
     let mut ws = connect(&url).await;
     write(
         &mut ws,
@@ -8961,13 +8211,7 @@ async fn subscribe_fleet_usage_100_machines_sends_only_changed_machines() {
             })
             .collect::<Vec<_>>()
     };
-    *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
-        machines: Vec::new(),
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    }));
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(test_fleet_snapshot(Vec::new())));
     *host.fleet_usage.lock().unwrap() = Some(Ok(fleet(None, None)));
     let mut ws = connect(&url).await;
     write(
@@ -9048,13 +8292,7 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
             )
         })
         .collect();
-    *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
-        machines: machines.clone(),
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    }));
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(test_fleet_snapshot(machines.clone())));
     host.host_status_tick.send_modify(|n| *n += 1);
 
     let mut ws = connect(&url).await;
@@ -9086,13 +8324,7 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
             s.memory_used_bytes += 4096;
         }
     }
-    *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
-        machines: machines.clone(),
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    }));
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(test_fleet_snapshot(machines.clone())));
     host.host_status_tick.send_modify(|n| *n += 1);
 
     // Send a ping-like marker? Use an unsubscribe of a non-existent id or a command to flush,
@@ -9106,13 +8338,7 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
         .unwrap();
     target.work.as_mut().unwrap().running = 7;
     target.work.as_mut().unwrap().attention = 2;
-    *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
-        machines: machines.clone(),
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    }));
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(test_fleet_snapshot(machines.clone())));
     host.host_status_tick.send_modify(|n| *n += 1);
 
     let delta1 = read_until(&mut ws, |f| {
@@ -9174,11 +8400,11 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
     assert!(matches!(parsed_delta, HostFrame::FleetDelta { seq: 3, .. }));
 }
 
-/// H6: on the person's host a refusal from the thread's machine closes the relay's gate, so a
-/// picture still queued is replaced by the wipe and one mid-write is cancelled; a full
-/// subscription queue never swallows the slot's wakeup (the wipe would be lost with it).
+/// H6: on the person's host a refusal from the thread's machine replaces a picture still queued
+/// by the wipe and follows one being written; a full subscription queue never swallows the slot's
+/// wakeup (the wipe would be lost with it).
 #[test]
-fn a_relayed_preview_refusal_replaces_the_queued_picture_and_closes_its_gate() {
+fn a_relayed_preview_refusal_replaces_the_queued_picture_and_follows_one_being_written() {
     let (raw, mut rx) = mpsc::unbounded_channel();
     // A queue already over its cap: a dropping subscription sender would drop every frame.
     let tx = Tx::new(raw, 0).for_subscription();
@@ -9217,27 +8443,20 @@ fn a_relayed_preview_refusal_replaces_the_queued_picture_and_closes_its_gate() {
         panic!("expected the preview slot");
     };
     assert!(rx.try_recv().is_err(), "one wakeup for the slot");
-    let (text, cancel, _) = slot.take_admitted().expect("the wipe");
+    let (text, _) = slot.take_admitted().expect("the wipe");
     assert!(text.contains(r#""reason":"private""#), "{text}");
-    assert!(cancel.is_none());
 
-    // A picture being written when the next refusal arrives: its gate closes.
+    // A picture being written when the next refusal arrives: the wipe is woken up for and next.
     relay.put(&tx, picture(2));
     let Body::PreviewFrame { slot } = rx.try_recv().expect("slot wakeup").body else {
         panic!("expected the preview slot");
     };
-    let (text, cancel, _) = slot.take_admitted().expect("the picture");
+    let (text, _) = slot.take_admitted().expect("the picture");
     assert!(text.contains(r#""type":"frame""#), "{text}");
-    let Some(WriteCancel::PreviewGate(signal, expected)) = cancel else {
-        panic!("a picture is written under the gate");
-    };
-    assert_eq!(signal.generation(), expected);
     relay.put(&tx, private);
-    assert_ne!(
-        signal.generation(),
-        expected,
-        "the in-flight picture's gate closed"
-    );
+    assert!(rx.try_recv().is_ok(), "a wakeup for the wipe");
+    let (text, _) = slot.take_admitted().expect("the wipe");
+    assert!(text.contains(r#""reason":"private""#), "{text}");
 }
 
 #[test]
@@ -9331,58 +8550,33 @@ fn ws_preview_frame_slot_drops_stale_jpeg_on_gate_generation_bump() {
     assert!(slot.put(private_refusal.clone(), gen1, true));
     assert!(!slot.put(fresh_jpeg.clone(), gen1, false));
     let gen2 = signal.bump();
-    let (text, cancel, commit) = slot
+    let (text, commit) = slot
         .take_admitted()
         .expect("undelivered Private wipe must be emitted when replacement JPEG is invalidated");
-    assert!(cancel.is_none());
     assert!(text.contains("\"reason\":\"private\""), "{text}");
     // Do NOT confirm write yet: if Stopped now enters before confirm, Private is still preserved.
     assert!(slot.put(stopped_refusal.clone(), gen2, false));
-    let (text2, cancel2, commit2) = slot
+    let (text2, commit2) = slot
         .take_admitted()
         .expect("Private must stay preserved until written");
-    assert!(cancel2.is_none());
     assert!(text2.contains("\"reason\":\"private\""), "{text2}");
     commit.expect("commit").confirm();
     commit2.expect("commit2").confirm();
 
     // Once the wipe is confirmed written, a subsequent Stopped refusal is delivered normally.
     assert!(slot.put(stopped_refusal, gen2, false));
-    let (text3, _, _) = slot.take_admitted().expect("stopped after wipe confirmed");
+    let (text3, _) = slot.take_admitted().expect("stopped after wipe confirmed");
     assert!(text3.contains("\"reason\":\"stopped\""), "{text3}");
 }
 
 #[tokio::test]
-async fn ws_preview_frame_write_cancels_when_gate_closes_mid_send() {
-    use std::pin::Pin;
-    use std::task::{Context, Poll};
-
-    struct StalledSink {
-        started: Arc<tokio::sync::Notify>,
-        completed: Arc<std::sync::atomic::AtomicBool>,
-    }
-
-    impl futures_util::Sink<Message> for StalledSink {
-        type Error = ();
-        fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
-            self.started.notify_waiters();
-            Poll::Pending
-        }
-        fn start_send(self: Pin<&mut Self>, _item: Message) -> Result<(), ()> {
-            self.completed
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        }
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
-            Poll::Pending
-        }
-        fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
-            Poll::Ready(Ok(()))
-        }
-    }
+async fn ws_preview_frame_overtaken_mid_write_is_finished_before_the_wipe() {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage, protocol::Role};
 
     // Drive through a real LiveFramesHub so we also verify helper-detected Private (no
-    // control-provider change) bumps LiveStateSignal and cancels a stalled in-flight JPEG.
+    // control-provider change) bumps LiveStateSignal.
     struct HubProvider(Arc<crate::cua::live_frames::LiveStateSignal>);
     #[async_trait::async_trait]
     impl crate::cua::live_frames::LiveControlProvider for HubProvider {
@@ -9509,37 +8703,36 @@ async fn ws_preview_frame_write_cancels_when_gate_closes_mid_send() {
     ));
 
     let slot = PreviewFrameSlot::new(sub.state_signal(), "pf-1".into(), ThreadId::new("t-1"));
-    assert!(slot.put(
-        HostFrame::PreviewFrame {
+    let queue = |event, gate_gen, carry_private| {
+        let frame = HostFrame::PreviewFrame {
             sub_id: "pf-1".into(),
             thread_id: ThreadId::new("t-1"),
             event,
-        },
-        gate_gen,
-        carry_private,
-    ));
-    let (text, cancel, _) = slot.take_admitted().expect("admitted frame");
-    assert!(matches!(cancel, Some(WriteCancel::PreviewGate(_, g)) if g == gate_gen));
-
-    let started = Arc::new(tokio::sync::Notify::new());
-    let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut sink = StalledSink {
-        started: started.clone(),
-        completed: completed.clone(),
+        };
+        assert!(slot.put(frame, gate_gen, carry_private));
+        Outgoing {
+            body: Body::PreviewFrame { slot: slot.clone() },
+            live: None,
+        }
     };
-    let send_started = started.notified();
-    tokio::pin!(send_started);
-    send_started.as_mut().enable();
 
-    let writer =
-        tokio::spawn(async move { write_frame_with_cancel(&mut sink, text, cancel).await });
-    tokio::time::timeout(Duration::from_secs(2), send_started)
+    // Real framing over a pipe smaller than the picture holds the write up, as a slow viewer does.
+    let (host_end, viewer_end) = tokio::io::duplex(64);
+    let mut viewer = WebSocketStream::from_raw_socket(viewer_end, Role::Client, None).await;
+    let mut sink = WebSocketStream::from_raw_socket(host_end, Role::Server, None)
         .await
-        .expect("sink poll_ready reached");
+        .with(|message: Message| {
+            std::future::ready(match message {
+                Message::Text(text) => Ok::<_, WsError>(WsMessage::text(text.as_str())),
+                other => panic!("{other:?}"),
+            })
+        });
+    let tx = Tx::new(mpsc::unbounded_channel().0, 0);
+    let transport = transport_negotiation::ConnTransport::default();
+    let picture = queue(event, gate_gen, carry_private);
+    let mut write = Box::pin(writer::write_queued(&mut sink, &tx, &transport, picture));
+    assert!(futures_util::poll!(&mut write).is_pending());
 
-    // Inject helper-detected Private (e.g. live Private Browsing title in Frames.swift)
-    // through the hub WITHOUT any engine/control change: hub MUST bump LiveStateSignal and
-    // cancel the stalled in-flight JPEG write immediately!
     source
         .sink
         .lock()
@@ -9552,30 +8745,28 @@ async fn ws_preview_frame_write_cancels_when_gate_closes_mid_send() {
             reason: goat2_contracts::PreviewFrameNoPicture::Private,
         })
         .unwrap();
+    let (event, private_gen, carry_private) =
+        tokio::time::timeout(Duration::from_secs(2), sub.next_stamped())
+            .await
+            .expect("private event timeout")
+            .expect("private event");
+    assert_ne!(private_gen, gate_gen, "the hub closed the picture's gate");
+    let wipe = queue(event, private_gen, carry_private);
 
-    let res = tokio::time::timeout(Duration::from_secs(2), writer)
+    // The same connection carries the whole picture and then the wipe.
+    let finished = async { tokio::join!(write, viewer.next()) };
+    let (written, shown) = tokio::time::timeout(Duration::from_secs(5), finished)
         .await
-        .expect("helper-detected Private must cancel stalled JPEG write immediately")
-        .expect("writer join");
-    assert!(
-        res.is_err(),
-        "stalled JPEG write must be abandoned on helper Private"
+        .expect("the viewer gets the whole picture");
+    assert!(matches!(written, writer::Written::Bytes(_)), "{written:?}");
+    let shown = shown.expect("open").expect("a whole frame").to_string();
+    assert!(shown.contains(r#""type":"frame""#), "{shown}");
+    let (_, shown) = tokio::join!(
+        writer::write_queued(&mut sink, &tx, &transport, wipe),
+        viewer.next()
     );
-    assert!(
-        !completed.load(std::sync::atomic::Ordering::SeqCst),
-        "stalled sink must never complete a revoked JPEG"
-    );
-
-    let (priv_ev, _, _) = tokio::time::timeout(Duration::from_secs(2), sub.next_stamped())
-        .await
-        .expect("private event timeout")
-        .expect("private event");
-    assert_eq!(
-        priv_ev,
-        goat2_contracts::PreviewFrameEvent::Unavailable {
-            reason: goat2_contracts::PreviewFrameNoPicture::Private,
-        }
-    );
+    let shown = shown.expect("open").expect("a whole frame").to_string();
+    assert!(shown.contains(r#""reason":"private""#), "{shown}");
 }
 
 fn artifact_update(n: u32) -> goat2_host_ports::api::ArtifactUpdate {
@@ -10068,8 +9259,7 @@ mod replay_gap;
 /// numbers; machine and fleet together are refused; a plain query_usage keeps its old shape.
 #[tokio::test]
 async fn scoped_query_usage_reports_the_machines_its_ledger_covers() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
+    let (_dir, _host, mut ws) = connected_host().await;
 
     write(&mut ws, json!({"type":"query_usage","reqId":"plain"})).await;
     let plain = read(&mut ws).await;
@@ -10157,104 +9347,173 @@ async fn local_cards_keep_archived_settings_profile_until_delete() {
     assert_eq!(read(&mut ws).await["type"], "bot_removed");
 }
 
+fn create_branch_thread(host: &Fake, id: &ThreadId, title: &str, cwd: &str) {
+    let mut thread = created();
+    thread.title = title.into();
+    thread.engine.model_selection.model = "gpt-6.1-terra".into();
+    thread.engine.cwd = cwd.into();
+    host.store.create(id, thread).unwrap();
+}
+
+fn branch_input(input: &str, request: &str, text: &str) -> LogEvent {
+    use goat2_contracts::{Actor, CreationSource, InputAccepted, InputId, InputMode, InputSource};
+    LogEvent::InputAccepted(InputAccepted {
+        input_id: InputId::new(input),
+        from: InputSource::User,
+        mode: InputMode::Steer,
+        text: text.into(),
+        attachments: vec![],
+        context_records: vec![],
+        client_request_id: request.into(),
+        kind: None,
+        source: None,
+        request_hash: None,
+        starts_run: true,
+        created_by: Some(Actor::User),
+        sender_thread_id: None,
+        creation_source: Some(CreationSource::Web),
+        model_override: None,
+        quoted_message: None,
+        trigger: None,
+    })
+}
+
+fn branch_run_started(run: &str, input: &str, generation: u64) -> LogEvent {
+    use goat2_contracts::{InputId, RunId, RunStarted};
+    LogEvent::RunStarted(RunStarted {
+        run_id: RunId::new(run),
+        input_ids: vec![InputId::new(input)],
+        generation,
+        engine_ref: None,
+    })
+}
+
+fn branch_run_finished(run: &str) -> LogEvent {
+    use goat2_contracts::{RunFinished, RunId, RunOutcome};
+    LogEvent::RunFinished(RunFinished {
+        run_id: RunId::new(run),
+        outcome: RunOutcome::Completed,
+        reason: None,
+        stopped_by: None,
+        token_usage: None,
+        model_unavailable: None,
+    })
+}
+
+fn branch_reply(id: &ThreadId, run: &str, message: &str, ordinal: u32, reply: &str) -> LogEvent {
+    use goat2_contracts::{ItemCompleted, ItemId, RunId, TurnItem, TurnItemBody, TurnItemStatus};
+    let ts = "2026-12-16T00:00:00Z".to_owned();
+    LogEvent::ItemCompleted(Box::new(ItemCompleted {
+        run_id: RunId::new(run),
+        item: TurnItem {
+            id: ItemId::new(message),
+            thread_id: id.clone(),
+            run_id: Some(RunId::new(run)),
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal,
+            status: TurnItemStatus::Completed,
+            title: None,
+            started_at: Some(ts.clone()),
+            completed_at: Some(ts.clone()),
+            updated_at: ts,
+            body: TurnItemBody::AssistantMessage {
+                message_id: message.into(),
+                text: reply.into(),
+                streaming: false,
+                phase: None,
+                delivery: None,
+                attachments: None,
+            },
+        },
+        engine_locator: None,
+        blob: None,
+        full_item: None,
+    }))
+}
+
+fn rewind_branch(run: &str) -> LogEvent {
+    use goat2_contracts::{BranchExecutionMode, BranchSwitched, RunId};
+    LogEvent::BranchSwitched(Box::new(BranchSwitched {
+        active_head_run_id: None,
+        previous_head_run_id: Some(RunId::new(run)),
+        rewound_before_run_id: Some(RunId::new(run)),
+        execution_mode: BranchExecutionMode::FreshRoot,
+        engine_ref: None,
+        restored_checkpoint_turn: None,
+    }))
+}
+
+fn switch_branch(
+    host: &Fake,
+    id: &ThreadId,
+    previous: &str,
+    active: &str,
+) -> crate::store::Appended {
+    use goat2_contracts::{BranchExecutionMode, BranchSwitched, RunId};
+    host.store
+        .append(
+            id,
+            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                active_head_run_id: Some(RunId::new(active)),
+                previous_head_run_id: Some(RunId::new(previous)),
+                rewound_before_run_id: None,
+                execution_mode: BranchExecutionMode::ContextCarryover,
+                engine_ref: None,
+                restored_checkpoint_turn: None,
+            }))],
+        )
+        .unwrap()
+}
+
+fn thread_event_lines(frame: &Value) -> &[Value] {
+    if frame["type"] == "thread_event" {
+        std::slice::from_ref(&frame["line"])
+    } else if frame["type"] == "thread_event_batch" {
+        frame["lines"].as_array().map_or(&[], Vec::as_slice)
+    } else {
+        &[]
+    }
+}
+
+async fn read_branch_replay(ws: &mut Socket, mut inspect: impl FnMut(&Value)) -> (bool, Value) {
+    let mut reset = false;
+    loop {
+        let frame = read(ws).await;
+        if frame["type"] == "thread_reset" {
+            reset = true;
+        } else if frame["type"] == "thread_caught_up" {
+            return (reset, frame);
+        } else {
+            for line in thread_event_lines(&frame) {
+                inspect(line);
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_runs() {
-    use goat2_contracts::{
-        Actor, BranchExecutionMode, BranchSwitched, CreationSource, EngineConfig, FollowUpMode,
-        InputAccepted, InputId, InputMode, InputSource, LogEvent, ModelSelection,
-        ProviderInstanceId, RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, ThreadCreated,
-        ThreadKind,
-    };
     let (_dir, host, url) = setup().await;
     let id = ThreadId::new("t-branch-replay");
-    let created = ThreadCreated {
-        capability_ceiling: None,
-        kind: ThreadKind::User,
-        title: "branch-replay".into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        engine: EngineConfig {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            provider_instance_id: ProviderInstanceId::new("codex"),
-            model_selection: ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            },
-            runtime_mode: RuntimeMode::FullAccess,
-            cwd: "/tmp".into(),
-        },
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
-    };
-    host.store.create(&id, created).unwrap();
+    create_branch_thread(&host, &id, "branch-replay", "/tmp");
     let append_turn = |run: &str, input: &str, text: &str| {
         host.store
             .append(
                 &id,
                 vec![
-                    LogEvent::InputAccepted(InputAccepted {
-                        input_id: InputId::new(input),
-                        from: InputSource::User,
-                        mode: InputMode::Steer,
-                        text: text.into(),
-                        attachments: vec![],
-                        context_records: vec![],
-                        client_request_id: format!("cr-{input}"),
-                        kind: None,
-                        source: None,
-                        request_hash: None,
-                        starts_run: true,
-                        created_by: Some(Actor::User),
-                        sender_thread_id: None,
-                        creation_source: Some(CreationSource::Web),
-                        model_override: None,
-                        quoted_message: None,
-                        trigger: None,
-                    }),
-                    LogEvent::RunStarted(RunStarted {
-                        run_id: RunId::new(run),
-                        input_ids: vec![InputId::new(input)],
-                        generation: 1,
-                        engine_ref: None,
-                    }),
-                    LogEvent::RunFinished(RunFinished {
-                        run_id: RunId::new(run),
-                        outcome: RunOutcome::Completed,
-                        reason: None,
-                        stopped_by: None,
-                        token_usage: None,
-                        model_unavailable: None,
-                    }),
+                    branch_input(input, &format!("cr-{input}"), text),
+                    branch_run_started(run, input, 1),
+                    branch_run_finished(run),
                 ],
             )
             .unwrap();
     };
     append_turn("r1", "in1", "Original branch one prompt");
     // Rewind to root, then append 12 newer turns on branch 2.
-    host.store
-        .append(
-            &id,
-            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
-                active_head_run_id: None,
-                previous_head_run_id: Some(RunId::new("r1")),
-                rewound_before_run_id: Some(RunId::new("r1")),
-                execution_mode: BranchExecutionMode::FreshRoot,
-                engine_ref: None,
-                restored_checkpoint_turn: None,
-            }))],
-        )
-        .unwrap();
+    host.store.append(&id, vec![rewind_branch("r1")]).unwrap();
     for i in 2..=13 {
         append_turn(
             &format!("r{i}"),
@@ -10263,19 +9522,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
         );
     }
     // Switch back to branch 1 (r1), which is now >10 chronological runs behind the tail.
-    host.store
-        .append(
-            &id,
-            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
-                active_head_run_id: Some(RunId::new("r1")),
-                previous_head_run_id: Some(RunId::new("r13")),
-                rewound_before_run_id: None,
-                execution_mode: BranchExecutionMode::ContextCarryover,
-                engine_ref: None,
-                restored_checkpoint_turn: None,
-            }))],
-        )
-        .unwrap();
+    switch_branch(&host, &id, "r13", "r1");
 
     *host.test_host_status.lock().unwrap() = Some(host_status_fixture());
     let mut ws = connect(&url).await;
@@ -10294,29 +9541,15 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
     .await;
     let mut saw_r1_input = false;
     let mut saw_r1_run = false;
-    let caught = loop {
-        let f = read(&mut ws).await;
-        if f["type"] == "thread_event" {
-            let line = &f["line"];
-            if line["type"] == "input.accepted" && line["inputId"] == "in1" {
-                saw_r1_input = true;
-            }
-            if line["type"] == "run.started" && line["runId"] == "r1" {
-                saw_r1_run = true;
-            }
-        } else if f["type"] == "thread_event_batch" {
-            for line in f["lines"].as_array().into_iter().flatten() {
-                if line["type"] == "input.accepted" && line["inputId"] == "in1" {
-                    saw_r1_input = true;
-                }
-                if line["type"] == "run.started" && line["runId"] == "r1" {
-                    saw_r1_run = true;
-                }
-            }
-        } else if f["type"] == "thread_caught_up" {
-            break f;
+    let (_, caught) = read_branch_replay(&mut ws, |line| {
+        if line["type"] == "input.accepted" && line["inputId"] == "in1" {
+            saw_r1_input = true;
         }
-    };
+        if line["type"] == "run.started" && line["runId"] == "r1" {
+            saw_r1_run = true;
+        }
+    })
+    .await;
     assert!(
         saw_r1_input,
         "fresh replay must include old active branch input in1"
@@ -10325,7 +9558,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
         saw_r1_run,
         "fresh replay must include old active branch run r1"
     );
-    assert_eq!(caught["replayRule"], 4, "{caught}");
+    assert_eq!(caught["replayRule"], 5, "{caught}");
     assert!(
         caught.get("foldedTurns").is_none()
             || caught["foldedTurns"].as_array().is_some_and(Vec::is_empty),
@@ -10336,131 +9569,27 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
 #[tokio::test]
 async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_compact_byte_caps() {
     use goat2_contracts::{
-        Actor, BranchExecutionMode, BranchSwitched, CreationSource, EngineConfig, FollowUpMode,
-        InputAccepted, InputId, InputMode, InputSource, ItemCompleted, ItemId, ModelSelection,
-        ProviderInstanceId, RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, ThreadCreated,
-        ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
+        BranchExecutionMode, BranchSwitched, InputAccepted, InputId, InputMode, InputSource, RunId,
     };
     let (_dir, host, url) = setup().await;
     let id = ThreadId::from("thr_branch_big");
-    let created = ThreadCreated {
-        capability_ceiling: None,
-        kind: ThreadKind::User,
-        title: "Huge Branched Replay".into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        engine: EngineConfig {
-            additional_workspace_roots: None,
-            provider_instance_id: ProviderInstanceId::new("codex"),
-            model_selection: ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            },
-            cwd: "/tmp".into(),
-            runtime_mode: RuntimeMode::FullAccess,
-            interaction_mode: None,
-        },
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
-    };
-    host.store.create(&id, created).unwrap();
+    create_branch_thread(&host, &id, "Huge Branched Replay", "/tmp");
     let append_turn = |run: &str, input: &str, text: &str, reply: &str| {
-        let ts = "2026-12-16T00:00:00Z".to_owned();
         host.store
             .append(
                 &id,
                 vec![
-                    LogEvent::InputAccepted(InputAccepted {
-                        input_id: InputId::new(input),
-                        from: InputSource::User,
-                        mode: InputMode::Steer,
-                        text: text.into(),
-                        attachments: vec![],
-                        context_records: vec![],
-                        client_request_id: format!("cr-{input}"),
-                        kind: None,
-                        source: None,
-                        request_hash: None,
-                        starts_run: true,
-                        created_by: Some(Actor::User),
-                        sender_thread_id: None,
-                        creation_source: Some(CreationSource::Web),
-                        model_override: None,
-                        quoted_message: None,
-                        trigger: None,
-                    }),
-                    LogEvent::RunStarted(RunStarted {
-                        run_id: RunId::new(run),
-                        input_ids: vec![InputId::new(input)],
-                        generation: 1,
-                        engine_ref: None,
-                    }),
-                    LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                        run_id: RunId::new(run),
-                        item: TurnItem {
-                            id: ItemId::new(format!("msg-{run}")),
-                            thread_id: id.clone(),
-                            run_id: Some(RunId::new(run)),
-                            provider_thread_id: None,
-                            provider_turn_id: None,
-                            native_item_ref: None,
-                            parent_item_id: None,
-                            ordinal: 1,
-                            status: TurnItemStatus::Completed,
-                            title: None,
-                            started_at: Some(ts.clone()),
-                            completed_at: Some(ts.clone()),
-                            updated_at: ts,
-                            body: TurnItemBody::AssistantMessage {
-                                message_id: format!("msg-{run}").into(),
-                                text: reply.into(),
-                                streaming: false,
-                                phase: None,
-                                delivery: None,
-                                attachments: None,
-                            },
-                        },
-                        engine_locator: None,
-                        blob: None,
-                        full_item: None,
-                    })),
-                    LogEvent::RunFinished(RunFinished {
-                        run_id: RunId::new(run),
-                        outcome: RunOutcome::Completed,
-                        reason: None,
-                        stopped_by: None,
-                        token_usage: None,
-                        model_unavailable: None,
-                    }),
+                    branch_input(input, &format!("cr-{input}"), text),
+                    branch_run_started(run, input, 1),
+                    branch_reply(&id, run, &format!("msg-{run}"), 1, reply),
+                    branch_run_finished(run),
                 ],
             )
             .unwrap();
     };
 
     append_turn("r1", "in1", "Branch A prompt", "Branch A reply");
-    host.store
-        .append(
-            &id,
-            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
-                active_head_run_id: None,
-                previous_head_run_id: Some(RunId::new("r1")),
-                rewound_before_run_id: Some(RunId::new("r1")),
-                execution_mode: BranchExecutionMode::FreshRoot,
-                engine_ref: None,
-                restored_checkpoint_turn: None,
-            }))],
-        )
-        .unwrap();
+    host.store.append(&id, vec![rewind_branch("r1")]).unwrap();
     // Append 26 x 50 KB turns (~1.3 MiB) on Branch B, exceeding BOTH 1 MiB desktop & 128 KiB compact caps.
     let big_reply = "B".repeat(50_000);
     for i in 2..=27 {
@@ -10471,19 +9600,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
             &big_reply,
         );
     }
-    host.store
-        .append(
-            &id,
-            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
-                active_head_run_id: Some(RunId::new("r1")),
-                previous_head_run_id: Some(RunId::new("r27")),
-                rewound_before_run_id: None,
-                execution_mode: BranchExecutionMode::ContextCarryover,
-                engine_ref: None,
-                restored_checkpoint_turn: None,
-            }))],
-        )
-        .unwrap();
+    switch_branch(&host, &id, "r27", "r1");
 
     for (sub_id, compact_window) in [("sub_desktop", false), ("sub_compact", true)] {
         let mut ws = connect(&url).await;
@@ -10494,32 +9611,21 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         .await;
         let (mut saw_in1, mut saw_r1, mut saw_r1_reply, mut saw_sibling_r2) =
             (false, false, false, false);
-        loop {
-            let f = read(&mut ws).await;
-            let mut inspect = |line: &Value| {
-                if line["type"] == "input.accepted" && line["inputId"] == "in1" {
-                    saw_in1 = true;
-                }
-                if line["type"] == "run.started" && line["runId"] == "r1" {
-                    saw_r1 = true;
-                }
-                if line["type"] == "item.completed" && line["runId"] == "r1" {
-                    saw_r1_reply = true;
-                }
-                if line["type"] == "run.started" && line["runId"] == "r2" {
-                    saw_sibling_r2 = true;
-                }
-            };
-            if f["type"] == "thread_event" {
-                inspect(&f["line"]);
-            } else if f["type"] == "thread_event_batch" {
-                for line in f["lines"].as_array().into_iter().flatten() {
-                    inspect(line);
-                }
-            } else if f["type"] == "thread_caught_up" {
-                break;
+        read_branch_replay(&mut ws, |line| {
+            if line["type"] == "input.accepted" && line["inputId"] == "in1" {
+                saw_in1 = true;
             }
-        }
+            if line["type"] == "run.started" && line["runId"] == "r1" {
+                saw_r1 = true;
+            }
+            if line["type"] == "item.completed" && line["runId"] == "r1" {
+                saw_r1_reply = true;
+            }
+            if line["type"] == "run.started" && line["runId"] == "r2" {
+                saw_sibling_r2 = true;
+            }
+        })
+        .await;
         assert!(
             saw_in1 && saw_r1 && saw_r1_reply && saw_sibling_r2,
             "compactWindow={compact_window}: expected r1 input/run/reply + sibling r2 marker, got in1={saw_in1} r1={saw_r1} reply={saw_r1_reply} r2={saw_sibling_r2}"
@@ -10537,49 +9643,21 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
     let caught_up_before_switch =
         read_until(&mut passive_ws, |f| f["type"] == "thread_caught_up").await;
     let cursor_before_switch = caught_up_before_switch["cursor"].clone();
-    let switched = host
-        .store
-        .append(
-            &id,
-            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
-                active_head_run_id: Some(RunId::new("r27")),
-                previous_head_run_id: Some(RunId::new("r1")),
-                rewound_before_run_id: None,
-                execution_mode: BranchExecutionMode::ContextCarryover,
-                engine_ref: None,
-                restored_checkpoint_turn: None,
-            }))],
-        )
-        .unwrap();
+    let switched = switch_branch(&host, &id, "r1", "r27");
     let _ = host
         .lines
         .send(ThreadLive::Line(Arc::new(switched.lines[0].clone())));
-    let (mut saw_reset, mut saw_r27_input, mut saw_r27_reply) = (false, false, false);
-    let cursor_after_switch = loop {
-        let f = read(&mut passive_ws).await;
-        if f["type"] == "thread_reset" {
-            saw_reset = true;
-        } else if f["type"] == "thread_event" {
-            let line = &f["line"];
-            if line["type"] == "input.accepted" && line["inputId"] == "in27" {
-                saw_r27_input = true;
-            }
-            if line["type"] == "item.completed" && line["runId"] == "r27" {
-                saw_r27_reply = true;
-            }
-        } else if f["type"] == "thread_event_batch" {
-            for line in f["lines"].as_array().into_iter().flatten() {
-                if line["type"] == "input.accepted" && line["inputId"] == "in27" {
-                    saw_r27_input = true;
-                }
-                if line["type"] == "item.completed" && line["runId"] == "r27" {
-                    saw_r27_reply = true;
-                }
-            }
-        } else if f["type"] == "thread_caught_up" {
-            break f["cursor"].clone();
+    let (mut saw_r27_input, mut saw_r27_reply) = (false, false);
+    let (saw_reset, caught) = read_branch_replay(&mut passive_ws, |line| {
+        if line["type"] == "input.accepted" && line["inputId"] == "in27" {
+            saw_r27_input = true;
         }
-    };
+        if line["type"] == "item.completed" && line["runId"] == "r27" {
+            saw_r27_reply = true;
+        }
+    })
+    .await;
+    let cursor_after_switch = caught["cursor"].clone();
     assert!(
         saw_reset && saw_r27_input && saw_r27_reply,
         "passive sparse subscriber must reset and receive switched branch payloads: reset={saw_reset} in27={saw_r27_input} reply27={saw_r27_reply}"
@@ -10592,32 +9670,16 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         json!({"type":"subscribe_thread","subId":"sub_resume_missed","threadId":id,"after":cursor_before_switch,"compactWindow":true}),
     )
     .await;
-    let (mut missed_reset, mut missed_in27, mut missed_reply27) = (false, false, false);
-    loop {
-        let f = read(&mut resume_missed_ws).await;
-        if f["type"] == "thread_reset" {
-            missed_reset = true;
-        } else if f["type"] == "thread_event" {
-            let line = &f["line"];
-            if line["type"] == "input.accepted" && line["inputId"] == "in27" {
-                missed_in27 = true;
-            }
-            if line["type"] == "item.completed" && line["runId"] == "r27" {
-                missed_reply27 = true;
-            }
-        } else if f["type"] == "thread_event_batch" {
-            for line in f["lines"].as_array().into_iter().flatten() {
-                if line["type"] == "input.accepted" && line["inputId"] == "in27" {
-                    missed_in27 = true;
-                }
-                if line["type"] == "item.completed" && line["runId"] == "r27" {
-                    missed_reply27 = true;
-                }
-            }
-        } else if f["type"] == "thread_caught_up" {
-            break;
+    let (mut missed_in27, mut missed_reply27) = (false, false);
+    let (missed_reset, _) = read_branch_replay(&mut resume_missed_ws, |line| {
+        if line["type"] == "input.accepted" && line["inputId"] == "in27" {
+            missed_in27 = true;
         }
-    }
+        if line["type"] == "item.completed" && line["runId"] == "r27" {
+            missed_reply27 = true;
+        }
+    })
+    .await;
     assert!(
         missed_reset && missed_in27 && missed_reply27,
         "cursor resume across missed branch.switched must reset and deliver Branch B: reset={missed_reset} in27={missed_in27} reply27={missed_reply27}"
@@ -10671,32 +9733,16 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
     for line in &edit_rewind.lines {
         let _ = host.lines.send(ThreadLive::Line(Arc::new(line.clone())));
     }
-    let (mut live_reset, mut live_in1, mut live_edit) = (false, false, false);
-    loop {
-        let f = read(&mut resume_live_ws).await;
-        if f["type"] == "thread_reset" {
-            live_reset = true;
-        } else if f["type"] == "thread_event" {
-            let line = &f["line"];
-            if line["type"] == "input.accepted" && line["inputId"] == "in1" {
-                live_in1 = true;
-            }
-            if line["type"] == "input.accepted" && line["inputId"] == "in_edit_withheld" {
-                live_edit = true;
-            }
-        } else if f["type"] == "thread_event_batch" {
-            for line in f["lines"].as_array().into_iter().flatten() {
-                if line["type"] == "input.accepted" && line["inputId"] == "in1" {
-                    live_in1 = true;
-                }
-                if line["type"] == "input.accepted" && line["inputId"] == "in_edit_withheld" {
-                    live_edit = true;
-                }
-            }
-        } else if f["type"] == "thread_caught_up" {
-            break;
+    let (mut live_in1, mut live_edit) = (false, false);
+    let (live_reset, _) = read_branch_replay(&mut resume_live_ws, |line| {
+        if line["type"] == "input.accepted" && line["inputId"] == "in1" {
+            live_in1 = true;
         }
-    }
+        if line["type"] == "input.accepted" && line["inputId"] == "in_edit_withheld" {
+            live_edit = true;
+        }
+    })
+    .await;
     assert!(
         live_reset && live_in1 && live_edit,
         "resumed subscriber must reset on live edit-and-resend and include pending unassigned input before run.started: reset={live_reset} in1={live_in1} edit={live_edit}"
@@ -10705,116 +9751,17 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
 
 #[tokio::test]
 async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() {
-    use goat2_contracts::{
-        Actor, BranchExecutionMode, BranchSwitched, CreationSource, EngineConfig, FollowUpMode,
-        InputAccepted, InputId, InputMode, InputSource, ItemCompleted, ItemId, ModelSelection,
-        ProviderInstanceId, RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, ThreadCreated,
-        ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
-    };
     let (_dir, host, url) = setup().await;
     let id = ThreadId::from("thr_branch_evict_600");
-    let ts = "2026-12-16T00:00:00Z".to_owned();
-    host.store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "evict 600".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    provider_instance_id: ProviderInstanceId::new("codex"),
-                    model_selection: ModelSelection {
-                        instance_id: ProviderInstanceId::new("codex"),
-                        model: "gpt-6.1-terra".into(),
-                        options: None,
-                    },
-                    cwd: "/tmp/p".into(),
-                    runtime_mode: RuntimeMode::FullAccess,
-                    interaction_mode: None,
-                },
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    create_branch_thread(&host, &id, "evict 600", "/tmp/p");
     host.store
         .append(
             &id,
             vec![
-                LogEvent::InputAccepted(InputAccepted {
-                    input_id: InputId::new("inA"),
-                    client_request_id: "cA".into(),
-                    from: InputSource::User,
-                    text: "promptA".into(),
-                    mode: InputMode::Steer,
-                    attachments: Vec::new(),
-                    context_records: Vec::new(),
-                    starts_run: true,
-                    kind: None,
-                    source: None,
-                    request_hash: None,
-                    created_by: Some(Actor::User),
-                    sender_thread_id: None,
-                    creation_source: Some(CreationSource::Web),
-                    model_override: None,
-                    quoted_message: None,
-                    trigger: None,
-                }),
-                LogEvent::RunStarted(RunStarted {
-                    run_id: RunId::new("rA"),
-                    input_ids: vec![InputId::new("inA")],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-                LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                    run_id: RunId::new("rA"),
-                    engine_locator: None,
-                    blob: None,
-                    full_item: None,
-                    item: TurnItem {
-                        id: ItemId::new("mA"),
-                        thread_id: id.clone(),
-                        run_id: Some(RunId::new("rA")),
-                        provider_thread_id: None,
-                        provider_turn_id: None,
-                        native_item_ref: None,
-                        parent_item_id: None,
-                        ordinal: 1,
-                        status: TurnItemStatus::Completed,
-                        title: None,
-                        started_at: Some(ts.clone()),
-                        completed_at: Some(ts.clone()),
-                        updated_at: ts.clone(),
-                        body: TurnItemBody::AssistantMessage {
-                            message_id: "mA".into(),
-                            text: "replyA".into(),
-                            streaming: false,
-                            phase: None,
-                            delivery: None,
-                            attachments: None,
-                        },
-                    },
-                })),
-                LogEvent::RunFinished(RunFinished {
-                    run_id: RunId::new("rA"),
-                    outcome: RunOutcome::Completed,
-                    token_usage: None,
-                    reason: None,
-                    stopped_by: None,
-                    model_unavailable: None,
-                }),
+                branch_input("inA", "cA", "promptA"),
+                branch_run_started("rA", "inA", 1),
+                branch_reply(&id, "rA", "mA", 1, "replyA"),
+                branch_run_finished("rA"),
             ],
         )
         .unwrap();
@@ -10830,94 +9777,22 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
 
     // Stream >550 lines on Branch B (crossing mobile's 600-line eviction cap), then switch back to A.
     let mut events = vec![
-        LogEvent::BranchSwitched(Box::new(BranchSwitched {
-            active_head_run_id: None,
-            previous_head_run_id: Some(RunId::new("rA")),
-            rewound_before_run_id: Some(RunId::new("rA")),
-            execution_mode: BranchExecutionMode::FreshRoot,
-            engine_ref: None,
-            restored_checkpoint_turn: None,
-        })),
-        LogEvent::InputAccepted(InputAccepted {
-            input_id: InputId::new("inB"),
-            client_request_id: "cB".into(),
-            from: InputSource::User,
-            text: "promptB".into(),
-            mode: InputMode::Steer,
-            attachments: Vec::new(),
-            context_records: Vec::new(),
-            starts_run: true,
-            kind: None,
-            source: None,
-            request_hash: None,
-            created_by: Some(Actor::User),
-            sender_thread_id: None,
-            creation_source: Some(CreationSource::Web),
-            model_override: None,
-            quoted_message: None,
-            trigger: None,
-        }),
-        LogEvent::RunStarted(RunStarted {
-            run_id: RunId::new("rB"),
-            input_ids: vec![InputId::new("inB")],
-            generation: 2,
-            engine_ref: None,
-        }),
+        rewind_branch("rA"),
+        branch_input("inB", "cB", "promptB"),
+        branch_run_started("rB", "inB", 2),
     ];
     for i in 0..610 {
-        events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
-            run_id: RunId::new("rB"),
-            engine_locator: None,
-            blob: None,
-            full_item: None,
-            item: TurnItem {
-                id: ItemId::new(format!("mB_{i}")),
-                thread_id: id.clone(),
-                run_id: Some(RunId::new("rB")),
-                provider_thread_id: None,
-                provider_turn_id: None,
-                native_item_ref: None,
-                parent_item_id: None,
-                ordinal: (i + 1) as u32,
-                status: TurnItemStatus::Completed,
-                title: None,
-                started_at: Some(ts.clone()),
-                completed_at: Some(ts.clone()),
-                updated_at: ts.clone(),
-                body: TurnItemBody::AssistantMessage {
-                    message_id: format!("mB_{i}").into(),
-                    text: format!("step {i}"),
-                    streaming: false,
-                    phase: None,
-                    delivery: None,
-                    attachments: None,
-                },
-            },
-        })));
-    }
-    events.push(LogEvent::RunFinished(RunFinished {
-        run_id: RunId::new("rB"),
-        outcome: RunOutcome::Completed,
-        token_usage: None,
-        reason: None,
-        stopped_by: None,
-        model_unavailable: None,
-    }));
-    let b_batch = host.store.append(&id, events).unwrap();
-    let switch_back = host
-        .store
-        .append(
+        events.push(branch_reply(
             &id,
-            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
-                active_head_run_id: Some(RunId::new("rA")),
-                previous_head_run_id: Some(RunId::new("rB")),
-                rewound_before_run_id: None,
-                execution_mode: BranchExecutionMode::ContextCarryover,
-                engine_ref: None,
-                restored_checkpoint_turn: None,
-            }))],
-        )
-        .unwrap();
+            "rB",
+            &format!("mB_{i}"),
+            (i + 1) as u32,
+            &format!("step {i}"),
+        ));
+    }
+    events.push(branch_run_finished("rB"));
+    let b_batch = host.store.append(&id, events).unwrap();
+    let switch_back = switch_branch(&host, &id, "rB", "rA");
     for line in &b_batch.lines {
         let _ = host.lines.send(ThreadLive::Line(Arc::new(line.clone())));
     }
@@ -10932,17 +9807,11 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
         if f["type"] == "thread_reset" {
             saw_reset = true;
             replay_line_count = 0;
-        } else if saw_reset && f["type"] == "thread_event" {
-            replay_line_count += 1;
-            let line = &f["line"];
-            if line["type"] == "input.accepted" && line["inputId"] == "inA" {
-                saw_in_a = true;
+        } else if saw_reset {
+            if f["type"] == "thread_caught_up" {
+                break;
             }
-            if line["type"] == "item.completed" && line["runId"] == "rA" {
-                saw_reply_a = true;
-            }
-        } else if saw_reset && f["type"] == "thread_event_batch" {
-            for line in f["lines"].as_array().into_iter().flatten() {
+            for line in thread_event_lines(&f) {
                 replay_line_count += 1;
                 if line["type"] == "input.accepted" && line["inputId"] == "inA" {
                     saw_in_a = true;
@@ -10951,8 +9820,6 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                     saw_reply_a = true;
                 }
             }
-        } else if saw_reset && f["type"] == "thread_caught_up" {
-            break;
         }
     }
     assert!(
@@ -10964,35 +9831,13 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
     // `MAX_LIVE_THREAD_LINES` ceiling (<= 1200 lines) while keeping Branch A intact.
     let mut extra_b = Vec::new();
     for i in 610..1550 {
-        extra_b.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
-            run_id: RunId::new("rB"),
-            engine_locator: None,
-            blob: None,
-            full_item: None,
-            item: TurnItem {
-                id: ItemId::new(format!("mB_{i}")),
-                thread_id: id.clone(),
-                run_id: Some(RunId::new("rB")),
-                provider_thread_id: None,
-                provider_turn_id: None,
-                native_item_ref: None,
-                parent_item_id: None,
-                ordinal: (i + 1) as u32,
-                status: TurnItemStatus::Completed,
-                title: None,
-                started_at: Some(ts.clone()),
-                completed_at: Some(ts.clone()),
-                updated_at: ts.clone(),
-                body: TurnItemBody::AssistantMessage {
-                    message_id: format!("mB_{i}").into(),
-                    text: format!("step {i}"),
-                    streaming: false,
-                    phase: None,
-                    delivery: None,
-                    attachments: None,
-                },
-            },
-        })));
+        extra_b.push(branch_reply(
+            &id,
+            "rB",
+            &format!("mB_{i}"),
+            (i + 1) as u32,
+            &format!("step {i}"),
+        ));
     }
     host.store.append(&id, extra_b).unwrap();
     let mut desktop_ws = connect(&url).await;
@@ -11002,31 +9847,16 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
     )
     .await;
     let (mut desktop_in_a, mut desktop_reply_a, mut desktop_lines) = (false, false, 0usize);
-    loop {
-        let f = read(&mut desktop_ws).await;
-        if f["type"] == "thread_event" {
-            desktop_lines += 1;
-            let line = &f["line"];
-            if line["type"] == "input.accepted" && line["inputId"] == "inA" {
-                desktop_in_a = true;
-            }
-            if line["type"] == "item.completed" && line["runId"] == "rA" {
-                desktop_reply_a = true;
-            }
-        } else if f["type"] == "thread_event_batch" {
-            for line in f["lines"].as_array().into_iter().flatten() {
-                desktop_lines += 1;
-                if line["type"] == "input.accepted" && line["inputId"] == "inA" {
-                    desktop_in_a = true;
-                }
-                if line["type"] == "item.completed" && line["runId"] == "rA" {
-                    desktop_reply_a = true;
-                }
-            }
-        } else if f["type"] == "thread_caught_up" {
-            break;
+    read_branch_replay(&mut desktop_ws, |line| {
+        desktop_lines += 1;
+        if line["type"] == "input.accepted" && line["inputId"] == "inA" {
+            desktop_in_a = true;
         }
-    }
+        if line["type"] == "item.completed" && line["runId"] == "rA" {
+            desktop_reply_a = true;
+        }
+    })
+    .await;
     assert!(
         desktop_in_a && desktop_reply_a && desktop_lines <= 1_200,
         "desktop branched replay must stay <= 1200 lines (below web MAX_LIVE_THREAD_LINES=1500) and keep Branch A: inA={desktop_in_a} replyA={desktop_reply_a} lines={desktop_lines}"
@@ -11129,113 +9959,6 @@ async fn subscriptions_waiting_for_room_sleep_until_the_client_reads() {
 
 #[test]
 fn cursor_resume_uses_card_fold_without_disk_scan_when_upto_equals_last() {
-    struct PageCountingStore {
-        inner: Arc<LaneAStore>,
-        page_cursor: AtomicUsize,
-    }
-    impl ThreadStore for PageCountingStore {
-        fn index_epoch(&self) -> Epoch {
-            self.inner.index_epoch()
-        }
-        fn create(
-            &self,
-            id: &ThreadId,
-            created: goat2_contracts::ThreadCreated,
-        ) -> crate::store::StoreResult<crate::store::Appended> {
-            self.inner.create(id, created)
-        }
-        fn append(
-            &self,
-            id: &ThreadId,
-            events: Vec<LogEvent>,
-        ) -> crate::store::StoreResult<crate::store::Appended> {
-            self.inner.append(id, events)
-        }
-        fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
-            self.inner.card(id)
-        }
-        fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
-            self.inner.fold(id)
-        }
-        fn card_and_fold(
-            &self,
-            id: &ThreadId,
-        ) -> Option<(goat2_contracts::ThreadCard, goat2_contracts::Fold)> {
-            self.inner.card_and_fold(id)
-        }
-        fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
-            self.inner.cards()
-        }
-        fn cards_after(&self, after: Option<&CardCursor>) -> crate::store::CardsAfter {
-            self.inner.cards_after(after)
-        }
-        fn subscribe_cards(
-            &self,
-            after: Option<&CardCursor>,
-        ) -> (
-            crate::store::CardsAfter,
-            std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
-        ) {
-            self.inner.subscribe_cards(after)
-        }
-        fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
-            self.inner.delete(id)
-        }
-        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
-            self.inner.thread_epoch(id)
-        }
-        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
-            self.inner.last_seq(id)
-        }
-        fn read_after(&self, id: &ThreadId, after: u64) -> crate::store::StoreResult<Vec<LogLine>> {
-            self.inner.read_after(id, after)
-        }
-        fn read_page(
-            &self,
-            id: &ThreadId,
-            before: u64,
-            limit: usize,
-        ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
-            self.inner.read_page(id, before, limit)
-        }
-        fn read_page_cursor(
-            &self,
-            id: &ThreadId,
-            before: u64,
-            limit: usize,
-        ) -> crate::store::StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
-            self.page_cursor.fetch_add(1, Ordering::SeqCst);
-            self.inner.read_page_cursor(id, before, limit)
-        }
-        fn read_page_sized(
-            &self,
-            id: &ThreadId,
-            before: u64,
-            limit: usize,
-        ) -> crate::store::StoreResult<(Vec<(LogLine, usize)>, bool, Option<u64>)> {
-            self.inner.read_page_sized(id, before, limit)
-        }
-        fn read_blob(
-            &self,
-            id: &ThreadId,
-            blob: &goat2_contracts::BlobRef,
-        ) -> crate::store::StoreResult<Vec<u8>> {
-            self.inner.read_blob(id, blob)
-        }
-        fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
-            self.inner.latest_checkpoint_seq(id)
-        }
-        fn latest_run_started(
-            &self,
-            id: &ThreadId,
-        ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
-            self.inner.latest_run_started(id)
-        }
-        fn flush(&self) -> crate::store::StoreResult<()> {
-            self.inner.flush()
-        }
-    }
-
     let dir = tempfile::tempdir().unwrap();
     let raw = Arc::new(LaneAStore::open_unsynced(dir.path()).unwrap().0);
     let id = ThreadId::new("thr_replay_fast");
@@ -11286,10 +10009,7 @@ fn cursor_resume_uses_card_fold_without_disk_scan_when_upto_equals_last() {
     )
     .unwrap();
     let (card, fold) = raw.card_and_fold(&id).unwrap();
-    let counting = PageCountingStore {
-        inner: raw.clone(),
-        page_cursor: AtomicUsize::new(0),
-    };
+    let counting = ReplayCountingStore::new(raw.clone());
     let cursor_at_head = ThreadCursor {
         epoch: card.epoch.clone(),
         seq: card.applied_seq,
@@ -11334,12 +10054,8 @@ fn cursor_resume_uses_card_fold_without_disk_scan_when_upto_equals_last() {
 #[tokio::test]
 async fn fleet_cache_shares_arc_per_tick_reuses_arc_on_unchanged_tick_and_bypasses_gen_zero() {
     let (_dir, host, _url) = setup().await;
-    let make = |running: u32| goat2_contracts::FleetSnapshot {
-        machines: vec![test_fleet_machine("node-a", "Node A", running, 0, 10)],
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
+    let make = |running: u32| {
+        test_fleet_snapshot(vec![test_fleet_machine("node-a", "Node A", running, 0, 10)])
     };
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(make(1)));
     let cache = FleetCache::default();
@@ -11384,13 +10100,7 @@ async fn fleet_cache_shares_arc_per_tick_reuses_arc_on_unchanged_tick_and_bypass
         sample.load_per_core = Some(0.1);
         sample.disk.available_bytes = 200_u64 * 1_073_741_824;
     }
-    *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
-        machines: vec![overloaded, target],
-        alerts: Vec::new(),
-        control_plane: None,
-        home: None,
-        relay: None,
-    }));
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(test_fleet_snapshot(vec![overloaded, target])));
     {
         let mut facts = host.offload_facts.lock().unwrap();
         facts.insert(

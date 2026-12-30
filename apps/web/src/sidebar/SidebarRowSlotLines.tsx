@@ -10,7 +10,6 @@ export default function SidebarRowSlotLines(props: {
   readonly slots: unknown;
   readonly values: SidebarRowSlotValues;
   readonly status: ReactNode;
-  /** The usual row, for a value that is no arrangement at all. */
   readonly fallback: ReactNode;
 }) {
   const slots = readRowSlots(props.slots);
@@ -21,7 +20,6 @@ export default function SidebarRowSlotLines(props: {
       key={line}
       data-sidebar-row-line={line}
       className={cn(
-        // Facts are quiet on every line. The title brings its own ink and size.
         "flex min-w-0 items-center gap-1.5 text-xs text-secondary-label",
         index === 0 ? "min-h-5" : "mt-0.5 min-h-4",
         // A line without a value to show takes no height, unless the arrangement keeps it.

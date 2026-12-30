@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { emptyState } from "../host/store.ts";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 import { thread_card__example } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import { createActiveProjection } from "./activeProjectionController.ts";
 

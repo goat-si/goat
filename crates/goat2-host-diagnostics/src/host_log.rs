@@ -1,8 +1,5 @@
-//! Structured `host.jsonl` diagnostic ring buffer, `20 MiB × 6` rotating file writer,
-//! and `tracing_subscriber::Layer` bridge.
-//!
-//! All messages and structured field values are scrubbed through `goat2_secret_redaction`
-//! before they enter the in-memory ring buffer or reach disk.
+//! `goat2_secret_redaction` scrubs tracing messages and fields before they enter the ring
+//! or the rotating `host.jsonl` files (six files of 20 MiB each).
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -23,14 +20,12 @@ use crate::util::now_rfc3339;
 
 /// Maximum size of the active `host.jsonl` file and each rotated archive (20 MiB).
 pub const HOST_LOG_MAX_BYTES: u64 = 20 * 1024 * 1024;
-/// Total number of `host.jsonl` files retained on disk (1 active + 5 rotated archives:
-/// `host.jsonl` and `host.jsonl.1`..`host.jsonl.5`, capping disk use at 20 MiB × 6 = 120 MiB).
+/// One active file and five archives (`host.jsonl.1` through `.5`), 120 MiB total.
 pub const HOST_LOG_MAX_FILES: usize = 6;
 /// Default number of structured entries retained in memory for diagnostic snapshots.
 pub const DEFAULT_RING_CAPACITY: usize = 512;
 /// Initial cooldown before retrying to reopen `host.jsonl` after a transient I/O or rotation error.
 const DEFAULT_REOPEN_BACKOFF_BASE: Duration = Duration::from_secs(1);
-/// Maximum exponential backoff interval between reopen retries.
 const DEFAULT_REOPEN_BACKOFF_MAX: Duration = Duration::from_secs(30);
 
 static GLOBAL_HOST_LOG: OnceLock<(PathBuf, HostLogWriter)> = OnceLock::new();
@@ -156,14 +151,12 @@ impl HostLogWriter {
         )
     }
 
-    /// Open `<data_dir>/logs/host.jsonl` with explicit file byte cap and in-memory ring capacity,
-    /// retaining [`HOST_LOG_MAX_FILES`] total files (active + rotated archives).
+    /// Use custom byte and ring caps with [`HOST_LOG_MAX_FILES`] files including the active log.
     pub fn open_capped(data_dir: &Path, max_bytes: u64, ring_capacity: usize) -> io::Result<Self> {
         Self::open_with_rotation(data_dir, max_bytes, HOST_LOG_MAX_FILES, ring_capacity)
     }
 
-    /// Open `<data_dir>/logs/host.jsonl` with explicit per-file byte cap, total file count
-    /// (`max_files >= 1`, including the active file), and in-memory ring capacity.
+    /// Set per-file and ring caps. `max_files` includes the active log and must be at least one.
     pub fn open_with_rotation(
         data_dir: &Path,
         max_bytes: u64,
@@ -237,9 +230,7 @@ impl HostLogWriter {
             .unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
-    /// Register the process-wide `HostLogWriter` installed by `main` for `data_dir` so
-    /// [`Self::shared_or_open`] reuses the exact same ring buffer and file handle instead of
-    /// racing on rotation.
+    /// Register the writer so [`Self::shared_or_open`] shares one ring and handle during rotation.
     pub fn install_global(data_dir: &Path, writer: Self) {
         let key = canonical_data_dir(data_dir);
         let _ = GLOBAL_HOST_LOG.set((key, writer));
@@ -329,8 +320,7 @@ impl HostLogWriter {
             return;
         }
 
-        // Recover cleanly from transient disk/rotation errors with bounded exponential backoff
-        // instead of permanently disabling disk logging when `state.handle` becomes `None`.
+        // Retry transient disk and rotation errors with bounded exponential backoff.
         if state.handle.is_none() {
             let now = Instant::now();
             if let Some(last) = state.last_reopen_attempt {
@@ -356,8 +346,7 @@ impl HostLogWriter {
         let current_len = state.handle.as_ref().map_or(0, |(_, len)| *len);
         let needs_rotation = current_len.saturating_add(add) > self.inner.max_bytes;
         if needs_rotation {
-            // Drop the open file handle BEFORE renaming or removing `host.jsonl` during rotation
-            // so Windows never hits `STATUS_DELETE_PENDING` / sharing violations on reopen.
+            // Close before rotation to avoid Windows sharing violations and STATUS_DELETE_PENDING.
             state.handle = None;
             #[cfg(test)]
             if let Some(hook) = self
@@ -424,8 +413,7 @@ impl HostLogWriter {
         }
     }
 
-    /// Return the matching tail of in-memory log entries in chronological order (oldest to newest),
-    /// capped at `limit`.
+    /// Return up to `limit` recent matching ring entries, oldest first.
     pub fn recent(
         &self,
         limit: usize,
@@ -490,10 +478,8 @@ impl HostLogWriter {
     }
 }
 
-/// `tracing_subscriber::Layer` that records host tracing events into [`HostLogWriter`].
-///
-/// Uses a thread-local re-entrancy guard so events emitted while writing or redacting can never
-/// recurse or deadlock on the writer mutexes.
+/// Forwards tracing events to [`HostLogWriter`]. A thread-local guard prevents recursive
+/// events during redaction or writing from deadlocking the writer.
 #[derive(Clone)]
 pub struct HostLogLayer {
     writer: HostLogWriter,
@@ -634,8 +620,7 @@ fn ensure_host_log_dir(dir: &Path) -> io::Result<()> {
         Err(err) => return Err(err),
     }
 
-    // Open `logs/` with O_NOFOLLOW | O_DIRECTORY and tighten via fchmod so pre-existing 0755
-    // directories are locked down without ever following a symlink.
+    // Use fchmod on the no-follow handle to tighten existing 0755 directories safely.
     let dir_handle = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -726,11 +711,8 @@ fn ensure_not_symlink_or_dir(path: &Path, label: &str) -> io::Result<Option<fs::
     }
 }
 
-/// Ensure `path` (currently `current_len` bytes) has room for `add` bytes under a `max_bytes`
-/// per-file cap and `max_files` total files (`path` plus `path.1`..`path.<max_files-1>`).
-///
-/// Returns `Ok(true)` when rotation occurred and the caller must reopen `path` fresh, or
-/// `Ok(false)` when the record fits in the active file.
+/// Rotate if `add` would exceed the per-file cap. `max_files` includes the active log.
+/// Only `Ok(true)` requires the caller to reopen `path`.
 fn rotate_host_logs(
     path: &Path,
     current_len: u64,
@@ -753,7 +735,6 @@ fn rotate_host_logs(
     let max_archives = max_files.saturating_sub(1);
     let needs_rotation = current_len.saturating_add(add) > max_bytes;
 
-    // Clean any oversized archive files before deciding whether to rotate.
     for index in 1..=max_archives {
         let archive = rotated_log_path(path, index);
         if let Ok(meta) = fs::symlink_metadata(&archive) {
@@ -765,8 +746,6 @@ fn rotate_host_logs(
                     ));
                 }
             } else if meta.is_dir() {
-                // Fail closed when an archive slot is blocked by a directory instead of
-                // silently renaming or removing unexpected directories.
                 if needs_rotation {
                     return Err(io::Error::new(
                         io::ErrorKind::IsADirectory,
@@ -790,13 +769,11 @@ fn rotate_host_logs(
         return Ok(true);
     }
 
-    // Remove the oldest archive slot (`<path>.<max_archives>`).
     let oldest = rotated_log_path(path, max_archives);
     if ensure_not_symlink_or_dir(&oldest, "rotated log archive slot")?.is_some() {
         gone(fs::remove_file(&oldest))?;
     }
 
-    // Shift `<path>.<i-1>` -> `<path>.<i>` from oldest down to `.1` -> `.2`.
     for index in (2..=max_archives).rev() {
         let src = rotated_log_path(path, index - 1);
         let dst = rotated_log_path(path, index);

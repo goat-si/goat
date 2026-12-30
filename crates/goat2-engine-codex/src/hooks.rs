@@ -159,10 +159,8 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Resolves the canonical config-home directory whose `config.toml` holds `hooks.state`.
-///
-/// For `HomeLayout::AuthOverlay`, `config.toml` is a symlink into `shared`, so both default and
-/// overlay instances resolve to the same `shared` directory.
+/// Resolve the config file's target so symlinked overlays share hook state with the default
+/// instance.
 pub fn resolved_config_home(
     options: &CodexEngineOptions,
     target: Option<&ProviderTarget>,
@@ -737,10 +735,8 @@ where
     fence::set(&mut launch, options, Some(target), purpose)
         .map_err(|reason| EngineError::Unavailable(redactor.diagnostic(&reason)))?;
 
-    // The same startup retry as sessions and the workspace probe (#6136): a broken PATH shim (the
-    // Codex npm launcher without its platform package, seen on Windows) must not hide hooks while
-    // threads still start through the next candidate. Only spawn failures and a transport closed
-    // before the initialize answer move on; nothing is sent to a candidate after that.
+    // Match session startup fallback so a broken PATH shim cannot hide hooks. Retry only spawn
+    // failures or transport closure before the initialize reply.
     let deadline = tokio::time::Instant::now() + HOOKS_RPC_TIMEOUT;
     let timed_out = || EngineError::Unavailable("Codex hooks request timed out.".into());
     let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);

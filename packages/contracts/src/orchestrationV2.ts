@@ -2026,9 +2026,8 @@ export const OrchestrationV2NativeSubagentSummary = Schema.Struct({
 export type OrchestrationV2NativeSubagentSummary = typeof OrchestrationV2NativeSubagentSummary.Type;
 
 /**
- * GOAT 2: the active run waits on its model (the host card's providerWait; P0 "A turn waits
- * forever when the model never answers"). States and causes are open strings: a newer host may add
- * one.
+ * GOAT 2: the active run waits on its model (the host card's providerWait).
+ * States and causes are open strings: a newer host may add one.
  */
 export const Goat2ProviderWait = Schema.Struct({
   state: Schema.String,

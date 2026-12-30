@@ -1,13 +1,7 @@
-//! Opt-in export of host traces and metrics to a person's own collector, as OTLP/HTTP with JSON bodies
-//! (docs/operations/otlp-telemetry.md).
-//!
-//! Off unless [ENDPOINT_ENV] is set, and then nothing of this module exists at run time: no layer, client, task or
-//! timer, and [http::traced] adds no middleware. The usual OTEL_* variables are not read, because a shell often has
-//! them for other programs.
-//!
-//! What leaves the machine is an allowlist ([redact]): span and metric names are compile-time strings, and an attribute
-//! goes out only when its key is listed and its value has the listed shape. Log messages, prompts, thread ids, paths,
-//! tool and server names never do, and no setting changes that.
+//! OTLP/HTTP JSON export (`docs/operations/otlp-telemetry.md`) requires [ENDPOINT_ENV].
+//! Ignore ambient `OTEL_*` settings. When disabled there is no layer, client, task, timer or
+//! [http::traced] middleware. Export only static span and metric names and allowlisted keys
+//! with validated values. Exclude log messages, prompts, thread IDs, paths, tool and server names.
 
 mod config;
 mod encode;
@@ -44,8 +38,7 @@ struct Counters {
     spans_dropped: AtomicU64,
 }
 
-/// The two halves of the export: the layer for the log subscriber and the worker that sends, which [Worker::spawn]
-/// starts once there is a runtime.
+/// Install the subscriber layer and call [Worker::spawn] once a runtime is available.
 pub fn exporter(config: Config) -> (OtlpLayer, Worker) {
     ON.store(true, Ordering::Relaxed);
     let counters = Arc::new(Counters::default());

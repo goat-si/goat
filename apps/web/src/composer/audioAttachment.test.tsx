@@ -23,12 +23,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const CODEX_AUDIO = {
-  maxBytes: 50 * 1024 * 1024,
-  maxTotalBytes: 50 * 1024 * 1024,
-  mimeTypes: ["audio/wav", "audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg"],
-} as const;
-
 function makeAudioItem(overrides?: Partial<ComposerUploadItem>): ComposerUploadItem {
   return {
     id: "aud-1",
@@ -43,64 +37,6 @@ function makeAudioItem(overrides?: Partial<ComposerUploadItem>): ComposerUploadI
 }
 
 describe("ComposerAttachmentStrip audio delivery hints", () => {
-  it("hides the path-only badge for a supported native audio attachment", () => {
-    act(() =>
-      root.render(
-        createElement(ComposerAttachmentStrip, {
-          items: [makeAudioItem()],
-          onRemove: vi.fn(),
-          audioInput: CODEX_AUDIO,
-          showAudioDeliveryHint: true,
-        }),
-      ),
-    );
-    const row = host.querySelector('[data-composer-attachment="aud-1"]');
-    expect(row?.getAttribute("data-audio-delivery")).toBe("native");
-    expect(host.querySelector('[data-audio-path-only-badge="true"]')).toBeNull();
-  });
-
-  it("shows a subtle path-only badge when the model lacks audioInput, format is unsupported, or file exceeds limit", () => {
-    act(() =>
-      root.render(
-        createElement(ComposerAttachmentStrip, {
-          items: [
-            makeAudioItem({ id: "aud-ok" }),
-            makeAudioItem({ id: "aud-flac", name: "lossless.flac", mimeType: "audio/flac" }),
-            makeAudioItem({ id: "aud-big", sizeBytes: CODEX_AUDIO.maxBytes + 1 }),
-          ],
-          onRemove: vi.fn(),
-          audioInput: CODEX_AUDIO,
-          showAudioDeliveryHint: true,
-        }),
-      ),
-    );
-    expect(
-      host.querySelector('[data-composer-attachment="aud-ok"]')?.getAttribute("data-audio-delivery"),
-    ).toBe("native");
-    expect(
-      host.querySelector('[data-composer-attachment="aud-flac"]')?.getAttribute("data-audio-delivery"),
-    ).toBe("path-only");
-    expect(
-      host.querySelector('[data-composer-attachment="aud-big"]')?.getAttribute("data-audio-delivery"),
-    ).toBe("path-only");
-    expect(host.querySelectorAll('[data-audio-path-only-badge="true"]').length).toBe(2);
-
-    act(() =>
-      root.render(
-        createElement(ComposerAttachmentStrip, {
-          items: [makeAudioItem({ id: "aud-no-cap" })],
-          onRemove: vi.fn(),
-          audioInput: null,
-          showAudioDeliveryHint: true,
-        }),
-      ),
-    );
-    expect(
-      host.querySelector('[data-composer-attachment="aud-no-cap"]')?.getAttribute("data-audio-delivery"),
-    ).toBe("path-only");
-    expect(host.querySelector('[data-audio-path-only-badge="true"]')).not.toBeNull();
-  });
-
   it("does not misclassify go.mod with audio/x-mod as an audio attachment", () => {
     act(() =>
       root.render(

@@ -1,12 +1,7 @@
-//! Windows side of the zero-prompt `@` picker listing, installed apps: the Start Menu
-//! shortcuts (`.lnk`) that point at an `.exe`.
-//!
-//! IDs follow goat-cu's Windows driver (`platform-windows/src/win32/installed_apps.rs` at the
-//! pinned commit): a Start Menu app's id is its resolved `.exe` path, which the driver's
-//! `launch_app` runs through ShellExecuteEx, so an entry picked here is what `screen.app()`
-//! launches. The driver resolves shortcuts through COM (`IShellLinkW`); this reads the same
-//! fields straight from the file ([MS-SHLLINK]) so the listing needs no COM apartment and no
-//! process. Packaged (UWP) apps are not listed: finding them needs WinRT's PackageManager.
+//! Read Start Menu `.lnk` targets directly ([MS-SHLLINK]) without COM or a subprocess. The
+//! resolved `.exe` path matches the pinned driver's `IShellLinkW` ID
+//! (`platform-windows/src/win32/installed_apps.rs`) and `ShellExecuteEx` launch target. Omit
+//! packaged UWP apps, which require WinRT PackageManager.
 
 use std::collections::HashSet;
 use std::fs;

@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::{Call, ContentsInput, DiffInput, Optional, V1Provider, V1Result, diff_paths, timeline};
+use super::super::shared::patch_paths::parse_diff_file_paths_filled;
+use super::{Call, ContentsInput, DiffInput, Optional, V1Provider, V1Result, timeline};
 use crate::forge::ForgeError;
 
 /// Locate the exact old/new path pair in this pull request before fetching its contents.
@@ -70,13 +71,12 @@ pub(crate) async fn contents<P: V1Provider>(
                 .get("patch")
                 .and_then(Value::as_str)
                 .ok_or(ForgeError::Transport)?;
-            let matched = diff_paths::parse_diff_file_paths(patch)
-                .into_iter()
-                .any(|(old, new)| {
-                    let old_path = old.as_deref().or(new.as_deref()).unwrap_or("");
-                    let new_path = new.as_deref().or(old.as_deref()).unwrap_or("");
-                    old_path == input.old_path && new_path == input.new_path
-                });
+            let matched =
+                parse_diff_file_paths_filled(patch)
+                    .into_iter()
+                    .any(|(old_path, new_path)| {
+                        old_path == input.old_path && new_path == input.new_path
+                    });
             (
                 matched,
                 page.get("nextCursor")

@@ -13,10 +13,11 @@ const RULES = [
   "no-raw-host-wire-bypass",
   "no-unregistered-mcp-tool",
   "no-hermes-unsupported-apis",
+  "no-ambiguous-react-keys",
 ];
 
 describe("@goat2/oxlint-plugin", () => {
-  it("is named goat2 and exports exactly the seven rules", () => {
+  it("is named goat2 and exports exactly the eight rules", () => {
     assert.equal(plugin.meta?.name, "goat2");
     assert.deepEqual(Object.keys(plugin.rules).sort(), [...RULES].sort());
   });

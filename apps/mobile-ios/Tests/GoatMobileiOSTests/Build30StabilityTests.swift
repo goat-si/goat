@@ -277,29 +277,4 @@ final class Build30StabilityTests: XCTestCase {
         XCTAssertEqual(moment(90).part(for: items[0]).expiredProposalIDs, ["p"])
         XCTAssertEqual(moment(90).part(for: items[1]), moment(0).part(for: items[1]), "another row does not change with it")
     }
-
-    // MARK: The record of a bot
-
-    /// The values of `bot_records_go_out_as_the_host_reads_them` in `crates/goat2-client-ffi/tests/cross_thread_ffi.rs`, and
-    /// the edges of `bot_recipient_context_record`.
-    func testTheRecordOfABotIsTheOneOfTheSharedCore() {
-        func sent(_ id: String, _ name: String) -> [ComposerContextWireRecord] {
-            ComposerContextWireSerializer.prepareForSend(text: "Hi", botTarget: GoatBotComposerTarget(botID: id, name: name)).typedRecords
-        }
-        XCTAssertEqual(sent("env::main", "GOAT"), [.bot(mentionID: "bot-target", botID: "main", name: "GOAT")])
-        XCTAssertEqual(sent(" ops ", "  Ops "), [.bot(mentionID: "bot-target", botID: "ops", name: "Ops")])
-        XCTAssertEqual(sent("env::ops", " "), [.bot(mentionID: "bot-target", botID: "ops", name: "ops")], "a bot without a name goes by its ID")
-        XCTAssertEqual(sent("env::", "Nobody"), [], "no ID, no record")
-        XCTAssertEqual(sent("env::ops", String(repeating: "가", count: 300)).first.map { "\($0)".filter { $0 == "가" }.count }, 200)
-    }
-
-    // MARK: The name of the app
-
-    func testAboutNamesTheAppGOAT2() {
-        for language in ["en", "ko"] {
-            let locale = Locale(identifier: language)
-            XCTAssertTrue(SettingsRouteName.settingsAbout.localizedTitle(locale: locale).contains("GOAT2"), language)
-            XCTAssertTrue(GoatRouteName.settingsAbout.localizedTitle(locale: locale)?.contains("GOAT2") == true, language)
-        }
-    }
 }

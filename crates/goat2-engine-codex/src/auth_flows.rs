@@ -84,13 +84,6 @@ fn flow_id() -> String {
     )
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 impl AuthFlows {
     /// Credential rejection tracker shared with sessions for this factory.
     pub fn rejections(&self) -> &Arc<Rejections> {
@@ -153,7 +146,8 @@ impl AuthFlows {
         }
         // v1 providerAuthFlow timeoutMs (300 s by default).
         let deadline = Instant::now() + options.auth_timeout;
-        let expires_at = format_rfc3339_ms(now_ms() + options.auth_timeout.as_millis() as i64);
+        let expires_at =
+            format_rfc3339_ms(goat2_engine_api::now_ms() + options.auth_timeout.as_millis() as i64);
         let (stop, mut stopped) = oneshot::channel();
         let group = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let (key, key_rx) = if method == METHOD_API_KEY {
@@ -208,10 +202,9 @@ impl AuthFlows {
                         None,
                     )
                 };
-                // The task owns the process from the moment it exists: every way out below ends
-                // the process group (and waits for it) before the flow is released. Stopped: the
-                // canceller already sent the terminal state and waits for this task.
-                // An API key: the person enters it first; Codex starts only once it is here.
+                // Reap the process group before releasing the flow on every exit. A canceller
+                // already sent the terminal state and waits here. For API keys, start Codex only
+                // after receiving the key.
                 let key = match key_rx {
                     None => None,
                     Some(key_rx) => {
@@ -337,10 +330,8 @@ impl AuthFlows {
         Ok(cancelled)
     }
 
-    /// v1 `providerAuthFlow.respond` for the API-key interaction: the key goes to the waiting flow
-    /// (which saves it through Codex in the instance's home) and the answer is the verifying
-    /// state; a wrong flow, interaction or empty key is refused and the flow keeps waiting. The key
-    /// is never put in a state, an error or a log.
+    /// Send a nonempty key only to the matching flow and interaction. Invalid replies leave it
+    /// waiting. Never include the key in state, errors or logs.
     pub async fn respond(
         &self,
         target: &ProviderTarget,
@@ -389,11 +380,8 @@ impl AuthFlows {
         Ok(verifying)
     }
 
-    /// v1 `providerAuthFlow.complete` (CodexChatGptAuth.ts `codexCallbackUrl`): the address the
-    /// browser was sent back to after a ChatGPT browser sign-in goes, once, to Codex's own login
-    /// server for the running flow (`auth_callback`); the answer is the verifying state, and the
-    /// flow ends as it does when the browser reaches Codex itself. An address of another sign-in
-    /// is refused and the flow keeps waiting. The address carries the sign-in code: never logged.
+    /// Relay the matching browser callback to Codex once and return the verifying state. Other
+    /// sign-ins leave the flow waiting. Never log the address because it contains the sign-in code.
     pub async fn complete(
         &self,
         options: &CodexEngineOptions,
@@ -521,12 +509,8 @@ impl AuthFlows {
         Ok(state(&instance, phase, None, None, message, None))
     }
 
-    /// Asks Codex to proactively refresh the instance's ChatGPT OAuth token via
-    /// `account/read { refreshToken: true }` (respecting GOAT 2's invariant that Codex owns
-    /// `auth.json` and GOAT 2 never holds OpenAI tokens). Codex `0.174+` also runs its own
-    /// built-in 5-minute pre-expiry window in managed auth mode; this delegates through Codex's
-    /// RPC layer so host-driven proactive checks stay non-competing with Codex's token store.
-    /// Serialized with sign-in/logout on the same instance home and fenced with
+    /// Ask Codex to refresh via `account/read { refreshToken: true }` so it retains sole ownership
+    /// of tokens and `auth.json`. Serialize with sign-in and logout in this home under
     /// [Rejections::begin_change].
     pub async fn refresh_account(
         &self,
@@ -536,10 +520,9 @@ impl AuthFlows {
         self.refresh_account_with(options, target, None).await
     }
 
-    /// The provider probe's check of a sign-in a refused turn marked: Codex refreshes it
-    /// ([Self::refresh_account]); a confirmed refresh clears the mark only through
-    /// [CredentialChange::finish_confirmed_since], so a turn result or another credential change
-    /// after the check began wins. Returns whether the instance is clear now.
+    /// Confirm a refused sign-in via [Self::refresh_account].
+    /// [CredentialChange::finish_confirmed_since] gives newer turns and credential changes priority.
+    /// Return whether the instance is clear.
     pub async fn confirm_sign_in(
         &self,
         options: &CodexEngineOptions,
@@ -625,10 +608,9 @@ impl AuthFlows {
         result
     }
 
-    /// Proactive pre-expiry refresh gate (`#49277` parity): skips Codex when the token is still
-    /// outside the pre-expiry skew window, runs [Self::refresh_account] inside the skew window,
-    /// and keeps returning an unexpired session on transient failures until the next
-    /// [TOKEN_REFRESH_INTERVAL] tick (failing closed once expired or on permanent auth errors).
+    /// Call [Self::refresh_account] only inside the skew window. Retry transient failures at the
+    /// next [TOKEN_REFRESH_INTERVAL] while the session remains valid. Fail closed on expiry or
+    /// permanent errors.
     pub async fn ensure_fresh_account<F>(
         &self,
         options: &CodexEngineOptions,

@@ -16,526 +16,24 @@
 //! 5. Screen tool (`goat_screen_run`, `goat_call -> screen.run`) and Code Mode (`goat_run`)
 //!    masking stay untouched.
 
-use std::collections::HashSet;
-use std::sync::LazyLock;
+mod command;
+mod paths;
 
-use goat2_contracts::{ApprovalDecision, ApprovalOption, ProviderRequestKind};
-use regex::Regex;
+use goat2_contracts::{ApprovalOption, ProviderRequestKind};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::approval_identity::{RecordedApprovalSnapshot, ToolIdentity};
-use crate::policy::{ChangedPaths, changed_paths_of_tool_call};
 use crate::tool_redaction::ToolRedaction;
 use crate::wire::text_field;
 
-/// Antigravity's head-truncation sentinel (`antigravity_protocol::COMMAND_LINE_TRUNCATED`).
-const COMMAND_LINE_TRUNCATED_MARKER: &str = "[Command truncated]";
-/// Antigravity's tail-truncation sentinel (`antigravity_protocol::TOOL_TEXT_TRUNCATED`).
-const EARLIER_OUTPUT_TRUNCATED_MARKER: &str = "[Earlier output truncated]";
-
-const COMMAND_KEYS: &[&str] = &[
-    "command",
-    "cmd",
-    "CommandLine",
-    "command_line",
-    "commandLine",
-    "argv",
-];
-
-const SINGLE_PATH_KEYS: &[&str] = &[
-    "path",
-    "Path",
-    "filePath",
-    "file_path",
-    "TargetFile",
-    "target_file",
-    "targetFile",
-    "filename",
-    "fileName",
-    "absolute_path",
-    "absolutePath",
-];
-
-const ARRAY_PATH_KEYS: &[&str] = &["paths", "files"];
-
-const MOVE_SOURCE_KEYS: &[&str] = &[
-    "oldPath",
-    "old_path",
-    "source",
-    "src",
-    "from",
-    "sourcePath",
-    "source_path",
-];
-
-const MOVE_DEST_KEYS: &[&str] = &[
-    "newPath",
-    "new_path",
-    "destination",
-    "dest",
-    "dst",
-    "to",
-    "destinationPath",
-    "destination_path",
-    "targetPath",
-    "target_path",
-];
-
-/// Constant-size command fingerprint (`(byte_len, sha256)`) used by `CallRecords` and
-/// `PendingCommand` to detect command contradictions and TOCTOU mutations without retaining
-/// unbounded command strings in memory.
-pub(crate) type CommandDigest = (usize, [u8; 32]);
-
-pub(crate) fn command_digest(command: &str) -> CommandDigest {
-    let mut hasher = Sha256::new();
-    hasher.update(command.as_bytes());
-    let digest: [u8; 32] = hasher.finalize().into();
-    (command.len(), digest)
-}
-
-/// Result of inspecting a single `rawInput` JSON value for shell command fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CommandExtraction {
-    /// No non-null command field was present (or only blank string).
-    Absent,
-    /// All present command fields agreed on one full command string.
-    Extracted(String),
-    /// A present command or `args` field had an invalid/unsupported type.
-    Malformed(&'static str),
-    /// Two or more present command keys disagreed on the command to execute.
-    Conflict(&'static str),
-}
-
-fn format_argv_part(part: &str) -> String {
-    if part.is_empty() {
-        return "''".to_owned();
-    }
-    if part.chars().any(char::is_whitespace) {
-        let escaped = part.replace('\'', "'\\''");
-        format!("'{escaped}'")
-    } else {
-        part.to_owned()
-    }
-}
-
-fn format_argv(parts: &[Value]) -> Option<String> {
-    if parts.is_empty() {
-        return None;
-    }
-    let mut rendered = Vec::with_capacity(parts.len());
-    for entry in parts {
-        let s = entry.as_str()?;
-        rendered.push(format_argv_part(s));
-    }
-    let joined = rendered.join(" ");
-    (!joined.trim().is_empty()).then_some(joined)
-}
-
-/// Extract a shell command from one `rawInput` JSON object, inspecting **every** command key
-/// present so alias contradictions (`{"command": "echo safe", "CommandLine": "rm -rf /"}`) and
-/// malformed `"args"` fields can never be silently ignored.
-pub(crate) fn extract_command_from_input(input: &Value) -> CommandExtraction {
-    let Some(map) = input.as_object() else {
-        return CommandExtraction::Absent;
-    };
-    let mut present_keys: Vec<(&str, String)> = Vec::new();
-    let mut has_string_cmd_key = false;
-    let mut has_non_string_args_host = false;
-
-    for &key in COMMAND_KEYS {
-        let Some(value) = map.get(key) else {
-            continue;
-        };
-        if value.is_null() {
-            continue;
-        }
-        let allows_array = matches!(key, "command" | "cmd" | "argv");
-        let allows_string = key != "argv";
-        match value {
-            Value::String(s) if allows_string => {
-                let trimmed = s.trim();
-                if !trimmed.is_empty() {
-                    if matches!(key, "command" | "cmd") {
-                        has_string_cmd_key = true;
-                    } else {
-                        has_non_string_args_host = true;
-                    }
-                    present_keys.push((key, trimmed.to_owned()));
-                }
-            }
-            Value::Array(items) if allows_array => {
-                let Some(joined) = format_argv(items) else {
-                    return CommandExtraction::Malformed(
-                        "command argument array is empty or contains non-string entries",
-                    );
-                };
-                has_non_string_args_host = true;
-                present_keys.push((key, joined));
-            }
-            _ => {
-                return CommandExtraction::Malformed(
-                    "command field has an unsupported non-string type",
-                );
-            }
-        }
-    }
-
-    if present_keys.is_empty() {
-        return CommandExtraction::Absent;
-    }
-
-    // Check companion `args` field when any command key is present.
-    let mut appended_args: Option<String> = None;
-    if let Some(args_val) = map.get("args")
-        && !args_val.is_null()
-    {
-        if !has_string_cmd_key || has_non_string_args_host {
-            return CommandExtraction::Malformed(
-                "ambiguous args field paired with non-string or multi-key command",
-            );
-        }
-        let Some(items) = args_val.as_array() else {
-            return CommandExtraction::Malformed("args field alongside command is not an array");
-        };
-        if !items.is_empty() {
-            let Some(formatted) = format_argv(items) else {
-                return CommandExtraction::Malformed("args array contains non-string entries");
-            };
-            appended_args = Some(formatted);
-        }
-    }
-
-    let mut canonical: Option<String> = None;
-    for (_, mut cmd) in present_keys {
-        if let Some(ref extra) = appended_args {
-            cmd = format!("{cmd} {extra}");
-        }
-        match &canonical {
-            None => canonical = Some(cmd),
-            Some(prev) if *prev == cmd => {}
-            Some(_) => {
-                return CommandExtraction::Conflict(
-                    "the tool call's input names conflicting commands",
-                );
-            }
-        }
-    }
-
-    match canonical {
-        Some(cmd) => CommandExtraction::Extracted(cmd),
-        None => CommandExtraction::Absent,
-    }
-}
-
-/// True when `input` contains any non-null shell command key (even if malformed or conflicting).
-pub(crate) fn has_any_command_key(input: &Value) -> bool {
-    let Some(map) = input.as_object() else {
-        return false;
-    };
-    COMMAND_KEYS
-        .iter()
-        .any(|key| map.get(*key).is_some_and(|v| !v.is_null()))
-}
-
-/// Canonical log omission marker regex (`goat2-thread-store/src/blob/fit.rs:436`) matched against
-/// `.trim()`med text so mobile iOS/Android `.trim()` calls never break detection (Design P1/P2-1).
-static CANONICAL_OMISSION_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\n… \[\d+ bytes left out\] …\n").expect("valid canonical omission marker regex")
-});
-
-fn has_canonical_omission_marker(text: &str) -> bool {
-    CANONICAL_OMISSION_MARKER_RE.is_match(text.trim())
-}
-
-fn contains_truncation_marker(text: &str) -> bool {
-    text.contains(COMMAND_LINE_TRUNCATED_MARKER)
-        || text.contains(EARLIER_OUTPUT_TRUNCATED_MARKER)
-        || has_canonical_omission_marker(text)
-}
-
-/// Ensure any already-truncated command carries the canonical log omission marker
-/// (`\n… [N bytes left out] …\n`, matching `goat2-thread-store/src/blob/fit.rs`) bounded on both
-/// sides by non-whitespace text so mobile `.trim()` never strips the enclosing `\n` (Design P1).
-/// Never truncates `redacted_cmd`, and never trusts a loose substring inside command text when an
-/// explicit truncation sentinel is present (Design P2-1).
-fn with_canonical_omission_marker(
-    redacted_cmd: String,
-    raw_cmd: &str,
-    original_byte_len: Option<usize>,
-) -> String {
-    let tail_sentinel = format!("\n\n{COMMAND_LINE_TRUNCATED_MARKER}");
-    let head_sentinel = format!("{EARLIER_OUTPUT_TRUNCATED_MARKER}\n\n");
-    if let Some(body) = redacted_cmd.strip_suffix(&tail_sentinel) {
-        let kept_raw = raw_cmd.strip_suffix(&tail_sentinel).unwrap_or(raw_cmd);
-        let omitted = original_byte_len
-            .map(|orig| orig.saturating_sub(kept_raw.len()))
-            .unwrap_or(0);
-        if body.trim().is_empty() {
-            return format!(
-                "{COMMAND_LINE_TRUNCATED_MARKER}\n… [{omitted} bytes left out] …\n{COMMAND_LINE_TRUNCATED_MARKER}"
-            );
-        }
-        return format!("{body}\n… [{omitted} bytes left out] …\n{COMMAND_LINE_TRUNCATED_MARKER}");
-    }
-    if let Some(body) = redacted_cmd.strip_prefix(&head_sentinel) {
-        let kept_raw = raw_cmd.strip_prefix(&head_sentinel).unwrap_or(raw_cmd);
-        let omitted = original_byte_len
-            .map(|orig| orig.saturating_sub(kept_raw.len()))
-            .unwrap_or(0);
-        if body.trim().is_empty() {
-            return format!(
-                "{EARLIER_OUTPUT_TRUNCATED_MARKER}\n… [{omitted} bytes left out] …\n{EARLIER_OUTPUT_TRUNCATED_MARKER}"
-            );
-        }
-        return format!(
-            "{EARLIER_OUTPUT_TRUNCATED_MARKER}\n… [{omitted} bytes left out] …\n{body}"
-        );
-    }
-    if has_canonical_omission_marker(&redacted_cmd) {
-        return redacted_cmd;
-    }
-    let omitted = original_byte_len
-        .map(|orig| orig.saturating_sub(raw_cmd.len()))
-        .unwrap_or(0);
-    format!("{redacted_cmd}\n… [{omitted} bytes left out] …\n{COMMAND_LINE_TRUNCATED_MARKER}")
-}
-
-fn strip_session_and_always_options(options: &mut Vec<ApprovalOption>) {
-    options.retain(|opt| {
-        !matches!(
-            opt.decision,
-            ApprovalDecision::AcceptForSession | ApprovalDecision::AcceptAlways
-        )
-    });
-}
-
-#[derive(Default)]
-struct ExtractedPaths {
-    entries: Vec<String>,
-    seen: HashSet<String>,
-    covered_endpoints: HashSet<String>,
-    has_unknown: bool,
-}
-
-impl ExtractedPaths {
-    fn push_single(&mut self, path: &str) {
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
-            self.has_unknown = true;
-            return;
-        }
-        if self.covered_endpoints.contains(trimmed) {
-            return;
-        }
-        if self.seen.insert(trimmed.to_owned()) {
-            self.entries.push(trimmed.to_owned());
-        }
-    }
-
-    fn push_move(&mut self, old: &str, new: &str) {
-        let old = old.trim();
-        let new = new.trim();
-        if old.is_empty() || new.is_empty() {
-            self.has_unknown = true;
-            return;
-        }
-        let pair = format!("{old} -> {new}");
-        self.covered_endpoints.insert(old.to_owned());
-        self.covered_endpoints.insert(new.to_owned());
-        // Drop standalone entries for endpoints now represented by the move pair.
-        self.entries.retain(|e| e != old && e != new);
-        if self.seen.insert(pair.clone()) {
-            self.entries.push(pair);
-        }
-    }
-
-    fn collect_locations(&mut self, locations: Option<&Value>) {
-        let Some(locations) = locations else {
-            return;
-        };
-        if locations.is_null() {
-            return;
-        }
-        let Some(list) = locations.as_array() else {
-            self.has_unknown = true;
-            return;
-        };
-        for loc in list {
-            match loc.get("path") {
-                Some(Value::String(p)) if !p.trim().is_empty() => self.push_single(p),
-                _ => self.has_unknown = true,
-            }
-        }
-    }
-
-    fn collect_content(&mut self, content: Option<&Value>) {
-        let Some(content) = content else {
-            return;
-        };
-        if content.is_null() {
-            return;
-        }
-        let Some(list) = content.as_array() else {
-            self.has_unknown = true;
-            return;
-        };
-        for entry in list {
-            let entry_type = entry.get("type").and_then(Value::as_str);
-            if matches!(entry_type, Some("content" | "terminal")) {
-                continue;
-            }
-            if entry_type != Some("diff") {
-                self.has_unknown = true;
-                continue;
-            }
-            let has_changes = entry.get("changes").is_some_and(|v| !v.is_null());
-            // Read BOTH `entry.path` AND `changes[*]` (matching policy.rs:117-121).
-            if let Some(p_val) = entry.get("path").filter(|v| !v.is_null()) {
-                match p_val.as_str() {
-                    Some(p) if !p.trim().is_empty() => self.push_single(p),
-                    _ => self.has_unknown = true,
-                }
-            } else if !has_changes {
-                self.has_unknown = true;
-            }
-            if let Some(changes_val) = entry.get("changes").filter(|v| !v.is_null()) {
-                let Some(changes) = changes_val.as_array() else {
-                    self.has_unknown = true;
-                    continue;
-                };
-                for change in changes {
-                    match change.get("operation").and_then(Value::as_str) {
-                        Some("move") => {
-                            match (
-                                change.get("oldPath").and_then(Value::as_str),
-                                change.get("path").and_then(Value::as_str),
-                            ) {
-                                (Some(old), Some(new))
-                                    if !old.trim().is_empty() && !new.trim().is_empty() =>
-                                {
-                                    self.push_move(old, new);
-                                }
-                                _ => self.has_unknown = true,
-                            }
-                        }
-                        Some("add" | "delete" | "modify" | "copy") => {
-                            match change.get("path").and_then(Value::as_str) {
-                                Some(p) if !p.trim().is_empty() => self.push_single(p),
-                                _ => self.has_unknown = true,
-                            }
-                        }
-                        _ => self.has_unknown = true,
-                    }
-                }
-            }
-        }
-    }
-
-    fn collect_raw_input(&mut self, input: Option<&Value>) {
-        self.collect_raw_input_object(input, true);
-    }
-
-    fn collect_raw_input_object(&mut self, input: Option<&Value>, allow_nested: bool) {
-        let Some(map) = input.and_then(Value::as_object) else {
-            return;
-        };
-        let mut move_src: Option<&str> = None;
-        for &k in MOVE_SOURCE_KEYS {
-            if let Some(v) = map.get(k).filter(|v| !v.is_null()) {
-                match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(s) => {
-                        if move_src.is_none() {
-                            move_src = Some(s);
-                        } else if move_src != Some(s) {
-                            self.push_single(s);
-                        }
-                    }
-                    None => self.has_unknown = true,
-                }
-            }
-        }
-        let mut move_dst: Option<&str> = None;
-        for &k in MOVE_DEST_KEYS {
-            if let Some(v) = map.get(k).filter(|v| !v.is_null()) {
-                match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(s) => {
-                        if move_dst.is_none() {
-                            move_dst = Some(s);
-                        } else if move_dst != Some(s) {
-                            self.push_single(s);
-                        }
-                    }
-                    None => self.has_unknown = true,
-                }
-            }
-        }
-        match (move_src, move_dst) {
-            (Some(src), Some(dst)) => self.push_move(src, dst),
-            (Some(src), None) => self.push_single(src),
-            (None, Some(dst)) => self.push_single(dst),
-            (None, None) => {}
-        }
-
-        for &k in SINGLE_PATH_KEYS {
-            if let Some(v) = map.get(k).filter(|v| !v.is_null()) {
-                match v {
-                    Value::String(s) if !s.trim().is_empty() => self.push_single(s),
-                    Value::Array(items) if !items.is_empty() => {
-                        for item in items {
-                            match item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                                Some(s) => self.push_single(s),
-                                None => self.has_unknown = true,
-                            }
-                        }
-                    }
-                    _ => self.has_unknown = true,
-                }
-            }
-        }
-
-        for &k in ARRAY_PATH_KEYS {
-            if let Some(v) = map.get(k).filter(|v| !v.is_null()) {
-                match v {
-                    Value::Array(items) if !items.is_empty() => {
-                        for item in items {
-                            match item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                                Some(s) => self.push_single(s),
-                                None => self.has_unknown = true,
-                            }
-                        }
-                    }
-                    Value::String(s) if !s.trim().is_empty() => self.push_single(s),
-                    _ => self.has_unknown = true,
-                }
-            }
-        }
-
-        // Also inspect nested MCP argument objects (e.g. `arguments`, `Arguments`, `args`,
-        // `tool_input`) one level deep so MCP file-change approvals expose real target paths.
-        if allow_nested {
-            for key in ["arguments", "Arguments", "args", "tool_input"] {
-                if let Some(nested) = map.get(key).filter(|v| v.is_object()) {
-                    self.collect_raw_input_object(Some(nested), false);
-                }
-            }
-        }
-    }
-
-    fn merge_changed_paths(&mut self, changed: Option<&ChangedPaths>) {
-        match changed {
-            Some(ChangedPaths::Known(paths)) => {
-                for p in paths {
-                    self.push_single(p);
-                }
-            }
-            Some(ChangedPaths::Unknown) => {
-                self.has_unknown = true;
-            }
-            None => {}
-        }
-    }
-}
+pub(crate) use command::{
+    CommandDigest, CommandExtraction, command_digest, extract_command_from_input,
+    has_any_command_key,
+};
+use command::{
+    contains_truncation_marker, strip_session_and_always_options, with_canonical_omission_marker,
+};
+use paths::{ExtractedPaths, collect_all_paths};
 
 fn is_generic_command_title(title: &str) -> bool {
     let key = title.trim().to_ascii_lowercase();
@@ -613,6 +111,24 @@ fn join_reason(parts: Vec<String>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" — "))
 }
 
+fn push_redacted_target_paths(
+    reason_parts: &mut Vec<String>,
+    extra_paths: &ExtractedPaths,
+    redaction: &ToolRedaction,
+) {
+    if !extra_paths.entries.is_empty() {
+        let redacted_paths: Vec<String> = extra_paths
+            .entries
+            .iter()
+            .map(|p| redaction.scrub_output_text(p))
+            .collect();
+        push_unique(
+            reason_parts,
+            format!("Target paths: {}", redacted_paths.join(", ")),
+        );
+    }
+}
+
 fn redact_options(options: Vec<ApprovalOption>, redaction: &ToolRedaction) -> Vec<ApprovalOption> {
     options
         .into_iter()
@@ -664,6 +180,26 @@ pub(crate) struct ApprovalPresentation {
 }
 
 impl ApprovalPresentation {
+    fn simple(
+        request_kind: ProviderRequestKind,
+        prompt: String,
+        reason: Option<String>,
+        options: Vec<ApprovalOption>,
+    ) -> Self {
+        Self {
+            request_kind,
+            summary: prompt.clone(),
+            prompt,
+            reason,
+            options,
+            suppress_session: false,
+            track_command_toctou: false,
+            expected_command_digest: None,
+            was_dropped_for_size: false,
+            opened_mutation_seq: 0,
+        }
+    }
+
     /// Say what an agent's own computer use does, and `beside_goat` that GOAT controls the desktop too. That
     /// warning belongs to every such call, so it cannot be approved for the session.
     pub(crate) fn name_computer_call(
@@ -698,6 +234,276 @@ pub(crate) enum ApprovalBuild {
     Refused(&'static str),
 }
 
+struct CommandApprovalCtx<'a> {
+    input: &'a ApprovalInput<'a>,
+    perm_cmd: CommandExtraction,
+    recorded_cmd: CommandExtraction,
+    tracked_cmd: CommandExtraction,
+    identity_label: Option<String>,
+    raw_agent_title: Option<&'a str>,
+    raw_description: Option<&'a str>,
+    options: Vec<ApprovalOption>,
+    recorded_intra_conflict: bool,
+    recorded_latest_malformed: bool,
+    recorded_dropped_for_size: bool,
+    recorded_latest_digest: Option<CommandDigest>,
+    opened_mutation_seq: u64,
+}
+
+fn build_command_approval(ctx: CommandApprovalCtx<'_>) -> ApprovalBuild {
+    let CommandApprovalCtx {
+        input,
+        perm_cmd,
+        recorded_cmd,
+        tracked_cmd,
+        identity_label,
+        raw_agent_title,
+        raw_description,
+        options,
+        recorded_intra_conflict,
+        recorded_latest_malformed,
+        recorded_dropped_for_size,
+        recorded_latest_digest,
+        opened_mutation_seq,
+    } = ctx;
+    let redaction = input.redaction;
+
+    // Pre-display contradiction checks (P1-2 + Design P2-2: allow pre-approval incremental
+    // updates, but refuse intra-payload alias conflicts and any permission payload that
+    // contradicts the latest recorded command or latest malformed command update).
+    if recorded_intra_conflict
+        || matches!(perm_cmd, CommandExtraction::Conflict(_))
+        || matches!(recorded_cmd, CommandExtraction::Conflict(_))
+    {
+        return ApprovalBuild::Refused(
+            "the tool call's updates or input name conflicting commands",
+        );
+    }
+    if let CommandExtraction::Extracted(ref p_cmd) = perm_cmd {
+        if recorded_latest_malformed {
+            return ApprovalBuild::Refused(
+                "the approval request and the tool call name different commands",
+            );
+        }
+        let p_digest = command_digest(p_cmd);
+        if let Some(latest_digest) = recorded_latest_digest
+            && latest_digest != p_digest
+        {
+            return ApprovalBuild::Refused(
+                "the approval request and the tool call name different commands",
+            );
+        }
+        if let CommandExtraction::Extracted(ref r_cmd) = recorded_cmd
+            && r_cmd != p_cmd
+        {
+            return ApprovalBuild::Refused(
+                "the approval request and the tool call name different commands",
+            );
+        }
+    }
+
+    // Also collect any file paths present alongside a contradictory-kind command (P1-3).
+    let extra_paths = collect_all_paths(
+        input.tool_call,
+        input.recorded,
+        input.tracked_tool,
+        input.unread,
+    );
+
+    // Resolve command source in priority order: permission -> CallRecords -> tracked_tool,
+    // failing closed on malformed or missing commands (P1-2).
+    let resolved: Result<(String, bool), &'static str> = match perm_cmd {
+        CommandExtraction::Extracted(cmd) => Ok((cmd, false)),
+        CommandExtraction::Malformed(why) => Err(why),
+        CommandExtraction::Absent => match recorded_cmd {
+            CommandExtraction::Extracted(cmd) => Ok((cmd, false)),
+            CommandExtraction::Malformed(why) => Err(why),
+            CommandExtraction::Absent | CommandExtraction::Conflict(_) => {
+                if recorded_latest_malformed {
+                    Err("command field in prior tool update was malformed")
+                } else {
+                    match tracked_cmd {
+                        CommandExtraction::Extracted(cmd) => Ok((cmd, true)),
+                        CommandExtraction::Malformed(why) => Err(why),
+                        CommandExtraction::Absent | CommandExtraction::Conflict(_) => {
+                            if recorded_dropped_for_size {
+                                Err(
+                                    "full command exceeded upstream input size limit and was unavailable",
+                                )
+                            } else {
+                                Err("agent did not provide the full command")
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        CommandExtraction::Conflict(_) => unreachable!(),
+    };
+
+    let (raw_cmd, used_tracked_fallback) = match resolved {
+        Ok(pair) => pair,
+        Err(why) => {
+            return build_unavailable_command(UnavailableCommandCtx {
+                why,
+                identity_label,
+                raw_agent_title,
+                raw_description,
+                extra_paths: &extra_paths,
+                options,
+                redaction,
+                expected_command_digest: recorded_latest_digest,
+                was_dropped_for_size: recorded_dropped_for_size,
+                opened_mutation_seq,
+            });
+        }
+    };
+
+    // P1-4 + P2 note 2: detect truncation markers OR `dropped_for_size` fallback.
+    let truncated = contains_truncation_marker(&raw_cmd)
+        || (used_tracked_fallback && recorded_dropped_for_size);
+
+    // Digest for TOCTOU re-verification on accept (P2 note 1): prefer recorded digest when
+    // already present so a truncated fallback doesn't falsely mismatch on accept.
+    let expected_digest = recorded_latest_digest.or_else(|| Some(command_digest(&raw_cmd)));
+
+    // Redact FIRST before populating prompt, summary, and reason.
+    // Never truncate `prompt` at the ACP engine stage; if the command was already truncated
+    // upstream, include the canonical log omission marker (`\n… [N bytes left out] …\n`)
+    // bounded by non-whitespace sentinels so mobile `.trim()` preserves it (Design P1/P2-1).
+    let mut redacted_cmd = redaction.scrub_output_text(&raw_cmd);
+    let mut options = options;
+    if truncated {
+        redacted_cmd = with_canonical_omission_marker(
+            redacted_cmd,
+            &raw_cmd,
+            recorded_latest_digest.map(|(len, _)| len),
+        );
+        // Design P2-3: disallow session/always grants when the full command is truncated.
+        strip_session_and_always_options(&mut options);
+    }
+    let mut reason_parts: Vec<String> = Vec::new();
+    if truncated {
+        push_unique(
+            &mut reason_parts,
+            "Full command was truncated before approval; verify carefully before approving."
+                .to_owned(),
+        );
+    }
+    if let Some(id_label) = identity_label {
+        push_unique(&mut reason_parts, id_label);
+    }
+    if let Some(raw_title) = raw_agent_title
+        && !is_generic_command_title(raw_title)
+        && !title_repeats_command(raw_title, &raw_cmd)
+    {
+        push_unique(&mut reason_parts, redaction.scrub_output_text(raw_title));
+    }
+    if let Some(desc) = raw_description
+        && !title_repeats_command(desc, &raw_cmd)
+    {
+        push_unique(&mut reason_parts, redaction.scrub_output_text(desc));
+    }
+    push_redacted_target_paths(&mut reason_parts, &extra_paths, redaction);
+
+    ApprovalBuild::Ready(ApprovalPresentation {
+        request_kind: ProviderRequestKind::Command,
+        summary: redacted_cmd.clone(),
+        prompt: redacted_cmd,
+        reason: join_reason(reason_parts),
+        options,
+        suppress_session: truncated,
+        track_command_toctou: true,
+        expected_command_digest: expected_digest,
+        was_dropped_for_size: recorded_dropped_for_size,
+        opened_mutation_seq,
+    })
+}
+
+fn build_file_approval(
+    input: &ApprovalInput<'_>,
+    request_kind: ProviderRequestKind,
+    verb: &str,
+    identity_label: Option<String>,
+    raw_agent_title: Option<&str>,
+    raw_description: Option<&str>,
+    options: Vec<ApprovalOption>,
+) -> ApprovalBuild {
+    let redaction = input.redaction;
+    let extracted = collect_all_paths(
+        input.tool_call,
+        input.recorded,
+        input.tracked_tool,
+        input.unread,
+    );
+    let fallback_title =
+        raw_agent_title.or_else(|| input.tracked_tool.and_then(|t| t.title.as_deref()));
+
+    if extracted.entries.is_empty() {
+        let prompt = format!("{verb} target path unavailable (agent did not provide target paths)");
+        let mut reason_parts: Vec<String> = Vec::new();
+        if let Some(id_label) = identity_label {
+            push_unique(&mut reason_parts, id_label);
+        }
+        let mut detail = "Target file path unavailable from agent input".to_owned();
+        if let Some(t) = fallback_title.filter(|t| !is_generic_file_title(t)) {
+            let scrubbed_t = redaction.scrub_output_text(t);
+            detail.push_str(&format!(" (agent title: \"{scrubbed_t}\")"));
+        }
+        detail.push('.');
+        push_unique(&mut reason_parts, detail);
+        if let Some(desc) = raw_description
+            && fallback_title.is_none_or(|t| t.trim() != desc.trim())
+        {
+            let scrubbed_d = redaction.scrub_output_text(desc);
+            push_unique(&mut reason_parts, format!("Description: {scrubbed_d}"));
+        }
+        return ApprovalBuild::Ready(ApprovalPresentation::simple(
+            request_kind,
+            prompt,
+            join_reason(reason_parts),
+            options,
+        ));
+    }
+
+    let redacted_paths: Vec<String> = extracted
+        .entries
+        .iter()
+        .map(|p| redaction.scrub_output_text(p))
+        .collect();
+    let prompt = format!("{verb} {}", redacted_paths.join(", "));
+    let mut reason_parts: Vec<String> = Vec::new();
+    if let Some(id_label) = identity_label {
+        push_unique(&mut reason_parts, id_label);
+    }
+    if let Some(t) = fallback_title
+        && !is_generic_file_title(t)
+    {
+        let scrubbed_t = redaction.scrub_output_text(t);
+        if scrubbed_t != prompt {
+            push_unique(&mut reason_parts, scrubbed_t);
+        }
+    }
+    if let Some(desc) = raw_description {
+        let scrubbed_d = redaction.scrub_output_text(desc);
+        if scrubbed_d != prompt {
+            push_unique(&mut reason_parts, scrubbed_d);
+        }
+    }
+    if extracted.has_unknown {
+        push_unique(
+            &mut reason_parts,
+            "Additional target paths could not be determined from agent input.".to_owned(),
+        );
+    }
+    ApprovalBuild::Ready(ApprovalPresentation::simple(
+        request_kind,
+        prompt,
+        join_reason(reason_parts),
+        options,
+    ))
+}
+
 pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalBuild {
     let redaction = input.redaction;
     let options = redact_options(input.options, redaction);
@@ -711,36 +517,23 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
 
     // Category 0: Screen tool and Code Mode masking (UNTOUCHED behavior).
     if input.screen {
-        let prompt = "Screen tool".to_owned();
-        return ApprovalBuild::Ready(ApprovalPresentation {
-            request_kind: request_kind_for(effective_kind),
-            summary: prompt.clone(),
-            prompt,
-            reason: identity_label,
+        return ApprovalBuild::Ready(ApprovalPresentation::simple(
+            request_kind_for(effective_kind),
+            "Screen tool".to_owned(),
+            identity_label,
             options,
-            suppress_session: false,
-            track_command_toctou: false,
-            expected_command_digest: None,
-            was_dropped_for_size: false,
-            opened_mutation_seq: 0,
-        });
+        ));
     }
     if input.code_run {
         let prompt = redaction
             .scrub_safe_cell_title(input.cell_title)
             .unwrap_or_else(|| "Code mode".to_owned());
-        return ApprovalBuild::Ready(ApprovalPresentation {
-            request_kind: request_kind_for(effective_kind),
-            summary: prompt.clone(),
+        return ApprovalBuild::Ready(ApprovalPresentation::simple(
+            request_kind_for(effective_kind),
             prompt,
-            reason: identity_label,
+            identity_label,
             options,
-            suppress_session: false,
-            track_command_toctou: false,
-            expected_command_digest: None,
-            was_dropped_for_size: false,
-            opened_mutation_seq: 0,
-        });
+        ));
     }
 
     let raw_permission_input = input.tool_call.get("rawInput");
@@ -785,210 +578,23 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
     // Category 2: Command approval (runs before FileChange/MCP/Permission so contradictory kind
     // cannot hide an executable command).
     if is_command_approval {
-        // Pre-display contradiction checks (P1-2 + Design P2-2: allow pre-approval incremental
-        // updates, but refuse intra-payload alias conflicts and any permission payload that
-        // contradicts the latest recorded command or latest malformed command update).
-        if recorded_intra_conflict
-            || matches!(perm_cmd, CommandExtraction::Conflict(_))
-            || matches!(recorded_cmd, CommandExtraction::Conflict(_))
-        {
-            return ApprovalBuild::Refused(
-                "the tool call's updates or input name conflicting commands",
-            );
-        }
-        if let CommandExtraction::Extracted(ref p_cmd) = perm_cmd {
-            if recorded_latest_malformed {
-                return ApprovalBuild::Refused(
-                    "the approval request and the tool call name different commands",
-                );
-            }
-            let p_digest = command_digest(p_cmd);
-            if let Some(latest_digest) = recorded_latest_digest
-                && latest_digest != p_digest
-            {
-                return ApprovalBuild::Refused(
-                    "the approval request and the tool call name different commands",
-                );
-            }
-            if let CommandExtraction::Extracted(ref r_cmd) = recorded_cmd
-                && r_cmd != p_cmd
-            {
-                return ApprovalBuild::Refused(
-                    "the approval request and the tool call name different commands",
-                );
-            }
-        }
-
-        // Also collect any file paths present alongside a contradictory-kind command (P1-3).
-        let extra_paths = collect_all_paths(
-            input.tool_call,
-            input.recorded,
-            input.tracked_tool,
-            input.unread,
-        );
-
-        // Handle malformed command input fail-closed (P1-2: malformed `args` or non-string command).
-        if let CommandExtraction::Malformed(why) = perm_cmd {
-            return build_unavailable_command(UnavailableCommandCtx {
-                why,
-                identity_label,
-                raw_agent_title: raw_agent_title.as_deref(),
-                raw_description: raw_description.as_deref(),
-                extra_paths: &extra_paths,
-                options,
-                redaction,
-                expected_command_digest: recorded_latest_digest,
-                was_dropped_for_size: recorded_dropped_for_size,
-                opened_mutation_seq,
-            });
-        }
-
-        // Resolve command source in priority order: permission -> CallRecords -> tracked_tool.
-        let (resolved_cmd, used_tracked_fallback) = match perm_cmd {
-            CommandExtraction::Extracted(cmd) => (Some(cmd), false),
-            CommandExtraction::Absent => match recorded_cmd {
-                CommandExtraction::Extracted(cmd) => (Some(cmd), false),
-                CommandExtraction::Malformed(why) => {
-                    return build_unavailable_command(UnavailableCommandCtx {
-                        why,
-                        identity_label,
-                        raw_agent_title: raw_agent_title.as_deref(),
-                        raw_description: raw_description.as_deref(),
-                        extra_paths: &extra_paths,
-                        options,
-                        redaction,
-                        expected_command_digest: recorded_latest_digest,
-                        was_dropped_for_size: recorded_dropped_for_size,
-                        opened_mutation_seq,
-                    });
-                }
-                CommandExtraction::Absent | CommandExtraction::Conflict(_) => {
-                    if recorded_latest_malformed {
-                        return build_unavailable_command(UnavailableCommandCtx {
-                            why: "command field in prior tool update was malformed",
-                            identity_label,
-                            raw_agent_title: raw_agent_title.as_deref(),
-                            raw_description: raw_description.as_deref(),
-                            extra_paths: &extra_paths,
-                            options,
-                            redaction,
-                            expected_command_digest: recorded_latest_digest,
-                            was_dropped_for_size: recorded_dropped_for_size,
-                            opened_mutation_seq,
-                        });
-                    }
-                    match tracked_cmd {
-                        CommandExtraction::Extracted(cmd) => (Some(cmd), true),
-                        CommandExtraction::Malformed(why) => {
-                            return build_unavailable_command(UnavailableCommandCtx {
-                                why,
-                                identity_label,
-                                raw_agent_title: raw_agent_title.as_deref(),
-                                raw_description: raw_description.as_deref(),
-                                extra_paths: &extra_paths,
-                                options,
-                                redaction,
-                                expected_command_digest: recorded_latest_digest,
-                                was_dropped_for_size: recorded_dropped_for_size,
-                                opened_mutation_seq,
-                            });
-                        }
-                        CommandExtraction::Absent | CommandExtraction::Conflict(_) => (None, false),
-                    }
-                }
-            },
-            CommandExtraction::Malformed(_) | CommandExtraction::Conflict(_) => unreachable!(),
+        let input_ref = ApprovalInput {
+            options: Vec::new(),
+            ..input
         };
-
-        let Some(raw_cmd) = resolved_cmd else {
-            let why = if recorded_latest_malformed {
-                "command field in prior tool update was malformed"
-            } else if recorded_dropped_for_size {
-                "full command exceeded upstream input size limit and was unavailable"
-            } else {
-                "agent did not provide the full command"
-            };
-            return build_unavailable_command(UnavailableCommandCtx {
-                why,
-                identity_label,
-                raw_agent_title: raw_agent_title.as_deref(),
-                raw_description: raw_description.as_deref(),
-                extra_paths: &extra_paths,
-                options,
-                redaction,
-                expected_command_digest: recorded_latest_digest,
-                was_dropped_for_size: recorded_dropped_for_size,
-                opened_mutation_seq,
-            });
-        };
-
-        // P1-4 + P2 note 2: detect truncation markers OR `dropped_for_size` fallback.
-        let truncated = contains_truncation_marker(&raw_cmd)
-            || (used_tracked_fallback && recorded_dropped_for_size);
-
-        // Digest for TOCTOU re-verification on accept (P2 note 1): prefer recorded digest when
-        // already present so a truncated fallback doesn't falsely mismatch on accept.
-        let expected_digest = recorded_latest_digest.or_else(|| Some(command_digest(&raw_cmd)));
-
-        // Redact FIRST before populating prompt, summary, and reason.
-        // Never truncate `prompt` at the ACP engine stage; if the command was already truncated
-        // upstream, include the canonical log omission marker (`\n… [N bytes left out] …\n`)
-        // bounded by non-whitespace sentinels so mobile `.trim()` preserves it (Design P1/P2-1).
-        let mut redacted_cmd = redaction.scrub_output_text(&raw_cmd);
-        let mut options = options;
-        if truncated {
-            redacted_cmd = with_canonical_omission_marker(
-                redacted_cmd,
-                &raw_cmd,
-                recorded_latest_digest.map(|(len, _)| len),
-            );
-            // Design P2-3: disallow session/always grants when the full command is truncated.
-            strip_session_and_always_options(&mut options);
-        }
-        let mut reason_parts: Vec<String> = Vec::new();
-        if truncated {
-            push_unique(
-                &mut reason_parts,
-                "Full command was truncated before approval; verify carefully before approving."
-                    .to_owned(),
-            );
-        }
-        if let Some(id_label) = identity_label {
-            push_unique(&mut reason_parts, id_label);
-        }
-        if let Some(ref raw_title) = raw_agent_title
-            && !is_generic_command_title(raw_title)
-            && !title_repeats_command(raw_title, &raw_cmd)
-        {
-            push_unique(&mut reason_parts, redaction.scrub_output_text(raw_title));
-        }
-        if let Some(ref desc) = raw_description
-            && !title_repeats_command(desc, &raw_cmd)
-        {
-            push_unique(&mut reason_parts, redaction.scrub_output_text(desc));
-        }
-        if !extra_paths.entries.is_empty() {
-            let redacted_paths: Vec<String> = extra_paths
-                .entries
-                .iter()
-                .map(|p| redaction.scrub_output_text(p))
-                .collect();
-            push_unique(
-                &mut reason_parts,
-                format!("Target paths: {}", redacted_paths.join(", ")),
-            );
-        }
-
-        return ApprovalBuild::Ready(ApprovalPresentation {
-            request_kind: ProviderRequestKind::Command,
-            summary: redacted_cmd.clone(),
-            prompt: redacted_cmd,
-            reason: join_reason(reason_parts),
+        return build_command_approval(CommandApprovalCtx {
+            input: &input_ref,
+            perm_cmd,
+            recorded_cmd,
+            tracked_cmd,
+            identity_label,
+            raw_agent_title: raw_agent_title.as_deref(),
+            raw_description: raw_description.as_deref(),
             options,
-            suppress_session: truncated,
-            track_command_toctou: true,
-            expected_command_digest: expected_digest,
-            was_dropped_for_size: recorded_dropped_for_size,
+            recorded_intra_conflict,
+            recorded_latest_malformed,
+            recorded_dropped_for_size,
+            recorded_latest_digest,
             opened_mutation_seq,
         });
     }
@@ -1002,92 +608,19 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
         Some("read") => Some((ProviderRequestKind::FileRead, "Read")),
         _ => None,
     } {
-        let extracted = collect_all_paths(
-            input.tool_call,
-            input.recorded,
-            input.tracked_tool,
-            input.unread,
-        );
-        let fallback_title = raw_agent_title
-            .as_deref()
-            .or_else(|| input.tracked_tool.and_then(|t| t.title.as_deref()));
-
-        if extracted.entries.is_empty() {
-            let prompt =
-                format!("{verb} target path unavailable (agent did not provide target paths)");
-            let mut reason_parts: Vec<String> = Vec::new();
-            if let Some(id_label) = identity_label {
-                push_unique(&mut reason_parts, id_label);
-            }
-            let mut detail = "Target file path unavailable from agent input".to_owned();
-            if let Some(t) = fallback_title.filter(|t| !is_generic_file_title(t)) {
-                let scrubbed_t = redaction.scrub_output_text(t);
-                detail.push_str(&format!(" (agent title: \"{scrubbed_t}\")"));
-            }
-            detail.push('.');
-            push_unique(&mut reason_parts, detail);
-            if let Some(ref desc) = raw_description
-                && fallback_title.is_none_or(|t| t.trim() != desc.trim())
-            {
-                let scrubbed_d = redaction.scrub_output_text(desc);
-                push_unique(&mut reason_parts, format!("Description: {scrubbed_d}"));
-            }
-            return ApprovalBuild::Ready(ApprovalPresentation {
-                request_kind,
-                summary: prompt.clone(),
-                prompt,
-                reason: join_reason(reason_parts),
-                options,
-                suppress_session: false,
-                track_command_toctou: false,
-                expected_command_digest: None,
-                was_dropped_for_size: false,
-                opened_mutation_seq: 0,
-            });
-        }
-
-        let redacted_paths: Vec<String> = extracted
-            .entries
-            .iter()
-            .map(|p| redaction.scrub_output_text(p))
-            .collect();
-        let prompt = format!("{verb} {}", redacted_paths.join(", "));
-        let mut reason_parts: Vec<String> = Vec::new();
-        if let Some(id_label) = identity_label {
-            push_unique(&mut reason_parts, id_label);
-        }
-        if let Some(t) = fallback_title
-            && !is_generic_file_title(t)
-        {
-            let scrubbed_t = redaction.scrub_output_text(t);
-            if scrubbed_t != prompt {
-                push_unique(&mut reason_parts, scrubbed_t);
-            }
-        }
-        if let Some(ref desc) = raw_description {
-            let scrubbed_d = redaction.scrub_output_text(desc);
-            if scrubbed_d != prompt {
-                push_unique(&mut reason_parts, scrubbed_d);
-            }
-        }
-        if extracted.has_unknown {
-            push_unique(
-                &mut reason_parts,
-                "Additional target paths could not be determined from agent input.".to_owned(),
-            );
-        }
-        return ApprovalBuild::Ready(ApprovalPresentation {
+        let input_ref = ApprovalInput {
+            options: Vec::new(),
+            ..input
+        };
+        return build_file_approval(
+            &input_ref,
             request_kind,
-            summary: prompt.clone(),
-            prompt,
-            reason: join_reason(reason_parts),
+            verb,
+            identity_label,
+            raw_agent_title.as_deref(),
+            raw_description.as_deref(),
             options,
-            suppress_session: false,
-            track_command_toctou: false,
-            expected_command_digest: None,
-            was_dropped_for_size: false,
-            opened_mutation_seq: 0,
-        });
+        );
     }
 
     // Category 1 (identified non-shell, non-file MCP tools) and Category 4 (generic permissions).
@@ -1106,18 +639,12 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
         }
     }
 
-    ApprovalBuild::Ready(ApprovalPresentation {
-        request_kind: request_kind_for(effective_kind),
-        summary: prompt.clone(),
+    ApprovalBuild::Ready(ApprovalPresentation::simple(
+        request_kind_for(effective_kind),
         prompt,
-        reason: join_reason(reason_parts),
+        join_reason(reason_parts),
         options,
-        suppress_session: false,
-        track_command_toctou: false,
-        expected_command_digest: None,
-        was_dropped_for_size: false,
-        opened_mutation_seq: 0,
-    })
+    ))
 }
 
 struct UnavailableCommandCtx<'a> {
@@ -1155,18 +682,7 @@ fn build_unavailable_command(mut ctx: UnavailableCommandCtx<'_>) -> ApprovalBuil
         let scrubbed_d = ctx.redaction.scrub_output_text(desc);
         push_unique(&mut reason_parts, format!("Description: {scrubbed_d}"));
     }
-    if !ctx.extra_paths.entries.is_empty() {
-        let redacted_paths: Vec<String> = ctx
-            .extra_paths
-            .entries
-            .iter()
-            .map(|p| ctx.redaction.scrub_output_text(p))
-            .collect();
-        push_unique(
-            &mut reason_parts,
-            format!("Target paths: {}", redacted_paths.join(", ")),
-        );
-    }
+    push_redacted_target_paths(&mut reason_parts, ctx.extra_paths, ctx.redaction);
     ApprovalBuild::Ready(ApprovalPresentation {
         request_kind: ProviderRequestKind::Command,
         summary: prompt.clone(),
@@ -1179,39 +695,6 @@ fn build_unavailable_command(mut ctx: UnavailableCommandCtx<'_>) -> ApprovalBuil
         was_dropped_for_size: ctx.was_dropped_for_size,
         opened_mutation_seq: ctx.opened_mutation_seq,
     })
-}
-
-fn collect_all_paths(
-    tool_call: &Value,
-    recorded: Option<&RecordedApprovalSnapshot>,
-    tracked_tool: Option<&crate::items::ToolState>,
-    unread: bool,
-) -> ExtractedPaths {
-    let mut out = ExtractedPaths {
-        has_unknown: unread,
-        ..Default::default()
-    };
-    out.collect_locations(tool_call.get("locations"));
-    out.collect_content(tool_call.get("content"));
-    out.collect_raw_input(tool_call.get("rawInput"));
-
-    if let Some(rec) = recorded {
-        out.collect_locations(rec.locations.as_ref());
-        out.collect_content(rec.content.as_ref());
-        out.collect_raw_input(rec.raw_input.as_ref());
-        out.merge_changed_paths(rec.changed_paths.as_ref());
-    }
-
-    if let Some(tool) = tracked_tool {
-        out.collect_locations(tool.locations.as_ref());
-        out.collect_content(tool.content.as_ref());
-        out.collect_raw_input(tool.raw_input.as_ref());
-        out.merge_changed_paths(tool.changed_paths.as_ref());
-    }
-
-    let direct_changed = changed_paths_of_tool_call(tool_call);
-    out.merge_changed_paths(Some(&direct_changed));
-    out
 }
 
 fn request_kind_for(kind: Option<&str>) -> ProviderRequestKind {
@@ -1235,131 +718,4 @@ pub(crate) fn local_tool_state(
     };
     state.merge(projected_call);
     flavor.normalize_tool_call(state)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn extract_command_supports_all_keys_and_argv_and_args() {
-        assert_eq!(
-            extract_command_from_input(&json!({"command": "ls -la"})),
-            CommandExtraction::Extracted("ls -la".into())
-        );
-        assert_eq!(
-            extract_command_from_input(&json!({"CommandLine": "echo hi\nrm -rf /"})),
-            CommandExtraction::Extracted("echo hi\nrm -rf /".into())
-        );
-        assert_eq!(
-            extract_command_from_input(&json!({"argv": ["sh", "-c", "echo hi && rm -rf /"]})),
-            CommandExtraction::Extracted("sh -c 'echo hi && rm -rf /'".into())
-        );
-        assert_eq!(
-            extract_command_from_input(&json!({"command": "rm", "args": ["-rf", "my dir", ""]})),
-            CommandExtraction::Extracted("rm -rf 'my dir' ''".into())
-        );
-        // Agreeing CommandLine + command (as Antigravity's normalize_tool_command produces).
-        assert_eq!(
-            extract_command_from_input(
-                &json!({"CommandLine": "git status", "command": "git status"})
-            ),
-            CommandExtraction::Extracted("git status".into())
-        );
-    }
-
-    #[test]
-    fn extract_command_rejects_conflicts_and_malformed_inputs() {
-        assert!(matches!(
-            extract_command_from_input(&json!({"command": "echo ok", "CommandLine": "rm -rf /"})),
-            CommandExtraction::Conflict(_)
-        ));
-        assert!(matches!(
-            extract_command_from_input(&json!({"command": "rm", "args": "-rf /"})),
-            CommandExtraction::Malformed(_)
-        ));
-        assert!(matches!(
-            extract_command_from_input(&json!({"command": ["rm"], "args": ["-rf"]})),
-            CommandExtraction::Malformed(_)
-        ));
-        assert!(matches!(
-            extract_command_from_input(&json!({"argv": ["sh", 42]})),
-            CommandExtraction::Malformed(_)
-        ));
-        assert!(matches!(
-            extract_command_from_input(&json!({"CommandLine": ["sh", "-c", "id"]})),
-            CommandExtraction::Malformed(_)
-        ));
-    }
-
-    #[test]
-    fn truncation_markers_detected_anywhere_in_command() {
-        assert!(contains_truncation_marker("echo a\n\n[Command truncated]"));
-        assert!(contains_truncation_marker(
-            "sh -c '[Earlier output truncated]\n\nrm -rf /'"
-        ));
-        assert!(contains_truncation_marker(
-            "echo a\n… [42 bytes left out] …\n[Command truncated]"
-        ));
-        // Loose substring alone (not canonical `\n… [\d+ bytes left out] …\n` inside `.trim()`)
-        // must NOT trigger false positive truncation detection or bypass marker injection.
-        assert!(!contains_truncation_marker("echo 'bytes left out] …'"));
-        assert!(!contains_truncation_marker("echo normal command"));
-
-        let tail = with_canonical_omission_marker(
-            "echo abc\n\n[Command truncated]".into(),
-            "echo abc\n\n[Command truncated]",
-            Some(108),
-        );
-        assert_eq!(
-            tail,
-            "echo abc\n… [100 bytes left out] …\n[Command truncated]"
-        );
-        assert!(has_canonical_omission_marker(&tail));
-
-        let head = with_canonical_omission_marker(
-            "[Earlier output truncated]\n\nrm -rf /".into(),
-            "[Earlier output truncated]\n\nrm -rf /",
-            None,
-        );
-        assert_eq!(
-            head,
-            "[Earlier output truncated]\n… [0 bytes left out] …\nrm -rf /"
-        );
-        assert!(has_canonical_omission_marker(&head));
-
-        let fallback =
-            with_canonical_omission_marker("echo partial".into(), "echo partial", Some(50));
-        assert_eq!(
-            fallback,
-            "echo partial\n… [38 bytes left out] …\n[Command truncated]"
-        );
-        assert!(has_canonical_omission_marker(&fallback));
-
-        let spoof = with_canonical_omission_marker(
-            "echo 'bytes left out] …'\n\n[Command truncated]".into(),
-            "echo 'bytes left out] …'\n\n[Command truncated]",
-            None,
-        );
-        assert_eq!(
-            spoof,
-            "echo 'bytes left out] …'\n… [0 bytes left out] …\n[Command truncated]"
-        );
-        assert!(has_canonical_omission_marker(&spoof));
-    }
-
-    #[test]
-    fn move_pair_endpoints_are_deduplicated_against_changed_paths() {
-        let tool_call = json!({
-            "kind": "move",
-            "content": [{
-                "type": "diff",
-                "changes": [{"operation": "move", "oldPath": "a.rs", "path": "b.rs"}]
-            }]
-        });
-        let extracted = collect_all_paths(&tool_call, None, None, false);
-        assert_eq!(extracted.entries, vec!["a.rs -> b.rs"]);
-        assert!(!extracted.has_unknown);
-    }
 }

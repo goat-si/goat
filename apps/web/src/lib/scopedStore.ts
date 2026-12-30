@@ -1,7 +1,5 @@
-// Shared keyed external store lifecycle for React `useSyncExternalStore` consumers.
-// Keeps stable `subscribe`/`getSnapshot` references per scope key (including across React
-// `<StrictMode>` mount -> cleanup -> remount cycles), aborts in-flight requests when the last
-// listener leaves, and prunes inactive cache entries above a bounded ceiling.
+// Keep subscription and snapshot references stable across Strict Mode remounts.
+// Abort on last unsubscribe and bound the idle cache.
 
 export interface ScopedStoreEntry<Snapshot, Meta = undefined> {
   readonly meta: Meta;

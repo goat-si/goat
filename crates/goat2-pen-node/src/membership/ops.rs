@@ -288,6 +288,8 @@ impl Membership {
         }
         if changed || self.relay_hooks().any_replaced(&self.core) {
             self.core.start_uplinks();
+        } else {
+            self.relay_hooks().redial_disconnected(&self.core);
         }
         Ok(())
     }

@@ -1,22 +1,14 @@
-//! Codex input items for a turn start or steer, ported from GOAT v1 (origin/dev 916b5ccc):
-//! - `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:2636-2696` (`toCodexInput`,
-//!   `resolveCodexAttachment`): text item when non-empty, then every native image as a local path;
-//!   an unresolvable or unreadable image is an error before anything is sent.
-//! - `packages/provider-core/src/server/attachmentPrompt.ts:154-176`
-//!   (`isProviderNativeImageAttachment`, `providerMessageTextWithAttachmentPaths`): every
-//!   attachment is named in the text with its saved path, or marked unavailable.
-//! - `apps/server/src/orchestration-v2/Adapters/CodexTextHelpers.ts:14` with
-//!   `packages/shared/src/composerInlineTokens.ts:25-30`: a skill typed with any currency sign
-//!   (`€review`) becomes Codex's `$review`.
-//!
-//! GOAT 2 has no document text extraction and no captured-window sources, so those v1 branches
-//! have nothing to carry.
+//! Build turn and steer inputs following CodexAdapterV2.ts:2636-2696 and
+//! attachmentPrompt.ts:154-176. List saved paths or mark unavailable attachments in text, then
+//! supply local images. Reject unreadable images before sending. Normalize currency-prefixed skills
+//! to `$review` syntax (CodexTextHelpers.ts:14).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use goat2_contracts::{ChatAttachment, ChatAttachmentType, ThreadId};
 use goat2_engine_api::EngineInput;
+pub(crate) use goat2_engine_api::tool_media::encode_base64_standard as base64;
 
 use crate::protocol::client::UserInput;
 #[path = "attachments_audio.rs"]
@@ -218,33 +210,6 @@ pub fn skill_mention_text(text: &str) -> String {
     out
 }
 
-/// Standard base64 with padding (no extra dependency for one encoder).
-pub(crate) fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        out.push(TABLE[(n >> 18) as usize & 63] as char);
-        out.push(TABLE[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,21 +345,6 @@ mod tests {
             format!("{report}\n\n한글 $review for $100\n\n{report}")
         );
         assert_eq!(sent("", None, ""), "€review this", "nobody vouches for it");
-    }
-
-    #[test]
-    fn base64_matches_rfc4648_vectors() {
-        for (input, expected) in [
-            ("", ""),
-            ("f", "Zg=="),
-            ("fo", "Zm8="),
-            ("foo", "Zm9v"),
-            ("foob", "Zm9vYg=="),
-            ("fooba", "Zm9vYmE="),
-            ("foobar", "Zm9vYmFy"),
-        ] {
-            assert_eq!(base64(input.as_bytes()), expected);
-        }
     }
 
     #[test]

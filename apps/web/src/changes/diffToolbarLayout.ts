@@ -1,7 +1,6 @@
 // GOAT 2: which diff tools the Diff panel's header row shows, decided from the row's measured width and the chosen
 // scope. Branch names, file lists and line counts never take part, so nothing moves while a diff loads.
 
-/** The diff tools in their order: actions, layout pair, view options. */
 export const DIFF_TOOL_SLOTS = [
   "refresh",
   "collapse",
@@ -58,10 +57,7 @@ export interface DiffToolbarRoom {
   readonly rem: number;
 }
 
-/**
- * comparison: the scope names two branches in the row (Branch vs base, Pull request).
- * Without a measurement (a hidden panel, no layout engine) every tool is in the strip.
- */
+/** Comparisons need room for two branch names. Keep all tools visible until the row can be measured. */
 export function diffToolbarLayout(
   { room, control, rem }: DiffToolbarRoom,
   comparison: boolean,

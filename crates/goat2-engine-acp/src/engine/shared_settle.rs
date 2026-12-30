@@ -444,50 +444,61 @@ impl Shared {
         generation: u64,
         expected_outcome: IdleOutcome,
     ) -> bool {
+        self.finalize_watchdog(
+            turn_id,
+            prompt_seq,
+            None,
+            "recycled ACP session after idle schedule turn completion",
+            |state, turn| {
+                if turn.idle_generation != generation {
+                    return None;
+                }
+                let plan = idle_settlement_plan(self.idle_turn_settlement, state, turn)?;
+                (plan.outcome == expected_outcome).then_some(plan.outcome)
+            },
+        )
+    }
+
+    fn finalize_watchdog(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        usage: Option<ThreadTokenUsageSnapshot>,
+        done_reason: &str,
+        verify: impl FnOnce(&State, &ActiveTurn) -> Option<IdleOutcome>,
+    ) -> bool {
         let mut out = Vec::new();
-        let mut limit = None;
         let terminate_reason;
         let settled_tx = {
             let mut guard = self.state();
             let state = &mut *guard;
-            let plan = state.turn.as_ref().and_then(|turn| {
-                (turn.turn_id == turn_id
-                    && turn.prompt_seq == prompt_seq
-                    && turn.idle_generation == generation)
-                    .then(|| idle_settlement_plan(self.idle_turn_settlement, state, turn))
-                    .flatten()
-            });
-            let Some(plan) = plan else {
+            let Some(turn) = state
+                .turn
+                .as_ref()
+                .filter(|t| t.turn_id == turn_id && t.prompt_seq == prompt_seq)
+            else {
                 return false;
             };
-            if plan.outcome != expected_outcome {
+            let Some(decision) = verify(state, turn) else {
                 return false;
-            }
+            };
             // Mark closing before emitting TurnFinished so the host drops this wedged process
             // instead of racing a queued EngineEvent::Exited on the next turn.
             self.closing.store(true, Ordering::SeqCst);
-            let turn = state.turn.as_mut().expect("turn");
-            let (outcome, item_status, turn_succeeded) = match plan.outcome {
+            let turn = state.active_turn_mut();
+            let (outcome, item_status, limit) = match decision {
                 IdleOutcome::Done => {
-                    terminate_reason =
-                        "recycled ACP session after idle schedule turn completion".to_owned();
-                    let (outcome, item_status, found) =
-                        answer_limit::done_outcome(self.flavor.as_ref(), turn);
-                    limit = found;
-                    let turn_succeeded = matches!(outcome, TurnOutcome::Done);
-                    (outcome, item_status, turn_succeeded)
+                    terminate_reason = done_reason.to_owned();
+                    answer_limit::done_outcome(self.flavor.as_ref(), turn)
                 }
                 IdleOutcome::SilenceTimeout(delay) => {
                     let reason = silence_timeout_message(self.flavor.driver(), delay);
                     turn.projector.notice(reason.clone(), true, &mut out);
                     terminate_reason = reason.clone();
-                    (
-                        TurnOutcome::Failed { reason },
-                        TurnItemStatus::Failed,
-                        false,
-                    )
+                    (TurnOutcome::Failed { reason }, TurnItemStatus::Failed, None)
                 }
             };
+            let turn_succeeded = matches!(outcome, TurnOutcome::Done);
             if turn_succeeded {
                 state.settle_held(&mut out);
             }
@@ -503,12 +514,13 @@ impl Shared {
             );
             let turn = state.active_turn_mut();
             turn.abort_prompts();
-            state.emit_turn_token_usage(turn_id, None, &mut out);
-            let turn = state.turn.as_mut().expect("turn");
+            state.emit_turn_token_usage(turn_id, usage, &mut out);
+            let pending = !state.pending.is_empty();
+            let turn = state.active_turn_mut();
             if turn_succeeded {
                 turn.note_prompt_finished(prompt_seq, true);
             }
-            emit_remaining_steers(turn_id, turn, &outcome, !state.pending.is_empty(), &mut out);
+            emit_remaining_steers(turn_id, turn, &outcome, pending, &mut out);
             let ordinal = turn.projector.next_ordinal();
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
@@ -664,72 +676,18 @@ impl Shared {
         generation: u64,
         usage: Option<ThreadTokenUsageSnapshot>,
     ) -> bool {
-        let mut out = Vec::new();
-        let settled_tx = {
-            let mut guard = self.state();
-            let state = &mut *guard;
-            let ready = state.turn.as_ref().is_some_and(|turn| {
-                turn.turn_id == turn_id
-                    && turn.prompt_seq == prompt_seq
-                    && turn.transcript_generation == generation
+        self.finalize_watchdog(
+            turn_id,
+            prompt_seq,
+            usage,
+            "recycled ACP session after transcript DONE settlement",
+            |state, turn| {
+                (turn.transcript_generation == generation
                     && can_fast_settle_from_transcript(self.transcript_settlement, state, turn)
-                        .is_some()
-            });
-            if !ready {
-                return false;
-            }
-            // Mark closing before emitting TurnFinished so the host recycles this wedged process
-            // cleanly on the next turn without racing EngineEvent::Exited.
-            self.closing.store(true, Ordering::SeqCst);
-            let turn = state.turn.as_mut().expect("turn");
-            let (outcome, item_status, limit) =
-                answer_limit::done_outcome(self.flavor.as_ref(), turn);
-            let turn_succeeded = matches!(outcome, TurnOutcome::Done);
-            if turn_succeeded {
-                state.settle_held(&mut out);
-            }
-            let turn = state.turn.as_mut().expect("turn");
-            state.subagents.release_held_tools(&mut turn.projector);
-            turn.projector.finish(item_status, &mut out);
-            state.subagents.turn_settled(
-                self.flavor.as_ref(),
-                turn_id,
-                turn_succeeded,
-                false,
-                &mut out,
-            );
-            let turn = state.active_turn_mut();
-            turn.abort_prompts();
-            state.emit_turn_token_usage(turn_id, usage, &mut out);
-            let turn = state.turn.as_mut().expect("turn");
-            if turn_succeeded {
-                turn.note_prompt_finished(prompt_seq, true);
-            }
-            emit_remaining_steers(turn_id, turn, &outcome, !state.pending.is_empty(), &mut out);
-            let ordinal = turn.projector.next_ordinal();
-            let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
-            state.ordinal = ordinal;
-            self.cancel_pending(state, &mut out, false);
-            answer_limit::report(turn_id, limit, Some(AccountErrorCode::UsageLimit), &mut out);
-            out.push(EngineEvent::TurnFinished {
-                turn_id: turn_id.to_owned(),
-                outcome,
-            });
-            settled_tx
-        };
-        // Emit all turn events (items, TokenUsage, TurnFinished) before signaling settled_tx or
-        // cancelling/killing the child so EngineEvent::Exited can never overtake turn completion.
-        for event in out {
-            emit(self, event);
-        }
-        let _ = settled_tx.send(true);
-        let mut cancel = CancelNotification::new(self.session_id());
-        if let Some(meta) = meta_of(self.flavor.cancel_meta()) {
-            cancel = cancel.meta(meta);
-        }
-        let _ = self.notify("session/cancel", json_or_null(&cancel));
-        self.terminate("recycled ACP session after transcript DONE settlement".into());
-        true
+                        .is_some())
+                .then_some(IdleOutcome::Done)
+            },
+        )
     }
 
     /// Read session transcript token usage off the async runtime before normal turn settlement so
@@ -940,8 +898,9 @@ impl Shared {
             let turn = state.active_turn_mut();
             turn.abort_prompts();
             state.emit_turn_token_usage(turn_id, None, &mut out);
-            let turn = state.turn.as_mut().expect("turn");
-            emit_remaining_steers(turn_id, turn, &outcome, !state.pending.is_empty(), &mut out);
+            let pending = !state.pending.is_empty();
+            let turn = state.active_turn_mut();
+            emit_remaining_steers(turn_id, turn, &outcome, pending, &mut out);
             let ordinal = turn.projector.next_ordinal();
             // A stopped run keeps its old stop behavior; one that finished leaves the commands it
             // started running (outliving.rs).

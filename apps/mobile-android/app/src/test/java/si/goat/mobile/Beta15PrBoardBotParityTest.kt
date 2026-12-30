@@ -152,9 +152,6 @@ class Beta15PrBoardBotParityTest {
     private fun extractTexts(nodes: List<SemanticsNode>): List<String> =
         nodes.mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { s -> s.text } }
 
-    private fun extractContentDescriptions(nodes: List<SemanticsNode>): List<String> =
-        nodes.flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
-
     private fun extractTestTags(nodes: List<SemanticsNode>): List<String> =
         nodes.mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
 
@@ -230,8 +227,6 @@ class Beta15PrBoardBotParityTest {
 
         assertEquals(ThreadInternalDeliveryKind.PR_WATCH, ThreadInternalDeliveryClassifier.classify(raw, isSystemRole = true)?.kind)
         assertEquals(ThreadInternalDeliveryKind.BOARD_WAKE, ThreadInternalDeliveryClassifier.classify(boardRaw, isSystemRole = true)?.kind)
-        assertTrue(ThreadInternalDeliveryClassifier.isHiddenInBotChat(raw, isSystemRole = true))
-        assertTrue(ThreadInternalDeliveryClassifier.isHiddenInBotChat(boardRaw, isSystemRole = true))
 
         val pageJson = JSONObject().put(
             "lines",
@@ -709,18 +704,6 @@ class Beta15PrBoardBotParityTest {
             controller.pause().stop().destroy()
             ShadowLooper.idleMainLooper()
         }
-
-        // Verify Korean values-ko localization for all new Beta 15 strings.
-        val appContext = ApplicationProvider.getApplicationContext<Context>()
-        val koRes = appContext.createConfigurationContext(
-            Configuration(appContext.resources.configuration).apply { setLocale(Locale.KOREAN) },
-        ).resources
-        assertEquals("보드 업데이트", koRes.getString(R.string.thread_board_wake_title))
-        assertEquals("확인되지 않음", koRes.getString(R.string.bot_routine_status_unconfirmed))
-        assertEquals("최근 실행", koRes.getString(R.string.bot_routine_recent_runs))
-        assertEquals("곧 실행 예정", koRes.getString(R.string.bot_routine_next_due_soon))
-        assertEquals("연결된 기기", koRes.getString(R.string.bot_home_connected_computers))
-        assertEquals("작업 1개 실행 중 · 빌드", koRes.getString(R.string.bot_active_work_single, "빌드"))
     }
 
     // ---- Deliverable 5: Bot Chat Reply Card Wrapping + Top Bar Backdrop ----

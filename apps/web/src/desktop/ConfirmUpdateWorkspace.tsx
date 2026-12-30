@@ -1,12 +1,8 @@
 import { useEffect } from "react";
 import { showUpdateAppliedToast } from "./RestartCoordinators.tsx";
 
-// GOAT 1 #3992 (P1-04.3 item 3): after an update applies, the desktop keeps its install record in an
-// awaiting-workspace phase until the workspace mounts, so a window that stays blank leaves the record for diagnosis.
-// This tells the desktop the workspace mounted, once per page load; outside the desktop app it does nothing. App.tsx
-// renders it inside the screen's error boundary, so a screen that fails to render never confirms.
-// Slice U1: when ConfirmUpdateWorkspaceResult carries `appliedUpdate`, emits a one-time "Updated to vX.Y.Z" toast
-// with a "What's changed" jump to Settings > About #app-updates.
+// Confirm once inside the screen error boundary. A blank or failed workspace must leave the desktop install
+// record pending for diagnosis. An applied update also triggers a one-time toast.
 let confirmed = false;
 
 export function ConfirmUpdateWorkspace({

@@ -18,7 +18,7 @@ fn sensitive_values_collect_short_password_and_secure_text() {
         }
     "#;
     match std::process::Command::new("node")
-        .args(["-e", js, include_str!("js/sensitive_values.js")])
+        .args(["-e", js, SENSITIVE_VALUES_FN])
         .status()
     {
         Ok(status) => assert!(status.success()),

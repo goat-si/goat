@@ -8,39 +8,44 @@ use super::*;
 use crate::direct_cdp::DirectCdpTabPort;
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::ScreenTabOutcome;
+use goat2_host_secrets::blocked_hosts::{BlockedHostRule, HostMatchScope, all_rules};
 use std::sync::Arc;
+
+/// One list of packages/secret-redaction: Desktop fences from the same lists and runs the same cases.
+fn shared(file: &str, key: &str) -> Vec<String> {
+    let mut all: Value = serde_json::from_str(file).unwrap();
+    serde_json::from_value(all[key].take()).unwrap()
+}
 
 #[test]
 fn sign_in_payment_consent_and_captcha_frames_are_fenced() {
-    let blocked = vec!["blocked.test".to_owned()];
-    for url in [
-        "https://accounts.google.com/o/oauth2",
-        "https://js.stripe.com/v3/",
-        "https://www.google.com/recaptcha/api2/anchor?k=1",
-        "https://newassets.hcaptcha.com/x",
-        "https://challenges.cloudflare.com/turnstile",
-        "https://secure.pay.example.com/frame",
-        "https://shop.example.com/Checkout.html?x=1",
-        "https://example.com/app/login.php",
-        "https://example.com/start?client_id=a&response_type=code",
-        "https://www.blocked.test/",
-        "https://user:pw@example.com/",
-        "https://accounts.example.co.id/",
-        "https://eu.id.example.com/",
-        "about:blank",
-        "data:text/html,hi",
-        "",
+    let cases =
+        include_str!("../../../../packages/secret-redaction/test/sensitiveSurfaceCases.json");
+    for (kind, as_page, as_frame) in [
+        ("page", true, true),
+        ("frame", false, true),
+        ("open", false, false),
     ] {
-        assert!(is_fenced_frame_url(url, &blocked), "{url}");
+        for url in shared(cases, kind) {
+            assert_eq!(is_sensitive_origin(&url, &[]), as_page, "page {url}");
+            assert_eq!(is_fenced_frame_url(&url, &[]), as_frame, "frame {url}");
+        }
     }
-    for url in [
-        "https://widget.example.com/embed",
-        "https://example.com/payload/authors?q=login",
-        "http://localhost:8080/player",
-        // Indonesia's top-level domain is no "id" page.
-        "https://toko.example.co.id/embed",
-    ] {
-        assert!(!is_fenced_frame_url(url, &blocked), "{url}");
+    assert!(is_fenced_frame_url(
+        "https://www.blocked.test/",
+        &["blocked.test".to_owned()]
+    ));
+
+    let surfaces = include_str!("../../../../packages/secret-redaction/sensitive-surfaces.json");
+    assert_eq!(shared(surfaces, "pathParts"), SENSITIVE_PATH_PARTS);
+    let always = |rule: &&BlockedHostRule| rule.scope == HostMatchScope::AllActions;
+    let blocked: Vec<&str> = all_rules().filter(always).map(|rule| rule.host).collect();
+    assert_eq!(shared(surfaces, "blockedHosts"), blocked);
+    for label in shared(surfaces, "hostLabels") {
+        assert!(
+            has_sensitive_host_label(&format!("{label}.example")),
+            "{label}"
+        );
     }
 }
 

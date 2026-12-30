@@ -1,5 +1,3 @@
-//! Staged atomic installation, version inspection, and pruning for `expo-device-hub`.
-
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 

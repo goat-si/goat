@@ -284,13 +284,7 @@ function isStreamingToolOutputUpdate(previous: WorkLogEntry, next: WorkLogEntry)
   return shallow(rest, nextRest);
 }
 
-/**
- * Classifies a streaming reasoning update:
- * - "steady": non-empty -> non-empty text update
- * - "started": empty -> non-empty transition (newly visible in live activity)
- * - "blank": empty -> still empty (invisible, no row changes)
- * - null: not a fast-path streaming reasoning update
- */
+/** The first nonblank text makes reasoning visible in live activity. Blank updates leave rows unchanged. */
 function classifyStreamingThoughtUpdate(
   previous: WorkLogEntry,
   next: WorkLogEntry,
@@ -718,10 +712,7 @@ export function replaceStreamingMessageRows(
   return rows;
 }
 
-/**
- * After a full timeline rebuild (e.g. at turn end), restores prior `WorkLogEntry` object
- * references for unchanged entries so memoized downstream rows skip redundant re-renders.
- */
+/** Reuse unchanged entries after a rebuild so memoized rows can skip rendering. */
 export function reuseUnchangedWorkLogEntries(
   rows: MessagesTimelineRow[],
   previousRows: ReadonlyArray<MessagesTimelineRow>,

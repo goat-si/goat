@@ -1,5 +1,3 @@
-//! Paired-phone policy for project creation/mutation, directory browsing, and branch/checkpoint actions.
-
 use super::*;
 
 pub(super) fn branch_checkpoint_policy(frame: &ClientFrame) -> PhoneFramePolicy {
@@ -36,11 +34,10 @@ pub(super) fn branch_checkpoint_policy(frame: &ClientFrame) -> PhoneFramePolicy 
 
 pub(super) fn update_project_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
-        // A project script edit sets commands this machine runs: `settings:write` beside operate, as
-        // GOAT 1 gates script settings (`requiredScopesForServerSettingsPatch`, contracts auth.ts).
-        // Task folder members (their own scripts) and project secrets (what scripts get read into their
-        // environment, P15-PR5) are the same kind of edit. Edits that leave all three alone stay in the
-        // operate group below.
+        // A project script edit sets commands this machine runs: `settings:write` beside operate, as GOAT 1 gates
+        // script settings (`requiredScopesForServerSettingsPatch`, contracts auth.ts). Task folder members (their own
+        // scripts) and project secrets (what scripts get read into their environment, P15-PR5) are the same kind of
+        // edit. Edits that leave all three alone need only operate.
         ClientFrame::UpdateProject {
             scripts: Some(_), ..
         }

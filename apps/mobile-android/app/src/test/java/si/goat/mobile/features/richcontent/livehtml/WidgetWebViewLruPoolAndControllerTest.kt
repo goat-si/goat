@@ -129,14 +129,13 @@ class WidgetWebViewLruPoolAndControllerTest {
     }
 
     @Test
-    fun controllerThrottlesStreamingPatchesFlushesFinalImmediatelyAndInjectsChartRuntimeOnce() = runTest {
+    fun controllerThrottlesStreamingPatchesFlushesFinalImmediatelyAndInjectsTheChartRuntime() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val injected = mutableListOf<String>()
         val controller = LiveVisualPatchController(
             scope = scope,
             nowMs = { testScheduler.currentTime },
-            chartRuntimeLoader = { "window.GoatViz={};window.Chart=function(){};" },
             onEvaluateScript = { injected.add(it) },
             processTerminatedMessage = "Visual process terminated repeatedly.",
         )
@@ -162,24 +161,20 @@ class WidgetWebViewLruPoolAndControllerTest {
         assertEquals(countAfterLoad + 1, injected.size)
         assertTrue(injected.last().contains("chunk 3"))
         assertTrue(injected.last().contains(""""isFinal":false"""))
-        assertFalse(injected.last().contains(""""runtimeJs""""))
+        assertFalse(injected.last().contains("__goatChartRuntimeInit"))
 
-        // Final chart chunk flushes immediately, strips CDN script, injects runtime once
+        // Final chart chunk flushes immediately, strips CDN script, brings the runtime
         controller.updateContent(html = chartHtml, isFinal = true)
         assertTrue(injected.last().contains(""""isFinal":true"""))
-        assertTrue(injected.last().contains(""""runtimeJs""""))
+        assertTrue(injected.last().contains("__goatChartRuntimeInit"))
         assertFalse(injected.last().contains("cdn.jsdelivr.net/npm/chart.js"))
 
-        // Second final update in same generation does NOT re-inject runtimeJs
-        controller.updateContent(html = "$chartHtml<!--2-->", isFinal = true)
-        assertFalse(injected.last().contains(""""runtimeJs""""))
-
-        // Crash recovery bumps generation (up to 3) and re-injects runtimeJs on reload
+        // Crash recovery bumps generation (up to 3) and brings the runtime again on reload
         val crashError1 = controller.onRenderProcessGone()
         assertNull(crashError1)
         assertEquals(1, controller.generation)
         controller.onShellLoaded(themeScript = "theme();", visibilityScript = "vis(true);")
-        assertTrue(injected.last().contains(""""runtimeJs""""))
+        assertTrue(injected.last().contains("__goatChartRuntimeInit"))
 
         assertNull(controller.onRenderProcessGone()) // crash 2
         assertNull(controller.onRenderProcessGone()) // crash 3

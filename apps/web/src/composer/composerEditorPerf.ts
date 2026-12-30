@@ -1,9 +1,3 @@
-// Composer editor performance helpers (extracted from ComposerPromptEditor.tsx to stay under line budgets
-// and keep React Compiler compilation clean):
-// 1. Single-pass WeakMap cache for ProseMirror doc serialization + chip/context extraction.
-// 2. Code-block selection check for smart paste bypass.
-// 3. ProseMirror decoration plugin applying `font-kerning: none` to >256-char unbreakable runs to avoid
-//    Chromium HarfBuzz quadratic kerning reshape stalls on long tokens (base64/JWT/minified code).
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
@@ -32,10 +26,7 @@ const docExtractionCache = new WeakMap<
   { rich?: ExtractedComposerDoc; plain?: ExtractedComposerDoc }
 >();
 
-/**
- * Extracts serialized markdown, draft chips, and structured context records for a ProseMirror document
- * and memoizes the result per immutable ProseMirrorNode instance + richText flag.
- */
+/** Immutable ProseMirror nodes let us reuse extraction results separately for rich and plain text. */
 export function extractComposerDocCached(
   doc: ProseMirrorNode,
   richText: boolean,
@@ -67,11 +58,8 @@ export function isSelectionInCodeBlock(state: EditorState): boolean {
   return false;
 }
 
-/**
- * P14-6: `doc.textContent.length > 0` without building the document's text. It stops at the first text (the first
- * node of a typed paragraph), so an update during IME composition costs the same on a 10-line and a 10,000-line draft.
- * Atom chips count as no text, as in textContent (their schema has no leafText).
- */
+// Stop at the first text during IME updates to avoid building the whole draft's textContent.
+// Atom chips have no leafText and contribute no text.
 export function composerNodeHasText(node: ProseMirrorNode): boolean {
   if (node.isText) return (node.text?.length ?? 0) > 0;
   if (node.isLeaf) {
@@ -141,9 +129,8 @@ function updateUnkernedDecorations(tr: Transaction, previous: DecorationSet): De
   return mapped.add(doc, additions);
 }
 
-/**
- * TipTap extension that disables kerning on contiguous non-whitespace runs longer than 256 characters.
- */
+// Chromium's HarfBuzz can spend quadratic time reshaping long unbroken tokens such as base64.
+// Disable kerning only on runs longer than 256 characters.
 export const UnkernedLongRunsExtension = Extension.create({
   name: "goat2-unkerned-long-runs",
   addProseMirrorPlugins() {

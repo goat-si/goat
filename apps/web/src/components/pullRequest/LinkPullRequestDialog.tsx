@@ -1,9 +1,6 @@
 import { useWebT } from "../../i18n/index";
 import { localizeHostError } from "../../i18n/hostErrors.ts";
-// Seam (G20) for v1 apps/web/src/components/pullRequest/LinkPullRequestDialog.tsx @916b5ccc1b2 (docs/PROVENANCE.md).
-// Same dialog, copy and validation as v1; GOAT 2 differences: a module store replaces v1's atom, the thread's
-// repository for a bare number comes from the host's pull_request_list for the thread's directory (GOAT 2 projects
-// carry no repositoryIdentity), and the link goes through the host's link_thread_pull_request (usePullRequestLinking).
+// A bare PR number needs the repository associated with the thread's directory.
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { resolveLinkPullRequestInput } from "@goat2/client/runtime/pullRequestLinkInput";
 import { builtInSourceControlDefinitions } from "@goat2/client/forge-definitions";
@@ -33,7 +30,6 @@ interface LinkProject {
   readonly webUrl: (number: number) => string | null;
 }
 
-/** v1 pullRequestLinkProject, built from the host's answer for the thread's directory instead of a repository identity. */
 function linkProjectFor(host: string, repository: string): LinkProject | null {
   if (host.trim().length === 0 || repository.trim().length === 0) return null;
   const definition = builtInSourceControlDefinitions.findByPublicHost(host);

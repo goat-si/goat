@@ -1,8 +1,6 @@
-// What the page and the face worker (face.worker.ts) say to each other, and the canvas both have to agree on.
 import { type FaceEngine, faceSizeRule } from "@goat2/bot-face/engine/still";
 import type { FaceSubject } from "./faceStage.ts";
 
-/** What the worker needs to know to draw a face. */
 export type FacePicture = Pick<FaceSubject, "rig" | "color" | "seed" | "size" | "state">;
 
 /** The theme's colours, read on the page because a worker has no styles. */
@@ -30,7 +28,6 @@ export interface FaceSheet {
 }
 
 type InputName = "play" | "lookAt" | "setHover" | "tap" | "dragStart" | "dragBy" | "dragEnd";
-/** A call of the engine. */
 export type FaceInput = { [K in InputName]: readonly [K, ...Parameters<FaceEngine[K]>] }[InputName];
 
 export type ToFaceWorker = { readonly id: number } & (

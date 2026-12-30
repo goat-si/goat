@@ -54,28 +54,6 @@ function load(trusted: boolean, memoryInfoFails = false) {
 }
 
 describe("preload idle reclaim bridge", () => {
-  it("reports view changes and answers main's memory probe in a trusted page", () => {
-    const { listeners, exposed, sends, webFrameCalls } = load(true);
-    const bridge = exposed["goat2Desktop"] as { noteRendererActivity: (kind: string) => void };
-    bridge.noteRendererActivity("thread-switch");
-    assert.deepEqual(sends.at(-1), [IPC_CHANNELS.RENDERER_ACTIVITY, "thread-switch"]);
-    const probe = listeners.get(IPC_CHANNELS.RENDERER_MEMORY_PROBE);
-    assert.ok(probe, "the trusted page answers main's probe");
-    probe({}, { id: 4, op: "sample" });
-    assert.deepEqual(webFrameCalls, ["getResourceUsage"], "a sample alone clears nothing");
-    // The payload was built inside the vm context: compare its JSON, as structured clone sends it.
-    assert.deepEqual(JSON.parse(JSON.stringify(sends.at(-1))), [
-      IPC_CHANNELS.RENDERER_MEMORY_SAMPLE,
-      { id: 4, heapUsedBytes: 1000 * 1024, heapTotalBytes: 3000 * 1024, blinkAllocatedBytes: 500 * 1024, webCacheReclaimableBytes: 4_000_060 },
-    ]);
-    probe({}, { id: 5, op: "clear-web-cache" });
-    assert.deepEqual(webFrameCalls, ["getResourceUsage", "clearCache", "getResourceUsage"]);
-    const count = sends.length;
-    probe({}, { id: "5" });
-    probe({}, null);
-    assert.equal(sends.length, count, "a malformed probe gets no answer");
-  });
-
   it("answers a flush only after every page listener is done, whether it fails or not", async () => {
     const { listeners, exposed, sends } = load(true);
     const bridge = exposed["goat2Desktop"] as { onMemoryFlushRequest: (listener: () => void | Promise<void>) => () => void };

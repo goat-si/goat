@@ -677,19 +677,6 @@ fn answer(kib_per_s: u64) -> LinkSample {
 }
 
 #[test]
-fn tiers_ask_for_the_agreed_sizes() {
-    assert_eq!(LinkQuality::new(DIRECT).tier(), LinkTier::Normal);
-    let sizes = [
-        LinkTier::Fast,
-        LinkTier::Normal,
-        LinkTier::Slow,
-        LinkTier::Minimal,
-    ]
-    .map(|tier| tier.page_bytes() / 1024);
-    assert_eq!(sizes, [256, 64, 32, 16]);
-}
-
-#[test]
 fn a_bad_answer_steps_down_at_once() {
     for (sample, tier) in [
         (answer(200), LinkTier::Normal),

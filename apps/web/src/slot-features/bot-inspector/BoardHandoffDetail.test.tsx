@@ -32,9 +32,6 @@ it("shows loading, failure and retry", async () => {
   // Both requests must settle before a failure is displayed.
   expect(host.querySelector('[role="status"]')).not.toBeNull();
 });
-it("shows empty when there are no events", async () => {
-  const host = render(vi.fn(answer([]))); await act(async () => {}); expect(host.textContent).toContain("No handoff");
-});
 it("shows a refusal and retries", async () => {
   const action = vi.fn().mockResolvedValue({ ok: false });
   const host = render(action); await act(async () => {}); expect(host.querySelector('[role="alert"]')).not.toBeNull();

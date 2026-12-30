@@ -18,7 +18,6 @@ export const codexHooksRefreshSignal = (lines: ReadonlyArray<LogLine>): string =
   );
 
 export interface CodexHooksBannerHookInput {
-  /** Changes when the thread shows another Codex hook refused for missing approval: the banner lists again. */
   readonly refreshSignal: string;
   readonly threadId: string;
   readonly card: ThreadCard;

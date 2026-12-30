@@ -5,7 +5,7 @@
 
 use futures_util::future::BoxFuture;
 use goat2_contracts::{ARTIFACT_MAX_TEXT_BYTES, ArtifactId, ArtifactKind, ArtifactVersionId};
-use sha2::{Digest, Sha256};
+use goat2_host_kit::primitives::{is_sha256_lower_hex, sha256_hex};
 
 use super::VerifiedVersion;
 
@@ -51,13 +51,6 @@ pub trait ArtifactChunkSource: Send {
     ) -> BoxFuture<'_, Result<RemoteArtifactChunk, FetchError>>;
 }
 
-fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// Reads the whole version (pinned to the version the first chunk names) and verifies it.
 pub async fn fetch_verified(
     source: &mut dyn ArtifactChunkSource,
@@ -70,7 +63,7 @@ pub async fn fetch_verified(
     if first.total > ARTIFACT_MAX_TEXT_BYTES
         || version.is_some_and(|v| v != first.version)
         || !first.version_id.is_well_formed()
-        || !is_sha256_hex(&first.content_sha256)
+        || !is_sha256_lower_hex(&first.content_sha256)
         || first.bytes.len() as u64 > first.total
         || first.bytes.len() > ARTIFACT_CHUNK_BYTES as usize
     {
@@ -100,11 +93,7 @@ pub async fn fetch_verified(
         }
         text.extend_from_slice(&chunk.bytes);
     }
-    let digest: String = Sha256::digest(&text)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if digest != first.content_sha256 {
+    if sha256_hex(&text) != first.content_sha256 {
         return Err(FetchError::Integrity);
     }
     let text = String::from_utf8(text).map_err(|_| FetchError::Integrity)?;
@@ -128,10 +117,7 @@ mod tests {
     const VID: &str = "artv_0123456789abcdef0123456789abcdef";
 
     fn sha(bytes: &[u8]) -> String {
-        Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        sha256_hex(bytes)
     }
 
     /// Changes the chunk of the n-th call.

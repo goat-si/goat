@@ -1,11 +1,11 @@
 import type { ForgeProviderStatus, PullRequestPermissionsResult, PullRequestReviewerCandidateList, PullRequestLabelCandidateList, MachineRef, ThreadId } from "@goat2/contracts-rs";
 import { webT } from "../i18n/index.ts";
 import type { HostClient } from "../host/client.ts";
-import type { MilestoneCandidates, PrActionScope } from "../host/forgePrActionTypes.ts";
 import type { CommandBody, CommandError } from "../host/wire.ts";
-import type { PullRequestAssigneeCandidateList } from "@goat2/contracts-rs";
+import type { PullRequestAssigneeCandidateList, PullRequestMilestoneCandidateList } from "@goat2/contracts-rs";
 export type { PullRequestAssigneeCandidate as AssigneeCandidate, PullRequestAssigneeCandidateList as AssigneeCandidates } from "@goat2/contracts-rs";
-export type { Milestone, MilestoneCandidates, PrActionScope } from "../host/forgePrActionTypes.ts";
+export type { PullRequestMilestone as Milestone, PullRequestMilestoneCandidateList as MilestoneCandidates } from "@goat2/contracts-rs";
+export type PrActionScope = Pick<CommandBody<"pull_request_capabilities">, "cwd" | "pullRequest" | "threadId" | "machine">;
 
 export type PrActionMethod = "pull_request_capabilities" | "pull_request_viewed_files" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment" | "pull_request_update_comment" | "pull_request_reply_thread" | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_set_file_viewed" | "pull_request_submit_review" | "pull_request_reviewer_candidates" | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_base_candidates" | "pull_request_set_labels" | "pull_request_assignee_candidates" | "pull_request_set_assignees" | "pull_request_milestone_candidates" | "pull_request_set_milestone" | "git_prepare_pull_request_thread" | "link_thread_pull_request";
 export interface PrActionsPort {
@@ -27,7 +27,7 @@ export interface PrActionsPort {
   setPrLabels?(input: Omit<CommandBody<"pull_request_set_labels">, "type">, clientRequestId: string): Promise<void>;
   getPrAssigneeCandidates?(input: Omit<CommandBody<"pull_request_assignee_candidates">, "type">): Promise<PullRequestAssigneeCandidateList>;
   setPrAssignees?(input: Omit<CommandBody<"pull_request_set_assignees">, "type">, clientRequestId: string): Promise<void>;
-  getPrMilestoneCandidates?(input: PrActionScope & { input: { query?: string } }): Promise<MilestoneCandidates>;
+  getPrMilestoneCandidates?(input: PrActionScope & { input: { query?: string } }): Promise<PullRequestMilestoneCandidateList>;
   setPrMilestone?(input: PrActionScope & { input: { milestone: number | null; expectedAccountId?: string } }, clientRequestId: string): Promise<void>;
   observePrProviders?(scope: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }, providers: ReadonlyArray<ForgeProviderStatus>): void;
 }
@@ -184,7 +184,7 @@ export function createPrActionsPort(client: HostClient, hooks: {
     setPrAssignees: (input, id) => mutation(input, "pull_request_set_assignees", (accountId) => client.pullRequestSetAssignees(bindAccount(input, accountId), id)),
     async getPrMilestoneCandidates(input) {
       const value = await candidateRead(input, "pull_request_milestone_candidates", () => client.pullRequestMilestoneCandidates(input));
-      const result = (value as typeof value & { pullRequestMilestoneCandidates?: MilestoneCandidates })?.pullRequestMilestoneCandidates;
+      const result = value?.pullRequestMilestoneCandidates;
       if (!result) throw new Error(webT("pullRequestPanel.milestoneReadError"));
       return result;
     },

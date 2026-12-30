@@ -1,14 +1,8 @@
-//! Whether the app the host runs in may use the screen: the driver's `check_permissions` answer
-//! turned into GOAT's not-ready + next step (the same shape `screen_run` uses, P3-S).
+//! Translate `check_permissions` into readiness and recovery for `screen_run`. Embedded drivers
+//! never prompt. Missing grants require a person to use System Settings.
 //!
-//! In embedded mode the driver reads the HOST app's TCC grants (it is a child in the host's
-//! responsibility chain) and never raises a prompt, so a missing grant is something a person
-//! turns on in System Settings for that app.
-//!
-//! "The host app" is proved, never assumed: the host asks macOS for its own responsible process
-//! ([HostTcc::current]) and accepts the driver's answer only when the driver reports that same
-//! responsible process. A driver that is its own responsible process, or whose responsible
-//! process is a terminal or any other app, is refused.
+//! On macOS, verify the responsible process independently via [HostTcc::current]. The driver must
+//! report the verified host or its accepted helper, never itself, a terminal or another app.
 
 use serde_json::Value;
 
@@ -62,10 +56,8 @@ pub struct PlatformPreflightDiagnostics {
     /// True when a Windows secure desktop / lock screen / UAC prompt (`inputDesktop != "Default"`)
     /// is currently active (`WL-105` / `WL-108`).
     pub secure_desktop: bool,
-    /// Typed refusal code of the first blocking issue when it has one (Linux: `no_display`,
-    /// `display_unavailable`, `dbus_session_unavailable`, `xdg_runtime_dir_invalid`,
-    /// `wayland_session_unsupported`, `wayland_backend_disabled`), so readiness answers with it
-    /// and its own next step instead of a generic `computer_use_unavailable`.
+    /// First typed blocker, so Linux display, session bus, runtime directory and Wayland failures
+    /// retain their specific recovery steps.
     pub blocking_code: Option<&'static str>,
     /// Linux: the desktop session checks Settings shows (display server, session, AT-SPI,
     /// capture, input), read from the session itself whether or not a driver is installed yet.

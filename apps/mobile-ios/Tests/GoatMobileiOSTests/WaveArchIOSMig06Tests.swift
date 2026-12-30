@@ -251,64 +251,20 @@ final class WaveArchIOSMig06Tests: XCTestCase {
         XCTAssertEqual(verErr.code, "ffi_decode_error")
     }
 
-    // MARK: - 4. rich_build_live_html_document_json options encoding & HTML augmentation
+    // MARK: - 4. rich_build_live_html_document_json and rich_build_live_html_script_json answers
 
-    func testLiveHtmlOptionsEncodeHtmlRenderAsKebabCaseAndAugmentDocumentSafely() throws {
-        let optionsJSON = try XCTUnwrap(
-            RustRichContentBridge.encodeLiveHtmlOptions(
-                mode: .htmlRender,
-                palette: .dark,
-                colorScheme: .dark,
-                bridgeSecret: "sec-123",
-                fontScale: 1.0,
-                fullscreen: false,
-                compact: true,
-                isFinal: true,
-                includeIsolatedBridgeScript: true
-            )
-        )
-        let parsed = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(optionsJSON.utf8)) as? [String: Any])
-        XCTAssertEqual(parsed["schemaVersion"] as? Int, 1)
-        XCTAssertEqual(parsed["mode"] as? String, "html-render", "Rust expects kebab-case html-render, not html.render")
-        XCTAssertEqual(parsed["includeIsolatedBridgeScript"] as? Bool, true)
-        XCTAssertEqual(parsed["bridgeNonce"] as? String, "sec-123")
-
-        let rustDocEnvelope = #"""
-        {
-          "schemaVersion": 1,
-          "ok": true,
-          "data": {
-            "html": "<!doctype html><html class=\"dark\"><head><meta charset=\"utf-8\"></head><body><div id=\"goat-viz-root\"><p>Safe</p></div></body></html>",
-            "csp": "default-src 'none'; script-src 'unsafe-inline'",
-            "isolatedBridgeScript": "(function(){/*rust-isolated*/})();"
-          }
+    /// Only text the core made may reach a web view.
+    func testAnAnswerThatIsNoDocumentIsNeverShown() {
+        func answer(_ json: String) -> LiveHtmlCoreAnswer { RustRichContentBridge.decodeLiveHtmlAnswer(json) }
+        XCTAssertEqual(answer(#"{"schemaVersion":1,"ok":true,"data":{"html":"<p>","csp":"x"}}"#), .ready("<p>"))
+        XCTAssertEqual(answer(#"{"schemaVersion":1,"ok":true,"data":{"script":"f();"}}"#), .ready("f();"))
+        XCTAssertEqual(answer(#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large","message":"m","actualBytes":9,"maxBytes":5}}"#),
+                       .tooLarge(RichRustSizeRefusal(actualBytes: 9, maxBytes: 5)))
+        for json in ["{bad", #"{"schemaVersion":2,"ok":true,"data":{"html":"<p>"}}"#, #"{"schemaVersion":1,"ok":true,"data":{}}"#,
+                     #"{"schemaVersion":1,"ok":false,"error":{"code":"invalid_json","message":"m"}}"#] {
+            XCTAssertEqual(answer(json), .unavailable, json)
+            XCTAssertNil(answer(json).text)
         }
-        """#
-        let decoded = try XCTUnwrap(RustRichContentBridge.decodeLiveHtmlDocumentEnvelope(rustDocEnvelope))
-        XCTAssertTrue(decoded.html.contains("<p>Safe</p>"))
-        XCTAssertEqual(decoded.isolatedBridgeScript, "(function(){/*rust-isolated*/})();")
-
-        let interactive = RustRichContentBridge.augmentLiveHtmlDocument(
-            decoded.html,
-            mode: .liveHtml,
-            colorScheme: .dark,
-            fullscreen: false,
-            isFinal: true,
-            includeChartRuntime: true
-        )
-        XCTAssertTrue(interactive.contains("window.goat"))
-        XCTAssertTrue(interactive.contains("goat-viz-chart-runtime"))
-        XCTAssertFalse(interactive.contains("sec-123"), "Bridge secret must never enter page-world HTML")
-
-        let svgUnchanged = RustRichContentBridge.augmentLiveHtmlDocument(
-            decoded.html,
-            mode: .svg,
-            colorScheme: .dark,
-            fullscreen: false,
-            isFinal: true,
-            includeChartRuntime: true
-        )
-        XCTAssertFalse(svgUnchanged.contains("<script"), "SVG document must remain script-free")
     }
 
     // MARK: - 5. rich_navigation_decision_json fail-closed policy
@@ -406,13 +362,20 @@ final class WaveArchIOSMig06Tests: XCTestCase {
         }
         XCTAssertEqual(reason, "Empty chart-json block")
 
-        // Verify formatHint extraction & propagation for format-only chart specs (C-Gate R1 P2)
-        let formatHint = RustRichContentBridge.extractChartFormatHint(from: #"{"type":"bar","format":"percent","labels":["A"],"values":[42]}"#)
-        XCTAssertEqual(formatHint, "percent")
-        guard case .success(let formattedSpec, _) = RustRichContentBridge.decodeChartEnvelope(okEnvelope, rawJSON: "{}", formatHint: formatHint) else {
-            return XCTFail("Expected chart envelope with formatHint to decode")
+        func decoded(_ spec: String, rawJSON: String = "{}") -> GoatChartSpec? {
+            let envelope = #"{"schemaVersion":1,"ok":true,"data":{"repaired":false,"spec":{"orientation":"vertical","showValues":false,"showLegend":false,"labels":[],"series":[],"#
+                + spec + "}}}"
+            guard case .success(let chart, _) = RustRichContentBridge.decodeChartEnvelope(envelope, rawJSON: rawJSON) else { return nil }
+            return chart
         }
-        XCTAssertEqual(formattedSpec.format, "percent")
+        let kpi = decoded(#""chartType":"kpi","format":"percent","kpiItems":[{"label":"Metric 1","value":94.5,"format":"percent","trend":"up","delta":"+2"},{"label":"State","text":"steady","trend":"neutral"}]"#)
+        XCTAssertEqual(kpi?.format, "percent")
+        XCTAssertEqual(kpi?.kpiItems.map(\.label), [GoatL10n.sourceText("Metric \(1)"), "State"])
+        XCTAssertEqual(kpi?.kpiItems.map(\.formattedValue), ["94.5%", "steady"])
+        XCTAssertEqual(kpi?.kpiItems.first?.trend, .up)
+        let table = decoded(#""chartType":"table","table":{"columns":["Col 1","Rate"],"rows":[["a",12400],[true,null]]}"#, rawJSON: #"{"columns":["Col 1","Rate"]}"#)
+        XCTAssertEqual(table?.tableColumns, ["Col 1", "Rate"])
+        XCTAssertEqual(table?.tableRows, [["a", "12.4K"], [GoatL10n.sourceText("Yes"), "—"]])
         XCTAssertNil(RichBlockDetector.classifyFenceLanguage("chart-json extra"))
     }
 }

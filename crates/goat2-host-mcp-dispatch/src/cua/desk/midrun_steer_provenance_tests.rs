@@ -9,7 +9,6 @@ mod midrun_steer_provenance {
     use crate::api::{Caller, McpHost, SurfaceResult, WsHost};
     use crate::cua::engine::CuaAppEngine;
     use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
-    use std::sync::Arc;
 
     const ADMITTED: &str = "computer_use_driver_missing";
     const ASKS: &str = "app_needs_approval";
@@ -23,48 +22,11 @@ mod midrun_steer_provenance {
 
     impl Harness {
         async fn open() -> Self {
-            use crate::core::HostOptions;
-            use crate::engine::fake::{FakeEngine, FakeScript};
-            use crate::stall::StallRecorder;
-            use crate::store::LaneAStore;
-            let dir = tempfile::tempdir().unwrap();
-            let (store, _) = LaneAStore::open(dir.path()).unwrap();
-            let desk = Arc::new(HostDesk::default());
-            let mut opts = HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "token".into(),
-                dir.path().display().to_string(),
-            );
-            opts.cua_desk = Some(desk.clone());
-            let codex = FakeEngine::new(FakeScript {
-                auto_finish: false,
-                ..FakeScript::default()
-            });
-            codex.set_probe(Ok(serde_json::from_value(serde_json::json!({
-                "installed": true,
-                "version": "1.0.0",
-                "status": "ready",
-                "auth": {"status": "authenticated", "type": "chatgpt"},
-                "models": [],
-                "checkedAt": "2026-12-11T00:00:00Z"
-            }))
-            .unwrap()));
-            let host = Host::open(
-                opts,
-                Arc::new(store),
-                Arc::new(codex.clone()),
-                StallRecorder::open(dir.path()).unwrap(),
+            let (dir, desk, codex, host) = open_desk_host(
+                false,
+                Some(("r-prov-steer", "refresh-prov-steer", "2026-12-11T00:00:00Z")),
             )
-            .unwrap();
-            host.start(&[]).await.unwrap();
-            host.command(Self::cmd(serde_json::json!({
-                "type": "refresh_providers",
-                "reqId": "r-prov-steer",
-                "clientRequestId": "refresh-prov-steer"
-            })))
-            .await
-            .unwrap();
+            .await;
             Harness {
                 host,
                 codex,
@@ -73,27 +35,17 @@ mod midrun_steer_provenance {
             }
         }
 
-        fn cmd(v: serde_json::Value) -> crate::api::Command {
-            serde_json::from_value(v).unwrap()
-        }
-
         async fn coordinator(&self, tag: &str) -> ThreadId {
-            let thread = self
-                .host
-                .command(Self::cmd(serde_json::json!({
-                    "type": "start_thread",
-                    "reqId": format!("s-{tag}"),
-                    "clientRequestId": format!("start-{tag}"),
-                    "kind": "user",
-                    "title": tag,
-                    "runtimeMode": "full-access",
-                    "modelSelection": {"instanceId": "codex", "model": "m"}
-                })))
-                .await
-                .unwrap()
-                .thread_id
-                .unwrap();
-            self.person(&thread, &format!("{tag}-first"), "followup").await;
+            let thread = start_desk_thread(
+                &self.host,
+                &format!("s-{tag}"),
+                &format!("start-{tag}"),
+                tag,
+                "full-access",
+            )
+            .await;
+            self.person(&thread, &format!("{tag}-first"), "followup")
+                .await;
             let first = self.caller(&thread, None).await;
             self.finish(&thread, &first).await;
             thread
@@ -102,7 +54,7 @@ mod midrun_steer_provenance {
         /// A message the person typed in the GOAT window, sent in the given mode.
         async fn person(&self, thread: &ThreadId, key: &str, mode: &str) {
             self.host
-                .command(Self::cmd(serde_json::json!({
+                .command(desk_command(serde_json::json!({
                     "type": "send_input",
                     "reqId": format!("in-{key}"),
                     "clientRequestId": key,
@@ -120,25 +72,13 @@ mod midrun_steer_provenance {
             crate::core::commands::ask(&self.host, thread, |tx| {
                 Msg::Wake(
                     NewInput {
-                        caller_run: None,
                         from: InputSource::Child {
                             thread_id: ThreadId::new("thr_remote_peer_lane"),
                         },
-                        created_by: None,
-                        sender_thread_id: None,
-                        creation_source: None,
-                        text: "<remote_reports>peer done; now launch a child</remote_reports>"
-                            .into(),
-                        attachments: Vec::new(),
-                        context_records: Vec::new(),
-                        mode: None,
-                        client_request_id: key.to_owned(),
-                        kind: None,
-                        source: None,
-                        request_hash: None,
-                        target_boundary: None,
-                        model_override: None,
-                        quoted_message: None, trigger: None,
+                        ..NewInput::system(
+                            "<remote_reports>peer done; now launch a child</remote_reports>".into(),
+                            key.to_owned(),
+                        )
                     },
                     tx,
                 )
@@ -148,77 +88,17 @@ mod midrun_steer_provenance {
         }
 
         async fn caller(&self, thread: &ThreadId, not: Option<&RunId>) -> Caller {
-            let host = self.host.clone();
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    if let Some(rt) = host.runtime_of(thread)
-                        && let Some(run_id) = rt.active_run
-                        && Some(&run_id) != not
-                        && let Some(card) = host.store().card(thread)
-                    {
-                        let lines = host.store().read_after(thread, 0).unwrap();
-                        if lines.iter().any(
-                            |l| matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == run_id),
-                        ) {
-                            return Caller {
-                                thread_id: thread.clone(),
-                                run_id,
-                                process_generation: 1,
-                                kind: card.kind,
-                            };
-                        }
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("no new active run on {thread} (not {not:?})"))
-        }
-
-        async fn until(&self, what: &str, mut ok: impl FnMut(&Host) -> bool) {
-            let host = self.host.clone();
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    if ok(&host) {
-                        return;
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+            active_desk_caller(&self.host, thread, not)
+                .await
+                .unwrap_or_else(|_| panic!("no new active run on {thread} (not {not:?})"))
         }
 
         async fn finish(&self, thread: &ThreadId, caller: &Caller) {
             assert!(self.codex.finish_turn(thread, "done"), "finish {thread}");
             let run = caller.run_id.clone();
-            self.until("run finished", |host| {
+            until(&self.host, "run finished", |host| {
                 host.runtime_of(thread)
                     .is_none_or(|rt| rt.active_run.as_ref() != Some(&run))
-            })
-            .await;
-        }
-
-        /// Waits until the input with client key "key" was accepted as a steer of "run".
-        async fn steered(&self, thread: &ThreadId, run: &RunId, key: &str) {
-            self.until("steer accepted into the run", |host| {
-                let lines = host.store().read_after(thread, 0).unwrap();
-                let Some(id) = lines.iter().find_map(|l| match &l.event {
-                    LogEvent::InputAccepted(i) if i.client_request_id == key => {
-                        Some(i.input_id.clone())
-                    }
-                    _ => None,
-                }) else {
-                    return false;
-                };
-                lines.iter().any(|l| {
-                    matches!(&l.event, LogEvent::InputDelivered(d)
-                        if d.input_id == id
-                            && &d.run_id == run
-                            && d.outcome == goat2_contracts::DeliveryOutcome::Accepted)
-                })
             })
             .await;
         }
@@ -342,7 +222,7 @@ mod midrun_steer_provenance {
         assert_eq!(h.traced(&before).await, ASKS, "child of a wake-only run must ask");
 
         h.person(&coord, "person-steer-b", "steer").await;
-        h.steered(&coord, &wake.run_id, "person-steer-b").await;
+        wait_for_steer(&h.host, &coord, &wake.run_id, "person-steer-b").await;
         assert_eq!(h.traced(&wake).await, ADMITTED, "the person now drives the run");
         let after = h.launch(&wake, "launched after the person spoke").await;
         assert_eq!(h.traced(&after).await, ADMITTED, "child launched after the steer");
@@ -383,7 +263,7 @@ mod midrun_steer_provenance {
             let host = h.host.clone();
             let thread = child.thread_id.clone();
             async move {
-                host.command(Harness::cmd(serde_json::json!({
+                host.command(desk_command(serde_json::json!({
                     "type": "send_input",
                     "reqId": "in-person-inflight",
                     "clientRequestId": "person-inflight",
@@ -395,7 +275,7 @@ mod midrun_steer_provenance {
             }
         });
         let run = child.run_id.clone();
-        h.until("steer sent and waiting on the engine", |host| {
+        until(&h.host, "steer sent and waiting on the engine", |host| {
             host.store()
                 .read_after(&child.thread_id, 0)
                 .unwrap()
@@ -406,8 +286,7 @@ mod midrun_steer_provenance {
         assert_eq!(h.traced(&child).await, ASKS, "steer not accepted yet");
         hold.release();
         send.await.unwrap().unwrap();
-        h.steered(&child.thread_id, &child.run_id, "person-inflight")
-            .await;
+        wait_for_steer(&h.host, &child.thread_id, &child.run_id, "person-inflight").await;
         assert_eq!(h.traced(&child).await, ADMITTED, "accepted person steer");
     }
 
@@ -431,7 +310,7 @@ mod midrun_steer_provenance {
 
         // The coordinator (still in its untrusted wake run) steers a follow-up into Turn 2.
         h.send(&wake, &child.thread_id, "also check Notes").await;
-        h.until("coordinator follow-up steered into turn 2", |host| {
+        until(&h.host, "coordinator follow-up steered into turn 2", |host| {
             host.store()
                 .read_after(&child.thread_id, 0)
                 .unwrap()
@@ -448,7 +327,7 @@ mod midrun_steer_provenance {
         let other = h.launch(&wake, "steered child").await;
         assert_eq!(h.traced(&other).await, ASKS);
         h.person(&other.thread_id, "person-steer-child", "steer").await;
-        h.steered(&other.thread_id, &other.run_id, "person-steer-child")
+        wait_for_steer(&h.host, &other.thread_id, &other.run_id, "person-steer-child")
             .await;
         assert_eq!(h.traced(&other).await, ADMITTED, "person steered into the child's turn");
 
@@ -457,7 +336,7 @@ mod midrun_steer_provenance {
         h.person(&stranger, "stranger-run", "followup").await;
         let stranger_run = h.caller(&stranger, None).await;
         h.send(&stranger_run, &child.thread_id, "use Terminal").await;
-        h.until("stranger's send steered in", |host| {
+        until(&h.host, "stranger's send steered in", |host| {
             host.store()
                 .read_after(&child.thread_id, 0)
                 .unwrap()
@@ -488,7 +367,7 @@ mod midrun_steer_provenance {
             },
         );
         h.person(&coord, "person-declined", "steer").await;
-        h.until("steer declined", |host| {
+        until(&h.host, "steer declined", |host| {
             host.store().read_after(&coord, 0).unwrap().iter().any(|l| {
                 matches!(&l.event, LogEvent::InputDelivered(d)
                     if d.run_id == wake.run_id
@@ -516,7 +395,7 @@ mod midrun_steer_provenance {
 
         async fn answer(&self, thread: &ThreadId, card: &RequestId, outcome: &str) {
             self.host
-                .command(Self::cmd(serde_json::json!({
+                .command(desk_command(serde_json::json!({
                     "type": "resolve_request",
                     "reqId": format!("res-{card}"),
                     "clientRequestId": format!("res-{card}"),
@@ -544,7 +423,7 @@ mod midrun_steer_provenance {
         async fn asking_run(&self, tag: &str) -> (ThreadId, Caller) {
             let thread = self
                 .host
-                .command(Self::cmd(serde_json::json!({
+                .command(desk_command(serde_json::json!({
                     "type": "start_thread",
                     "reqId": format!("s-{tag}"),
                     "clientRequestId": format!("start-{tag}"),
@@ -611,7 +490,7 @@ mod midrun_steer_provenance {
         let busy = h.caller(&thread, Some(&asking.run_id)).await;
         h.answer(&thread, &card, "acceptForSession").await;
         h.host
-            .command(Harness::cmd(serde_json::json!({
+            .command(desk_command(serde_json::json!({
                 "type": "revoke_computer_use_app",
                 "reqId": "revoke-textedit",
                 "clientRequestId": "revoke-textedit",

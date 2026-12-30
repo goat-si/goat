@@ -12,7 +12,6 @@ import "./popupPolish.css";
 const VIEWPORT_MARGIN = 8;
 
 export interface AnchoredPopupPlacement {
-  /** Preferred side above or below the anchor, `gap` px from its near edge. */
   readonly side: "top" | "bottom";
   /** "end": right edges line up; "start": left edges line up. */
   readonly align: "start" | "end";

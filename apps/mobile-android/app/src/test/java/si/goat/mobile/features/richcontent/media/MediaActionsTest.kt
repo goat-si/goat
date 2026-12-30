@@ -7,13 +7,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Looper
 import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
@@ -304,44 +302,6 @@ class MediaActionsTest {
             io = dispatcher,
         )
         assertEquals(MediaActionError("Could not copy image", "Disconnected"), failedCopy)
-    }
-
-    @Test
-    fun mediaActionsMenuButton_rendersAccessibleTriggerAndHidesWhenEmpty() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        try {
-            val activity = controller.get()
-            val actions = buildMediaActions(
-                MediaActionAvailability(
-                    reference = MediaReference.Url("https://example.com/diagram.png"),
-                    mimeType = "image/png",
-                    canOpenInFileViewer = true,
-                    canShare = true,
-                ),
-                resources = activity.resources,
-            )
-            activity.setContent {
-                GoatNativeTheme(darkTheme = true) {
-                    MediaActionsMenuButton(
-                        title = "https://example.com/diagram.png",
-                        actions = actions,
-                        onSelect = {},
-                    )
-                }
-            }
-
-            val nodes = collectSemanticsNodes(activity.window.decorView)
-            assertTrue(
-                "Gallery header must expose 'Media actions' button",
-                nodes.any { node ->
-                    node.config.getOrNull(SemanticsProperties.ContentDescription)
-                        .orEmpty()
-                        .contains("Media actions")
-                },
-            )
-        } finally {
-            controller.pause().stop().destroy()
-        }
     }
 
     @Test

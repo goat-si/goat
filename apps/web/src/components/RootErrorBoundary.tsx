@@ -1,6 +1,4 @@
-// Root React ErrorBoundary for GOAT 2 (UX-STATE-01): catches unexpected render crashes with
-// clear recovery actions (Reload app, Try again, Copy error details) and self-contained neutral
-// styling that remains legible even if CSS or theme variables fail to load.
+// Recovery actions must remain legible even if CSS or theme variables fail to load.
 import { Component, useEffect, type ErrorInfo, type ReactNode } from "react";
 import { t as webT, type WebTranslationKey } from "../i18n/index.ts";
 
@@ -25,7 +23,6 @@ export function hasChunkReloadGuard(route: string): boolean {
   try { return sessionStorage.getItem(guardPrefix + route) !== null; } catch { return false; }
 }
 
-/** Reloads the page once for a chunk error on `route`; the guard stays set, with its owner, until that owner renders. */
 export function reloadChunkOnce(route: string, reload: () => void, owner: string = lazyOwner): void {
   try {
     const key = guardPrefix + route;
@@ -47,12 +44,7 @@ export function LazyRouteLoaded({ route }: { route: string }) {
   return null;
 }
 
-/**
- * A deferred surface's chunk that did not load (deferredSurface.ts), naming the surface. The route boundary reloads the
- * page once and records the surface as the owner of the route's guard, so only that surface rendering clears it: content
- * beside it that rendered (the route's other surfaces, a LazyRouteLoaded marker) never does, and a chunk that keeps
- * failing reloads the page once, then shows the route's error (P14-5 Gap 1).
- */
+/** Only the failing surface can clear its guard. A sibling render must never restart the reload loop. */
 export class SurfaceChunkLoadError extends Error {
   readonly reloadGuard: string;
   constructor(reloadGuard: string, cause: Error) {
@@ -63,7 +55,6 @@ export class SurfaceChunkLoadError extends Error {
   }
 }
 
-/** The error a deferred surface hands its boundary: a chunk error names the surface, any other error stays as it was. */
 export function surfaceLoadError(reloadGuard: string, error: unknown): unknown {
   return error instanceof Error && isChunkLoadError(error) ? new SurfaceChunkLoadError(reloadGuard, error) : error;
 }

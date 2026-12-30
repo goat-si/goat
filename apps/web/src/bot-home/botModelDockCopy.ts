@@ -68,7 +68,6 @@ export const webModelDockActionLabel = (action: ModelDockAction, locale: WebLoca
 
 export const webReplyOverrideModelLabel = (locale: WebLocale): string => t("botHome.modelDock.replyOverrideModel", undefined, locale);
 
-/** The caption's label for how this reply came to run on another model than the bot's own. */
 export const webReplyFallbackLabel = (kind: "approved_fallback" | "reply_override", locale: WebLocale): string =>
   t(kind === "approved_fallback" ? "botHome.modelDock.fallback.approved" : "botHome.modelDock.fallback.replyOverride", undefined, locale);
 

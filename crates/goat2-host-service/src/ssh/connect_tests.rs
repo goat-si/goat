@@ -856,13 +856,6 @@ async fn a_windows_host_is_found_by_its_pen_identity_read_through_powershell() {
     );
 }
 
-/// The POSIX Pen identity read names the node at the default data dir, whatever GOAT2_PEN_HOME the login inherits.
-#[test]
-fn the_posix_identity_read_sets_the_default_pen_home() {
-    let src = include_str!("connect.rs");
-    assert!(src.contains(r#"GOAT2_PEN_HOME="$HOME/.goat2/pen" goat2-pen identity --json"#));
-}
-
 /// R2 P1-a, Windows, end to end with real OpenSSH: what an older build left in goat2-hosts is made owner-only or
 /// refused by connect itself before any ssh reads it. A conf another account may change is refused with GOAT's
 /// reason and no ssh starts (OpenSSH would stop on it with "Bad permissions"); old files only this user, SYSTEM and

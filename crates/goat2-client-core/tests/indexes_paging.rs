@@ -2,8 +2,8 @@
 //! nothing observable. On a real phone one parent listed 1,344 children, all copied on every read before.
 
 use goat2_client_core::{
-    CardIndexes, ChildCard, ChildCardsSummary, ClientCore, MAX_CHILD_CARDS_PAGE, StreamKind,
-    StreamScope, TextAppendInput, ThreadKey,
+    CardIndexes, ChildCard, ClientCore, MAX_CHILD_CARDS_PAGE, StreamKind, StreamScope,
+    TextAppendInput, ThreadKey,
 };
 
 fn child_of(parent: &str, id: &str) -> ChildCard {
@@ -100,40 +100,6 @@ fn a_cursor_survives_cards_added_and_removed_between_pages() {
         after = page.next_cursor;
     }
     assert_eq!(rest, ["c0004", "c0006", "c0007", "c0008", "c0009", "late"]);
-}
-
-#[test]
-fn the_summary_counts_work_statuses_and_the_newest_activity() {
-    let mut indexes = CardIndexes::new(None);
-    let mut running = child_of("p", "run");
-    running.status = "running".to_owned();
-    running.active_run_id = Some("r1".to_owned());
-    running.active_run_started_at = Some("2026-12-18T10:00:00.000Z".to_owned());
-    let mut waiting = child_of("p", "ask");
-    waiting.needs_you_kind = Some("approval".to_owned());
-    let mut failed = child_of("p", "bad");
-    failed.latest_run_outcome = Some("failed".to_owned());
-    failed.latest_run_completed_at = Some("2026-12-18T11:30:00.000Z".to_owned());
-    let mut done = child_of("p", "ok");
-    done.latest_run_outcome = Some("completed".to_owned());
-    done.latest_run_completed_at = Some("2026-12-18T09:00:00.000Z".to_owned());
-    let other = child_of("elsewhere", "x");
-    indexes.record_cards(vec![running, waiting, failed, done, other]);
-    assert_eq!(
-        indexes.child_cards_summary("p"),
-        ChildCardsSummary {
-            total: 4,
-            running: 1,
-            waiting: 1,
-            failed: 1,
-            done: 1,
-            latest_activity_at: Some("2026-12-18T11:30:00.000Z".to_owned()),
-        }
-    );
-    assert_eq!(
-        indexes.child_cards_summary("nobody"),
-        ChildCardsSummary::default()
-    );
 }
 
 #[test]

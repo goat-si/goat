@@ -1,10 +1,5 @@
-//! Read-only staging readers for legacy RN databases (`goat-hot-shell.db`, `goat-client.db`),
-//! file-based outbox (`thread-outbox/*.json`), and App Group entries.
-//!
-//! Legacy databases are opened strictly read-only (`immutable=1` when no non-empty `-wal` sidecar
-//! exists on the canonical path; standard `SQLITE_OPEN_READ_ONLY` when a non-empty `-wal` exists).
-//! Any overflow, wrong-schema DB, destination alias, symlink source, duplicate key, or malformed
-//! durable entry FAILS CLOSED so incomplete cutovers never authorize cleanup.
+//! Stage legacy databases, outbox files and App Group entries read-only. Reject incomplete
+//! or invalid inputs before they can authorize cleanup.
 
 use std::collections::HashSet;
 use std::fs;
@@ -31,24 +26,18 @@ use crate::sibling_store::SHELL_STORE_FILENAME;
 
 /// Maximum legacy SQLite rows read per table before failing closed on overflow.
 pub const MAX_LEGACY_ROWS: usize = 10_000;
-/// Maximum legacy outbox JSON files allowed in `thread-outbox/` before failing closed.
 pub const MAX_LEGACY_FILES: usize = 1_000;
-/// Maximum single legacy outbox JSON file size (1 MiB).
 pub const MAX_LEGACY_FILE_BYTES: u64 = 1024 * 1024;
-/// Maximum aggregate UTF-8 bytes staged in memory during one cutover (16 MiB, bounded for mobile RAM).
 pub const MAX_STAGED_IMPORT_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) const RETIRED_PART12_KEY: &str = "goat.mobile.part12.v1";
 pub(super) const LEGACY_HOT_SHELL_SNAPSHOT_KEY: &str = "hot-shell:v1";
 pub(super) const LEGACY_CATALOG_METADATA_KEY: &str = "goat.catalog.metadata.v2";
-/// Marker stamped into `goat-hot-shell.db` by RN #6443 once its data was migrated to
-/// `conversations.sqlite`; when present, stale rows in `goat-hot-shell.db` must not be resurrected.
+/// A nonempty marker in `goat-hot-shell.db` means its rows have already migrated.
 pub const LEGACY_DB_MIGRATED_MARKER_KEY: &str = "goat2:legacy-migrated-to-rust:v1";
-/// Authoritative completion sentinel committed into `conversations.sqlite` by RN #6443; when
-/// present, `goat-hot-shell.db` is superseded even if its best-effort marker was never written.
+/// The `conversations.sqlite` sentinel overrides a missing marker in `goat-hot-shell.db`.
 pub const RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY: &str = "goat2:legacy-hot-shell-migrated:v1";
 
-/// One App Group key-value item supplied by the native host for one-time cutover.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppGroupEntry {
@@ -56,7 +45,6 @@ pub struct AppGroupEntry {
     pub value: String,
 }
 
-/// Optional filesystem locations and host-supplied App Group entries for legacy cutover.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LegacyImportSources {
@@ -68,8 +56,7 @@ pub struct LegacyImportSources {
     pub app_group_entries: Vec<AppGroupEntry>,
 }
 
-/// In-memory staged legacy payload produced strictly by read-only reads before taking any write
-/// lock on `shell-store.sqlite`.
+/// Stage read-only before taking the shell store's write lock.
 #[derive(Clone, Debug, Default)]
 pub struct StagedLegacyImport {
     pub kv_writes: Vec<KvWrite>,
@@ -110,8 +97,7 @@ impl StagedLegacyImport {
         Ok(())
     }
 
-    /// Inserts a KV entry only if `(namespace, key)` was not already staged from a higher-priority
-    /// source (such as post-#6443 `conversations.sqlite`). Returns `true` when inserted.
+    /// Return false if a higher-priority source already supplied this namespace and key.
     pub(crate) fn push_kv_if_absent(&mut self, write: KvWrite) -> Result<bool, CacheError> {
         if self
             .seen_kv_keys
@@ -123,8 +109,7 @@ impl StagedLegacyImport {
         Ok(true)
     }
 
-    /// Inserts a shell card unless `(environment_id, thread_id)` was already staged from a
-    /// higher-priority source. Returns `true` when inserted.
+    /// Return false if a higher-priority source already supplied this environment and thread.
     pub(crate) fn push_card(&mut self, card: ShellCardUpsert) -> Result<bool, CacheError> {
         let key = (card.environment_id.clone(), card.thread_id.clone());
         if !self.seen_card_keys.insert(key) {
@@ -156,7 +141,6 @@ impl ReadonlyHandle {
     }
 }
 
-/// Stages all available legacy RN sources into memory using strictly read-only file/DB opens.
 pub fn stage_legacy_sources(
     sources: &LegacyImportSources,
     now_ms: i64,
@@ -191,8 +175,7 @@ pub(super) fn open_legacy(
     Ok(ReadonlyHandle::Standalone(open_standalone_readonly(path)?))
 }
 
-/// Validates a supplied legacy DB path: returns `Ok(None)` ONLY on `NotFound`; rejects symlinks,
-/// directories, destination aliases (`shell-store.sqlite` or same canonical path), and I/O errors.
+/// Only a missing file returns `Ok(None)`. Reject symlinks, directories, destination aliases and I/O errors.
 fn inspect_legacy_db_path(
     label: &str,
     path: &Path,
@@ -288,9 +271,7 @@ fn stage_inner(
         ));
     }
 
-    // Stage post-#6443 conversations.sqlite (kv_entries + shell_cards) FIRST because it is newer
-    // than goat-hot-shell.db. NEVER add conversations.sqlite to cleanup_manifest.legacy_file_paths
-    // since it remains the active conversation baselines database.
+    // Stage the newest source first. Never schedule the live conversation cache for cleanup.
     let mut has_conversations_stage = false;
     let mut conversations_superseded_hot_shell = false;
     if let (Some(raw_path), Some(_)) = (&sources.conversations_db_path, &conv_canonical) {
@@ -401,8 +382,7 @@ fn decode_sql_text_or_blob(val: ValueRef<'_>, context: &str) -> Result<String, r
     }
 }
 
-/// Opens an actively writable WAL SQLite database (`conversations.sqlite`) strictly read-only
-/// WITHOUT `immutable=1` so concurrent WAL writers never cause torn reads or `SQLITE_CORRUPT`.
+/// Never use immutable mode for the live database. Concurrent WAL writers can cause torn reads.
 fn open_live_readonly_sqlite(path: &Path) -> Result<Connection, CacheError> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() {
@@ -440,9 +420,7 @@ fn stage_conversations_db(
     staged: &mut StagedLegacyImport,
 ) -> Result<bool, CacheError> {
     check_cancel(guard)?;
-    // Open live conversations.sqlite without `immutable=1` while holding `ExternalOpGuard` so
-    // concurrent ConversationCache WAL writers stay safe and connection close completes before
-    // `quiesce_and_close` can finish.
+    // Keep the reader under the guard until close so suspension waits for it.
     let conn = open_live_readonly_sqlite(path)?;
     let result = stage_conversations_db_on_conn(&conn, now_ms, guard, staged);
     conn.flush_prepared_statement_cache();
@@ -503,8 +481,7 @@ fn stage_conversations_db_on_conn(
         )?;
     }
 
-    // Stage indexed post-#6443 shell_cards first so they take precedence over any older
-    // `hot-shell:v1` snapshot cards inside kv_entries.
+    // Indexed cards take precedence over older snapshot cards.
     if has_cards {
         let mut stmt = conn.prepare(
             "SELECT machine_id, thread_id, project_id, title, status, running, needs_you,

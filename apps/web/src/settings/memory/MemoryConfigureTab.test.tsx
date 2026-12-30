@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, type ReactElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MemoryStatusDetail, MemoryStatusSnapshot } from "../../host/memory.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
@@ -23,21 +23,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function render(element: ReactElement): {
-  readonly container: HTMLDivElement;
-  readonly root: Root;
-} {
+function renderConfigure(overrides: Partial<MemoryConfigureTabProps> = {}) {
+  const props = makeProps(overrides);
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(element);
-  });
+  const show = (detail: MemoryStatusDetail) =>
+    act(() => root.render(<MemoryConfigureTab {...props} detail={detail} />));
+  show(props.detail);
   cleanups.push(() => {
     act(() => root.unmount());
     container.remove();
   });
-  return { container, root };
+  return { container, props, show };
 }
 
 function makeStatus(overrides: Partial<MemoryStatusSnapshot> = {}): MemoryStatusSnapshot {
@@ -174,33 +172,36 @@ describe("MemoryConfigureTab", () => {
   it("shows the last successful build time in the status row, or unknown for old indexes", () => {
     setWebLocaleForTest("en");
     const detail = makeDetail();
-    const { container } = render(<MemoryConfigureTab {...makeProps({ detail })} />);
+    const { container } = renderConfigure({ detail });
     expect(container.querySelector("[data-memory-last-built]")?.textContent).toContain("Unknown");
-    const built = render(<MemoryConfigureTab {...makeProps({ detail: { ...detail, semantic: { ...detail.semantic, lastBuiltAt: new Date().toISOString() } } })} />);
+    const built = renderConfigure({
+      detail: { ...detail, semantic: { ...detail.semantic, lastBuiltAt: new Date().toISOString() } },
+    });
     expect(built.container.querySelector("[data-memory-last-built]")?.textContent).not.toContain("Unknown");
   });
   it("shows the host's vector build status and failure", () => {
     setWebLocaleForTest("en");
     const detail = makeDetail();
-    const { container } = render(<MemoryConfigureTab {...makeProps({
-      detail: { ...detail, semantic: { ...detail.semantic, vectorBuild: {
-        reason: "changed_files", provider: "bekko", outcome: "failed", items: 2, chunks: 7, durationMs: 12, error: "embedding failed",
-      } } },
-    })} />);
+    const vectorBuild = {
+      reason: "changed_files", provider: "bekko", outcome: "failed",
+      items: 2, chunks: 7, durationMs: 12, error: "embedding failed",
+    } as const;
+    const { container } = renderConfigure({
+      detail: { ...detail, semantic: { ...detail.semantic, vectorBuild } },
+    });
     expect(container.querySelector("[data-memory-vector-build]")?.textContent).toContain("failed · files changed · bekko · 2 files · 7 sections · 12 ms · embedding failed");
   });
   it("localizes the device table headings in Korean", () => {
     setWebLocaleForTest("ko");
-    const { container } = render(<MemoryConfigureTab {...makeProps()} />);
+    const { container } = renderConfigure();
     const headings = Array.from(container.querySelectorAll("[data-memory-peers-table] th"), (cell) => cell.textContent);
     expect(headings).toEqual(["기기", "상태", "상세 정보", "마지막 동기화"]);
   });
   it("renders all 6 sections, wires retention/L1/bots/sync/storage controls, and emits zero jargon or em-dashes", () => {
     setWebLocaleForTest("en");
-    const props = makeProps({
+    const { container, props } = renderConfigure({
       compactMessage: "Compacted memory, freed 12 KB",
     });
-    const { container } = render(<MemoryConfigureTab {...props} />);
 
     const text = container.textContent ?? "";
     expect(container.querySelector("[data-memory-config-retention]")).not.toBeNull();
@@ -219,18 +220,14 @@ describe("MemoryConfigureTab", () => {
     const opt30 = container.querySelector<HTMLButtonElement>('[data-memory-retention-option="30d"]');
     expect(opt90?.getAttribute("aria-checked")).toBe("true");
     expect(opt30?.getAttribute("aria-checked")).toBe("false");
-    act(() => {
-      opt30?.click();
-    });
+    act(() => opt30?.click());
     expect(props.onUpdateSettings).toHaveBeenCalledWith({ memoryEpisodicRetention: "30d" });
 
     const l1Switch = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Require approval before Dreaming edits MEMORY.md"]',
     );
     expect(l1Switch?.getAttribute("aria-checked")).toBe("true");
-    act(() => {
-      l1Switch?.click();
-    });
+    act(() => l1Switch?.click());
     expect(props.onUpdateSettings).toHaveBeenCalledWith({ memoryDreamRequireL1Approval: false });
 
     // 4. Pen 2 sync: shows Pending removals count, no duplicate Compact/Rebuild buttons inside sync card
@@ -248,36 +245,29 @@ describe("MemoryConfigureTab", () => {
     const opsRow = container.querySelector<HTMLElement>('[data-memory-bot-row="ops-bot"]');
     const opsToggle = opsRow?.querySelector<HTMLButtonElement>('button[role="switch"]');
     expect(opsToggle?.getAttribute("aria-checked")).toBe("false");
-    act(() => {
-      opsToggle?.click();
-    });
+    act(() => opsToggle?.click());
     expect(props.onToggleBotExcludeShared).toHaveBeenCalledWith("ops-bot", true);
 
-    act(() => {
-      container.querySelector<HTMLButtonElement>('[data-memory-bot-preview="finance-bot"]')?.click();
-    });
+    act(() => container.querySelector<HTMLButtonElement>('[data-memory-bot-preview="finance-bot"]')?.click());
     expect(props.onPreviewBotPrompt).toHaveBeenCalledWith("finance-bot");
 
     // 6. Storage Health Compact button + compact feedback
     expect(container.querySelector("[data-memory-compact-notice]")?.textContent).toContain(
       "Compacted memory, freed 12 KB",
     );
-    act(() => {
-      container.querySelector<HTMLButtonElement>("[data-memory-compact-button]")?.click();
-    });
+    act(() => container.querySelector<HTMLButtonElement>("[data-memory-compact-button]")?.click());
     expect(props.onCompact).toHaveBeenCalledTimes(1);
   });
 
   it("renders dreaming stages, Cancel during active dream, and off-Home leader notice", () => {
     setWebLocaleForTest("en");
-    const props = makeProps({
+    const { container, props } = renderConfigure({
       dreaming: true,
       detail: makeDetail({
         dreamStage: "consolidate",
         dreamLeaderDevice: "studio-home",
       }),
     });
-    const { container } = render(<MemoryConfigureTab {...props} />);
 
     // Off-Home notice because status.deviceId ("home-mac") !== dreamLeaderDevice ("studio-home")
     expect(container.querySelector("[data-memory-dream-off-home]")?.textContent).toContain(
@@ -303,46 +293,27 @@ describe("MemoryConfigureTab", () => {
     expect(dreamBtn?.disabled).toBe(true);
     const cancelBtn = container.querySelector<HTMLButtonElement>("[data-memory-dream-cancel]");
     expect(cancelBtn).not.toBeNull();
-    act(() => {
-      cancelBtn?.click();
-    });
+    act(() => cancelBtn?.click());
     expect(props.onCancelDream).toHaveBeenCalledTimes(1);
   });
 
   it("renders all Local Semantic Search states: ready_warm, downloading progressbar, fallback_fts_only, error+retry, and rebuild index", () => {
     setWebLocaleForTest("en");
-    const base = makeProps();
-    const { container, root } = render(<MemoryConfigureTab {...base} />);
+    const { container, props, show } = renderConfigure();
+    const showSemantic = (changes: Partial<MemoryStatusDetail["semantic"]>) => {
+      show(makeDetail({ semantic: { ...props.detail.semantic, indexedChunks: 0, staleFiles: 8, ramBytes: 0, ...changes } }));
+    };
 
     // ready_warm
     expect(container.querySelector('[data-memory-semantic-state="ready_warm"]')?.textContent).toContain(
       "Ready · Warm",
     );
     expect(container.querySelector("[data-memory-semantic-download]")).toBeNull();
-    act(() => {
-      container.querySelector<HTMLButtonElement>("[data-memory-rebuild-index]")?.click();
-    });
-    expect(base.onRebuildIndex).toHaveBeenCalledTimes(1);
+    act(() => container.querySelector<HTMLButtonElement>("[data-memory-rebuild-index]")?.click());
+    expect(props.onRebuildIndex).toHaveBeenCalledTimes(1);
 
     // downloading with determinate progress bar
-    act(() => {
-      root.render(
-        <MemoryConfigureTab
-          {...base}
-          detail={makeDetail({
-            semantic: {
-              enabled: true,
-              state: "downloading",
-              modelId: "hotchpotch/bekko-embedding-v1-a8m",
-              downloadPercent: 42,
-              indexedChunks: 0,
-              staleFiles: 8,
-              ramBytes: 0,
-            },
-          })}
-        />,
-      );
-    });
+    showSemantic({ state: "downloading", downloadPercent: 42 });
     expect(container.querySelector('[data-memory-semantic-state="downloading"]')?.textContent).toContain(
       "Downloading 42%",
     );
@@ -351,65 +322,28 @@ describe("MemoryConfigureTab", () => {
     expect(progress?.getAttribute("aria-valuenow")).toBe("42");
 
     // fallback_fts_only with Download model button
-    act(() => {
-      root.render(
-        <MemoryConfigureTab
-          {...base}
-          detail={makeDetail({
-            semantic: {
-              enabled: true,
-              state: "fallback_fts_only",
-              modelId: "hotchpotch/bekko-embedding-v1-a8m",
-              indexedChunks: 10,
-              staleFiles: 2,
-              ramBytes: 0,
-            },
-          })}
-        />,
-      );
-    });
+    showSemantic({ state: "fallback_fts_only", indexedChunks: 10, staleFiles: 2 });
     const downloadBtn = container.querySelector<HTMLButtonElement>("[data-memory-semantic-download]");
     expect(downloadBtn?.textContent).toBe("Download model");
-    act(() => {
-      downloadBtn?.click();
-    });
-    expect(base.onSemanticAction).toHaveBeenCalledWith("download");
+    act(() => downloadBtn?.click());
+    expect(props.onSemanticAction).toHaveBeenCalledWith("download");
 
     // error with inline error alert + Retry download button
-    act(() => {
-      root.render(
-        <MemoryConfigureTab
-          {...base}
-          detail={makeDetail({
-            semantic: {
-              enabled: true,
-              state: "error",
-              modelId: "hotchpotch/bekko-embedding-v1-a8m",
-              indexedChunks: 0,
-              staleFiles: 8,
-              ramBytes: 0,
-              error: "Proxy refused connection to model host.",
-            },
-          })}
-        />,
-      );
-    });
+    showSemantic({ state: "error", error: "Proxy refused connection to model host." });
     expect(container.querySelector("[data-memory-semantic-error]")?.textContent).toContain(
       "Proxy refused connection to model host.",
     );
     const retryBtn = container.querySelector<HTMLButtonElement>("[data-memory-semantic-download]");
     expect(retryBtn?.textContent).toBe("Retry download");
-    act(() => {
-      retryBtn?.click();
-    });
-    expect(base.onSemanticAction).toHaveBeenCalledTimes(2);
+    act(() => retryBtn?.click());
+    expect(props.onSemanticAction).toHaveBeenCalledTimes(2);
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
     expect((container.textContent ?? "").includes("\u2014")).toBe(false);
   });
 
   it("renders calm empty state when no bots are configured", () => {
     setWebLocaleForTest("en");
-    const { container } = render(<MemoryConfigureTab {...makeProps({ bots: [] })} />);
+    const { container } = renderConfigure({ bots: [] });
     expect(container.querySelector("[data-memory-bots-empty]")?.textContent).toContain(
       "No bots configured yet.",
     );
@@ -417,69 +351,38 @@ describe("MemoryConfigureTab", () => {
 
   it("shows disabled-sync hint when sync is off and exposes 1-click Enable sync only for online disabled remote peers", () => {
     setWebLocaleForTest("en");
-    const { container: offContainer } = render(
-      <MemoryConfigureTab {...makeProps({ status: makeStatus({ syncEnabled: false }) })} />,
-    );
+    const { container: offContainer } = renderConfigure({ status: makeStatus({ syncEnabled: false }) });
     expect(offContainer.querySelector("[data-memory-sync-disabled-hint]")).not.toBeNull();
 
     const onEnablePeerSync = vi.fn();
-    const status = makeStatus({
-      syncEnabled: true,
-      sync: {
-        enabled: true,
-        protocolVersion: 1,
-        localSeq: 12,
-        journalOps: 0,
-        journalBytes: 0,
-        inboxOps: 0,
-        snapshotNeeded: false,
-        peers: [
-          {
-            deviceId: "mac-studio",
-            nodeId: "node-mac-studio",
-            name: "Mac Studio",
-            state: "disabled",
-            pendingOps: 0,
-            snapshotNeeded: false,
-            lastError: "Remote machine has Memory Sync disabled",
-          },
-          {
-            deviceId: "offline-box",
-            nodeId: "node-offline",
-            name: "Offline Box",
-            state: "disabled",
-            pendingOps: 0,
-            snapshotNeeded: false,
-            lastError: "Remote machine has Memory Sync disabled",
-          },
-          {
-            deviceId: "no-node-box",
-            name: "No Node ID",
-            state: "disabled",
-            pendingOps: 0,
-            snapshotNeeded: false,
-            lastError: "Remote machine has Memory Sync disabled",
-          },
-          {
-            deviceId: "caught-up-box",
-            nodeId: "node-caught-up",
-            name: "Caught Up",
-            state: "caught_up",
-            pendingOps: 0,
-            snapshotNeeded: false,
-          },
-        ],
+    const disabled = {
+      state: "disabled",
+      pendingOps: 0,
+      snapshotNeeded: false,
+      lastError: "Remote machine has Memory Sync disabled",
+    } as const;
+    const status = makeStatus();
+    const { container } = renderConfigure({
+      status: {
+        ...status,
+        sync: {
+          ...status.sync,
+          journalOps: 0,
+          journalBytes: 0,
+          peers: [
+            { ...disabled, deviceId: "mac-studio", nodeId: "node-mac-studio", name: "Mac Studio" },
+            { ...disabled, deviceId: "offline-box", nodeId: "node-offline", name: "Offline Box" },
+            { ...disabled, deviceId: "no-node-box", name: "No Node ID" },
+            {
+              deviceId: "caught-up-box", nodeId: "node-caught-up", name: "Caught Up",
+              state: "caught_up", pendingOps: 0, snapshotNeeded: false,
+            },
+          ],
+        },
       },
+      canEnablePeerSync: (nodeId) => nodeId === "node-mac-studio",
+      onEnablePeerSync,
     });
-    const { container } = render(
-      <MemoryConfigureTab
-        {...makeProps({
-          status,
-          canEnablePeerSync: (nodeId) => nodeId === "node-mac-studio",
-          onEnablePeerSync,
-        })}
-      />,
-    );
 
     const enableWrappers = container.querySelectorAll<HTMLElement>(
       "[data-memory-peer-enable-sync]",
@@ -488,9 +391,7 @@ describe("MemoryConfigureTab", () => {
     expect(enableWrappers[0]?.getAttribute("data-memory-peer-enable-sync")).toBe("mac-studio");
     const enableBtn = enableWrappers[0]?.querySelector<HTMLButtonElement>("button");
     expect(enableBtn).not.toBeNull();
-    act(() => {
-      enableBtn?.click();
-    });
+    act(() => enableBtn?.click());
     expect(onEnablePeerSync).toHaveBeenCalledTimes(1);
     expect(onEnablePeerSync).toHaveBeenCalledWith("node-mac-studio");
   });

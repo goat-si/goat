@@ -14,11 +14,7 @@ export interface RestartAttachedHostDeps {
   };
 }
 
-/**
- * Restart GOAT host on a host the app attached to (owner rule 2026-11-29, R-L slice 1b): replaced
- * only when proven started by this app and idle (HostSupervisor.replaceAttached); with runs
- * in flight it offers to restart after they finish; otherwise it says why not and changes nothing.
- */
+// Only replace an idle host this app owns. Busy hosts need consent to restart later.
 export async function restartAttachedHost(win: BrowserWindow | undefined, deps: RestartAttachedHostDeps): Promise<void> {
   const supervisor = deps.supervisor;
   const DATA_DIR = deps.dataDir;

@@ -1,6 +1,3 @@
-// Interactive Decision card for Inbox: renders full prompt, required profile badge,
-// radio options with descriptions & Recommended tag, keyboard shortcuts 1-9, optional
-// custom free-text textarea, Not now (defer) and Submit answer buttons.
 import { useEffect } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { ThreadId } from "@goat2/contracts";

@@ -3,6 +3,7 @@
 // subscribes to that machine's thread, shows its transcript and sends to it there.
 import { act, createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { flushCommands as flush, typeAndSend } from "./__tests__/botChatFixtures.tsx";
 
 // The list's own scroll calls, so a test can say nothing moved the chat.
 const legend = vi.hoisted(() => ({
@@ -10,37 +11,7 @@ const legend = vi.hoisted(() => ({
   scrollToIndex: vi.fn(),
   scrollToOffset: vi.fn(),
 }));
-vi.mock("@legendapp/list/react", () => ({
-  LegendList: (props: {
-    readonly data: ReadonlyArray<unknown>;
-    readonly renderItem: (info: { readonly item: unknown; readonly index: number }) => unknown;
-    readonly keyExtractor?: (item: unknown, index: number) => string;
-    readonly ListFooterComponent?: unknown;
-    readonly className?: string;
-    readonly ref?: { current: unknown } | ((value: unknown) => void);
-  }) => {
-    const { createElement: h, Fragment, useLayoutEffect } = require("react");
-    useLayoutEffect(() => {
-      const handle = {
-        scrollToEnd: legend.scrollToEnd,
-        scrollToIndex: legend.scrollToIndex,
-        scrollToOffset: legend.scrollToOffset,
-        getScrollableNode: () => null,
-        getState: () => ({ listen: () => () => {}, scroll: 0, scrollLength: 0, contentLength: 0, isAtEnd: true }),
-      };
-      if (typeof props.ref === "function") props.ref(handle);
-      else if (props.ref) props.ref.current = handle;
-    }, [props.ref]);
-    return h(
-      "div",
-      { className: props.className, "data-mock-legend-list": "" },
-      props.data.map((item, index) =>
-        h(Fragment, { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) }, props.renderItem({ item, index })),
-      ),
-      typeof props.ListFooterComponent === "function" ? h(props.ListFooterComponent) : (props.ListFooterComponent ?? null),
-    );
-  },
-}));
+vi.mock("@legendapp/list/react", async () => (await import("./__tests__/botChatFixtures.tsx")).legendListMock(legend));
 
 import { ExpandedImageDialog } from "../deferredExpandedImageDialog.ts";
 import { clearAssetUrlCache } from "../assets/assetUrls.ts";
@@ -61,35 +32,6 @@ afterEach(() => {
   teardown = [];
   document.body.innerHTML = "";
 });
-
-async function flush() {
-  await act(async () => {
-    // Microtasks only: the client's command promises and React's commit settle within a few turns.
-    for (let i = 0; i < 10; i += 1) await Promise.resolve();
-  });
-}
-
-function textbox(host: HTMLElement): HTMLElement {
-  const el = host.querySelector<HTMLElement>('[data-goat2-composer] [role="textbox"]');
-  if (!el) throw new Error("no composer textbox");
-  return el;
-}
-
-async function typeAndSend(host: HTMLElement, text: string) {
-  const box = textbox(host);
-  const paste = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
-  Object.defineProperty(paste, "clipboardData", {
-    value: { getData: (type: string) => (type === "text/plain" ? text : ""), files: [], items: [], types: ["text/plain"] },
-  });
-  act(() => {
-    box.dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-    box.dispatchEvent(paste);
-  });
-  await act(async () => {
-    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    await Promise.resolve();
-  });
-}
 
 const subscribes = (transport: BotChatTestTransport) => transport.sent.filter((f) => f.type === "subscribe_thread");
 

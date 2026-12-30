@@ -1,16 +1,12 @@
-//! A credential string in a control request or reply: wiped when dropped and before every replacement, and never
-//! printed by Debug.
+//! Control credentials are wiped on replacement and drop, and redacted in `Debug`.
 
 use super::godecode::GoDecode;
 use super::gojson::{Error, Value};
 use serde::{Serialize, Serializer};
 use zeroize::{Zeroize, Zeroizing};
 
-/// A credential string (a token, code, key, challenge, signature or a URL that carries one).
-///
-/// Its bytes are wiped when it is dropped and before a later duplicate member replaces it (Go's last-wins decoding).
-/// It serializes as a plain JSON string, so the Go byte-exact encodings stay as they were. Debug prints `<redacted>`,
-/// or `""` when it is empty, and never builds a plaintext copy. Read the value through [Deref](std::ops::Deref).
+/// Plain JSON credential string. Wipe on drop and before replacing a duplicate member.
+/// `Debug` shows `<redacted>` or `""` without copying plaintext. Read via [Deref](std::ops::Deref).
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct Secret(Zeroizing<String>);
 
@@ -84,8 +80,7 @@ impl Serialize for Secret {
     }
 }
 
-/// A Go string field: null leaves it unchanged, a string replaces it (after the old bytes are wiped), anything else is
-/// an error.
+/// Ignore `null` like Go, wipe before storing strings and reject other types.
 impl GoDecode for Secret {
     fn go_decode(&mut self, value: &Value) -> Result<(), Error> {
         match value {

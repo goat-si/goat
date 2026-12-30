@@ -29,6 +29,8 @@ enum Script {
     Silent,
     /// Drops the TCP connection at once.
     Refuse,
+    /// Answers the WebSocket upgrade request with a raw HTTP status (e.g. 404, 410, 503) and closes.
+    HttpStatus(u16),
     /// Upgrades, sends a challenge, reads the answer, then serves until `hold` fires (answering "ping" with "pong"
     /// when `pongs`), and ends with a 1000 close.
     Auth {
@@ -58,6 +60,28 @@ async fn fake_relay(script: Vec<Script>) -> (String, mpsc::UnboundedReceiver<&'s
                 Script::Refuse => {
                     drop(tcp);
                     let _ = tx.send("refused");
+                }
+                Script::HttpStatus(status) => {
+                    let mut tcp = tcp;
+                    let reason = match status {
+                        404 => "Not Found",
+                        410 => "Gone",
+                        503 => "Service Unavailable",
+                        _ => "Error",
+                    };
+                    let body = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let mut buf = [0u8; 1024];
+                    let _ = tcp.read(&mut buf).await;
+                    let _ = tcp.write_all(body.as_bytes()).await;
+                    let _ = tcp.shutdown().await;
+                    let _ = tx.send(match status {
+                        404 => "http-404",
+                        410 => "http-410",
+                        503 => "http-503",
+                        _ => "http-other",
+                    });
                 }
                 Script::Silent => {
                     held.push(tcp);
@@ -885,4 +909,78 @@ async fn a_tunnel_that_receives_an_open_ends_4402_and_the_relay_sees_the_close()
         "the 4402 reached the relay before the socket went"
     );
     drop(first);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uplink_permanent_http_404_and_410_back_off_to_30_minutes_and_redial_wakes_immediately() {
+    let (_hold_tx, hold_rx) = oneshot::channel();
+    let script = vec![
+        Script::HttpStatus(404),
+        Script::HttpStatus(404),
+        Script::HttpStatus(410),
+        Script::HttpStatus(404),
+        Script::HttpStatus(404),
+        Script::HttpStatus(404),
+        Script::HttpStatus(404),
+        Script::HttpStatus(404),
+        // Manual redial interrupts the 30-minute backoff and recovers immediately.
+        Script::Auth {
+            hold: hold_rx,
+            pongs: true,
+        },
+    ];
+    let (url, mut events) = fake_relay(script).await;
+    let clock = ManualClock::new();
+    let (mut node, mut logs) = logged_uplink(&url, clock.clone(), 1000);
+
+    // 30s -> 60s -> 120s -> 240s -> 480s -> 960s -> 1800s -> 1800s (at top of jitter).
+    let steps = [
+        ("http-404", 30u64),
+        ("http-404", 60),
+        ("http-410", 120),
+        ("http-404", 240),
+        ("http-404", 480),
+        ("http-404", 960),
+        ("http-404", 1800),
+    ];
+    for (ev, secs) in steps {
+        assert_eq!(events.recv().await, Some(ev));
+        let delay = next_delay(&mut logs).await;
+        assert_eq!(delay, format!("{:?}", Duration::from_secs(secs)));
+        assert!(events.try_recv().is_err());
+        fire(&clock, Duration::from_secs(secs)).await;
+    }
+
+    // Eighth failure stays clamped at 30 minutes (1800s), and redial() wakes it immediately
+    // without advancing the clock.
+    assert_eq!(events.recv().await, Some("http-404"));
+    assert_eq!(
+        next_delay(&mut logs).await,
+        format!("{:?}", PERMANENT_HTTP_MAX_BACKOFF)
+    );
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        clock.wait_for_next_sleep(PERMANENT_HTTP_MAX_BACKOFF),
+    )
+    .await
+    .expect("waiting on permanent 30-minute backoff");
+
+    node.uplink.redial();
+    assert_eq!(events.recv().await, Some("authed"));
+    node.wait_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uplink_transient_http_503_keeps_fast_500ms_to_30s_backoff() {
+    let script = vec![Script::HttpStatus(503), Script::HttpStatus(503)];
+    let (url, mut events) = fake_relay(script).await;
+    let clock = ManualClock::new();
+    let (_node, mut logs) = logged_uplink(&url, clock.clone(), 1000);
+
+    assert_eq!(events.recv().await, Some("http-503"));
+    assert_eq!(next_delay(&mut logs).await, "500ms");
+    fire(&clock, Duration::from_millis(500)).await;
+
+    assert_eq!(events.recv().await, Some("http-503"));
+    assert_eq!(next_delay(&mut logs).await, "1s");
 }

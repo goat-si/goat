@@ -19,11 +19,6 @@ function lowerCaseRemote(value: string, dropSuffix = stripGitSuffix): string {
   return dropSuffix(value.trim().replace(/\/+$/g, "")).toLowerCase();
 }
 
-/**
- * The host and repository path a remote names, lower case and without a port, or null for a
- * remote that names no host, such as a local path. Most hosts serve `name.git` as `name`, so the
- * path drops that suffix unless `keepGitSuffix` asks for the name as written.
- */
 export function parseGitRemoteRepository(
   value: string,
   options?: { readonly keepGitSuffix?: boolean },
@@ -65,11 +60,7 @@ export function parseGitRemoteRepository(
   }
 }
 
-/**
- * `host/path` for a remote that names a host, otherwise the remote itself, lower case. A host that
- * spells repositories differently over SSH or treats `.git` literally has its source control registry's
- * `repositoryKeyFromRemote` rewrite this, so persisted keys come from that, not from here.
- */
+/** Persisted keys should go through the registry's `repositoryKeyFromRemote` for host-specific spellings. */
 export function normalizeGitRemoteUrl(value: string): string {
   const repository = parseGitRemoteRepository(value);
   if (repository !== null) return `${repository.host}/${repository.path}`;
@@ -84,7 +75,6 @@ export function normalizeGitRemoteUrl(value: string): string {
 
 const USERLESS_SCP_SSH_REMOTE_PATTERN = /^([^@:/\\\s]{2,}):(?!:)\/?[^/\s]+(?:\/[^/\s]+)*\/?$/u;
 
-/** Null unless the remote is `host:path`, with no user. */
 export function userlessScpRemoteHost(remoteUrl: string): string | null {
   return USERLESS_SCP_SSH_REMOTE_PATTERN.exec(remoteUrl.trim())?.[1] ?? null;
 }

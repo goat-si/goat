@@ -1,9 +1,4 @@
-//! Pure-parser Linux `/proc/meminfo` and cgroup v2 memory/CPU pressure reader with injectable
-//! fixture support.
-//!
-//! All path validation and hierarchy traversal uses POSIX `/`-delimited string paths so unit tests
-//! exercise container memory caps, reclaimable `inactive_file` deduction, memory/CPU PSI spikes,
-//! and absent-cgroup fallback deterministically on every host OS (Linux, macOS, Windows).
+//! Linux procfs and cgroup v2 pressure readings. Parse POSIX paths on every host OS.
 
 use std::collections::BTreeMap;
 
@@ -53,9 +48,7 @@ impl LinuxPressureReader for FixtureLinuxPressureReader {
     }
 }
 
-/// Linux CPU pressure stall information (`/proc/pressure/cpu` and cgroup v2 `cpu.pressure`,
-/// kernel `Documentation/accounting/psi.rst`): share of recent time, in percent, in which some
-/// (and on cgroup v2 kernels >= 5.13, optionally all) runnable tasks waited for CPU.
+/// Percentage of time some or all runnable tasks waited for CPU.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CpuPsi {
     pub some_avg10: f64,
@@ -65,9 +58,7 @@ pub struct CpuPsi {
 }
 
 impl CpuPsi {
-    /// Parse `/proc/pressure/cpu` (`some` only) or cgroup v2 `cpu.pressure` (`some` + optional
-    /// `full`). Returns `None` if `some` is missing/malformed or if a present `full` line is
-    /// malformed.
+    /// Require a valid `some` line and reject malformed optional `full` readings.
     pub fn parse(text: &str) -> Option<Self> {
         let parse_line = |line: &str| -> Option<(f64, f64)> {
             let avg = |key: &str| -> Option<f64> {
@@ -95,8 +86,7 @@ impl CpuPsi {
         })
     }
 
-    /// The worse of two readings, field by field (system `/proc/pressure/cpu` and cgroup
-    /// `cpu.pressure`).
+    /// Take the higher system or cgroup pressure for each field.
     pub fn worst(self, other: Self) -> Self {
         let max_opt = |a: Option<f64>, b: Option<f64>| match (a, b) {
             (Some(x), Some(y)) => Some(x.max(y)),
@@ -112,24 +102,17 @@ impl CpuPsi {
     }
 }
 
-/// Parsed `/proc/meminfo` summary with explicit reclaimable-cache fallback handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemInfo {
     pub total_bytes: u64,
     pub available_bytes: u64,
     pub inactive_file_bytes: Option<u64>,
-    /// True when `MemAvailable:` was absent and availability was derived from
-    /// `MemFree + Inactive(file)` (or `Buffers + Cached`) `+ SReclaimable`.
+    /// True when the kernel omitted `MemAvailable` and we estimated it.
     pub used_fallback: bool,
 }
 
-/// Parse `/proc/meminfo` safely using saturating arithmetic.
-///
-/// Uses the kernel's `MemAvailable:` whenever present. When `MemAvailable:` is absent (minimal
-/// container `/proc/meminfo` views or older kernels), falls back to
-/// `MemFree + Inactive(file) + SReclaimable` (or `MemFree + Buffers + Cached + SReclaimable` when
-/// `Inactive(file)` is absent), clamped to `MemTotal`. Returns `None` if `MemTotal:` is missing or
-/// if both `MemAvailable:` and `MemFree:` are missing.
+/// Require `MemTotal` and prefer `MemAvailable`. Otherwise add `MemFree`, `SReclaimable` and
+/// `Inactive(file)` (or `Buffers + Cached`), capped at `MemTotal`.
 pub fn parse_meminfo_detailed(text: &str) -> Option<MemInfo> {
     let kb_bytes = |key: &str| -> Option<u64> {
         text.lines()
@@ -227,8 +210,7 @@ pub fn parse_self_cgroup_v2(text: &str) -> Option<String> {
     Some(format_posix_abs_path(&segments))
 }
 
-/// Resolve a cgroup v2 mount point and relative membership path from `/proc/self/mountinfo` and
-/// `/proc/self/cgroup` `0::<own>`. Rejects traversal, backslash, NUL, and malformed escapes.
+/// Resolve cgroup membership against mountinfo. Reject traversal, NUL, backslashes and bad escapes.
 pub fn resolve_cgroup_v2_mount(mountinfo: &str, own: &str) -> Option<(String, String)> {
     let own_segs = validate_posix_abs_path(own.trim())?;
     mountinfo
@@ -257,8 +239,7 @@ pub fn resolve_cgroup_v2_mount(mountinfo: &str, own: &str) -> Option<(String, St
         .map(|(_, mount, relative)| (mount, relative))
 }
 
-/// Returns true when a cgroup v2 `cpu.max` file declares a finite CPU quota (`"<quota> <period>"`
-/// where `quota != "max"`, `quota > 0`, and `period > 0`).
+/// A finite CPU quota requires a positive quota and period.
 pub fn is_cpu_max_constrained(text: &str) -> bool {
     let Some(line) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
         return false;
@@ -281,8 +262,7 @@ fn posix_join(dir: &str, child: &str) -> String {
     }
 }
 
-/// Walk cgroup v2 hierarchy directories from leaf up to and including `mount_root`, bounded to
-/// `MAX_CGROUP_DEPTH`. Returns empty if either path is invalid.
+/// Walk from leaf through mount root up to `MAX_CGROUP_DEPTH`. Invalid paths yield no entries.
 pub fn cgroup_v2_walk_dirs(mount_root: &str, relative: &str) -> Vec<String> {
     let Some(mount_segs) = validate_posix_abs_path(mount_root.trim()) else {
         return Vec::new();
@@ -316,8 +296,6 @@ fn is_finite_u64(text: Option<String>) -> bool {
     text.and_then(|s| s.trim().parse::<u64>().ok()).is_some()
 }
 
-/// Combined Linux memory, container cap, and memory/CPU PSI reading produced from a
-/// [`LinuxPressureReader`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinuxPressureReading {
     pub memory_available_bytes: u64,
@@ -331,7 +309,6 @@ pub struct LinuxPressureReading {
 }
 
 impl LinuxPressureReading {
-    /// Convert into a [`crate::probe::Reading`] for [`goat2_host_kit::pressure`] evaluation.
     pub fn to_fleet_reading(self) -> crate::probe::Reading {
         crate::probe::Reading {
             memory_available_bytes: Some(self.memory_available_bytes),
@@ -344,16 +321,8 @@ impl LinuxPressureReading {
     }
 }
 
-/// Read Linux host and cgroup v2 memory/CPU pressure through an injectable [`LinuxPressureReader`].
-///
-/// - Parses `/proc/meminfo` (with reclaimable-cache fallback if `MemAvailable:` is absent).
-/// - Parses system `/proc/pressure/memory` and `/proc/pressure/cpu`.
-/// - When `/proc/self/cgroup` and `/proc/self/mountinfo` resolve a cgroup v2 mount, walks from the
-///   leaf up to the mount root to apply tightest `memory.max` / `memory.current` / `inactive_file`
-///   caps and merge worst `memory.pressure` and `cpu.pressure` across the leaf and constrained
-///   ancestors.
-/// - Cleanly falls back to host-only `/proc/meminfo` and system PSI when cgroup v2 files are
-///   absent or unreadable.
+/// Apply the tightest memory limits and worst PSI across the host, leaf and constrained
+/// ancestors. Use host readings alone when cgroup v2 is unavailable.
 pub fn read_linux_pressure(reader: &dyn LinuxPressureReader) -> Option<LinuxPressureReading> {
     let meminfo = parse_meminfo_detailed(&reader.read_to_string("/proc/meminfo")?)?;
     let machine = (meminfo.available_bytes, meminfo.total_bytes);

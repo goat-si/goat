@@ -459,7 +459,7 @@ internal fun PullRequestFileDiffContent(
                                 bottom = 96.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
                             ),
                         ) {
-                            items(visibleRows, key = { it.id }) { row ->
+                            items(visibleRows, key = { "row:${it.id}" }) { row ->
                                 when (row) {
                                     is PullRequestDiffRow.FileHeader -> DiffFileHeaderRow(
                                         file = row.file,

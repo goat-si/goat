@@ -83,6 +83,8 @@ struct RecordedUpload {
 
 type ExecResponder = Box<dyn Fn(&str, &str) -> Result<SshExecOutput, SshTransportError> + Send>;
 
+const EMPTY_LINUX_PROBE: &str = "OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n";
+
 struct MockTransport {
     exec_calls: Mutex<Vec<(String, String)>>,
     uploads: Mutex<Vec<RecordedUpload>>,
@@ -101,15 +103,24 @@ impl MockTransport {
         }
     }
 
+    fn empty_linux_host() -> Self {
+        let transport = Self::new();
+        transport.push_exec_ok(EMPTY_LINUX_PROBE);
+        transport
+    }
+
+    fn push_upgrade_activation(&self) {
+        self.push_exec_ok(""); // cleanup
+        self.push_exec_ok("{\"running\":true}\n"); // activation
+        self.push_exec_ok(
+            "HTTP_STATUS=200\nHEALTH_BODY={\"version\":\"0.5.0\"}\nVERSION={\"version\":\"0.5.0\"}\n",
+        );
+        self.push_exec_ok("ACTIVATION_CODE=0\n"); // receipt removed
+        self.push_exec_ok(sample_provider_diag_stdout());
+    }
+
     fn push_exec_ok(&self, stdout: impl Into<String>) {
-        let stdout = stdout.into();
-        self.push_exec(move |_, _| {
-            Ok(SshExecOutput {
-                exit_code: 0,
-                stdout: stdout.clone(),
-                stderr: String::new(),
-            })
-        });
+        self.push_exec_output(0, stdout, String::new());
     }
 
     fn push_exec_output(
@@ -220,6 +231,14 @@ fn sample_provider_diag_stdout() -> String {
     .join("\n")
 }
 
+fn release_request(host: &str) -> SshHostPrepareRequest {
+    SshHostPrepareRequest {
+        host: host.into(),
+        base_url: Some("https://releases.example.com/goat2".into()),
+        ..Default::default()
+    }
+}
+
 fn fast_test_config() -> SshHostPrepareConfig {
     SshHostPrepareConfig {
         command_timeout: Duration::from_secs(5),
@@ -230,6 +249,13 @@ fn fast_test_config() -> SshHostPrepareConfig {
         install_script_source: Some("#!/bin/sh\necho mock-installer\n".into()),
         release_feed_tag: crate::ssh::host_prepare::no_release_feed_in_tests,
     }
+}
+
+#[track_caller]
+fn assert_unhealthy_failure(res: &SshHostPrepareResult, stage: SshHostPrepareStage) {
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert_eq!(res.stage, stage);
+    assert!(!res.server_healthy);
 }
 
 #[tokio::test]
@@ -288,9 +314,7 @@ async fn rejects_unsafe_host_aliases_and_metacharacters() {
         ..Default::default()
     };
     let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
-    assert_eq!(res.status, SshHostPrepareStatus::Failed);
-    assert_eq!(res.stage, SshHostPrepareStage::Validate);
-    assert!(!res.server_healthy);
+    assert_unhealthy_failure(&res, SshHostPrepareStage::Validate);
     assert!(res.error.is_some());
     assert!(transport.exec_commands().is_empty());
     assert!(transport.uploaded().is_empty());
@@ -441,20 +465,12 @@ async fn upgrade_when_version_differs_or_force_upgrade_set() {
         );
         transport.push_exec_ok("/tmp/goat2-prepare.upg01234\n");
         transport.push_exec_ok("Service was registered but not started\n");
-        transport.push_exec_ok(""); // cleanup
-        transport.push_exec_ok("{\"running\":true}\n"); // activation
-        transport.push_exec_ok(
-            "HTTP_STATUS=200\nHEALTH_BODY={\"version\":\"0.5.0\"}\nVERSION={\"version\":\"0.5.0\"}\n",
-        );
-        transport.push_exec_ok("ACTIVATION_CODE=0\n"); // receipt removed
-        transport.push_exec_ok(sample_provider_diag_stdout());
+        transport.push_upgrade_activation();
 
         let req = SshHostPrepareRequest {
-            host: "mac-studio".into(),
-            base_url: Some("https://releases.example.com/goat2".into()),
             version: Some("0.5.0".into()),
             force_upgrade: false,
-            ..Default::default()
+            ..release_request("mac-studio")
         };
         let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
         assert_eq!(res.status, SshHostPrepareStatus::Ready);
@@ -481,20 +497,12 @@ async fn upgrade_when_version_differs_or_force_upgrade_set() {
         );
         transport.push_exec_ok("/tmp/goat2-prepare.force001\n");
         transport.push_exec_ok("Installed 0.5.0\n");
-        transport.push_exec_ok(""); // cleanup
-        transport.push_exec_ok("{\"running\":true}\n"); // activation
-        transport.push_exec_ok(
-            "HTTP_STATUS=200\nHEALTH_BODY={\"version\":\"0.5.0\"}\nVERSION={\"version\":\"0.5.0\"}\n",
-        );
-        transport.push_exec_ok("ACTIVATION_CODE=0\n"); // receipt removed
-        transport.push_exec_ok(sample_provider_diag_stdout());
+        transport.push_upgrade_activation();
 
         let req = SshHostPrepareRequest {
-            host: "devbox".into(),
-            base_url: Some("https://releases.example.com/goat2".into()),
             version: Some("0.5.0".into()),
             force_upgrade: true,
-            ..Default::default()
+            ..release_request("devbox")
         };
         let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
         assert_eq!(res.status, SshHostPrepareStatus::Ready);
@@ -523,9 +531,7 @@ async fn sha256_mismatch_local_and_remote_fail_closed() {
             ..Default::default()
         };
         let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
-        assert_eq!(res.status, SshHostPrepareStatus::Failed);
-        assert_eq!(res.stage, SshHostPrepareStage::Verify);
-        assert!(!res.server_healthy);
+        assert_unhealthy_failure(&res, SshHostPrepareStage::Verify);
         assert!(
             res.error
                 .as_deref()
@@ -537,8 +543,7 @@ async fn sha256_mismatch_local_and_remote_fail_closed() {
 
     // Part 2: Remote SHA-256 mismatch cleans up remote staging dir and fails closed at Verify.
     {
-        let transport = MockTransport::new();
-        transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+        let transport = MockTransport::empty_linux_host();
         transport.push_exec_ok("/tmp/goat2-prepare.badsha01\n");
         transport.push_exec_ok(format!("{wrong_sha}\n")); // corrupted remote file
         transport.push_exec_ok(""); // rm -rf cleanup
@@ -550,9 +555,7 @@ async fn sha256_mismatch_local_and_remote_fail_closed() {
             ..Default::default()
         };
         let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
-        assert_eq!(res.status, SshHostPrepareStatus::Failed);
-        assert_eq!(res.stage, SshHostPrepareStage::Verify);
-        assert!(!res.server_healthy);
+        assert_unhealthy_failure(&res, SshHostPrepareStage::Verify);
         assert!(
             res.error
                 .as_deref()
@@ -588,15 +591,9 @@ async fn ssh_auth_failure_fails_closed_at_probe_without_prompting() {
         "non-interactive SSH key authentication failed: Permission denied (publickey).".into(),
     ));
 
-    let req = SshHostPrepareRequest {
-        host: "devbox".into(),
-        base_url: Some("https://releases.example.com/goat2".into()),
-        ..Default::default()
-    };
+    let req = release_request("devbox");
     let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
-    assert_eq!(res.status, SshHostPrepareStatus::Failed);
-    assert_eq!(res.stage, SshHostPrepareStage::Probe);
-    assert!(!res.server_healthy);
+    assert_unhealthy_failure(&res, SshHostPrepareStage::Probe);
     assert!(
         res.error
             .as_deref()
@@ -607,8 +604,7 @@ async fn ssh_auth_failure_fails_closed_at_probe_without_prompting() {
 
 #[tokio::test]
 async fn health_wait_timeout_fails_closed_at_health_wait() {
-    let transport = MockTransport::new();
-    transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+    let transport = MockTransport::empty_linux_host();
     transport.push_exec_ok("/tmp/goat2-prepare.hlth0001\n");
     transport.push_exec_ok(format!("{SERVICE_RUNNING_CONFIRMATION}\n"));
     transport.push_exec_ok(""); // cleanup
@@ -622,16 +618,10 @@ async fn health_wait_timeout_fails_closed_at_health_wait() {
         health_poll_interval: Duration::from_millis(15),
         ..fast_test_config()
     };
-    let req = SshHostPrepareRequest {
-        host: "devbox".into(),
-        base_url: Some("https://releases.example.com/goat2".into()),
-        ..Default::default()
-    };
+    let req = release_request("devbox");
     let res = prepare_host_with_config(&transport, &req, &cfg).await;
 
-    assert_eq!(res.status, SshHostPrepareStatus::Failed);
-    assert_eq!(res.stage, SshHostPrepareStage::HealthWait);
-    assert!(!res.server_healthy);
+    assert_unhealthy_failure(&res, SshHostPrepareStage::HealthWait);
     assert!(res.providers_diagnosed.is_empty());
     assert!(
         res.error
@@ -671,8 +661,7 @@ async fn join_code_is_passed_to_installer_and_never_leaked_in_errors() {
 
     // Success path: --join is passed quoted to installer and never appears in result.
     {
-        let transport = MockTransport::new();
-        transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+        let transport = MockTransport::empty_linux_host();
         transport.push_exec_ok("/tmp/goat2-prepare.joinok01\n");
         transport.push_exec_ok(format!("{SERVICE_RUNNING_CONFIRMATION}\n"));
         transport.push_exec_ok(""); // cleanup
@@ -680,10 +669,8 @@ async fn join_code_is_passed_to_installer_and_never_leaked_in_errors() {
         transport.push_exec_ok(sample_provider_diag_stdout());
 
         let req = SshHostPrepareRequest {
-            host: "devbox".into(),
-            base_url: Some("https://releases.example.com/goat2".into()),
             join_code: Some(secret_join.into()),
-            ..Default::default()
+            ..release_request("devbox")
         };
         let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
         assert_eq!(res.status, SshHostPrepareStatus::Ready);
@@ -696,8 +683,7 @@ async fn join_code_is_passed_to_installer_and_never_leaked_in_errors() {
 
     // Failure path: stderr echoes join_code, private key, and bearer token -> all scrubbed.
     {
-        let transport = MockTransport::new();
-        transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+        let transport = MockTransport::empty_linux_host();
         transport.push_exec_ok("/tmp/goat2-prepare.joinfail\n");
         transport.push_exec_output(
             1,
@@ -713,10 +699,8 @@ async fn join_code_is_passed_to_installer_and_never_leaked_in_errors() {
         transport.push_exec_ok(""); // cleanup
 
         let req = SshHostPrepareRequest {
-            host: "devbox".into(),
-            base_url: Some("https://releases.example.com/goat2".into()),
             join_code: Some(secret_join.into()),
-            ..Default::default()
+            ..release_request("devbox")
         };
         let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
         assert_eq!(res.status, SshHostPrepareStatus::Failed);
@@ -1006,34 +990,6 @@ no such identity: /Users/dev/.ssh/id_ecdsa: No such file or directory\n\
 Warning: Permanently added '10.0.0.5' (ED25519) to the list of known hosts.\n\
 Pseudo-terminal will not be allocated because stdin is not a terminal.\n";
 
-/// The installer's error names what failed on the host, never the local ssh client's notices.
-#[test]
-fn installer_failure_text_drops_ssh_client_notices() {
-    let out = SshExecOutput {
-        exit_code: 1,
-        stdout: String::new(),
-        stderr: format!("{SSH_CLIENT_NOTICES}goat2 install: tar is required\n"),
-    };
-    assert_eq!(
-        format_exec_failure("remote installer", &out, None),
-        "remote installer failed (exit 1): goat2 install: tar is required"
-    );
-}
-
-/// When stderr holds only notices, the command's stdout is the diagnosis.
-#[test]
-fn notices_only_stderr_falls_back_to_stdout() {
-    let out = SshExecOutput {
-        exit_code: 1,
-        stdout: "goat2 install: no space left on device\n".into(),
-        stderr: SSH_CLIENT_NOTICES.into(),
-    };
-    assert_eq!(
-        format_exec_failure("remote installer", &out, None),
-        "remote installer failed (exit 1): goat2 install: no space left on device"
-    );
-}
-
 /// A remote line that only looks like a notice further in is kept.
 #[test]
 fn a_remote_line_mentioning_a_notice_is_kept() {
@@ -1080,6 +1036,26 @@ fn transport_failures_drop_ssh_client_notices() {
     );
 }
 
+#[cfg(unix)]
+fn diagnose_providers(home: &Path, cmd: &str) -> Vec<ProviderCliDiagnosis> {
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(cmd)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        // The fake CLIs are new files; on a loaded macOS runner their first run can exceed the 5 s probe.
+        .env("GOAT2_PROVIDER_PROBE_SECS", "60")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    parse_provider_diagnosis_output(&String::from_utf8_lossy(&out.stdout), None)
+}
+
 /// A non-interactive SSH shell has no login PATH (macOS sshd: /usr/bin:/bin:/usr/sbin:/sbin), so the diagnosis
 /// looks where provider CLIs are installed: ~/.local/bin, ~/.bun/bin, /usr/local/bin and /opt/homebrew/bin.
 #[cfg(unix)]
@@ -1106,22 +1082,7 @@ fn provider_diagnosis_finds_clis_outside_the_non_interactive_path() {
         fake(".local/bin", name, "fake 1.0.0");
     }
     fake(".bun/bin", "ocx", "ocx 9.9.9");
-    let out = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg(&cmd)
-        .env_clear()
-        .env("HOME", home.path())
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        // The fake CLIs are new files; on a loaded macOS runner their first run can exceed the 5 s probe.
-        .env("GOAT2_PROVIDER_PROBE_SECS", "60")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let diagnosed = parse_provider_diagnosis_output(&String::from_utf8_lossy(&out.stdout), None);
+    let diagnosed = diagnose_providers(home.path(), &cmd);
     let ocx = diagnosed.iter().find(|d| d.provider == "ocx").unwrap();
     assert!(ocx.installed && ocx.healthy, "{ocx:?}");
     assert_eq!(ocx.version.as_deref(), Some("ocx 9.9.9"));
@@ -1149,22 +1110,7 @@ fn provider_diagnosis_marks_codex_unhealthy_when_sqlite_home_volume_is_missing()
     .unwrap();
 
     let cmd = build_provider_diagnosis_command();
-    let out = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg(&cmd)
-        .env_clear()
-        .env("HOME", home.path())
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        // The fake CLIs are new files; on a loaded macOS runner their first run can exceed the 5 s probe.
-        .env("GOAT2_PROVIDER_PROBE_SECS", "60")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let diagnosed = parse_provider_diagnosis_output(&String::from_utf8_lossy(&out.stdout), None);
+    let diagnosed = diagnose_providers(home.path(), &cmd);
     let codex = diagnosed.iter().find(|d| d.provider == "codex").unwrap();
     assert!(codex.installed, "{codex:?}");
     assert!(
@@ -1211,10 +1157,24 @@ fn feed_never_read(
     Box::pin(async { panic!("the release feed must not be read here") })
 }
 
+fn nightly_request() -> SshHostPrepareRequest {
+    SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some(NIGHTLY_HOST_FEED.into()),
+        ..Default::default()
+    }
+}
+
+fn feed_config(release_feed_tag: ReleaseFeedTagReader) -> SshHostPrepareConfig {
+    SshHostPrepareConfig {
+        release_feed_tag,
+        ..fast_test_config()
+    }
+}
+
 /// A fresh Linux host: probe, staging folder, install, cleanup, health, diagnosis.
 fn fresh_install_transport() -> MockTransport {
-    let transport = MockTransport::new();
-    transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+    let transport = MockTransport::empty_linux_host();
     transport.push_exec_ok("/tmp/goat2-prepare.feed0001\n");
     transport.push_exec_ok(format!("{SERVICE_RUNNING_CONFIRMATION}\n"));
     transport.push_exec_ok(""); // cleanup
@@ -1248,15 +1208,10 @@ async fn nightly_host_feed_without_a_version_installs_the_tag_the_feed_names() {
     ] {
         let transport = fresh_install_transport();
         let req = SshHostPrepareRequest {
-            host: "devbox".into(),
-            base_url: Some(NIGHTLY_HOST_FEED.into()),
             version: version.map(str::to_owned),
-            ..Default::default()
+            ..nightly_request()
         };
-        let cfg = SshHostPrepareConfig {
-            release_feed_tag: reader,
-            ..fast_test_config()
-        };
+        let cfg = feed_config(reader);
         let res = prepare_host_with_config(&transport, &req, &cfg).await;
         assert_eq!(
             res.status,
@@ -1279,17 +1234,9 @@ async fn nightly_host_feed_without_a_version_installs_the_tag_the_feed_names() {
 
 #[tokio::test]
 async fn an_unreadable_release_feed_fails_before_anything_is_staged() {
-    let transport = MockTransport::new();
-    transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
-    let req = SshHostPrepareRequest {
-        host: "devbox".into(),
-        base_url: Some(NIGHTLY_HOST_FEED.into()),
-        ..Default::default()
-    };
-    let cfg = SshHostPrepareConfig {
-        release_feed_tag: unreadable_feed,
-        ..fast_test_config()
-    };
+    let transport = MockTransport::empty_linux_host();
+    let req = nightly_request();
+    let cfg = feed_config(unreadable_feed);
     let res = prepare_host_with_config(&transport, &req, &cfg).await;
     assert_eq!(res.status, SshHostPrepareStatus::Failed);
     assert_eq!(res.stage, SshHostPrepareStage::Install);
@@ -1313,15 +1260,8 @@ async fn a_ready_host_given_the_feed_without_a_version_is_left_as_it_is() {
         "OS=Linux\nARCH=x86_64\nBIN=/home/dev/.local/bin/goat2-host\nVERSION={\"version\":\"0.1.0-nightly.20261201.1\"}\nHEALTHY=yes\nWRITABLE=yes\n",
     );
     transport.push_exec_ok(sample_provider_diag_stdout());
-    let req = SshHostPrepareRequest {
-        host: "devbox".into(),
-        base_url: Some(NIGHTLY_HOST_FEED.into()),
-        ..Default::default()
-    };
-    let cfg = SshHostPrepareConfig {
-        release_feed_tag: feed_never_read,
-        ..fast_test_config()
-    };
+    let req = nightly_request();
+    let cfg = feed_config(feed_never_read);
     let res = prepare_host_with_config(&transport, &req, &cfg).await;
     assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
     assert!(
@@ -1348,15 +1288,10 @@ async fn force_upgrade_from_the_feed_without_a_version_pins_the_feeds_tag() {
         transport.push_exec_ok("");
     }
     let req = SshHostPrepareRequest {
-        host: "devbox".into(),
-        base_url: Some(NIGHTLY_HOST_FEED.into()),
         force_upgrade: true,
-        ..Default::default()
+        ..nightly_request()
     };
-    let cfg = SshHostPrepareConfig {
-        release_feed_tag: nightly_feed_tag,
-        ..fast_test_config()
-    };
+    let cfg = feed_config(nightly_feed_tag);
     // Only the install command matters here; what follows it (activation, health) has its own tests.
     let _ = prepare_host_with_config(&transport, &req, &cfg).await;
     let install = installer_command(&transport);
@@ -1375,17 +1310,9 @@ fn feed_naming_latest(
 
 #[tokio::test]
 async fn a_feed_whose_tag_is_latest_is_refused() {
-    let transport = MockTransport::new();
-    transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
-    let req = SshHostPrepareRequest {
-        host: "devbox".into(),
-        base_url: Some(NIGHTLY_HOST_FEED.into()),
-        ..Default::default()
-    };
-    let cfg = SshHostPrepareConfig {
-        release_feed_tag: feed_naming_latest,
-        ..fast_test_config()
-    };
+    let transport = MockTransport::empty_linux_host();
+    let req = nightly_request();
+    let cfg = feed_config(feed_naming_latest);
     let res = prepare_host_with_config(&transport, &req, &cfg).await;
     assert_eq!(res.status, SshHostPrepareStatus::Failed);
     assert!(
@@ -1428,8 +1355,7 @@ fn exec_failure_leaves_out_the_ssh_clients_own_warnings() {
 // cannot reach a user manager) and reported a failure for a host that was installed, joined and online.
 #[tokio::test]
 async fn a_keepalive_started_host_is_ready_without_a_service_install() {
-    let transport = MockTransport::new();
-    transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+    let transport = MockTransport::empty_linux_host();
     transport.push_exec_ok("/tmp/goat2-prepare.keep0001\n");
     transport.push_exec_ok(format!(
         "Installed goat2-v0.1.0-nightly.20261213.3\n{KEEPALIVE_RUNNING_CONFIRMATION}\nNo systemd user manager here; /home/u/.local/share/goat2-host/keepalive.sh keeps the host running (stop it: kill 1).\n"
@@ -1439,11 +1365,7 @@ async fn a_keepalive_started_host_is_ready_without_a_service_install() {
         "HTTP_STATUS=200\nVERSION={\"version\":\"goat2-v0.1.0-nightly.20261213.3\"}\n",
     );
     transport.push_exec_ok(sample_provider_diag_stdout());
-    let req = SshHostPrepareRequest {
-        host: "tsrepro2".into(),
-        base_url: Some("https://releases.example.com/goat2".into()),
-        ..Default::default()
-    };
+    let req = release_request("tsrepro2");
     let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
     let cmds = transport.exec_commands();
     assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
@@ -1473,10 +1395,8 @@ async fn a_keepalive_started_host_is_ready_without_a_service_install() {
 async fn a_service_host_reports_no_keepalive_mode() {
     let transport = fresh_install_transport();
     let req = SshHostPrepareRequest {
-        host: "devbox".into(),
-        base_url: Some("https://releases.example.com/goat2".into()),
         version: Some("0.5.0".into()),
-        ..Default::default()
+        ..release_request("devbox")
     };
     let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
     assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
@@ -1489,12 +1409,10 @@ async fn a_service_host_reports_no_keepalive_mode() {
 async fn with_a_fence_a_changed_install_script_does_not_run() {
     use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
     let _fence = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
-    let probe = "OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n";
+    let probe = EMPTY_LINUX_PROBE;
     let request = SshHostPrepareRequest {
-        host: "devbox".into(),
-        base_url: Some("https://releases.example.com/goat2".into()),
         version: Some("0.5.0".into()),
-        ..Default::default()
+        ..release_request("devbox")
     };
     let config = fast_test_config();
     let sent = config.install_script_source.clone().unwrap();

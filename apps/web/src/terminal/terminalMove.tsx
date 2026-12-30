@@ -124,8 +124,6 @@ export function useDrawerActionGroup(root: HTMLElement | null): HTMLElement | nu
   return group;
 }
 
-/** The button markup of the drawer's action group: the terminal sidebar header's bordered full-height buttons, or the
- * floating group's divider and padded button. */
 export function drawerActionButton(sidebar: boolean, props: Omit<Parameters<typeof ActionButton>[0], "className">): ReactNode {
   return sidebar ? (
     <ActionButton {...props} className="inline-flex h-full w-6 items-center justify-center border-l border-border/70 text-foreground/90 transition-colors hover:bg-accent/70" />

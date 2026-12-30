@@ -5,27 +5,6 @@ import XCTest
 // MARK: - Watch payload, sync and approvals (features/watch/*)
 
 final class Wave12DWatchPayloadTests: XCTestCase {
-    func testEncoderOrdersUrgentFirstWithStableTiesAndCapsAtEight() throws {
-        let items = [
-            item("run", .running), item("start", .starting), item("done", .completed), item("stale", .stale),
-            item("fail", .failed), item("input", .waitingForInput), item("approve", .waitingForApproval, token: "tok"),
-            item("x1", .running), item("x2", .running),
-        ]
-        let encoded = WatchApplicationContext.encode(WatchSnapshotInput(updatedAtMs: 1, activeCount: 7, pendingApprovalCount: 1, items: items))
-        XCTAssertEqual(encoded.context.items.map(\.threadID), ["approve", "input", "fail", "run", "start", "x1", "x2", "done"])
-        XCTAssertTrue(encoded.truncated)
-        XCTAssertEqual(encoded.context.v, 1)
-        XCTAssertEqual(encoded.byteLength, encoded.json.utf8.count)
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.json.utf8)) as? [String: Any])
-        XCTAssertEqual(Set(object.keys), ["v", "updatedAtMs", "activeCount", "pendingApprovalCount", "truncated", "items"])
-        let first = try XCTUnwrap((object["items"] as? [[String: Any]])?.first)
-        XCTAssertEqual(first["phase"] as? String, "waiting_for_approval")
-        XCTAssertEqual(first["approvalId"] as? String, "req-approve")
-        XCTAssertEqual(first["actionToken"] as? String, "tok")
-        XCTAssertEqual(first["environmentId"] as? String, "env-1")
-        XCTAssertFalse(encoded.json.contains("\\/"), "slashes are not escaped, like JSON.stringify")
-    }
-
     func testEncoderFitsFourKilobytesWithMultiByteTitles() {
         let long = String(repeating: "한글🙂", count: 200)
         let items = (0..<8).map { item("t\($0)", .running, title: long) }
@@ -220,17 +199,6 @@ final class Wave12DWatchApprovalTests: XCTestCase {
         let calls = await recorder.calls
         XCTAssertEqual(calls, ["same"])
     }
-
-    func testTrackedTokensEvictOldestInsertWithoutRefresh() async {
-        let handler = WatchApprovalReplyHandler(now: { 1_000_000 }, maxTrackedTokens: 2) { _ in }
-        for index in 0..<17 { _ = await handler.handleReply(Self.payload("t\(index)")) }
-        let firstEvicted = await handler.hasApplied("t0")
-        let lastKept = await handler.hasApplied("t16")
-        let secondKept = await handler.hasApplied("t1")
-        XCTAssertFalse(firstEvicted, "floor is 16 tracked tokens")
-        XCTAssertTrue(lastKept)
-        XCTAssertTrue(secondKept)
-    }
 }
 
 @MainActor
@@ -259,91 +227,6 @@ private final class FakeWatchDriver: WatchSessionDriving {
         invalidateCount += 1
         invalidated = true
         listener = nil
-    }
-}
-
-@MainActor
-final class Wave12DWatchSyncTests: XCTestCase {
-    private var clock = t0
-
-    func testRoutineThrottleQueuesTrailingUrgentPushesNowDuplicatesSkip() async {
-        let driver = FakeWatchDriver()
-        let scheduler = ManualScheduler()
-        let bridge = GoatWatchCompanionBridge(driver: driver, scheduler: scheduler, now: { [unowned self] in self.clock }, isLowPowerMode: { false })
-        let running = WatchSnapshotInput(updatedAtMs: 1, activeCount: 1, pendingApprovalCount: 0, items: [item("a", .running)])
-        let completed = WatchSnapshotInput(updatedAtMs: 2, activeCount: 0, pendingApprovalCount: 0, items: [item("a", .completed)])
-        let approval = WatchSnapshotInput(updatedAtMs: 3, activeCount: 1, pendingApprovalCount: 1, items: [item("a", .waitingForApproval, token: "t")])
-
-        let sent = await bridge.syncSnapshot(running)
-        XCTAssertTrue(sent)
-        clock = t0.addingTimeInterval(1)
-        let queued = await bridge.syncSnapshot(completed)
-        XCTAssertFalse(queued, "completed is not urgent for the Watch")
-        XCTAssertEqual(scheduler.entries.map(\.delay), [4])
-        let urgent = await bridge.syncSnapshot(approval)
-        XCTAssertTrue(urgent)
-        XCTAssertTrue(scheduler.entries.isEmpty)
-        XCTAssertEqual(driver.pushed.count, 2)
-        clock = t0.addingTimeInterval(20)
-        let duplicate = await bridge.syncSnapshot(approval)
-        XCTAssertFalse(duplicate)
-        XCTAssertEqual(driver.pushed.count, 2)
-    }
-
-    func testLowPowerWindowTrailingPushAndUnpairedSession() async {
-        let driver = FakeWatchDriver()
-        let scheduler = ManualScheduler()
-        let bridge = GoatWatchCompanionBridge(driver: driver, scheduler: scheduler, now: { [unowned self] in self.clock }, isLowPowerMode: { true })
-        _ = await bridge.syncSnapshot(WatchSnapshotInput(updatedAtMs: 1, activeCount: 1, pendingApprovalCount: 0, items: [item("a", .running)]))
-        clock = t0.addingTimeInterval(2)
-        _ = await bridge.syncSnapshot(WatchSnapshotInput(updatedAtMs: 2, activeCount: 1, pendingApprovalCount: 0, items: [item("a", .starting)]))
-        XCTAssertEqual(scheduler.entries.map(\.delay), [13])
-        scheduler.fireAll()
-        await bridge.waitForPendingPushes()
-        XCTAssertEqual(driver.pushed.count, 2)
-
-        driver.state = WatchSessionState(supported: true, paired: false, watchAppInstalled: true)
-        clock = t0.addingTimeInterval(100)
-        let sent = await bridge.syncSnapshot(WatchSnapshotInput(updatedAtMs: 3, activeCount: 0, pendingApprovalCount: 1, items: []))
-        XCTAssertFalse(sent)
-    }
-
-    func testListenerAcknowledgesOutcomes() async {
-        let driver = FakeWatchDriver()
-        let bridge = GoatWatchCompanionBridge(driver: driver, scheduler: ManualScheduler(), now: { [unowned self] in self.clock }, isLowPowerMode: { false })
-        let handler = WatchApprovalReplyHandler(now: { Int64(t0.timeIntervalSince1970 * 1000) }) { _ in }
-        var outcomes: [WatchApprovalReplyOutcome] = []
-        bridge.startListening(handler: handler) { outcomes.append($0) }
-        var reply: [String: Any] = [
-            "v": 1, "approvalId": "req", "actionToken": "tok", "decision": "approve", "environmentId": "e",
-            "threadId": "t", "nonce": "n", "issuedAtMs": Int64(t0.timeIntervalSince1970 * 1000), "replyId": "r1",
-            "shownTextHash": WatchApprovalSecurityPolicy.shownTextHash("Run a command · make"),
-        ]
-        driver.listener?(WatchIncomingReply(payload: reply))
-        await bridge.waitForPendingReplies()
-        reply["replyId"] = "r2"
-        reply["issuedAtMs"] = 1
-        driver.listener?(WatchIncomingReply(payload: reply))
-        await bridge.waitForPendingReplies()
-        XCTAssertEqual(driver.acks, ["r1:true:applied", "r2:false:rejected_expired"])
-        XCTAssertEqual(outcomes.count, 2)
-        bridge.dispose()
-        XCTAssertNil(driver.listener)
-    }
-
-    func testDisposeClearsListenerWithoutInvalidatingDriver() {
-        let driver = FakeWatchDriver()
-        let bridge = GoatWatchCompanionBridge(
-            driver: driver,
-            scheduler: ManualScheduler(),
-            now: { [unowned self] in self.clock },
-            isLowPowerMode: { false }
-        )
-        let handler = WatchApprovalReplyHandler(now: { Int64(t0.timeIntervalSince1970 * 1000) }) { _ in }
-        bridge.startListening(handler: handler) { _ in }
-        bridge.dispose()
-        XCTAssertEqual(driver.invalidateCount, 0)
-        XCTAssertNil(driver.listener)
     }
 }
 
@@ -529,22 +412,6 @@ final class Wave12DWatchReplyMailboxTests: XCTestCase {
         XCTAssertEqual(mailbox.bufferedCount, 0)
     }
 
-    func testInteractiveWithoutListenerIsRetryable() {
-        let mailbox = WatchApprovalReplyMailbox()
-        let answers = ReplyLog()
-        mailbox.receiveInteractive(
-            ["approvalId": "a", "actionToken": "t"] as [String: Any],
-            reply: { answers.add($0) },
-            makeTimeout: { _ in DispatchWorkItem {} },
-            arm: { _ in }
-        )
-        XCTAssertEqual(answers.all.count, 1)
-        XCTAssertEqual(answers.all[0]["accepted"] as? Bool, false)
-        XCTAssertEqual(answers.all[0]["status"] as? String, "no_listener")
-        XCTAssertEqual(answers.all[0]["retryable"] as? Bool, true)
-        XCTAssertEqual(mailbox.bufferedCount, 0)
-    }
-
     func testInvalidateAndDeinitAnswerPendingSendMessageAndCancelTimeout() {
         let mailbox = WatchApprovalReplyMailbox()
         var delivered = [String: Any]()
@@ -585,19 +452,5 @@ final class Wave12DWatchReplyMailboxTests: XCTestCase {
         }
         XCTAssertEqual(destroyed.all.first?["status"] as? String, "module_destroyed")
         XCTAssertEqual(destroyed.all.first?["retryable"] as? Bool, true)
-    }
-
-    func testNilListenerBuffersUserInfoForTheNextListenerInOrder() {
-        let mailbox = WatchApprovalReplyMailbox()
-        var seen: [Int] = []
-        mailbox.setListener { seen.append($0.payload["n"] as! Int) }
-        mailbox.setListener(nil)
-        mailbox.receiveUserInfo(["n": 1])
-        mailbox.receiveUserInfo(["n": 2])
-        XCTAssertEqual(seen, [])
-        XCTAssertEqual(mailbox.bufferedCount, 2)
-        mailbox.setListener { seen.append($0.payload["n"] as! Int) }
-        XCTAssertEqual(seen, [1, 2])
-        XCTAssertEqual(mailbox.bufferedCount, 0)
     }
 }

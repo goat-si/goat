@@ -1,15 +1,6 @@
-// P3-T: one side chat tab, adapted from v1 apps/web/src/components/sideChat/SideChatSurface.tsx @ 916b5ccc1b2 and redone
-// as the PRD specifies (part3/side-chat.md sections 3, 5 and 7, goat2-design 56928eb). Kept from v1: the parent status
-// (sideChat.logic.ts sideChatParentStatus, its tones). The "/side" question v1 asks from here once the side chat exists
-// (:129-149) is asked by sideChatPort.ts useSideChats instead, keyed by the side thread (v1 sideChatStore
-// pendingPrompts), since only the active tab of the shown thread is mounted. GOAT 2 differences: no header row (v1
-// :166-226, "Side chat of", status, start over, open as a full thread): the tab row is the head; the tab shows exactly
-// one side chat, its threadId, which sideChatPort.ts started with start_thread {sideChatOf, title "Side N"} (the host adds
-// v1's side-chat note and the parent's context to every side input, so v1's fork of the parent's last turn, :78-91, and
-// its inherited rows never exist); before the first message the timeline area holds one line, "Ask on the side. The
-// main thread keeps going.", and the parent status under it; the embedded thread is GOAT 2's thread column, passed in as
-// renderThread where v1 lazy-loads ChatView (:26, 228-238). The close confirm is the PRD's (part3/side-chat.md
-// section 1: ask before closing a side chat with a conversation, with "Don't ask again"), in v1's dialog. Listed in docs/PROVENANCE.md (P3-T side chat).
+// Adapted from v1 SideChatSurface.tsx @916b5ccc1b2. Only the active tab mounts, so useSideChats
+// handles pending /side prompts by thread ID. The host adds parent context to each input
+// without copying the parent's timeline.
 import { useWebT } from "../i18n/index";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
@@ -45,7 +36,6 @@ export function V1SideChatSurface({
   renderThread,
 }: {
   readonly parent: ThreadCard;
-  /** The side chat this tab shows. */
   readonly threadId: string;
   readonly cards: Readonly<Record<string, ThreadCard>>;
   /** Draws the side thread; empty is what its timeline area shows before the first message. */

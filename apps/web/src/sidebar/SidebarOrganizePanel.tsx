@@ -1,5 +1,3 @@
-// What the sidebar's organize popover (SidebarOrganizePopover.tsx) shows: Group By, Sort By (2-axis in Project mode), Archived
-// Only and the advanced controls. A chunk of its own (deferredOrganizePanel.ts).
 import {
   MAX_SIDEBAR_THREAD_PREVIEW_COUNT,
   MIN_SIDEBAR_THREAD_PREVIEW_COUNT,

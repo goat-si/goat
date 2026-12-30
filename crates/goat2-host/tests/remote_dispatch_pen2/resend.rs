@@ -3,7 +3,7 @@
 //! owns it), a Resend restores a removed worktree before the engine starts, and archiving drops an
 //! open Retry or drop.
 
-use super::delegation_delivery::{connect, remote_task};
+use super::delegation_delivery::remote_task;
 use super::*;
 
 const SPAWN_FAILED: &str = "spawn codex: the working folder cannot be used on this machine: No such file or directory (os error 2)";
@@ -93,30 +93,10 @@ async fn remote_failed_start(
             .thread_launch(
                 coord,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    title: format!("Remote {key}"),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    interaction_mode: None,
-                    workspace_strategy: None,
                     message: Some("Work".into()),
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some(key.into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch(format!("Remote {key}"), Some("peer-b"))
                 },
             )
             .await,
@@ -134,17 +114,10 @@ async fn remote_failed_start(
 /// at its recorded path from its branch, and the run starts there; the thread says so.
 #[tokio::test]
 async fn resend_with_host_restores_the_removed_worktree_and_the_run_starts() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    connect(&a, &b);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "rs-wt-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (a, b) = linked_pair().await;
+    let (_, coord) = a
+        .active_thread("rs-wt-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let repo_dir = tempfile::tempdir().unwrap();
     let repo = repo_dir.path().canonicalize().unwrap();
     git_in(&repo, &["init", "-q", "-b", "main"]);
@@ -184,7 +157,7 @@ async fn resend_with_host_restores_the_removed_worktree_and_the_run_starts() {
     );
     assert_eq!(answered["host"], "peer-b", "{answered}");
     assert_eq!(answered["choice"], "resend", "{answered}");
-    let caller = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let caller = b.active_caller(&tid).await;
     assert!(!caller.run_id.as_str().is_empty());
     assert!(wt.join(".git").exists(), "the worktree is back at {wt:?}");
     assert_eq!(git_in(&wt, &["branch", "--show-current"]), branch);
@@ -224,14 +197,9 @@ async fn resend_with_host_restores_the_removed_worktree_and_the_run_starts() {
 #[tokio::test]
 async fn resend_and_drop_with_host_apply_once_per_key() {
     let (a, b) = linked_pair().await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "rs-key-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("rs-key-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let tid = remote_failed_start(&a, &b, &coord, "rs-key-launch").await;
     assert_eq!(runs_started(&b.host, &tid), 1);
 
@@ -331,30 +299,15 @@ async fn resend_and_drop_with_host_apply_once_per_key() {
 #[tokio::test]
 async fn resend_with_host_keeps_the_runtime_mode_and_worker_rules() {
     let (a, b) = linked_pair().await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "rs-rule-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
-    let (_, restricted) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "rs-rule-other",
-        "Restricted",
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
-    let (_, full) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "rs-rule-full",
-        "Other",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("rs-rule-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
+    let (_, restricted) = a
+        .active_thread("rs-rule-other", "Restricted", RuntimeMode::ApprovalRequired)
+        .await;
+    let (_, full) = a
+        .active_thread("rs-rule-full", "Other", RuntimeMode::FullAccess)
+        .await;
     let tid = remote_failed_start(&a, &b, &coord, "rs-rule-launch").await;
     let above = surface_error(
         a.host
@@ -404,66 +357,20 @@ async fn resend_with_host_keeps_the_runtime_mode_and_worker_rules() {
 /// refuse the op as a bad frame).
 #[tokio::test]
 async fn resend_on_an_older_peer_is_refused_before_sending() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_ORGANIZE, MESH_CAP_REMOTE_SEND_MODE,
         MESH_CAP_REMOTE_STOP,
     };
-    use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
-    #[async_trait]
-    impl PeerDialer for OlderPeer {
-        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-            let (client, server) = tokio::io::duplex(1 << 16);
-            let frames = self.0.clone();
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_SEND_MODE.into(),
-                            MESH_CAP_REMOTE_STOP.into(),
-                            MESH_CAP_REMOTE_ORGANIZE.into(),
-                        ],
-                        host_version: "test".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
-                    )
-                    .unwrap(),
-                };
-                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                    .await
-                    .unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
-                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
-                }
-            });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-b".into(),
-                peer_name: "peer-b".into(),
-                expect_device: Some("peer-b".into()),
-            })
-        }
-    }
-    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "rs-old-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
+    let (a, frames) = with_older_peer(&[
+        MESH_CAP_REMOTE_DISPATCH,
+        MESH_CAP_REMOTE_SEND_MODE,
+        MESH_CAP_REMOTE_STOP,
+        MESH_CAP_REMOTE_ORGANIZE,
+    ])
     .await;
+    let (_, coord) = a
+        .active_thread("rs-old-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let refused = surface_error(
         a.host
             .mcp()
@@ -498,14 +405,9 @@ async fn resend_on_an_older_peer_is_refused_before_sending() {
 #[tokio::test]
 async fn archive_with_host_drops_the_open_retry_or_drop() {
     let (a, b) = linked_pair().await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "rs-arch-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("rs-arch-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let tid = remote_failed_start(&a, &b, &coord, "rs-arch-launch").await;
     unwrap_ok(
         a.host
@@ -533,39 +435,14 @@ async fn archive_with_host_drops_the_open_retry_or_drop() {
 #[tokio::test]
 async fn a_local_coordinator_resends_and_archives_the_thread_it_launched() {
     let a = make_peer("peer-a", &["peer-a"], manual_script()).await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "rs-local-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("rs-local-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let launch = |key: &str| ThreadLaunchArgs {
-        capabilities: None,
-        title: format!("Local {key}"),
-        host: None,
-        project_id: None,
-        cwd: Some("/tmp".into()),
-        scratch: Some(true),
-        generate_title: None,
-        model_selection: None,
-        runtime_mode: None,
-        interaction_mode: None,
-        workspace_strategy: None,
         message: Some("Work".into()),
         notify_on_completion: Some(false),
-        linked: None,
-        report_delivery: None,
         client_request_id: Some(key.into()),
-        bot_work_kind: None,
-        attachments: None,
-        parent_thread_id: None,
-        job_id: None,
-        job_key: None,
-        session_key: None,
-        job_title: None,
-        agent: None,
+        ..scratch_launch(format!("Local {key}"), None)
     };
     a.fake.set_script(failing());
     let first = unwrap_ok(
@@ -586,7 +463,7 @@ async fn a_local_coordinator_resends_and_archives_the_thread_it_launched() {
             .thread_resend(&coord, resend_args(&first, None, "resend", "rs-local-r1"))
             .await,
     );
-    wait_for_active_caller(&a.host, &a.fake, &first).await;
+    a.active_caller(&first).await;
     assert!(open_hold(&a.host, &first).is_none());
     // The calling thread cannot answer its own Retry or drop.
     let own = surface_error(

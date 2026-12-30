@@ -8,7 +8,6 @@ export const NETWORK_RECORD_INCOMPLETE = "network_record_incomplete";
 
 export type NetworkIdleAnswer = "quiet" | "busy" | "incomplete";
 
-/** "quiet" for a condition that does not ask about the network. */
 export async function networkIdleOf(
   port: AutomationPort,
   tabRef: AgentTabRef,

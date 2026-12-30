@@ -45,9 +45,8 @@ impl Actor {
                 }
                 _ = tokio::time::sleep_until(deadline) => self.on_timer().await,
             }
-            // A quiet session starts its idle clock (it is reset only by a host command).
-            // SB-04: first ask for background terminals on the quiet edge, so the busy flag the
-            // host reads never shows a quiet gap while one may run.
+            // Check background terminals before publishing idle. Only host commands reset the idle
+            // clock.
             self.poll_terminals();
             self.tell_waiting_notices();
             if self.idle_deadline.is_none() {
@@ -177,10 +176,8 @@ impl Actor {
         }
     }
 
-    /// TurnStarted for the turn GOAT started, once: when Codex reports it running (its
-    /// turn/start answer says inProgress, or turn/started arrives for it), or before its first
-    /// item, request or delta. Never for a turn GOAT did not start (v1 CodexAdapterV2.ts:4012-4030
-    /// resolves only its own turn context's start on turn/started).
+    /// Emit TurnStarted once for our turn on the first running signal or before its first item,
+    /// request or delta. Never announce a foreign turn.
     pub(super) fn announce(&self) {
         if let Some(owned) = &self.owned
             && !owned.announced.get()
@@ -207,17 +204,13 @@ impl Actor {
         };
     }
 
-    /// Part 4 P4-D: tells the host's idle reclaim whether this driver is quiet.
     pub(super) fn publish_busy(&self) {
         self.busy
             .store(!self.is_quiet(), std::sync::atomic::Ordering::Release);
     }
 
-    /// Nothing runs or waits. A native turn GOAT does not own keeps the process too: stopping
-    /// it would kill that turn (v1 treats a working thread as busy, CodexTurnStartGuard.ts:78-105),
-    /// and so does a native subagent still working (v1 keeps background subagents alive), and a
-    /// background terminal (SB-04, v1 codexThreadStatuses.ts terminalsRunning) or a list of them
-    /// still out.
+    /// Foreign turns, active subagents and background terminals keep the process alive. A pending
+    /// terminal query also blocks idle exit.
     pub(super) fn is_quiet(&self) -> bool {
         self.turns_quiet() && !self.terminals.holds()
     }
@@ -234,9 +227,8 @@ impl Actor {
             && !self.subagents.any_active()
     }
 
-    /// SB-04: sends the background terminal lists that are due ([terminal_watch::TerminalWatch::due]).
-    /// Each is an optional read with a short limit: no answer counts as running and never retires
-    /// the connection (which would end the terminals it protects).
+    /// Query due terminal lists without retiring the connection. A timeout counts as busy to protect
+    /// running terminals.
     pub(super) fn poll_terminals(&mut self) {
         let quiet = self.turns_quiet();
         let Some((generation, threads)) =
@@ -265,8 +257,6 @@ impl Actor {
             });
         });
     }
-
-    // ---- commands ----
 
     pub(super) async fn on_command(&mut self, command: Command) {
         self.idle_deadline = None;

@@ -386,7 +386,7 @@ impl CuaAppEngine {
             .bound
             .get(&key)
             .ok_or_else(super::errors_redaction::not_bound)?;
-        let masks = secure_masks(bound)?;
+        let masks = secure_masks(bound, &inner.secure_fields)?;
         // Let an input before this call reach the screen, as a screenshot does.
         if bound.needs_settle_before_capture {
             tokio::time::sleep_until(
@@ -568,7 +568,7 @@ fn fields_may_have_moved() -> AppError {
 
 /// Refuses while the window's password fields are not known: never read, read through a query, read before an input that
 /// may have moved them, or read in a way that leaves their place open.
-fn secure_masks(bound: &BoundWindow) -> Result<Masks, AppError> {
+fn secure_masks(bound: &BoundWindow, known: &SecureFields) -> Result<Masks, AppError> {
     if bound.elements_by_token.is_none() {
         return Err(observe_first(
             "The window has not been read yet, so its password fields are not known.",
@@ -581,7 +581,7 @@ fn secure_masks(bound: &BoundWindow) -> Result<Masks, AppError> {
     }
     // The read's own basis first: window_bounds can be from before a resize.
     let basis = bound.frames_basis.or(bound.window_bounds);
-    let (rects, focused, unknown) = collect_bound_window_secure_state(Some(bound), basis);
+    let (rects, focused, unknown) = collect_bound_window_secure_state(Some(bound), known, basis);
     if focused {
         return Err(secure_refusal());
     }

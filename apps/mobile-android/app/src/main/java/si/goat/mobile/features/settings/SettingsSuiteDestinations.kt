@@ -244,6 +244,7 @@ class SettingsSuiteViewModelHolder : ViewModel() {
                 appThemeStore = coreClient.settingsAppThemeStore(),
                 appLocaleStore = createdLocaleStore,
                 lockScreenStore = coreClient.settingsLockScreenStore(),
+                workspaceFlow = coreClient.workspace,
             ) as T
         }
         return ViewModelProvider(store, factory)[SettingsSuiteViewModel::class.java].also { current = it }

@@ -1,5 +1,3 @@
-// Paint-order occlusion culling (bounded disjoint-rect subtraction) and element state extraction
-// for ObservationDraftBuilder.ts. Pure logic over CDP DOMSnapshot + AXNode shapes.
 import type { ElementState, Rect } from "./Observation.ts";
 import type { AxNode, DomSnapshot } from "./ObservationDraftBuilder.ts";
 
@@ -15,7 +13,6 @@ function parseAlpha(bg: string): number {
   const rgba = /^rgba?\(([^)]+)\)$/.exec(s);
   if (!rgba) return 1;
   const body = rgba[1] ?? "";
-  // Supports both comma syntax `rgba(r, g, b, a)` and CSS Color 4 slash syntax `rgb(r g b / a)`.
   const slashIdx = body.indexOf("/");
   if (slashIdx !== -1) {
     const raw = body.slice(slashIdx + 1).trim();
@@ -44,7 +41,6 @@ function intersects(a: Rect, b: Rect): boolean {
   );
 }
 
-/** Subtracts `cut` from `base`, returning up to 4 non-overlapping remainder rectangles. */
 function subtractOne(base: Rect, cut: Rect): Rect[] {
   if (!intersects(base, cut)) return [base];
   const bx1 = base.x;
@@ -83,10 +79,7 @@ function isSameBranch(a: number, b: number, parentIndex: ReadonlyArray<number>):
   return false;
 }
 
-/**
- * Computes the set of DOM node indices 100%-covered by higher paint-order opaque overlays
- * (fixed/sticky/absolute panels, modal dialogs, opaque iframes) outside their own DOM branch.
- */
+// Count only full coverage by opaque overlays outside the target's own DOM branch.
 export function computeOccludedNodes(input: {
   readonly doc: SnapshotDoc;
   readonly str: (index: number | undefined) => string;
@@ -147,7 +140,6 @@ export function computeOccludedNodes(input: {
   }
 
   if (entries.length === 0) return new Set();
-  // Sweep descending paintOrder so higher-painted overlays accumulate before lower targets.
   entries.sort((a, b) => b.paintOrder - a.paintOrder);
 
   const overlays: Array<{ readonly node: number; readonly paintOrder: number; readonly rect: Rect }> = [];
@@ -201,7 +193,10 @@ export function axPropertyValue(ax: AxNode | undefined, name: string): unknown {
   return undefined;
 }
 
-/** Collects active semantic, interaction, and visibility states for an observed element. */
+/** Pages shrink a file input or a checkbox to nothing behind the control they draw: its place still tells if it is in view. */
+const placeOf = (tag: string, bounds: Rect | undefined): Rect | undefined =>
+  tag === "INPUT" && bounds ? { ...bounds, width: Math.max(1, bounds.width), height: Math.max(1, bounds.height) } : bounds;
+
 export function collectElementStates(input: {
   readonly tag: string;
   readonly attrs: Record<string, string>;
@@ -273,11 +268,10 @@ export function collectElementStates(input: {
   if (occluded) {
     add("occluded");
   }
-  if (isOutsideViewport(bounds, viewport)) add("offscreen");
+  if (isOutsideViewport(placeOf(tag, bounds), viewport)) add("offscreen");
   return states;
 }
 
-/** Whether a box has no part inside the viewport; false when either is unknown. */
 export function isOutsideViewport(
   bounds: Rect | undefined,
   viewport: { readonly width: number; readonly height: number; readonly scrollX: number; readonly scrollY: number } | undefined,

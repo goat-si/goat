@@ -40,6 +40,7 @@ import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
 import si.goat.mobile.features.threads.detail.buildInlineMarkdownPresentation
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.testsupport.InMemorySecretStore
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -221,20 +222,19 @@ class Beta14SupervisorAndMarkdownTest : Beta14SupervisorFixtures() {
         }
 
         val opensAtCircuitTrip = bridge.openedManagedSockets.size
-        // Failure #5 tripped the 8s circuit breaker: advancing 7s must NOT dial!
-        advanceTimeBy(7_000L)
+        // Failure #5 tripped the circuit breaker. The Rust governor adds up to a quarter to its 60s.
+        advanceTimeBy(59_000L)
         runCurrent()
         assertEquals(
-            "5th failure must hold the 8s circuit breaker cooldown without dialing at 7s",
+            "5th failure must hold the 60s circuit breaker cooldown without dialing at 59s",
             opensAtCircuitTrip,
             bridge.openedManagedSockets.size,
         )
 
-        // Crossing 8s fires half-open probe dial!
-        advanceTimeBy(1_500L)
+        advanceTimeBy(16_500L)
         runCurrent()
         assertEquals(
-            "Circuit breaker must emit half-open probe dial once the 8s cooldown expires",
+            "Circuit breaker must emit half-open probe dial once the cooldown expires",
             opensAtCircuitTrip + 1,
             bridge.openedManagedSockets.size,
         )

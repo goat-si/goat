@@ -1,5 +1,3 @@
-// Media Studio: a chat's generated image or video in the thread's right panel. The item comes from the host's media
-// library (looked up by the chat attachment), shown first, with the same actions as the Studio and its lightbox.
 import { useEffect, useState } from "react";
 import type { MediaLibraryItem } from "@goat2/client";
 import { MediaButton } from "./MediaButton.tsx";

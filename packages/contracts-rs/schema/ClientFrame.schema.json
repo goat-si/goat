@@ -11067,8 +11067,56 @@
       ],
       "type": "object"
     },
+    "SecretMetadataPatch": {
+      "additionalProperties": false,
+      "description": "What update_secret_metadata changes. An absent field stays as it is. An empty description or list clears it, and a name\ncannot be empty. An unknown kind or rule is refused, so that a mistyped rule is never saved as a weaker one.",
+      "properties": {
+        "agentAccess": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultAgentAccessPolicyKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allowedHosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "itemKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultItemKindKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "SecretPlaintext": {
-      "description": "Write-only secret plaintext carried on client create and rotate commands.\nNever printed in `Debug` output, never echoed in deserialization errors, and never returned on\nany host frame.",
+      "description": "Secret plaintext on the wire. Clients send it, and a host returns it only in [VaultReply].\nNever printed in `Debug` output and never echoed in deserialization errors.",
       "type": "string"
     },
     "SecretProvidersRequest": {
@@ -11294,6 +11342,28 @@
           "required": [
             "type",
             "reference"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Pay with a card saved in the machine's own Vault. The Vault keeps no security code, so the person types it.",
+          "properties": {
+            "cvc": {
+              "type": "string"
+            },
+            "type": {
+              "const": "use_saved_card",
+              "type": "string"
+            },
+            "vaultItemId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "vaultItemId",
+            "cvc"
           ],
           "type": "object"
         }
@@ -12658,6 +12728,38 @@
         "inter",
         "serif",
         "mono"
+      ],
+      "type": "string"
+    },
+    "VaultAgentAccessPolicyKnown": {
+      "enum": [
+        "auto_use",
+        "ask_every_time",
+        "always_ask_once",
+        "never_share"
+      ],
+      "type": "string"
+    },
+    "VaultItemKindKnown": {
+      "enum": [
+        "login",
+        "payment_card",
+        "api_key",
+        "totp_only",
+        "secret",
+        "other"
+      ],
+      "type": "string"
+    },
+    "VaultSecretField": {
+      "description": "The one field of a Vault item that reveal_secret_field shows.",
+      "enum": [
+        "value",
+        "username",
+        "password",
+        "previous_password",
+        "card_number",
+        "authenticator_setup_key"
       ],
       "type": "string"
     },
@@ -15484,6 +15586,266 @@
         "reqId",
         "clientRequestId",
         "request"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Change what the Vault says about an item. Its value stays. Answered with secret.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "patch": {
+          "$ref": "#/$defs/SecretMetadataPatch"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "update_secret_metadata",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "id",
+        "patch"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Show one field of an item. Only the window of this computer may ask. Answered with vault revealed.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "field": {
+          "$ref": "#/$defs/VaultSecretField"
+        },
+        "id": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "reveal_secret_field",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "id",
+        "field"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The current sign-in code of an item. Answered with vault totp_code.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "vault_totp_code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Keep a secret that was typed into a message, so that the message does not carry it. Answered with vault held.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "hold_composer_secret",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/SecretPlaintext"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The history of the Vault, newest first. Answered with vault audit.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Only this item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_vault_audit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Forget the Vault's key until a person unlocks it. Answered with vault lock_state.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "lock_vault",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Only the window of this computer may ask. Answered with vault lock_state.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "passphrase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the system's own prompt unlocks it."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "unlock_vault",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Take a secret out of what a thread has stored. Answered with vault scrubbed.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "scrub_thread_secret",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/SecretPlaintext"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "value"
       ],
       "type": "object"
     },

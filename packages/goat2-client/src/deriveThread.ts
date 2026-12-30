@@ -1,4 +1,3 @@
-// Derived transcript view and fenced-thread presentation (extracted from store.ts to keep files modular).
 import type { Fold, InputSource, QueuedInput, RequestOpened, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import type { ThreadView } from "./hostStore.ts";
 import { askAnswer } from "./askAnswer.ts";
@@ -12,22 +11,17 @@ export interface TranscriptBot { kind: "bot"; key: string; text: string; at: str
 export interface WorkStep { key: string; verb: string; detail: string; extra?: string; status: TurnItem["status"] }
 export interface TranscriptWork { kind: "work"; key: string; runId: string; startedAt: string; finishedAt: string | null; outcome: string | null; steps: WorkStep[] }
 export interface TranscriptChild { kind: "child"; key: string; childThreadId: string; task: string; at: string; reported: { status: string; summary: string; at: string } | null }
-/** One quiet line per ask (docs/structure/70): "waiting" until request.resolved, then the answer. */
 export interface TranscriptAsk { kind: "ask"; key: string; requestId: string; summary: string; at: string; answer: string | null }
 export interface TranscriptSessionCleared { kind: "session_cleared"; key: string; seq: number; reason: "user_clear" | "bot_session_reset"; at: string }
 export type TranscriptEntry = TranscriptUser | TranscriptBot | TranscriptWork | TranscriptChild | TranscriptAsk | TranscriptSessionCleared;
 export { askAnswer } from "./askAnswer.ts";
 
-/** An input the host admitted to start the next run; clientRequestId keys its row like the outbox row it replaces. */
 export interface StartingInput extends QueuedInput {
   clientRequestId: string;
   hasClientRequestId?: boolean;
   at: string;
 }
 
-/** A steer on its way into the active run. "accepted": still queued, mode steer, while a run is active (the host writes
- * input.steering right after input.accepted unless it keeps the steer for the next turn); "sending": between
- * input.steering and the engine's answer (input.delivered). */
 export interface SteeringInput extends StartingInput {
   phase: "accepted" | "sending";
 }
@@ -35,30 +29,19 @@ export interface SteeringInput extends StartingInput {
 export interface DerivedThread {
   entries: TranscriptEntry[];
   openRequests: RequestOpened[];
-  /** Inputs accepted but not delivered that the host reports waiting, in queue order (v1 queue parity). Only these
-   * render as queue rows. */
   queued: QueuedInput[];
-  /** Inputs the host admitted to start the next run right away (input.accepted startsRun, not withdrawn) that no run
-   * carries yet: the start of the next run, never queue rows (v1 shows them as its optimistic user message). */
   starting: StartingInput[];
-  /** Steers on their way into the active run (see SteeringInput). An "accepted" one is also in queued: the surface
-   * decides how long it stays out of the queue banner (host/steerHandoff.ts). */
   steering: SteeringInput[];
   activeRunId: string | null;
   activeRunStartedAt: string | null;
-  /** clientRequestIds seen in input.accepted (settles outbox entries). */
   acceptedClientRequestIds: Set<string>;
   lastRun: { startedAt: string; finishedAt: string | null; outcome: string | null } | null;
-  /** Waiting approval_request / user_input_request items by requestId (the choices to render). */
   requestItems: Record<string, TurnItem>;
 }
 
 function toolStep(item: TurnItem): WorkStep | null {
-  // (runId, itemId): an engine may reuse an item id in a later run (owner P1 2026-11-30).
+  // Scope key by (runId, itemId) since engines may reuse item ids across runs.
   const base = { key: item.runId === null ? item.id : item.runId + "/" + item.id, status: item.status };
-  // An item type this build does not know is no step (G35, owner 2026-12-01: no "Item" rows), as v1's decoder skips
-  // unknown members (ForwardCompatibleUnionArray, orchestrationV2.ts:1698 @916b5ccc1b2) and the v1 timeline seam does
-  // (projectThread.ts shownAsRow). screen_cell is known and falls to the default below: it shows on its screen-run call.
   if (!isKnownTurnItem(item)) return null;
   // parity:exhaustive TurnItemKnown
   switch (item.type) {
@@ -99,11 +82,8 @@ function toolStep(item: TurnItem): WorkStep | null {
   }
 }
 
-/** What a fenced thread's notice says (lane C C5-3: the host stopped writing it after a failed log write). */
 export const FENCED_TEXT = "This thread could not save its log. GOAT is trying again.";
 
-/** A fenced card as every surface should read it (lane C C5-3): stopped (failed) with nothing waiting on the person,
- * whatever its possibly stale fields say; fenced stays on it. Other cards are returned as they are. */
 export function presentFenced(card: ThreadCard): ThreadCard {
   if (card.fenced === undefined || card.fenced === null) return card;
   if (card.status === "failed" && card.needsYou === null && !card.openAsks && !card.openResends) return card;
@@ -111,8 +91,6 @@ export function presentFenced(card: ThreadCard): ThreadCard {
   return { ...rest, status: "failed", needsYou: null };
 }
 
-/** A fenced thread's transcript (lane C C5-3): its open run ends where the log stops, nothing is queued, starting or
- * waiting on the person, and no text streams. */
 export function stoppedThread(d: DerivedThread, at: string): DerivedThread {
   return {
     ...d,
@@ -138,7 +116,6 @@ interface AcceptedInfo {
   order: number;
 }
 
-/** Ids of the inputs waiting in a fold's queue (the host's pending queue: queued, not carried by the active run). */
 function pendingIds(fold: Fold): Set<string> {
   return new Set(pendingQueuedInputs(fold).map((q) => q.inputId));
 }
@@ -149,13 +126,11 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     acceptedClientRequestIds: new Set(), lastRun: null, requestItems: {},
   };
   if (!view) return out;
-  // Each open request with the time it was opened (a request.opened line's at). A checkpoint's fold carries no time, so a
-  // request first seen there keeps the earlier time if known, else the checkpoint's (inbox and dock order, docs/structure/71 §4).
+  // Preserve earliest known opened-at time since checkpoint folds carry no request timestamps.
   const requests = new Map<string, RequestOpened & { readonly at?: string }>();
   // Engine request IDs are provider-local; RequestOpened links the item by run and item ID.
   const requestItemsByRun = new Map<string, Map<string, TurnItem>>();
   const asks = new Map<string, TranscriptAsk>();
-  // A request id opened again after it was answered (a run's resend:<runId> reopened) is a new ask with its own key.
   const askRounds = new Map<string, number>();
   const ask = (r: RequestOpened, at: string) => {
     const existing = asks.get(r.requestId);
@@ -167,13 +142,9 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     asks.set(r.requestId, a);
     out.entries.push(a);
   };
-  // A request with no run (an engine's runless ask) carries its waiting item itself (RequestOpened.item).
   const ownItem = (r: RequestOpened) => {
     if (r.item && (r.item.type === "approval_request" || r.item.type === "user_input_request")) out.requestItems[r.requestId] = r.item;
   };
-  // The queue is the host's fold (crates/goat2-thread-store/src/fold.rs), folded line by line by the shared client port
-  // (@goat2/client queueFold, the same one the phone uses). A checkpoint fold whose line is no longer in the window
-  // (only possible before the first held line: the live window is always cut at a checkpoint) is seeded there.
   const firstSeq = view.lines[0]?.seq ?? 0;
   const replay = createQueueReplay({
     checkpointFold: firstSeq > 0 ? view.checkpointFold : null,
@@ -181,15 +152,12 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     lines: view.lines,
   });
   const delivered = new Set<string>();
-  // Requests first shown from the fold's own resend request (no request.opened line yet).
   const foldRequests = new Set<string>();
-  // Delivered inputs not yet emitted as TranscriptUser entries: checked in O(1) per line instead of scanning all accepted.
   const pendingDelivered = new Set<string>();
   const accepted = new Map<string, AcceptedInfo>();
   let nextAcceptedOrder = 0;
   const shown = new Set<string>();
   const works = new Map<string, TranscriptWork>();
-  // Tracks which runIds already have their TranscriptWork entry pushed into out.entries (O(1) instead of includes()).
   const shownWorks = new Set<string>();
   const children = new Map<string, TranscriptChild>();
 
@@ -206,9 +174,6 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     delivered.delete(id);
     pendingDelivered.delete(id);
   };
-  // A fold the replay starts from (a checkpoint line, or the caught-up checkpoint fold): inputs accepted earlier are
-  // known only from it: a queued one may start a later run, a steered one already reached the active run, a pending
-  // steer is in flight, a held one awaits resend/drop.
   const restoreFrom = (fold: Fold, at: string) => {
     const heldEntries = fold.heldInputs.flatMap((h) => h.inputs);
     for (const q of [...fold.queuedInputs, ...(fold.steeredInputs ?? []), ...(fold.pendingSteers ?? []), ...heldEntries]) {
@@ -226,16 +191,14 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     out.activeRunId = after.activeRunId;
     out.activeRunStartedAt = after.activeRunStartedAt ?? null;
     if (line.type === "checkpoint") {
-      // A checkpoint carries the fold as of its seq; the queue restarts from it.
       restoreFrom(line.fold, line.at);
       continue;
     }
     if (visibleLineSeqs !== null && !visibleLineSeqs.has(line.seq)) {
       continue;
     }
-    // The fold's own resend request (fold.rs ensure_resend: an unknown run or delivery, pending steers at a run's end)
-    // has no request.opened line: it shows like one, opened at this line.
-    if (line.type !== "request.opened") {
+    // Fold-synthesized resend requests have no request.opened line yet; surface them here.
+    if (line.type !== "request.opened" && after.openRequests !== before.openRequests && after.openRequests.length > 0) {
       for (const r of after.openRequests) {
         if (requests.has(r.requestId) || before.openRequests.some((b) => b.requestId === r.requestId)) continue;
         const at = r.openedAt ?? line.at;
@@ -244,9 +207,13 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         ask(r, at);
       }
     }
-    // An input the fold puts back in the queue (declined, resent, a run that never reached the engine) is waiting again.
-    const waitingBefore = pendingIds(before);
-    for (const id of pendingIds(after)) if (!waitingBefore.has(id)) unmarkDelivered(id);
+    if (
+      after.queuedInputs.length > 0 &&
+      (after.queuedInputs !== before.queuedInputs || after.activeRunInputIds !== before.activeRunInputIds)
+    ) {
+      const waitingBefore = pendingIds(before);
+      for (const id of pendingIds(after)) if (!waitingBefore.has(id)) unmarkDelivered(id);
+    }
     switch (line.type) {
       case "input.accepted": {
         const source = line.from.kind;
@@ -299,8 +266,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         break;
       }
       case "request.opened": {
-        // The host's own line for a request the fold opened first (fold.rs keeps the first openedAt): its time stays,
-        // its wording replaces the fold's generic one.
+        // Keep the fold's earlier openedAt when replacing a fold-synthesized request, updating its summary.
         const first = foldRequests.delete(line.requestId) ? requests.get(line.requestId) : undefined;
         requests.set(line.requestId, first?.at !== undefined ? { ...line, at: first.at } : line);
         const shownAsk = first !== undefined ? asks.get(line.requestId) : undefined;
@@ -340,7 +306,6 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       default:
         break;
     }
-    // A user/system input shows in the transcript once it reached a run (O(1) fast path when nothing newly delivered).
     if (pendingDelivered.size > 0) {
       if (pendingDelivered.size === 1) {
         for (const id of pendingDelivered) {
@@ -379,7 +344,6 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   const queueFold = finished.fold;
   out.activeRunId = queueFold.activeRunId;
   out.activeRunStartedAt = queueFold.activeRunStartedAt ?? null;
-  // Streaming text for unfinished items goes last, as a live bot entry.
   for (const itemId in view.streaming) {
     const text = view.streaming[itemId];
     if (text === undefined) continue;
@@ -425,8 +389,6 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   return out;
 }
 
-/** Live bot entries for unfinished answer text (deriveThread puts them last). Only answer text is the bot speaking;
- * reasoning, plans and command output are work. */
 export function streamingEntries(view: Pick<ThreadView, "streaming" | "streamKinds">): TranscriptEntry[] {
   const out: TranscriptEntry[] = [];
   for (const itemId in view.streaming) {

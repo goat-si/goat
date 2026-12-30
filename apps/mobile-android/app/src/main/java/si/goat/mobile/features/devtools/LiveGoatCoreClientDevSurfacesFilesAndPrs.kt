@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools
 
+import si.goat.mobile.core.rpc.freshCid
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers.parseFilePreview
@@ -42,7 +43,7 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
             ctx.rawTid?.let { put("threadId", it) }
             ctx.machineRef?.let { put("machine", it) }
         }
-        return owner.mapRpc(ctx.transportEnv, METHOD_WORKSPACE_LIST_ENTRIES, params, cid = owner.freshCid()) {
+        return owner.mapRpc(ctx.transportEnv, METHOD_WORKSPACE_LIST_ENTRIES, params, cid = freshCid()) {
             parseFilesSnapshot(it)
         }
     }
@@ -64,7 +65,7 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
             ctx.rawTid?.let { put("threadId", it) }
             ctx.machineRef?.let { put("machine", it) }
         }
-        return owner.mapRpc(ctx.transportEnv, METHOD_WORKSPACE_READ_FILE, params, cid = owner.freshCid()) {
+        return owner.mapRpc(ctx.transportEnv, METHOD_WORKSPACE_READ_FILE, params, cid = freshCid()) {
             parseFilePreview(it, path, startLine, endLine)
         }
     }
@@ -91,7 +92,7 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
             ctx.rawTid?.let { put("threadId", it) }
             ctx.machineRef?.let { put("machine", it) }
         }
-        return owner.mapRpc(ctx.transportEnv, METHOD_WORKSPACE_SEARCH_ENTRIES, params, cid = owner.freshCid()) {
+        return owner.mapRpc(ctx.transportEnv, METHOD_WORKSPACE_SEARCH_ENTRIES, params, cid = freshCid()) {
             parseFileSearchMatches(it)
         }
     }
@@ -122,7 +123,7 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
             put("relativePath", cleanedPath)
             ctx.machineRef?.let { put("machine", it) }
         }
-        return owner.mapRpc(ctx.transportEnv, METHOD_WORKSPACE_CREATE_DIRECTORY, params, cid = owner.freshCid()) { raw ->
+        return owner.mapRpc(ctx.transportEnv, METHOD_WORKSPACE_CREATE_DIRECTORY, params, cid = freshCid()) { raw ->
             val created = runCatching {
                 JSONObject(raw).optJSONObject("workspaceDirectoryCreated")?.optString("relativePath")
             }.getOrNull()
@@ -251,7 +252,7 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
             resolved.rawThreadId?.let { put("threadId", it) }
             resolved.machineRef?.let { put("machine", it) }
         }
-        return owner.mapRpc(resolved.transportEnv, METHOD_PR_LIST, params, cid = owner.freshCid()) {
+        return owner.mapRpc(resolved.transportEnv, METHOD_PR_LIST, params, cid = freshCid()) {
             parsePrSnapshot(it, filter)
         }
     }
@@ -281,7 +282,7 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
             resolved.rawThreadId?.let { put("threadId", it) }
             resolved.machineRef?.let { put("machine", it) }
         }
-        return owner.mapRpc(resolved.transportEnv, METHOD_PR_GET, params, cid = owner.freshCid()) {
+        return owner.mapRpc(resolved.transportEnv, METHOD_PR_GET, params, cid = freshCid()) {
             parsePrDetail(it, resolved.rawPrId ?: prId)
         }
     }
@@ -309,7 +310,7 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
             put("watching", watched)
             resolved.machineRef?.let { put("machine", it) }
         }
-        return owner.mapRpc(resolved.transportEnv, METHOD_PR_WATCH, params, cid = owner.freshCid()) {
+        return owner.mapRpc(resolved.transportEnv, METHOD_PR_WATCH, params, cid = freshCid()) {
             parsePrSummary(it, resolved.rawPrId ?: prId, watched)
         }
     }
@@ -356,7 +357,7 @@ internal class LiveGoatCoreClientDevSurfacesFilesAndPrs(
             resolved.rawThreadId?.let { put("threadId", it) }
             resolved.machineRef?.let { put("machine", it) }
         }
-        return owner.mapRpc(resolved.transportEnv, METHOD_PR_RUN_ACTION, params, cid = owner.freshCid()) {
+        return owner.mapRpc(resolved.transportEnv, METHOD_PR_RUN_ACTION, params, cid = freshCid()) {
             parsePrDetail(it, resolved.rawPrId ?: prId)
         }
     }

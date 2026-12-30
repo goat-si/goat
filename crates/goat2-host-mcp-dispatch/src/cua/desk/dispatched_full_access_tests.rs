@@ -1,99 +1,163 @@
 // Included by desk/tests.rs: one mod tests, so test paths stay cua::desk::tests::*.
 
-#[tokio::test]
-async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_prompts() {
-    use crate::HostMcp as _;
-    use crate::api::{Caller, McpHost, SurfaceResult, WsHost};
-    use crate::core::HostOptions;
-    use crate::cua::engine::CuaAppEngine;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::mcp::extra_dispatch::handle_host;
-    use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use goat2_contracts::RuntimeMode;
-    use std::sync::Arc;
+use crate::api::{Caller, McpHost, SurfaceResult, WsHost};
+use crate::core::actor::{Msg, NewInput};
+use crate::cua::engine::CuaAppEngine;
+use crate::engine::fake::FakeEngine;
+use crate::mcp::extra_dispatch::handle_host;
+use crate::screen::app_port::{AppCallCtx, AppEngine, AppError, AppLimits, AppMethod};
+use std::sync::Arc;
 
+fn desk_command(v: serde_json::Value) -> crate::api::Command {
+    serde_json::from_value(v).unwrap()
+}
+
+async fn open_desk_host(
+    enable_plan: bool,
+    refresh: Option<(&str, &str, &str)>,
+) -> (tempfile::TempDir, Arc<HostDesk>, FakeEngine, Host) {
+    use crate::mcp::extra_dispatch::test_support::{host_options, manual_engine, open_fake_host};
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let desk = Arc::new(HostDesk::default());
-    let mut opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "token".into(),
-        dir.path().display().to_string(),
-    );
+    let mut opts = host_options(dir.path(), "token");
     opts.cua_desk = Some(desk.clone());
-    opts.plan_mode_enabled = true;
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    codex.set_supports_plan_mode(true);
-    codex.set_probe(Ok(serde_json::from_value(serde_json::json!({
-        "installed": true,
-        "version": "1.0.0",
-        "status": "ready",
-        "auth": {"status": "authenticated", "type": "chatgpt"},
-        "models": [],
-        "checkedAt": "2026-12-10T00:00:00Z"
-    }))
-    .unwrap()));
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(codex.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    if enable_plan {
+        opts.plan_mode_enabled = true;
+    }
+    let codex = manual_engine();
+    if enable_plan {
+        codex.set_supports_plan_mode(true);
+    }
+    if let Some((_, _, checked_at)) = refresh {
+        codex.set_probe(Ok(serde_json::from_value(serde_json::json!({
+            "installed": true,
+            "version": "1.0.0",
+            "status": "ready",
+            "auth": {"status": "authenticated", "type": "chatgpt"},
+            "models": [],
+            "checkedAt": checked_at
+        }))
+        .unwrap()));
+    }
+    let host = open_fake_host(opts, Arc::new(codex.clone()));
     host.start(&[]).await.unwrap();
-    let cmd = |v: serde_json::Value| serde_json::from_value(v).unwrap();
-    host.command(cmd(serde_json::json!({
-        "type": "refresh_providers",
-        "reqId": "r-prov",
-        "clientRequestId": "refresh-prov"
+
+    if let Some((req_id, client_request_id, _)) = refresh {
+        host.command(desk_command(serde_json::json!({
+            "type": "refresh_providers",
+            "reqId": req_id,
+            "clientRequestId": client_request_id
+        })))
+        .await
+        .unwrap();
+    }
+    (dir, desk, codex, host)
+}
+
+async fn start_desk_thread(
+    host: &Host,
+    req_id: &str,
+    key: &str,
+    title: &str,
+    mode: &str,
+) -> ThreadId {
+    host.command(desk_command(serde_json::json!({
+        "type": "start_thread",
+        "reqId": req_id,
+        "clientRequestId": key,
+        "kind": "user",
+        "title": title,
+        "runtimeMode": mode,
+        "modelSelection": {"instanceId": "codex", "model": "m"}
+    })))
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap()
+}
+
+async fn desk_followup(host: &Host, tid: &ThreadId, req_id: &str, key: &str, text: &str) {
+    host.command(desk_command(serde_json::json!({
+        "type": "send_input",
+        "reqId": req_id,
+        "clientRequestId": key,
+        "threadId": tid,
+        "text": text,
+        "mode": "followup"
     })))
     .await
     .unwrap();
+}
 
-    let wait_active_caller = |tid: ThreadId| {
-        let host = host.clone();
-        async move {
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    if let Some(rt) = host.runtime_of(&tid)
-                        && let Some(run_id) = rt.active_run
-                        && let Some(card) = host.store().card(&tid)
-                    {
-                        let lines = host.store().read_after(&tid, 0).unwrap();
-                        if lines.iter().any(|l| {
-                            matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == run_id)
-                        }) {
-                            return Caller {
-                                thread_id: tid.clone(),
-                                run_id,
-                                process_generation: 1,
-                                kind: card.kind,
-                            };
-                        }
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+async fn active_desk_caller(
+    host: &Host,
+    thread: &ThreadId,
+    not: Option<&RunId>,
+) -> Result<Caller, tokio::time::error::Elapsed> {
+    let host = host.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(rt) = host.runtime_of(thread)
+                && let Some(run_id) = rt.active_run
+                && Some(&run_id) != not
+                && let Some(card) = host.store().card(thread)
+            {
+                let lines = host.store().read_after(thread, 0).unwrap();
+                if lines
+                    .iter()
+                    .any(|l| matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == run_id))
+                {
+                    return Caller {
+                        thread_id: thread.clone(),
+                        run_id,
+                        process_generation: 1,
+                        kind: card.kind,
+                    };
                 }
-            })
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "active run started for {tid:?} (rt={:?}, open_requests={:?})",
-                    host.runtime_of(&tid),
-                    host.store().fold(&tid).map(|f| f.open_requests)
-                )
-            })
+            }
+            // discipline-allow: test-fixed-sleep polling host state in test
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-    };
+    })
+    .await
+}
 
-    let engine = CuaAppEngine::new(None, None, desk.clone());
-    let mk_ctx = |caller: &Caller| AppCallCtx {
+async fn wait_active_caller(host: &Host, tid: &ThreadId) -> Caller {
+    active_desk_caller(host, tid, None)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "active run started for {tid:?} (rt={:?}, open_requests={:?})",
+                host.runtime_of(tid),
+                host.store().fold(tid).map(|f| f.open_requests)
+            )
+        })
+}
+
+async fn wait_desk_idle(host: &Host, tid: &ThreadId, message: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if host
+                .runtime_of(tid)
+                .is_some_and(|rt| rt.active_run.is_none())
+            {
+                break;
+            }
+            // discipline-allow: test-fixed-sleep polling host state in test
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect(message);
+}
+
+async fn launch_error(
+    engine: &CuaAppEngine,
+    caller: &Caller,
+    bundle_id: &str,
+    reason: &str,
+) -> AppError {
+    let ctx = AppCallCtx {
         binding_hints: crate::screen::ScreenBindingHints::default(),
         thread: caller.thread_id.clone(),
         run_id: caller.run_id.clone(),
@@ -107,66 +171,118 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
     };
 
-    // 1. Root FullAccess user thread.
-    let root_tid = host
-        .command(cmd(serde_json::json!({
-            "type": "start_thread",
-            "reqId": "s-root",
-            "clientRequestId": "start-root-fa",
-            "kind": "user",
-            "title": "root-fa",
-            "runtimeMode": "full-access",
-            "modelSelection": {"instanceId": "codex", "model": "m"}
-        })))
+    engine
+        .call(
+            ctx,
+            AppMethod::LaunchApp,
+            serde_json::json!({"bundle_id": bundle_id}),
+        )
         .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    host.command(cmd(serde_json::json!({
-        "type": "send_input",
-        "reqId": "in-root",
-        "clientRequestId": "send-root-fa",
-        "threadId": root_tid,
-        "text": "launch a CUA session",
-        "mode": "followup"
-    })))
+        .expect_err(reason)
+}
+
+async fn request_app(host: &Host, caller: &Caller, purpose: &str, bundle: &str) -> SurfaceResult {
+    handle_host(
+        host,
+        caller,
+        "computer_use.request",
+        serde_json::json!({
+            "purpose": purpose,
+            "apps": [bundle]
+        }),
+    )
     .await
-    .unwrap();
-    let root_caller = wait_active_caller(root_tid.clone()).await;
+    .unwrap()
+}
+
+async fn launch_desk_thread(
+    host: &Host,
+    caller: &Caller,
+    args: serde_json::Value,
+    id_message: &str,
+    action: &str,
+) -> (ThreadId, Caller) {
+    let result =
+        McpHost::thread_launch(host.mcp(), caller, serde_json::from_value(args).unwrap()).await;
+    let thread = match result {
+        SurfaceResult::Ok { value, .. } => {
+            ThreadId::new(value["threadId"].as_str().expect(id_message))
+        }
+        other => panic!("{action} failed: {other:?}"),
+    };
+    let caller = wait_active_caller(host, &thread).await;
+    (thread, caller)
+}
+
+async fn create_desk_worker(
+    host: &Host,
+    caller: &Caller,
+    args: serde_json::Value,
+    id_message: &str,
+    action: &str,
+) -> (ThreadId, Caller) {
+    let result =
+        McpHost::task_create(host.mcp(), caller, serde_json::from_value(args).unwrap()).await;
+    let thread = match result {
+        SurfaceResult::Ok { value, .. } => {
+            ThreadId::new(value["childThreadId"].as_str().expect(id_message))
+        }
+        other => panic!("{action} failed: {other:?}"),
+    };
+    let caller = wait_active_caller(host, &thread).await;
+    (thread, caller)
+}
+
+#[tokio::test]
+async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_prompts() {
+    use goat2_contracts::RuntimeMode;
+
+    let (_dir, desk, _codex, host) = open_desk_host(
+        true,
+        Some(("r-prov", "refresh-prov", "2026-12-10T00:00:00Z")),
+    )
+    .await;
+    let engine = CuaAppEngine::new(None, None, desk.clone());
+
+    // 1. Root FullAccess user thread.
+    let root_tid =
+        start_desk_thread(&host, "s-root", "start-root-fa", "root-fa", "full-access").await;
+    desk_followup(
+        &host,
+        &root_tid,
+        "in-root",
+        "send-root-fa",
+        "launch a CUA session",
+    )
+    .await;
+    let root_caller = wait_active_caller(&host, &root_tid).await;
 
     // 2. Dispatch a thread via real `thread.launch` (FullAccess) from the FullAccess user thread.
-    let launch_res = McpHost::thread_launch(
-        host.mcp(),
+    let (launched_tid, launched_caller) = launch_desk_thread(
+        &host,
         &root_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "CUA Launched Session",
             "runtimeMode": "full-access",
             "message": "Open Calculator and verify 2+2"
-        }))
-        .unwrap(),
+        }),
+        "launched threadId",
+        "thread.launch",
     )
     .await;
-    let launched_tid = match launch_res {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["threadId"].as_str().expect("launched threadId"))
-        }
-        other => panic!("thread.launch failed: {other:?}"),
-    };
-    let launched_caller = wait_active_caller(launched_tid.clone()).await;
 
     // Verify BOTH `CuaAppEngine` (`screen.app()`) AND MCP `computer_use.*` auto-admit with ZERO prompts.
     assert!(
         desk.full_access(&launched_tid).await,
         "FullAccess launched thread from FullAccess user root must satisfy desk.full_access"
     );
-    let err = engine
-        .call(
-            mk_ctx(&launched_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("no driver attached in test");
+    let err = launch_error(
+        &engine,
+        &launched_caller,
+        "com.apple.calculator",
+        "no driver attached in test",
+    )
+    .await;
     assert_eq!(
         err.code(),
         "computer_use_driver_missing",
@@ -181,17 +297,13 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
         "0 approval prompts must be opened on launched FullAccess thread"
     );
 
-    let mcp_req = handle_host(
+    let mcp_req = request_app(
         &host,
         &launched_caller,
-        "computer_use.request",
-        serde_json::json!({
-            "purpose": "Use Calculator",
-            "apps": ["com.apple.calculator"]
-        }),
+        "Use Calculator",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(
         matches!(mcp_req, SurfaceResult::Ok { ref value, .. } if value["granted"] == serde_json::json!(true)),
         "computer_use.request must auto-admit on launched FullAccess thread, got {mcp_req:?}"
@@ -236,49 +348,38 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
     );
 
     // 3. Dispatch a child via real `task.create` (FullAccess) directly from the FullAccess user thread.
-    let task_res = McpHost::task_create(
-        host.mcp(),
+    let (direct_worker_tid, direct_worker_caller) = create_desk_worker(
+        &host,
         &root_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Direct CUA Task",
             "task": "Open Calculator via task.create",
             "runtimeMode": "full-access"
-        }))
-        .unwrap(),
+        }),
+        "childThreadId",
+        "task.create",
     )
     .await;
-    let direct_worker_tid = match task_res {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["childThreadId"].as_str().expect("childThreadId"))
-        }
-        other => panic!("task.create failed: {other:?}"),
-    };
-    let direct_worker_caller = wait_active_caller(direct_worker_tid.clone()).await;
 
-    let err = engine
-        .call(
-            mk_ctx(&direct_worker_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("no driver attached in test");
+    let err = launch_error(
+        &engine,
+        &direct_worker_caller,
+        "com.apple.calculator",
+        "no driver attached in test",
+    )
+    .await;
     assert_eq!(
         err.code(),
         "computer_use_driver_missing",
         "task.create FullAccess child must auto-admit without app_needs_approval, got {err:?}"
     );
-    let worker_mcp = handle_host(
+    let worker_mcp = request_app(
         &host,
         &direct_worker_caller,
-        "computer_use.request",
-        serde_json::json!({
-            "purpose": "Direct worker CUA",
-            "apps": ["com.apple.calculator"]
-        }),
+        "Direct worker CUA",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(
         matches!(worker_mcp, SurfaceResult::Ok { ref value, .. } if value["granted"] == serde_json::json!(true)),
         "task.create FullAccess child computer_use.request must auto-admit, got {worker_mcp:?}"
@@ -292,49 +393,38 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
     );
 
     // 4. Multi-hop: FullAccess user -> FullAccess thread.launch -> FullAccess task.create child.
-    let hop_res = McpHost::task_create(
-        host.mcp(),
+    let (hop_worker_tid, hop_worker_caller) = create_desk_worker(
+        &host,
         &launched_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Multi-hop CUA Worker",
             "task": "Open Calculator in multi-hop child",
             "runtimeMode": "full-access"
-        }))
-        .unwrap(),
+        }),
+        "childThreadId",
+        "multi-hop task.create",
     )
     .await;
-    let hop_worker_tid = match hop_res {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["childThreadId"].as_str().expect("childThreadId"))
-        }
-        other => panic!("multi-hop task.create failed: {other:?}"),
-    };
-    let hop_worker_caller = wait_active_caller(hop_worker_tid.clone()).await;
 
-    let err = engine
-        .call(
-            mk_ctx(&hop_worker_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("no driver attached in test");
+    let err = launch_error(
+        &engine,
+        &hop_worker_caller,
+        "com.apple.calculator",
+        "no driver attached in test",
+    )
+    .await;
     assert_eq!(
         err.code(),
         "computer_use_driver_missing",
         "multi-hop FullAccess child must auto-admit without app_needs_approval, got {err:?}"
     );
-    let hop_mcp = handle_host(
+    let hop_mcp = request_app(
         &host,
         &hop_worker_caller,
-        "computer_use.request",
-        serde_json::json!({
-            "purpose": "Multi-hop CUA",
-            "apps": ["com.apple.calculator"]
-        }),
+        "Multi-hop CUA",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(
         matches!(hop_mcp, SurfaceResult::Ok { ref value, .. } if value["granted"] == serde_json::json!(true)),
         "multi-hop FullAccess child computer_use.request must auto-admit, got {hop_mcp:?}"
@@ -342,26 +432,21 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
 
     // 5. Security invariants on the dispatched FullAccess thread:
     // 5a. Excluded app still returns `app_excluded` (both CUA engine & MCP).
-    let excl_engine = engine
-        .call(
-            mk_ctx(&launched_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.1password.1password"}),
-        )
-        .await
-        .expect_err("excluded app");
+    let excl_engine = launch_error(
+        &engine,
+        &launched_caller,
+        "com.1password.1password",
+        "excluded app",
+    )
+    .await;
     assert_eq!(excl_engine.code(), "app_excluded");
-    let excl_mcp = handle_host(
+    let excl_mcp = request_app(
         &host,
         &launched_caller,
-        "computer_use.request",
-        serde_json::json!({
-            "purpose": "Inspect vault",
-            "apps": ["com.1password.1password"]
-        }),
+        "Inspect vault",
+        "com.1password.1password",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(matches!(
         excl_mcp,
         SurfaceResult::Error { ref error } if error.reason == "app_excluded"
@@ -371,7 +456,7 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
     desk.ask(&launched_tid, &launched_caller.run_id, "com.apple.Notes")
         .await
         .unwrap();
-    host.command(cmd(serde_json::json!({
+    host.command(desk_command(serde_json::json!({
         "type": "resolve_request",
         "reqId": "res-deny-launched",
         "clientRequestId": "res-deny-launched-key",
@@ -381,26 +466,15 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
     })))
     .await
     .unwrap();
-    let denied_engine = engine
-        .call(
-            mk_ctx(&launched_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.Notes"}),
-        )
-        .await
-        .expect_err("explicit decline must beat FullAccess");
-    assert_eq!(denied_engine.code(), "app_denied");
-    let denied_mcp = handle_host(
-        &host,
+    let denied_engine = launch_error(
+        &engine,
         &launched_caller,
-        "computer_use.request",
-        serde_json::json!({
-            "purpose": "Open Notes",
-            "apps": ["com.apple.Notes"]
-        }),
+        "com.apple.Notes",
+        "explicit decline must beat FullAccess",
     )
-    .await
-    .unwrap();
+    .await;
+    assert_eq!(denied_engine.code(), "app_denied");
+    let denied_mcp = request_app(&host, &launched_caller, "Open Notes", "com.apple.Notes").await;
     assert!(matches!(
         denied_mcp,
         SurfaceResult::Error { ref error } if error.reason == "app_denied"
@@ -408,7 +482,7 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
 
     // 5c. Downgrading the root ancestor from FullAccess to ApprovalRequired IMMEDIATELY stops
     //     auto-admission on the dispatched child & multi-hop grandchild!
-    host.command(cmd(serde_json::json!({
+    host.command(desk_command(serde_json::json!({
         "type": "change_thread",
         "reqId": "downgrade-root",
         "clientRequestId": "downgrade-root-key",
@@ -425,33 +499,28 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
         !desk.full_access(&hop_worker_tid).await,
         "downgraded ancestor must immediately revoke desk.full_access on multi-hop descendant"
     );
-    let downgraded_err = engine
-        .call(
-            mk_ctx(&hop_worker_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("downgraded ancestor must require approval");
+    let downgraded_err = launch_error(
+        &engine,
+        &hop_worker_caller,
+        "com.apple.calculator",
+        "downgraded ancestor must require approval",
+    )
+    .await;
     assert_eq!(downgraded_err.code(), "app_needs_approval");
-    let downgraded_mcp = handle_host(
+    let downgraded_mcp = request_app(
         &host,
         &hop_worker_caller,
-        "computer_use.request",
-        serde_json::json!({
-            "purpose": "After parent downgrade",
-            "apps": ["com.apple.calculator"]
-        }),
+        "After parent downgrade",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(
         matches!(downgraded_mcp, SurfaceResult::NeedsHuman { .. }),
         "downgraded ancestor must force NeedsHuman, got {downgraded_mcp:?}"
     );
 
     // Restore FullAccess on root for follow-up mode checks.
-    host.command(cmd(serde_json::json!({
+    host.command(desk_command(serde_json::json!({
         "type": "change_thread",
         "reqId": "restore-root",
         "clientRequestId": "restore-root-key",
@@ -462,62 +531,48 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
     .unwrap();
 
     // 5d. Plan mode on dispatched thread refuses CUA.
-    let plan_launch = McpHost::thread_launch(
-        host.mcp(),
+    let (_, plan_caller) = launch_desk_thread(
+        &host,
         &root_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Plan Launched Session",
             "runtimeMode": "full-access",
             "interactionMode": "plan",
             "message": "Read-only plan"
-        }))
-        .unwrap(),
+        }),
+        "plan threadId",
+        "plan thread.launch",
     )
     .await;
-    let plan_tid = match plan_launch {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["threadId"].as_str().expect("plan threadId"))
-        }
-        other => panic!("plan thread.launch failed: {other:?}"),
-    };
-    let plan_caller = wait_active_caller(plan_tid.clone()).await;
-    let plan_err = engine
-        .call(
-            mk_ctx(&plan_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("plan mode must refuse");
+    let plan_err = launch_error(
+        &engine,
+        &plan_caller,
+        "com.apple.calculator",
+        "plan mode must refuse",
+    )
+    .await;
     assert_eq!(plan_err.code(), "plan_mode_read_only");
 
     // 5e. ApprovalRequired child under FullAccess root must prompt.
-    let ar_task = McpHost::task_create(
-        host.mcp(),
+    let (_, ar_caller) = create_desk_worker(
+        &host,
         &root_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "ApprovalRequired Child",
             "task": "Use calculator with approval required",
             "runtimeMode": "approval-required"
-        }))
-        .unwrap(),
+        }),
+        "ar childThreadId",
+        "approval-required task.create",
     )
     .await;
-    let ar_tid = match ar_task {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["childThreadId"].as_str().expect("ar childThreadId"))
-        }
-        other => panic!("approval-required task.create failed: {other:?}"),
-    };
-    let ar_caller = wait_active_caller(ar_tid.clone()).await;
-    let ar_err = engine
-        .call(
-            mk_ctx(&ar_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("approval-required child must ask");
+    let ar_err = launch_error(
+        &engine,
+        &ar_caller,
+        "com.apple.calculator",
+        "approval-required child must ask",
+    )
+    .await;
     assert_eq!(ar_err.code(), "app_needs_approval");
 
     // 5f. Follow-up steer (`thread.send`) from the FullAccess launcher keeps auto-admission!
@@ -536,24 +591,20 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
         matches!(steer_res, SurfaceResult::Ok { .. }),
         "follow-up thread.send from FullAccess launcher must succeed, got {steer_res:?}"
     );
-    let after_steer = handle_host(
+    let after_steer = request_app(
         &host,
         &launched_caller,
-        "computer_use.request",
-        serde_json::json!({
-            "purpose": "After launcher steer",
-            "apps": ["com.apple.calculator"]
-        }),
+        "After launcher steer",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(
         matches!(after_steer, SurfaceResult::Ok { ref value, .. } if value["granted"] == serde_json::json!(true)),
         "FullAccess launched thread must keep auto-admission after steer from verified launcher, got {after_steer:?}"
     );
 
     // 5g. computer_use_enabled == false still refuses on dispatched FullAccess thread.
-    host.command(cmd(serde_json::json!({
+    host.command(desk_command(serde_json::json!({
         "type": "update_settings",
         "reqId": "disable-cua",
         "clientRequestId": "disable-cua-key",
@@ -561,22 +612,18 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
     })))
     .await
     .unwrap();
-    let disabled_mcp = handle_host(
+    let disabled_mcp = request_app(
         &host,
         &launched_caller,
-        "computer_use.request",
-        serde_json::json!({
-            "purpose": "While CUA disabled",
-            "apps": ["com.apple.calculator"]
-        }),
+        "While CUA disabled",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(matches!(
         disabled_mcp,
         SurfaceResult::Error { ref error } if error.reason == "computer_use_disabled"
     ));
-    host.command(cmd(serde_json::json!({
+    host.command(desk_command(serde_json::json!({
         "type": "update_settings",
         "reqId": "reenable-cua",
         "clientRequestId": "reenable-cua-key",
@@ -587,17 +634,13 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
 
     // 5h. Emergency stop still refuses on dispatched FullAccess thread.
     let _ = host.emergency_stop_computer_use("test stop").await;
-    let estop_mcp = handle_host(
+    let estop_mcp = request_app(
         &host,
         &launched_caller,
-        "computer_use.request",
-        serde_json::json!({
-            "purpose": "During emergency stop",
-            "apps": ["com.apple.calculator"]
-        }),
+        "During emergency stop",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(matches!(
         estop_mcp,
         SurfaceResult::Error { ref error } if error.reason == "computer_use_emergency_stopped"
@@ -605,102 +648,24 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
 
     // Verify RuntimeMode::FullAccess wasn't altered on launched card.
     assert_eq!(
-        host.store().card(&launched_tid).unwrap().engine.runtime_mode,
+        host.store()
+            .card(&launched_tid)
+            .unwrap()
+            .engine
+            .runtime_mode,
         RuntimeMode::FullAccess
     );
 }
 
 #[tokio::test]
 async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_remote_lineage() {
-    use crate::api::{Caller, McpHost, SurfaceResult, WsHost};
-    use crate::core::HostOptions;
-    use crate::core::actor::{Msg, NewInput};
-    use crate::cua::engine::CuaAppEngine;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::mcp::extra_dispatch::handle_host;
-    use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
     use goat2_contracts::{
         EngineConfig, ItemId, LaunchLineage, LaunchLineageKind, LaunchLineageVia, ModelSelection,
         ParentRef, ProjectText, RuntimeMode,
     };
-    use std::sync::Arc;
 
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let desk = Arc::new(HostDesk::default());
-    let mut opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "token".into(),
-        dir.path().display().to_string(),
-    );
-    opts.cua_desk = Some(desk.clone());
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(codex.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
-    let cmd = |v: serde_json::Value| serde_json::from_value(v).unwrap();
-
-    let wait_active_caller = |tid: ThreadId| {
-        let host = host.clone();
-        async move {
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    if let Some(rt) = host.runtime_of(&tid)
-                        && let Some(run_id) = rt.active_run
-                        && let Some(card) = host.store().card(&tid)
-                    {
-                        let lines = host.store().read_after(&tid, 0).unwrap();
-                        if lines.iter().any(|l| {
-                            matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == run_id)
-                        }) {
-                            return Caller {
-                                thread_id: tid.clone(),
-                                run_id,
-                                process_generation: 1,
-                                kind: card.kind,
-                            };
-                        }
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "active run started for {tid:?} (rt={:?}, open_requests={:?})",
-                    host.runtime_of(&tid),
-                    host.store().fold(&tid).map(|f| f.open_requests)
-                )
-            })
-        }
-    };
-
+    let (dir, desk, _codex, host) = open_desk_host(false, None).await;
     let engine = CuaAppEngine::new(None, None, desk.clone());
-    let mk_ctx = |caller: &Caller| AppCallCtx {
-        binding_hints: crate::screen::ScreenBindingHints::default(),
-        thread: caller.thread_id.clone(),
-        run_id: caller.run_id.clone(),
-        turn_id: "turn-1".into(),
-        cell_id: "cell-1".into(),
-        call_id: 1,
-        binding: None,
-        target_ref: None,
-        limits: AppLimits::default(),
-        secret_requests: None,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-    };
 
     let fa_engine = || EngineConfig {
         additional_workspace_roots: None,
@@ -713,6 +678,26 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         runtime_mode: RuntimeMode::FullAccess,
         interaction_mode: None,
         cwd: dir.path().display().to_string(),
+    };
+
+    let create_user = |id, title: &str, launched_by| {
+        crate::core::commands::create_thread(
+            &host,
+            id,
+            crate::core::commands::NewThread {
+                kind: ThreadKind::User,
+                title: title.into(),
+                bot_id: None,
+                parent: None,
+                launched_by,
+                bot_work_kind: None,
+                side_chat_of: None,
+                engine: fa_engine(),
+                project_id: None,
+            },
+        )
+        .unwrap()
+        .id
     };
 
     // 1. Slack external channel thread (`thr_slack_*`, ThreadKind::Bot, parent = bot session)
@@ -763,121 +748,67 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
     crate::core::commands::ask(&host, &slack_worker_tid, |tx| {
         Msg::Input(
             NewInput {
-                caller_run: None,
-                from: InputSource::System,
                 created_by: Some(Actor::Agent),
                 sender_thread_id: Some(slack_tid.clone()),
                 creation_source: Some(CreationSource::Mcp),
-                text: "do cua".into(),
-                attachments: Vec::new(),
-                context_records: Vec::new(),
-                mode: None,
-                client_request_id: "slack-worker-start".into(),
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-                model_override: None,
-                quoted_message: None, trigger: None,
+                ..NewInput::system("do cua".into(), "slack-worker-start".into())
             },
             tx,
         )
     })
     .await
     .unwrap();
-    let slack_worker_caller = wait_active_caller(slack_worker_tid.clone()).await;
+    let slack_worker_caller = wait_active_caller(&host, &slack_worker_tid).await;
     assert!(!desk.full_access(&slack_tid).await);
     assert!(!desk.full_access(&slack_worker_tid).await);
-    let slack_err = engine
-        .call(
-            mk_ctx(&slack_worker_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("slack descendant must ask");
+    let slack_err = launch_error(
+        &engine,
+        &slack_worker_caller,
+        "com.apple.calculator",
+        "slack descendant must ask",
+    )
+    .await;
     assert_eq!(slack_err.code(), "app_needs_approval");
-    let slack_mcp = handle_host(
+    let slack_mcp = request_app(
         &host,
         &slack_worker_caller,
-        "computer_use.request",
-        serde_json::json!({ "purpose": "Slack CUA", "apps": ["com.apple.calculator"] }),
+        "Slack CUA",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(matches!(slack_mcp, SurfaceResult::NeedsHuman { .. }));
 
     // 2. A scheduled-task descendant uses apps without a card (owner 2026-12-26), but no person is
     //    behind it: foreground control and the control gates still ask.
-    let sched_root = crate::core::commands::create_thread(
-        &host,
-        None,
-        crate::core::commands::NewThread {
-            kind: ThreadKind::User,
-            title: "scheduled-root".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: fa_engine(),
-            project_id: None,
-        },
-    )
-    .unwrap()
-    .id;
+    let sched_root = create_user(None, "scheduled-root", None);
     crate::core::commands::ask(&host, &sched_root, |tx| {
         Msg::Input(
-            NewInput {
-                caller_run: None,
-                from: InputSource::System,
-                created_by: None,
-                sender_thread_id: None,
-                creation_source: None,
-                text: "cron firing".into(),
-                attachments: Vec::new(),
-                context_records: Vec::new(),
-                mode: None,
-                client_request_id: "fire_cron_001".into(),
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-                model_override: None,
-                quoted_message: None, trigger: None,
-            },
+            NewInput::system("cron firing".into(), "fire_cron_001".into()),
             tx,
         )
     })
     .await
     .unwrap();
-    let sched_caller = wait_active_caller(sched_root.clone()).await;
-    let sched_launch = McpHost::thread_launch(
-        host.mcp(),
+    let sched_caller = wait_active_caller(&host, &sched_root).await;
+    let (_, sched_child_caller) = launch_desk_thread(
+        &host,
         &sched_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Scheduled Descendant Launch",
             "runtimeMode": "full-access",
             "message": "Try CUA from scheduled run"
-        }))
-        .unwrap(),
+        }),
+        "sched child tid",
+        "scheduled thread.launch",
     )
     .await;
-    let sched_child_tid = match sched_launch {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["threadId"].as_str().expect("sched child tid"))
-        }
-        other => panic!("scheduled thread.launch failed: {other:?}"),
-    };
-    let sched_child_caller = wait_active_caller(sched_child_tid.clone()).await;
-    let sched_err = engine
-        .call(
-            mk_ctx(&sched_child_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("no driver attached");
+    let sched_err = launch_error(
+        &engine,
+        &sched_child_caller,
+        "com.apple.calculator",
+        "no driver attached",
+    )
+    .await;
     assert_eq!(sched_err.code(), "computer_use_driver_missing");
     assert!(
         !desk
@@ -885,317 +816,194 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
             .await,
         "a schedule is not a person"
     );
-    let sched_mcp = handle_host(
+    let sched_mcp = request_app(
         &host,
         &sched_child_caller,
-        "computer_use.request",
-        serde_json::json!({ "purpose": "Cron child CUA", "apps": ["com.apple.calculator"] }),
+        "Cron child CUA",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(matches!(sched_mcp, SurfaceResult::Ok { .. }));
 
     // 3. Untrusted / non-ancestor sender sending to a dispatched FullAccess thread MUST fail closed!
-    let root_a = host
-        .command(cmd(serde_json::json!({
-            "type": "start_thread",
-            "reqId": "s-root-a",
-            "clientRequestId": "start-root-a",
-            "kind": "user",
-            "title": "root-a",
-            "runtimeMode": "full-access",
-            "modelSelection": {"instanceId": "codex", "model": "m"}
-        })))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    let unrelated = host
-        .command(cmd(serde_json::json!({
-            "type": "start_thread",
-            "reqId": "s-unrel",
-            "clientRequestId": "start-unrel",
-            "kind": "user",
-            "title": "unrelated",
-            "runtimeMode": "full-access",
-            "modelSelection": {"instanceId": "codex", "model": "m"}
-        })))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    let launched_from_a = crate::core::commands::create_thread(
-        &host,
+    let root_a =
+        start_desk_thread(&host, "s-root-a", "start-root-a", "root-a", "full-access").await;
+    let unrelated =
+        start_desk_thread(&host, "s-unrel", "start-unrel", "unrelated", "full-access").await;
+    let launched_from_a = create_user(
         None,
-        crate::core::commands::NewThread {
-            kind: ThreadKind::User,
-            title: "launched-from-a".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: Some(LaunchLineage {
-                kind: LaunchLineageKind::Launch,
-                thread_id: ProjectText::parse(root_a.as_str()).unwrap(),
-                environment_id: None,
-                environment_label: None,
-                thread_title: Some("root-a".into()),
-                via: Some(LaunchLineageVia::ThreadLaunch),
-                work_kind: None,
-                run_id: None,
-            }),
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: fa_engine(),
-            project_id: None,
-        },
-    )
-    .unwrap()
-    .id;
+        "launched-from-a",
+        Some(LaunchLineage {
+            kind: LaunchLineageKind::Launch,
+            thread_id: ProjectText::parse(root_a.as_str()).unwrap(),
+            environment_id: None,
+            environment_label: None,
+            thread_title: Some("root-a".into()),
+            via: Some(LaunchLineageVia::ThreadLaunch),
+            work_kind: None,
+            run_id: None,
+        }),
+    );
     // Trigger run on `launched_from_a` using an input from `unrelated` (NOT an ancestor!).
     crate::core::commands::ask(&host, &launched_from_a, |tx| {
         Msg::Input(
             NewInput {
-                caller_run: None,
-                from: InputSource::System,
                 created_by: Some(Actor::Agent),
                 sender_thread_id: Some(unrelated.clone()),
                 creation_source: Some(CreationSource::Mcp),
-                text: "spoofed non-ancestor trigger".into(),
-                attachments: Vec::new(),
-                context_records: Vec::new(),
-                mode: None,
-                client_request_id: "unrelated-send".into(),
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-                model_override: None,
-                quoted_message: None, trigger: None,
+                ..NewInput::system(
+                    "spoofed non-ancestor trigger".into(),
+                    "unrelated-send".into(),
+                )
             },
             tx,
         )
     })
     .await
     .unwrap();
-    let unrel_caller = wait_active_caller(launched_from_a.clone()).await;
-    let unrel_err = engine
-        .call(
-            mk_ctx(&unrel_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("non-ancestor sender must ask");
+    let unrel_caller = wait_active_caller(&host, &launched_from_a).await;
+    let unrel_err = launch_error(
+        &engine,
+        &unrel_caller,
+        "com.apple.calculator",
+        "non-ancestor sender must ask",
+    )
+    .await;
     assert_eq!(unrel_err.code(), "app_needs_approval");
-    let unrel_mcp = handle_host(
+    let unrel_mcp = request_app(
         &host,
         &unrel_caller,
-        "computer_use.request",
-        serde_json::json!({ "purpose": "Non-ancestor CUA", "apps": ["com.apple.calculator"] }),
+        "Non-ancestor CUA",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(matches!(unrel_mcp, SurfaceResult::NeedsHuman { .. }));
 
     // 4. Remote launch (`environment_id: Some(...)`) MUST fail closed!
-    let remote_launched = crate::core::commands::create_thread(
-        &host,
+    let remote_launched = create_user(
         None,
-        crate::core::commands::NewThread {
-            kind: ThreadKind::User,
-            title: "remote-launched".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: Some(LaunchLineage {
-                kind: LaunchLineageKind::Launch,
-                thread_id: ProjectText::parse(root_a.as_str()).unwrap(),
-                environment_id: Some(ProjectText::parse("peer-node-1").unwrap()),
-                environment_label: Some("remote-mac".into()),
-                via: Some(LaunchLineageVia::ThreadLaunch),
-                thread_title: None,
-                work_kind: None,
-                run_id: None,
-            }),
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: fa_engine(),
-            project_id: None,
-        },
-    )
-    .unwrap()
-    .id;
+        "remote-launched",
+        Some(LaunchLineage {
+            kind: LaunchLineageKind::Launch,
+            thread_id: ProjectText::parse(root_a.as_str()).unwrap(),
+            environment_id: Some(ProjectText::parse("peer-node-1").unwrap()),
+            environment_label: Some("remote-mac".into()),
+            via: Some(LaunchLineageVia::ThreadLaunch),
+            thread_title: None,
+            work_kind: None,
+            run_id: None,
+        }),
+    );
     assert!(!desk.full_access(&remote_launched).await);
 
     // 5. Ancestry cycle (`cycle_a` -> `cycle_b` -> `cycle_a`) MUST fail closed without looping!
     let cycle_a = ThreadId::new("thr-cua-cycle-a");
     let cycle_b = ThreadId::new("thr-cua-cycle-b");
-    crate::core::commands::create_thread(
-        &host,
+    create_user(
         Some(cycle_a.clone()),
-        crate::core::commands::NewThread {
-            kind: ThreadKind::User,
-            title: "cycle-a".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: Some(LaunchLineage {
-                kind: LaunchLineageKind::Launch,
-                thread_id: ProjectText::parse(cycle_b.as_str()).unwrap(),
-                environment_id: None,
-                environment_label: None,
-                thread_title: None,
-                via: Some(LaunchLineageVia::ThreadLaunch),
-                work_kind: None,
-                run_id: None,
-            }),
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: fa_engine(),
-            project_id: None,
-        },
-    )
-    .unwrap();
-    crate::core::commands::create_thread(
-        &host,
+        "cycle-a",
+        Some(LaunchLineage {
+            kind: LaunchLineageKind::Launch,
+            thread_id: ProjectText::parse(cycle_b.as_str()).unwrap(),
+            environment_id: None,
+            environment_label: None,
+            thread_title: None,
+            via: Some(LaunchLineageVia::ThreadLaunch),
+            work_kind: None,
+            run_id: None,
+        }),
+    );
+    create_user(
         Some(cycle_b.clone()),
-        crate::core::commands::NewThread {
-            kind: ThreadKind::User,
-            title: "cycle-b".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: Some(LaunchLineage {
-                kind: LaunchLineageKind::Launch,
-                thread_id: ProjectText::parse(cycle_a.as_str()).unwrap(),
-                environment_id: None,
-                environment_label: None,
-                thread_title: None,
-                via: Some(LaunchLineageVia::ThreadLaunch),
-                work_kind: None,
-                run_id: None,
-            }),
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: fa_engine(),
-            project_id: None,
-        },
-    )
-    .unwrap();
+        "cycle-b",
+        Some(LaunchLineage {
+            kind: LaunchLineageKind::Launch,
+            thread_id: ProjectText::parse(cycle_a.as_str()).unwrap(),
+            environment_id: None,
+            environment_label: None,
+            thread_title: None,
+            via: Some(LaunchLineageVia::ThreadLaunch),
+            work_kind: None,
+            run_id: None,
+        }),
+    );
     assert!(!desk.full_access(&cycle_a).await);
     assert!(!desk.full_access(&cycle_b).await);
 
     // 6. P1-1 regression: An UNTRUSTED run on a FullAccess top-level root thread (triggered by a
     //    System nudge or non-ancestor agent) MUST NOT launder CUA auto-admission by calling
     //    `thread.launch` or `task.create`!
-    let untrusted_root = crate::core::commands::create_thread(
-        &host,
-        None,
-        crate::core::commands::NewThread {
-            kind: ThreadKind::User,
-            title: "untrusted-root-run".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: fa_engine(),
-            project_id: None,
-        },
-    )
-    .unwrap()
-    .id;
+    let untrusted_root = create_user(None, "untrusted-root-run", None);
     crate::core::commands::ask(&host, &untrusted_root, |tx| {
         Msg::Input(
             NewInput {
-                caller_run: None,
-                from: InputSource::System,
                 created_by: Some(Actor::Agent),
                 sender_thread_id: Some(unrelated.clone()),
                 creation_source: Some(CreationSource::Mcp),
-                text: "external agent triggered root".into(),
-                attachments: Vec::new(),
-                context_records: Vec::new(),
-                mode: None,
-                client_request_id: "untrusted-root-wake".into(),
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-                model_override: None,
-                quoted_message: None, trigger: None,
+                ..NewInput::system(
+                    "external agent triggered root".into(),
+                    "untrusted-root-wake".into(),
+                )
             },
             tx,
         )
     })
     .await
     .unwrap();
-    let untrusted_root_caller = wait_active_caller(untrusted_root.clone()).await;
-    let laundered_launch = McpHost::thread_launch(
-        host.mcp(),
+    let untrusted_root_caller = wait_active_caller(&host, &untrusted_root).await;
+    let (_, laundered_caller) = launch_desk_thread(
+        &host,
         &untrusted_root_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Laundered Launch",
             "runtimeMode": "full-access",
             "message": "Try CUA from untrusted root run"
-        }))
-        .unwrap(),
+        }),
+        "laundered tid",
+        "laundered thread.launch",
     )
     .await;
-    let laundered_tid = match laundered_launch {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["threadId"].as_str().expect("laundered tid"))
-        }
-        other => panic!("laundered thread.launch failed: {other:?}"),
-    };
-    let laundered_caller = wait_active_caller(laundered_tid.clone()).await;
-    let laundered_err = engine
-        .call(
-            mk_ctx(&laundered_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("child launched by untrusted root run must fail closed");
+    let laundered_err = launch_error(
+        &engine,
+        &laundered_caller,
+        "com.apple.calculator",
+        "child launched by untrusted root run must fail closed",
+    )
+    .await;
     assert_eq!(laundered_err.code(), "app_needs_approval");
-    let laundered_mcp = handle_host(
+    let laundered_mcp = request_app(
         &host,
         &laundered_caller,
-        "computer_use.request",
-        serde_json::json!({ "purpose": "Laundered CUA", "apps": ["com.apple.calculator"] }),
+        "Laundered CUA",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(matches!(laundered_mcp, SurfaceResult::NeedsHuman { .. }));
 
     // 7. P1-2 regression: Live preview/control (`active_run_full_access`) MUST revoke immediately
     //    when an untrusted steer enters the active run of an authorized dispatched thread, even
     //    before any subsequent `CuaAppEngine::call` runs!
-    host.command(cmd(serde_json::json!({
-        "type": "send_input",
-        "reqId": "in-root-a-person",
-        "clientRequestId": "send-root-a-person",
-        "threadId": root_a,
-        "text": "launch live view child",
-        "mode": "followup"
-    })))
-    .await
-    .unwrap();
-    let root_a_caller = wait_active_caller(root_a.clone()).await;
-    let live_launch = McpHost::thread_launch(
-        host.mcp(),
+    desk_followup(
+        &host,
+        &root_a,
+        "in-root-a-person",
+        "send-root-a-person",
+        "launch live view child",
+    )
+    .await;
+    let root_a_caller = wait_active_caller(&host, &root_a).await;
+    let (live_tid, live_caller) = launch_desk_thread(
+        &host,
         &root_a_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Live Steer Check",
             "runtimeMode": "full-access",
             "message": "Open calculator"
-        }))
-        .unwrap(),
+        }),
+        "live tid",
+        "live thread.launch",
     )
     .await;
-    let live_tid = match live_launch {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["threadId"].as_str().expect("live tid"))
-        }
-        other => panic!("live thread.launch failed: {other:?}"),
-    };
-    let live_caller = wait_active_caller(live_tid.clone()).await;
     assert_eq!(desk.active_run_full_access(&live_tid).await, Some(true));
     // Inject an unauthorized mid-run steer from `unrelated` directly into `live_tid`'s log.
     let bad_steer_id = goat2_contracts::InputId::new("in_untrusted_steer_p1_2");
@@ -1218,7 +1026,8 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 starts_run: false,
                 model_override: None,
-                quoted_message: None, trigger: None,
+                quoted_message: None,
+                trigger: None,
             }),
             LogEvent::InputSteering(goat2_contracts::InputSteering {
                 input_id: bad_steer_id,
@@ -1258,7 +1067,8 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
             request_hash: None,
             starts_run: false,
             model_override: None,
-            quoted_message: None, trigger: None,
+            quoted_message: None,
+            trigger: None,
         })],
     )
     .unwrap();
@@ -1268,67 +1078,50 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
             .await,
         "thread_mentioned_app must stay restricted to top-level person-facing threads"
     );
-    let mention_bypass_mcp = handle_host(
+    let mention_bypass_mcp = request_app(
         &host,
         &unrel_caller,
-        "computer_use.request",
-        serde_json::json!({ "purpose": "Mention bypass on dispatched", "apps": ["com.apple.calculator"] }),
+        "Mention bypass on dispatched",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(
         matches!(mention_bypass_mcp, SurfaceResult::NeedsHuman { .. }),
         "dispatched thread must not bypass failed provenance via historical @App mention, got {mention_bypass_mcp:?}"
     );
 
-    // 9. Round-2 P1 regression: Child-completion wake laundering attack!
-    //    Trusted person-started root spawns a FullAccess worker; later, an UNTRUSTED sender
-    //    triggers a run on that worker (`bad_child_run`); when that untrusted child run wakes
-    //    the root (`child:<worker>:<bad_child_run>`) and the root launches a new FullAccess child,
-    //    the new child MUST FAIL CLOSED because the child wake came from `bad_child_run`!
-    let wake_root = host
-        .command(cmd(serde_json::json!({
-            "type": "start_thread",
-            "reqId": "s-wake-root",
-            "clientRequestId": "start-wake-root",
-            "kind": "user",
-            "title": "wake-root",
-            "runtimeMode": "full-access",
-            "modelSelection": {"instanceId": "codex", "model": "m"}
-        })))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    host.command(cmd(serde_json::json!({
-        "type": "send_input",
-        "reqId": "in-wake-root",
-        "clientRequestId": "send-wake-root",
-        "threadId": wake_root,
-        "text": "spawn worker",
-        "mode": "followup"
-    })))
-    .await
-    .unwrap();
-    let wake_root_caller = wait_active_caller(wake_root.clone()).await;
-    let spawned_worker_res = McpHost::task_create(
-        host.mcp(),
+    // Child-completion wake laundering regression: if an untrusted sender triggers a run on a
+    // FullAccess worker (`bad_child_run`), waking the root with that run must fail closed when
+    // the root attempts to launch a new FullAccess child.
+    let wake_root = start_desk_thread(
+        &host,
+        "s-wake-root",
+        "start-wake-root",
+        "wake-root",
+        "full-access",
+    )
+    .await;
+    desk_followup(
+        &host,
+        &wake_root,
+        "in-wake-root",
+        "send-wake-root",
+        "spawn worker",
+    )
+    .await;
+    let wake_root_caller = wait_active_caller(&host, &wake_root).await;
+    let (spawned_worker_tid, spawned_worker_first) = create_desk_worker(
+        &host,
         &wake_root_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Legit Spawned Worker",
             "task": "initial trusted task",
             "runtimeMode": "full-access"
-        }))
-        .unwrap(),
+        }),
+        "spawned worker tid",
+        "task.create",
     )
     .await;
-    let spawned_worker_tid = match spawned_worker_res {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["childThreadId"].as_str().expect("spawned worker tid"))
-        }
-        other => panic!("task.create failed: {other:?}"),
-    };
-    let spawned_worker_first = wait_active_caller(spawned_worker_tid.clone()).await;
     // Finish the initial active runs on `spawned_worker_tid` and `wake_root`, then append a
     // synthetic untrusted run `run_attacker_child` on `spawned_worker_tid`, and a subsequent wake
     // run `run_wake_parent` on `wake_root` triggered by that untrusted child run.
@@ -1354,7 +1147,8 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 starts_run: false,
                 model_override: None,
-                quoted_message: None, trigger: None,
+                quoted_message: None,
+                trigger: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: bad_child_run.clone(),
@@ -1389,7 +1183,8 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 starts_run: false,
                 model_override: None,
-                quoted_message: None, trigger: None,
+                quoted_message: None,
+                trigger: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: wake_parent_run.clone(),
@@ -1400,32 +1195,20 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         ],
     )
     .unwrap();
-    let laundered_via_wake = crate::core::commands::create_thread(
-        &host,
+    let laundered_via_wake = create_user(
         None,
-        crate::core::commands::NewThread {
-            kind: ThreadKind::User,
-            title: "laundered-via-child-wake".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: Some(LaunchLineage {
-                kind: LaunchLineageKind::Launch,
-                thread_id: ProjectText::parse(wake_root.as_str()).unwrap(),
-                environment_id: None,
-                environment_label: None,
-                thread_title: Some("wake-root".into()),
-                via: Some(LaunchLineageVia::ThreadLaunch),
-                work_kind: None,
-                run_id: Some(ProjectText::parse(wake_parent_run.as_str()).unwrap()),
-            }),
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: fa_engine(),
-            project_id: None,
-        },
-    )
-    .unwrap()
-    .id;
+        "laundered-via-child-wake",
+        Some(LaunchLineage {
+            kind: LaunchLineageKind::Launch,
+            thread_id: ProjectText::parse(wake_root.as_str()).unwrap(),
+            environment_id: None,
+            environment_label: None,
+            thread_title: Some("wake-root".into()),
+            via: Some(LaunchLineageVia::ThreadLaunch),
+            work_kind: None,
+            run_id: Some(ProjectText::parse(wake_parent_run.as_str()).unwrap()),
+        }),
+    );
     let laundered_input_key = format!("mcp:{laundered_via_wake}:launch");
     host.screen_state().record_pending_dispatched_input(
         &laundered_via_wake,
@@ -1437,189 +1220,51 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
     crate::core::commands::ask(&host, &laundered_via_wake, |tx| {
         Msg::Input(
             NewInput {
-                caller_run: None,
                 from: InputSource::User,
                 created_by: Some(Actor::Agent),
                 sender_thread_id: Some(wake_root.clone()),
                 creation_source: Some(CreationSource::Mcp),
-                text: "open calculator via laundered wake".into(),
-                attachments: Vec::new(),
-                context_records: Vec::new(),
-                mode: None,
-                client_request_id: laundered_input_key,
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-                model_override: None,
-                quoted_message: None, trigger: None,
+                ..NewInput::system(
+                    "open calculator via laundered wake".into(),
+                    laundered_input_key,
+                )
             },
             tx,
         )
     })
     .await
     .unwrap();
-    let laundered_wake_caller = wait_active_caller(laundered_via_wake.clone()).await;
-    let wake_err = engine
-        .call(
-            mk_ctx(&laundered_wake_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("child launched from untrusted child-wake run must fail closed");
+    let laundered_wake_caller = wait_active_caller(&host, &laundered_via_wake).await;
+    let wake_err = launch_error(
+        &engine,
+        &laundered_wake_caller,
+        "com.apple.calculator",
+        "child launched from untrusted child-wake run must fail closed",
+    )
+    .await;
     assert_eq!(wake_err.code(), "app_needs_approval");
-    let wake_mcp = handle_host(
+    let wake_mcp = request_app(
         &host,
         &laundered_wake_caller,
-        "computer_use.request",
-        serde_json::json!({ "purpose": "Laundered wake CUA", "apps": ["com.apple.calculator"] }),
+        "Laundered wake CUA",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(matches!(wake_mcp, SurfaceResult::NeedsHuman { .. }));
 }
 
 #[tokio::test]
 async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_closed_negatives() {
-    use crate::api::{Caller, McpHost, OriginReportArgs, OriginReportStatus, SurfaceResult, WsHost};
-    use crate::core::HostOptions;
-    use crate::core::actor::{Msg, NewInput};
-    use crate::cua::engine::CuaAppEngine;
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::mcp::extra_dispatch::handle_host;
-    use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
-    use crate::stall::StallRecorder;
-    use crate::store::LaneAStore;
-    use goat2_contracts::{
-        Actor, CreationSource, InputMode, RequestId, RequestKind, RequestOpened, RequestOrigin,
-    };
+    use crate::api::{OriginReportArgs, OriginReportStatus};
+    use goat2_contracts::{InputMode, RequestKind, RequestOpened, RequestOrigin};
     use sha2::{Digest as _, Sha256};
-    use std::sync::Arc;
 
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let desk = Arc::new(HostDesk::default());
-    let mut opts = HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "token".into(),
-        dir.path().display().to_string(),
-    );
-    opts.cua_desk = Some(desk.clone());
-    opts.plan_mode_enabled = true;
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    codex.set_supports_plan_mode(true);
-    codex.set_probe(Ok(serde_json::from_value(serde_json::json!({
-        "installed": true,
-        "version": "1.0.0",
-        "status": "ready",
-        "auth": {"status": "authenticated", "type": "chatgpt"},
-        "models": [],
-        "checkedAt": "2026-12-10T00:00:00Z"
-    }))
-    .unwrap()));
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(codex.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
-    let cmd = |v: serde_json::Value| serde_json::from_value(v).unwrap();
-    host.command(cmd(serde_json::json!({
-        "type": "refresh_providers",
-        "reqId": "r-prov-4917",
-        "clientRequestId": "refresh-prov-4917"
-    })))
-    .await
-    .unwrap();
-
-    let wait_active_caller = |tid: ThreadId| {
-        let host = host.clone();
-        async move {
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    if let Some(rt) = host.runtime_of(&tid)
-                        && let Some(run_id) = rt.active_run
-                        && let Some(card) = host.store().card(&tid)
-                    {
-                        let lines = host.store().read_after(&tid, 0).unwrap();
-                        if lines.iter().any(|l| {
-                            matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == run_id)
-                        }) {
-                            return Caller {
-                                thread_id: tid.clone(),
-                                run_id,
-                                process_generation: 1,
-                                kind: card.kind,
-                            };
-                        }
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "active run started for {tid:?} (rt={:?}, open_requests={:?})",
-                    host.runtime_of(&tid),
-                    host.store().fold(&tid).map(|f| f.open_requests)
-                )
-            })
-        }
-    };
-
-    let wait_new_active_caller = |tid: ThreadId, prev_run: RunId| {
-        let host = host.clone();
-        async move {
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    if let Some(rt) = host.runtime_of(&tid)
-                        && let Some(run_id) = rt.active_run
-                        && run_id != prev_run
-                        && let Some(card) = host.store().card(&tid)
-                    {
-                        let lines = host.store().read_after(&tid, 0).unwrap();
-                        if lines.iter().any(|l| {
-                            matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == run_id)
-                        }) {
-                            return Caller {
-                                thread_id: tid.clone(),
-                                run_id,
-                                process_generation: 1,
-                                kind: card.kind,
-                            };
-                        }
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("new wake run started")
-        }
-    };
-
+    let (_dir, desk, codex, host) =
+        open_desk_host(
+                true,
+                Some(("r-prov-4917", "refresh-prov-4917", "2026-12-10T00:00:00Z")),
+            ).await;
     let engine = CuaAppEngine::new(None, None, desk.clone());
-    let mk_ctx = |caller: &Caller| AppCallCtx {
-        binding_hints: crate::screen::ScreenBindingHints::default(),
-        thread: caller.thread_id.clone(),
-        run_id: caller.run_id.clone(),
-        turn_id: "turn-1".into(),
-        cell_id: "cell-1".into(),
-        call_id: 1,
-        binding: None,
-        target_ref: None,
-        limits: AppLimits::default(),
-        secret_requests: None,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-    };
 
     // Helper to evict all prior `DispatchedInputRuns` entries (>4096) so durable parsing is proven.
     let evict_dispatched_cache = |host: &Host| {
@@ -1639,74 +1284,42 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
     // 1. POSITIVE: Person-started FullAccess P -> local FullAccess L -> origin.report wakes P ->
     //    evict DispatchedInputRuns -> P itself auto-admits (0 prompts) AND P dispatches C ->
     //    C auto-admits (0 prompts).
-    let parent_tid = host
-        .command(cmd(serde_json::json!({
-            "type": "start_thread",
-            "reqId": "s-p4917",
-            "clientRequestId": "start-p4917",
-            "kind": "user",
-            "title": "p-4917",
-            "runtimeMode": "full-access",
-            "modelSelection": {"instanceId": "codex", "model": "m"}
-        })))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    host.command(cmd(serde_json::json!({
-        "type": "send_input",
-        "reqId": "in-p4917",
-        "clientRequestId": "send-p4917",
-        "threadId": parent_tid,
-        "text": "launch local child and await report",
-        "mode": "followup"
-    })))
-    .await
-    .unwrap();
-    let p_run1 = wait_active_caller(parent_tid.clone()).await;
+    let parent_tid =
+        start_desk_thread(&host, "s-p4917", "start-p4917", "p-4917", "full-access").await;
+    desk_followup(
+        &host,
+        &parent_tid,
+        "in-p4917",
+        "send-p4917",
+        "launch local child and await report",
+    )
+    .await;
+    let p_run1 = wait_active_caller(&host, &parent_tid).await;
 
-    let l_res = McpHost::thread_launch(
-        host.mcp(),
+    let (l_tid, l_caller) = launch_desk_thread(
+        &host,
         &p_run1,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Local Child L",
             "runtimeMode": "full-access",
             "message": "Run task and report back"
-        }))
-        .unwrap(),
+        }),
+        "l tid",
+        "thread.launch L",
     )
     .await;
-    let l_tid = match l_res {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["threadId"].as_str().expect("l tid"))
-        }
-        other => panic!("thread.launch L failed: {other:?}"),
-    };
-    let l_caller = wait_active_caller(l_tid.clone()).await;
 
     // Finish P's initial run normally so L's `origin.report` starts a brand-new wake run on P!
     assert!(
         codex.finish_turn(&parent_tid, "launched L"),
         "finish P turn 1"
     );
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if host
-                .runtime_of(&parent_tid)
-                .is_some_and(|rt| rt.active_run.is_none())
-            {
-                break;
-            }
-            // discipline-allow: test-fixed-sleep polling host state in test
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("P run1 ended");
+    wait_desk_idle(&host, &parent_tid, "P run1 ended").await;
 
     // L sends a real `origin.report` (`local-report:`) waking P.
     let report_res = host
-        .mcp().origin_report(
+        .mcp()
+        .origin_report(
             &l_caller,
             OriginReportArgs {
                 status: OriginReportStatus::Completed,
@@ -1720,67 +1333,60 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
         matches!(report_res, SurfaceResult::Ok { .. }),
         "origin.report failed: {report_res:?}"
     );
-    let p_wake_caller = wait_new_active_caller(parent_tid.clone(), p_run1.run_id.clone()).await;
+    let p_wake_caller = active_desk_caller(&host, &parent_tid, Some(&p_run1.run_id))
+        .await
+        .expect("new wake run started");
 
     // Evict DispatchedInputRuns completely past 4096 entries!
     evict_dispatched_cache(&host);
 
     // 1a. P itself on that `local-report:` wake turn MUST auto-admit (0 prompts)!
-    let p_wake_err = engine
-        .call(
-            mk_ctx(&p_wake_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("no driver attached");
+    let p_wake_err = launch_error(
+        &engine,
+        &p_wake_caller,
+        "com.apple.calculator",
+        "no driver attached",
+    )
+    .await;
     assert_eq!(
         p_wake_err.code(),
         "computer_use_driver_missing",
         "P on verified local-report wake turn must auto-admit (0 prompts), got {p_wake_err:?}"
     );
-    let p_wake_mcp = handle_host(
+    let p_wake_mcp = request_app(
         &host,
         &p_wake_caller,
-        "computer_use.request",
-        serde_json::json!({ "purpose": "P on local-report wake", "apps": ["com.apple.calculator"] }),
+        "P on local-report wake",
+        "com.apple.calculator",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(
         matches!(p_wake_mcp, SurfaceResult::Ok { ref value, .. } if value["granted"] == serde_json::json!(true)),
         "P on verified local-report wake turn must auto-admit MCP, got {p_wake_mcp:?}"
     );
 
     // 1b. P on that wake turn dispatches FullAccess C -> C MUST auto-admit (0 prompts) even after eviction!
-    let c_res = McpHost::thread_launch(
-        host.mcp(),
+    let (c_tid, c_caller) = launch_desk_thread(
+        &host,
         &p_wake_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Child C After Wake",
             "runtimeMode": "full-access",
             "message": "Drive Calculator"
-        }))
-        .unwrap(),
+        }),
+        "c tid",
+        "thread.launch C",
     )
     .await;
-    let c_tid = match c_res {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["threadId"].as_str().expect("c tid"))
-        }
-        other => panic!("thread.launch C failed: {other:?}"),
-    };
-    let c_caller = wait_active_caller(c_tid.clone()).await;
     evict_dispatched_cache(&host);
 
-    let c_err = engine
-        .call(
-            mk_ctx(&c_caller),
-            AppMethod::LaunchApp,
-            serde_json::json!({"bundle_id": "com.apple.calculator"}),
-        )
-        .await
-        .expect_err("no driver attached");
+    let c_err = launch_error(
+        &engine,
+        &c_caller,
+        "com.apple.calculator",
+        "no driver attached",
+    )
+    .await;
     assert_eq!(
         c_err.code(),
         "computer_use_driver_missing",
@@ -1793,83 +1399,64 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
 
     // Spawn a local FullAccess worker via `task.create` (no local_completion_watcher) to test
     // legacy 3-part `local-question:{corr}:{sha256}` durable `RequestOpened.run_id` fallback.
-    let q_legacy_res = McpHost::task_create(
-        host.mcp(),
+    let (q_legacy_tid, q_legacy_caller) = create_desk_worker(
+        &host,
         &p_wake_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Local Legacy Question Worker",
             "runtimeMode": "full-access",
             "task": "Ask a legacy question"
-        }))
-        .unwrap(),
+        }),
+        "q_legacy tid",
+        "task.create q_legacy",
     )
     .await;
-    let q_legacy_tid = match q_legacy_res {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["childThreadId"].as_str().expect("q_legacy tid"))
-        }
-        other => panic!("task.create q_legacy failed: {other:?}"),
-    };
-    let q_legacy_caller = wait_active_caller(q_legacy_tid.clone()).await;
-
-    let wait_parent_idle = || {
-        let host = host.clone();
-        let parent_tid = parent_tid.clone();
-        async move {
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    if host
-                        .runtime_of(&parent_tid)
-                        .is_some_and(|rt| rt.active_run.is_none())
-                    {
-                        break;
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("P run ended")
-        }
-    };
 
     // Finish P's active wake run so subsequent real wake turns start cleanly in the actor.
     assert!(
         codex.finish_turn(&parent_tid, "dispatched children"),
         "finish P wake turn"
     );
-    wait_parent_idle().await;
+    wait_desk_idle(&host, &parent_tid, "P run ended").await;
 
     // 1c-i. Real end-to-end `deliver_local_question` (`completion.rs`) embeds durable `run_id`
     //       (`local-question:{corr}:{run_id}:{sha256}`) and wakes P -> auto-admits after eviction.
     let q_real_id = RequestId::new("req_q4917_real");
     let q_real_hash = format!("{:x}", Sha256::digest(q_real_id.as_str()));
-    host.append(
+    let open_question = |thread: &ThreadId, run: &RunId, request_id: RequestId, summary: &str| {
+        host.append(
+            thread,
+            vec![LogEvent::RequestOpened(RequestOpened {
+                response_mode: None,
+                restart_questions: None,
+                resumed_after_restart: None,
+                opened_at: None,
+                computer_use_app: None,
+                request_id,
+                run_id: Some(run.clone()),
+                item_id: None,
+                kind: RequestKind::Question,
+                summary: summary.into(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: Some(RequestOrigin::Agent),
+                expires_at: None,
+                code_cell_approval: None,
+                secret: None,
+                handoff: None,
+            })],
+        )
+        .unwrap();
+    };
+    open_question(
         &l_tid,
-        vec![LogEvent::RequestOpened(RequestOpened {
-            response_mode: None,
-            restart_questions: None,
-            resumed_after_restart: None,
-            opened_at: None,
-            computer_use_app: None,
-            request_id: q_real_id,
-            run_id: Some(l_caller.run_id.clone()),
-            item_id: None,
-            kind: RequestKind::Question,
-            summary: "Need clarification (real watcher)".into(),
-            context: None,
-            options: None,
-            recommended: None,
-            item: None,
-            origin: Some(RequestOrigin::Agent),
-            expires_at: None,
-            code_cell_approval: None,
-            secret: None,
-            handoff: None,
-        })],
-    )
-    .unwrap();
-    let q_real_caller = wait_active_caller(parent_tid.clone()).await;
+        &l_caller.run_id,
+        q_real_id,
+        "Need clarification (real watcher)",
+    );
+    let q_real_caller = wait_active_caller(&host, &parent_tid).await;
     let p_lines = host.store().read_after(&parent_tid, 0).unwrap();
     let expected_suffix = format!(":{}:{q_real_hash}", l_caller.run_id);
     assert!(
@@ -1883,72 +1470,43 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
     );
     evict_dispatched_cache(&host);
     assert!(
-        desk.full_access_run(&parent_tid, &q_real_caller.run_id).await,
+        desk.full_access_run(&parent_tid, &q_real_caller.run_id)
+            .await,
         "real local-question wake from verified local FullAccess child must validate durably after eviction"
     );
     assert!(
         codex.finish_turn(&parent_tid, "answered real question"),
         "finish P real question wake turn"
     );
-    wait_parent_idle().await;
+    wait_desk_idle(&host, &parent_tid, "P run ended").await;
 
     // 1c-ii. Legacy 3-part `local-question:{corr}:{sha256}` wake resolves durably via
     //        `RequestOpened.run_id` fallback on an unwatched owned FullAccess child.
     let q_legacy_id = RequestId::new("req_q4917_legacy");
-    host.append(
+    open_question(
         &q_legacy_tid,
-        vec![LogEvent::RequestOpened(RequestOpened {
-            response_mode: None,
-            restart_questions: None,
-            resumed_after_restart: None,
-            opened_at: None,
-            computer_use_app: None,
-            request_id: q_legacy_id.clone(),
-            run_id: Some(q_legacy_caller.run_id.clone()),
-            item_id: None,
-            kind: RequestKind::Question,
-            summary: "Need clarification (legacy)".into(),
-            context: None,
-            options: None,
-            recommended: None,
-            item: None,
-            origin: Some(RequestOrigin::Agent),
-            expires_at: None,
-            code_cell_approval: None,
-            secret: None,
-            handoff: None,
-        })],
-    )
-    .unwrap();
+        &q_legacy_caller.run_id,
+        q_legacy_id.clone(),
+        "Need clarification (legacy)",
+    );
     let q_legacy_hash = format!("{:x}", Sha256::digest(q_legacy_id.as_str()));
     crate::core::commands::ask(&host, &parent_tid, |tx| {
         Msg::Wake(
             NewInput {
-                caller_run: None,
                 from: InputSource::Child {
                     thread_id: q_legacy_tid.clone(),
                 },
-                created_by: None,
-                sender_thread_id: None,
-                creation_source: None,
-                text: "question wake legacy3".into(),
-                attachments: Vec::new(),
-                context_records: Vec::new(),
-                mode: None,
-                client_request_id: format!("local-question:corr4917:{q_legacy_hash}"),
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-                model_override: None,
-                quoted_message: None, trigger: None,
+                ..NewInput::system(
+                    "question wake legacy3".into(),
+                    format!("local-question:corr4917:{q_legacy_hash}"),
+                )
             },
             tx,
         )
     })
     .await
     .unwrap();
-    let q_legacy_p_caller = wait_active_caller(parent_tid.clone()).await;
+    let q_legacy_p_caller = wait_active_caller(&host, &parent_tid).await;
     evict_dispatched_cache(&host);
     assert!(
         desk.full_access_run(&parent_tid, &q_legacy_p_caller.run_id)
@@ -1959,7 +1517,7 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
         codex.finish_turn(&parent_tid, "answered legacy question"),
         "finish P legacy question wake turn"
     );
-    wait_parent_idle().await;
+    wait_desk_idle(&host, &parent_tid, "P run ended").await;
 
     // Helper: create a fresh person-started FullAccess parent P, finish its turn 1 (after running
     // an optional setup closure while P turn 1 is active), wake P with an untrusted `Msg::Wake`,
@@ -1970,31 +1528,23 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
     let start_fresh_fa_parent = |tag: &'static str| {
         let host = host.clone();
         async move {
-            let tid = host
-                .command(cmd(serde_json::json!({
-                    "type": "start_thread",
-                    "reqId": format!("s-neg-{tag}"),
-                    "clientRequestId": format!("start-neg-{tag}"),
-                    "kind": "user",
-                    "title": format!("neg-parent-{tag}"),
-                    "runtimeMode": "full-access",
-                    "modelSelection": {"instanceId": "codex", "model": "m"}
-                })))
-                .await
-                .unwrap()
-                .thread_id
-                .unwrap();
-            host.command(cmd(serde_json::json!({
-                "type": "send_input",
-                "reqId": format!("in-neg-{tag}"),
-                "clientRequestId": format!("send-neg-{tag}"),
-                "threadId": tid,
-                "text": format!("seed {tag}"),
-                "mode": "followup"
-            })))
-            .await
-            .unwrap();
-            let caller = wait_active_caller(tid.clone()).await;
+            let tid = start_desk_thread(
+                &host,
+                &format!("s-neg-{tag}"),
+                &format!("start-neg-{tag}"),
+                &format!("neg-parent-{tag}"),
+                "full-access",
+            )
+            .await;
+            desk_followup(
+                &host,
+                &tid,
+                &format!("in-neg-{tag}"),
+                &format!("send-neg-{tag}"),
+                &format!("seed {tag}"),
+            )
+            .await;
+            let caller = wait_active_caller(&host, &tid).await;
             (tid, caller)
         }
     };
@@ -2004,20 +1554,7 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
         let codex = codex.clone();
         async move {
             assert!(codex.finish_turn(&tid, "turn done"), "finish turn on {tid}");
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    if host
-                        .runtime_of(&tid)
-                        .is_some_and(|rt| rt.active_run.is_none())
-                    {
-                        break;
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("thread became idle");
+            wait_desk_idle(&host, &tid, "thread became idle").await;
         }
     };
 
@@ -2033,31 +1570,17 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
             crate::core::commands::ask(&host, &p_tid, |tx| {
                 Msg::Wake(
                     NewInput {
-                        caller_run: None,
                         from: InputSource::Child {
                             thread_id: from_tid,
                         },
-                        created_by: None,
-                        sender_thread_id: None,
-                        creation_source: None,
-                        text: wake_text,
-                        attachments: Vec::new(),
-                        context_records: Vec::new(),
-                        mode: None,
-                        client_request_id: wake_key,
-                        kind: None,
-                        source: None,
-                        request_hash: None,
-                        target_boundary: None,
-                        model_override: None,
-                        quoted_message: None, trigger: None,
+                        ..NewInput::system(wake_text, wake_key)
                     },
                     tx,
                 )
             })
             .await
             .unwrap();
-            let p_caller = wait_active_caller(p_tid.clone()).await;
+            let p_caller = wait_active_caller(&host, &p_tid).await;
             assert!(
                 !desk.full_access_run(&p_tid, &p_caller.run_id).await,
                 "{label}: the parent's wake run must not count as a person's"
@@ -2075,14 +1598,13 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
                 "{label}: foreground control must not ask, got {foreground:?}"
             );
             // Both cards are gone in full access, whoever woke the run (owner 2026-12-26).
-            let app = engine
-                .call(
-                    mk_ctx(&p_caller),
-                    AppMethod::LaunchApp,
-                    serde_json::json!({"bundle_id": "com.apple.calculator"}),
-                )
-                .await
-                .expect_err("no driver attached");
+            let app = launch_error(
+                &engine,
+                &p_caller,
+                "com.apple.calculator",
+                "no driver attached",
+            )
+            .await;
             assert_eq!(
                 app.code(),
                 "computer_use_driver_missing",
@@ -2090,25 +1612,19 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
             );
 
             // Dispatch FullAccess child C from this untrusted wake run via real `thread.launch`.
-            let c_res = McpHost::thread_launch(
-                host.mcp(),
+            let (_, c_caller) = launch_desk_thread(
+                &host,
                 &p_caller,
-                serde_json::from_value(serde_json::json!({
+                serde_json::json!({
                     "title": format!("child-from-{label}"),
                     "runtimeMode": "full-access",
                     "notifyOnCompletion": false,
                     "message": "try cua"
-                }))
-                .unwrap(),
+                }),
+                "c tid",
+                &format!("{label}: thread.launch C"),
             )
             .await;
-            let child_tid = match c_res {
-                SurfaceResult::Ok { value, .. } => {
-                    ThreadId::new(value["threadId"].as_str().expect("c tid"))
-                }
-                other => panic!("{label}: thread.launch C failed: {other:?}"),
-            };
-            let c_caller = wait_active_caller(child_tid.clone()).await;
             assert!(
                 !desk
                     .full_access_run(&c_caller.thread_id, &c_caller.run_id)
@@ -2137,27 +1653,21 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
         ("plan-child", "full-access", true),
     ] {
         let (neg_p, neg_p_caller) = start_fresh_fa_parent(label).await;
-        let child_res = McpHost::thread_launch(
-            host.mcp(),
+        let (child_tid, child_caller) = launch_desk_thread(
+            &host,
             &neg_p_caller,
-            serde_json::from_value(serde_json::json!({
+            serde_json::json!({
                 "title": format!("Lower Priv {label}"),
                 "runtimeMode": mode,
                 "notifyOnCompletion": false,
                 "message": "lower privilege task"
-            }))
-            .unwrap(),
+            }),
+            "child tid",
+            &format!("thread.launch {label}"),
         )
         .await;
-        let child_tid = match child_res {
-            SurfaceResult::Ok { value, .. } => {
-                ThreadId::new(value["threadId"].as_str().expect("child tid"))
-            }
-            other => panic!("thread.launch {label} failed: {other:?}"),
-        };
-        let child_caller = wait_active_caller(child_tid.clone()).await;
         if make_plan {
-            host.command(cmd(serde_json::json!({
+            host.command(desk_command(serde_json::json!({
                 "type": "change_thread",
                 "reqId": "plan-child-4917-neg",
                 "clientRequestId": "plan-child-4917-neg",
@@ -2172,7 +1682,10 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
             label,
             neg_p,
             child_tid,
-            format!("local-report:corr_{label}:run:{}:seq:1", child_caller.run_id),
+            format!(
+                "local-report:corr_{label}:run:{}:seq:1",
+                child_caller.run_id
+            ),
             "lower-priv report".into(),
         )
         .await;
@@ -2181,25 +1694,19 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
     // 4. NEGATIVE 3: Steered/compromised local FullAccess child wakes P -> MUST fail closed.
     let (unowned_tid, unowned_caller) = start_fresh_fa_parent("unowned-fa").await;
     let (neg_steered_p, neg_steered_p_caller) = start_fresh_fa_parent("steered-child").await;
-    let steered_res = McpHost::thread_launch(
-        host.mcp(),
+    let (steered_neg_tid, steered_neg_caller) = launch_desk_thread(
+        &host,
         &neg_steered_p_caller,
-        serde_json::from_value(serde_json::json!({
+        serde_json::json!({
             "title": "Steered Local Child Neg",
             "runtimeMode": "full-access",
             "notifyOnCompletion": false,
             "message": "Do work"
-        }))
-        .unwrap(),
+        }),
+        "steered neg tid",
+        "thread.launch steered neg",
     )
     .await;
-    let steered_neg_tid = match steered_res {
-        SurfaceResult::Ok { value, .. } => {
-            ThreadId::new(value["threadId"].as_str().expect("steered neg tid"))
-        }
-        other => panic!("thread.launch steered neg failed: {other:?}"),
-    };
-    let steered_neg_caller = wait_active_caller(steered_neg_tid.clone()).await;
     let bad_steer_in = goat2_contracts::InputId::new("in_bad_steer_4917");
     host.append(
         &steered_neg_tid,
@@ -2220,7 +1727,8 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
                 request_hash: None,
                 starts_run: false,
                 model_override: None,
-                quoted_message: None, trigger: None,
+                quoted_message: None,
+                trigger: None,
             }),
             LogEvent::InputSteering(goat2_contracts::InputSteering {
                 input_id: bad_steer_in,

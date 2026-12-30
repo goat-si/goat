@@ -33,13 +33,11 @@ export interface WorkflowCardProps {
   readonly endedAt: string | null;
   /** What the engine was asked to run: the script, or its name. Null while this client does not hold it. */
   readonly prompt: string | null;
-  /** Asks the host for the prompt. */
   readonly onLoadPrompt?: (() => void) | undefined;
   /** The local time the usage limit ends. */
   readonly resumesAt: string | null;
   readonly disclosure: WorkflowDisclosure;
   readonly onOpenAgent: (agent: WorkflowAgentView) => void;
-  /** When each running agent began, by its id. */
   readonly agentStarts?: ReadonlyMap<string, string>;
   /** It ended and its result is still to come. */
   readonly finishing?: boolean;
@@ -82,7 +80,6 @@ function WorkflowScript({ id, prompt, path, disclosure, onLoad }: {
 
 const NO_STARTS: ReadonlyMap<string, string> = new Map();
 
-/** One workflow run in the timeline, on a single surface: who runs, how far it is, and what can be done about it. */
 export function WorkflowCard({ run, id, fallbackName, startedAt, endedAt, prompt, onLoadPrompt, resumesAt, disclosure, onOpenAgent, agentStarts = NO_STARTS, finishing = false, stop, next }: WorkflowCardProps) {
   const t = useWebT();
   const locale = useWebLocale();

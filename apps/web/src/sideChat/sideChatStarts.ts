@@ -44,7 +44,6 @@ export function startSideChat(parentId: string, create: () => Promise<SideChatCr
   return true;
 }
 
-/** Forgets the main thread's start (a refusal the person dismissed). */
 export function clearSideChatStart(parentId: string): void {
   put(parentId, null);
 }

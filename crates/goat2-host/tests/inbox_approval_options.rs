@@ -7,9 +7,9 @@ use goat2_host_testkit as _;
 use std::sync::Arc;
 
 use goat2_contracts::{
-    ApprovalDecision, ApprovalOption, DecisionItem, EngineConfig, FollowUpMode, ItemId, LogEvent,
-    ModelSelection, ProviderRequestKind, RequestId, RequestKind, RequestOpened, RuntimeMode,
-    ThreadCreated, ThreadId, ThreadKind, TurnItemBody,
+    ApprovalDecision, ApprovalOption, DecisionItem, EngineConfig, ItemId, LogEvent, ModelSelection,
+    ProviderRequestKind, RequestId, RequestKind, RequestOpened, RuntimeMode, ThreadCreated,
+    ThreadId, TurnItemBody,
 };
 use goat2_host::api::WsHost;
 use goat2_host::bot::decisions;
@@ -18,14 +18,12 @@ use goat2_host::engine::fake::{FakeEngine, FakeScript, assistant_item};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use thread_created::thread_created;
+
 fn thread(title: &str) -> ThreadCreated {
     ThreadCreated {
-        capability_ceiling: None,
-        kind: ThreadKind::User,
-        title: title.into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
         engine: EngineConfig {
             additional_workspace_roots: None,
             interaction_mode: None,
@@ -38,16 +36,7 @@ fn thread(title: &str) -> ThreadCreated {
             runtime_mode: RuntimeMode::ApprovalRequired,
             cwd: "/tmp".into(),
         },
-        follow_up_mode: FollowUpMode::Steer,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        bot_work_kind: None,
-        google_workspace_connectors: None,
+        ..thread_created(title)
     }
 }
 

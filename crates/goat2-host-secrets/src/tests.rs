@@ -1130,23 +1130,29 @@ async fn a_bound_request_refuses_fewer_than_four_characters_without_storing_or_r
 }
 
 #[tokio::test]
-async fn rejects_a_single_secret_answer_to_a_login_request_without_storing_it() {
-    let h = Harness::new(login_options());
-    assert_eq!(
-        reason(h.answer(save("test-password")).await),
-        Reason::AnswerMismatch
-    );
-    assert!(h.store.values().is_empty());
-}
-
-#[tokio::test]
-async fn rejects_a_login_answer_to_a_single_secret_request_without_storing_it() {
-    let h = Harness::new(Options::default());
-    assert_eq!(
-        reason(h.answer(login("test-user", "test-password", None)).await),
-        Reason::AnswerMismatch
-    );
-    assert!(h.store.values().is_empty());
+async fn an_answer_that_does_not_fit_the_request_is_refused_and_not_stored() {
+    use SecretRequestKind::{Card, Code, Login, Secret, Unknown};
+    let mut cases = vec![
+        (Login, save("test-password")),
+        (Login, card_answer("003")),
+        (Secret, login("test-user", "test-password", None)),
+        (Secret, card_answer("003")),
+    ];
+    for kind in [Login, Card, Code, Secret, Unknown("passkey".into())] {
+        let (vault_item_id, cvc) = ("sec_1".into(), "003".into());
+        cases.push((
+            kind,
+            SecretRequestAnswer::UseSavedCard { vault_item_id, cvc },
+        ));
+    }
+    for (kind, answer) in cases {
+        let h = Harness::new(Options {
+            kind: Some(kind),
+            ..login_options()
+        });
+        assert_eq!(reason(h.answer(answer).await), Reason::AnswerMismatch);
+        assert!(h.store.values().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -1484,20 +1490,6 @@ fn card_options() -> Options {
         site_origin: Some(ORIGIN),
         ..Options::default()
     }
-}
-
-#[tokio::test]
-async fn card_answers_require_the_matching_request_kind() {
-    let h = Harness::new(Options::default());
-    assert_eq!(
-        reason(h.answer(card_answer("003")).await),
-        Reason::AnswerMismatch
-    );
-    let h = Harness::new(login_options());
-    assert_eq!(
-        reason(h.answer(card_answer("003")).await),
-        Reason::AnswerMismatch
-    );
 }
 
 #[tokio::test]

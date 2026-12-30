@@ -54,8 +54,7 @@ fn switches(claude: &Path) -> Result<Option<BTreeMap<String, bool>>, Unusable> {
     }
 }
 
-/// installed_plugins.json: version 2 has a list of installs for each plugin under plugins, version 1
-/// one install for each plugin, at the top or under plugins.
+/// Version 2 lists installs per plugin. Version 1 has one per plugin, optionally under `plugins`.
 fn installed(claude: &Path) -> BTreeMap<String, Vec<Install>> {
     let file = claude.join("plugins").join("installed_plugins.json");
     let file = read_user_config(&file, parse_json).ok().flatten();
@@ -79,8 +78,7 @@ fn installed(claude: &Path) -> BTreeMap<String, Vec<Install>> {
         .collect()
 }
 
-/// The folder of an installed plugin. A relative one is the project's, and stays inside it. In an
-/// untrusted project it is looked for in GOAT's own config folder instead.
+/// Confine relative installs to the project or, if untrusted, GOAT's config directory.
 fn install_dir(install: &Install, cwd: Option<&Path>) -> Option<PathBuf> {
     if install.path.is_absolute() {
         return Some(install.path.clone());
@@ -155,7 +153,6 @@ pub(super) fn roots(places: &Places, cwd: Option<&Path>) -> Vec<DiscoveredSkillR
     roots
 }
 
-/// The marketplaces Claude Code knows, by name, with the folder each is kept in.
 fn marketplaces(claude: &Path) -> BTreeMap<String, PathBuf> {
     let file = claude.join("plugins").join("known_marketplaces.json");
     let file = read_user_config(&file, parse_json).ok().flatten();

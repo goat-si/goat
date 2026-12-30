@@ -1,5 +1,3 @@
-// Pure inbox view-model helpers: category classification, search/filter, decision/approval/question
-// payload enrichment (merging SubscribeInbox with live watched thread data), and host command submission.
 import { previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import { CODEX_HOOKS_REQUEST_SUMMARY_PREFIX } from "@goat2/client";
 import { inboxRequestKind, matchOpenRequest } from "@goat2/client/inbox-requests";
@@ -170,12 +168,8 @@ export function resolveInboxItemMeta(
   };
 }
 
-/**
- * The thread's own open request behind an inbox item. Another machine's ask is listed as a summary without a request
- * id, so it is the thread's open request of the same kind: the one the card already shows while it is open, else the
- * newest with the same summary, else the newest (the host lists the thread's newest ask and shortens a long summary).
- * The card shows that request's own words, so an approval or decision is never answered from its summary.
- */
+/** Remote summaries can lack IDs and be truncated. Show the full open request of the same kind,
+ * preferring the one already shown, then the newest summary match, then the newest. */
 export function liveRequestForItem(
   item: DecisionItem,
   meta: InboxItemMeta,
@@ -316,10 +310,6 @@ function extractProfileFromHeader(header: string): string | null {
   return profile.length > 0 ? profile : null;
 }
 
-/**
- * Normalizes a decision item from live thread open requests + SubscribeInbox / DecisionItem,
- * preserving full options, descriptions, recommended tag, requiredProfile, and free-text support.
- */
 export function extractDecisionView(input: {
   readonly item: DecisionItem;
   readonly meta: InboxItemMeta;

@@ -15,7 +15,7 @@ use std::net::{IpAddr, SocketAddr};
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::gateway::connections::BoundedConnections;
 use crate::gateway::edge::{edge_ack_for, edge_error_code, edge_response};
@@ -179,7 +179,10 @@ fn spawn_listener(
     approval_values: Arc<ApprovalValues>,
     parsed: WebhookListenAddr,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    let gateway = match WebhookIngressGateway::with_store(Arc::new(system_clock_ms), store) {
+    let gateway = match WebhookIngressGateway::with_store(
+        Arc::new(goat2_host_kit::primitives::now_ms),
+        store,
+    ) {
         Ok(gateway) => gateway.with_approval_values(approval_values),
         Err(_) => {
             tracing::warn!("isolated webhook listener gateway init failed");
@@ -234,12 +237,6 @@ fn stopped(result: std::io::Result<()>) {
     if let Err(err) = result {
         tracing::warn!(error_kind = %err.kind(), "isolated webhook listener stopped");
     }
-}
-
-fn system_clock_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn bind_tcp(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {

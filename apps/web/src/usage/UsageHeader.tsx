@@ -27,7 +27,6 @@ export interface UsageHeaderProps {
   readonly threadCount: number;
   readonly countUnit?: "thread" | "session";
   readonly countTruncated?: boolean;
-  /** Whether the CLI history totals have arrived ("loading") or the host could not report them. */
   readonly tokenStatus?: "ready" | "loading" | "unavailable";
   readonly tab: UsageTab;
   readonly onTabChange: (tab: UsageTab) => void;
@@ -39,9 +38,7 @@ export interface UsageHeaderProps {
   readonly onRefresh: () => void;
   /** Hide view toggle and provider dropdown when UsageSidebar already hosts them. */
   readonly hideNavigationControls?: boolean;
-  /** Optional subtitle override (e.g. multi-machine account summary). */
   readonly fleetSummary?: string | null;
-  /** Optional active machine scope label shown beside the heading. */
   readonly scopeLabel?: string | null;
 }
 

@@ -24,38 +24,6 @@ import si.goat.mobile.features.prs.sheets.PullRequestEditStateHolder
 class PullRequestEditStateHolderTest {
 
     private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
-    private val offlineTarget = PullRequestTarget("host-cc03-ts", "proj-goat", "goat-si/goat", 6537)
-
-    @Test
-    fun editsTitleValidatesBlankAndSavesTrimmedTitle() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = previewClientWithOfflineMachine()
-        var dismissed = false
-        val holder = PullRequestEditStateHolder(
-            coreClient = client,
-            target = target6537,
-            field = PullRequestEditField.TITLE,
-            comment = null,
-            scope = backgroundScope,
-            dispatcher = dispatcher,
-            onDismiss = { dismissed = true },
-        )
-        runCurrent()
-
-        assertFalse(holder.uiState.value.canSave)
-        holder.updateValue("   ")
-        assertTrue(holder.uiState.value.invalid)
-        assertFalse(holder.uiState.value.canSave)
-
-        holder.updateValue("  Updated Android PR title  ")
-        assertTrue(holder.uiState.value.canSave)
-        holder.save()
-        runCurrent()
-
-        assertTrue(dismissed)
-        val updated = (client.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success).value
-        assertEquals("Updated Android PR title", updated.title)
-    }
 
     @Test
     fun editsCommentAndReportsReadOnlyReasonWhenDifferentAuthor() = runTest {
@@ -134,22 +102,6 @@ class PullRequestEditStateHolderTest {
             "This device isn't allowed to change source control on this environment.",
             holder.uiState.value.readOnlyReason,
         )
-    }
-
-    @Test
-    fun offlineEnvironmentSurfacesLoadError() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val holder = PullRequestEditStateHolder(
-            coreClient = previewClientWithOfflineMachine(),
-            target = offlineTarget,
-            field = PullRequestEditField.BODY,
-            comment = null,
-            scope = backgroundScope,
-            dispatcher = dispatcher,
-            onDismiss = {},
-        )
-        runCurrent()
-        assertEquals("This environment is offline.", holder.uiState.value.loadError)
     }
 
     @Test

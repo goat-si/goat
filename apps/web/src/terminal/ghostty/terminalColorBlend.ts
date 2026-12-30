@@ -51,10 +51,7 @@ export function compositeOver(top: TranslucentColor, bottom: GhosttyColor): Ghos
   return { r: channel(top.r, bottom.r), g: channel(top.g, bottom.g), b: channel(top.b, bottom.b) };
 }
 
-/**
- * The text color of a selected cell: its own while that stays readable on the selection, else the theme's text or
- * background color, else white or black. One of the last two always reaches 4.5:1.
- */
+/** If cell and theme colors fail contrast, black or white always reaches a ratio of 4.5 to 1. */
 export function resolveSelectionForeground(
   foreground: GhosttyColor,
   cellBackground: GhosttyColor,

@@ -2,7 +2,8 @@
 // Korean labels or behind changed DOM functions.
 import * as assert from "node:assert/strict";
 
-import { AGENT_INPUT_ECHO_MS, OVERLAY_HOST_ID } from "../src/humanYield.ts";
+import { AGENT_INPUT_ECHO_MS } from "../src/humanYield.ts";
+import { OVERLAY_HOST_ID } from "../src/controlBar.ts";
 import { isRecord, type ExternalTabSummary } from "../src/protocol.ts";
 import { waitForCondition, type ChromeExtensionE2EHarness } from "./bridge-harness.ts";
 import type { FixtureServers } from "./fixtures.ts";
@@ -143,6 +144,173 @@ async function runHiddenSecretFields(harness: ChromeExtensionE2EHarness, fixture
     }
   }
   return refusals;
+}
+
+/** What an agent does in an attached tab, through the host's own Chrome engine. */
+export async function runSuite8AttachedTab(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {
+  const thread = "e2e:suite-8";
+  const at = (selector: string) => ({ kind: "selector", selector });
+  const url = `${fixtures.originA}/attached`;
+  const opened = await harness.tab(thread, { op: "open", url });
+  const tabRef = opened["tabRef"] as { readonly tabId: string };
+  assert.ok(tabRef, JSON.stringify(opened));
+  const tabId = Number(tabRef.tabId.split(":").pop());
+  const act = (op: string, request: Record<string, unknown> = {}) => harness.tab(thread, { op, tabRef, ...request });
+  const ok = async (op: string, request?: Record<string, unknown>) => {
+    const outcome = await act(op, request);
+    assert.equal(outcome["kind"], "ok", `${op} ${JSON.stringify(request ?? {})}: ${JSON.stringify(outcome).slice(0, 300)}`);
+    return outcome;
+  };
+  const tell = (type: string) =>
+    harness.oracle.evalInExtensionPage(`chrome-extension://${harness.extensionId}/popup.html`, `chrome.runtime.sendMessage({ type: "goat.ui.${type}", tabId: ${tabId} })`);
+  const titled = (title: string) => waitForCondition(`title ${title}`, async () => (await read<string>(harness, tabId, "document.title")) === title);
+  try {
+    await waitForTabReady(harness, tabId);
+
+    // A sign-in page is read without its secrets, and only its ordinary fields can be used.
+    const seen = JSON.stringify(await ok("observe"));
+    for (const shown of ["Continue", "Shared note"]) assert.ok(seen.includes(shown), `observe shows ${shown}`);
+    for (const secret of ["S3cr3tPass!", "482913", "730164"]) assert.ok(!seen.includes(secret), `observe hides ${secret}`);
+    await ok("type_text", { target: at("#email"), text: "a@example.com" });
+    for (const [op, request] of [
+      ["click", { target: at("#secret") }],
+      ["click", { target: at("#pin-label") }],
+      ["set_value", { target: at("#secret"), text: "x" }],
+      ["type_text", { target: at("#code"), text: "1" }],
+      ["evaluate", { expression: "document.querySelector('#secret').value = 'x'" }],
+    ] as const) {
+      assert.notEqual((await act(op, request))["kind"], "ok", `${op} on a secret field`);
+      await ok("observe");
+    }
+    assert.deepEqual(await read(harness, tabId, "[email.value, secret.value, code.value]"), ["a@example.com", "S3cr3tPass!", "482913"]);
+
+    // The moving password field is stilled and covered, and moves again afterwards.
+    const shot = (await ok("screenshot"))["value"] as { readonly base64: string; readonly mimeType: string };
+    const [red, green] = await harness.oracle.evalInExtensionPage<number[]>(
+      `chrome-extension://${harness.extensionId}/popup.html`,
+      `fetch("data:${shot.mimeType};base64,${shot.base64}").then((r) => r.blob()).then(createImageBitmap).then((image) => {
+        const context = new OffscreenCanvas(image.width, image.height).getContext("2d");
+        context.drawImage(image, 0, 0);
+        const { data } = context.getImageData(0, 0, image.width, image.height);
+        const count = [0, 0];
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] > 200 && data[i + 1] < 60) count[0] += 1;
+          if (data[i + 1] > 200 && data[i] < 60) count[1] += 1;
+        }
+        return count;
+      })`,
+    );
+    assert.ok(red === 0 && Number(green) > 10_000, `the password field is covered (${red} red, ${green} green pixels)`);
+    assert.equal(await read(harness, tabId, "document.getAnimations()[0].playbackRate"), 1);
+
+    // The control under the bar takes the agent's click.
+    await ok("click", { target: at("#corner") });
+    await titled("corner");
+
+    // After a hand-back: no click before the agent looked, and its own click is not the person's.
+    await tell("take_over_tab");
+    assert.equal((await act("observe"))["reason"], "user_in_control");
+    await tell("hand_back_tab");
+    await harness.waitForEvent((frame) => frame["t"] === "human.resume" && frame["tabId"] === tabId);
+    assert.equal((await act("click", { target: at("#next") }))["reason"], "stale_generation");
+    await ok("observe");
+    await ok("click", { target: at("#next") });
+    await titled("next 1");
+
+    // Back and forward within web pages; an entry of the browser's own stays closed.
+    await harness.oracle.evalInExtensionServiceWorker(harness.extensionId, `chrome.tabs.update(${tabId}, { url: "${fixtures.originA}/user-tab" }).then(() => true)`);
+    await titled("User Owned Vault Page");
+    await ok("history", { direction: "back" });
+    assert.equal(await read(harness, tabId, "location.pathname"), "/attached");
+    await ok("history", { direction: "forward" });
+    assert.equal(await read(harness, tabId, "location.pathname"), "/user-tab");
+    const unknown = await harness.cdpCall(tabId, "Page.navigateToHistoryEntry", { entryId: 987_654 });
+    assert.deepEqual([unknown.error?.code, unknown.error?.nothingSent], ["restricted_url", true]);
+  } finally {
+    await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});
+  }
+  return "sign-in page read and used without its secrets, moving password covered in a screenshot, click under the bar, hand-back, back and forward";
+}
+
+/** Questions the page asks, while other commands of the tab are waiting. */
+export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {
+  const thread = "e2e:suite-9";
+  const opened = await harness.tab(thread, { op: "open", url: `${fixtures.originA}/dialogs` });
+  const tabRef = opened["tabRef"] as { readonly tabId: string };
+  const tabId = Number(tabRef.tabId.split(":").pop());
+  const act = (op: string, request: Record<string, unknown> = {}) => harness.tab(thread, { op, tabRef, ...request });
+  const title = () => read<string>(harness, tabId, "document.title");
+  const asks = (type: string) => harness.waitForEvent((frame) => frame["method"] === "Page.javascriptDialogOpening" && frame["tabId"] === tabId && isRecord(frame["params"]) && frame["params"]["type"] === type);
+  const reply = async (request: Record<string, unknown>) => {
+    const outcome = await harness.tab(thread, { op: "dialog", tabRef, ...request }, 4_000);
+    assert.equal(outcome["kind"], "ok", `dialog ${JSON.stringify(request)}: ${JSON.stringify(outcome).slice(0, 300)}`);
+  };
+  const askLater = async () => {
+    harness.clearEvents();
+    assertOkResult(await harness.cdpCall(tabId, "Runtime.evaluate", { expression: "setTimeout(() => alert('Hold on'), 0)" }), "alert");
+    await asks("alert");
+  };
+  const attached = () => harness.oracle.evalInExtensionServiceWorker<boolean>(harness.extensionId, `chrome.debugger.getTargets().then((all) => all.some((t) => t.tabId === ${tabId} && t.attached))`);
+  await waitForTabReady(harness, tabId);
+
+  // One question right after the other, each answered while the click that asked is still open.
+  harness.clearEvents();
+  await act("observe");
+  const click = act("click", { target: { kind: "selector", selector: "#ask" } });
+  await asks("confirm");
+  await reply({ accept: true });
+  await asks("prompt");
+  await reply({ accept: true, promptText: "yes" });
+  await click;
+  assert.equal(await title(), "true yes");
+
+  // A press that ran out of time while it waited is never sent afterwards.
+  const { x, y } = await read<{ x: number; y: number }>(harness, tabId, "(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }))(document.querySelector('#count').getBoundingClientRect())");
+  await askLater();
+  const waiting = [
+    harness.cdpCall(tabId, "Runtime.evaluate", { expression: "1" }, undefined, 2_500),
+    ...["mousePressed", "mouseReleased"].map((type) => harness.cdpCall(tabId, "Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, undefined, 2_500)),
+  ];
+  assert.deepEqual((await Promise.all(waiting)).map((res) => res.ok), [false, false, false]);
+  await reply({ accept: true });
+  assert.equal(await title(), "true yes");
+
+  // The end of a turn leaves an open question alone, and lets go of the tab once it is answered.
+  await askLater();
+  await harness.turnEnded(thread);
+  assert.equal(await attached(), true);
+  await reply({ accept: true });
+  await harness.turnEnded(thread);
+  assert.equal(await attached(), false);
+  assert.equal((await act("observe"))["kind"], "ok", "the tab is taken up again");
+
+  // Closing waits for no answer: neither to an open question nor to "leave this page?".
+  const closes = async (id: number, why: string) => assertOkValue(await harness.lifecycleReq("close_tab", { externalTabId: id }, 4_000), `close_tab ${why}`);
+  await askLater();
+  await closes(tabId, "with an open question");
+  // A page the agent alone used is unloaded. One a person used in between keeps asking them.
+  for (const used of [false, true]) {
+    const url = `${fixtures.originA}/dialogs?used=${used}`;
+    const page = await harness.tab(thread, { op: "open", url });
+    const id = Number((page["tabRef"] as { readonly tabId: string }).tabId.split(":").pop());
+    await waitForTabReady(harness, id);
+    assertOkResult(await harness.cdpCall(id, "Runtime.evaluate", { expression: "addEventListener('beforeunload', (event) => event.preventDefault())" }), "beforeunload");
+    if (used) {
+      await harness.turnEnded(thread);
+      const person = await personAt(harness, url);
+      for (const type of ["mousePressed", "mouseReleased"]) await person.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      await person.leave();
+      assert.equal((await harness.tab(thread, { op: "observe", tabRef: page["tabRef"] }))["kind"], "ok");
+      assert.equal((await harness.lifecycleReq("close_tab", { externalTabId: id }, 2_500)).ok, false, "the person is asked first");
+    } else {
+      await dispatchMouseClick(harness, id, x, y);
+      await closes(id, "a page that asks to stay");
+    }
+    const left = await harness.oracle.evalInExtensionServiceWorker<boolean>(harness.extensionId, `chrome.tabs.get(${id}).then(() => true, () => false)`);
+    assert.equal(left, used, `the tab is ${used ? "kept" : "gone"}`);
+    if (used) await harness.oracle.evalInExtensionServiceWorker(harness.extensionId, `chrome.tabs.discard(${id}).then(() => chrome.tabs.remove(${id})).then(() => true)`);
+  }
+  return "chained questions answered, no late press, turn end and closing with an open question, a person's page asks before it closes";
 }
 
 export async function runSuite7PersonInputAndHiddenSecrets(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use serde_json::{Value, json};
 
 use super::*;
@@ -260,13 +258,6 @@ fn a_host_listed_twice_is_contacted_once() {
 }
 
 #[test]
-fn an_empty_fleet_has_no_ready_host() {
-    let report = evaluate(&settings(ApprovalRiskClass::R1), &[], V2);
-    assert_eq!(report.blocked, Some(PlanBlock::NoReadyHost));
-    assert_eq!(report.waves.len(), 0);
-}
-
-#[test]
 fn the_report_keeps_its_wire_names() {
     let fleet = [online("up"), host("old", MachineState::UpdateNeeded, None)];
     let report = evaluate(&settings(ApprovalRiskClass::R2), &fleet, V2);
@@ -393,36 +384,4 @@ fn a_switched_off_or_refused_machine_is_never_contacted_while_it_reads_online() 
     assert_eq!(code(&report, "stranger"), RemediationCode::ReviewIdentity);
     assert_eq!(report.canary.as_deref(), Some("on"));
     assert_eq!(targets(&report), ["on"]);
-}
-
-#[tokio::test]
-async fn a_live_host_without_peers_reads_itself_as_ready() {
-    let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> =
-        Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
-    let host = Host::open(
-        crate::core::HostOptions::new(
-            dir.path().to_owned(),
-            1,
-            "ui-token".into(),
-            dir.path().display().to_string(),
-        ),
-        store,
-        Arc::new(crate::engine::fake::FakeEngine::new(
-            crate::engine::fake::FakeScript::default(),
-        )),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    let fleet = known_fleet(&host);
-    assert_eq!(fleet.len(), 1);
-    assert!(fleet[0].is_local);
-    let queue = goat2_host_peer::peer::MESH_CAP_REMOTE_QUEUE;
-    let plan = request(
-        ApprovalRiskClass::R1,
-        vec![action("queue.list", Some(queue), true)],
-    );
-    let report = evaluate(&plan, &fleet, ProtocolRange::of_this_host());
-    assert_eq!(targets(&report), [fleet[0].node_id.as_str()]);
-    host.shutdown().await;
 }

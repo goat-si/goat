@@ -1,4 +1,3 @@
-// The panel of the Cloud dropdown: the account, what the check says, and what the provider lets a person choose.
 import type { ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";

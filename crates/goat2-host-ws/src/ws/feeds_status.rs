@@ -136,32 +136,87 @@ pub(super) async fn flush_providers(subs: &ProvidersFlush) {
     }
 }
 
-/// True when `next` is the list this subscription last sent with nothing changed but rows'
-/// `probe.checkedAt` (or nothing at all). Every probe rewrites that stamp, so a background re-check of
-/// every provider published a whole list (with every skill, command and model) that showed nothing new.
-pub(super) fn only_check_stamps_moved(
-    sent: &[goat2_contracts::ServerProviderEntry],
-    next: &mut [goat2_contracts::ServerProviderEntry],
-) -> bool {
-    if sent.len() != next.len() {
-        return false;
+/// Serializes `providers` with `probe.checkedAt` blanked into a 32-byte SHA-256 fingerprint so
+/// each `subscribe_providers` task retains only 32 bytes instead of a full deep-cloned
+/// `Vec<ServerProviderEntry>` to detect check-stamp-only probes.
+pub(super) fn providers_stamp_free_digest(
+    providers: &[goat2_contracts::ServerProviderEntry],
+) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut normalized: Vec<goat2_contracts::ServerProviderEntry> = providers.to_vec();
+    for entry in &mut normalized {
+        entry.probe.checked_at.clear();
     }
-    sent.iter().zip(next.iter_mut()).all(|(sent, next)| {
-        if sent.probe.checked_at == next.probe.checked_at {
-            return sent == next;
+    let bytes = serde_json::to_vec(&normalized).unwrap_or_default();
+    Sha256::digest(&bytes).into()
+}
+
+struct CachedProvidersWire {
+    entries: Vec<goat2_contracts::ServerProviderEntry>,
+    norm_digest: [u8; 32],
+    frame_plain: Option<SharedFrame>,
+    frame_handoff: Option<SharedFrame>,
+}
+
+static PROVIDERS_WIRE: std::sync::LazyLock<std::sync::Mutex<Option<CachedProvidersWire>>> =
+    std::sync::LazyLock::new(Default::default);
+
+static PROJECTS_WIRE: std::sync::LazyLock<LatestShared<Vec<goat2_contracts::Project>>> =
+    std::sync::LazyLock::new(LatestShared::default);
+
+/// Returns `(stamp_free_digest, shared_frame)` for `(providers, provider_handoff)`, serializing
+/// each distinct published provider list once across all connected subscriptions.
+fn shared_providers_wire(
+    providers: &[goat2_contracts::ServerProviderEntry],
+    provider_handoff: bool,
+) -> ([u8; 32], Option<SharedFrame>) {
+    let mut guard = PROVIDERS_WIRE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(cached) = guard.as_mut()
+        && cached.entries.as_slice() == providers
+    {
+        let slot = if provider_handoff {
+            &mut cached.frame_handoff
+        } else {
+            &mut cached.frame_plain
+        };
+        if slot.is_none() {
+            *slot = SharedFrame::new(&HostFrame::Providers {
+                sub_id: String::new(),
+                machine: None,
+                providers: cached.entries.clone(),
+                provider_handoff,
+            });
         }
-        // Compare with the sent stamp in place, then put the new one back.
-        let stamp = std::mem::replace(&mut next.probe.checked_at, sent.probe.checked_at.clone());
-        let same = sent == next;
-        next.probe.checked_at = stamp;
-        same
-    })
+        return (cached.norm_digest, slot.clone());
+    }
+    let owned = providers.to_vec();
+    let norm_digest = providers_stamp_free_digest(&owned);
+    let frame = SharedFrame::new(&HostFrame::Providers {
+        sub_id: String::new(),
+        machine: None,
+        providers: owned.clone(),
+        provider_handoff,
+    });
+    let (frame_plain, frame_handoff) = if provider_handoff {
+        (None, frame.clone())
+    } else {
+        (frame.clone(), None)
+    };
+    *guard = Some(CachedProvidersWire {
+        entries: owned,
+        norm_digest,
+        frame_plain,
+        frame_handoff,
+    });
+    (norm_digest, frame)
 }
 
 /// `subscribe_providers`: the whole list once it exists, then again on every change and on
 /// every flush (refresh_providers, before it answers). This task is the only sender of the
 /// subscription's frames and always sends the newest list, so a list never follows a newer one.
-/// A change that only moved check stamps is not sent (see [only_check_stamps_moved]); the next
+/// A change that only moved check stamps is not sent (see [providers_stamp_free_digest]); the next
 /// list sent (a real change or a flush, which always sends) carries the newest stamps.
 pub(super) async fn providers(
     mut rx: tokio::sync::watch::Receiver<crate::providers::ProviderList>,
@@ -170,28 +225,30 @@ pub(super) async fn providers(
     mut flush: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
     provider_handoff: bool,
 ) {
-    let mut sent: Option<Vec<goat2_contracts::ServerProviderEntry>> = None;
+    let mut sent_digest: Option<[u8; 32]> = None;
     let mut send_current =
         |rx: &mut tokio::sync::watch::Receiver<crate::providers::ProviderList>, always: bool| {
-            let list = rx.borrow_and_update().clone();
-            if let Some(mut providers) = list {
-                if !always
-                    && sent
-                        .as_deref()
-                        .is_some_and(|sent| only_check_stamps_moved(sent, &mut providers))
-                {
-                    return;
-                }
-                sent = Some(providers.clone());
-                send(
-                    &tx.unbounded(),
+            let borrowed = rx.borrow_and_update();
+            let Some(providers) = borrowed.as_deref() else {
+                return;
+            };
+            let (digest, shared) = shared_providers_wire(providers, provider_handoff);
+            if !always && sent_digest == Some(digest) {
+                return;
+            }
+            sent_digest = Some(digest);
+            let full = tx.unbounded();
+            match shared {
+                Some(frame) => send_shared(&full, &sub_id, &frame),
+                None => send(
+                    &full,
                     HostFrame::Providers {
                         sub_id: sub_id.clone(),
                         machine: None,
-                        providers,
+                        providers: providers.to_vec(),
                         provider_handoff,
                     },
-                );
+                ),
             }
         };
     send_current(&mut rx, true);
@@ -264,6 +321,14 @@ impl CardsSeen {
         self.by_thread.insert(thread.clone(), card_seq);
         true
     }
+
+    /// Raises `floor` and drops every `by_thread` entry now covered by it, freeing per-thread
+    /// `ThreadId` allocations accumulated during a full bootstrap answer (thousands of threads).
+    pub(super) fn advance_floor(&mut self, floor: u64) {
+        self.floor = self.floor.max(floor);
+        self.by_thread.retain(|_, seq| *seq > self.floor);
+        self.by_thread.shrink_to_fit();
+    }
 }
 
 /// `subscribe_projects` (C5-2c): the whole list of live projects at once, then again after every change.
@@ -273,14 +338,33 @@ pub(super) async fn projects(
     sub_id: String,
 ) {
     loop {
-        let projects = rx.borrow_and_update().clone();
-        send(
-            &tx.unbounded(),
-            HostFrame::Projects {
-                sub_id: sub_id.clone(),
-                projects,
-            },
-        );
+        let shared = {
+            let borrowed = rx.borrow_and_update();
+            PROJECTS_WIRE.get_or_build(
+                &*borrowed,
+                || borrowed.clone(),
+                || {
+                    SharedFrame::new(&HostFrame::Projects {
+                        sub_id: String::new(),
+                        projects: borrowed.clone(),
+                    })
+                },
+            )
+        };
+        let full = tx.unbounded();
+        match shared {
+            Some(frame) => send_shared(&full, &sub_id, &frame),
+            None => {
+                let projects = rx.borrow().clone();
+                send(
+                    &full,
+                    HostFrame::Projects {
+                        sub_id: sub_id.clone(),
+                        projects,
+                    },
+                );
+            }
+        }
         if rx.changed().await.is_err() {
             return;
         }
@@ -288,7 +372,7 @@ pub(super) async fn projects(
 }
 
 /// What one connection's host status reports about the connection itself.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct StatusScope {
     /// The router answers set_push and subscribe_cards.options (WsOptions::push).
     pub push: bool,
@@ -298,6 +382,8 @@ pub(super) struct StatusScope {
     pub thread_groups: bool,
     /// The host keeps external jobs, which the router serves.
     pub external_jobs: bool,
+    /// Shared Pen `phone.account.watch` stream for LocalUiOnly `host_status` push (None on phones).
+    pub phone_admits: Option<Arc<super::phone_admits_watch::PhoneAdmitsWatch>>,
 }
 
 /// The whole host status at subscribe and after every change (lane C's host_status; never
@@ -315,11 +401,24 @@ pub(super) async fn host_status(
         local,
         thread_groups,
         external_jobs,
+        phone_admits,
     } = scope;
     let mut providers = host.watch_providers();
     let mut settings = Some(host.watch_settings());
     let mut lan = host.watch_lan_connections();
     let mut bots = host.remote_cards().map(|cards| cards.watch_bots());
+    let mut phone_admits_rx = if local {
+        phone_admits.as_ref().map(|watch| watch.subscribe())
+    } else {
+        None
+    };
+    let mut sign_key_binds_rx = if local {
+        host.phones().map(|phones| phones.watch_sign_key_binds())
+    } else {
+        None
+    };
+    let phone_account_admits_push = local && phone_admits_rx.is_some();
+    let phone_sign_key_binds_push = local && sign_key_binds_rx.is_some();
     let mut revision = 0u32;
     let mut providers_open = true;
     type HostStatusSnapshot = (
@@ -327,6 +426,8 @@ pub(super) async fn host_status(
         Option<goat2_contracts::DevImportStatus>,
         Option<goat2_contracts::LanConnectionsStatus>,
         Vec<goat2_contracts::AccountJoinApprovalRequest>,
+        Vec<goat2_contracts::PhoneAccountAdmitRequest>,
+        Vec<goat2_contracts::PendingPhoneSignKeyBind>,
     );
     let mut last: Option<HostStatusSnapshot> = None;
     loop {
@@ -336,11 +437,33 @@ pub(super) async fn host_status(
             // Connections on this network change on their own watch (lease, Pen's report): part of the compared value,
             // so that wake sends (slice 2b review r1).
             let lan_connections = host.lan_connections_status();
-            // Pending account-join requests belong to local desktop UI windows only (never phones).
+            // Pending account-join, phone-admit, and sign-key-bind requests belong to local desktop UI windows only (never phones).
             let account_join_approvals = visible_account_join_approvals(local, host.as_ref());
-            let current = (value, dev_import, lan_connections, account_join_approvals);
+            let phone_account_admits = phone_admits_rx
+                .as_mut()
+                .map(|r| r.borrow_and_update().clone())
+                .unwrap_or_default();
+            if let Some(r) = sign_key_binds_rx.as_mut() {
+                let _ = r.borrow_and_update();
+            }
+            let phone_sign_key_binds = visible_phone_sign_key_binds(local, host.as_ref());
+            let current = (
+                value,
+                dev_import,
+                lan_connections,
+                account_join_approvals,
+                phone_account_admits,
+                phone_sign_key_binds,
+            );
             if last.as_ref() != Some(&current) {
-                let (value, dev_import, lan_connections, account_join_approvals) = &current;
+                let (
+                    value,
+                    dev_import,
+                    lan_connections,
+                    account_join_approvals,
+                    phone_account_admits,
+                    phone_sign_key_binds,
+                ) = &current;
                 send(
                     &tx,
                     HostFrame::HostStatus {
@@ -544,6 +667,10 @@ pub(super) async fn host_status(
                         machine_invite: host.serves_machine_invite(),
                         code_joins: host.code_joins(),
                         account_join_approvals: account_join_approvals.clone(),
+                        phone_account_admits_push,
+                        phone_account_admits: phone_account_admits.clone(),
+                        phone_sign_key_binds_push,
+                        phone_sign_key_binds: phone_sign_key_binds.clone(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),
                         bot_skills_denylist: host.serves_bot_tools(),
@@ -648,6 +775,8 @@ pub(super) async fn host_status(
                 }
             }
             change = async { match &mut lan { Some(l) => l.changed().await, None => std::future::pending().await } } => if change.is_err() { lan = None; },
+            change = async { match &mut phone_admits_rx { Some(r) => r.changed().await, None => std::future::pending().await } } => if change.is_err() { phone_admits_rx = None; },
+            change = async { match &mut sign_key_binds_rx { Some(r) => r.changed().await, None => std::future::pending().await } } => if change.is_err() { sign_key_binds_rx = None; },
         }
     }
 }
@@ -778,6 +907,34 @@ fn visible_account_join_approvals(
     }
 }
 
+fn visible_phone_sign_key_binds(
+    local: bool,
+    host: &dyn WsHost,
+) -> Vec<goat2_contracts::PendingPhoneSignKeyBind> {
+    if !local {
+        return Vec::new();
+    }
+    host.phones()
+        .map(|phones| {
+            phones
+                .pending_sign_key_binds()
+                .into_iter()
+                .take(goat2_contracts::MAX_PHONE_SIGN_KEY_BINDS)
+                .map(|b| goat2_contracts::PendingPhoneSignKeyBind {
+                    bind_id: b.bind_id,
+                    phone_id: b.phone_id,
+                    phone_name: b.phone_name,
+                    noise_pub: b.noise_pub,
+                    sign_pub: b.sign_pub,
+                    pairing_gen: b.pairing_gen,
+                    created_at_ms: b.created_at_ms,
+                    expires_at_ms: b.expires_at_ms,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod account_join_feed_tests {
     use super::*;
@@ -893,6 +1050,7 @@ mod account_join_feed_tests {
         };
         assert_eq!(visible_account_join_approvals(true, &host), vec![req]);
         assert!(visible_account_join_approvals(false, &host).is_empty());
+        assert!(visible_phone_sign_key_binds(false, &host).is_empty());
     }
 }
 

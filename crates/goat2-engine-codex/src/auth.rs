@@ -1,16 +1,6 @@
-//! Codex sign-in for a provider instance, through Codex's own login (owner decision: GOAT 2 never
-//! holds OpenAI tokens). Each flow runs a short-lived `codex app-server` in the instance's home
-//! (its auth overlay, src/home_layout.rs), so a second account signs in to itself, and Codex
-//! writes the instance's private `auth.json`: `account/login/start` (ChatGPT browser or device
-//! code), `account/login/completed`, `account/logout`; a cancelled or expired flow ends its
-//! Codex process, and Codex's login server with it.
-//!
-//! The flow states, phases and messages are v1's provider-auth flow
-//! (packages/provider-core/src/server/providerAuthFlow.ts at goat 916b5ccc): starting ->
-//! waiting (the interaction) -> verifying -> succeeded | failed, cancelled on cancel, idle after
-//! logout, a 5 minute expiry. v1's own OpenAI OAuth client (CodexChatGptAuth.ts: GOAT-held
-//! tokens, token sharing, saved ChatGPT profiles) is deliberately not carried.
-//! The authorization URL is only in the returned states (never logged).
+//! Each sign-in runs a short-lived app-server in the instance's auth overlay. Only Codex writes
+//! private `auth.json` and holds OpenAI tokens. Cancelling or expiring the flow stops its login
+//! server. Return the authorization URL only in flow state and never log it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -63,11 +53,9 @@ const NOT_COMPLETED: &str = "ChatGPT sign-in could not be completed. Start again
 /// Beyond the process's own kill grace, how long a canceller waits for the flow to end before
 /// it is aborted (which kills its Codex).
 const STOP_MARGIN: Duration = Duration::from_secs(2);
-/// Proactive Codex token-refresh cadence (`#49277` / `CodexManagedTokenProtocol.ts`).
-/// Setting interval 0 disables proactive refresh in Codex and can wedge turns on HTTP 400.
+/// A zero interval disables proactive refresh and can stall turns on HTTP 400.
 pub const TOKEN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
-/// Renew ChatGPT OAuth tokens this far ahead of expiry to absorb cache window, helper timeout,
-/// and clock skew (`#49277` / `CodexManagedTokenProtocol.ts`: 3 minutes).
+/// Refresh early to cover caching, helper timeouts and clock skew.
 pub const TOKEN_RENEWAL_MARGIN: Duration = Duration::from_secs(3 * 60);
 const REFRESH_COOLDOWN: &str = "ChatGPT cannot renew this connection yet. Try again shortly.";
 const REFRESH_FAILED: &str = "Could not renew the ChatGPT connection. Retry, or sign in again.";
@@ -80,7 +68,6 @@ const NOT_ACTIVE: &str = "This sign-in is no longer active in this client.";
 const SIGNED_OUT: &str = "Signed out.";
 const SIGN_OUT_FAILED: &str = "Could not sign out. Try again.";
 const ENTER_KEY: &str = "Enter an API key to continue.";
-/// Codex never checks a key it saves (owner decision: no check here).
 const KEY_SAVED: &str = "Codex saved this API key. It is checked the first time Codex uses it.";
 const KEY_REFUSED: &str = "Codex did not accept this API key. Check it and try again.";
 const INTERACTION_GONE: &str = "This sign-in interaction is no longer available.";
@@ -89,13 +76,9 @@ const NO_CALLBACK: &str = "This sign-in does not take a pasted address.";
 const WRONG_CALLBACK: &str = "This address does not belong to the running sign-in. Copy the whole address the browser shows after you sign in.";
 const CALLBACK_FAILED: &str = "Codex could not finish the sign-in with this address. Start again.";
 
-/// The sign-in flows, one slot per provider instance (v1 keeps one flow per instance).
-///
-/// A slot owns its flow's update sender, so publishing is atomic with ending: once cancel,
-/// logout or the flow itself has ended the flow, nothing more is sent, exactly one terminal state
-/// went out (returned by the canceller, or sent by the flow), and the sender is closed. Starting,
-/// cancelling and signing out an instance are serialized, and a canceller waits for the flow's
-/// Codex to end, so an old login never overlaps a new one or a logout in the same home.
+/// One flow per instance. Ending a flow atomically publishes or returns its only terminal state and
+/// closes the sender. Serialize login, cancellation and logout until the old Codex process exits to
+/// avoid concurrent writes to the same home.
 #[derive(Default)]
 pub struct AuthFlows {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
@@ -103,8 +86,7 @@ pub struct AuthFlows {
     pub(crate) rejected: Arc<Rejections>,
 }
 
-/// Expiry schedule used to decide when a ChatGPT OAuth session should proactively refresh
-/// (`#49277` parity) before an active turn hits HTTP 400/401.
+/// Schedule proactive refresh before token expiry can interrupt a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TokenRefreshSchedule {
     /// Epoch milliseconds when the current access token expires.
@@ -191,9 +173,8 @@ pub enum RefreshOutcome {
     NotChatGpt,
 }
 
-/// Classifies an OAuth/RPC refresh error into transient vs permanent (`#49277` parity:
-/// HTTP 400/401/403 and `invalid_grant`/`invalid_client` are always permanent;
-/// HTTP 408/429/5xx, `temporarily_unavailable`, `server_error`, or timeout are transient).
+/// Classify refresh failures. HTTP 400/401/403 and invalid grants or clients are permanent. Retry
+/// timeouts, HTTP 408/429/5xx and temporary server errors.
 pub fn classify_refresh_error(code: Option<i64>, message: &str) -> RefreshErrorKind {
     if matches!(code, Some(400 | 401 | 403)) {
         return RefreshErrorKind::Permanent;
@@ -230,18 +211,10 @@ pub fn classify_refresh_error(code: Option<i64>, message: &str) -> RefreshErrorK
     }
 }
 
-/// Instances whose saved credentials Codex refused on a turn (owner decision: a wrong API key
-/// must not stay silent). The instance probe reports the key rejected until a sign-in
-/// completes, the instance signs out, or a newer turn completes. Kept in memory: after a host
-/// restart the next refused turn marks it again.
-///
-/// GOAT cannot see which credentials a Codex turn used, so a turn counts only when it lies
-/// wholly outside every credential change. A sign-in or sign-out opens a change window just
-/// before its Codex can write credentials (before `account/login/start` or
-/// `account/logout`) and closes it once that Codex has ended. A turn takes a ticket just
-/// before turn/start is written; its result is ignored when a window is open as it ends, or
-/// closed after it started. Among turns that count, the one that started last wins, so an
-/// older turn finishing late cannot undo what a newer one reported.
+/// In-memory credential refusals by instance. GOAT cannot tell which credentials a turn used. Ignore
+/// a result if a change is still open or closed after the turn took its ticket just before the
+/// write. Changes span the first possible login/logout write through process exit. Among eligible
+/// turns, latest start wins even if an older response arrives last.
 #[derive(Default)]
 pub struct Rejections {
     next: std::sync::atomic::AtomicU64,
@@ -336,10 +309,8 @@ impl CredentialChange {
         self.close(confirmed);
     }
 
-    /// Close the change after a check that began at `since` (a [Rejections::ticket] taken before
-    /// the change opened) confirmed the sign-in works: an earlier refusal is cleared only if
-    /// nothing newer happened, decided at the close under the lock: no other change open, none
-    /// closed since `since`, and no turn result counted since `since`.
+    /// Clear a refusal under the lock only if no other change remains open and no change closed or
+    /// turn result counted since the pre-change [Rejections::ticket].
     pub fn finish_confirmed_since(mut self, since: u64) {
         self.confirmed_since = Some(since);
         self.close(false);
@@ -611,10 +582,8 @@ impl Slot {
         }
     }
 
-    /// Ends the active flow for a canceller (only the one named, when `expected` is given):
-    /// it is removed so it publishes nothing more, `last` is its terminal state on its stream (if
-    /// any), its sender closes, and its Codex has ended when this returns. `Err` when the named
-    /// flow is not the active one; `Ok(false)` when there was none.
+    /// Stop the matching flow and close its stream with `last` before returning. Wait for Codex to
+    /// exit. Return an error for a mismatched flow and `Ok(false)` if none was active.
     async fn end(
         &self,
         expected: Option<&str>,

@@ -191,6 +191,7 @@ import type { TurnItem } from "./TurnItem.ts";
 import type { TurnMemoryReceipt } from "./TurnMemoryReceipt.ts";
 import type { UsageLedgerScopeReport } from "./UsageLedgerScopeReport.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
+import type { VaultReply } from "./VaultReply.ts";
 import type { VcsListRefsResult } from "./VcsListRefsResult.ts";
 import type { WorkspaceDirectoryCreated } from "./WorkspaceDirectoryCreated.ts";
 import type { WorkspaceFile } from "./WorkspaceFile.ts";
@@ -485,6 +486,10 @@ secretReceipt?: SecretReceipt,
  * Result of `remote_vault` with the action locate.
  */
 remoteVault?: RemoteVaultReply,
+/**
+ * Result of the Vault commands, except update_secret_metadata.
+ */
+vault?: VaultReply,
 /**
  * Result of `machine_check`.
  */

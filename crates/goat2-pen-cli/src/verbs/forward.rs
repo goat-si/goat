@@ -1,15 +1,6 @@
-//! `forward`: listen on `127.0.0.1:<localPort>` and open one session per connection to `<node>:<port>`, or, in the
-//! exact form (`--node` and `--noise`, each at most once), to `<port>` on exactly that node. Exit codes: 0 on a stop
-//! signal or the end of stdin with `--stop-on-stdin-eof`, 1 invalid values, 2 missing or repeated flags, 255 when the
-//! member or this node is revoked (every open session is closed 4401 first). A stopping forward waits up to 3 s for
-//! its connections.
-//!
-//! Sessions open through lane P2-D's opener (`pipe::session_opener`). The per-connection traffic report and race
-//! trace are not ported here (see `pipe`). A splice that ends on the local
-//! socket (`LinkError::Failed`, Go's `clientGone`) is not reported.
-//!
-//! Owner: lane P2-E (services). Ports: `pen/internal/cli/forward.go`, `netclose.go`.
-//! Scaffolded by P2-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 2").
+//! Forward loopback TCP connections to a member, optionally pinned by node ID and Noise key.
+//! Revocation closes all sessions with 4401 before exit 255. Normal stops drain for up to 3 s.
+//! Invalid values exit 1. Missing or repeated flags exit 2.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -41,7 +32,6 @@ use super::service::{Out, say};
 use crate::channel::Channel;
 use crate::pq_flag::quote;
 
-/// How long a stopping forward waits for its connections (`forwardDrain`).
 const FORWARD_DRAIN: Duration = Duration::from_secs(3);
 
 fn flags() -> Flags {
@@ -99,7 +89,6 @@ fn fail(err: &Out, e: impl std::fmt::Display) -> i32 {
     1
 }
 
-/// `forwardCmd` with its home, opener, listener, stdin, outputs and stop given.
 #[allow(clippy::too_many_arguments)] // reason: Go's forwardCmd arguments plus the injected home and opener
 pub(super) async fn forward(
     args: &[String],
@@ -244,7 +233,6 @@ struct Fwd {
     opener: Arc<dyn SessionOpener>,
 }
 
-/// The connections' shared state: the open sessions, whether a revoke or a stop is closing them.
 #[derive(Default)]
 struct Conns {
     open: Mutex<HashMap<u64, Arc<dyn Link>>>,
@@ -252,7 +240,6 @@ struct Conns {
     revoked: AtomicBool,
 }
 
-/// `runForward`: serves `ln` until `stop`, or the member or this node is revoked.
 async fn run_forward(
     fwd: Fwd,
     ln: TcpListener,

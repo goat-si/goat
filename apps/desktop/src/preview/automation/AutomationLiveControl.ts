@@ -1,12 +1,6 @@
-// Paired-person interactive browser takeover & input for Electron desktop agent tabs.
-//
-// Ported from GOAT 1:
-// - `apps/server/src/preview/ServerBrowserViewerInput.ts:10-49,106-124` (EDITABLE_AT_POINT_SCRIPT,
-//   editingCommand, releaseViewerInput)
-// - `apps/server/src/preview/ServerBrowserClipboard.ts:107-133` (dispatchViewerKey)
-// - `apps/server/src/preview/ServerBrowser.ts:2169-2280` (dispatchViewerInput)
-//
-// Structurally invoked ONLY from host `ScreenTabRequest::Human*` frames (never from MCP/agents).
+// Only host ScreenTabRequest::Human* frames may drive paired input.
+// GOAT 1 sources in apps/server/src/preview include ServerBrowserViewerInput.ts:10-49,106-124,
+// ServerBrowserClipboard.ts:107-133 and ServerBrowser.ts:2169-2280.
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
   refusal,
@@ -18,10 +12,6 @@ import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPort
 import { GuestInputRefusedError } from "./AutomationHeldInput.ts";
 import { canonicalLoopbackOrigin } from "./egressGuard.ts";
 
-/**
- * Editable-element hit-test at CSS coordinates `(x, y)` traversing open Shadow DOM roots
- * (GOAT 1 `apps/server/src/preview/ServerBrowserViewerInput.ts:10-25`).
- */
 export const EDITABLE_AT_POINT_SCRIPT = `(x, y) => {
   let element = document.elementFromPoint(x, y);
   while (element && element.shadowRoot) {
@@ -41,7 +31,6 @@ export const EDITABLE_AT_POINT_SCRIPT = `(x, y) => {
 
 const PROBE_WORLD_NAME = "goat2-live-probe";
 const MAX_TEXT_CHARS = 10_000;
-/** Thrown right before an input goes out when the remote person no longer controls the tab: nothing was sent. */
 const CONTROL_LOST: Error = new Error("The remote person no longer controls this tab.");
 
 export type LiveViewInputEventPayload =
@@ -86,9 +75,6 @@ export interface HumanInputResult {
   readonly editable?: boolean;
 }
 
-/**
- * Editing command mapping for Cmd/Ctrl shortcuts (GOAT 1 `ServerBrowserViewerInput.ts:30-49`).
- */
 export function editingCommand(key: string, modifiers: number): { readonly commands: ReadonlyArray<string> } | null {
   const modifier = modifiers & 0b0111;
   if (modifier !== 2 && modifier !== 4) return null;
@@ -110,12 +96,8 @@ export function editingCommand(key: string, modifiers: number): { readonly comma
   return command ? { commands: [command] } : null;
 }
 
-/**
- * Rejects dangerous host/window/DevTools shortcuts before dispatching to the browser tab.
- * Checks `key`, `code`, and `keyCode` so macOS Alt-composed glyphs (e.g. Cmd+Opt+I -> "ˆ") and
- * crafted `Unidentified` payloads cannot bypass the guard.
- * Modifier bits (GOAT 1 `serverBrowserStream.ts:206-209`): Alt=1, Ctrl=2, Meta=4, Shift=8.
- */
+// Check key, code and keyCode because macOS Option glyphs and Unidentified can hide shortcuts.
+// Modifier bits are Alt=1, Ctrl=2, Meta=4 and Shift=8.
 export function isForbiddenLiveKey(
   key: string,
   modifiers: number,
@@ -187,7 +169,6 @@ export interface AutomationLiveControlContext {
   readonly agentTabs: Map<string, LiveControlAgentTab>;
   readonly getSession: (runtimeTabId: string) => Promise<AutomationCdpSession | null>;
   readonly isDisposed: () => boolean;
-  /** A person acts on the tab from a paired device. */
   readonly onTouch?: (runtimeTabId: string) => void;
   readonly emitState: (runtimeTabId: string, tab: LiveControlAgentTab, state: DesktopPreviewTabState) => void;
   readonly validateNavigationUrl?: (url: string) => Promise<{ readonly normalized: string } | AutomationRefusal>;
@@ -283,11 +264,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
     return ctx.tabs.withRemotePointerInput ? ctx.tabs.withRemotePointerInput(tabId, send) : send();
   };
 
-  /**
-   * Sends a key or text the way the agent's own keys go: straight to the page of a <webview> the desktop does not
-   * focus, because root CDP keys would reach the embedding window. `dispatchDirectInput` answers false when CDP is the
-   * right way. When it refuses, nothing may be sent through CDP instead.
-   */
+  // Root CDP keys can reach the embedding window. Fall back to CDP only on false, never on refusal.
   const sendKeyInput = async (
     tabId: string,
     session: AutomationCdpSession,
@@ -561,7 +538,6 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         const resolved = resolveOwnedTab(ref);
         if ("kind" in resolved) return resolved;
         const { tab, state } = resolved;
-        // Never hijack a tab currently controlled by the local desktop user.
         if (state.controller === "human" || (tab.controller === "human" && tab.remoteHumanTakeover !== true)) {
           return refusal("user_in_control", "The person at the desktop has control of this tab.");
         }

@@ -47,7 +47,15 @@ fn is_absolute(text: &str) -> bool {
     crate::path_env::windows_absolute(text)
 }
 
-fn join(dir: &str, name: &str) -> String {
+/// Whether `text` names an absolute Windows folder or file, a UNC share written with forward slashes
+/// (`//server/share`) included. [resolve] itself follows only what [crate::path_env::windows_absolute]
+/// accepts.
+pub fn names_absolute_path(text: &str) -> bool {
+    is_absolute(text) || text.starts_with("//")
+}
+
+/// `name` below the Windows folder `dir`, with one separator between them.
+pub fn join_windows_path(dir: &str, name: &str) -> String {
     if dir.ends_with(is_separator) {
         format!("{dir}{name}")
     } else {
@@ -66,7 +74,7 @@ fn extension(path: &str) -> Option<String> {
 
 /// PATHEXT's well-formed entries (a dot and 1-8 letters or digits), upper-cased, once each; none
 /// left is Windows' default.
-fn path_extensions(pathext: Option<&str>) -> Vec<String> {
+pub fn path_extensions(pathext: Option<&str>) -> Vec<String> {
     let mut parsed: Vec<String> = Vec::new();
     for entry in pathext.unwrap_or_default().split(';') {
         let entry = entry.trim();
@@ -151,7 +159,7 @@ pub fn resolve(
         .map(|entry| entry.trim().to_owned())
         .chain(std_folders.iter().cloned())
         .filter(|folder| !folder.is_empty())
-        .any(|folder| (files.is_file)(Path::new(&join(&folder, &native))));
+        .any(|folder| (files.is_file)(Path::new(&join_windows_path(&folder, &native))));
     if std_starts_native {
         return None;
     }
@@ -181,7 +189,12 @@ fn shim_hits<'a>(
         .collect();
     absolute_folders(path)
         .into_iter()
-        .flat_map(move |dir| names.clone().into_iter().map(move |name| join(&dir, &name)))
+        .flat_map(move |dir| {
+            names
+                .clone()
+                .into_iter()
+                .map(move |name| join_windows_path(&dir, &name))
+        })
         .filter_map(move |hit| {
             if !(files.is_file)(Path::new(&hit)) {
                 return None;
@@ -255,7 +268,7 @@ fn windows_candidates(
             .into_iter()
             .chain(std_folders.into_iter().filter(|dir| is_absolute(dir)))
         {
-            let hit = PathBuf::from(join(&dir, &file));
+            let hit = PathBuf::from(join_windows_path(&dir, &file));
             if (files.is_file)(&hit) {
                 add(hit);
             }
@@ -274,7 +287,7 @@ fn follow_cmd_shim(shim: &str, path: Option<&str>, files: &Files<'_>) -> Option<
     let dir = &shim[..shim.rfind(is_separator)?];
     let body = (files.read)(Path::new(shim))?;
     let (target, runs_prog) = cmd_shim_target(&body)?;
-    let script = join(dir, &target);
+    let script = join_windows_path(dir, &target);
     if !(files.is_file)(Path::new(&script)) {
         return None;
     }
@@ -287,13 +300,13 @@ fn follow_cmd_shim(shim: &str, path: Option<&str>, files: &Files<'_>) -> Option<
     if !body.to_ascii_lowercase().contains("\"_prog=node\"") {
         return None;
     }
-    let beside = join(dir, "node.exe");
+    let beside = join_windows_path(dir, "node.exe");
     let node = if (files.is_file)(Path::new(&beside)) {
         beside
     } else {
         absolute_folders(path)
             .into_iter()
-            .map(|folder| join(&folder, "node.exe"))
+            .map(|folder| join_windows_path(&folder, "node.exe"))
             .find(|candidate| (files.is_file)(Path::new(candidate)))?
     };
     Some(ShimLaunch::Node {
@@ -349,7 +362,7 @@ pub fn resolve_on_host(
 }
 
 /// The first 64 KiB of a file, lossily decoded (a shim is a few hundred bytes).
-fn read_head(path: &Path) -> Option<String> {
+pub fn read_head(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut head = Vec::new();
     std::fs::File::open(path)
@@ -388,11 +401,11 @@ mod tests {
 
     fn acme_install() -> BTreeMap<String, String> {
         [
-            (join(NPM, "acme"), "#!/bin/sh\n".to_owned()),
-            (join(NPM, "acme.cmd"), NODE_SHIM.to_owned()),
-            (join(NPM, "acme.ps1"), String::new()),
+            (join_windows_path(NPM, "acme"), "#!/bin/sh\n".to_owned()),
+            (join_windows_path(NPM, "acme.cmd"), NODE_SHIM.to_owned()),
+            (join_windows_path(NPM, "acme.ps1"), String::new()),
             (
-                join(NPM, r"node_modules\@acme\agent-cli\dist\index.js"),
+                join_windows_path(NPM, r"node_modules\@acme\agent-cli\dist\index.js"),
                 String::new(),
             ),
             (
@@ -407,7 +420,10 @@ mod tests {
     fn node_launch(node: &str) -> Option<ShimLaunch> {
         Some(ShimLaunch::Node {
             node: PathBuf::from(node),
-            script: PathBuf::from(join(NPM, r"node_modules\@acme\agent-cli\dist\index.js")),
+            script: PathBuf::from(join_windows_path(
+                NPM,
+                r"node_modules\@acme\agent-cli\dist\index.js",
+            )),
         })
     }
 
@@ -424,10 +440,10 @@ mod tests {
         );
         // cmd-shim prefers a node.exe beside the shim.
         let mut beside = files.clone();
-        beside.insert(join(NPM, "node.exe"), String::new());
+        beside.insert(join_windows_path(NPM, "node.exe"), String::new());
         assert_eq!(
             run(&beside, "acme", PATH),
-            node_launch(&join(NPM, "node.exe"))
+            node_launch(&join_windows_path(NPM, "node.exe"))
         );
         // No Node anywhere: left to std.
         let mut no_node = files;
@@ -442,7 +458,7 @@ mod tests {
         let files = acme_install();
         let expected = node_launch(r"C:\Program Files\nodejs\node.exe");
         for program in ["acme.cmd", "acme.ps1", "acme", "ACME.CMD"] {
-            let program = join(NPM, program);
+            let program = join_windows_path(NPM, program);
             let lookup = |p: &Path| {
                 let key = p.to_str().unwrap();
                 files
@@ -469,17 +485,21 @@ mod tests {
             ("acme.ps1", "acme.ps1.exe"),
         ] {
             let mut native = files.clone();
-            native.insert(join(NPM, exe), String::new());
-            assert_eq!(run(&native, &join(NPM, program), PATH), None, "{program}");
+            native.insert(join_windows_path(NPM, exe), String::new());
+            assert_eq!(
+                run(&native, &join_windows_path(NPM, program), PATH),
+                None,
+                "{program}"
+            );
         }
     }
 
     #[test]
     fn a_shim_naming_a_native_binary_runs_it() {
         let files: BTreeMap<String, String> = [
-            (join(NPM, "claude.cmd"), EXE_SHIM.to_owned()),
+            (join_windows_path(NPM, "claude.cmd"), EXE_SHIM.to_owned()),
             (
-                join(
+                join_windows_path(
                     NPM,
                     r"node_modules\@anthropic-ai\claude-code\bin\claude.exe",
                 ),
@@ -489,7 +509,7 @@ mod tests {
         .into();
         assert_eq!(
             run(&files, "claude", PATH),
-            Some(ShimLaunch::Program(PathBuf::from(join(
+            Some(ShimLaunch::Program(PathBuf::from(join_windows_path(
                 NPM,
                 r"node_modules\@anthropic-ai\claude-code\bin\claude.exe"
             ))))
@@ -537,25 +557,28 @@ mod tests {
     fn what_is_not_an_npm_shim_is_left_to_std() {
         let mut files = acme_install();
         files.insert(
-            join(NPM, "acme.cmd"),
+            join_windows_path(NPM, "acme.cmd"),
             "@echo off\r\nnode %~dp0\\x.js %*\r\n".to_owned(),
         );
         assert_eq!(run(&files, "acme", PATH), None);
 
         let mut missing = acme_install();
-        missing.remove(&join(NPM, r"node_modules\@acme\agent-cli\dist\index.js"));
+        missing.remove(&join_windows_path(
+            NPM,
+            r"node_modules\@acme\agent-cli\dist\index.js",
+        ));
         assert_eq!(run(&missing, "acme", PATH), None);
 
         let mut escaping = acme_install();
         escaping.insert(
-            join(NPM, "acme.cmd"),
+            join_windows_path(NPM, "acme.cmd"),
             NODE_SHIM.replace(r"node_modules\@acme", r"..\..\evil"),
         );
         assert_eq!(run(&escaping, "acme", PATH), None);
 
         let mut sh = acme_install();
         sh.insert(
-            join(NPM, "acme.cmd"),
+            join_windows_path(NPM, "acme.cmd"),
             NODE_SHIM.replace("\"_prog=node\"", "\"_prog=sh\""),
         );
         assert_eq!(run(&sh, "acme", PATH), None);
@@ -573,7 +596,7 @@ mod tests {
         assert_eq!(program, PathBuf::from(r"C:\node\node.exe"));
         assert_eq!(
             lead,
-            [OsString::from(join(
+            [OsString::from(join_windows_path(
                 NPM,
                 r"node_modules\@acme\agent-cli\dist\index.js"
             ))]
@@ -604,23 +627,23 @@ mod tests {
             node_launch(r"C:\Program Files\nodejs\node.exe")
         );
         let mut lone = files.clone();
-        lone.remove(&join(NPM, "acme.cmd"));
+        lone.remove(&join_windows_path(NPM, "acme.cmd"));
         assert_eq!(resolve_with(&lone, ps1_first), None);
         // Only an upper-case `.CMD` beside it (a case-sensitive folder): that one is read.
         let mut upper = lone.clone();
-        upper.insert(join(NPM, "acme.CMD"), NODE_SHIM.to_owned());
+        upper.insert(join_windows_path(NPM, "acme.CMD"), NODE_SHIM.to_owned());
         assert_eq!(
             resolve_with(&upper, ps1_first),
             node_launch(r"C:\Program Files\nodejs\node.exe")
         );
         // Its full path reads the same `.CMD`.
         assert_eq!(
-            run(&upper, &join(NPM, "acme.ps1"), PATH),
+            run(&upper, &join_windows_path(NPM, "acme.ps1"), PATH),
             node_launch(r"C:\Program Files\nodejs\node.exe")
         );
         let mut other = files;
         other.insert(
-            join(NPM, "acme.cmd"),
+            join_windows_path(NPM, "acme.cmd"),
             "@echo off\r\nnode %~dp0\\x.js %*\r\n".to_owned(),
         );
         assert_eq!(resolve_with(&other, ps1_first), None);
@@ -653,7 +676,7 @@ mod tests {
             windows_candidates(Path::new(name), Some(&path), Some(ext), vec![], &files)
         };
         let native = PathBuf::from(r"C:\last\acme.exe");
-        let shim = PathBuf::from(join(NPM, "acme.cmd"));
+        let shim = PathBuf::from(join_windows_path(NPM, "acme.cmd"));
         assert_eq!(candidates("acme", ".EXE"), std::slice::from_ref(&native));
         assert_eq!(candidates("acme", ".PS1;.CMD"), [native, shim]);
         assert!(candidates(r"C:\first\acme", PATHEXT).is_empty());

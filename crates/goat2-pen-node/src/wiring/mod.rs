@@ -43,6 +43,7 @@
 mod clients;
 mod desks;
 mod dial;
+mod wake;
 
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -175,8 +176,11 @@ impl NodeLanes {
         let mut dopts = opts.discovery;
         if dopts.forget_relay_winner.is_none() {
             let winners = sx.winners().clone();
-            dopts.forget_relay_winner =
-                Some(Arc::new(move |node: &str| winners.note_winner(node, false)));
+            let dial_memory = sx.dial_memory().clone();
+            dopts.forget_relay_winner = Some(Arc::new(move |node: &str| {
+                winners.note_winner(node, false);
+                dial_memory.forget_peer(node);
+            }));
         }
         let discovery = DiscoveryLane::with_accept(dopts, queue);
         // Services need the opener before they are built, and the opener needs nothing but the shared state; the
@@ -397,8 +401,9 @@ impl Lane for Connect<'_> {
                 })
             }),
         )?;
-        // Subscribed here, before any lane task runs, so no record discovery signs at its start is missed.
+        // Subscribed here, before any lane task runs, so no record discovery signs at its start or wake is missed.
         let ups = self.shared.links.ups();
+        let wakes = self.shared.links.wakes();
         let events = core.bus().subscribe();
         let addrs = own_addrs(&core);
         // The daemon's own task keeps the shared state for as long as the daemon runs, so a caller that drops
@@ -406,7 +411,10 @@ impl Lane for Connect<'_> {
         let keep = Arc::clone(&self.shared);
         at.task(Box::new(move |core, stop| {
             Box::pin(async move {
-                push_loop(m, core, stop, ups, events, addrs).await;
+                tokio::join!(
+                    push_loop(m, Arc::clone(&core), stop.clone(), ups, events, addrs),
+                    wake::wake_loop(Arc::clone(&keep), core, stop, wakes),
+                );
                 drop(keep);
             })
         }));
@@ -415,7 +423,8 @@ impl Lane for Connect<'_> {
 }
 
 /// Pushes the mesh to every member each time a current uplink comes up and after this node signed a new addrs record;
-/// pushes still running when the daemon stops end with it (Go's `d.spawn` under `runCtx`).
+/// at most one push wave runs at a time, with any triggers arriving mid-wave coalesced into a single follow-up wave.
+/// Any wave still running when the daemon stops ends with it (Go's `d.spawn` under `runCtx`).
 async fn push_loop(
     m: Arc<Membership>,
     core: Arc<Core>,
@@ -425,11 +434,19 @@ async fn push_loop(
     (mut mesh, mut addrs_n): (String, u64),
 ) {
     let mut pushes = JoinSet::new();
-    let push = |pushes: &mut JoinSet<()>| {
+    let mut dirty = false;
+    let spawn_wave = |pushes: &mut JoinSet<()>| {
         let m = Arc::clone(&m);
         pushes.spawn(async move {
             m.push_all().await;
         });
+    };
+    let trigger = |pushes: &mut JoinSet<()>, dirty: &mut bool| {
+        if pushes.is_empty() {
+            spawn_wave(pushes);
+        } else {
+            *dirty = true;
+        }
     };
     loop {
         tokio::select! {
@@ -437,7 +454,7 @@ async fn push_loop(
                 if r.is_err() {
                     break;
                 }
-                push(&mut pushes);
+                trigger(&mut pushes, &mut dirty);
             }
             e = events.recv() => match e {
                 Ok(Event::ViewChanged { .. }) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -449,13 +466,18 @@ async fn push_loop(
                     }
                     if n > addrs_n {
                         addrs_n = n;
-                        push(&mut pushes);
+                        trigger(&mut pushes, &mut dirty);
                     }
                 }
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             },
-            Some(_) = pushes.join_next(), if !pushes.is_empty() => {}
+            Some(_) = pushes.join_next(), if !pushes.is_empty() => {
+                if dirty {
+                    dirty = false;
+                    spawn_wave(&mut pushes);
+                }
+            }
             _ = stop.stopped() => break,
         }
     }

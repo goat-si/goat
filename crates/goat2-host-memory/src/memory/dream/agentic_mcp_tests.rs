@@ -2,7 +2,8 @@ use super::*;
 use crate::memory::dream::AgenticDreamBounds;
 use goat2_contracts::{ApprovalOption, ProviderRequestKind, RequestId, TurnItem, TurnItemStatus};
 
-fn test_turn_item(id: &str, body: TurnItemBody) -> TurnItem {
+fn approval_item(id: &str, kind: ProviderRequestKind, prompt: &str) -> TurnItem {
+    let options = (kind == ProviderRequestKind::Permission).then(Vec::<ApprovalOption>::new);
     TurnItem {
         id: goat2_contracts::ItemId::new(id),
         thread_id: ThreadId::new("dream-test"),
@@ -17,106 +18,61 @@ fn test_turn_item(id: &str, body: TurnItemBody) -> TurnItem {
         started_at: None,
         completed_at: None,
         updated_at: "2026-12-12T00:00:00Z".to_owned(),
-        body,
+        body: TurnItemBody::ApprovalRequest {
+            request_id: RequestId::new("r1"),
+            request_kind: kind,
+            prompt: Some(prompt.to_owned()),
+            reason: None,
+            options,
+            exact: false,
+        },
     }
 }
 
 #[test]
 fn permission_firewall_accepts_only_four_memory_mcp_tools() {
-    let perm_item = |prompt: &str| {
-        test_turn_item(
-            "i1",
-            TurnItemBody::ApprovalRequest {
-                request_id: RequestId::new("r1"),
-                request_kind: ProviderRequestKind::Permission,
-                prompt: Some(prompt.to_owned()),
-                reason: None,
-                options: Some(Vec::<ApprovalOption>::new()),
-                exact: false,
-            },
-        )
-    };
-    for forbidden in ["memory_delete", "memory_patch"] {
-        assert!(!is_allowed_dream_permission_request(
-            &RequestKind::Approval,
-            forbidden,
-            Some(&perm_item(forbidden))
-        ));
-    }
-    let cmd_item = test_turn_item(
-        "i2",
-        TurnItemBody::ApprovalRequest {
-            request_id: RequestId::new("r2"),
-            request_kind: ProviderRequestKind::Command,
-            prompt: Some("memory_read".to_owned()),
-            reason: None,
-            options: None,
-            exact: false,
-        },
-    );
+    let perm = |p: &str| approval_item("i1", ProviderRequestKind::Permission, p);
+    let cmd = |p: &str| approval_item("i2", ProviderRequestKind::Command, p);
 
-    assert!(is_allowed_dream_permission_request(
-        &RequestKind::Approval,
+    for tool in [
         "mcp__goat__memory_read",
-        Some(&perm_item("mcp__goat__memory_read"))
-    ));
-    assert!(is_allowed_dream_permission_request(
-        &RequestKind::Approval,
         "goat:memory_edit",
-        Some(&perm_item("goat:memory_edit"))
-    ));
-    assert!(!is_allowed_dream_permission_request(
-        &RequestKind::Approval,
-        "memory_edit: entities/goat.md",
-        Some(&perm_item("memory_edit: entities/goat.md"))
-    ));
-    assert!(!is_allowed_dream_permission_request(
-        &RequestKind::Approval,
-        "bash: rm -rf /",
-        Some(&cmd_item)
-    ));
-    assert!(!is_allowed_dream_permission_request(
-        &RequestKind::Approval,
-        "mcp__goat__goat_call: terminal.write",
-        Some(&perm_item("mcp__goat__goat_call"))
-    ));
+        "memory_edit",
+        "mcp:goat:memory_search",
+        "goat: memory_list",
+    ] {
+        assert!(
+            is_allowed_dream_permission_request(&RequestKind::Approval, tool, Some(&perm(tool))),
+            "allowed tool rejected: {tool}"
+        );
+    }
+    for (summary, item) in [
+        ("memory_delete", Some(perm("memory_delete"))),
+        ("memory_patch", Some(perm("memory_patch"))),
+        (
+            "memory_edit: entities/goat.md",
+            Some(perm("memory_edit: entities/goat.md")),
+        ),
+        ("bash: rm -rf /", Some(cmd("memory_read"))),
+        (
+            "mcp__goat__goat_call: terminal.write",
+            Some(perm("mcp__goat__goat_call")),
+        ),
+        // Command requests are NEVER allowed even if their prompt mimics a memory tool name.
+        (
+            "mcp__goat__memory_read",
+            Some(cmd("mcp__goat__memory_read")),
+        ),
+    ] {
+        assert!(
+            !is_allowed_dream_permission_request(&RequestKind::Approval, summary, item.as_ref()),
+            "forbidden request allowed: {summary}"
+        );
+    }
     assert!(!is_allowed_dream_permission_request(
         &RequestKind::Question,
         "memory_read",
         None
-    ));
-    // Bare tool names and extra provider-prefixed forms are allowed on Permission / McpElicitation.
-    assert!(is_allowed_dream_permission_request(
-        &RequestKind::Approval,
-        "memory_edit",
-        Some(&perm_item("memory_edit"))
-    ));
-    assert!(is_allowed_dream_permission_request(
-        &RequestKind::Approval,
-        "mcp:goat:memory_search",
-        Some(&perm_item("mcp:goat:memory_search"))
-    ));
-    assert!(is_allowed_dream_permission_request(
-        &RequestKind::Approval,
-        "goat: memory_list",
-        Some(&perm_item("goat: memory_list"))
-    ));
-    // Command requests are NEVER allowed even if their prompt mimics a memory tool name.
-    let cmd_spoof = test_turn_item(
-        "i3",
-        TurnItemBody::ApprovalRequest {
-            request_id: RequestId::new("r3"),
-            request_kind: ProviderRequestKind::Command,
-            prompt: Some("mcp__goat__memory_read".to_owned()),
-            reason: None,
-            options: None,
-            exact: false,
-        },
-    );
-    assert!(!is_allowed_dream_permission_request(
-        &RequestKind::Approval,
-        "mcp__goat__memory_read",
-        Some(&cmd_spoof)
     ));
 }
 
@@ -143,40 +99,35 @@ async fn ephemeral_mcp_server_enforces_bearer_auth_and_exposes_four_memory_tools
         .await
         .unwrap();
     let client = reqwest::Client::new();
+    let post = |auth: Option<&str>, body: Value| {
+        let mut req = client
+            .post(&handle.endpoint.url)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(body.to_string());
+        if let Some(tok) = auth {
+            req = req.header("authorization", format!("Bearer {tok}"));
+        }
+        req.send()
+    };
 
-    let unauth = client
-        .post(&handle.endpoint.url)
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .body(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}).to_string())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    let list_body = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+    assert_eq!(
+        post(None, list_body.clone()).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post(Some("wrong-token"), list_body).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
 
-    let wrong_auth = client
-        .post(&handle.endpoint.url)
-        .header("authorization", "Bearer wrong-token")
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .body(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}).to_string())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(wrong_auth.status(), StatusCode::UNAUTHORIZED);
-
-    let list_resp = client
-        .post(&handle.endpoint.url)
-        .header(
-            "authorization",
-            format!("Bearer {}", handle.endpoint.bearer_token),
-        )
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .body(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}).to_string())
-        .send()
-        .await
-        .unwrap();
+    let tok = handle.endpoint.bearer_token.as_str();
+    let list_resp = post(
+        Some(tok),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+    )
+    .await
+    .unwrap();
     assert_eq!(list_resp.status(), StatusCode::OK);
     let list_json: Value = list_resp.json().await.unwrap();
     let tool_names: Vec<&str> = list_json["result"]["tools"]
@@ -190,33 +141,18 @@ async fn ephemeral_mcp_server_enforces_bearer_auth_and_exposes_four_memory_tools
         vec!["memory_list", "memory_read", "memory_search", "memory_edit"]
     );
 
-    let edit_resp = client
-        .post(&handle.endpoint.url)
-        .header(
-            "authorization",
-            format!("Bearer {}", handle.endpoint.bearer_token),
-        )
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .body(
-            json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "memory_edit",
-                    "arguments": {
-                        "path": "entities/goat.md",
-                        "content": "# GOAT\n\n## Current\n- Uses Rust.\n- [2026-12-12] Uses pnpm for web.\n\n## History\n- [2026-11-01] Started.\n",
-                        "summary": "Added pnpm fact"
-                    }
-                }
-            })
-            .to_string(),
-        )
-        .send()
-        .await
-        .unwrap();
+    let edit_body = json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {
+            "name": "memory_edit",
+            "arguments": {
+                "path": "entities/goat.md",
+                "content": "# GOAT\n\n## Current\n- Uses Rust.\n- [2026-12-12] Uses pnpm for web.\n\n## History\n- [2026-11-01] Started.\n",
+                "summary": "Added pnpm fact"
+            }
+        }
+    });
+    let edit_resp = post(Some(tok), edit_body).await.unwrap();
     assert_eq!(edit_resp.status(), StatusCode::OK);
     let edit_json: Value = edit_resp.json().await.unwrap();
     assert_ne!(edit_json["result"]["isError"], json!(true), "{edit_json}");
@@ -225,6 +161,6 @@ async fn ephemeral_mcp_server_enforces_bearer_auth_and_exposes_four_memory_tools
     let edit = staged
         .iter()
         .find(|e| e.path == "entities/goat.md")
-        .expect("entities/goat.md must be staged");
+        .expect("staged");
     assert!(edit.new_content.contains("Uses pnpm for web"));
 }

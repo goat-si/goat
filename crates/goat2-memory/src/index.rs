@@ -18,6 +18,7 @@ const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
 const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
 const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
 const INDEX_MAINTENANCE_WRITE_INTERVAL: u64 = 128;
+const INDEX_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 
 /// One document indexed into `.index/fts.sqlite`.
 #[derive(Debug, Clone)]
@@ -182,7 +183,8 @@ impl MemoryIndex {
             return Ok(());
         };
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM docs_fts WHERE path = ?1", params![doc.path])?;
+        tx.prepare_cached("DELETE FROM docs_fts WHERE path = ?1")?
+            .execute(params![doc.path])?;
         put_doc(&tx, doc)?;
         put_terms(&tx, doc)?;
         tx.commit()?;
@@ -197,8 +199,10 @@ impl MemoryIndex {
             return Ok(());
         };
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM docs WHERE path = ?1", params![path])?;
-        tx.execute("DELETE FROM docs_fts WHERE path = ?1", params![path])?;
+        tx.prepare_cached("DELETE FROM docs WHERE path = ?1")?
+            .execute(params![path])?;
+        tx.prepare_cached("DELETE FROM docs_fts WHERE path = ?1")?
+            .execute(params![path])?;
         tx.commit()?;
         self.record_write();
         Ok(())
@@ -208,7 +212,11 @@ impl MemoryIndex {
     /// Never fails callers on busy/locked states.
     pub fn maintain(&mut self, truncate: bool) {
         if let Some(conn) = &self.conn {
-            maintain_sqlite(conn, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+            crate::sqlite_maintain::maintain_sqlite(
+                conn,
+                SQLITE_INCREMENTAL_VACUUM_PAGES,
+                truncate,
+            );
             self.writes_since_maintenance = 0;
         }
     }
@@ -323,7 +331,7 @@ impl MemoryIndex {
             ));
         };
 
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT d.path, d.kind, d.revision, d.updated_at, d.content, bm25(docs_fts) AS rank
              FROM docs_fts
              JOIN docs AS d ON d.path = docs_fts.path
@@ -398,35 +406,6 @@ fn stored_state(conn: &Connection) -> Result<(MemoryIndexState, Option<String>),
     Ok((state, get_meta(conn, "error")?))
 }
 
-fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
-    // PRAGMA incremental_vacuum(N) yields one row per freed page; step through all rows so
-    // up to N pages are reclaimed rather than stopping after 1 page.
-    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
-        && let Ok(mut rows) = stmt.query([])
-    {
-        while let Ok(Some(_)) = rows.next() {}
-    }
-    let passive: rusqlite::Result<(i64, i64, i64)> =
-        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        });
-    let can_truncate = match passive {
-        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
-        Err(_) => false,
-    };
-    if can_truncate {
-        let _ = conn.busy_timeout(Duration::ZERO);
-        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        });
-        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
-    }
-}
-
 fn open_and_init(root: &Path, db_path: &Path) -> Result<Connection, MemoryError> {
     let conn = Connection::open(db_path)?;
     conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
@@ -434,12 +413,14 @@ fn open_and_init(root: &Path, db_path: &Path) -> Result<Connection, MemoryError>
     configure_auto_vacuum(&conn)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
+    conn.pragma_update(None, "journal_size_limit", INDEX_JOURNAL_SIZE_LIMIT_BYTES)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
     // Sorts and temporary b-trees for ranked queries stay in memory instead of temp files. No
     // memory map: the file can be removed or replaced from outside, and refresh_health must be
     // able to report that instead of the host taking a SIGBUS.
     conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "mmap_size", 0)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS index_meta (
             key TEXT PRIMARY KEY,
@@ -505,21 +486,18 @@ pub(crate) fn truncate_wal_checked(conn: &Connection, db: &str) -> Result<(), Me
 
 fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>, MemoryError> {
     let val = conn
-        .query_row(
-            "SELECT value FROM index_meta WHERE key = ?1",
-            params![key],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT value FROM index_meta WHERE key = ?1")?
+        .query_row(params![key], |r| r.get(0))
         .optional()?;
     Ok(val)
 }
 
 fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<(), MemoryError> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO index_meta (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![key, value],
-    )?;
+    )?
+    .execute(params![key, value])?;
     Ok(())
 }
 

@@ -1,6 +1,13 @@
 use goat2_contracts::{BotProfile, ClientFrame, codegen};
 use serde_json::{Value, json};
 
+static CLIENT_SCHEMA: std::sync::LazyLock<jsonschema::Validator> = std::sync::LazyLock::new(|| {
+    jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&codegen::schema_value::<ClientFrame>())
+        .unwrap()
+});
+
 fn lifecycle_frames() -> Vec<Value> {
     vec![
         json!({"type": "archive_bot", "reqId": "r-1", "clientRequestId": "c-1", "botId": "bot-1"}),
@@ -11,14 +18,8 @@ fn lifecycle_frames() -> Vec<Value> {
 
 #[test]
 fn bot_lifecycle_frames_round_trip_and_extract_client_request_id() {
-    let schema = codegen::schema_value::<ClientFrame>();
-    let validator = jsonschema::options()
-        .with_draft(jsonschema::Draft::Draft202012)
-        .build(&schema)
-        .expect("compile ClientFrame schema");
-
     for input in lifecycle_frames() {
-        assert!(validator.is_valid(&input), "schema rejected {input}");
+        assert!(CLIENT_SCHEMA.is_valid(&input), "schema rejected {input}");
         let parsed: ClientFrame = serde_json::from_value(input.clone()).expect("decode frame");
         assert_eq!(
             parsed.client_request_id(),
@@ -32,12 +33,6 @@ fn bot_lifecycle_frames_round_trip_and_extract_client_request_id() {
 
 #[test]
 fn bot_lifecycle_frames_are_closed_and_do_not_echo_unknown_fields() {
-    let schema = codegen::schema_value::<ClientFrame>();
-    let validator = jsonschema::options()
-        .with_draft(jsonschema::Draft::Draft202012)
-        .build(&schema)
-        .expect("compile ClientFrame schema");
-
     for mut frame in lifecycle_frames() {
         frame["extraField"] = json!("PRIVATE_SENTINEL_VALUE");
         let err = serde_json::from_value::<ClientFrame>(frame.clone())
@@ -45,18 +40,15 @@ fn bot_lifecycle_frames_are_closed_and_do_not_echo_unknown_fields() {
             .to_string();
         assert_eq!(err, "invalid client frame");
         assert!(!err.contains("PRIVATE_SENTINEL_VALUE"));
-        assert!(!validator.is_valid(&frame), "schema accepted extra field");
+        assert!(
+            !CLIENT_SCHEMA.is_valid(&frame),
+            "schema accepted extra field"
+        );
     }
 }
 
 #[test]
 fn bot_lifecycle_frames_reject_empty_and_overlong_request_ids() {
-    let schema = codegen::schema_value::<ClientFrame>();
-    let validator = jsonschema::options()
-        .with_draft(jsonschema::Draft::Draft202012)
-        .build(&schema)
-        .expect("compile ClientFrame schema");
-
     let overlong = "a".repeat(257);
     for frame in lifecycle_frames() {
         for field in ["reqId", "clientRequestId"] {
@@ -68,7 +60,7 @@ fn bot_lifecycle_frames_reject_empty_and_overlong_request_ids() {
                     "serde accepted invalid {field} on {frame}"
                 );
                 assert!(
-                    !validator.is_valid(&invalid),
+                    !CLIENT_SCHEMA.is_valid(&invalid),
                     "schema accepted invalid {field} on {frame}"
                 );
             }
@@ -115,101 +107,9 @@ fn bot_profile_archived_at_is_optional_and_backward_compatible() {
     );
 }
 
-#[test]
-fn generated_typescript_includes_bot_lifecycle_contracts() {
-    let files = codegen::render_typescript().expect("render typescript");
-    let bot_ts = &files["packages/contracts-rs/src/generated/BotProfile.ts"];
-    assert!(
-        bot_ts.contains("archivedAt?: string"),
-        "BotProfile.ts missing optional archivedAt: {bot_ts}"
-    );
-    let client_ts = &files["packages/contracts-rs/src/generated/ClientFrame.ts"];
-    for tag in ["\"archive_bot\"", "\"restore_bot\"", "\"delete_bot\""] {
-        assert!(client_ts.contains(tag), "ClientFrame.ts missing {tag}");
-    }
-}
-
-#[test]
-fn bot_chat_tabs_max_headroom_stays_well_under_host_frame_budget() {
-    use goat2_contracts::{
-        BOT_CHAT_TABS_MAX, BotChatTab, BotFace, BotId, BotRole, ModelSelection, ProviderInstanceId,
-        ThreadId, limits,
-    };
-
-    assert_eq!(BOT_CHAT_TABS_MAX, 512);
-    let tabs: Vec<BotChatTab> = (0..BOT_CHAT_TABS_MAX)
-        .map(|i| BotChatTab {
-            thread_id: ThreadId::new(format!("thr_{i:032x}")),
-            closed_at: Some("2026-12-20T07:00:00.000Z".into()),
-        })
-        .collect();
-    let profile = BotProfile {
-        default_work_machine_id: None,
-        fast_routing: None,
-        cache_policy: None,
-        runtime_mode: None,
-        bot_id: BotId::new("goat"),
-        name: "GOAT".into(),
-        purpose: "p".repeat(4000),
-        face: BotFace {
-            shape: "circle".into(),
-            color: "#225588".into(),
-            goat: true,
-            image_url: None,
-            image_crop: None,
-        },
-        role: BotRole::Main,
-        session_thread_id: ThreadId::new("thr_main_000000000000000000000000"),
-        default_model_selection: ModelSelection {
-            instance_id: ProviderInstanceId::new("codex"),
-            model: "gpt-5".into(),
-            options: None,
-        },
-        instructions: Some("i".repeat(limits::BOT_INSTRUCTIONS_MAX_CHARS)),
-        archived_at: None,
-        exclude_shared_memory: false,
-        capabilities: None,
-        trust_origin: Default::default(),
-        tools: None,
-        connectors: None,
-        approved_fallbacks: Vec::new(),
-        final_confirm: false,
-        chat_tabs: tabs,
-    };
-    let bytes = serde_json::to_vec(&profile).unwrap();
-    assert!(
-        bytes.len() < 128 * 1024,
-        "maximal BotProfile with {BOT_CHAT_TABS_MAX} closed tabs serialized to {} bytes",
-        bytes.len()
-    );
-    assert!(bytes.len() * 64 < limits::HOST_FRAME_MAX_BYTES);
-    let roundtripped: BotProfile = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(roundtripped, profile);
-}
-
-#[test]
-fn closed_at_ordering_handles_rfc3339_precision_and_timezone_offsets() {
-    use goat2_contracts::{
-        BotChatTab, BotFace, BotId, BotRole, ModelSelection, ProviderInstanceId, ThreadId,
-        bot::closed_at_order_key,
-    };
-
-    // Fractional precision: .500Z is AFTER seconds-only Z (whereas ASCII '.' < 'Z' fails).
-    assert!(
-        closed_at_order_key("2026-12-20T01:00:00Z")
-            < closed_at_order_key("2026-12-20T01:00:00.500Z")
-    );
-    assert_eq!(
-        closed_at_order_key("2026-12-20T01:00:00Z"),
-        closed_at_order_key("2026-12-20T01:00:00.000Z")
-    );
-    // Timezone offset: 09:00+09:00 is 00:00Z, BEFORE 01:00Z.
-    assert!(
-        closed_at_order_key("2026-12-20T09:00:00+09:00")
-            < closed_at_order_key("2026-12-20T01:00:00Z")
-    );
-
-    let profile = BotProfile {
+fn main_bot() -> BotProfile {
+    use goat2_contracts::{BotFace, BotId, BotRole, ModelSelection, ProviderInstanceId, ThreadId};
+    BotProfile {
         default_work_machine_id: None,
         fast_routing: None,
         cache_policy: None,
@@ -240,6 +140,59 @@ fn closed_at_ordering_handles_rfc3339_precision_and_timezone_offsets() {
         connectors: None,
         approved_fallbacks: Vec::new(),
         final_confirm: false,
+        chat_tabs: Vec::new(),
+    }
+}
+
+#[test]
+fn bot_chat_tabs_max_headroom_stays_well_under_host_frame_budget() {
+    use goat2_contracts::{BOT_CHAT_TABS_MAX, BotChatTab, ThreadId, limits};
+
+    assert_eq!(BOT_CHAT_TABS_MAX, 512);
+    let tabs: Vec<BotChatTab> = (0..BOT_CHAT_TABS_MAX)
+        .map(|i| BotChatTab {
+            thread_id: ThreadId::new(format!("thr_{i:032x}")),
+            closed_at: Some("2026-12-20T07:00:00.000Z".into()),
+        })
+        .collect();
+    let profile = BotProfile {
+        purpose: "p".repeat(4000),
+        session_thread_id: ThreadId::new("thr_main_000000000000000000000000"),
+        instructions: Some("i".repeat(limits::BOT_INSTRUCTIONS_MAX_CHARS)),
+        chat_tabs: tabs,
+        ..main_bot()
+    };
+    let bytes = serde_json::to_vec(&profile).unwrap();
+    assert!(
+        bytes.len() < 128 * 1024,
+        "maximal BotProfile with {BOT_CHAT_TABS_MAX} closed tabs serialized to {} bytes",
+        bytes.len()
+    );
+    assert!(bytes.len() * 64 < limits::HOST_FRAME_MAX_BYTES);
+    let roundtripped: BotProfile = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(roundtripped, profile);
+}
+
+#[test]
+fn closed_at_ordering_handles_rfc3339_precision_and_timezone_offsets() {
+    use goat2_contracts::{BotChatTab, ThreadId, bot::closed_at_order_key};
+
+    // Fractional precision: .500Z is AFTER seconds-only Z (whereas ASCII '.' < 'Z' fails).
+    assert!(
+        closed_at_order_key("2026-12-20T01:00:00Z")
+            < closed_at_order_key("2026-12-20T01:00:00.500Z")
+    );
+    assert_eq!(
+        closed_at_order_key("2026-12-20T01:00:00Z"),
+        closed_at_order_key("2026-12-20T01:00:00.000Z")
+    );
+    // Timezone offset: 09:00+09:00 is 00:00Z, BEFORE 01:00Z.
+    assert!(
+        closed_at_order_key("2026-12-20T09:00:00+09:00")
+            < closed_at_order_key("2026-12-20T01:00:00Z")
+    );
+
+    let profile = BotProfile {
         chat_tabs: vec![
             BotChatTab {
                 thread_id: ThreadId::new("t-offset-early"),
@@ -254,6 +207,7 @@ fn closed_at_ordering_handles_rfc3339_precision_and_timezone_offsets() {
                 closed_at: Some("2026-12-20T01:00:00Z".into()), // 01:00:00Z
             },
         ],
+        ..main_bot()
     };
     assert_eq!(
         profile.last_closed_chat(),

@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::screen::phone_port::{
     AllowAllPhonePolicy, AppLimits, Effect, Goat2PhoneEngine, PhoneBinding, PhoneCallCtx,
-    PhoneEngine, PhoneMethod,
+    PhoneEngine, PhoneError, PhoneMethod, PhoneReply,
 };
 
 const DEVICE: &str = "mock-ios-01";
@@ -76,21 +76,28 @@ fn wait_auth_is_a_wired_effecting_method() {
     assert!(PhoneMethod::PhoneWaitAuth.is_effecting());
 }
 
+fn spawn_wait_auth(
+    engine: &Arc<Goat2PhoneEngine>,
+    epoch: u64,
+    reason: &'static str,
+    timeout_ms: u64,
+) -> tokio::task::JoinHandle<Result<PhoneReply, PhoneError>> {
+    let engine = Arc::clone(engine);
+    tokio::spawn(async move {
+        engine
+            .call(
+                ctx(epoch, Duration::from_secs(60)),
+                PhoneMethod::PhoneWaitAuth,
+                json!({ "reason": reason, "timeoutMs": timeout_ms }),
+            )
+            .await
+    })
+}
+
 #[tokio::test(start_paused = true)]
 async fn resumes_only_after_the_phone_goes_from_locked_to_unlocked() {
     let (engine, adapter, driver, epoch) = setup(true).await;
-    let call = {
-        let engine = Arc::clone(&engine);
-        tokio::spawn(async move {
-            engine
-                .call(
-                    ctx(epoch, Duration::from_secs(60)),
-                    PhoneMethod::PhoneWaitAuth,
-                    json!({ "reason": "Unlock with Face ID", "timeoutMs": 30_000 }),
-                )
-                .await
-        })
-    };
+    let call = spawn_wait_auth(&engine, epoch, "Unlock with Face ID", 30_000);
     // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(!call.is_finished(), "still locked: the handoff stays open");
@@ -163,18 +170,7 @@ async fn a_cancelled_call_withdraws_its_handoff() {
     let board = engine
         .wait_auths()
         .expect("the production engine publishes its handoffs");
-    let call = {
-        let engine = Arc::clone(&engine);
-        tokio::spawn(async move {
-            engine
-                .call(
-                    ctx(epoch, Duration::from_secs(60)),
-                    PhoneMethod::PhoneWaitAuth,
-                    json!({ "reason": "Unlock", "timeoutMs": 30_000 }),
-                )
-                .await
-        })
-    };
+    let call = spawn_wait_auth(&engine, epoch, "Unlock", 30_000);
     // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(adapter.pending_wait_auth(DEVICE).await.unwrap().is_some());
@@ -201,18 +197,7 @@ async fn an_open_handoff_is_published_until_it_ends() {
         .wait_auths()
         .expect("the production engine publishes its handoffs");
     assert!(board.borrow().is_empty());
-    let call = {
-        let engine = Arc::clone(&engine);
-        tokio::spawn(async move {
-            engine
-                .call(
-                    ctx(epoch, Duration::from_secs(60)),
-                    PhoneMethod::PhoneWaitAuth,
-                    json!({ "reason": "Unlock with Face ID", "timeoutMs": 30_000 }),
-                )
-                .await
-        })
-    };
+    let call = spawn_wait_auth(&engine, epoch, "Unlock with Face ID", 30_000);
     // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
     tokio::time::sleep(Duration::from_secs(1)).await;
     let open = board.borrow().clone();
@@ -345,18 +330,7 @@ async fn a_dismissed_password_field_on_an_unlocked_phone_is_not_an_authenticatio
         is_secure: true,
     };
     driver.set_custom_elements(Some(vec![field]));
-    let call = {
-        let engine = Arc::clone(&engine);
-        tokio::spawn(async move {
-            engine
-                .call(
-                    ctx(epoch, Duration::from_secs(60)),
-                    PhoneMethod::PhoneWaitAuth,
-                    json!({ "reason": "Enter your password", "timeoutMs": 4_000 }),
-                )
-                .await
-        })
-    };
+    let call = spawn_wait_auth(&engine, epoch, "Enter your password", 4_000);
     // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
     tokio::time::sleep(Duration::from_secs(1)).await;
     driver.set_custom_elements(None);

@@ -1,5 +1,5 @@
 use super::*;
-use goat2_contracts::{ProviderFailureClass, ProviderRequestKind};
+use goat2_contracts::{ContentStreamKind, ProviderFailureClass, ProviderRequestKind};
 use goat2_engine_api::TurnOutcome;
 use serde_json::json;
 
@@ -520,5 +520,61 @@ fn pi_usage_limit_auto_retry_emits_usage_limited_event() {
             } if turn == "turn-ul" && message == "Pi usage limit reached."
         )),
         "expected UsageLimited from Pi auto_retry_start: {events:?}"
+    );
+}
+
+/// A session without a secret of its own still hides what the shared rules know and the instance's
+/// private home. A key split over two deltas can pass while it streams, as with Muse and OpenCode:
+/// the finished item, which is what is stored, never holds it.
+#[test]
+fn a_session_without_secrets_is_still_redacted() {
+    let home = std::env::temp_dir().join("goat2-pi-private-home");
+    let key = "ghp_1234567890abcdefghij1234567890abcdef";
+    let mut t = Translator::new(ThreadId::from("test"), "session".into(), "pi", "pi".into())
+        .with_redaction(EngineRedaction::from_server_password(None, Some(&home)));
+    let home = home.to_string_lossy().into_owned();
+    let (first, second) = key.split_at(9);
+    let whole = format!("use {key} in {home}/auth.json");
+    let mut events = Vec::new();
+    for (kind, field, text) in [
+        ("text_delta", "delta", format!("use {first}")),
+        (
+            "text_delta",
+            "delta",
+            format!("{second} in {home}/auth.json"),
+        ),
+        ("text_end", "content", whole),
+    ] {
+        let mut update = json!({"type":kind,"contentIndex":0});
+        update[field] = json!(text);
+        events.extend(t.translate(
+            &json!({"type":"message_update","assistantMessageEvent":update}),
+            "turn",
+        ));
+    }
+    events.extend(t.translate(
+        &json!({"type":"tool_execution_start","toolCallId":"b","toolName":"bash","args":{"command":format!("curl -H {key} {home}/x")}}),
+        "turn",
+    ));
+    events.extend(t.translate(
+        &json!({"type":"tool_execution_end","toolCallId":"b","isError":false,"result":{"content":[{"type":"text","text":format!("{key} {home}")}]}}),
+        "turn",
+    ));
+    let settled = |event: &&EngineEvent| !matches!(event, EngineEvent::TextDelta { .. });
+    let shown = format!("{:?}", events.iter().filter(settled).collect::<Vec<_>>());
+    assert!(shown.contains("curl -H"), "{shown}");
+    assert!(!shown.contains(key), "{shown}");
+    assert!(!format!("{events:?}").contains(&home), "{events:?}");
+    assert!(shown.contains("<instance home>"), "{shown}");
+
+    // Nothing at all to match exactly: the shared rules still run, on a live delta too.
+    let bare = run(&[
+        json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":format!("use {key}")}}),
+        json!({"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":format!("use {key}")}}),
+    ]);
+    let bare = format!("{bare:?}");
+    assert!(
+        bare.contains("use [REDACTED]") && !bare.contains(key),
+        "{bare}"
     );
 }

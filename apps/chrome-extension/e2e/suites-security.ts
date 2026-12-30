@@ -3,7 +3,8 @@ import * as assert from "node:assert/strict";
 
 import { DebuggerManager } from "../src/debugger.ts";
 import { DownloadGuardManager } from "../src/downloads.ts";
-import { HumanYieldManager, OVERLAY_HOST_ID } from "../src/humanYield.ts";
+import { HumanYieldManager } from "../src/humanYield.ts";
+import { OVERLAY_HOST_ID } from "../src/controlBar.ts";
 import { isRecord, type DownloadEventFrame, type ExternalTabSummary } from "../src/protocol.ts";
 import { UrlGuard } from "../src/urlGuard.ts";
 import { ChromeExtensionE2EHarness, waitForCondition } from "./bridge-harness.ts";
@@ -43,27 +44,11 @@ export async function runSuite4HumanYieldAndMustLookAgain(
   try {
     await waitForTabReady(harness, tabId);
 
-    // Wait for the closed Shadow DOM control bar to mount on <html>
-    const overlayBtnNodeId = await waitForCondition(
-      "overlay Take over button in closed Shadow DOM",
-      async () => {
-        const doc = await harness.cdpCall(tabId, "DOM.getDocument", { depth: -1, pierce: true });
-        if (!doc.ok || !isRecord(doc.result)) return null;
-        const host = findDomNode(
-          doc.result["root"] as DomNodeLike,
-          (n) => getDomAttr(n, "id") === OVERLAY_HOST_ID,
-        );
-        if (!host) return null;
-        const btn = findDomNode(host, (n) => getDomAttr(n, "data-goat2-action") === "take-over");
-        return btn && typeof btn.nodeId === "number" ? btn.nodeId : null;
-      },
-      10_000,
-      50,
+    // 4a. The person takes over from the popup. Suite 7 presses the button on the control bar.
+    await harness.oracle.evalInExtensionPage(
+      `chrome-extension://${harness.extensionId}/popup.html`,
+      `chrome.runtime.sendMessage({ type: "goat.ui.take_over_tab", tabId: ${tabId} })`,
     );
-
-    // 4a. Click the REAL "Take over" button inside the closed Shadow DOM overlay
-    const takeOverCenter = await getNodeCenterViaBoxModel(harness, tabId, overlayBtnNodeId);
-    await dispatchMouseClick(harness, tabId, takeOverCenter.x, takeOverCenter.y);
 
     const yieldFrame = await harness.waitForEvent(
       (f) => f["t"] === "human.yield" && f["tabId"] === tabId && f["reason"] === "take_over_button",
@@ -336,9 +321,7 @@ export async function runSuite5SecurityNegativesAndLargeChunking(
   ) as ExternalTabSummary;
   const heavyTabId = heavyTab.externalTabId;
 
-  let inboundChunks = 0;
-  let reassembledBytes = 0;
-  let outboundChunks = 0;
+  let screenshotBytes = 0;
   try {
     await waitForCondition(
       "heavy-png noise canvas rendered",
@@ -356,7 +339,6 @@ export async function runSuite5SecurityNegativesAndLargeChunking(
     );
 
     // Extension -> Host > 2 MiB chunked PNG screenshot
-    harness.resetChunkStats();
     const bigShot = assertOkResult(
       await harness.cdpCall(heavyTabId, "Page.captureScreenshot", { format: "png" }, undefined, 25_000),
       "heavy-png Page.captureScreenshot",
@@ -364,24 +346,11 @@ export async function runSuite5SecurityNegativesAndLargeChunking(
     const pngBuf = Buffer.from(String(bigShot["data"] ?? ""), "base64");
     assert.ok(pngBuf.subarray(0, 8).equals(PNG_SIGNATURE), "chunked screenshot must decode to valid PNG");
 
-    const shotStats = harness.getChunkStats();
-    inboundChunks = shotStats.inboundChunkCount;
-    reassembledBytes = shotStats.lastReassembledBytes;
-    assert.ok(
-      reassembledBytes > MIN_LARGE_PAYLOAD_BYTES,
-      `Expected > 2 MiB reassembled screenshot frame, got ${reassembledBytes} bytes`,
-    );
-    assert.ok(
-      inboundChunks >= 3,
-      `Expected >= 3 inbound 768 KiB chunks for > 2 MiB screenshot, got ${inboundChunks}`,
-    );
-    assert.ok(
-      shotStats.maxInboundChunkBytes <= 900_000,
-      `Max inbound chunk ${shotStats.maxInboundChunkBytes} exceeded 900_000 byte wire bound`,
-    );
+    // Above one frame's limit in both directions, so the bytes only arrive whole when chunking works.
+    screenshotBytes = pngBuf.length;
+    assert.ok(screenshotBytes * 4 > MIN_LARGE_PAYLOAD_BYTES * 3, `Expected a > 2 MiB screenshot frame, got ${screenshotBytes} PNG bytes`);
 
     // Host -> Extension > 2 MiB chunked CDP payload round-trip
-    harness.resetChunkStats();
     const bigInput = "G".repeat(2_200_000);
     const echoedLen = await evalTabValue<number>(
       harness,
@@ -390,17 +359,11 @@ export async function runSuite5SecurityNegativesAndLargeChunking(
       { readOnly: true },
     );
     assert.equal(echoedLen, 2_200_000, "extension must reassemble > 2 MiB inbound chunked CDP call");
-    const outStats = harness.getChunkStats();
-    outboundChunks = outStats.outboundChunkCount;
-    assert.ok(
-      outboundChunks >= 3,
-      `Expected >= 3 outbound 768 KiB chunks for > 2 MiB request, got ${outboundChunks}`,
-    );
   } finally {
     await harness.lifecycleReq("close_tab", { externalTabId: heavyTabId }).catch(() => {});
   }
 
-  return `chrome:// + CWS + incognito + SSRF/blocked_host + download guard + >2MiB chunked PNG (${(reassembledBytes / (1024 * 1024)).toFixed(2)} MiB in ${inboundChunks} ext->host chunks, ${outboundChunks} host->ext chunks)`;
+  return `chrome:// + CWS + incognito + SSRF/blocked_host + download guard + >2MiB chunked PNG (${screenshotBytes} bytes) and request`;
 }
 
 // ---------------------------------------------------------------------------

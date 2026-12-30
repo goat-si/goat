@@ -1,4 +1,4 @@
-// GOAT 2 seam (lane F, docs/PROVENANCE.md bridge table): v1 components/chat/ThreadAutomationsPanel.tsx @916b5ccc1b2.
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import "../../i18n/groups/automations.ts";
 import { useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
@@ -185,7 +185,6 @@ function taskRecordToItem(
   };
 }
 
-/** Extracts active thread automations from live host schedule.* tool invocations in thread log lines. */
 export function extractThreadAutomationsFromLines(
   lines: ReadonlyArray<LogLine>,
   threadId?: string,
@@ -248,7 +247,6 @@ export function extractThreadAutomationsFromLines(
       continue;
     }
 
-    // create or update
     const taskObj = asRecord(payload?.task) ?? payload ?? {};
     const bound = readString(taskObj.boundThreadId);
     if (threadId && bound && bound !== threadId) continue;
@@ -318,12 +316,7 @@ export function clearThreadAutomations(threadId?: string): void {
   notifyListeners();
 }
 
-function subscribeAutomations(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+const subscribeAutomations = subscribeToSet(listeners);
 
 function useStoredThreadAutomations(
   threadId: string | undefined,
@@ -348,11 +341,7 @@ function resolvedStatus(item: ThreadAutomationItem): ThreadAutomationStatus {
   return item.status ?? "idle";
 }
 
-/**
- * PHIL-02 Default Is Silent: a schedule waiting for its next run (idle) or whose last run went fine (success) shows
- * nothing. Running and paused name themselves in muted ink, a failed run in danger red (PHIL-03, INV-03: no badge
- * border, no colored dot).
- */
+/** Only failures need color. Idle and successful schedules stay silent. */
 function automationStatusTone(status: ThreadAutomationStatus): string | null {
   if (status === "idle" || status === "success") return null;
   return status === "error" ? "text-destructive" : "text-muted-foreground";
@@ -425,10 +414,16 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     typeof client.subscribe === "function" &&
     typeof client.getSnapshot === "function";
 
+  const [pausedAll, setPausedAll] = useState<PausedAll | null>(null);
+  const needsLiveLines =
+    canReadSnapshot &&
+    ((props.automations === undefined && storedItems.length === 0) ||
+      (pausedAll !== null && pausedAll.thread === threadKey));
+
   const liveLines = useSyncExternalStore(
-    canReadSnapshot ? client.subscribe : NO_SUBSCRIBE,
+    needsLiveLines ? client.subscribe : NO_SUBSCRIBE,
     () =>
-      canReadSnapshot
+      needsLiveLines
         ? (client.getSnapshot().state.threads[threadKey]?.lines ?? EMPTY_LINES)
         : EMPTY_LINES,
     () => EMPTY_LINES,
@@ -438,7 +433,6 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     props.automations === undefined && storedItems.length === 0
       ? extractThreadAutomationsFromLines(liveLines, threadKey)
       : EMPTY_AUTOMATIONS;
-  const [pausedAll, setPausedAll] = useState<PausedAll | null>(null);
   const items = withPausedAll(
     props.automations ?? (storedItems.length > 0 ? storedItems : liveItems),
     pausedAll,
@@ -472,7 +466,8 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     await client.command({ type: "pause_thread_automations", threadId: threadKey }).then(
       (result) => {
         const ids = result.ok ? result.value?.pausedScheduledTaskIds : undefined;
-        if (ids) setPausedAll({ thread: threadKey, ids: new Set(ids), lineCount: liveLines.length });
+        const lineCount = client.getSnapshot().state.threads[threadKey]?.lines.length ?? 0;
+        if (ids) setPausedAll({ thread: threadKey, ids: new Set(ids), lineCount });
         else setActionError(result.error?.message ?? t("automations.error.update"));
       },
       () => setActionError(t("automations.error.update")),

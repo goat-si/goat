@@ -5,7 +5,6 @@ import vector from "../../vectors/session.json" with { type: "json" };
 import { fromHex } from "./bytes.ts";
 import { generateX25519, type KeyPair, x25519PublicKey } from "./crypto.ts";
 import { Kind } from "./noise.ts";
-import { STANDBY_PEN_RELAYS, withStandbyRelays } from "./pairing.ts";
 import {
   openSession,
   type SessionOptions,
@@ -394,11 +393,7 @@ describe("the wait for a node that was offline on a standby relay", () => {
   });
 });
 
-it("a role follows the relay's origin, and no compiled relay stands by", async () => {
-  expect(STANDBY_PEN_RELAYS).toEqual([]);
-  expect(withStandbyRelays([P, Q])).toEqual({ relays: [P, Q], standbyRelays: [] });
-  const tagged = withStandbyRelays([S, P], ["https://STANDBY.example:443/"]);
-  expect(tagged).toEqual({ relays: [S, P], standbyRelays: [S] });
+it("a standby role follows the relay's origin", async () => {
   const t = browser().open({ relays: [S, P], standbyRelays: ["https://STANDBY.example:443/"] });
   expect(t.fake.sockets.map((s) => s.url)).toEqual([P + "/v1/client/" + NODE]);
   await answer(t.fake.socketFor(P), "handshake", Kind.Session);

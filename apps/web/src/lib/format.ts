@@ -32,10 +32,7 @@ export function duration(fromIso: string, toIso: string): string {
 
 const UNIT_KEYS: Readonly<Record<DurationPart[1], UiTextKey>> = { h: "time.unit.h", m: "time.unit.m", s: "time.unit.s" };
 
-/**
- * duration() with its units in the interface language ("4분 12초" in Korean). The caller passes its own translate function
- * (useWebT), so a component that shows the time also draws it again when the language changes.
- */
+/** Pass the component's translator so changing languages also updates duration units. */
 export function localDuration(fromIso: string, toIso: string, text: (key: UiTextKey, vars: { readonly count: number }) => string): string {
   return durationParts(fromIso, toIso).map(([count, unit]) => text(UNIT_KEYS[unit], { count })).join(" ");
 }

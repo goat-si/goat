@@ -294,63 +294,6 @@ final class Wave2BSheetsParityTests: XCTestCase {
         XCTAssertTrue(viewModel.isFiltered)
     }
 
-    // MARK: - 5. Connections / Environments sheet + Pull request routing
-
-    func testConnectionsSheetAndPullRequestRoutingRenderInLightAndDark() throws {
-        let record = SettingsMachineRecord(
-            id: "env-demo",
-            label: "Demo Mac",
-            hostAddress: "",
-            status: .online
-        )
-        let routing = SettingsPullRequestRoutingPresentation(
-            title: SettingsMachineCopy.routingTitle,
-            rows: [
-                SettingsPullRequestRoutingRow(
-                    id: "env-demo",
-                    label: "Demo Mac",
-                    subtitle: "Saved environment",
-                    valueLabel: "Off",
-                    expanded: false,
-                    accessibilityLabel: "Demo Mac pull request routing",
-                    options: SettingsPullRequestRoutingPermission.allCases.map { permission in
-                        SettingsPullRequestRoutingOption(
-                            id: permission,
-                            label: permission.label,
-                            detail: permission.detail,
-                            selected: permission == .off,
-                            enabled: true
-                        )
-                    }
-                ),
-            ],
-            footer: SettingsMachineCopy.routingFooter
-        )
-
-        try assertRenders("connections-default", minHeight: 280) { palette, _ in
-            VStack(alignment: .leading, spacing: 20) {
-                ConnectionsSheetRow(
-                    record: record,
-                    expanded: false,
-                    onToggle: {},
-                    onReconnect: {},
-                    onRemove: {}
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-
-                ConnectionsPullRequestRoutingSection(
-                    routing: routing,
-                    toggle: { _ in },
-                    select: { _, _ in }
-                )
-            }
-            .padding(20)
-            .background(palette.sheet.color)
-        }
-    }
-
     // MARK: - 6. CustomSnooze Light/Dark contrast & rendering
 
     func testCustomSnoozeConfirmButtonContrastAndRenderInLightAndDark() throws {

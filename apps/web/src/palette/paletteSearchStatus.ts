@@ -1,5 +1,6 @@
 // Lightweight pub/sub store bridging active palette thread-search status from seam/state/queries.ts
 // to V1CommandPalette.tsx so Verdicts 95 & 97 render outside role="listbox" without modifying lifted v1 files.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import type {
   PaletteThreadSearchProgress,
@@ -41,6 +42,7 @@ const EMPTY_SNAPSHOT: PaletteSearchStatusSnapshot = {
 
 let currentSnapshot: PaletteSearchStatusSnapshot = EMPTY_SNAPSHOT;
 const listeners = new Set<() => void>();
+const subscribeStatus = subscribeToSet(listeners);
 
 function notify(): void {
   for (const listener of listeners) {
@@ -78,12 +80,7 @@ export function clearPaletteSearchStatus(): void {
 
 export function usePaletteSearchStatus(): PaletteSearchStatusSnapshot {
   return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribeStatus,
     () => currentSnapshot,
     () => EMPTY_SNAPSHOT,
   );

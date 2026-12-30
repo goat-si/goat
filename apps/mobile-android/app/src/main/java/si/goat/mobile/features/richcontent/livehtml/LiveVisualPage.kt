@@ -3,8 +3,6 @@ package si.goat.mobile.features.richcontent.livehtml
 /** The largest text the host keeps for one artifact (goat2-contracts ARTIFACT_MAX_TEXT_BYTES), so every stored page has a preview. */
 const val ARTIFACT_PREVIEW_MAX_BYTES: Int = 1024 * 1024
 
-private val REFRESH_TAG = Regex("""<meta\b[^<>]*\bhttp-equiv\s*=\s*["']?\s*refresh\b[^<>]*>""", RegexOption.IGNORE_CASE)
-
 /** Whether [html] is over the [maxBytes] of UTF-8 a surface shows. It is then not shown at all: a cut page has broken scripts. */
 fun exceedsLiveVisualLimit(html: String, maxBytes: Int): Boolean = utf8ByteCountUpTo(html, maxBytes) > maxBytes
 
@@ -44,86 +42,143 @@ private fun hasHtmlDoctypeAt(html: String, at: Int): Boolean {
     return startsWithWord(html, "html", name)
 }
 
-/**
- * The page an author wrote, with GOAT's content policy, network lockdown and bridge in front of its first byte. The host
- * does the same for the web's frame (goat2-host-assets artifact_render, with_bootstrap). None of GOAT's own styles are
- * added, so scrolling, sticky elements and load events work as in a browser. Two things are taken out: a refresh, which
- * would load an empty page here, and the address of a chart library that is built in.
- */
-internal fun buildLiveVisualPage(html: String, bridgeSecret: String, chartRuntime: () -> String = { "" }): String {
-    val usesCharts = needsChartRuntime(html)
-    val author = (if (usesCharts) rewriteExternalChartScripts(html) else html).trimStart { it.isWhitespace() || it == '\uFEFF' }
-    // Only the head is searched, so a page that writes about refresh tags keeps its text. A refresh elsewhere is refused by the surface.
-    val bodyAt = author.indexOf("<body", ignoreCase = true).let { if (it < 0) author.length else it }
-    val page = author.substring(0, bodyAt).replace(REFRESH_TAG, "") + author.substring(bodyAt)
-    val library = if (usesCharts) chartRuntime() else ""
-    return buildString(page.length + library.length + 8_192) {
-        // The page's own doctype comes too late to count, so it is repeated here to keep the page out of quirks mode.
-        if (hasHtmlDoctypeAt(html, firstTagIndex(html))) append("<!doctype html>")
-        append("""<meta http-equiv="Content-Security-Policy" content="$LIVE_VISUAL_CSP">""")
-        append("""<meta http-equiv="x-dns-prefetch-control" content="off">""")
-        append("<script>").append(SANDBOX_EGRESS_LOCKDOWN_SNIPPET).append(pageRuntimeJs(serializeScriptValue(bridgeSecret))).append("</script>")
-        if (library.isNotEmpty()) append("<script>").append(library).append("</script>")
-        append(page)
-    }
+private val HOST_BOOTSTRAP_STYLE_IDS = setOf(
+    "goat-viz-theme",
+    "goat-viz-theme-overrides",
+    "goat-viz-kit",
+    "goat-theme",
+)
+
+private val HOST_BOOTSTRAP_SCRIPT_IDS = setOf(
+    "goat-viz-chart-runtime",
+    "goat-viz-bootstrap",
+)
+
+private val DOCTYPE_TAG_REGEX = Regex("""<!doctype\s+html\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val HTML_OPEN_TAG_REGEX = Regex("""<html\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val HTML_CLOSE_TAG_REGEX = Regex("""</html\s*>""", RegexOption.IGNORE_CASE)
+private val HEAD_OPEN_REGEX = Regex("""<head\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val HEAD_CLOSE_REGEX = Regex("""</head\s*>""", RegexOption.IGNORE_CASE)
+private val BODY_OPEN_REGEX = Regex("""<body\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val BODY_CLOSE_REGEX = Regex("""</body\s*>""", RegexOption.IGNORE_CASE)
+private val STYLE_BLOCK_REGEX = Regex("""<style\b([^>]*)>([\s\S]*?)</style\s*>""", RegexOption.IGNORE_CASE)
+private val SCRIPT_BLOCK_REGEX = Regex("""<script\b([^>]*)>([\s\S]*?)</script\s*>""", RegexOption.IGNORE_CASE)
+private val ELEMENT_ID_ATTR_REGEX = Regex("""\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", RegexOption.IGNORE_CASE)
+private val VIZ_ROOT_OPEN_REGEX = Regex("""^<div\b[^>]*\bid\s*=\s*(?:"goat-viz-root"|'goat-viz-root'|goat-viz-root)[^>]*>""", RegexOption.IGNORE_CASE)
+
+private fun extractElementId(attrs: String): String? {
+    val match = ELEMENT_ID_ATTR_REGEX.find(attrs) ?: return null
+    return match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.trim()?.lowercase()
+}
+
+private fun isHostBootstrapStyleAttrs(attrs: String): Boolean {
+    val id = extractElementId(attrs) ?: return false
+    return id in HOST_BOOTSTRAP_STYLE_IDS
+}
+
+private fun isHostBootstrapScript(attrs: String, body: String): Boolean {
+    val id = extractElementId(attrs)
+    if (id != null && id in HOST_BOOTSTRAP_SCRIPT_IDS) return true
+    return body.contains("__goatTakeBridgeSecret") ||
+        body.contains("__goatSandboxEgressLocked") ||
+        body.contains("goat-viz-theme-overrides") ||
+        body.contains("window.__goatVizPatch") ||
+        body.contains(""""__goatVizPatch"""")
 }
 
 /**
- * Takes the bridge away from the page before any script of the page runs, then reports three things: the page can be
- * shown, something in it failed, or the person tapped a web link. Android checks the secret and the touch again.
+ * What the author wrote in a page the host stored or a visual was saved as: the author's styles, scripts and body, without the
+ * boilerplate of the host. A fragment stays as it is.
  */
-private fun pageRuntimeJs(encodedSecret: String): String = """(function(){"use strict";
-var own=document.currentScript;if(own&&own.parentNode)own.parentNode.removeChild(own);
-var secret=$encodedSecret,name="$LIVE_VISUAL_ANDROID_BRIDGE_NAME",bridge=window[name];
-var postFn=bridge&&typeof bridge.postMessage==="function"?bridge.postMessage:null;
-try{delete window[name];}catch(_e){}
-try{Object.defineProperty(window,name,{value:undefined,writable:false,configurable:false});}catch(_e){}
-var apply=Reflect.apply,create=Object.create,stringify=JSON.stringify,decode=decodeURIComponent,later=window.setTimeout;
-var listen=EventTarget.prototype.addEventListener,attr=Element.prototype.getAttribute,closest=Element.prototype.closest;
-var prevent=Event.prototype.preventDefault,byId=Document.prototype.getElementById,reveal=Element.prototype.scrollIntoView;
-function send(type,key,value,kind,line){
-  if(!postFn)return;
-  var out=create(null);out.secret=secret;out.type=type;out[key]=value;
-  if(kind!==undefined)out.kind=kind;
-  if(typeof line==="number")out.line=line;
-  try{apply(postFn,bridge,[stringify(out)]);}catch(_e){}
+fun extractHtmlRenderVisualFragment(rawHtml: String): String {
+    if (rawHtml.isBlank()) return ""
+    if (!isHtmlPage(rawHtml)) return rawHtml
+
+    val headOpen = HEAD_OPEN_REGEX.find(rawHtml)
+    val headClose = headOpen?.let { HEAD_CLOSE_REGEX.find(rawHtml, it.range.last + 1) }
+    val authorHeadBlocks = if (headOpen != null && headClose != null) {
+        val headContent = rawHtml.substring(headOpen.range.last + 1, headClose.range.first)
+        val preserved = mutableListOf<Pair<Int, String>>()
+        for (match in STYLE_BLOCK_REGEX.findAll(headContent)) {
+            if (!isHostBootstrapStyleAttrs(match.groupValues[1])) {
+                preserved.add(match.range.first to match.value)
+            }
+        }
+        for (match in SCRIPT_BLOCK_REGEX.findAll(headContent)) {
+            if (!isHostBootstrapScript(match.groupValues[1], match.groupValues[2])) {
+                preserved.add(match.range.first to match.value)
+            }
+        }
+        preserved.sortBy { it.first }
+        preserved.joinToString(separator = "") { it.second }
+    } else {
+        ""
+    }
+
+    val searchAfterHead = headClose?.let { it.range.last + 1 } ?: 0
+    val bodyOpen = BODY_OPEN_REGEX.find(rawHtml, searchAfterHead)
+    val bodyClose = bodyOpen?.let { open ->
+        BODY_CLOSE_REGEX.findAll(rawHtml, open.range.last + 1).lastOrNull()
+    }
+    val rawBody = when {
+        bodyOpen != null && bodyClose != null -> rawHtml.substring(bodyOpen.range.last + 1, bodyClose.range.first)
+        bodyOpen != null -> rawHtml.substring(bodyOpen.range.last + 1)
+        else -> {
+            // Document without explicit <body>: strip document/head wrappers so <title> and head boilerplate never leak.
+            val withoutHead = if (headOpen != null && headClose != null) {
+                rawHtml.substring(0, headOpen.range.first) + rawHtml.substring(headClose.range.last + 1)
+            } else {
+                rawHtml
+            }
+            withoutHead
+                .replace(DOCTYPE_TAG_REGEX, "")
+                .replace(HTML_OPEN_TAG_REGEX, "")
+                .replace(HTML_CLOSE_TAG_REGEX, "")
+        }
+    }
+
+    val cleanedBody = rawBody
+        .replace(STYLE_BLOCK_REGEX) { match ->
+            if (isHostBootstrapStyleAttrs(match.groupValues[1])) "" else match.value
+        }
+        .replace(SCRIPT_BLOCK_REGEX) { match ->
+            if (isHostBootstrapScript(match.groupValues[1], match.groupValues[2])) "" else match.value
+        }
+        .trim()
+
+    val unwrappedBody = unwrapLoneVizRootDiv(cleanedBody)
+
+    return buildString(authorHeadBlocks.length + unwrappedBody.length + 1) {
+        if (authorHeadBlocks.isNotEmpty()) {
+            append(authorHeadBlocks)
+        }
+        append(unwrappedBody)
+    }.trim()
 }
-function fail(kind,message,line){
-  var text=String(message||"Render error");
-  if(text.indexOf("ResizeObserver loop")!==-1)return;
-  send("goat/error","message",text.slice(0,500),kind,line);
+
+private val DIV_TAG_REGEX = Regex("""<(/?)div\b[^>]*>""", RegexOption.IGNORE_CASE)
+
+private fun unwrapLoneVizRootDiv(html: String): String {
+    val openMatch = VIZ_ROOT_OPEN_REGEX.find(html) ?: return html
+    if (!html.endsWith("</div>", ignoreCase = true)) return html
+    var depth = 1
+    var cursor = openMatch.range.last + 1
+    while (cursor < html.length) {
+        val next = DIV_TAG_REGEX.find(html, cursor) ?: break
+        val isClosing = next.groupValues[1] == "/"
+        if (isClosing) {
+            depth -= 1
+            if (depth == 0) {
+                return if (next.range.last == html.lastIndex) {
+                    html.substring(openMatch.range.last + 1, next.range.first).trim()
+                } else {
+                    html
+                }
+            }
+        } else {
+            depth += 1
+        }
+        cursor = next.range.last + 1
+    }
+    return html
 }
-apply(listen,window,["error",function(e){if(e&&(e.message||e.error))fail("runtime",e.message||e.error,e.lineno);}]);
-apply(listen,window,["unhandledrejection",function(e){var r=e&&e.reason;fail("promise",r&&r.message?r.message:r||"Unhandled rejection");}]);
-apply(listen,document,["securitypolicyviolation",function(e){
-  if(/^script-src/.test(e.effectiveDirective)&&/^https?:/i.test(e.blockedURI))fail("script","External script blocked in offline mode: "+e.blockedURI);
-}]);
-apply(listen,document,["DOMContentLoaded",function(){send("goat/ready","height",0);}]);
-function anchorTarget(id){
-  var found=apply(byId,document,[id]);
-  if(!found){try{found=apply(byId,document,[decode(id)]);}catch(_e){}}
-  return found;
-}
-apply(listen,window,["click",function(e){
-  if(e.defaultPrevented)return;
-  var from=e.target&&e.target.nodeType===1?e.target:e.target&&e.target.parentElement;
-  var link=from?apply(closest,from,["a[href],area[href]"]):null;
-  if(!link)return;
-  var href=String(apply(attr,link,["href"])||"").trim();
-  if(href.charAt(0)==="#"){
-    // The browser follows it, for routes and :target. Where the address does not move, at least scroll there.
-    var before=location.href,id=href.slice(1);
-    apply(later,window,[function(){
-      if(e.defaultPrevented||location.href!==before)return;
-      var to=id?anchorTarget(id):null;
-      if(to)apply(reveal,to,[]);
-      else if(id===""||id.toLowerCase()==="top")window.scrollTo(0,0);
-    },0]);
-    return;
-  }
-  apply(prevent,e,[]);
-  if(e.isTrusted&&/^https?:\/\//i.test(href)){
-    send("goat/open-link","href",href);
-  }
-}]);
-})();"""

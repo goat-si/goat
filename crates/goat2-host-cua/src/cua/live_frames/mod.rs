@@ -1,32 +1,21 @@
-//! Live desktop computer-use preview frames authority and helper bridge.
+//! Authenticated desktop previews from GOAT 1 `916b5ccc1b2`,
+//! `apps/server/src/preview/DesktopFrames.ts:75-468`,
+//! `apps/desktop/src/cua/frameFollower.ts:24-137` and
+//! `apps/desktop/native/computer-use-helper/Frames.swift:63-295`.
 //!
-//! Ported from GOAT 1 `apps/server/src/preview/DesktopFrames.ts:75-468`,
-//! `apps/desktop/src/cua/frameFollower.ts:24-137`, and
-//! `apps/desktop/native/computer-use-helper/Frames.swift:63-295` @ `916b5ccc1b2`.
-//!
-//! A window is captured ONLY while at least one viewer is subscribed and its `FrameGate` is open:
-//! computer use enabled, thread active (with live CUA activity/lease matching Esc), not
-//! emergency-stopped/paused/screen-locked, and the non-host window matches the thread's app
-//! approval. These frames serve authenticated human viewers. Agent privacy signals do not
-//! blank the owner's view. Every arriving frame is re-checked against the live gate, active
-//! `framesId`, synchronous `LiveStateSignal` generation fence, size/width/JPEG bounds (`480px`,
-//! `256 KiB`), and `pace()` cadence (`>= 500ms`) before fan-out through each viewer's 1-slot
-//! latest-only watch channel.
-//!
-//! No new macOS privacy prompts are ever raised here: the helper's `frames` method uses
-//! `CGPreflightScreenCaptureAccess()` only (`Frames.swift:131`).
+//! Require subscribers, enabled computer use, active thread and matching Esc activity or lease, an
+//! approved non-host window and no stop, pause or lock. Agent privacy signals do not blank the
+//! owner's view. Before latest-only fan-out, recheck gate, `framesId`, `LiveStateSignal`
+//! generation, JPEG limits (480 px, 256 KiB) and 500 ms minimum interval. macOS only preflights
+//! capture to avoid prompts (Frames.swift:131).
 
 mod driver_source;
 mod fake_source;
 mod helper_source;
 mod hub;
-#[cfg(test)]
-mod idle_timer_tests;
 mod jpeg_encode;
 mod png_to_jpeg;
 pub(crate) mod shm_ring;
-#[cfg(test)]
-mod tests;
 
 pub use driver_source::DriverFrameSource;
 pub use fake_source::{FakeE2eControlProvider, FakeE2eFrameSource};

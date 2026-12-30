@@ -19,7 +19,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
         }
     }
 
-    enum Demand: Sendable, Equatable { case homeOrExisting, explicitDirect }
+    enum Demand: Sendable, Equatable { case homeOrExisting, explicitDirect, directIfFree }
 
     enum EvictionReason: String, Sendable, Equatable {
         case replaced = "governor-replaced"
@@ -342,6 +342,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
                directSlot?.environmentID != environmentID, focusedEnvironmentID != environmentID {
                 return (.denyOverCap, nil, nil)
             }
+            if role == .direct, demand == .directIfFree, let other = directSlot, other.environmentID != environmentID { return (.denyOverCap, nil, nil) }
             var evicted: [EvictedSocket] = [], cancelled: DispatchWorkItem?, probe: Bool?
             let slot = Slot(role: role, environmentID: environmentID, socketID: socketID, routeKind: routeKind, connected: false)
             if role == .home {
@@ -623,6 +624,9 @@ extension LiveGoatCoreClient {
             return machineStore.resolvePreferredHubID(among: eligible, activeMachineID: activeMachineID, overrides: overrides)
         }
         updateHomeSelection(nextHomeID, overrides: overrides)
+        if changeKind == .selectedHub {
+            machineStore.saveActiveMachineID(nextHomeID)
+        }
         if changeKind == .directAddresses, let targetEnv = affectedEnvironmentID, !overrides.isDisabled(targetEnv) {
             let redial: (PersistedPairedMachineRecord, [(String, Bool)], LiveMobileSocketGovernor.Demand)? = lock.withLock {
                 guard let rec = pairedMachines[targetEnv], !revokedEnvIDs.contains(targetEnv) else { return nil }
@@ -713,7 +717,8 @@ extension LiveGoatCoreClient {
         ensureRustFFIBridgesAttached()
         let overrides = machineStore.currentOverrides()
         enforceDisabledOverrides(overrides.disabledEnvironmentIDs)
-        guard !overrides.isDisabled(machine.environmentID) else { return }
+        guard !overrides.isDisabled(machine.environmentID),
+              let demand = demandAfterDataCap(environmentID: machine.environmentID, demand: demand) else { return }
         let effective = machineStore.effectiveRecord(for: machine, overrides: overrides)
         if MobileWireRoutingBridge.isValidHostEnvironmentID(effective.environmentID) {
             frames.catalog.recordLocalNodeID(effective.environmentID, forTransport: effective.environmentID)
@@ -741,6 +746,7 @@ extension LiveGoatCoreClient {
             reconnectWorkItemByEnv.removeValue(forKey: machine.environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: machine.environmentID)
             let prev = pendingSocketIDByEnv[machine.environmentID]
+            interruptedSocketIDByEnv.removeValue(forKey: machine.environmentID)
             pendingSocketIDByEnv[machine.environmentID] = req.socketID
             connectionStatusByEnv[machine.environmentID] = .connecting
             subscribedThreadsByEnv.removeValue(forKey: machine.environmentID)

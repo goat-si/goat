@@ -34,6 +34,11 @@ impl ServerHandler for CircuitGuardedService {
                 .host
                 .record_mcp_initialize(grant, client_name.as_deref(), has_native);
         }
+        if let Some(parts) = ctx.extensions.get::<axum::http::request::Parts>()
+            && let Some(opened) = parts.extensions.get::<aside_turn::OpenedByAside>()
+        {
+            opened.note(&request.client_info.name);
+        }
         ctx.peer.set_peer_info(request.clone());
         self.negotiate_initialize(&request)
     }
@@ -264,15 +269,20 @@ impl ServerHandler for CircuitGuardedService {
         _: Option<PaginatedRequestParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let grant = ctx
-            .extensions
-            .get::<axum::http::request::Parts>()
-            .and_then(|p| p.extensions.get::<McpGrant>())
-            .cloned();
-        let screen_capable = grant.as_ref().is_some_and(|g| g.screen_capable);
-        let code_mode_exposed = match grant.as_ref() {
-            Some(g) => self.inner.host.resolve_code_mode_exposed(g).await,
-            None => false,
+        let parts = ctx.extensions.get::<axum::http::request::Parts>();
+        let grant = parts.and_then(|p| p.extensions.get::<McpGrant>()).cloned();
+        let aside = parts
+            .filter(|p| aside_turn::is_opened_by_aside(&p.headers))
+            .and_then(|_| {
+                self.inner
+                    .host
+                    .aside_tool_list(grant.as_ref()?.client.as_ref()?)
+            });
+        let screen_capable = aside.is_some() || grant.as_ref().is_some_and(|g| g.screen_capable);
+        let code_mode_exposed = match (aside, grant.as_ref()) {
+            (Some(list), _) => list.code_mode,
+            (None, Some(g)) => self.inner.host.resolve_code_mode_exposed(g).await,
+            (None, None) => false,
         };
         // HostSettings.agent_tool_listing, as fixed on the grant when the agent's token was issued.
         let listing = grant
@@ -339,6 +349,9 @@ impl ServerHandler for CircuitGuardedService {
                     }),
             );
         }
+        if aside.is_some() {
+            tools.iter_mut().for_each(aside_turn::show_argument);
+        }
         Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(
@@ -346,13 +359,19 @@ impl ServerHandler for CircuitGuardedService {
         req: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let grant = ctx
+        let (grant, headers) = ctx
             .extensions
             .get::<axum::http::request::Parts>()
-            .and_then(|p| p.extensions.get::<McpGrant>())
-            .cloned()
+            .and_then(|p| Some((p.extensions.get::<McpGrant>()?.clone(), &p.headers)))
             .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
-        let args = Value::Object(req.arguments.unwrap_or_default());
+        let mut args = req.arguments.unwrap_or_default();
+        let host = self.inner.host.as_ref();
+        let called = aside_turn::call_as(host, grant, &req.name, &mut args, headers);
+        let aside_turn::CallAs { grant, note } = match called {
+            Ok(called) => called,
+            Err(refused) => return Ok(outbound::tool_result(*refused)?.into()),
+        };
+        let args = Value::Object(args);
         let headers = grant.client.as_ref().and_then(|_| {
             let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
             Some(CallerHeaders::read(|name| {
@@ -589,6 +608,9 @@ impl ServerHandler for CircuitGuardedService {
                     );
                 }
             }
+        }
+        if let Some(note) = note {
+            output.content.push(rmcp::model::ContentBlock::text(note));
         }
         Ok(output.into())
     }

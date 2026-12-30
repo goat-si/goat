@@ -1,3 +1,4 @@
+use super::super::tests::{completed, followup, start_run, started_host};
 use super::super::*;
 use goat2_contracts::{InputSource, ItemCompleted, ItemId, TurnItem, TurnItemStatus};
 use serde_json::{Value, json};
@@ -69,31 +70,8 @@ fn tool(thread: &ThreadId, run: &RunId, n: usize, output: Value) -> LogEvent {
 fn write_run(host: &Host, thread: &ThreadId, run: &RunId, from: InputSource, outputs: Vec<Value>) {
     let input = InputId::new(format!("{run}-in"));
     let mut events = vec![
-        LogEvent::InputAccepted(goat2_contracts::InputAccepted {
-            input_id: input.clone(),
-            from,
-            mode: goat2_contracts::InputMode::Followup,
-            text: "파일 수정해줘".into(),
-            attachments: vec![],
-            context_records: vec![],
-            client_request_id: format!("req-{run}"),
-            created_by: None,
-            sender_thread_id: None,
-            creation_source: None,
-            kind: None,
-            source: None,
-            request_hash: None,
-            starts_run: true,
-            model_override: None,
-            quoted_message: None,
-            trigger: None,
-        }),
-        LogEvent::RunStarted(goat2_contracts::RunStarted {
-            run_id: run.clone(),
-            input_ids: vec![input],
-            generation: 1,
-            engine_ref: None,
-        }),
+        followup(&input, from, "파일 수정해줘", &format!("req-{run}"), true),
+        start_run(run, input),
     ];
     events.extend(
         outputs
@@ -101,28 +79,13 @@ fn write_run(host: &Host, thread: &ThreadId, run: &RunId, from: InputSource, out
             .enumerate()
             .map(|(n, output)| tool(thread, run, n, output)),
     );
-    events.push(LogEvent::RunFinished(goat2_contracts::RunFinished {
-        run_id: run.clone(),
-        outcome: RunOutcome::Completed,
-        stopped_by: None,
-        reason: None,
-        token_usage: None,
-        model_unavailable: None,
-    }));
+    events.push(completed(run));
     host.append(thread, events).unwrap();
 }
 
 async fn started() -> (tempfile::TempDir, Host, ThreadId) {
-    let (dir, host) = super::super::tests::test_host();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    let thread = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.role == goat2_contracts::BotRole::Main)
-        .unwrap()
-        .session_thread_id;
-    (dir, host, thread)
+    let (dir, host, bot) = started_host().await;
+    (dir, host, bot.session_thread_id)
 }
 
 /// The run's policy stop lines.

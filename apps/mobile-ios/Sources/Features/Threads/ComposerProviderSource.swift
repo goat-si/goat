@@ -38,10 +38,10 @@ public enum ComposerProviderSourceResolver {
         var seen = Set<String>()
         for item in list {
             guard out.count < maxSources else { break }
-            guard let id = trimmed(item["id"] as? String),
-                  let label = trimmed(item["label"] as? String),
+            guard let id = TextValue.nonEmpty(item["id"] as? String),
+                  let label = TextValue.nonEmpty(item["label"] as? String),
                   seen.insert(id.lowercased()).inserted else { continue }
-            let status = trimmed(item["status"] as? String)
+            let status = TextValue.nonEmpty(item["status"] as? String)
             let percent = parsePercent(item["remainingPercent"])
             let available = (item["available"] as? Bool) ?? true
             out.append(ComposerProviderModelSource(
@@ -121,7 +121,7 @@ public enum ComposerProviderSourceResolver {
         }
         let filtered = models.filter { matches(model: $0, source: active) }
         let hasMetadata = models.contains { model in
-            trimmed(model.subProvider) != nil || sources.contains { matches(model: model, source: $0) }
+            TextValue.nonEmpty(model.subProvider) != nil || sources.contains { matches(model: model, source: $0) }
         }
         let visible = (!filtered.isEmpty || !active.available || hasMetadata) ? filtered : models
         return (active, visible)
@@ -132,7 +132,7 @@ public enum ComposerProviderSourceResolver {
     private static func matches(model: ComposerModelOption, source: ComposerProviderModelSource) -> Bool {
         let sourceID = source.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let sourceLabel = source.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let sub = trimmed(model.subProvider)?.lowercased(),
+        if let sub = TextValue.nonEmpty(model.subProvider)?.lowercased(),
            (!sourceLabel.isEmpty && sub == sourceLabel) || (!sourceID.isEmpty && sub == sourceID) {
             return true
         }
@@ -147,12 +147,12 @@ public enum ComposerProviderSourceResolver {
         selectedSourceID: String?
     ) -> ComposerProviderModelSource? {
         let hasAnyAvailable = sources.contains(where: \.available)
-        if let wanted = trimmed(selectedSourceID),
+        if let wanted = TextValue.nonEmpty(selectedSourceID),
            let explicit = sources.first(where: { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) == wanted }),
            explicit.available || !hasAnyAvailable {
             return explicit
         }
-        if let selectedSlug = trimmed(selectedModelID) {
+        if let selectedSlug = TextValue.nonEmpty(selectedModelID) {
             if let model = models.first(where: { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) == selectedSlug }),
                let matched = sources.first(where: { matches(model: model, source: $0) }),
                matched.available || !hasAnyAvailable {
@@ -167,11 +167,6 @@ public enum ComposerProviderSourceResolver {
             }
         }
         return sources.first(where: \.available) ?? sources.first
-    }
-
-    private static func trimmed(_ raw: String?) -> String? {
-        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
-        return value
     }
 
     private static func parsePercent(_ raw: Any?) -> Int? {

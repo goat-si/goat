@@ -1,4 +1,5 @@
 // Pure HTTP client helpers for GOAT 2 local host `/api/account/*` routes (Bearer ui_token).
+import { authHeaders } from "../host/authHeaders.ts";
 import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
 import {
@@ -14,11 +15,21 @@ import { webT } from "../i18n/index.ts";
 
 export type FetchLike = typeof fetch;
 
-export function authHeaders(token: string, jsonBody = false): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (token.length > 0) headers.Authorization = `Bearer ${token}`;
-  if (jsonBody) headers["Content-Type"] = "application/json";
-  return headers;
+export function accountRequest(
+  config: FleetHostHttpConfig,
+  path: string,
+  fetchImpl: FetchLike,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const post = body !== undefined;
+  return fetchImpl(config.baseUrl + path, {
+    method: post ? "POST" : "GET",
+    cache: "no-store",
+    headers: authHeaders(config.token, post),
+    ...(post ? { body: JSON.stringify(body) } : {}),
+    ...(signal ? { signal } : {}),
+  });
 }
 
 export class AccountHttpError extends Error {
@@ -51,11 +62,7 @@ export async function fetchCloudAccountStatus(
   config: FleetHostHttpConfig,
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<CloudAccountStatusPayload> {
-  const res = await fetchImpl(`${config.baseUrl}/api/account/status`, {
-    method: "GET",
-    cache: "no-store",
-    headers: authHeaders(config.token),
-  });
+  const res = await accountRequest(config, "/api/account/status", fetchImpl);
   if (!res.ok) {
     const details = await readErrorDetails(res, webT("appError.accountStatusFailed", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
@@ -115,15 +122,10 @@ export async function startCloudAccountLogin(
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<CloudLoginStartPayload> {
   const localCallbackOrigin = resolveLoopbackCallbackOrigin(config.baseUrl);
-  const res = await fetchImpl(`${config.baseUrl}/api/account/login`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify({
-      provider,
-      ...(loginUrl ? { loginUrl } : {}),
-      ...(localCallbackOrigin ? { localCallbackOrigin } : {}),
-    }),
+  const res = await accountRequest(config, "/api/account/login", fetchImpl, {
+    provider,
+    ...(loginUrl ? { loginUrl } : {}),
+    ...(localCallbackOrigin ? { localCallbackOrigin } : {}),
   });
   if (!res.ok) {
     throw new Error(await readErrorMessage(res, webT("appError.signInStartFailedStatus", { status: res.status })));
@@ -136,12 +138,7 @@ export async function redeemCloudLoginHandoff(
   payload: { readonly handoffCode: string; readonly deviceCode?: string },
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<CloudAccountStatusPayload | null> {
-  const res = await fetchImpl(`${config.baseUrl}/api/account/login/handoff`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify(payload),
-  });
+  const res = await accountRequest(config, "/api/account/login/handoff", fetchImpl, payload);
   if (!res.ok) {
     throw new Error(await readErrorMessage(res, webT("appError.signInHandoffFailed", { status: res.status })));
   }
@@ -155,13 +152,7 @@ export async function completeCloudAccountLogin(
   fetchImpl: FetchLike = globalThis.fetch,
   signal?: AbortSignal,
 ): Promise<CloudAccountStatusPayload> {
-  const res = await fetchImpl(`${config.baseUrl}/api/account/login/complete`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify(payload),
-    ...(signal ? { signal } : {}),
-  });
+  const res = await accountRequest(config, "/api/account/login/complete", fetchImpl, payload, signal);
   if (!res.ok) {
     const details = await readErrorDetails(res, webT("appError.signInCompletionFailed", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
@@ -177,12 +168,7 @@ export async function redeemCloudInviteCode(
   loginUrl?: string,
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<CloudRedeemPayload> {
-  const res = await fetchImpl(`${config.baseUrl}/api/account/redeem`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify(loginUrl ? { code, loginUrl } : { code }),
-  });
+  const res = await accountRequest(config, "/api/account/redeem", fetchImpl, loginUrl ? { code, loginUrl } : { code });
   if (!res.ok) {
     throw new Error(await readErrorMessage(res, webT("appError.inviteRedeemFailed", { status: res.status })));
   }
@@ -199,12 +185,7 @@ export async function cancelCloudAccountMeshJoin(
   config: FleetHostHttpConfig,
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<void> {
-  const res = await fetchImpl(`${config.baseUrl}/api/account/join/cancel`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: "{}",
-  });
+  const res = await accountRequest(config, "/api/account/join/cancel", fetchImpl, {});
   if (!res.ok) {
     throw new Error(await readErrorMessage(res, `cancel join failed (${res.status})`));
   }
@@ -227,12 +208,7 @@ export async function refreshCloudAccountMeshJoinQr(
   config: FleetHostHttpConfig,
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<CloudMeshJoinQrRefreshPayload> {
-  const res = await fetchImpl(`${config.baseUrl}/api/account/join/qr-refresh`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: "{}",
-  });
+  const res = await accountRequest(config, "/api/account/join/qr-refresh", fetchImpl, {});
   if (!res.ok) {
     const details = await readErrorDetails(res, webT("appError.qrRefreshFailedStatus", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
@@ -257,12 +233,7 @@ export async function logoutCloudAccount(
   config: FleetHostHttpConfig,
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<CloudAccountStatusPayload> {
-  const res = await fetchImpl(`${config.baseUrl}/api/account/logout`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: "{}",
-  });
+  const res = await accountRequest(config, "/api/account/logout", fetchImpl, {});
   if (!res.ok) {
     throw new Error(await readErrorMessage(res, `sign-out failed (${res.status})`));
   }
@@ -286,11 +257,7 @@ export async function fetchPhoneAccountAdmits(
   config: FleetHostHttpConfig,
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<ReadonlyArray<PhoneAccountAdmitRequest>> {
-  const res = await fetchImpl(`${config.baseUrl}/api/account/phone-admits`, {
-    method: "GET",
-    cache: "no-store",
-    headers: authHeaders(config.token),
-  });
+  const res = await accountRequest(config, "/api/account/phone-admits", fetchImpl);
   if (!res.ok) return [];
   const raw = asRecord(await res.json());
   const list = Array.isArray(raw?.requests) ? raw.requests : [];
@@ -326,12 +293,7 @@ export async function answerPhoneAccountAdmit(
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<{ readonly ok: true; readonly state: string } | { readonly ok: false; readonly message: string }> {
   const path = accept ? "/api/account/phone-admits/approve" : "/api/account/phone-admits/deny";
-  const res = await fetchImpl(`${config.baseUrl}${path}`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify({ id }),
-  });
+  const res = await accountRequest(config, path, fetchImpl, { id });
   if (!res.ok) {
     return { ok: false, message: await readErrorMessage(res, `phone admit action failed (${res.status})`) };
   }
@@ -354,11 +316,7 @@ export async function fetchPendingPhoneSignKeyBinds(
   config: FleetHostHttpConfig,
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<ReadonlyArray<PendingPhoneSignKeyBind>> {
-  const res = await fetchImpl(`${config.baseUrl}/api/account/phone/bind-sign-key/pending`, {
-    method: "GET",
-    cache: "no-store",
-    headers: authHeaders(config.token),
-  });
+  const res = await accountRequest(config, "/api/account/phone/bind-sign-key/pending", fetchImpl);
   if (!res.ok) return [];
   const raw = asRecord(await res.json());
   const list = Array.isArray(raw?.requests) ? raw.requests : [];
@@ -386,12 +344,7 @@ export async function answerPendingPhoneSignKeyBind(
   fetchImpl: FetchLike = globalThis.fetch,
 ): Promise<{ readonly ok: true; readonly state: string } | { readonly ok: false; readonly message: string }> {
   const path = accept ? "/api/account/phone/bind-sign-key/approve" : "/api/account/phone/bind-sign-key/deny";
-  const res = await fetchImpl(`${config.baseUrl}${path}`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify({ bindId }),
-  });
+  const res = await accountRequest(config, path, fetchImpl, { bindId });
   if (!res.ok) {
     return { ok: false, message: await readErrorMessage(res, `approval key bind action failed (${res.status})`) };
   }

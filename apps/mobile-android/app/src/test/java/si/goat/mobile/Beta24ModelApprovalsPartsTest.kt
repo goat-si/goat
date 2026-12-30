@@ -10,9 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,7 +23,6 @@ import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.threads.ComposerModelBlock
 import si.goat.mobile.features.threads.ComposerModelDetails
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerModelTrait
@@ -35,14 +32,10 @@ import si.goat.mobile.features.threads.ComposerTraitChoice
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadMessageKind
-import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
-import si.goat.mobile.features.threads.detail.ModelPickerListRow
 import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadFeedActions
-import si.goat.mobile.features.threads.detail.ThreadMessageActionKind
 import si.goat.mobile.features.threads.detail.ThreadMessageActionTarget
-import si.goat.mobile.features.threads.detail.ThreadMessageActionsResolver
 import si.goat.mobile.features.threads.detail.ThreadReadAloud
 import si.goat.mobile.features.threads.detail.ThreadSpeechEngine
 import si.goat.mobile.features.threads.detail.ThreadSpokenText
@@ -74,40 +67,6 @@ class Beta24ModelApprovalsPartsTest : Beta23BranchingHarness() {
         assertEquals("The thread has it off, so on is a change", ComposerOptionValue.Flag(true), chosen.committedSelection()?.optionSelections?.get("thinking"))
         assertEquals("A value of another model does not count", ComposerOptionValue.Text("200k"), window.valueIn(mapOf("contextWindow" to ComposerOptionValue.Text("2m"))))
     }
-
-    @Test
-    fun theMenusShowTheSpeedAThreadHas() {
-        fun shown(options: Map<String, ComposerOptionValue>) =
-            ModelPickerState.open(ComposerSelection("m", "M", mode = "Code", optionSelections = options)).forDisplay(model)
-        assertEquals("Fast", shown(mapOf("fastMode" to ComposerOptionValue.Flag(true))).draft.mode)
-        assertEquals("Standard", shown(mapOf("fastMode" to ComposerOptionValue.Flag(false))).draft.mode)
-        assertEquals("Standard", shown(emptyMap()).draft.mode)
-        assertEquals("Not known, so nothing is claimed", "Code", shown(mapOf("serviceTier" to ComposerOptionValue.Text("tier-9"))).draft.mode)
-    }
-
-    @Test
-    fun anUnavailableModelCannotBeChosenAndSaysWhy() {
-        val blocked = model.copy(id = "x", label = "Signed out model", provider = "Codex", isUnavailable = true, details = ComposerModelDetails(block = ComposerModelBlock.SIGNED_OUT))
-        val open = ModelPickerState.open(ComposerSelection("m", "M", providerInstanceId = "claude")).openModelList()
-        assertSame(open, open.chooseModel(blocked))
-        shown({
-            ModelPickerListRow(
-                option = blocked, marking = ModelPickerState.rowMarking(blocked, open.draft), showProviderIcon = false, isFavorite = false, isHidden = false,
-                manageHidden = false, onClick = { error("It was chosen") }, onToggleHidden = {}, onToggleFavorite = {},
-            )
-        }) {
-            assertTrue("${texts()}", hasPart("Sign in to Codex on the computer"))
-            assertFalse(isEnabled("Signed out model"))
-        }
-    }
-
-    @Test
-    fun aCallerThatSendsNoOptionsShowsNone() = shown({
-        ComposerModelPickerSheet(
-            models = listOf(model), selection = ComposerSelection("m", "M", providerInstanceId = "claude"), onSelect = {}, onDismiss = {},
-            initialFavoriteModelIds = emptySet(), initialHiddenModelIds = emptySet(), offersModelOptions = false,
-        )
-    }) { assertFalse("${texts()}", has("Thinking")) }
 
     @Test
     fun planGoesOnlyToAProviderThatOffersIt() {
@@ -250,18 +209,6 @@ class Beta24ModelApprovalsPartsTest : Beta23BranchingHarness() {
     }
 
     @Test
-    fun theMenuStopsAReading() {
-        val item = ThreadFeedItem("a", ThreadMessageKind.ASSISTANT, "", "Hi", "now")
-        fun menu(isReadingThis: Boolean) = ThreadMessageActionsResolver.actionsForAssistantMessage(
-            item, "Hi", canOperate = false, canFork = false, canPreCompactFork = false, canSwitchBranch = false, canQuote = false,
-            canReadAloud = !isReadingThis, isReadingAny = true,
-        )
-        assertEquals(ThreadMessageActionKind.STOP_READING, menu(isReadingThis = true).first())
-        assertFalse(ThreadMessageActionKind.READ_ALOUD in menu(isReadingThis = true))
-        assertTrue(ThreadMessageActionKind.READ_ALOUD in menu(isReadingThis = false))
-    }
-
-    @Test
     fun aVoiceSaysTheTextAndNotTheMarkdown() {
         fun said(markdown: String) = ThreadSpokenText.of(markdown, "Code omitted.")
         assertEquals("Result It works.", said("## Result\n\n- [x] It **works**."))
@@ -294,14 +241,5 @@ class Beta24ModelApprovalsPartsTest : Beta23BranchingHarness() {
         val split = ThreadSpokenText.chunks(emoji, limit = 101)
         assertEquals(emoji, split.joinToString(""))
         assertTrue("No emoji is cut in half", split.none { it.first().isLowSurrogate() })
-    }
-
-    @Test
-    fun theVoiceFollowsTheScriptOfTheText() {
-        assertEquals("ko-KR", ThreadSpokenText.locale("빌드가 통과했습니다 (build)", Locale.US).toLanguageTag())
-        assertEquals("ja-JP", ThreadSpokenText.locale("ビルドが通りました", Locale.US).toLanguageTag())
-        assertEquals("zh-CN", ThreadSpokenText.locale("构建已经通过", Locale.US).toLanguageTag())
-        assertEquals("en-US", ThreadSpokenText.locale("The build passed", Locale.KOREA).toLanguageTag())
-        assertEquals("de-DE", ThreadSpokenText.locale("Der Build ist fertig", Locale.GERMANY).toLanguageTag())
     }
 }

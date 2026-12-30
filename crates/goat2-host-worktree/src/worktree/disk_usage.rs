@@ -20,7 +20,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(target_os = "macos")]
 #[path = "disk_usage_macos.rs"]
@@ -112,12 +112,51 @@ fn walk(root: &Path, limits: &Limits) -> Walk {
     portable_walk(root, device_of(&meta), limits)
 }
 
+/// Heavy walks yield and briefly pause so scanning large trees (e.g. `node_modules` or `target`)
+/// never pins a host CPU core continuously.
+const PACE_EVERY_ENTRIES: u64 = 2048;
+const PACE_WORK_SLICE: Duration = Duration::from_millis(8);
+const PACE_SLEEP: Duration = Duration::from_millis(2);
+
+pub(super) struct Pacer {
+    last_pause: Instant,
+}
+
+impl Pacer {
+    pub(super) fn new() -> Self {
+        Self {
+            last_pause: Instant::now(),
+        }
+    }
+
+    pub(super) fn tick(&mut self, root: &Path, entries: u64, deadline: Option<Instant>) {
+        if !entries.is_multiple_of(PACE_EVERY_ENTRIES) {
+            return;
+        }
+        #[cfg(test)]
+        test_hooks::paced(root);
+        let _ = root;
+        std::thread::yield_now();
+        if self.last_pause.elapsed() >= PACE_WORK_SLICE {
+            let sleep = match deadline {
+                Some(limit) => PACE_SLEEP.min(limit.saturating_duration_since(Instant::now())),
+                None => PACE_SLEEP,
+            };
+            if sleep >= Duration::from_millis(1) {
+                std::thread::sleep(sleep);
+            }
+            self.last_pause = Instant::now();
+        }
+    }
+}
+
 /// The walk on any platform: `read_dir`, then an lstat per entry (and on macOS a getattrlist per
 /// file). macOS uses it only where the volume does not support `getattrlistbulk`.
 fn portable_walk(root: &Path, device: u64, limits: &Limits) -> Walk {
     let mut links = Links::default();
     let mut usage = Usage { bytes: 0, files: 0 };
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    let mut pacer = Pacer::new();
     let stop = |reason: Incomplete, usage: &Usage| Walk {
         result: Err(reason),
         entries: usage.files,
@@ -137,6 +176,7 @@ fn portable_walk(root: &Path, device: u64, limits: &Limits) -> Walk {
             if usage.files.is_multiple_of(512) && past(root, limits.deadline) {
                 return stop(Incomplete::OutOfTime, &usage);
             }
+            pacer.tick(root, usage.files, limits.deadline);
             // DirEntry::metadata never follows a symbolic link.
             let Ok(meta) = entry.metadata() else {
                 return stop(Incomplete::Unreadable, &usage);
@@ -271,6 +311,7 @@ pub(crate) mod test_hooks {
     use std::sync::{LazyLock, Mutex};
 
     static WALKS: LazyLock<Mutex<HashMap<PathBuf, u32>>> = LazyLock::new(Default::default);
+    static PACES: LazyLock<Mutex<HashMap<PathBuf, u32>>> = LazyLock::new(Default::default);
     static OUT_OF_TIME: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
     // Read by the tests, which run on Unix only (Windows builds the test target without them).
@@ -280,12 +321,21 @@ pub(crate) mod test_hooks {
     }
 
     #[cfg(unix)]
+    pub(crate) fn paces(root: &Path) -> u32 {
+        PACES.lock().unwrap().get(root).copied().unwrap_or(0)
+    }
+
+    #[cfg(unix)]
     pub(crate) fn force_out_of_time(root: &Path) {
         OUT_OF_TIME.lock().unwrap().insert(root.to_path_buf());
     }
 
     pub(super) fn walked(root: &Path) {
         *WALKS.lock().unwrap().entry(root.to_path_buf()).or_default() += 1;
+    }
+
+    pub(super) fn paced(root: &Path) {
+        *PACES.lock().unwrap().entry(root.to_path_buf()).or_default() += 1;
     }
 
     pub(super) fn forced_out_of_time(root: &Path) -> bool {
@@ -414,16 +464,71 @@ fn private_size(_path: &Path) -> Option<u64> {
     None
 }
 
-/// How long a measured size is reused (the inventory asks often; a cleanup run measures again).
-/// A walk that gave no answer (out of time, too many entries, an unreadable folder) is reused for
-/// as long, whatever the bounds of the caller that asks next: P0-1, a larger budget used to restart
-/// the whole walk from zero on every inventory.
-const CACHE_FOR: Duration = Duration::from_secs(10 * 60);
+/// How long a measured size is reused when its directory freshness stamp and reclaim state have
+/// not changed. A walk that gave no answer (out of time, too many entries, an unreadable folder)
+/// is also remembered for as long, whatever the bounds of the caller that asks next: P0-1, a
+/// larger budget used to restart the whole walk from zero on every inventory.
+const CACHE_FOR: Duration = Duration::from_secs(60 * 60);
 const CACHE_MAX: usize = 4096;
+const RECLAIM_WATCH_MAX: usize = 64;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MetaStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl MetaStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                modified: meta.modified().ok(),
+                len: meta.len(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+                ctime: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                modified: meta.modified().ok(),
+                len: meta.len(),
+            })
+        }
+    }
+}
+
+/// Lightweight invalidation fingerprint checked before reusing a cached [`CachedResult::Complete`]
+/// entry: `root` metadata + immediate entry count, common build subdirectories (`target`,
+/// `node_modules`), and any scoped `build-output-reclaim.json` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FreshnessStamp {
+    root_meta: Option<MetaStamp>,
+    root_entries: Option<usize>,
+    target_meta: Option<MetaStamp>,
+    node_modules_meta: Option<MetaStamp>,
+    reclaim_meta: Vec<(PathBuf, Option<MetaStamp>)>,
+}
+
+#[derive(Debug, Clone)]
 enum CachedResult {
-    Complete(Usage),
+    Complete {
+        usage: Usage,
+        stamp: Box<FreshnessStamp>,
+    },
     Incomplete(Incomplete),
 }
 
@@ -432,6 +537,9 @@ struct CacheState {
     entries: HashMap<PathBuf, (Instant, CachedResult)>,
     in_flight: HashSet<PathBuf>,
     invalidated: HashSet<PathBuf>,
+    /// `(scope_root, reclaim_file)` pairs: when `reclaim_file` (`build-output-reclaim.json`)
+    /// changes on disk, cached `Complete` entries under `scope_root` are invalidated.
+    reclaim_files: Vec<(PathBuf, PathBuf)>,
 }
 
 static CACHE: std::sync::LazyLock<(Mutex<CacheState>, Condvar)> =
@@ -444,22 +552,88 @@ fn cache_state() -> std::sync::MutexGuard<'static, CacheState> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// A size measured in the last ten minutes, if any.
-pub fn cached(root: &Path) -> Option<Usage> {
-    let cache = cache_state();
-    cache
-        .entries
-        .get(root)
-        .filter(|(at, _)| at.elapsed() < CACHE_FOR)
-        .and_then(|(_, result)| match result {
-            CachedResult::Complete(usage) => Some(*usage),
-            CachedResult::Incomplete(_) => None,
-        })
+/// Registers a `build-output-reclaim.json` state file for worktrees under `scope_root`. Changes to
+/// `reclaim_file` invalidate cached `Complete` disk-usage entries under `scope_root`.
+pub fn watch_reclaim_file(scope_root: PathBuf, reclaim_file: PathBuf) {
+    let mut scopes = vec![scope_root.clone()];
+    if let Ok(canonical) = std::fs::canonicalize(&scope_root)
+        && canonical != scope_root
+    {
+        scopes.push(canonical);
+    }
+    let mut cache = cache_state();
+    for scope in scopes {
+        if let Some((_, existing)) = cache
+            .reclaim_files
+            .iter_mut()
+            .find(|(existing_scope, _)| *existing_scope == scope)
+        {
+            *existing = reclaim_file.clone();
+            continue;
+        }
+        if cache.reclaim_files.len() >= RECLAIM_WATCH_MAX {
+            cache.reclaim_files.remove(0);
+        }
+        cache.reclaim_files.push((scope, reclaim_file.clone()));
+    }
 }
 
-/// [measure], remembering the answer: a finished one for [cached], and one that gave no answer
-/// (out of time, too many entries, unreadable) is returned to every caller for [CACHE_FOR] without
-/// a new walk. Only one walk of a root runs at a time; a second caller waits for its answer.
+fn scoped_reclaim_files(root: &Path) -> Vec<PathBuf> {
+    let cache = cache_state();
+    let mut files: Vec<PathBuf> = cache
+        .reclaim_files
+        .iter()
+        .filter(|(scope, _)| root.starts_with(scope))
+        .map(|(_, file)| file.clone())
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+fn freshness_stamp(root: &Path) -> FreshnessStamp {
+    let root_meta = MetaStamp::read(root);
+    let root_entries = std::fs::read_dir(root).ok().map(|entries| entries.count());
+    let target_meta = MetaStamp::read(&root.join("target"));
+    let node_modules_meta = MetaStamp::read(&root.join("node_modules"));
+    let reclaim_meta = scoped_reclaim_files(root)
+        .into_iter()
+        .map(|file| {
+            let meta = MetaStamp::read(&file);
+            (file, meta)
+        })
+        .collect();
+    FreshnessStamp {
+        root_meta,
+        root_entries,
+        target_meta,
+        node_modules_meta,
+        reclaim_meta,
+    }
+}
+
+/// A size measured within [CACHE_FOR] whose directory metadata and reclaim state have not changed.
+pub fn cached(root: &Path) -> Option<Usage> {
+    let candidate = {
+        let cache = cache_state();
+        cache
+            .entries
+            .get(root)
+            .filter(|(at, _)| at.elapsed() < CACHE_FOR)
+            .and_then(|(_, result)| match result {
+                CachedResult::Complete { usage, stamp } => Some((*usage, stamp.clone())),
+                CachedResult::Incomplete(_) => None,
+            })
+    };
+    let (usage, cached_stamp) = candidate?;
+    (freshness_stamp(root) == *cached_stamp).then_some(usage)
+}
+
+/// [measure], remembering the answer: a finished one is reused within [CACHE_FOR] while the
+/// directory's metadata/entry count and scoped `build-output-reclaim.json` have not changed, and
+/// one that gave no answer (out of time, too many entries, unreadable) is returned to every caller
+/// for [CACHE_FOR] without a new walk. Only one walk of a root runs at a time; a second caller
+/// waits for its answer.
 pub fn measure_and_remember(
     root: &Path,
     limits: &Limits,
@@ -467,29 +641,43 @@ pub fn measure_and_remember(
 ) -> Result<Usage, Incomplete> {
     let started = Instant::now();
     let mut waited_for_another_walk = false;
-    loop {
+    let stamp = loop {
+        let current_stamp = freshness_stamp(root);
         let mut cache = cache_state();
         cache.entries.retain(|_, (at, _)| at.elapsed() < CACHE_FOR);
-        let remembered = match cache.entries.get(root) {
-            Some((_, CachedResult::Incomplete(reason))) => Some(Err(*reason)),
-            Some((_, CachedResult::Complete(usage))) if waited_for_another_walk => {
-                Some(if usage.files <= limits.max_entries {
-                    Ok(*usage)
-                } else {
-                    Err(Incomplete::TooManyEntries)
-                })
+        let in_flight = cache.in_flight.contains(root);
+        let remembered = if in_flight {
+            None
+        } else {
+            match cache.entries.get(root) {
+                Some((_, CachedResult::Incomplete(reason))) => Some(Err(*reason)),
+                Some((
+                    _,
+                    CachedResult::Complete {
+                        usage,
+                        stamp: cached_stamp,
+                    },
+                )) if waited_for_another_walk || **cached_stamp == current_stamp => {
+                    Some(if usage.files <= limits.max_entries {
+                        Ok(*usage)
+                    } else {
+                        Err(Incomplete::TooManyEntries)
+                    })
+                }
+                Some((_, CachedResult::Complete { .. })) | None => None,
             }
-            // A caller that measures gets a fresh number ([cached] serves remembered ones).
-            Some((_, CachedResult::Complete(_))) | None => None,
         };
         if let Some(result) = remembered {
             drop(cache);
             log_walk(root, caller, 0, started, result, true);
             return result;
         }
-        if cache.in_flight.insert(root.to_path_buf()) {
+        if !in_flight && cache.in_flight.insert(root.to_path_buf()) {
+            // Drop any stale entry immediately so a waiter woken by an unrelated root's
+            // `notify_all()` can never observe an invalidated entry while this walk runs.
+            cache.entries.remove(root);
             cache.invalidated.remove(root);
-            break;
+            break current_stamp;
         }
 
         if let Some(deadline) = limits.deadline {
@@ -497,25 +685,34 @@ pub fn measure_and_remember(
                 .1
                 .wait_timeout(cache, deadline.saturating_duration_since(Instant::now()))
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cache = next_cache;
-            drop(cache);
+            let still_in_flight = next_cache.in_flight.contains(root);
+            drop(next_cache);
             if timed_out.timed_out() {
                 return Err(Incomplete::OutOfTime);
             }
+            if !still_in_flight {
+                waited_for_another_walk = true;
+            }
         } else {
-            cache = CACHE
+            let next_cache = CACHE
                 .1
                 .wait(cache)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            drop(cache);
+            let still_in_flight = next_cache.in_flight.contains(root);
+            drop(next_cache);
+            if !still_in_flight {
+                waited_for_another_walk = true;
+            }
         }
-        waited_for_another_walk = true;
-    }
+    };
 
     let walk = walk(root, limits);
     log_walk(root, caller, walk.entries, started, walk.result, false);
     let cached_result = match walk.result {
-        Ok(usage) => Some(CachedResult::Complete(usage)),
+        Ok(usage) => Some(CachedResult::Complete {
+            usage,
+            stamp: Box::new(stamp),
+        }),
         Err(
             reason @ (Incomplete::TooManyEntries | Incomplete::OutOfTime | Incomplete::Unreadable),
         ) => Some(CachedResult::Incomplete(reason)),
@@ -556,8 +753,9 @@ pub fn forget(root: &Path) {
 }
 
 /// One worktree measured for a cleanup report (a removal or a planned one), off the async runtime:
-/// up to a million entries and 15 seconds, remembered for the inventory. A worktree whose walk gave
-/// no answer in the last ten minutes (an inventory ran out of time on it) is not walked again;
+/// up to a million entries and 15 seconds, remembered for the inventory. Reuses a cached
+/// `Complete` measurement within [CACHE_FOR] when directory metadata and reclaim state have not
+/// changed; a worktree whose walk gave no answer within [CACHE_FOR] is not walked again.
 /// `None` when not measured.
 pub async fn measure_for_report(root: PathBuf) -> Option<Usage> {
     tokio::task::spawn_blocking(move || {
@@ -573,19 +771,17 @@ pub async fn measure_for_report(root: PathBuf) -> Option<Usage> {
     .flatten()
 }
 
-/// The size of a worktree that a cleanup report only plans to remove. Every pass lists it again
-/// until cleanup starts, so a size measured in the last ten minutes is good enough.
+/// The size of a worktree that a cleanup report only plans to remove. Delegates to
+/// [`measure_for_report`] on the blocking pool so freshness checks never block async workers and
+/// fresh cached sizes within [CACHE_FOR] are reused in one pass.
 pub async fn measure_for_preview(root: PathBuf) -> Option<Usage> {
-    match cached(&root) {
-        Some(usage) => Some(usage),
-        None => measure_for_report(root).await,
-    }
+    measure_for_report(root).await
 }
 
 /// The sizes of `roots` an inventory can show at once: every remembered one, then the others
-/// measured one by one until `budget` is spent. A root whose walk gave no answer in the last ten
-/// minutes is skipped at once, so the budget goes to roots not tried yet and a later inventory
-/// picks up the roots this one did not reach. Missing ones were not measured.
+/// measured one by one until `budget` is spent. A root whose walk gave no answer within [CACHE_FOR]
+/// is skipped at once, so the budget goes to roots not tried yet and a later inventory picks up
+/// the roots this one did not reach. Missing ones were not measured.
 pub async fn sizes_within(roots: Vec<PathBuf>, budget: Duration) -> HashMap<PathBuf, Usage> {
     tokio::task::spawn_blocking(move || {
         let deadline = Instant::now() + budget;
@@ -599,9 +795,12 @@ pub async fn sizes_within(roots: Vec<PathBuf>, budget: Duration) -> HashMap<Path
                 None => unknown.push(root),
             }
         }
-        for root in unknown {
+        for (idx, root) in unknown.into_iter().enumerate() {
             if Instant::now() >= deadline {
                 break;
+            }
+            if idx > 0 {
+                std::thread::yield_now();
             }
             let limits = Limits {
                 max_entries: 1_000_000,

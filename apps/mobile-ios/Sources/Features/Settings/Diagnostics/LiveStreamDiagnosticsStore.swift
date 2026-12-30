@@ -54,8 +54,11 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
     #if DEBUG
     /// For the test that a streaming reply writes nothing.
     @ObservationIgnored private(set) var timesWritten = 0
+    /// For the test that streaming deltas perform zero redaction FFI/regex work while Diagnostics is closed.
+    @ObservationIgnored private(set) var redactionCount = 0
     #endif
     @ObservationIgnored private var written: (revision: UInt64, entries: [String])?
+    @ObservationIgnored private var redactedIDCache: [String: String] = [:]
     @ObservationIgnored private var manualEntries: [String] = []
     @ObservationIgnored private var telemetryByKey: [String: ThreadStreamTelemetry] = [:]
     @ObservationIgnored private var telemetryOrder: [String] = []
@@ -95,6 +98,8 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
     }
 
     /// Records a structured live thread stream event (metadata only — never message text).
+    /// Defers `DiagnosticsRedactor.redact` to lazy read in `formattedEntries()` so streaming deltas
+    /// incur zero UniFFI/JSON/regex overhead on `@MainActor` while Diagnostics is closed.
     public func recordThreadStreamEvent(
         environmentID: String,
         threadID: String,
@@ -104,11 +109,11 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
         deltaIsFinal: Bool? = nil,
         deltaRevision: UInt64? = nil
     ) {
-        let cleanEnv = DiagnosticsRedactor.redact(environmentID.trimmingCharacters(in: .whitespacesAndNewlines))
-        let cleanThread = DiagnosticsRedactor.redact(threadID.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !cleanThread.isEmpty else { return }
-        let envLabel = cleanEnv.isEmpty ? "unknown" : cleanEnv
-        let key = "\(envLabel)\u{0000}\(cleanThread)"
+        let rawEnv = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawThread = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawThread.isEmpty else { return }
+        let envLabel = rawEnv.isEmpty ? "unknown" : rawEnv
+        let key = "\(envLabel)\u{0000}\(rawThread)"
         let now = clock()
 
         let isDelta = deltaItemID != nil || deltaCharCount != nil || deltaIsFinal != nil || deltaOffsetUTF16 != nil
@@ -126,7 +131,7 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
             record = ThreadStreamTelemetry(
                 key: key,
                 environmentID: envLabel,
-                threadID: cleanThread,
+                threadID: rawThread,
                 openedAt: now,
                 lastEventAt: now,
                 liveEvents: 0,
@@ -155,10 +160,10 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
         record.lastEventKind = eventKind
 
         if isDelta {
-            let cleanItemID = deltaItemID.map { DiagnosticsRedactor.redact($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            let sameReply = cleanItemID == nil || record.latestReplyItemID == nil || cleanItemID == record.latestReplyItemID
-            if let cleanItemID, !cleanItemID.isEmpty {
-                record.latestReplyItemID = cleanItemID
+            let trimmedItemID = deltaItemID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sameReply = trimmedItemID == nil || record.latestReplyItemID == nil || trimmedItemID == record.latestReplyItemID
+            if let trimmedItemID, !trimmedItemID.isEmpty {
+                record.latestReplyItemID = trimmedItemID
             }
             let chunkLen = max(0, deltaCharCount ?? 0)
             let baseOffset = deltaOffsetUTF16.map { Int(clamping: $0) }
@@ -203,6 +208,7 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
         manualEntries.removeAll()
         telemetryByKey.removeAll()
         telemetryOrder.removeAll()
+        redactedIDCache.removeAll()
         revision &+= 1
     }
 
@@ -267,8 +273,27 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
         }
     }
 
+    private func redactedIdentifier(_ raw: String) -> String {
+        if let cached = redactedIDCache[raw] { return cached }
+        let scrubbed = DiagnosticsRedactor.redact(raw)
+        #if DEBUG
+        redactionCount += 1
+        #endif
+        if redactedIDCache.count >= 256 {
+            redactedIDCache.removeAll(keepingCapacity: true)
+        }
+        redactedIDCache[raw] = scrubbed
+        return scrubbed
+    }
+
     private func formattedEntries() -> [String] {
-        var combined = telemetryOrder.compactMap { telemetryByKey[$0].map(Self.formatTelemetry) }
+        var combined = telemetryOrder.compactMap { key -> String? in
+            guard let record = telemetryByKey[key] else { return nil }
+            let envID = redactedIdentifier(record.environmentID)
+            let thrID = redactedIdentifier(record.threadID)
+            let itemID = record.latestReplyItemID.map(redactedIdentifier)
+            return Self.formatTelemetry(record, environmentID: envID, threadID: thrID, latestReplyItemID: itemID)
+        }
         combined.append(contentsOf: manualEntries)
         if combined.count > Self.maxEntries {
             combined = Array(combined.prefix(Self.maxEntries))
@@ -276,10 +301,15 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
         return combined
     }
 
-    private static func formatTelemetry(_ record: ThreadStreamTelemetry) -> String {
+    private static func formatTelemetry(
+        _ record: ThreadStreamTelemetry,
+        environmentID: String,
+        threadID: String,
+        latestReplyItemID: String?
+    ) -> String {
         let revPart = record.lastRevision.map { "#\($0)" } ?? "-"
         let replyLine: String
-        if let itemID = record.latestReplyItemID {
+        if let itemID = latestReplyItemID, !itemID.isEmpty {
             let state = record.latestReplyIsFinal ? "final" : "streaming"
             let timeText = formatUTCTime(record.latestReplyAt)
             replyLine = "  latest reply \(itemID): \(record.latestReplyChars) chars (\(state)) at \(timeText)"
@@ -290,7 +320,7 @@ public final class LiveStreamDiagnosticsStore: StreamDiagnosticsSource {
             .map { "\($0.label) \(formatUTCTime($0.at))" }
             .joined(separator: ", ")
         return [
-            "Thread \(record.threadID) (environment \(record.environmentID))",
+            "Thread \(threadID) (environment \(environmentID))",
             "  status: live",
             "  events: \(record.liveEvents) live (\(record.deltaEvents) deltas, \(record.updateEvents) updates); last \(revPart) \(record.lastEventKind) at \(formatUTCTime(record.lastEventAt))",
             replyLine,

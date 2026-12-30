@@ -1,6 +1,5 @@
-//! Ops on a service registration's connection (pen/internal/daemon/clientops.go): service.clients,
-//! service.clients.vouch, service.invite and service.invite.cancel, decoded and refused as handleOp does up to the
-//! first registration state it reads, and the answer lines.
+//! Service registration requests and replies (pen/internal/daemon/clientops.go).
+//! Decoding follows `handleOp` until the first registration state lookup.
 
 use super::godecode::{GoDecode, GoStruct};
 use super::gojson::{self, Error, Value};
@@ -22,44 +21,28 @@ pub const MAX_INVITE_AHEAD_NS: i128 = 10 * 60 * 1_000_000_000;
 pub const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 /// Op names (clientops.go:27-33).
 pub const CLIENTS_OP: &str = "service.clients";
-/// See [CLIENTS_OP].
 pub const INVITE_OP: &str = "service.invite";
-/// See [CLIENTS_OP].
 pub const CANCEL_OP: &str = "service.invite.cancel";
-/// See [CLIENTS_OP].
 pub const VOUCH_OP: &str = "service.clients.vouch";
 /// The only service whose registration holds clients and invites.
 pub const CLIENTS_SERVICE: &str = "goat2";
-/// Refusal of an op on another registration.
 pub const REFUSED_NOT_GOAT: &str = "only the goat2 registration holds clients and invites";
 /// Refusal once the registration ended or was replaced.
 pub const REFUSED_REPLACED: &str = "the registration ended";
-/// Refusal of an op line that is not one object with distinct members.
 pub const REFUSED_NOT_OBJECT: &str = "not one JSON object with distinct members";
-/// Refusal of an unknown op.
 pub const REFUSED_UNKNOWN_OP: &str = "unknown op";
 /// Refusals that need the registration's state (clientops.go:298, 361, 410-436, 485-492).
 pub const REFUSED_GEN_NOT_APPLIED: &str = "gen is not the list applied on this registration";
-/// See [REFUSED_GEN_NOT_APPLIED].
 pub const REFUSED_GEN_NOT_RISING: &str =
     "gen does not rise above the last list applied on this registration";
-/// See [REFUSED_GEN_NOT_APPLIED].
 pub const REFUSED_ACCOUNT_DELETING: &str = "account deletion is in progress";
-/// See [REFUSED_GEN_NOT_APPLIED].
 pub const REFUSED_CLIENT_SELF: &str = "a client key is this node's key";
-/// See [REFUSED_GEN_NOT_APPLIED].
 pub const REFUSED_CLIENT_MEMBER: &str = "a client key is a member's";
-/// See [REFUSED_GEN_NOT_APPLIED].
 pub const REFUSED_CLIENT_REVOKED: &str = "a client key is a revoked member's";
-/// See [REFUSED_GEN_NOT_APPLIED].
 pub const REFUSED_SIGN_SELF: &str = "a client signPub is this node's key";
-/// See [REFUSED_GEN_NOT_APPLIED].
 pub const REFUSED_SIGN_MEMBER: &str = "a client signPub is a member's";
-/// See [REFUSED_GEN_NOT_APPLIED].
 pub const REFUSED_SIGN_REVOKED: &str = "a client signPub is a revoked member's";
-/// See [REFUSED_GEN_NOT_APPLIED].
 pub const REFUSED_INVITE_WINDOW: &str = "expiresAt is not within the next 10 minutes";
-/// See [REFUSED_GEN_NOT_APPLIED].
 pub const REFUSED_INVITE_HELD: &str = "the registration holds an invite with this id";
 
 /// The gen or id a refusal repeats from the op line (clientops.go:241-252).
@@ -108,7 +91,6 @@ pub struct HolderClient {
 pub enum HolderOp {
     /// service.clients: a new list at gen.
     Clients {
-        /// The list's generation.
         generation: i64,
         /// At most [MAX_CLIENTS], distinct ids, Noise keys and signing keys.
         clients: Vec<HolderClient>,
@@ -118,7 +100,6 @@ pub enum HolderOp {
         /// The list's generation.
         generation: i64,
     },
-    /// service.invite.
     Invite {
         /// 16 base64url characters.
         id: String,
@@ -127,7 +108,6 @@ pub enum HolderOp {
         /// Expiry, Unix ms (check it with [invite_window_ok]).
         expires_at_ms: i64,
     },
-    /// service.invite.cancel.
     Cancel {
         /// 16 base64url characters.
         id: String,
@@ -163,7 +143,6 @@ impl std::fmt::Debug for HolderOp {
 }
 
 impl HolderOp {
-    /// The op's name.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Clients { .. } => CLIENTS_OP,
@@ -177,9 +156,7 @@ impl HolderOp {
 /// A decoded op with the extra its refusals carry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedOp {
-    /// The op.
     pub op: HolderOp,
-    /// What a refusal repeats.
     pub extra: Extra,
 }
 
@@ -192,8 +169,7 @@ pub struct HolderContext {
     pub account_deleting: bool,
 }
 
-/// positiveInteger (clientops.go:62-72): a JSON integer from 1 to 2^53-1, spelled with no sign, fraction or
-/// exponent and at most 16 digits.
+/// `positiveInteger` accepts 1 to 2^53-1 in up to 16 unsigned decimal digits (clientops.go:62-72).
 pub fn positive_integer(value: Option<&Value>) -> Option<i64> {
     let Some(Value::Number(spelling)) = value else {
         return None;
@@ -217,8 +193,7 @@ fn exact<T: GoStruct>(dst: &mut T, value: &Value) -> Result<(), Error> {
     }
 }
 
-/// A json.RawMessage member: any value. The decoders read it back from the line's members ([member]), borrowed, so
-/// no subtree is copied.
+/// Borrow any `json.RawMessage` via [member] to avoid copying the subtree.
 #[derive(Default)]
 struct Raw;
 

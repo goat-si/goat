@@ -82,6 +82,11 @@
     }
     // The element that styles a text: its parent, or the host of the shadow root it sits in directly.
     function textOwner(text) { return text.parentElement || (text.parentNode && text.parentNode.host) || null; }
+    // The outermost element of an editable text, or one drawn as a text field.
+    function isEditable(n, tag) {
+      if (n.isContentEditable && !(n.parentElement && n.parentElement.isContentEditable)) return true;
+      return !/^(INPUT|TEXTAREA|SELECT)$/.test(tag) && attr.call(n, 'role') === 'textbox';
+    }
     function walk(root, doc, map, clip) {
       const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
       let n = walker.nextNode();
@@ -105,7 +110,7 @@
             } else opaque.push({reason:tag.toLowerCase(), rect:boxes[0]});
           }
           const type = tag === 'INPUT' ? (n.type || 'text').toLowerCase() : (tag === 'TEXTAREA' ? 'textarea' : tag === 'SELECT' ? 'select' : 'contenteditable');
-          const editable = n.isContentEditable && !(n.parentElement && n.parentElement.isContentEditable);
+          const editable = isEditable(n, tag);
           const trackedSensitive = tracker && typeof tracker.isTrackedSensitive === 'function' ? Boolean(tracker.isTrackedSensitive(n)) : false;
           if (boxes.length && (trackedSensitive || tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && !/^(hidden|button|submit|reset|image|checkbox|radio|range|color|file)$/.test(type)) || editable)) {
             try {

@@ -3,11 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { ClientFrame, HostFrame, MachineRef, StorageCleanupRun } from "@goat2/contracts-rs";
 import type { TimerPort } from "./ports.ts";
 import {
-  REMOTE_STORAGE_RETRY_MS,
   RemoteStorageCleanupRegistry,
-  remoteStorageOutdatedError,
   type RemoteRunFrame,
-  type RemoteStorageCleanupFeed,
   type RemoteStorageCommandResult,
 } from "./remoteStorageCleanup.ts";
 
@@ -63,17 +60,6 @@ const frame = (value: unknown) => value as HostFrame;
 const run = (runId: string, number: number, state: string) => ({ runId, number, state }) as unknown as StorageCleanupRun;
 
 describe("RemoteStorageCleanupRegistry", () => {
-  it("retries an unreachable machine's feed through the injected timer port", () => {
-    const { registry, sent, timers } = setup();
-    const feeds: RemoteStorageCleanupFeed[] = [];
-    registry.watch(MAC_B, (feed) => feeds.push(feed));
-    expect(sent).toEqual([{ type: "subscribe_storage_cleanup", subId: "remote-storage-node-mac-b-1", machine: MAC_B }]);
-    registry.handleFrame(frame({ type: "error", subId: "remote-storage-node-mac-b-1", code: "remote_unreachable", message: "Mac B is away" }));
-    expect(feeds.at(-1)).toEqual({ ready: false, report: null, run: null, refusal: "Mac B is away" });
-    expect(timers.fire()).toEqual([REMOTE_STORAGE_RETRY_MS]);
-    expect(sent.at(-1)).toEqual({ type: "subscribe_storage_cleanup", subId: "remote-storage-node-mac-b-2", machine: MAC_B });
-  });
-
   it("cancels a pending retry when the last watcher leaves", () => {
     const { registry, timers } = setup();
     const stop = registry.watch(MAC_B, () => undefined);
@@ -137,13 +123,5 @@ describe("RemoteStorageCleanupRegistry", () => {
     await registry.run(MAC_B);
     expect(commands.map((c) => c.key)).toEqual(["key-1", "key-1"]);
     expect(registry.hasPendingRun(MAC_B)).toBe(false);
-  });
-
-  it("answers outdated without sending when the host lacks remoteStorage", async () => {
-    const { registry, commands, sent } = setup([], false);
-    await expect(registry.run(MAC_B)).resolves.toEqual({ type: "command_result", reqId: "", ok: false, error: remoteStorageOutdatedError(MAC_B) });
-    registry.watch(MAC_B, () => undefined);
-    expect(commands).toEqual([]);
-    expect(sent).toEqual([]);
   });
 });

@@ -1,7 +1,4 @@
-// Adapted from v1 apps/web/src/components/device/DevicePanel.tsx @ 916b5ccc1b2:
-// Supports iOS simulators, Android emulators, and physical iOS/Android devices,
-// adds a safe 2-step Erase simulator action for iOS simulators only (never creating
-// simulators), and keeps devices docked (GOAT 2 has no mini player).
+// Erase requires confirmation and is available only for iOS simulators.
 import { useWebT } from "~/device/webI18n";
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
 import type {

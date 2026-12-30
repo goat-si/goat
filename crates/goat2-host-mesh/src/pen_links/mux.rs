@@ -1,8 +1,53 @@
-//! Mux connections and the legacy host-status fetch, with RPC incarnation guards.
+//! Mux connections and the legacy host-status fetch, built on shared peer RPC handshake/fencing.
 
+use super::peer_rpc::{OneShotRpcSpec, PeerCloseError};
 use super::*;
 
+enum MuxPoolLookup {
+    Reuse(Arc<MuxPeerConn>),
+    NeedDial(Option<Arc<MuxPeerConn>>),
+}
+
 impl PenLinks {
+    fn mux_member_authorized_locked(
+        &self,
+        pool: &MuxPoolState,
+        pen_node_id: &str,
+        device_id: &str,
+        member_gen: u64,
+    ) -> bool {
+        !pool.stopped
+            && pool.active_members.get(pen_node_id).copied() == Some(member_gen)
+            && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
+            && self.machine_enabled(device_id) == Some(true)
+            && self.alerts.claimed(pen_node_id).is_none()
+    }
+
+    fn lookup_mux_conn_locked(
+        &self,
+        pool: &mut MuxPoolState,
+        pen_node_id: &str,
+        device_id: &str,
+        member_gen: u64,
+    ) -> Result<MuxPoolLookup, MuxFetchOutcome> {
+        if !self.mux_member_authorized_locked(pool, pen_node_id, device_id, member_gen) {
+            return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+        }
+        if pool.legacy_no_mux.contains(pen_node_id) {
+            return Err(MuxFetchOutcome::FallbackLegacy);
+        }
+        if let Some(existing) = pool.conns.get(pen_node_id) {
+            if !existing.is_closed()
+                && existing.hello.machine.node_id == device_id
+                && existing.member_gen == member_gen
+            {
+                return Ok(MuxPoolLookup::Reuse(existing.clone()));
+            }
+            return Ok(MuxPoolLookup::NeedDial(pool.conns.remove(pen_node_id)));
+        }
+        Ok(MuxPoolLookup::NeedDial(None))
+    }
+
     /// Takes the machine's pooled mux stream out of the pool (PERF-P1-08: its card link just moved onto a direct
     /// path), so the next request dials a fresh stream, which Pen races with the direct head start. Requests already
     /// in flight hold the stream themselves and finish on it; it closes when the last one lets go. The peer generation
@@ -40,30 +85,15 @@ impl PenLinks {
         // Fast path: reuse an already open, healthy persistent mux stream without taking the dial lock.
         let dial_lock = {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-            if pool.stopped
-                || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
-                || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
-                || self.machine_enabled(device_id) != Some(true)
-                || self.alerts.claimed(pen_node_id).is_some()
-            {
-                return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
-            }
-            if pool.legacy_no_mux.contains(pen_node_id) {
-                return Err(MuxFetchOutcome::FallbackLegacy);
-            }
-            let mut drop_stale: Option<Arc<MuxPeerConn>> = None;
-            if let Some(existing) = pool.conns.get(pen_node_id) {
-                if !existing.is_closed()
-                    && existing.hello.machine.node_id == device_id
-                    && existing.member_gen == member_gen
-                {
-                    let conn = existing.clone();
-                    drop(pool);
-                    self.mux_reuses.fetch_add(1, Ordering::Relaxed);
-                    return Ok((conn, true));
-                }
-                drop_stale = pool.conns.remove(pen_node_id);
-            }
+            let drop_stale =
+                match self.lookup_mux_conn_locked(&mut pool, pen_node_id, device_id, member_gen)? {
+                    MuxPoolLookup::Reuse(conn) => {
+                        drop(pool);
+                        self.mux_reuses.fetch_add(1, Ordering::Relaxed);
+                        return Ok((conn, true));
+                    }
+                    MuxPoolLookup::NeedDial(stale) => stale,
+                };
             let lock = pool
                 .dial_locks
                 .entry(pen_node_id.to_owned())
@@ -81,30 +111,15 @@ impl PenLinks {
         // marked the peer legacy, or membership/generation/session ended.
         let gen_before = {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-            if pool.stopped
-                || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
-                || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
-                || self.machine_enabled(device_id) != Some(true)
-                || self.alerts.claimed(pen_node_id).is_some()
-            {
-                return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
-            }
-            if pool.legacy_no_mux.contains(pen_node_id) {
-                return Err(MuxFetchOutcome::FallbackLegacy);
-            }
-            let mut drop_stale: Option<Arc<MuxPeerConn>> = None;
-            if let Some(existing) = pool.conns.get(pen_node_id) {
-                if !existing.is_closed()
-                    && existing.hello.machine.node_id == device_id
-                    && existing.member_gen == member_gen
-                {
-                    let conn = existing.clone();
-                    drop(pool);
-                    self.mux_reuses.fetch_add(1, Ordering::Relaxed);
-                    return Ok((conn, true));
-                }
-                drop_stale = pool.conns.remove(pen_node_id);
-            }
+            let drop_stale =
+                match self.lookup_mux_conn_locked(&mut pool, pen_node_id, device_id, member_gen)? {
+                    MuxPoolLookup::Reuse(conn) => {
+                        drop(pool);
+                        self.mux_reuses.fetch_add(1, Ordering::Relaxed);
+                        return Ok((conn, true));
+                    }
+                    MuxPoolLookup::NeedDial(stale) => stale,
+                };
             let gen_now = pool.peer_gen.get(pen_node_id).copied().unwrap_or(0);
             drop(pool);
             drop(drop_stale);
@@ -112,16 +127,9 @@ impl PenLinks {
         };
 
         let _slot = self
-            .links
-            .gate()
-            .admit(self.dial_rank_for_node(pen_node_id))
-            .await;
-        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
-            return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
-        }
-        if let Some(tracker) = tracker {
-            tracker.mark_started();
-        }
+            .admit_rpc_slot(pen_node_id, device_id, member_gen, tracker)
+            .await
+            .map_err(MuxFetchOutcome::Error)?;
         let mut socket = match dial_path(&self.transport, target, PEER_MUX_PATH).await {
             Ok(s) => s,
             Err(LinkError::Refused) => {
@@ -141,30 +149,10 @@ impl PenLinks {
                 )));
             }
         };
-        let check = HelloCheck {
-            expect_device: Some(device_id.to_owned()),
-        };
-        let hello = match read_hello(&mut socket, &check).await {
-            Ok(hello) => hello,
-            Err(HelloError::Identity) => {
-                self.on_rpc_identity_refused(
-                    pen_node_id,
-                    device_id,
-                    member_gen,
-                    "mux peer hello refused: device id mismatch",
-                );
-                return Err(MuxFetchOutcome::Error(PeerStatusError::IdentityMismatch));
-            }
-            Err(HelloError::Version) => {
-                self.on_rpc_version_mismatch(pen_node_id, device_id, member_gen);
-                return Err(MuxFetchOutcome::Error(PeerStatusError::VersionMismatch));
-            }
-            Err(e) => {
-                return Err(MuxFetchOutcome::Error(PeerStatusError::Unreachable(
-                    e.to_string(),
-                )));
-            }
-        };
+        let hello = self
+            .read_rpc_hello(&mut socket, pen_node_id, device_id, member_gen, "mux")
+            .await
+            .map_err(MuxFetchOutcome::Error)?;
 
         let seq = self.next_activity_seq();
         let conn = MuxPeerConn::from_socket(socket, hello, member_gen, seq);
@@ -172,12 +160,8 @@ impl PenLinks {
         let mut evicted_conns: Vec<Arc<MuxPeerConn>> = Vec::new();
         {
             let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-            if pool.stopped
-                || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
+            if !self.mux_member_authorized_locked(&pool, pen_node_id, device_id, member_gen)
                 || pool.peer_gen.get(pen_node_id).copied().unwrap_or(0) != gen_before
-                || self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
-                || self.machine_enabled(device_id) != Some(true)
-                || self.alerts.claimed(pen_node_id).is_some()
             {
                 drop(pool);
                 drop(conn);
@@ -339,16 +323,14 @@ impl PenLinks {
                     } else {
                         status
                     };
-                    // Defense-in-depth: payload machine id must match the bound device id verified in mesh_hello.
-                    if status.machine.node_id != device_id {
-                        self.on_rpc_identity_refused(
-                            pen_node_id,
-                            device_id,
-                            member_gen,
-                            "mux host_status payload machine id did not match bound device id",
-                        );
-                        return Err(MuxFetchOutcome::Error(PeerStatusError::IdentityMismatch));
-                    }
+                    self.verify_rpc_payload_device(
+                        pen_node_id,
+                        device_id,
+                        member_gen,
+                        &status.machine.node_id,
+                        "mux host_status",
+                    )
+                    .map_err(MuxFetchOutcome::Error)?;
                     if matches!(
                         self.record_host_status(
                             pen_node_id,
@@ -408,14 +390,8 @@ impl PenLinks {
         count_as_activity: bool,
     ) -> Result<PeerHostStatus, PeerStatusError> {
         let slot = self
-            .links
-            .gate()
-            .admit(self.dial_rank_for_node(pen_node_id))
-            .await;
-        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
-            return Err(PeerStatusError::NotFound);
-        }
-        tracker.mark_started();
+            .admit_rpc_slot(pen_node_id, device_id, member_gen, Some(tracker))
+            .await?;
         self.fetch_host_status_legacy_admitted(
             pen_node_id,
             device_id,
@@ -437,63 +413,27 @@ impl PenLinks {
         obs_seq: u64,
         target: &ServiceTarget,
         count_as_activity: bool,
-        _slot: goat2_mesh::connect::DialSlot,
+        slot: goat2_mesh::connect::DialSlot,
     ) -> Result<PeerHostStatus, PeerStatusError> {
-        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
-            return Err(PeerStatusError::NotFound);
-        }
-        let mut socket = dial_path(&self.transport, target, PEER_HOST_STATUS_PATH)
-            .await
-            .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
-        let check = HelloCheck {
-            expect_device: Some(device_id.to_owned()),
-        };
-        let hello = match read_hello(&mut socket, &check).await {
-            Ok(hello) => hello,
-            Err(HelloError::Identity) => {
-                self.on_rpc_identity_refused(
-                    pen_node_id,
-                    device_id,
-                    member_gen,
-                    "host_status peer hello refused: device id mismatch",
-                );
-                return Err(PeerStatusError::IdentityMismatch);
-            }
-            Err(HelloError::Version) => {
-                self.on_rpc_version_mismatch(pen_node_id, device_id, member_gen);
-                return Err(PeerStatusError::VersionMismatch);
-            }
-            Err(e) => return Err(PeerStatusError::Unreachable(e.to_string())),
-        };
-        let payload_text = loop {
-            match socket.next().await {
-                Some(Ok(Message::Text(text))) => break text,
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                Some(Ok(Message::Close(_))) | None => {
-                    return Err(PeerStatusError::Unsupported(
-                        "remote host closed before returning status".into(),
-                    ));
-                }
-                Some(Ok(_)) => continue,
-                Some(Err(e)) => {
-                    return Err(PeerStatusError::Unreachable(e.to_string()));
-                }
-            }
-        };
-        let payload_bytes = payload_text.len() as u64;
-        let status: PeerHostStatus = serde_json::from_str(&payload_text).map_err(|_| {
-            PeerStatusError::Unsupported("remote host returned an unreadable status payload".into())
-        })?;
-        // Defense-in-depth: payload machine id must match the bound device id verified in mesh_hello.
-        if status.machine.node_id != device_id {
-            self.on_rpc_identity_refused(
+        let (hello, status, payload_bytes) = self
+            .fetch_one_shot_peer_json_admitted::<PeerHostStatus>(
                 pen_node_id,
                 device_id,
                 member_gen,
-                "host_status payload machine id did not match bound device id",
-            );
-            return Err(PeerStatusError::IdentityMismatch);
-        }
+                target,
+                OneShotRpcSpec {
+                    path: PEER_HOST_STATUS_PATH,
+                    rpc_name: "host_status",
+                    required_capability: None,
+                    close_error: PeerCloseError::Unsupported(
+                        "remote host closed before returning status",
+                    ),
+                    unreadable_msg: "remote host returned an unreadable status payload",
+                },
+                |s| &s.machine.node_id,
+                &slot,
+            )
+            .await?;
         if matches!(
             self.record_host_status(
                 pen_node_id,
@@ -512,79 +452,5 @@ impl PenLinks {
         }
         self.observe_live_heads(pen_node_id, device_id, member_gen, &status);
         Ok(status)
-    }
-
-    // Fence the entire outbound future, including time queued on the shared dial gate.
-    pub(super) async fn guard_peer_rpc<T>(
-        &self,
-        node: &str,
-        device: &str,
-        generation: u64,
-        future: impl Future<Output = Result<T, PeerStatusError>>,
-    ) -> Result<T, PeerStatusError> {
-        let mut changed = self.state_tx.subscribe();
-        if !self.is_valid_rpc_incarnation(node, device, generation) {
-            return Err(PeerStatusError::NotFound);
-        }
-        tokio::pin!(future);
-        loop {
-            tokio::select! {
-                biased;
-                result = changed.changed() => {
-                    if result.is_err() || !self.is_valid_rpc_incarnation(node, device, generation) { return Err(PeerStatusError::NotFound); }
-                }
-                result = &mut future => {
-                    let _guard = self.reconcile_lock.lock().unwrap_or_else(|p| p.into_inner());
-                    let current = self.is_current_rpc_incarnation_locked(node, device, generation);
-                    // The request itself can raise an identity alert. Preserve that refusal only
-                    // while the same enabled binding and member incarnation still exist.
-                    let allowed = current && (matches!(&result, Err(PeerStatusError::IdentityMismatch))
-                        || self.alerts.claimed(node).is_none());
-                    return if allowed { result } else { Err(PeerStatusError::NotFound) };
-                },
-            }
-        }
-    }
-
-    /// Caller must hold `self.reconcile_lock`.
-    pub(super) fn is_valid_rpc_incarnation_locked(
-        &self,
-        pen_node_id: &str,
-        device_id: &str,
-        member_gen: u64,
-    ) -> bool {
-        self.is_current_rpc_incarnation_locked(pen_node_id, device_id, member_gen)
-            && self.alerts.claimed(pen_node_id).is_none()
-    }
-
-    /// Caller must hold `self.reconcile_lock`; identity alerts do not change membership.
-    pub(super) fn is_current_rpc_incarnation_locked(
-        &self,
-        pen_node_id: &str,
-        device_id: &str,
-        member_gen: u64,
-    ) -> bool {
-        !self.stopped.load(Ordering::SeqCst)
-            && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
-            && self.machine_enabled(device_id) == Some(true)
-            && self
-                .members
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(pen_node_id)
-                .is_some_and(|m| m.member_gen == member_gen)
-    }
-
-    pub(super) fn is_valid_rpc_incarnation(
-        &self,
-        pen_node_id: &str,
-        device_id: &str,
-        member_gen: u64,
-    ) -> bool {
-        let _reconcile = self
-            .reconcile_lock
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        self.is_valid_rpc_incarnation_locked(pen_node_id, device_id, member_gen)
     }
 }

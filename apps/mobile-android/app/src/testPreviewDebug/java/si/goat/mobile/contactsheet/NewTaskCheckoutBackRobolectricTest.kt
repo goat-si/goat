@@ -71,7 +71,7 @@ class NewTaskCheckoutBackRobolectricTest {
 
         // The host answers on the main looper, as the live client's callbacks do. Robolectric stops delivering
         // Compose frames while the indeterminate spinner runs (both renders show the same spinner angle), so the
-        // picker closing itself is covered by NewTaskFlowRobolectricTest, where the checkout answers at once.
+        // picker closing itself is not checked here.
         android.os.Handler(android.os.Looper.getMainLooper()).post { client.releaseCheckout() }
         ui.settle()
         val draft = ((nav.stack.first().route as GoatRoute.Thread).target as GoatThreadTarget.Draft).draft

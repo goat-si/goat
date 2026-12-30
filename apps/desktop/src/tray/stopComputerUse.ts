@@ -1,7 +1,4 @@
-// Direct main-process emergency stop for Computer Use.
-// Sends the host's closed `stop_computer_use` WebSocket command directly from Electron main so
-// clicking "Stop all computer use" in the tray halts automation even when zero BrowserWindows
-// are open or a renderer is closed/destroyed. No Electron imports: runs under `node --test`.
+// The tray must be able to stop automation even when every renderer is gone.
 import { randomUUID } from "node:crypto";
 import type { HostRecord } from "../hostAttach.ts";
 
@@ -45,10 +42,6 @@ export type StopComputerUseOutcome =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: string };
 
-/**
- * Resolves the local host WebSocket address + UI token from the live supervisor state,
- * falling back to `<dataDir>/host.json` when the supervisor state is not yet ready.
- */
 export function resolveHostEmergencyStopTarget(
   state: HostSupervisorStopState,
   readFallbackRecord?: () => Pick<HostRecord, "port" | "token"> | null,
@@ -66,10 +59,6 @@ export function resolveHostEmergencyStopTarget(
   return null;
 }
 
-/**
- * Connects directly to `goat2-host`'s authenticated `/ws` endpoint and dispatches
- * `stop_computer_use` without requiring any open renderer window. Never throws.
- */
 export function stopComputerUseOnHost(options: StopComputerUseOptions): Promise<StopComputerUseOutcome> {
   const { target, log } = options;
   if (target === null || !target.wsUrl || !target.token) {
@@ -208,13 +197,6 @@ export interface HandleTrayStopComputerUseOptions<A extends { readonly kind: str
   readonly onUndeliveredFailure: (reason: string) => void;
 }
 
-/**
- * Coordinates the tray "Stop all computer use" action:
- * 1. Sends `stop_computer_use` directly to the local host from main.
- * 2. On failure, falls back to a live renderer via `dispatch` without stealing focus.
- * 3. If no live renderer exists either, invokes `onUndeliveredFailure(reason)` so the failure
- *    is surfaced visibly (notification/dialog + opening GOAT to retry) rather than silently lost.
- */
 export async function handleTrayStopComputerUse<A extends { readonly kind: string }>(
   options: HandleTrayStopComputerUseOptions<A>,
 ): Promise<StopComputerUseOutcome> {

@@ -16,8 +16,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as TungMsg;
 
 use super::hub_routes::{
-    allowed_paths, allowed_ws_paths, has_unsafe_path_segment, hub_route_label, matches_any,
-    mutable_paths, webrtc_signal_re,
+    has_unsafe_path_segment, hub_route_label, is_allowed_path, is_allowed_ws_path, is_mutable_path,
+    webrtc_signal_kind,
 };
 use super::mjpeg::{MjpegPartTracker, SIGNAL_MAX_BYTES, STILL_FRAME_DELAY, signal_session_id};
 use super::proxy::{
@@ -114,9 +114,9 @@ pub(crate) async fn proxy_device_hub(
 
     let is_upgrade = is_ws_upgrade_headers(&parts.headers);
     let path_allowed = if is_upgrade {
-        matches_any(allowed_ws_paths(), &hub_path)
+        is_allowed_ws_path(&hub_path)
     } else {
-        matches_any(allowed_paths(), &hub_path) || matches_any(mutable_paths(), &hub_path)
+        is_allowed_path(&hub_path) || is_mutable_path(&hub_path)
     };
     if !path_allowed {
         return text_response(
@@ -128,16 +128,12 @@ pub(crate) async fn proxy_device_hub(
     }
 
     let read_only = matches!(parts.method, Method::GET | Method::HEAD);
-    if !is_upgrade
-        && !matches_any(
-            if read_only {
-                allowed_paths()
-            } else {
-                mutable_paths()
-            },
-            &hub_path,
-        )
-    {
+    let method_allowed = if read_only {
+        is_allowed_path(&hub_path)
+    } else {
+        is_mutable_path(&hub_path)
+    };
+    if !is_upgrade && !method_allowed {
         return text_response(
             &state.http_guard,
             &parts.headers,
@@ -149,9 +145,7 @@ pub(crate) async fn proxy_device_hub(
     let require_origin = is_upgrade || !read_only;
     let closes_own_peer = !is_upgrade
         && parts.method == Method::POST
-        && webrtc_signal_re()
-            .captures(&hub_path)
-            .is_some_and(|caps| &caps[1] == "close");
+        && webrtc_signal_kind(&hub_path) == Some("close");
     let ticket_use = if closes_own_peer {
         TicketUse::CloseOwn
     } else {
@@ -296,8 +290,7 @@ pub(crate) async fn proxy_device_hub(
         });
     }
 
-    if let Some(caps) = webrtc_signal_re().captures(&hub_path) {
-        let signal_kind = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+    if let Some(signal_kind) = webrtc_signal_kind(&hub_path) {
         return handle_webrtc_signal(
             &state,
             &parts.method,

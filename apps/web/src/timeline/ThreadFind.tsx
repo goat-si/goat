@@ -5,7 +5,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { InlineSkill } from "@goat2/client/inline-skills";
 import { searchableMessageSegments, searchablePlanSegments } from "../lib/markdown/threadFindText.ts";
-import { countThreadSearchOccurrences } from "./threadSearchOccurrences";
+import { countThreadSearchOccurrences } from "@goat2/client/thread-search";
 import { ThreadFindBar } from "../components/chat/ThreadFindBar.tsx";
 import { Button } from "../components/ui/button";
 import { TextSearchIcon } from "../components/solar";
@@ -93,13 +93,14 @@ export interface ThreadFindProps {
   onLoadOlderBatch?: (() => void) | undefined; onExpandFoldedTurn?: ((runId: string) => void) | undefined;
   onFindInThread?: ((query: string, signal: AbortSignal) => Promise<HostThreadFindResult>) | null | undefined;
   foldedTurns?: ReadonlyArray<{ readonly runId: string }> | undefined; oldestLoadedSeq?: number | undefined;
+  inheritedCursorKey?: string | undefined;
   composedThreadId?: string | undefined; connected: boolean; children: ReactNode;
   onContextChange?: ((ctx: ThreadFindContextValue) => void) | undefined;
 }
 
 export function ThreadFind({
   enabled, threadKey, historyThreadId = null, items, cwd, skills, hasOlder, loading, pageError,
-  onLoadOlder, onLoadOlderBatch, onExpandFoldedTurn, onFindInThread, foldedTurns, oldestLoadedSeq, composedThreadId, connected, children, onContextChange,
+  onLoadOlder, onLoadOlderBatch, onExpandFoldedTurn, onFindInThread, foldedTurns, oldestLoadedSeq, inheritedCursorKey, composedThreadId, connected, children, onContextChange,
 }: ThreadFindProps) {
   const tr = useWebT();
   const htmlParser = useMarkdownHtmlParserState();
@@ -158,7 +159,7 @@ export function ThreadFind({
     });
     if (!open || !trimmed) { cursorRef.current = null; cancelPending(); return; }
     if ((needOlder || needStart) && !loading && !pageError && connected) {
-      const k = `${active?.entryId ?? stored.start?.entryId ?? ""}:${oldestLoadedSeq ?? "n"}`;
+      const k = `${active?.entryId ?? stored.start?.entryId ?? ""}:${oldestLoadedSeq ?? "n"}:${inheritedCursorKey ?? ""}`;
       if (cursorRef.current !== k) { cursorRef.current = k; loadOlder(); }
     } else if (foldRun && onExpandFoldedTurn && !loading && !pageError && connected) {
       const k = `f:${foldRun}`;
@@ -188,7 +189,7 @@ export function ThreadFind({
       );
     }, HOST_FIND_DEBOUNCE_MS);
     reqRef.current = { key: hostKey, controller, timer };
-  }, [open, query, trimmed, connected, hostKey, hostFind.key, hostFind.status, hasHost, stored.start, needOlder, needStart, foldRun, active?.entryId, active?.runId, active?.occurrence, navigationId, oldestLoadedSeq, loading, pageError]);
+  }, [open, query, trimmed, connected, hostKey, hostFind.key, hostFind.status, hasHost, stored.start, needOlder, needStart, foldRun, active?.entryId, active?.runId, active?.occurrence, navigationId, oldestLoadedSeq, inheritedCursorKey, loading, pageError]);
 
   useWindowListener("keydown", (e) => {
     if (e.key === "Escape" && !isImeComposingEvent(e) && !(e.target instanceof Element && e.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-popup"], [data-slot="menu-popup"], [data-slot="select-popup"]'))) {

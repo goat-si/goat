@@ -1,6 +1,4 @@
-// railPrefsEntry.ts: the rail preferences GOAT 2's ui-state may import (railPrefsEntry.types.ts), from sidebar/railPrefs.ts.
-// The destination tuple is typed exactly, so the typecheck fails when the seam adds or drops a destination the
-// declarations do not list.
+// The exact tuple catches added or removed rail destinations that the declarations miss.
 import * as Rail from "./sidebar/railPrefs.ts";
 import type * as Api from "./railPrefsEntry.types.ts";
 export type { Goat2RailDestinationId, Goat2RailPrefs } from "./railPrefsEntry.types.ts";

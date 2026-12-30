@@ -113,16 +113,231 @@ fn a_gemini_key_from_a_config_file_is_not_the_stored_one() {
 }
 
 #[test]
-fn variant_default_rules_follow_provider() {
-    let variants = ["low".into(), "high".into()];
-    let caps = variant_capabilities("anthropic", &variants).unwrap();
-    let encoded = serde_json::to_value(caps).unwrap();
-    assert_eq!(encoded["optionDescriptors"][0]["currentValue"], "high");
-    let caps = variant_capabilities("other", &variants).unwrap();
+fn inventory_parses_live_opencode_1_19_6_capabilities_and_edge_cases() {
+    use goat2_contracts::{
+        ModelInputModalities, ProviderOptionDescriptor, ProviderOptionRole,
+        limits::MAX_SAFE_WIRE_INTEGER,
+    };
+
+    let inventory = json!({
+        "connected": ["openai", "anthropic", "xai", "google"],
+        "default": { "openai": "gpt-6.3-astra" },
+        "all": [
+            {
+                "id": "openai",
+                "models": {
+                    "gpt-6.3-astra": {
+                        "id": "gpt-6.3-astra",
+                        "name": "GPT-6.3 Astra",
+                        "limit": { "context": 400_000, "input": 272_000, "output": 128_000 },
+                        "capabilities": {
+                            "reasoning": true,
+                            "input": { "text": true, "image": true, "audio": false, "video": false, "pdf": true }
+                        },
+                        "variants": { "low": {}, "medium": {}, "high": {}, "xhigh": {} }
+                    },
+                    "gpt-4.1-mini": {
+                        "id": "gpt-4.1-mini",
+                        "name": "GPT-4.1 Mini",
+                        "limit": { "context": 128_000, "output": 16_384 },
+                        "capabilities": {
+                            "reasoning": false,
+                            "input": { "text": true, "image": false, "audio": false, "video": false, "pdf": false }
+                        },
+                        "variants": {}
+                    },
+                    "edge-limits": {
+                        "id": "edge-limits",
+                        "name": "Edge Limits",
+                        "limit": { "context": 0, "output": MAX_SAFE_WIRE_INTEGER + 1 },
+                        "capabilities": { "reasoning": "yes", "input": "invalid" },
+                        "variants": {}
+                    },
+                    "safe-boundary": {
+                        "id": "safe-boundary",
+                        "name": "Safe Boundary",
+                        "limit": { "context": MAX_SAFE_WIRE_INTEGER, "output": 32_768.0 },
+                        "variants": {}
+                    },
+                    "bad-numbers": {
+                        "id": "bad-numbers",
+                        "name": "Bad Numbers",
+                        "limit": { "context": -100, "output": 128.5 },
+                        "variants": {}
+                    }
+                }
+            },
+            {
+                "id": "anthropic",
+                "models": {
+                    "claude-opus-5-6": {
+                        "id": "claude-opus-5-6",
+                        "name": "Claude Opus 5.6",
+                        "limit": { "context": 1_000_000, "output": 128_000 },
+                        "capabilities": {
+                            "reasoning": true,
+                            "input": { "text": true, "image": true, "audio": false, "video": false, "pdf": true }
+                        },
+                        "variants": { "low": {}, "medium": {}, "high": {}, "max": {} }
+                    }
+                }
+            },
+            {
+                "id": "xai",
+                "models": {
+                    "grok-4.7": {
+                        "id": "grok-4.7",
+                        "name": "Grok 4.7",
+                        "limit": { "context": 256_000, "output": 64_000 },
+                        "capabilities": {
+                            "reasoning": true,
+                            "input": { "text": true, "image": true, "audio": false, "video": false, "pdf": false }
+                        }
+                    }
+                }
+            },
+            {
+                "id": "google",
+                "models": {
+                    "gemini-4-neon": {
+                        "id": "gemini-4-neon",
+                        "name": "Gemini 4 Neon",
+                        "limit": { "context": 1_048_576, "output": 65_536 },
+                        "capabilities": {
+                            "reasoning": true,
+                            "input": { "text": true, "image": true, "audio": true, "video": true, "pdf": true }
+                        },
+                        "variants": { "low": {}, "high": {} }
+                    }
+                }
+            }
+        ]
+    });
+
+    let probe_result = report(
+        true,
+        Some("1.19.6".into()),
+        "ready",
+        "authenticated",
+        inventory_models(&inventory),
+        None,
+        None,
+    )
+    .probe;
     assert_eq!(
-        serde_json::to_value(caps).unwrap()["optionDescriptors"][0]["currentValue"],
-        "goat:default"
+        probe_result.status,
+        goat2_contracts::ServerProviderState::Ready
     );
+    let by_slug = |slug: &str| {
+        probe_result
+            .models
+            .iter()
+            .find(|m| m.slug == slug)
+            .unwrap_or_else(|| panic!("missing model {slug}"))
+    };
+
+    let astra = by_slug("openai/gpt-6.3-astra")
+        .capabilities
+        .as_ref()
+        .unwrap();
+    assert_eq!(astra.context_window_tokens, Some(400_000));
+    assert_eq!(astra.max_output_tokens, Some(128_000));
+    assert_eq!(astra.supports_reasoning, Some(true));
+    assert_eq!(
+        astra.input_modalities,
+        Some(ModelInputModalities {
+            image: Some(true),
+            audio: None,
+            pdf: Some(true),
+            video: None,
+        })
+    );
+    assert!(matches!(
+        astra.option_descriptors.as_deref(),
+        Some([ProviderOptionDescriptor::Select {
+            id,
+            role: Some(ProviderOptionRole::Reasoning),
+            current_value,
+            ..
+        }]) if id == "variant" && current_value.as_deref() == Some("medium")
+    ));
+
+    let opus = by_slug("anthropic/claude-opus-5-6")
+        .capabilities
+        .as_ref()
+        .unwrap();
+    assert_eq!(opus.context_window_tokens, Some(1_000_000));
+    assert_eq!(opus.max_output_tokens, Some(128_000));
+    assert_eq!(opus.supports_reasoning, Some(true));
+    assert_eq!(
+        opus.input_modalities,
+        Some(ModelInputModalities {
+            image: Some(true),
+            audio: None,
+            pdf: Some(true),
+            video: None,
+        })
+    );
+    assert!(matches!(
+        opus.option_descriptors.as_deref(),
+        Some([ProviderOptionDescriptor::Select {
+            role: Some(ProviderOptionRole::Reasoning),
+            current_value,
+            ..
+        }]) if current_value.as_deref() == Some("high")
+    ));
+
+    let grok = by_slug("xai/grok-4.7").capabilities.as_ref().unwrap();
+    assert_eq!(grok.context_window_tokens, Some(256_000));
+    assert_eq!(grok.max_output_tokens, Some(64_000));
+    assert_eq!(grok.supports_reasoning, Some(true));
+    assert_eq!(
+        grok.input_modalities,
+        Some(ModelInputModalities {
+            image: Some(true),
+            audio: None,
+            pdf: None,
+            video: None,
+        })
+    );
+    assert!(grok.option_descriptors.is_none());
+
+    let gemini = by_slug("google/gemini-4-neon")
+        .capabilities
+        .as_ref()
+        .unwrap();
+    assert_eq!(gemini.context_window_tokens, Some(1_048_576));
+    assert_eq!(gemini.max_output_tokens, Some(65_536));
+    assert_eq!(gemini.supports_reasoning, Some(true));
+    assert_eq!(
+        gemini.input_modalities,
+        Some(ModelInputModalities {
+            image: Some(true),
+            audio: Some(true),
+            pdf: Some(true),
+            video: Some(true),
+        })
+    );
+
+    let mini = by_slug("openai/gpt-4.1-mini")
+        .capabilities
+        .as_ref()
+        .unwrap();
+    assert_eq!(mini.context_window_tokens, Some(128_000));
+    assert_eq!(mini.max_output_tokens, Some(16_384));
+    assert_eq!(mini.supports_reasoning, Some(false));
+    assert_eq!(mini.input_modalities, None);
+    assert!(mini.option_descriptors.is_none());
+
+    assert_eq!(by_slug("openai/edge-limits").capabilities, None);
+    assert_eq!(by_slug("openai/bad-numbers").capabilities, None);
+
+    let boundary = by_slug("openai/safe-boundary")
+        .capabilities
+        .as_ref()
+        .unwrap();
+    assert_eq!(boundary.context_window_tokens, Some(MAX_SAFE_WIRE_INTEGER));
+    assert_eq!(boundary.max_output_tokens, Some(32_768));
 }
 
 #[tokio::test]

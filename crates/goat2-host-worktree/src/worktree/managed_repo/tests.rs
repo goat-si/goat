@@ -13,6 +13,42 @@ use crate::worktree::git::Git;
 use crate::worktree::preflight::{WorktreeLaunch, check_worktree_base};
 use crate::worktree::prepare::{PrepareExtras, PrepareRequest, prepare};
 
+#[derive(Default)]
+struct WorktreeOptions {
+    base_ref: Option<goat2_contracts::GitRefName>,
+    branch: Option<goat2_contracts::GitRefName>,
+    start_from_origin: Option<bool>,
+    submodules: Option<goat2_contracts::WorktreeSubmodulesKnown>,
+    github_repo: Option<GithubRepoSlug>,
+}
+
+fn worktree_request(
+    data_dir: &Path,
+    title: &str,
+    project_root: PathBuf,
+    options: WorktreeOptions,
+) -> PrepareRequest {
+    PrepareRequest {
+        project_title: title.into(),
+        project_root,
+        strategy: WorkspaceStrategy::Worktree {
+            base_ref: options.base_ref,
+            branch: options.branch,
+            start_from_origin: options.start_from_origin,
+            submodules: options.submodules,
+            repo_url: None,
+            github_repo: options.github_repo,
+        },
+        default_dir: data_dir.join("worktrees"),
+        worktrees_directory: String::new(),
+        home: None,
+        shell: PathBuf::from("/bin/sh"),
+        extras: PrepareExtras::default(),
+        resume: None,
+        planned_branch: None,
+    }
+}
+
 fn run_git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(cwd)
@@ -149,25 +185,15 @@ async fn bootstrap_and_prepare_worktree_enforces_hooks_and_disables_repo_actions
     let _guard = register_fixture(&url, &upstream_bare);
 
     let git = Git::default();
-    let req = PrepareRequest {
-        project_title: "demo".into(),
-        project_root: managed_repo_path(&data_dir, &url).unwrap(),
-        strategy: WorkspaceStrategy::Worktree {
-            base_ref: None,
-            branch: None,
-            start_from_origin: None,
-            submodules: None,
-            repo_url: None,
+    let req = worktree_request(
+        &data_dir,
+        "demo",
+        managed_repo_path(&data_dir, &url).unwrap(),
+        WorktreeOptions {
             github_repo: Some(slug.clone()),
+            ..Default::default()
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
-    };
+    );
 
     let prepared = prepare(&git, &req).await.expect("prepare succeeds");
     assert_eq!(
@@ -668,25 +694,15 @@ async fn managed_bare_repo_disables_submodules_refuses_fake_bare_cwd_and_enforce
     std::fs::create_dir_all(&fake_bare).unwrap();
     run_git(&fake_bare, &["init", "--bare", "-b", "main"]);
     assert!(probe_bare_repo(&git, &fake_bare).await.unwrap().is_none());
-    let fake_req = PrepareRequest {
-        project_title: "fake".into(),
-        project_root: fake_bare.clone(),
-        strategy: WorkspaceStrategy::Worktree {
-            base_ref: None,
-            branch: None,
+    let fake_req = worktree_request(
+        &data_dir,
+        "fake",
+        fake_bare.clone(),
+        WorktreeOptions {
             start_from_origin: Some(false),
-            submodules: None,
-            repo_url: None,
-            github_repo: None,
+            ..Default::default()
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
-    };
+    );
     let fake_err = prepare(&git, &fake_req).await.unwrap_err();
     assert!(
         fake_err.error.contains("not a Git repository") || fake_err.error.contains("bare"),
@@ -770,25 +786,16 @@ async fn managed_bare_repo_disables_submodules_refuses_fake_bare_cwd_and_enforce
 
     // Normal bootstrap selects `release` (NOT `main`) and NEVER fetches `.gitmodules` even when
     // `submodules: Recursive` is requested (P0-2).
-    let req = PrepareRequest {
-        project_title: "app".into(),
-        project_root: target_repo.clone(),
-        strategy: WorkspaceStrategy::Worktree {
-            base_ref: None,
-            branch: None,
-            start_from_origin: None,
+    let req = worktree_request(
+        &data_dir,
+        "app",
+        target_repo.clone(),
+        WorktreeOptions {
             submodules: Some(goat2_contracts::WorktreeSubmodulesKnown::Recursive),
-            repo_url: None,
             github_repo: Some(slug.clone()),
+            ..Default::default()
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
-    };
+    );
     let prepared = prepare(&git, &req).await.expect("prepare succeeds");
     let wt_path = PathBuf::from(prepared.workspace.worktree_path.as_deref().unwrap());
     assert_eq!(
@@ -821,25 +828,16 @@ async fn managed_bare_repo_disables_submodules_refuses_fake_bare_cwd_and_enforce
 
     // P0-3: launching a source-free child worktree from the linked checkout `wt_path` MUST
     // preserve all managed restrictions (no setup script, no submodules).
-    let child_req = PrepareRequest {
-        project_title: "child-from-linked".into(),
-        project_root: wt_path.clone(),
-        strategy: WorkspaceStrategy::Worktree {
-            base_ref: None,
-            branch: None,
+    let child_req = worktree_request(
+        &data_dir,
+        "child-from-linked",
+        wt_path.clone(),
+        WorktreeOptions {
             start_from_origin: Some(false),
             submodules: Some(goat2_contracts::WorktreeSubmodulesKnown::Recursive),
-            repo_url: None,
-            github_repo: None,
+            ..Default::default()
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
-    };
+    );
     let child_prepared = prepare(&git, &child_req)
         .await
         .expect("child prepare from managed linked checkout succeeds");
@@ -859,19 +857,11 @@ async fn managed_bare_repo_disables_submodules_refuses_fake_bare_cwd_and_enforce
 
     // P1-3: ExistingWorktree attach against the verified managed bare root succeeds.
     let attach_req = PrepareRequest {
-        project_title: "app".into(),
-        project_root: target_repo.clone(),
         strategy: WorkspaceStrategy::ExistingWorktree {
             worktree_path: wt_path.to_string_lossy().into_owned(),
             branch: None,
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
+        ..req.clone()
     };
     let attached = prepare(&git, &attach_req)
         .await
@@ -1088,25 +1078,16 @@ async fn nested_checkout_dir_inherits_managed_restrictions_persists_bare_owner_a
     let _guard = register_fixture(&url, &bare);
 
     let target_repo = managed_repo_path(&data_dir, &url).unwrap();
-    let parent_req = PrepareRequest {
-        project_title: "app".into(),
-        project_root: target_repo.clone(),
-        strategy: WorkspaceStrategy::Worktree {
-            base_ref: None,
-            branch: None,
+    let parent_req = worktree_request(
+        &data_dir,
+        "app",
+        target_repo.clone(),
+        WorktreeOptions {
             start_from_origin: Some(true),
-            submodules: None,
-            repo_url: None,
             github_repo: Some(slug.clone()),
+            ..Default::default()
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
-    };
+    );
     let parent_prepared = prepare(&git, &parent_req)
         .await
         .expect("parent prepare succeeds");
@@ -1136,25 +1117,15 @@ async fn nested_checkout_dir_inherits_managed_restrictions_persists_bare_owner_a
             managed_common_bare_root(&data_dir, &cross_alias).is_none(),
             "cross-checkout directory alias must fail closed"
         );
-        let cross_req = PrepareRequest {
-            project_title: "cross-alias".into(),
-            project_root: cross_alias.clone(),
-            strategy: WorkspaceStrategy::Worktree {
-                base_ref: None,
-                branch: None,
+        let cross_req = worktree_request(
+            &data_dir,
+            "cross-alias",
+            cross_alias.clone(),
+            WorktreeOptions {
                 start_from_origin: Some(true),
-                submodules: None,
-                repo_url: None,
-                github_repo: None,
+                ..Default::default()
             },
-            default_dir: data_dir.join("worktrees"),
-            worktrees_directory: String::new(),
-            home: None,
-            shell: PathBuf::from("/bin/sh"),
-            extras: PrepareExtras::default(),
-            resume: None,
-            planned_branch: None,
-        };
+        );
         let cross_err = prepare(&git, &cross_req).await.unwrap_err();
         assert_eq!(
             cross_err.reason,
@@ -1181,48 +1152,31 @@ async fn nested_checkout_dir_inherits_managed_restrictions_persists_bare_owner_a
     // R4 P1-5: source-free linked child with `startFromOrigin=true` and omitted `baseRef`
     // launched from a checkout on `feature/topic` preserves the current checkout's branch
     // (`origin/feature/topic`) rather than silently overriding with upstream default `release`.
-    let topic_wt_req = PrepareRequest {
-        project_title: "topic-parent".into(),
-        project_root: target_repo.clone(),
-        strategy: WorkspaceStrategy::Worktree {
+    let topic_wt_req = worktree_request(
+        &data_dir,
+        "topic-parent",
+        target_repo.clone(),
+        WorktreeOptions {
             base_ref: Some(goat2_contracts::GitRefName::parse("feature/topic").unwrap()),
             branch: Some(goat2_contracts::GitRefName::parse("feature/topic").unwrap()),
             start_from_origin: Some(true),
-            submodules: None,
-            repo_url: None,
             github_repo: Some(slug.clone()),
+            ..Default::default()
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
-    };
+    );
     let topic_parent = prepare(&git, &topic_wt_req)
         .await
         .expect("topic parent prepare succeeds");
     let topic_parent_wt = PathBuf::from(topic_parent.workspace.worktree_path.as_deref().unwrap());
-    let topic_child_req = PrepareRequest {
-        project_title: "topic-child".into(),
-        project_root: topic_parent_wt.clone(),
-        strategy: WorkspaceStrategy::Worktree {
-            base_ref: None,
-            branch: None,
+    let topic_child_req = worktree_request(
+        &data_dir,
+        "topic-child",
+        topic_parent_wt.clone(),
+        WorktreeOptions {
             start_from_origin: Some(true),
-            submodules: None,
-            repo_url: None,
-            github_repo: None,
+            ..Default::default()
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
-    };
+    );
     let topic_child = prepare(&git, &topic_child_req)
         .await
         .expect("topic child prepare succeeds");
@@ -1262,25 +1216,16 @@ async fn nested_checkout_dir_inherits_managed_restrictions_persists_bare_owner_a
     // without touching FETCH_HEAD from an ordinary fetch).
     let fetch_head = target_repo.join("FETCH_HEAD");
     let _ = std::fs::remove_file(&fetch_head);
-    let absent_nested_req = PrepareRequest {
-        project_title: "nested-absent".into(),
-        project_root: nested_dir.clone(),
-        strategy: WorkspaceStrategy::Worktree {
+    let absent_nested_req = worktree_request(
+        &data_dir,
+        "nested-absent",
+        nested_dir.clone(),
+        WorktreeOptions {
             base_ref: Some(goat2_contracts::GitRefName::parse("no-such-nested-ref").unwrap()),
-            branch: None,
             start_from_origin: Some(true),
-            submodules: None,
-            repo_url: None,
-            github_repo: None,
+            ..Default::default()
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
-    };
+    );
     let absent_err = prepare(&git, &absent_nested_req).await.unwrap_err();
     assert_eq!(
         absent_err.reason,
@@ -1296,25 +1241,15 @@ async fn nested_checkout_dir_inherits_managed_restrictions_persists_bare_owner_a
 
     // R3 P0-1 + P1-5: source-free child launched from `parent_wt/packages/web` inherits managed
     // restrictions AND records the durable bare repo root (NOT parent_wt or nested_dir).
-    let child_req = PrepareRequest {
-        project_title: "nested-child".into(),
-        project_root: nested_dir.clone(),
-        strategy: WorkspaceStrategy::Worktree {
-            base_ref: None,
-            branch: None,
+    let child_req = worktree_request(
+        &data_dir,
+        "nested-child",
+        nested_dir.clone(),
+        WorktreeOptions {
             start_from_origin: Some(true),
-            submodules: None,
-            repo_url: None,
-            github_repo: None,
+            ..Default::default()
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
-    };
+    );
     let child_prepared = prepare(&git, &child_req)
         .await
         .expect("source-free child from nested subdir succeeds");
@@ -2377,25 +2312,16 @@ async fn managed_repo_self_heals_forbidden_url_sections_atomically_and_allows_be
     let (events, _sub_guard) = install_tracing_capture();
 
     // Preparing a worktree against the poisoned mirror must self-heal atomically and succeed!
-    let req = PrepareRequest {
-        project_title: "app".into(),
-        project_root: ready.repo_path.clone(),
-        strategy: WorkspaceStrategy::Worktree {
-            base_ref: None,
-            branch: None,
+    let req = worktree_request(
+        &data_dir,
+        "app",
+        ready.repo_path.clone(),
+        WorktreeOptions {
             start_from_origin: Some(true),
-            submodules: None,
-            repo_url: None,
             github_repo: Some(slug.clone()),
+            ..Default::default()
         },
-        default_dir: data_dir.join("worktrees"),
-        worktrees_directory: String::new(),
-        home: None,
-        shell: PathBuf::from("/bin/sh"),
-        extras: PrepareExtras::default(),
-        resume: None,
-        planned_branch: None,
-    };
+    );
     let prepared = prepare(&git, &req)
         .await
         .expect("worktree preparation must self-heal forbidden [url] sections and succeed");

@@ -1,4 +1,3 @@
-// GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
 import { webT } from "../../i18n/index.ts";
 import { webRich } from "../../i18n/webRich.tsx";
@@ -84,7 +83,6 @@ import type { PaletteProjectRowsBag } from "./usePaletteProjectRows";
 import type { PaletteViewNavigationBag } from "./usePaletteViewNavigation";
 import "../../i18n/groups/palette.ts";
 
-/** The root command list (actions and submenus) in display order. */
 type PaletteActionItemsInput = Pick<
   PaletteSessionBag &
     PaletteAddProjectStateBag &
@@ -303,7 +301,6 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     usePreviewFindAvailable(routeThreadRef),
     gt("Find in browser page"),
   );
-  // W4-1: exact words in past messages, by thread, subtree, project or everywhere.
   actionItems.push({
     kind: "action",
     value: "action:search-chat-history",

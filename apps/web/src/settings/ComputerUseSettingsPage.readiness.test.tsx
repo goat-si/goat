@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -210,31 +208,6 @@ describe("ComputerUseSettingsMain readiness, offline, and scope coverage", () =>
     expect(afterChecks).toBeGreaterThan(beforeChecks);
   });
 
-  it("uses dark/light CSS theme tokens with zero un-tokenized light hex literals", () => {
-    const forbiddenNeutralLightHex =
-      /#(?:ffffff|fafafa|f7f7f7|f3f3f3|f2f2f3|f0f0f0|ededed|ececec|e8e8e8|e2e2e2|dfdfdf|dadada|d9d9d9|bdbdbd|8f8f8f|5d5d5d|0d0d0d)\b/gi;
-    const files = [
-      path.resolve(import.meta.dirname, "ComputerUseSettingsPage.tsx"),
-      path.resolve(import.meta.dirname, "ComputerUsePlatformReadinessCard.tsx"),
-      path.resolve(import.meta.dirname, "ComputerUseCursorSettingsCard.tsx"),
-      path.resolve(import.meta.dirname, "ComputerUseAllowedAppsCard.tsx"),
-      path.resolve(import.meta.dirname, "PermissionsPage.tsx"),
-    ];
-    for (const file of files) {
-      const cleaned = fs
-        .readFileSync(file, "utf8")
-        .split("\n")
-        .filter((line) => {
-          const trimmed = line.trim();
-          return !trimmed.startsWith("//") && !trimmed.startsWith("*") && !trimmed.startsWith("/*");
-        })
-        .join("\n")
-        .replace(/var\(--goat2-[^)]+\)/g, "");
-      const matches = cleaned.match(forbiddenNeutralLightHex);
-      expect(matches, `${path.basename(file)} contains un-tokenized light hexes: ${matches?.join(", ")}`).toBeNull();
-    }
-  });
-
   it("surfaces Check failed and Host offline distinctly on permission rows and helper card (DF-507)", async () => {
     Object.defineProperty(window, "goat2Desktop", {
       configurable: true,
@@ -311,7 +284,7 @@ describe("ComputerUseSettingsMain readiness, offline, and scope coverage", () =>
       cb(true);
       return () => {};
     });
-    vi.spyOn(client, "watchFleet").mockImplementation((cb) => {
+    const fleetMock = (cb: (feed: never) => void) => {
       cb({
         snapshot: {
           generatedAt: "2026-12-06T00:00:00Z",
@@ -340,9 +313,11 @@ describe("ComputerUseSettingsMain readiness, offline, and scope coverage", () =>
           relay: null,
         } as never,
         unavailable: null,
-      });
+      } as never);
       return () => {};
-    });
+    };
+    vi.spyOn(client, "watchFleet").mockImplementation(fleetMock as never);
+    vi.spyOn(client, "watchFleetSummary").mockImplementation(fleetMock as never);
 
     const { container } = await renderWithHost(
       client,

@@ -23,7 +23,7 @@ import type { HostClient } from "../../host/client.ts";
 import { BotIdentityFace } from "../../face/BotIdentityFace.tsx";
 import { useBotOfThread } from "../../host/botIdentity.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
-import { codexThreadLinkKey, resolveThreadLinkKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
+import { THREAD_LINK_AMBIGUOUS, threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
 import { ContextChip, ContextChipLabel } from "../ContextChip.tsx";
 import { MessagesSquareIcon } from "../solar";
@@ -38,7 +38,98 @@ import "../../i18n/groups/threadView.ts";
 
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const NO_SUBSCRIBE = () => () => {};
-const READ_EMPTY_CARDS = () => EMPTY_CARDS;
+const AMBIGUOUS_MATCH = Symbol("ambiguous");
+
+interface CardLinkLookupIndex {
+  readonly byId: ReadonlyMap<string, string | typeof AMBIGUOUS_MATCH>;
+  readonly byCodexSession: ReadonlyMap<string, string | typeof AMBIGUOUS_MATCH>;
+}
+
+const cardLinkIndexCache = new WeakMap<Readonly<Record<string, ThreadCard>>, CardLinkLookupIndex>();
+
+/** Lazily indexes cards by bare id and codex session once per published cards map so mounted markdown links resolve in O(1). */
+function getCardLinkIndex(cards: Readonly<Record<string, ThreadCard>>): CardLinkLookupIndex {
+  const hit = cardLinkIndexCache.get(cards);
+  if (hit !== undefined) return hit;
+  const byId = new Map<string, string | typeof AMBIGUOUS_MATCH>();
+  const byCodexSession = new Map<string, string | typeof AMBIGUOUS_MATCH>();
+  for (const key in cards) {
+    const card = cards[key];
+    if (!card) continue;
+    const cardKey = threadKey(card.id, card.machine);
+    const prevId = byId.get(card.id);
+    if (prevId === undefined) byId.set(card.id, cardKey);
+    else if (prevId !== cardKey) byId.set(card.id, AMBIGUOUS_MATCH);
+    if (card.engineRef?.driver === "codex" && typeof card.engineRef.id === "string") {
+      const session = card.engineRef.id;
+      const prevSession = byCodexSession.get(session);
+      if (prevSession === undefined) byCodexSession.set(session, cardKey);
+      else byCodexSession.set(session, AMBIGUOUS_MATCH);
+    }
+  }
+  const index: CardLinkLookupIndex = { byId, byCodexSession };
+  cardLinkIndexCache.set(cards, index);
+  return index;
+}
+
+/** O(1) amortized equivalent of resolveThreadLinkKey returning a primitive snapshot key ("h:<key>", "a", or null). */
+function resolveThreadLinkSnapshot(
+  cards: Readonly<Record<string, ThreadCard>>,
+  ids: readonly string[],
+  contextNodeId: string | null,
+): string | null {
+  for (const id of ids) {
+    if (threadKeyParts(id) !== null) return cards[id] !== undefined ? `h:${id}` : null;
+  }
+  for (const id of ids) {
+    const key = contextNodeId === null ? id : threadKey(id, { nodeId: contextNodeId });
+    if (cards[key] !== undefined) return `h:${key}`;
+  }
+  const { byId } = getCardLinkIndex(cards);
+  for (const id of ids) {
+    const match = byId.get(id);
+    if (match === AMBIGUOUS_MATCH) return "a";
+    if (match !== undefined) return `h:${match}`;
+  }
+  return null;
+}
+
+/** O(1) amortized equivalent of codexThreadLinkKey using the shared WeakMap card index. */
+function resolveCodexLinkKey(
+  cards: Readonly<Record<string, ThreadCard>>,
+  session: string,
+  contextNodeId: string | null,
+): string | null {
+  const imported = resolveThreadLinkSnapshot(cards, ["codex-" + session], contextNodeId);
+  if (imported === "a") return null;
+  if (imported !== null) return imported.slice(2);
+  const match = getCardLinkIndex(cards).byCodexSession.get(session);
+  return typeof match === "string" ? match : null;
+}
+
+function encodeConversationResolution(
+  resolution: ReturnType<typeof resolveConversationLink>,
+): string {
+  if (resolution.kind === "thread") return `t\0${resolution.threadId}\0${resolution.title ?? ""}`;
+  if (resolution.kind === "subagent") return `s\0${resolution.agentKey}\0${resolution.title ?? ""}`;
+  if (resolution.kind === "agents_panel") return "a";
+  return "u";
+}
+
+function decodeConversationResolution(
+  encoded: string,
+): ReturnType<typeof resolveConversationLink> {
+  if (encoded === "a") return { kind: "agents_panel" };
+  if (encoded === "u") return { kind: "unlinked" };
+  const firstSep = encoded.indexOf("\0");
+  const secondSep = encoded.indexOf("\0", firstSep + 1);
+  const id = encoded.slice(firstSep + 1, secondSep);
+  const rawTitle = encoded.slice(secondSep + 1);
+  const title = rawTitle.length > 0 ? rawTitle : null;
+  return encoded.startsWith("t")
+    ? { kind: "thread", threadId: id, title }
+    : { kind: "subagent", agentKey: id, title };
+}
 
 function MarkdownStandardThreadLink(props: {
   readonly environmentId: EnvironmentId;
@@ -68,18 +159,17 @@ function MarkdownStandardThreadLink(props: {
       if (scoped) {
         for (const id of ids) {
           const key = contextNodeId === null || contextNodeId === GOAT2_ENVIRONMENT_ID ? id : threadKey(id, { nodeId: contextNodeId });
-          if (cards[key]) return JSON.stringify({ key, held: true, ambiguous: false });
+          if (cards[key]) return `h:${key}`;
         }
         return null;
       }
       // Both the written and the decoded id at each step (GOAT 1 threadLinks.ts:175-181).
-      const resolved = resolveThreadLinkKey(cards, ids, contextNodeId);
-      return resolved.held || resolved.ambiguous ? JSON.stringify(resolved) : null;
+      return resolveThreadLinkSnapshot(cards, ids, contextNodeId);
     },
     () => null,
   );
-  const resolved = resolvedKey === null ? null : (JSON.parse(resolvedKey) as ReturnType<typeof resolveThreadLinkKey>);
-  const heldKey = resolved?.held ? resolved.key : null;
+  const resolvedAmbiguous = resolvedKey === "a";
+  const heldKey = resolvedKey !== null && resolvedKey.startsWith("h:") ? resolvedKey.slice(2) : null;
   const parts = heldKey === null ? null : threadKeyParts(heldKey);
   const targetEnvId = parts ? EnvironmentId.make(parts.nodeId) : heldKey !== null ? GOAT2_ENVIRONMENT_ID : scoped ? EnvironmentId.make(scoped.host) : props.environmentId;
   const heldId = heldKey === null ? null : ThreadId.make(parts?.threadId ?? heldKey);
@@ -101,11 +191,10 @@ function MarkdownStandardThreadLink(props: {
     // Two machines other than the message's own hold the id: open neither (GOAT 1 threadLinks.ts:183-190). The host
     // cannot settle it: locate_thread answers "local" whenever this machine holds the id (goat2-host-ws
     // locate_thread.rs locate), so asking it would open this machine's thread anyway (review round 2 P1).
-    if (resolved?.ambiguous) {
+    if (resolvedAmbiguous) {
       toastManager.add({ type: "error", title: webT("chat.threadAmbiguous") });
       return;
     }
-    // A held card or a scoped link opens its machine.
     if (heldKey !== null || scoped || !client) {
       go(targetEnvId, resolvedId);
       return;
@@ -172,7 +261,6 @@ export { THREAD_LINK_AMBIGUOUS };
 
 const machineName = (machine: MachineRef) => machine.name.trim() || machine.nodeId;
 
-/** What a link does with the host's locate_thread answer. */
 export function locateOutcome(answer: Awaited<ReturnType<HostClient["locateThread"]>>):
   | { readonly kind: "open"; readonly environmentId: EnvironmentId; readonly threadId: string }
   | { readonly kind: "info" | "error"; readonly title: string; readonly description?: string } {
@@ -200,19 +288,23 @@ function MarkdownConversationLink(props: {
   const navigate = useNavigate();
   const client = useOptionalHostClient();
   const timelineContext = useTimelineConversationLink();
-  const cards = useSyncExternalStore(
-    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
-    client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
-    READ_EMPTY_CARDS,
-  );
-
   const subagents = timelineContext?.subagents ?? [];
-  const resolution = resolveConversationLink({
-    conversationId: props.conversationId,
-    cards,
-    subagents,
-    canOpenAgentsPanel: timelineContext?.onOpenAgentsPanel !== undefined,
-  });
+  const canOpenAgentsPanel = timelineContext?.onOpenAgentsPanel !== undefined;
+  const readResolution = () =>
+    encodeConversationResolution(
+      resolveConversationLink({
+        conversationId: props.conversationId,
+        cards: client ? client.getSnapshot().state.cards : EMPTY_CARDS,
+        subagents,
+        canOpenAgentsPanel,
+      }),
+    );
+  const resolutionSnapshot = useSyncExternalStore(
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
+    readResolution,
+    readResolution,
+  );
+  const resolution = decodeConversationResolution(resolutionSnapshot);
 
   const hasExplicitLabel =
     props.label.trim().length > 0 && props.label.trim().toLowerCase() !== props.rawToken;
@@ -290,7 +382,7 @@ function MarkdownCodexThreadLink(props: { readonly environmentId: EnvironmentId;
   const nodeId = props.environmentId === GOAT2_ENVIRONMENT_ID ? null : String(props.environmentId);
   const key = useSyncExternalStore(
     client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
-    () => (client ? codexThreadLinkKey(client.getSnapshot().state.cards, props.session, nodeId) : null),
+    () => (client ? resolveCodexLinkKey(client.getSnapshot().state.cards, props.session, nodeId) : null),
     () => null,
   );
   if (key === null) return <span data-markdown-codex-link={props.session}>{props.label}</span>;

@@ -1,5 +1,3 @@
-// The stage's left column header (Part 15 P15-4): the agent's step plan and its screen action timeline, above the
-// thread's own transcript. Flat rows on the open canvas (DESIGN.md NO 1/NO 2), 12px type.
 import { formatStageShortcut } from "./stageModel.ts";
 import type { StageActionRow, StageCopy, StagePlanStatus, StagePlanStep } from "./stageTypes.ts";
 

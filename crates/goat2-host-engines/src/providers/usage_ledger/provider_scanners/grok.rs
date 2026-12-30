@@ -1,5 +1,3 @@
-//! Grok CLI `.jsonl` usage record parsers (`updates.jsonl` turn completions + flat JSONL).
-
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 

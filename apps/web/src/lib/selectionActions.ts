@@ -39,10 +39,7 @@ export function isSelectionRectVisible(rect: SelectionRect, clips: readonly Sele
   return right > left && bottom > top;
 }
 
-/**
- * Interactive popovers pass getActionElement to keep editing their fields from replacing the
- * captured source selection.
- */
+/** Editing a popover field must preserve the original selection. */
 export function observeSelectionActions({
   element,
   getActionElement,
@@ -54,11 +51,7 @@ export function observeSelectionActions({
   element: HTMLElement;
   getActionElement?: () => HTMLElement | null;
   restoreAfterScroll?: boolean;
-  /**
-   * Show double- and triple-click selections at once instead of waiting out the multi-click
-   * interval. Their pointer is withheld so the action anchors below the selection, clear of
-   * the spot where a following click lands.
-   */
+  /** Show multi-click actions immediately below the selection so they stay clear of the next click. */
   immediateMultiClick?: boolean;
   onSelection: (pointer: SelectionActionPoint | null) => void;
   onDismiss: (reason: "interaction" | "cancel") => void;

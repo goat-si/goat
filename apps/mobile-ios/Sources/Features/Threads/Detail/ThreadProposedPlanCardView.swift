@@ -1,5 +1,29 @@
 import SwiftUI
 
+/// Collapse rule matching Android `ThreadProposedPlanCard.kt:247-253` (>900 chars or >20 lines).
+enum ThreadProposedPlanCollapse {
+    static let maxCollapsedChars = 900
+    static let maxCollapsedLines = 20
+
+    static func shouldCollapse(_ markdown: String) -> Bool {
+        if markdown.count > maxCollapsedChars { return true }
+        var lines = 1
+        for scalar in markdown.unicodeScalars where scalar == "\n" {
+            lines += 1
+            if lines > maxCollapsedLines { return true }
+        }
+        return false
+    }
+
+    static func preview(_ markdown: String) -> String {
+        let lines = markdown.components(separatedBy: .newlines)
+        let clipped = lines.prefix(maxCollapsedLines).joined(separator: "\n")
+        if clipped.count <= maxCollapsedChars { return clipped }
+        let idx = clipped.index(clipped.startIndex, offsetBy: maxCollapsedChars)
+        return String(clipped[..<idx]) + "…"
+    }
+}
+
 /// RN-parity `ProposedPlanCard` (`ProposedPlanCard.tsx` + S2-14 Approve/Proceed & Revise/Reject actions).
 struct ThreadProposedPlanCardView: View {
     @Environment(\.locale) private var environmentLocale
@@ -18,6 +42,7 @@ struct ThreadProposedPlanCardView: View {
 
     @State private var didCopy = false
     @State private var isRevising = false
+    @State private var isPlanExpanded = false
     @State private var revisionFeedback = ""
     @State private var isSavePromptPresented = false
     @State private var savePath = "plan.md"
@@ -75,11 +100,28 @@ struct ThreadProposedPlanCardView: View {
             }
 
             if !strippedMarkdown.isEmpty {
+                let collapsible = ThreadProposedPlanCollapse.shouldCollapse(strippedMarkdown)
+                let displayedMarkdown = (collapsible && !isPlanExpanded)
+                    ? ThreadProposedPlanCollapse.preview(strippedMarkdown)
+                    : strippedMarkdown
                 ThreadMarkdownRendererView(
-                    blocks: MarkdownBlockParser.parseCached(strippedMarkdown),
+                    blocks: MarkdownBlockParser.parseCached(displayedMarkdown),
                     isMutedProse: false
                 )
                 .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                if collapsible {
+                    Button {
+                        isPlanExpanded.toggle()
+                    } label: {
+                        Text(isPlanExpanded
+                            ? GoatL10n.sourceText("Show less", locale: locale)
+                            : GoatL10n.sourceText("Show full plan", locale: locale))
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             if isRevising && isActionable {

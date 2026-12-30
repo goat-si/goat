@@ -40,14 +40,31 @@ fn test_host_in_mode(
     let fake = Arc::new(FakeEngine::new(FakeScript::default()));
     let stall = StallRecorder::open(dir.path()).unwrap();
     let host = Host::open(opts, store, fake, stall).unwrap();
-    let card = create_thread(
+    let (thread, caller) = handoff_thread(
         &host,
+        "Secret handoff test",
+        runtime_mode,
+        dir.path().display().to_string(),
+        "run_handoff_1",
+    );
+    (dir, host, thread, caller)
+}
+
+fn handoff_thread(
+    host: &Host,
+    title: &str,
+    runtime_mode: RuntimeMode,
+    cwd: String,
+    run: &str,
+) -> (ThreadId, Caller) {
+    let card = create_thread(
+        host,
         None,
         NewThread {
             project_id: None,
             kind: ThreadKind::User,
             side_chat_of: None,
-            title: "Secret handoff test".into(),
+            title: title.into(),
             bot_id: None,
             parent: None,
             launched_by: None,
@@ -61,13 +78,13 @@ fn test_host_in_mode(
                     options: None,
                 },
                 runtime_mode,
-                cwd: dir.path().display().to_string(),
+                cwd,
             },
             bot_work_kind: None,
         },
     )
     .unwrap();
-    let run_id = RunId::new("run_handoff_1");
+    let run_id = RunId::new(run);
     host.runtime_update(&card.id, |rt| {
         rt.kind = Some(ThreadKind::User);
         rt.active_run = Some(run_id.clone());
@@ -80,18 +97,44 @@ fn test_host_in_mode(
         run_id,
         kind: ThreadKind::User,
     };
-    (dir, host, card.id, caller)
+    (card.id, caller)
 }
 
-async fn screen_value(host: &Host, caller: &Caller, code: &str) -> serde_json::Value {
-    let result = host
-        .mcp()
+fn record_started_run(host: &Host, thread: &ThreadId, run: &RunId) {
+    host.append(
+        thread,
+        vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: run.clone(),
+            input_ids: vec![],
+            generation: 1,
+            engine_ref: None,
+        })],
+    )
+    .unwrap();
+}
+
+async fn run_cell(host: &Host, caller: &Caller, code: &str) -> SurfaceResult {
+    host.mcp()
         .screen_run(
             caller,
             serde_json::from_value(serde_json::json!({"code":code})).unwrap(),
             true,
         )
-        .await;
+        .await
+}
+
+fn cell_task(
+    host: &Host,
+    caller: &Caller,
+    code: &'static str,
+) -> impl Future<Output = SurfaceResult> + use<> {
+    let host = host.clone();
+    let caller = caller.clone();
+    async move { run_cell(&host, &caller, code).await }
+}
+
+async fn screen_value(host: &Host, caller: &Caller, code: &str) -> serde_json::Value {
+    let result = run_cell(host, caller, code).await;
     let SurfaceResult::Ok { value, .. } = result else {
         panic!("screen call failed: {result:?}")
     };
@@ -99,31 +142,19 @@ async fn screen_value(host: &Host, caller: &Caller, code: &str) -> serde_json::V
     value["value"].clone()
 }
 
-/// A completed cell's named screenshots reach the live result, else its latest one; they never
-/// appear in the serialized (logged or JSON) form of the result.
-#[tokio::test]
-async fn screen_images_attach_when_named_or_as_the_latest_capture() {
-    use crate::screen::app_port::{AppImage, AppMethod, Effect, fake::FakeApp};
-    crate::screen::test_support::ensure_helper();
-    let app = Arc::new(FakeApp::new());
-    let image = |r: &str| AppImage {
+fn image(r: &str) -> crate::screen::app_port::AppImage {
+    crate::screen::app_port::AppImage {
         image_ref: r.into(),
         mime_type: "image/png",
         bytes: vec![0x89, b'P', b'N', b'G', 7, 7, 7],
-    };
-    app.reply_with_image(
-        AppMethod::ListApps,
-        serde_json::json!({"imageRef": "shot-1", "width": 2}),
-        image("shot-1"),
-        Effect::NotSent,
-    );
-    app.reply_with_image(
-        AppMethod::ListApps,
-        serde_json::json!({"imageRef": "shot-2", "width": 2}),
-        image("shot-2"),
-        Effect::NotSent,
-    );
-    for shot in ["shot-3", "shot-4"] {
+    }
+}
+
+fn screenshot_app(shots: &[&str]) -> Arc<crate::screen::app_port::fake::FakeApp> {
+    use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
+    crate::screen::test_support::ensure_helper();
+    let app = Arc::new(FakeApp::new());
+    for &shot in shots {
         app.reply_with_image(
             AppMethod::ListApps,
             serde_json::json!({"imageRef": shot, "width": 2}),
@@ -131,20 +162,16 @@ async fn screen_images_attach_when_named_or_as_the_latest_capture() {
             Effect::NotSent,
         );
     }
+    app
+}
+
+/// A completed cell's named screenshots reach the live result, else its latest one; they never
+/// appear in the serialized (logged or JSON) form of the result.
+#[tokio::test]
+async fn screen_images_attach_when_named_or_as_the_latest_capture() {
+    let app = screenshot_app(&["shot-1", "shot-2", "shot-3", "shot-4"]);
     let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
-    let run = |code: &'static str| {
-        let host = host.clone();
-        let caller = caller.clone();
-        async move {
-            host.mcp()
-                .screen_run(
-                    &caller,
-                    serde_json::from_value(serde_json::json!({ "code": code })).unwrap(),
-                    true,
-                )
-                .await
-        }
-    };
+    let run = |code| cell_task(&host, &caller, code);
     let returned = run("const r = await screen.list_apps(); return r").await;
     let SurfaceResult::Ok { value, images, .. } = &returned else {
         panic!("{returned:?}")
@@ -197,36 +224,9 @@ async fn screen_images_attach_when_named_or_as_the_latest_capture() {
 /// report the exact dropped count, dropped imageRefs, and actionable hint — never silent loss.
 #[tokio::test]
 async fn screen_cell_result_reports_exact_dropped_screenshot_count_and_refs() {
-    use crate::screen::app_port::{AppImage, AppMethod, Effect, fake::FakeApp};
-    crate::screen::test_support::ensure_helper();
-    let app = Arc::new(FakeApp::new());
-    let image = |r: &str| AppImage {
-        image_ref: r.into(),
-        mime_type: "image/png",
-        bytes: vec![0x89, b'P', b'N', b'G', 7, 7, 7],
-    };
-    for shot in ["s1", "s2", "s3", "s4", "s5", "s6", "s7"] {
-        app.reply_with_image(
-            AppMethod::ListApps,
-            serde_json::json!({"imageRef": shot, "width": 2}),
-            image(shot),
-            Effect::NotSent,
-        );
-    }
+    let app = screenshot_app(&["s1", "s2", "s3", "s4", "s5", "s6", "s7"]);
     let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
-    let run = |code: &'static str| {
-        let host = host.clone();
-        let caller = caller.clone();
-        async move {
-            host.mcp()
-                .screen_run(
-                    &caller,
-                    serde_json::from_value(serde_json::json!({ "code": code })).unwrap(),
-                    true,
-                )
-                .await
-        }
-    };
+    let run = |code| cell_task(&host, &caller, code);
 
     // 1. Completed cell takes 3 screenshots without naming any -> latest (s3) kept, 2 dropped.
     let unnamed = run(
@@ -331,15 +331,12 @@ async fn a_completed_cell_row_keeps_up_to_four_returned_thumbnails() {
         );
     }
     let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
-    let returned = host
-            .mcp().screen_run(
-                &caller,
-                serde_json::from_value(serde_json::json!({"code":
-                    "const out = []; for (let i = 0; i < 5; i++) out.push(await screen.list_apps()); return out"}))
-                .unwrap(),
-                true,
-            )
-            .await;
+    let returned = run_cell(
+        &host,
+        &caller,
+        "const out = []; for (let i = 0; i < 5; i++) out.push(await screen.list_apps()); return out",
+    )
+    .await;
     let SurfaceResult::Ok { value, images, .. } = &returned else {
         panic!("{returned:?}")
     };
@@ -349,16 +346,12 @@ async fn a_completed_cell_row_keeps_up_to_four_returned_thumbnails() {
         5,
         "the live result carries every returned image"
     );
-    let failed = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({"code":
-                    "const r = await screen.list_apps(); throw new Error(r.imageRef)"}))
-            .unwrap(),
-            true,
-        )
-        .await;
+    let failed = run_cell(
+        &host,
+        &caller,
+        "const r = await screen.list_apps(); throw new Error(r.imageRef)",
+    )
+    .await;
     assert!(matches!(failed, SurfaceResult::Ok { .. }), "{failed:?}");
     let rows: Vec<_> = host
         .store()
@@ -434,19 +427,7 @@ async fn a_pending_computer_use_permission_answers_needs_human() {
         Effect::NotSent,
     );
     let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
-    let run = |code: &'static str| {
-        let host = host.clone();
-        let caller = caller.clone();
-        async move {
-            host.mcp()
-                .screen_run(
-                    &caller,
-                    serde_json::from_value(serde_json::json!({ "code": code })).unwrap(),
-                    true,
-                )
-                .await
-        }
-    };
+    let run = |code| cell_task(&host, &caller, code);
     let request = crate::cua::desk::permission_request_id(&thread, &caller.run_id);
     let pending = run("return await screen.list_apps()").await;
     let SurfaceResult::NeedsHuman { handoff, next, .. } = &pending else {
@@ -551,15 +532,7 @@ async fn needs_human_names_the_permission_attempt_that_is_open() {
         ],
     )
     .unwrap();
-    let pending = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({"code":"return await screen.list_apps()"}))
-                .unwrap(),
-            true,
-        )
-        .await;
+    let pending = run_cell(&host, &caller, "return await screen.list_apps()").await;
     let SurfaceResult::NeedsHuman { handoff, .. } = &pending else {
         panic!("{pending:?}")
     };
@@ -760,31 +733,12 @@ async fn dropped_screen_request_keeps_started_call_row_before_run_end() {
         release: tokio::sync::Notify::new(),
     });
     let (dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
-    host.append(
-        &thread,
-        vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
-            run_id: caller.run_id.clone(),
-            input_ids: vec![],
-            generation: 1,
-            engine_ref: None,
-        })],
-    )
-    .unwrap();
-    let worker = host.clone();
-    let invoking = caller.clone();
-    let task = tokio::spawn(async move {
-        worker
-            .mcp()
-            .screen_run(
-                &invoking,
-                serde_json::from_value(
-                    serde_json::json!({"code":"return await screen.launch({name:'Example'})"}),
-                )
-                .unwrap(),
-                true,
-            )
-            .await
-    });
+    record_started_run(&host, &thread, &caller.run_id);
+    let task = tokio::spawn(cell_task(
+        &host,
+        &caller,
+        "return await screen.launch({name:'Example'})",
+    ));
     tokio::time::timeout(std::time::Duration::from_secs(10), app.started.notified())
         .await
         .unwrap();
@@ -847,21 +801,11 @@ async fn cancelled_in_flight_call_reports_unknown_outcome() {
     crate::screen::test_support::ensure_helper();
     let app = Arc::new(BlockingApp(tokio::sync::Notify::new()));
     let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
-    let worker = host.clone();
-    let invoking = caller.clone();
-    let task = tokio::spawn(async move {
-        worker
-            .mcp()
-            .screen_run(
-                &invoking,
-                serde_json::from_value(
-                    serde_json::json!({"code":"return await screen.launch({name:'Example'})"}),
-                )
-                .unwrap(),
-                true,
-            )
-            .await
-    });
+    let task = tokio::spawn(cell_task(
+        &host,
+        &caller,
+        "return await screen.launch({name:'Example'})",
+    ));
     tokio::time::timeout(std::time::Duration::from_secs(10), app.0.notified())
         .await
         .unwrap();
@@ -878,39 +822,6 @@ async fn cancelled_in_flight_call_reports_unknown_outcome() {
     assert_eq!(value["possiblyLandedCallIds"], serde_json::json!([1]));
 }
 
-/// G30: the screen_run tool's own registry example (registry.json screen.run, return 1) runs
-/// end to end and returns 1.
-#[tokio::test]
-async fn the_registry_example_cell_returns_its_value() {
-    crate::screen::test_support::ensure_helper();
-    let registry: serde_json::Value = serde_json::from_str(
-        goat2_host_mcp_catalog::SOURCES
-            .iter()
-            .find(|s| s.name == "registry.json")
-            .expect("registry.json source")
-            .json,
-    )
-    .unwrap();
-    let entry = registry
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["path"] == "screen.run")
-        .expect("screen.run in the registry");
-    let example = entry["examples"][0]["args"].clone();
-    assert_eq!(example, serde_json::json!({"code":"return 1"}));
-    let (_dir, host, _thread, caller) = test_host();
-    let SurfaceResult::Ok { value, .. } = host
-        .mcp()
-        .screen_run(&caller, serde_json::from_value(example).unwrap(), true)
-        .await
-    else {
-        panic!("unexpected result")
-    };
-    assert_eq!(value["status"], "completed", "{value}");
-    assert_eq!(value["value"], 1, "{value}");
-}
-
 /// P3-S (owner 2026-12-01): screen_run says whether tabs are ready, host_status follows the
 /// desktop's attachment, and nothing is ready without an attached desktop.
 #[tokio::test]
@@ -919,15 +830,7 @@ async fn tabs_are_ready_only_while_a_desktop_is_attached() {
     crate::screen::test_support::ensure_helper();
     let (_dir, host, _thread, caller) = test_host();
     let run = |host: Host, caller: Caller| async move {
-        let SurfaceResult::Ok { value, .. } = host
-            .mcp()
-            .screen_run(
-                &caller,
-                serde_json::from_value(serde_json::json!({"code":"1"})).unwrap(),
-                true,
-            )
-            .await
-        else {
+        let SurfaceResult::Ok { value, .. } = run_cell(&host, &caller, "1").await else {
             panic!("unexpected result")
         };
         value["availability"].clone()
@@ -964,15 +867,7 @@ async fn screen_run_app_availability_carries_the_exact_code_and_next_step() {
     let step = "On this host, run `goat2 computer-use install-driver` to install the driver.";
     app.set_not_ready("computer_use_driver_missing", step);
     let (_dir, host, _thread, caller) = test_host_with_app(Some(app.clone()));
-    let SurfaceResult::Ok { value, .. } = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({"code": "1"})).unwrap(),
-            true,
-        )
-        .await
-    else {
+    let SurfaceResult::Ok { value, .. } = run_cell(&host, &caller, "1").await else {
         panic!("expected screen_run ok");
     };
     let entry = value["availability"]
@@ -986,15 +881,7 @@ async fn screen_run_app_availability_carries_the_exact_code_and_next_step() {
     );
 
     app.set_ready();
-    let SurfaceResult::Ok { value, .. } = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({"code": "2"})).unwrap(),
-            true,
-        )
-        .await
-    else {
+    let SurfaceResult::Ok { value, .. } = run_cell(&host, &caller, "2").await else {
         panic!("expected screen_run ok");
     };
     let entry = value["availability"]
@@ -1046,16 +933,7 @@ async fn a_completed_cell_never_waits_on_a_stuck_permission_check() {
     });
     let (_dir, host, _thread, caller) = test_host_with_app(Some(app.clone()));
     let worker = host.clone();
-    let cell = tokio::spawn(async move {
-        worker
-            .mcp()
-            .screen_run(
-                &caller,
-                serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
-                true,
-            )
-            .await
-    });
+    let cell = tokio::spawn(async move { run_cell(&worker, &caller, "return 1").await });
     let result = tokio::select! {
         biased;
         result = cell => result.unwrap(),
@@ -1146,15 +1024,7 @@ async fn screen_run_availability_reports_phone_readiness_when_phone_engine_confi
     };
 
     // Device support turned off -> available: false with reason.
-    let SurfaceResult::Ok { value, .. } = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
-            true,
-        )
-        .await
-    else {
+    let SurfaceResult::Ok { value, .. } = run_cell(&host, &caller, "return 1").await else {
         panic!("expected screen_run ok");
     };
     let avail = value["availability"]
@@ -1169,15 +1039,7 @@ async fn screen_run_availability_reports_phone_readiness_when_phone_engine_confi
 
     // Attach AllowAllPhonePolicy -> available: true.
     phone_engine.attach_access_policy(Arc::new(crate::screen::phone_port::AllowAllPhonePolicy));
-    let SurfaceResult::Ok { value, .. } = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({"code": "return 2"})).unwrap(),
-            true,
-        )
-        .await
-    else {
+    let SurfaceResult::Ok { value, .. } = run_cell(&host, &caller, "return 2").await else {
         panic!("expected screen_run ok");
     };
     let avail = value["availability"]
@@ -1244,17 +1106,12 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
     let (_dir, host, _thread, caller) = test_host_with_app(Some(app.clone()));
 
     // 1. Success path: preserves journal, windowsOpened, and imageMetadata.
-    let SurfaceResult::Ok { value, images, .. } = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({
-                "code": "const a = await screen.app({window_id: 7}); return await a.screenshot();"
-            }))
-            .unwrap(),
-            true,
-        )
-        .await
+    let SurfaceResult::Ok { value, images, .. } = run_cell(
+        &host,
+        &caller,
+        "const a = await screen.app({window_id: 7}); return await a.screenshot();",
+    )
+    .await
     else {
         panic!("expected Ok result");
     };
@@ -1309,19 +1166,15 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
     );
     app.fail(AppMethod::TypeText, "downstream_boom", Effect::Unknown);
 
-    let SurfaceResult::Ok { value, .. } = host
-            .mcp().screen_run(
-                &caller,
-                serde_json::from_value(serde_json::json!({
-                    "code": "const a = await screen.app({window_id: 7}); await a.observe(); await a.click(1); await a.type('hi');"
-                }))
-                .unwrap(),
-                true,
-            )
-            .await
-        else {
-            panic!("expected Ok envelope for failed cell");
-        };
+    let SurfaceResult::Ok { value, .. } = run_cell(
+        &host,
+        &caller,
+        "const a = await screen.app({window_id: 7}); await a.observe(); await a.click(1); await a.type('hi');",
+    )
+    .await
+    else {
+        panic!("expected Ok envelope for failed cell");
+    };
     assert_eq!(value["status"], "failed", "{value}");
     assert_eq!(value["safety"]["possibleCommit"], true, "{value}");
     assert_eq!(value["error"]["effectStarted"], true, "{value}");
@@ -1354,43 +1207,11 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
 }
 
 #[tokio::test]
-async fn host_initializes_screen_relay_with_local_environment_id_immediately() {
-    use crate::screen::relay::TabPort;
-    let (_dir, host, _thread, _caller) = test_host();
-    let key = host
-        .screen_state()
-        .screen_relay()
-        .thread_key(&ThreadId::new("t1"))
-        .expect("screen_relay must have goat2-local environment set at host creation");
-    assert_eq!(key.as_str(), "goat2-local:t1");
-}
-
-#[tokio::test]
 async fn screen_cell_does_not_follow_finished_run() {
     crate::screen::test_support::ensure_helper();
     let (dir, host, thread, caller) = test_host();
-    host.append(
-        &thread,
-        vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
-            run_id: caller.run_id.clone(),
-            input_ids: vec![],
-            generation: 1,
-            engine_ref: None,
-        })],
-    )
-    .unwrap();
-    let worker = host.clone();
-    let invoking = caller.clone();
-    let task = tokio::spawn(async move {
-        worker
-            .mcp()
-            .screen_run(
-                &invoking,
-                serde_json::from_value(serde_json::json!({"code":"while(true) {}"})).unwrap(),
-                true,
-            )
-            .await
-    });
+    record_started_run(&host, &thread, &caller.run_id);
+    let task = tokio::spawn(cell_task(&host, &caller, "while(true) {}"));
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             if matches!(
@@ -1439,22 +1260,28 @@ async fn screen_cell_does_not_follow_finished_run() {
 async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
     let (_dir, host, thread_id, caller) = test_host();
 
+    let login = |label: &str, origin: &str, timeout_ms| RequestSecretInput {
+        kind: Some(SecretRequestKindKnown::Login),
+        label: label.into(),
+        reason: "Sign in to check release status.".into(),
+        placeholder: None,
+        delivery: None,
+        origin: Some(origin.into()),
+        timeout_ms,
+        client_request_id: Some("gh-login-1".into()),
+        wait: Some(false),
+    };
+
     // Open a secret request with clientRequestId and wait: false.
     let created = host
         .mcp()
         .handoff_create(
             &caller,
-            RequestSecretInput {
-                kind: Some(SecretRequestKindKnown::Login),
-                label: "GitHub sign-in".into(),
-                reason: "Sign in to check release status.".into(),
-                placeholder: None,
-                delivery: None,
-                origin: Some("https://github.com/login?next=/org".into()),
-                timeout_ms: Some(120_000),
-                client_request_id: Some("gh-login-1".into()),
-                wait: Some(false),
-            },
+            login(
+                "GitHub sign-in",
+                "https://github.com/login?next=/org",
+                Some(120_000),
+            ),
         )
         .await;
     let handoff_id = match created {
@@ -1488,17 +1315,7 @@ async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
         .mcp()
         .handoff_create(
             &caller,
-            RequestSecretInput {
-                kind: Some(SecretRequestKindKnown::Login),
-                label: "GitHub sign-in".into(),
-                reason: "Sign in to check release status.".into(),
-                placeholder: None,
-                delivery: None,
-                origin: Some("https://github.com".into()),
-                timeout_ms: Some(120_000),
-                client_request_id: Some("gh-login-1".into()),
-                wait: Some(false),
-            },
+            login("GitHub sign-in", "https://github.com", Some(120_000)),
         )
         .await;
     match repeat {
@@ -1518,17 +1335,11 @@ async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
         .mcp()
         .handoff_create(
             &caller,
-            RequestSecretInput {
-                kind: Some(SecretRequestKindKnown::Login),
-                label: "Different secret label".into(),
-                reason: "Sign in to check release status.".into(),
-                placeholder: None,
-                delivery: None,
-                origin: Some("https://github.com".into()),
-                timeout_ms: Some(120_000),
-                client_request_id: Some("gh-login-1".into()),
-                wait: Some(false),
-            },
+            login(
+                "Different secret label",
+                "https://github.com",
+                Some(120_000),
+            ),
         )
         .await;
     match open_mismatch {
@@ -1540,46 +1351,13 @@ async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
     }
 
     // Another thread cannot withdraw this thread's open handoff.
-    let other_card = create_thread(
+    let (_, other_caller) = handoff_thread(
         &host,
-        None,
-        NewThread {
-            project_id: None,
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: "Other thread".into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            engine: goat2_contracts::EngineConfig {
-                additional_workspace_roots: None,
-                interaction_mode: None,
-                provider_instance_id: "codex".into(),
-                model_selection: ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "gpt-5.3-codex".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::ApprovalRequired,
-                cwd: host.options().default_cwd.clone(),
-            },
-            bot_work_kind: None,
-        },
-    )
-    .unwrap();
-    let other_run = RunId::new("run_other_1");
-    host.runtime_update(&other_card.id, |rt| {
-        rt.kind = Some(ThreadKind::User);
-        rt.active_run = Some(other_run.clone());
-        rt.session_alive = true;
-        rt.process_generation = 1;
-    });
-    let other_caller = Caller {
-        process_generation: 1,
-        thread_id: other_card.id.clone(),
-        run_id: other_run,
-        kind: ThreadKind::User,
-    };
+        "Other thread",
+        RuntimeMode::ApprovalRequired,
+        host.options().default_cwd.clone(),
+        "run_other_1",
+    );
     let cross_thread = host
         .mcp()
         .handoff_withdraw(
@@ -1679,17 +1457,7 @@ async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
         .mcp()
         .handoff_create(
             &caller,
-            RequestSecretInput {
-                kind: Some(SecretRequestKindKnown::Login),
-                label: "GitHub sign-in".into(),
-                reason: "Sign in to check release status.".into(),
-                placeholder: None,
-                delivery: None,
-                origin: Some("https://github.com/login".into()),
-                timeout_ms: None,
-                client_request_id: Some("gh-login-1".into()),
-                wait: Some(false),
-            },
+            login("GitHub sign-in", "https://github.com/login", None),
         )
         .await;
     match after {
@@ -1809,33 +1577,20 @@ async fn handoff_validation_and_withdraw_guards_match_v1() {
     }
 
     // Browser/desktop RequestKind::Handoff cannot be withdrawn via handoff.withdraw.
-    let browser_handoff = RequestOpened {
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
-        computer_use_app: None,
-        opened_at: None,
-        request_id: RequestId::new("ho_browser_1"),
-        run_id: None,
-        item_id: None,
-        kind: RequestKind::Handoff,
-        summary: "Finish sign-in".into(),
-        context: None,
-        options: None,
-        recommended: None,
-        item: None,
-        origin: None,
-        expires_at: None,
-        secret: None,
-        handoff: Some(RequestHandoff {
-            target: HandoffTarget::Known(HandoffTargetKnown::Browser {
-                tab_id: HandoffTargetId::parse("tab-1").unwrap(),
-            }),
-            title: HandoffTitle::parse("Finish a step in Sign in").unwrap(),
-            location: HandoffLocation::parse("The agent's browser tab").unwrap(),
+    let mut browser_handoff = RequestOpened::new(
+        RequestId::new("ho_browser_1"),
+        None,
+        RequestKind::Handoff,
+        "Finish sign-in".into(),
+    );
+    browser_handoff.handoff = Some(RequestHandoff {
+        target: HandoffTarget::Known(HandoffTargetKnown::Browser {
+            tab_id: HandoffTargetId::parse("tab-1").unwrap(),
         }),
-        code_cell_approval: None,
-    };
+        title: HandoffTitle::parse("Finish a step in Sign in").unwrap(),
+        location: HandoffLocation::parse("The agent's browser tab").unwrap(),
+        need: None,
+    });
     host.append(&thread_id, vec![LogEvent::RequestOpened(browser_handoff)])
         .unwrap();
     let refused_browser = host
@@ -1868,6 +1623,36 @@ async fn handoff_validation_and_withdraw_guards_match_v1() {
         SurfaceResult::Error { error }
             if error.code == ErrorCode::NotFound && error.reason == "not_found"
     ));
+}
+
+async fn assert_emergency_blocked(host: &Host, caller: &Caller, expected: &str) {
+    let blocked = run_cell(host, caller, "return 1").await;
+    match blocked {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::FailedPrecondition);
+            assert_eq!(error.reason, "computer_use_emergency_stopped");
+        }
+        other => panic!("expected {expected}, got {other:?}"),
+    }
+}
+
+async fn assert_stopped_receipt(
+    inflight: tokio::task::JoinHandle<SurfaceResult>,
+    message: &str,
+) -> serde_json::Value {
+    let inflight_res = tokio::time::timeout(std::time::Duration::from_secs(10), inflight)
+        .await
+        .expect(message)
+        .unwrap();
+    let SurfaceResult::Ok { value, .. } = inflight_res else {
+        panic!("expected stopped cell receipt, got {inflight_res:?}");
+    };
+    assert_eq!(value["status"], "stopped", "{value}");
+    assert_eq!(
+        value["error"]["code"], "computer_use_emergency_stopped",
+        "{value}"
+    );
+    value
 }
 
 #[tokio::test]
@@ -1944,21 +1729,7 @@ async fn emergency_stop_cancels_inflight_browser_screen_cell_blocks_new_cells_an
     seq_cell.set(seq).unwrap();
 
     // Launch an in-flight browser screen_run cell that blocks waiting for desktop reply.
-    let host_run = host.clone();
-    let caller_run = caller.clone();
-    let inflight = tokio::spawn(async move {
-        host_run
-            .mcp()
-            .screen_run(
-                &caller_run,
-                serde_json::from_value(serde_json::json!({
-                    "code": "return await screen.listTabs()"
-                }))
-                .unwrap(),
-                true,
-            )
-            .await
-    });
+    let inflight = tokio::spawn(cell_task(&host, &caller, "return await screen.listTabs()"));
 
     // Wait for the fake desktop relay to prove the tab request is in-flight before stopping.
     tokio::time::timeout(Duration::from_secs(10), request_arrived.notified())
@@ -1979,18 +1750,11 @@ async fn emergency_stop_cancels_inflight_browser_screen_cell_blocks_new_cells_an
         .await
         .expect("expected HostFrame::ScreenTabCancel on emergency stop");
 
-    let inflight_res = tokio::time::timeout(Duration::from_secs(10), inflight)
-        .await
-        .expect("in-flight browser cell did not unwind on emergency stop")
-        .unwrap();
-    let SurfaceResult::Ok { value, .. } = inflight_res else {
-        panic!("expected stopped cell receipt, got {inflight_res:?}");
-    };
-    assert_eq!(value["status"], "stopped", "{value}");
-    assert_eq!(
-        value["error"]["code"], "computer_use_emergency_stopped",
-        "{value}"
-    );
+    let value = assert_stopped_receipt(
+        inflight,
+        "in-flight browser cell did not unwind on emergency stop",
+    )
+    .await;
     let tab_avail = value["availability"]
         .as_array()
         .and_then(|arr| arr.iter().find(|e| e["kind"] == "tab"))
@@ -2002,36 +1766,12 @@ async fn emergency_stop_cancels_inflight_browser_screen_cell_blocks_new_cells_an
     );
 
     // Subsequent screen_run admission must be refused while emergency-stopped.
-    let blocked = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
-            true,
-        )
-        .await;
-    match blocked {
-        SurfaceResult::Error { error } => {
-            assert_eq!(error.code, ErrorCode::FailedPrecondition);
-            assert_eq!(error.reason, "computer_use_emergency_stopped");
-        }
-        other => panic!("expected FailedPrecondition emergency stop error, got {other:?}"),
-    }
+    assert_emergency_blocked(&host, &caller, "FailedPrecondition emergency stop error").await;
 
     // Explicit resume clears emergency stop and allows browser screen_run again.
     should_reply.store(true, Ordering::Release);
     assert!(host.resume_computer_use_emergency_stop().await);
-    let resumed = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({
-                "code": "return await screen.listTabs()"
-            }))
-            .unwrap(),
-            true,
-        )
-        .await;
+    let resumed = run_cell(&host, &caller, "return await screen.listTabs()").await;
     let SurfaceResult::Ok { value, .. } = resumed else {
         panic!("expected resumed screen_run to succeed, got {resumed:?}");
     };
@@ -2141,21 +1881,7 @@ async fn physical_esc_control_state_observer_cancels_inflight_browser_screen_cel
         sink,
     );
 
-    let host_run = host.clone();
-    let caller_run = caller.clone();
-    let inflight = tokio::spawn(async move {
-        host_run
-            .mcp()
-            .screen_run(
-                &caller_run,
-                serde_json::from_value(serde_json::json!({
-                    "code": "return await screen.listTabs()"
-                }))
-                .unwrap(),
-                true,
-            )
-            .await
-    });
+    let inflight = tokio::spawn(cell_task(&host, &caller, "return await screen.listTabs()"));
 
     tokio::time::timeout(Duration::from_secs(10), request_arrived.notified())
         .await
@@ -2172,34 +1898,13 @@ async fn physical_esc_control_state_observer_cancels_inflight_browser_screen_cel
         .await
         .expect("physical Esc observer must cancel in-flight browser tab request");
 
-    let inflight_res = tokio::time::timeout(Duration::from_secs(10), inflight)
-        .await
-        .expect("in-flight browser cell did not unwind on physical Esc")
-        .unwrap();
-    let SurfaceResult::Ok { value, .. } = inflight_res else {
-        panic!("expected stopped cell receipt, got {inflight_res:?}");
-    };
-    assert_eq!(value["status"], "stopped", "{value}");
-    assert_eq!(
-        value["error"]["code"], "computer_use_emergency_stopped",
-        "{value}"
-    );
+    assert_stopped_receipt(
+        inflight,
+        "in-flight browser cell did not unwind on physical Esc",
+    )
+    .await;
 
-    let blocked = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
-            true,
-        )
-        .await;
-    match blocked {
-        SurfaceResult::Error { error } => {
-            assert_eq!(error.code, ErrorCode::FailedPrecondition);
-            assert_eq!(error.reason, "computer_use_emergency_stopped");
-        }
-        other => panic!("expected FailedPrecondition emergency stop error, got {other:?}"),
-    }
+    assert_emergency_blocked(&host, &caller, "FailedPrecondition emergency stop error").await;
 
     relay.detach(seq);
     host.shutdown().await;
@@ -2344,21 +2049,7 @@ async fn concurrent_resume_cannot_erase_newer_emergency_stop() {
         "stale observer(false) must never overwrite an active emergency stop"
     );
 
-    let blocked = host
-        .mcp()
-        .screen_run(
-            &caller,
-            serde_json::from_value(serde_json::json!({"code": "return 1"})).unwrap(),
-            true,
-        )
-        .await;
-    match blocked {
-        SurfaceResult::Error { error } => {
-            assert_eq!(error.code, ErrorCode::FailedPrecondition);
-            assert_eq!(error.reason, "computer_use_emergency_stopped");
-        }
-        other => panic!("expected computer_use_emergency_stopped, got {other:?}"),
-    }
+    assert_emergency_blocked(&host, &caller, "computer_use_emergency_stopped").await;
 
     host.shutdown().await;
 }

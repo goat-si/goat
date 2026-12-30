@@ -39,7 +39,7 @@ public enum HistorySearchHitSource: String, Sendable, Equatable, Hashable {
 }
 
 /// One search match returned by `search_threads` (RN `Goat2HistoryHit`).
-public struct HistorySearchHit: Identifiable, Sendable, Equatable, Hashable {
+public struct HistorySearchHit: Sendable, Equatable, Hashable {
     public let threadId: String
     public let title: String
     public let source: HistorySearchHitSource
@@ -47,8 +47,6 @@ public struct HistorySearchHit: Identifiable, Sendable, Equatable, Hashable {
     public let messageId: String?
     public let messageCreatedAt: String?
     public let hostName: String?
-
-    public var id: String { "\(threadId):\(messageId ?? "title"):\(snippet.hashValue)" }
 
     public init(
         threadId: String,

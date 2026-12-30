@@ -1,6 +1,4 @@
-//! Policy and accounting operations under the room lock: tenant isolation (`checkClientAccount`), JWT and entitlement
-//! expiry timers (`armJWTExpiry`, `armEntitlementExpiry`), in-band uplink auth renewal (`renewUplinkAuth`), metering
-//! (`admit`, `mayForward`, `chargeForwarded`, `finishOverCap`, `overCap`), quotas, and session traffic tallies.
+//! Tenant isolation, expiry, renewal, quotas and accounting run under the room lock.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,8 +21,7 @@ impl Room {
         self.env.traffic_nodes.contains(&self.node_id)
     }
 
-    /// `checkClientAccount` (`relayserver.go:1540-1551`): tenant isolation between a client/tunnel and the room's
-    /// uplink. Returns 4404 on mismatch (zero presence oracle).
+    /// Hide tenant mismatches as offline with 4404 (`checkClientAccount`, `relayserver.go:1540-1551`).
     pub(super) fn check_client_account(&self, st: &mut RoomState, k: SockId) -> bool {
         let up_ent = st
             .uplink
@@ -194,8 +191,7 @@ impl Room {
         self.env.meter.admit(&mut st.billing, control)
     }
 
-    /// `rm.mayForward`: checks metering; if over cap, closes the session and every metered session in the room with
-    /// 4430 and queues sibling rooms to close once the room lock drops.
+    /// At cap, close metered sessions with 4430 and defer sibling kicks until unlock.
     pub(super) fn may_forward(self: &Arc<Self>, st: &mut RoomState, c: SockId, n: usize) -> bool {
         let control = st.members.get(&c).is_some_and(|m| m.sock.control);
         match self.env.meter.may_forward(&st.billing, n, control) {
@@ -239,8 +235,7 @@ impl Room {
         reached
     }
 
-    /// `rm.finishOverCap` (`meter.go`): closes all metered sessions in this room and schedules sibling rooms of the
-    /// same account to be closed once the room lock is dropped.
+    /// Close metered sessions here before scheduling same-account sibling kicks after unlock (`meter.go`).
     pub(super) fn finish_over_cap(self: &Arc<Self>, st: &mut RoomState) {
         self.over_cap_locked(st);
         if let Some(acct) = st.billing.acct.as_ref() {
@@ -256,9 +251,8 @@ impl Room {
         }
     }
 
-    /// External sibling-room over-cap kick (called outside any other room's lock). Verifies under `rm.mu` that
-    /// the room is still billed to `expected` so a concurrent uplink replacement/rebind cannot evict a different
-    /// billing account's metered sessions.
+    /// Hold no other room lock. Recheck `expected` under this lock so a rebind cannot evict another account's
+    /// sessions.
     pub(crate) fn over_cap_for_account(
         self: &Arc<Self>,
         expected: &Arc<crate::accounting::Account>,

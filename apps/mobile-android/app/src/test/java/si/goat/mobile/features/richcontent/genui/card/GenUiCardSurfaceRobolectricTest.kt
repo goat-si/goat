@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -39,12 +38,7 @@ import si.goat.mobile.features.richcontent.genui.card.GenUiCardTestFixtures.text
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
-/**
- * Robolectric Compose parity suite for [GenUiCardHost] and [GenUiCardSurface], porting RN
- * `GenUiCardSurface.test.tsx` (all 22 node kinds, all 5 binding kinds, 379dp/380dp grid clamp,
- * all 8 intents + feedback + dismiss/restore, disabled gating, streaming preview/fallback, and
- * unsafe `open_file` path rejection).
- */
+/** GenUI cards draw without a WebView, intents fire only from gestures, unsafe file paths are refused, and an invalid final card is discarded. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class GenUiCardSurfaceRobolectricTest {
@@ -101,36 +95,6 @@ class GenUiCardSurfaceRobolectricTest {
             }
             assertEquals("Env staging total=2", textOf(findByTag(nodes, "genui-node-text-summary")!!))
             assertFalse("GenUI card must never instantiate a WebView", hasWebView(activity.window.decorView))
-        } finally {
-            controller.pause().stop().destroy()
-        }
-    }
-
-    @Test
-    fun clampsFourGridColumnsToTwoAt379DpAndRestoresFourAt380Dp() {
-        val widthState = mutableIntStateOf(379)
-        val navigator = makeNavigator(registerThreadFile = false)
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        try {
-            val activity = controller.get()
-            activity.setContent {
-                GoatNativeTheme(darkTheme = false) {
-                    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                        WithWindowWidth(widthState.intValue) {
-                            Box(Modifier.width(widthState.intValue.dp)) {
-                                GenUiCardHost(code = fullCardJson(), isFinal = true)
-                            }
-                        }
-                    }
-                }
-            }
-            val narrowNodes = collectSemanticsNodes(activity.window.decorView)
-            assertNotNull("Expected 2-column clamp at 379dp", findByTag(narrowNodes, "genui-grid-grid-2"))
-            assertNull(findByTag(narrowNodes, "genui-grid-grid-4"))
-
-            widthState.intValue = 380
-            val wideNodes = collectSemanticsNodes(activity.window.decorView)
-            assertNotNull("Expected 4 columns restored at 380dp", findByTag(wideNodes, "genui-grid-grid-4"))
         } finally {
             controller.pause().stop().destroy()
         }

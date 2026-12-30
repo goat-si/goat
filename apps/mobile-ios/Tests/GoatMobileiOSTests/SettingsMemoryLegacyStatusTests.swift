@@ -4,41 +4,32 @@ import Testing
 
 @Suite("Settings Memory legacy sync status")
 struct SettingsMemoryLegacyStatusTests {
-    @Test func previewStatusUsesFixtureAndTracksPendingMutation() async throws {
-        let client = PreviewGoatCoreClient()
-        let environment = "synthetic-selected-tunnel"
-        let space = "00000000-0000-4000-8000-000000000001"
-        let status = try await client.loadLegacyMemorySyncStatus(environmentID: environment, input: .init())
-        #expect(status.state == "online" && status.memorySpaceId == space && status.pendingSync == 0)
-        #expect(status.processing.receiveLag == nil && status.storage.growth.deltas.count == 18)
-        let retainedStatus = try await client.loadLegacyMemorySyncStatus(environmentID: environment, input: .init(includeRetainedLocalSpaceId: true))
-        #expect(retainedStatus.retainedLocalSpaceIdPresent && retainedStatus.retainedLocalSpaceId == nil)
-        var wire = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any])
-        #expect(wire["lastSuccessfulSyncAtUtc"] is NSNull)
-        #expect(wire["retainedLocalSpaceId"] == nil)
-        wire["retainedLocalSpaceId"] = NSNull()
-        let retained = try JSONDecoder().decode(GoatCoreLegacyMemorySyncStatus.self, from: JSONSerialization.data(withJSONObject: wire))
-        let retainedWire = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(retained)) as? [String: Any])
-        #expect(retainedWire["retainedLocalSpaceId"] is NSNull)
-        wire.removeValue(forKey: "memorySpaceId")
-        let missing = try JSONSerialization.data(withJSONObject: wire)
-        #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreLegacyMemorySyncStatus.self, from: missing) }
-        wire = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any])
-        wire["lastHubSequence"] = 1
-        let inconsistent = try JSONSerialization.data(withJSONObject: wire)
-        #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreLegacyMemorySyncStatus.self, from: inconsistent) }
-        _ = try await client.upsertLegacyMemory(environmentID: environment, input: .init(memorySpaceId: space,
-            operationId: "00000000-0000-4000-8000-000000000010", memoryId: "00000000-0000-4000-8000-000000000002",
-            expectedHeads: ["00000000-0000-4000-8000-000000000004"], scope: .user, assertionKind: "fact",
-            payload: .init(text: "Updated synthetic body", evidence: [.init(origin: "user", messageIds: [])], derivedFromMemoryRevisions: []), baseBoundary: nil))
-        let after = try await client.loadLegacyMemorySyncStatus(environmentID: environment, input: .init())
-        #expect(after.pendingSync == 1)
-    }
-
     @Test func optInsAreOmittedUnlessEnabled() throws {
         let plain = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(GoatCoreLegacyMemorySyncStatusInput())) as? [String: Any])
         #expect(plain.isEmpty)
         let invalid = Data(#"{"includeGenerationHold":false}"#.utf8)
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreLegacyMemorySyncStatusInput.self, from: invalid) }
+    }
+
+    /// The host names one condition in two places: a status field and a storage warning.
+    @Test(arguments: ["capacity_exceeded", "index_unavailable", "fts_braked", "report_backlog"])
+    func statusRowsNameEachConditionOnce(warning: String) throws {
+        func rows(warnings: [String]) throws -> [String] {
+            let base = try JSONEncoder().encode(PreviewLegacyMemoryStatusFixture.make(pendingSync: 0, includeRetainedLocalSpaceId: false))
+            let status = try #require(JSONSerialization.jsonObject(with: base, options: .mutableContainers) as? NSMutableDictionary)
+            status.setValue("2026-12-30T00:00:00Z", forKeyPath: "storage.measuredAtUtc")
+            status.setValue(warnings, forKeyPath: "storage.warnings")
+            status.setValue([["dimension": "memory", "current": 1, "limit": 1, "reclaimable": 0, "reserved": 0, "warning": "full", "blockedReasons": []]],
+                            forKeyPath: "storage.quotas")
+            status.setValue("unavailable", forKeyPath: "processing.indexCoverage.status")
+            status.setValue("braked", forKeyPath: "storage.ftsAdmission.state")
+            status.setValue(2, forKeyPath: "processing.reportBacklog")
+            let decoded = try JSONDecoder().decode(GoatCoreLegacyMemorySyncStatus.self, from: JSONSerialization.data(withJSONObject: status))
+            return SettingsMemoryLegacyPresentation.statusRows(for: decoded)
+        }
+        let plain = try rows(warnings: []), warned = try rows(warnings: [warning])
+        #expect(warned.count == plain.count)
+        #expect(Set(warned) == Set(plain))
+        #expect(warned.prefix(3) == plain.prefix(3))
     }
 }

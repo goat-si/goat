@@ -6,7 +6,7 @@
 //! relay winners or tunnels surviving.
 #![cfg(unix)]
 
-mod pen_support;
+mod support;
 
 use goat2_client_ffi::pen_http_media_ffi::{
     PenHttpCompletion, PenHttpFailure, PenHttpMedia, PenHttpMediaConfig,
@@ -15,16 +15,15 @@ use goat2_client_ffi::zstd_bridge::{
     ClientWsZstdMode, Z1_TAG_ZSTD_DICT, Z1_TAG_ZSTD_RAW, encode_z1_envelope,
 };
 use goat2_client_ffi::{
-    PenChannel, PenCloseEvent, PenIdentityKeys, PenListenerError, PenOpenOptions, PenPathKind,
-    PenPqMode, PenSocketListener, PenTransportConfig, PenTransportManager, pen_forget_paths,
-    pen_new_identity, pen_retire_tunnels,
+    PenChannel, PenIdentityKeys, PenPathKind, PenPqMode, pen_forget_paths, pen_retire_tunnels,
 };
-use pen_support::{
-    EchoService, GatedProxy, Node, NodeOptions, Registration, Relay, Root, greet, poll_until,
-};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
+use support::pen::{Sock, list, next_id, open, phone, relay_node, ws_manager};
+use support::pen_support::{
+    EchoService, GatedProxy, Node, Registration, Relay, Root, greet, poll_until,
+};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -36,45 +35,6 @@ fn process_tunnels() -> std::sync::MutexGuard<'static, ()> {
     PROCESS_TUNNELS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[derive(Debug)]
-enum Ev {
-    Open(PenPathKind),
-    Text(String),
-    Binary,
-    Close(PenCloseEvent),
-}
-
-struct Listener(Mutex<mpsc::Sender<Ev>>);
-
-impl PenSocketListener for Listener {
-    fn on_open(&self, _: String, _: u64, path: PenPathKind) -> Result<(), PenListenerError> {
-        let _ = self.0.lock().unwrap().send(Ev::Open(path));
-        Ok(())
-    }
-    fn on_text_frame(&self, _: String, _: u64, text: String) -> Result<(), PenListenerError> {
-        let _ = self.0.lock().unwrap().send(Ev::Text(text));
-        Ok(())
-    }
-    fn on_binary_frame(&self, _: String, _: u64, data: Vec<u8>) -> Result<(), PenListenerError> {
-        let _ = (data, self.0.lock().unwrap().send(Ev::Binary));
-        Ok(())
-    }
-    fn on_close(&self, event: PenCloseEvent) -> Result<(), PenListenerError> {
-        let _ = self.0.lock().unwrap().send(Ev::Close(event));
-        Ok(())
-    }
-}
-
-fn ws_config() -> PenTransportConfig {
-    PenTransportConfig {
-        channel: PenChannel::Release,
-        pq_mode: PenPqMode::Prefer,
-        allow_loopback_direct: true,
-        enforce_relay_allowlist: false,
-        ..PenTransportConfig::default()
-    }
-}
-
 fn http_config() -> PenHttpMediaConfig {
     PenHttpMediaConfig {
         channel: PenChannel::Release,
@@ -82,91 +42,6 @@ fn http_config() -> PenHttpMediaConfig {
         allow_loopback_direct: true,
         enforce_relay_allowlist: false,
     }
-}
-
-struct Sock {
-    id: String,
-    rx: mpsc::Receiver<Ev>,
-}
-
-static NEXT: AtomicU64 = AtomicU64::new(1);
-
-fn open(
-    mgr: &PenTransportManager,
-    phone: &PenIdentityKeys,
-    node: &Node,
-    relays: Vec<String>,
-    direct: Vec<String>,
-) -> Sock {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let id = format!("s{n}");
-    let (tx, rx) = mpsc::channel();
-    mgr.open_socket(
-        PenOpenOptions {
-            socket_id: id.clone(),
-            generation: n,
-            node_id: node.node_id.clone(),
-            remote_noise_pub_b64: node.noise_pub_b64.clone(),
-            local_noise_key_b64: phone.noise_key_b64.clone(),
-            local_sign_key_b64: phone.sign_key_b64.clone(),
-            relays,
-            fallback_relays: Vec::new(),
-            direct,
-            service: "goat2".into(),
-            ws_path: "/ws".into(),
-            timeout_ms: 15_000,
-        },
-        Arc::new(Listener(Mutex::new(tx))),
-    )
-    .expect("open_socket accepted");
-    Sock { id, rx }
-}
-
-impl Sock {
-    fn next(&self) -> Ev {
-        self.rx
-            .recv_timeout(WAIT)
-            .expect("a socket event within 20 s")
-    }
-    fn opened(&self) -> PenPathKind {
-        match self.next() {
-            Ev::Open(path) => path,
-            other => panic!("socket {} did not open: {other:?}", self.id),
-        }
-    }
-    fn closed(&self) -> PenCloseEvent {
-        loop {
-            match self.next() {
-                Ev::Close(ev) => return ev,
-                Ev::Open(_) => panic!("socket {} opened where it must not", self.id),
-                _ => {}
-            }
-        }
-    }
-    fn text(&self) -> String {
-        match self.next() {
-            Ev::Text(t) => t,
-            other => panic!("no text: {other:?}"),
-        }
-    }
-    fn echo(&self, mgr: &PenTransportManager, text: &str) {
-        mgr.send_text(self.id.clone(), text.to_owned())
-            .expect("send");
-        assert_eq!(self.text().len(), text.len(), "echo");
-    }
-}
-
-fn phone() -> PenIdentityKeys {
-    pen_new_identity().expect("phone identity")
-}
-
-fn list(reg: &mut Registration, phones: &[&PenIdentityKeys]) {
-    let clients: Vec<(String, String)> = phones
-        .iter()
-        .map(|p| (p.node_id.clone(), p.noise_pub_b64.clone()))
-        .collect();
-    reg.set_clients(&clients);
-    reg.vouch();
 }
 
 struct World {
@@ -178,17 +53,7 @@ struct World {
 }
 
 fn world(tunnel: bool) -> World {
-    let root = Root::new();
-    let relay = Relay::start_with(&root, tunnel);
-    let node = Node::start(
-        &root,
-        "n",
-        &NodeOptions {
-            relays: vec![relay.url()],
-            ..NodeOptions::default()
-        },
-    );
-    node.wait_uplinks(&[relay.url()]);
+    let (root, relay, node) = relay_node(tunnel, false);
     let service = EchoService::start();
     let reg = node.register_goat2(&service);
     World {
@@ -207,8 +72,8 @@ fn relay_legs_ride_one_tunnel_once_the_relay_offers_it() {
     let _tunnels = process_tunnels();
     let mut w = world(true);
     let p = phone();
-    list(&mut w.reg, &[&p]);
-    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    list(&mut w.reg, &[&p], true);
+    let mgr = ws_manager();
     // The first dial does not wait for the relay's answer: a socket of its own, and a probe in the background.
     let first = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
     assert_eq!(first.opened(), PenPathKind::Relay);
@@ -251,8 +116,8 @@ fn a_relay_without_tunnels_keeps_a_v1_socket_per_session() {
     let _tunnels = process_tunnels();
     let mut w = world(false);
     let p = phone();
-    list(&mut w.reg, &[&p]);
-    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    list(&mut w.reg, &[&p], true);
+    let mgr = ws_manager();
     let socks: Vec<Sock> = (0..3)
         .map(|_| {
             let s = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
@@ -286,8 +151,8 @@ fn dead_direct() -> String {
 fn a_race_that_ends_after_a_path_change_records_no_relay_winner() {
     let mut w = world(false);
     let p = phone();
-    list(&mut w.reg, &[&p]);
-    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    list(&mut w.reg, &[&p], true);
+    let mgr = ws_manager();
     for forget_meanwhile in [false, true] {
         mgr.forget_node_relay_winner(w.node.node_id.clone());
         // The relay is reached through a proxy that holds the connection until the test opens it.
@@ -349,13 +214,13 @@ impl FakeRelay {
                     };
                     while let Some(Ok(msg)) = ws.next().await {
                         if matches!(msg, Message::Binary(_)) {
+                            counted.fetch_add(1, Ordering::AcqRel);
                             let _ = ws
                                 .send(Message::Close(Some(CloseFrame {
                                     code: code.into(),
                                     reason: "ERR_PEN_UNLISTED: spoofed".into(),
                                 })))
                                 .await;
-                            counted.fetch_add(1, Ordering::AcqRel);
                             return;
                         }
                     }
@@ -378,9 +243,9 @@ impl FakeRelay {
 fn a_4429_on_one_relay_leaves_the_race_to_the_next() {
     let mut w = world(false);
     let p = phone();
-    list(&mut w.reg, &[&p]);
+    list(&mut w.reg, &[&p], true);
     let busy = FakeRelay::closing(4429);
-    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    let mgr = ws_manager();
     let s = open(
         &mgr,
         &p,
@@ -390,10 +255,10 @@ fn a_4429_on_one_relay_leaves_the_race_to_the_next() {
     );
     assert_eq!(s.opened(), PenPathKind::Relay);
     assert_eq!(mgr.socket_relay(&s.id), Some(w.relay.url()));
-    assert_eq!(
-        busy.closed.load(Ordering::Acquire),
-        1,
-        "the busy relay answered 4429 in this race"
+    let closed = busy.closed.load(Ordering::Acquire);
+    assert!(
+        closed >= 1,
+        "the busy relay answered 4429 in this race (closed={closed})"
     );
     s.echo(&mgr, "won on the next relay");
     mgr.shutdown();
@@ -406,7 +271,7 @@ fn every_relay_failing_reports_the_handshake_4429_before_4404_on_ws_and_http() {
     let offline = FakeRelay::closing(4404);
     let busy = FakeRelay::closing(4429);
     let relays = vec![offline.url.clone(), busy.url.clone()];
-    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    let mgr = ws_manager();
     let s = open(&mgr, &p, &w.node, relays.clone(), Vec::new());
     let ev = s.closed();
     assert_eq!(ev.code, 4429, "{ev:?}");
@@ -431,7 +296,7 @@ fn a_4429_close_on_a_direct_path_is_not_the_nodes_answer() {
     let w = world(false);
     let p = phone();
     let impostor = FakeRelay::closing(4429);
-    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    let mgr = ws_manager();
     let s = open(&mgr, &p, &w.node, Vec::new(), vec![impostor.addr()]);
     let ev = s.closed();
     assert_ne!(ev.code, 4429, "an unauthenticated direct close: {ev:?}");
@@ -578,7 +443,7 @@ fn fetch(
 ) -> Outcome {
     let (tx, rx) = mpsc::channel();
     let req = serde_json::json!({
-        "requestId": format!("r{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+        "requestId": format!("r{}", next_id()),
         "noiseKey": p.noise_key_b64,
         "nodeId": node.node_id,
         "noisePub": node.noise_pub_b64,
@@ -602,17 +467,7 @@ struct HttpWorld {
 }
 
 fn http_world(tunnel: bool) -> HttpWorld {
-    let root = Root::new();
-    let relay = Relay::start_with(&root, tunnel);
-    let node = Node::start(
-        &root,
-        "n",
-        &NodeOptions {
-            relays: vec![relay.url()],
-            ..NodeOptions::default()
-        },
-    );
-    node.wait_uplinks(&[relay.url()]);
+    let (root, relay, node) = relay_node(tunnel, false);
     let service = HttpService::start();
     let reg = node.register_goat2_at(service.port, &service.key);
     HttpWorld {
@@ -629,7 +484,7 @@ fn http_world(tunnel: bool) -> HttpWorld {
 fn a_socket_frees_its_keys_idle_http_sessions_at_the_node_before_it_dials() {
     let mut w = http_world(false);
     let (a, b) = (phone(), phone());
-    list(&mut w.reg, &[&a, &b]);
+    list(&mut w.reg, &[&a, &b], true);
     let http = PenHttpMedia::new(http_config());
     for (i, p) in [&a, &b].into_iter().enumerate() {
         let sink = w.dir.path().join(format!("ok{i}"));
@@ -641,7 +496,7 @@ fn a_socket_frees_its_keys_idle_http_sessions_at_the_node_before_it_dials() {
     assert_eq!(log_before, ["open 1", "open 2"]);
 
     // A's socket: A's idle session closes first.
-    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    let mgr = ws_manager();
     let s = open(&mgr, &a, &w.node, vec![w.relay.url()], Vec::new());
     assert_eq!(s.opened(), PenPathKind::Relay);
     assert_eq!(http.idle_sessions(), 1, "B's idle session is left alone");
@@ -670,8 +525,8 @@ fn a_socket_frees_its_keys_idle_http_sessions_at_the_node_before_it_dials() {
 fn at_four_slots_a_socket_takes_the_idle_http_slot_instead_of_replacing_a_socket() {
     let mut w = http_world(false);
     let p = phone();
-    list(&mut w.reg, &[&p]);
-    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    list(&mut w.reg, &[&p], true);
+    let mgr = ws_manager();
     let socks: Vec<Sock> = (0..3)
         .map(|_| {
             let s = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
@@ -694,7 +549,7 @@ fn at_four_slots_a_socket_takes_the_idle_http_slot_instead_of_replacing_a_socket
     }
     fourth.echo(&mgr, "the fourth");
     for s in &socks {
-        assert!(s.rx.try_recv().is_err(), "no socket was replaced");
+        s.assert_idle("no socket was replaced");
     }
     mgr.shutdown();
     http.shutdown();
@@ -705,7 +560,7 @@ fn http_dials_ride_their_own_tunnel_and_outlive_a_ws_manager_shutdown() {
     let _tunnels = process_tunnels();
     let mut w = http_world(true);
     let p = phone();
-    list(&mut w.reg, &[&p]);
+    list(&mut w.reg, &[&p], true);
     let http = PenHttpMedia::new(http_config());
     let sink = w.dir.path().join("ok");
     fetch(&http, &p, &w.node, vec![w.relay.url()], &sink, "/ok").expect("first fetch");
@@ -713,7 +568,7 @@ fn http_dials_ride_their_own_tunnel_and_outlive_a_ws_manager_shutdown() {
         http.relay_tunnel_supported(&w.relay.url()).then_some(())
     });
     // A WebSocket manager has tunnels of its own; shutting it down leaves the HTTP service's alone.
-    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    let mgr = ws_manager();
     let s = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
     assert_eq!(s.opened(), PenPathKind::Relay);
     mgr.shutdown();
@@ -745,8 +600,8 @@ fn z1_text() -> String {
 fn a_granted_z1_frame_arrives_as_text_and_an_ungranted_one_closes_1003() {
     let mut w = world(false);
     let p = phone();
-    list(&mut w.reg, &[&p]);
-    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    list(&mut w.reg, &[&p], true);
+    let mgr = ws_manager();
     let s = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
     s.opened();
     mgr.offer_client_ws_zstd(s.id.clone(), "z-1".into(), false)

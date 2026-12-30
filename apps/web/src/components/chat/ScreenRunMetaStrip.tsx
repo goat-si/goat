@@ -13,9 +13,7 @@ const LazyProofTimelineCard = lazy(() => import("../../timeline/ProofTimelineCar
 
 const GENERIC_SCREEN_TITLES = new Set(["screen tool", "goat_screen_run"]);
 
-// Seam: expanded-only details beneath a `goat_screen_run` row (per-call receipts, custom title,
-// steps, and error recovery hints). Collapsed rows stay strictly on one flush line with no
-// indented second-line strip.
+// Only expanded rows show receipts and recovery details so collapsed rows stay on one line.
 export function ScreenRunMetaStrip({
   itemId,
   expanded = false,

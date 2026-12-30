@@ -1,5 +1,3 @@
-//! Pi / OMO and Muse JSONL usage parsers.
-
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 

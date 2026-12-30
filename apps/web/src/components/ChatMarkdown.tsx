@@ -324,10 +324,8 @@ function isLiveHtmlPreNode(node: LiveHtmlHastNode): boolean {
   return classes.some((cls) => typeof cls === "string" && extractFenceLanguage(cls).toLowerCase() === "live-html");
 }
 
-// GOAT 2: a live-html visual's id keys its height slot in the shared WidgetViewportLru. Timeline rows key it by their
-// message (streamingId). A document with a visual scope (ChatMarkdownVisualScopeContext: a file preview, a PR
-// description, a plan card) keys it by that scope and the parsed AST ordinal among actual live-html <pre><code>
-// blocks (single O(N) HAST pass, immune to fence-like prose or other code blocks), so edits keep the id and iframe.
+// Document scope and live-html ordinal identify each iframe and its cached height.
+// Count only parsed live-html blocks in one HAST pass so edits to other fences preserve both.
 function rehypeLiveHtmlOrdinals() {
   return (tree: LiveHtmlHastNode) => {
     let ordinal = 0;
@@ -514,8 +512,7 @@ function useChatMarkdownState({
       resolvedFilePath,
       cwd: effectiveMediaCwd,
       threadRef,
-      // Read the connection on click; reconnect replaces it, and subscriptions would refresh every markdown
-      // context.
+      // Read on click because reconnect replaces the connection and subscriptions refresh every renderer.
       httpBaseUrl:
         environmentId === null ? undefined : readPreparedConnection(environmentId)?.httpBaseUrl,
       environmentConnection:
@@ -672,9 +669,7 @@ function useChatMarkdownState({
   // Subscribe so hydrated settings apply before the anchor synchronously decides whether to intercept _blank.
   const linkTargetPreference = useClientSettings((settings) => settings.browserLinkTarget);
   const mathEnabled = useClientSettings((settings) => settings.mathRenderingEnabled);
-  // Keyed by the file links found, not the text, so streamed text that adds none keeps the
-  // renderer context, and every block reading it, unchanged.
-  // A template literal marks the key as a string, so the compiler memoizes the maps on its value.
+  // A string key lets the compiler reuse the maps and renderer context while streamed links stay unchanged.
   const fileLinksKey = `${fileLinkSourcesKey(text, cwd, imageBaseDir)}`;
   const { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath } =
     resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir);
@@ -954,12 +949,9 @@ const ChatMarkdownRendererContext = React.createContext<
 const ChatMarkdownTextContext = React.createContext("");
 const StreamingTailContext = React.createContext(false);
 const ChatMarkdownBlockIndexContext = React.createContext(0);
-// Where the block starts in the whole message: ids built from offsets stay the same whether the message renders
-// whole or split into blocks (a saved live-html visual is found again after a reload).
+// Whole-message offsets preserve visual IDs across split rendering and reloads.
 const ChatMarkdownBlockOffsetContext = React.createContext(0);
-// H2-#10: the incomplete-fence check per parsed code node. A finalized message's element tree is cached
-// (markdownRenderer.ts) and keeps its HAST nodes, so a remount (thread switch, a row scrolled back) reads the answer
-// instead of scanning the fence again; a streamed tail is parsed again per chunk, with new nodes.
+// Caching by HAST node avoids rescanning fences on remount. Streaming tails get fresh nodes.
 const closedFenceByNode = new WeakMap<object, boolean>();
 function closedCodeFence(
   node: Parameters<typeof isClosedCodeFence>[0],
@@ -1505,7 +1497,6 @@ const CHAT_MARKDOWN_COMPONENTS = {
         <span>{label}</span>
       );
     }
-    // A `<picture>`'s source for this theme, resolved like any other image.
     const themeSrc = node?.properties?.[resolvedTheme === "dark" ? "dataDarkSrc" : "dataLightSrc"];
     const localSrc = typeof themeSrc === "string" ? undefined : node?.properties?.dataLocalSrc;
     const markdownTitle = node?.properties?.dataMarkdownTitle;
@@ -1876,12 +1867,8 @@ const PREWARM_MARKDOWN = [
   "- one\n- two",
   "```ts\nconst prewarm = 1;\n```",
 ].join("\n\n");
-/**
- * PRD Part 5-02 §2.6 (H2-#10): parses a small answer with the plugin set an assistant answer uses (line breaks, and
- * math when it is on) through the shared renderer, and creates the shared syntax highlighter, once, in idle time after
- * the first frame (markdownPrewarm.ts), so the first thread opened does not pay their start-up. The sample's element is
- * not cached. The highlighter holds no lease: the P14-6 reclaim still frees it when nothing uses it for 30 s.
- */
+/** Warm the shared parser and highlighter after first paint so the first thread opens faster.
+ * The sample stays uncached and the highlighter can still expire after 30 seconds idle. */
 export async function prewarmChatMarkdown(): Promise<void> {
   const plugins = CHAT_MARKDOWN_REMARK_PLUGIN_SETS[getClientSettings().mathRenderingEnabled ? "mathBreaks" : "breaks"];
   markdownRenderer(plugins, CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS)(PREWARM_MARKDOWN);
@@ -1935,17 +1922,14 @@ function ChatMarkdown({
     useChatMarkdownState({ text, inline, ...props });
   const hasInsights = renderInsights && text.includes("★ Insight");
   const shouldFadeStreaming = useShouldFadeStreaming(text, props.isStreaming, props.streamingId);
-  // RENDER-STABILITY-01: keep split MarkdownSource blocks mounted with stable keys across
-  // stream completion (isStreaming true -> false) and non-retroactive tail syntax so messages
-  // never collapse N -> 1 and flash/remount.
+  // RENDER-STABILITY-01 requires stable block keys through stream completion to avoid remount flashes.
   const [streamSession, setStreamSession] = useState<{
     readonly streamingId: string | undefined;
     readonly active: boolean;
     readonly finishedBlocks: readonly string[];
   }>(() => ({
     streamingId: props.streamingId,
-    // H2-#10: a reply that streamed earlier in this session mounts again (thread switch, scroll back) with the
-    // blocks its stream parsed and cached, instead of parsing its whole text again.
+    // Reuse the cached blocks when a streamed reply remounts in this session.
     active: props.isStreaming === true || streamedThisSession(props.streamingId),
     finishedBlocks: EMPTY_FINISHED_MARKDOWN_BLOCKS,
   }));
@@ -1997,9 +1981,8 @@ function ChatMarkdown({
           ? "breaks"
           : "plain"
     ];
-  // The incremental parser keeps per-instance state, so its output is not shared.
-  // Keep the plugin array reference stable across streaming ticks so MarkdownSource memoization
-  // and the incremental parser's prefix state are preserved.
+  // Keep per-instance plugins stable across ticks to preserve memoization and incremental prefix state.
+  // Their state makes the output unsafe to share.
   const uncachedPlugins = incrementalParsing;
   const [incrementalPluginState, setIncrementalPluginState] = useState<{
     readonly shared: PluggableList;
@@ -2049,7 +2032,6 @@ function ChatMarkdown({
         extraRemarkPlugins,
       );
   const blocks = streamingBlocks ?? [text];
-  // Blocks are consecutive slices of the text: each starts where the ones before it end.
   const blockStarts: number[] = [];
   for (let index = 0, start = 0; index < blocks.length; index += 1) {
     blockStarts.push(start);

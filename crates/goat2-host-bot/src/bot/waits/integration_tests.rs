@@ -35,7 +35,7 @@ async fn fixture(dir: &Path) -> (Host, Caller) {
     (host, caller)
 }
 
-async fn fixture_with_fake(dir: &Path) -> (Host, Caller, Arc<crate::engine::fake::FakeEngine>) {
+async fn open_wait_host(dir: &Path) -> (Host, Arc<crate::engine::fake::FakeEngine>) {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let fake = Arc::new(crate::engine::fake::FakeEngine::new(
         crate::engine::fake::FakeScript {
@@ -57,16 +57,19 @@ async fn fixture_with_fake(dir: &Path) -> (Host, Caller, Arc<crate::engine::fake
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    let bot = host.bots_snapshot()[0].clone();
+    (host, fake)
+}
+
+async fn send_input(host: &Host, thread: &ThreadId, req: &str, key: &str, text: &str) {
     crate::api::WsHost::command(
-        &host,
+        host,
         ClientFrame::SendInput {
             machine: None,
             context_records: None,
-            req_id: "r".into(),
-            client_request_id: "input".into(),
-            thread_id: bot.session_thread_id.clone(),
-            text: "test".into(),
+            req_id: req.into(),
+            client_request_id: key.into(),
+            thread_id: thread.clone(),
+            text: text.into(),
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
@@ -77,9 +80,12 @@ async fn fixture_with_fake(dir: &Path) -> (Host, Caller, Arc<crate::engine::fake
     )
     .await
     .unwrap();
+}
+
+async fn running_caller(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
     let card = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
-            let card = host.store().card(&bot.session_thread_id).unwrap();
+            let card = host.store().card(thread).unwrap();
             if card.active_run_id.is_some() {
                 break card;
             }
@@ -88,12 +94,19 @@ async fn fixture_with_fake(dir: &Path) -> (Host, Caller, Arc<crate::engine::fake
     })
     .await
     .expect("run started");
-    let caller = Caller {
+    Caller {
         thread_id: card.id,
         run_id: card.active_run_id.unwrap(),
         process_generation: 0,
-        kind: ThreadKind::Bot,
-    };
+        kind,
+    }
+}
+
+async fn fixture_with_fake(dir: &Path) -> (Host, Caller, Arc<crate::engine::fake::FakeEngine>) {
+    let (host, fake) = open_wait_host(dir).await;
+    let thread = host.bots_snapshot()[0].session_thread_id.clone();
+    send_input(&host, &thread, "r", "input", "test").await;
+    let caller = running_caller(&host, &thread, ThreadKind::Bot).await;
     (host, caller, fake)
 }
 fn args(path: &Path, key: Option<&str>) -> BotWaitUntilArgs {
@@ -373,42 +386,8 @@ async fn worker_is_limited_to_one_wait() {
         })],
     )
     .unwrap();
-    crate::api::WsHost::command(
-        &host,
-        ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "worker-r".into(),
-            client_request_id: "worker-input".into(),
-            thread_id: worker.id.clone(),
-            text: "test".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        },
-    )
-    .await
-    .unwrap();
-    let card = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let card = host.store().card(&worker.id).unwrap();
-            if card.active_run_id.is_some() {
-                break card;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("worker started");
-    let caller = Caller {
-        thread_id: card.id,
-        run_id: card.active_run_id.unwrap(),
-        process_generation: 0,
-        kind: ThreadKind::Worker,
-    };
+    send_input(&host, &worker.id, "worker-r", "worker-input", "test").await;
+    let caller = running_caller(&host, &worker.id, ThreadKind::Worker).await;
     assert_eq!(
         value(wait_until(&host, &caller, args(&missing, None)).await)["state"],
         "watching"
@@ -498,25 +477,7 @@ async fn human_input_with_same_key_does_not_hide_system_wake() {
     let path = dir.path().join("later");
     let wait = value(wait_until(&host, &caller, args(&path, None)).await);
     let key = format!("bot-wait:{}:matched", wait["waitId"].as_str().unwrap());
-    crate::api::WsHost::command(
-        &host,
-        ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "collision".into(),
-            client_request_id: key.clone(),
-            thread_id: caller.thread_id.clone(),
-            text: "human input".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        },
-    )
-    .await
-    .unwrap();
+    send_input(&host, &caller.thread_id, "collision", &key, "human input").await;
     fs::write(&path, b"ready").unwrap();
     tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(10)).await;
     let system_count = host.store().read_after(&caller.thread_id, 0).unwrap().into_iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(a) if a.client_request_id == key && matches!(a.from, goat2_contracts::InputSource::System))).count();

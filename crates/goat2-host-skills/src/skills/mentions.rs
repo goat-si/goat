@@ -1,17 +1,9 @@
-//! `$skill` mention parsing for turn text (split out of `skills/mod.rs`, no behavior change).
+//! Parse skill mentions in authored turn text.
 
 use std::collections::HashSet;
 
-/// Extracts unique `$skill` / `$goat:skill` mention names from `text` in order of first
-/// appearance (ported from v1 `mentionedSkillNames` + `SKILL_MENTION_PATTERN` in
-/// `packages/shared/src/composerInlineTokens.ts` and `builtinSkills/registry.ts`).
-///
-/// - Leading `/` native slash commands yield an empty list.
-/// - Numeric currency values (`$100`, `$5k`, `$1.5k`, `$1e6`, `$42_000`) are ignored.
-/// - Token must start at line/string start or after whitespace, begin with `$` (or Unicode
-///   currency symbol `\p{Sc}`), contain at least one ASCII letter, and end at whitespace or EOF
-///   (optional trailing sentence punctuation like `.` `,` `)` `;` `:` `!` `?` is stripped only
-///   when followed by whitespace/EOF so prose like `Use $cxc-loop.` works cleanly).
+/// Return unique names in first-use order. Ignore slash commands and numeric amounts.
+/// Split on whitespace. Require a leading currency sign and at least one ASCII letter.
 pub fn mentioned_skill_names(text: &str) -> Vec<String> {
     if text.trim_start().starts_with('/') {
         return Vec::new();
@@ -27,8 +19,7 @@ pub fn mentioned_skill_names(text: &str) -> Vec<String> {
             continue;
         }
         let rest = chars.as_str();
-        // Strip trailing prose punctuation (.,;:!?) so "$cxc-loop." or "($goat-discipline)" still
-        // matches, without touching colons inside "goat:foo".
+        // Preserve internal colons in qualified names.
         let trimmed = rest.trim_end_matches(['.', ',', ';', '!', '?', ')', ']']);
         if trimmed.is_empty() || is_numeric_amount(trimmed) {
             continue;

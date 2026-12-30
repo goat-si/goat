@@ -1,8 +1,5 @@
-// Multiplexer shortcuts (Part 7 P1-26, MUX-2). Matched on KeyboardEvent.code so Shift and Option never change the key:
-// Cmd+Option+T quick terminal, Cmd+Shift+Enter zoom, Cmd+W detach pane, Cmd+Option+W dissolve this Space,
-// Cmd+Option+Shift+W dissolve all Spaces, Cmd+Shift+= equalize; MUX-3: Cmd+D / Cmd+Shift+D split a terminal pane
-// (right / down) in its live folder, Cmd+Shift+L sends a terminal selection to the chat. Cmd+Option+arrow focuses the pane
-// on that side and Cmd+Option+Shift+arrow swaps with it (split/paneChords.ts). Cmd is Ctrl off macOS. Pure.
+// Match physical key codes because Shift and Option can change the reported character.
+// Ctrl replaces Cmd outside macOS.
 import type { MuxPaneDirection } from "@goat2/client";
 import { EQUALIZE_KEYS, matchPaneChord, paneChordLabel, swapPaneKeys } from "../split/paneChords.ts";
 import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
@@ -65,7 +62,6 @@ export function muxShortcutLabel(shortcut: MuxShortcut, platform: string): strin
 
 const DIRECTIONS: readonly MuxPaneDirection[] = ["left", "right", "up", "down"];
 
-/** One handler for the eight pane chords. */
 export function paneShortcutHandlers<T>(run: (kind: "focus" | "swap", direction: MuxPaneDirection) => T): Record<MuxPaneShortcut, () => T> {
   return Object.fromEntries(DIRECTIONS.flatMap((direction) => [
     ["focus." + direction, () => run("focus", direction)],

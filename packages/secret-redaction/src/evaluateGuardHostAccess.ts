@@ -16,9 +16,10 @@ import {
   walkHostChain,
   type SensitiveAliases,
 } from "./evaluateGuardAliases.ts";
+import { isHostMember, memberAt } from "./evaluateGuardHostMembers.ts";
 import type { EvalTok } from "./evaluateGuardTokenizer.ts";
 
-type Toks = ReadonlyArray<EvalTok>;
+export type Toks = ReadonlyArray<EvalTok>;
 
 /**
  * APIs that open a connection or run code outside the guarded page (no rule here reads a worker's text), and `Proxy`,
@@ -36,12 +37,12 @@ const HOST_READERS: ReadonlySet<string> = new Set([
 /** Window names that are everyday local names too (`const { top, left } = el.getBoundingClientRect()`). */
 const EVERYDAY_NAMES: ReadonlySet<string> = new Set(["top", "parent", "self", "frames", "opener"]);
 const CONSTANT_WORDS: ReadonlySet<string> = new Set(["true", "false", "null", "undefined"]);
-const DECLARATORS: ReadonlySet<string> = new Set(["const", "let", "var"]);
+export const DECLARATORS: ReadonlySet<string> = new Set(["const", "let", "var"]);
 const PREFIX_WORDS: ReadonlySet<string> = new Set(["new", "await", "typeof", "void"]);
 
 const isApi = (name: string): boolean => NETWORK_APIS.has(name) || ELEMENT_FACTORIES.has(name);
 
-function identAt(tokens: Toks, pos: number): string | null {
+export function identAt(tokens: Toks, pos: number): string | null {
   const tok = tokens[pos];
   return tok?.kind === "ident" ? tok.value : null;
 }
@@ -67,7 +68,7 @@ function bindsOrCarries(tokens: Toks, pos: number): boolean {
 }
 
 /** Whether the token before pos puts it at the start of an object key. */
-const atKey = (tokens: Toks, pos: number): boolean => tokens[pos - 1]?.kind === "lBrace" || tokens[pos - 1]?.kind === "comma";
+export const atKey = (tokens: Toks, pos: number): boolean => tokens[pos - 1]?.kind === "lBrace" || tokens[pos - 1]?.kind === "comma";
 
 /**
  * Whether the `createElement` / `createElementNS` whose name ends before after may make a script: called with a constant
@@ -232,7 +233,7 @@ function collectLocals(tokens: Toks): Local[] {
 }
 
 /** Prefix counts over the tokens. */
-class Counts {
+export class Counts {
   private readonly prefix: Int32Array;
 
   constructor(hits: ReadonlyArray<boolean>) {
@@ -277,7 +278,7 @@ const NAME_ROUNDS = 8;
  * `document.querySelectorAll('a')`) is not such a use, and neither is `typeof`, a comparison, or an everyday name the code
  * declares itself from something else.
  */
-function findHostValues(tokens: Toks, aliases: SensitiveAliases): Counts {
+export function findHostValues(tokens: Toks, aliases: SensitiveAliases): Counts {
   const base = tokens.map((_tok, i) => isHostValue(tokens, i, aliases));
   let locals = collectLocals(tokens);
   const names = new Set<string>();
@@ -345,7 +346,7 @@ function inForHead(tokens: Toks, at: number): boolean {
  * Whether the value in [start, end) is used itself: not a member name, key or arrow parameter, not under `typeof`, not
  * compared, and not read from or called.
  */
-function standsAlone(tokens: Toks, start: number, end: number): boolean {
+export function standsAlone(tokens: Toks, start: number, end: number): boolean {
   const next = tokens[end]?.kind;
   return !(
     (isDot(tokens[start - 1]) && !isSpreadEnd(tokens, start - 1)) ||
@@ -362,15 +363,13 @@ const isSpreadEnd = (tokens: Toks, pos: number): boolean =>
 
 /** Whether the expression that starts at i, or the member named there, is a host object used itself. */
 function isHostValue(tokens: Toks, i: number, aliases: SensitiveAliases): boolean {
-  const name = identAt(tokens, i);
-  // A group or array that holds a host object holds the name of one too.
-  if (name === null) return false;
-  if (isDot(tokens[i - 1]) && !isSpreadEnd(tokens, i - 1)) {
-    // `frame.contentWindow`, whatever `frame` is.
-    const next = tokens[i + 1]?.kind;
-    const isHostProp = aliases.docProps.has(name) || aliases.globalProps.has(name) || aliases.navProps.has(name) || aliases.perfProps.has(name);
-    return isHostProp && next !== "dot" && next !== "optDot" && next !== "lParen" && next !== "lBracket" && next !== "eq";
+  const member = memberAt(tokens, i);
+  if (member !== null) {
+    const next = tokens[member.next]?.kind;
+    return next !== "dot" && next !== "optDot" && next !== "lParen" && next !== "lBracket" && next !== "eq" && isHostMember(tokens, i, aliases);
   }
+  // A group or array that holds a host object holds the name of one too.
+  if (identAt(tokens, i) === null) return false;
   const walk = walkHostChain(tokens, i, tokens.length, aliases);
   return walk.kind !== null && standsAlone(tokens, i, walk.cur);
 }
@@ -379,7 +378,7 @@ function isHostValue(tokens: Toks, i: number, aliases: SensitiveAliases): boolea
  * The end of the expression at start with all its operators (`a ?? b`, `c ? a : b`): the first `,`, `;`, `=`, `=>` or closer, or
  * the first value that follows another one, which starts the next statement.
  */
-function operandEnd(tokens: Toks, start: number): number {
+export function operandEnd(tokens: Toks, start: number): number {
   let i = start;
   let afterValue = false;
   while (i < tokens.length) {
@@ -445,8 +444,7 @@ function readerNameEnd(tokens: Toks, i: number): number {
  * object is named anywhere: then such a method used as a value, or `Object` / `Reflect` under another name or read by a
  * computed key, counts too.
  */
-export function readsHostWholesale(tokens: Toks, aliases: SensitiveAliases, namesHost: boolean): boolean {
-  const hosts = findHostValues(tokens, aliases);
+export function readsHostWholesale(tokens: Toks, hosts: Counts, namesHost: boolean): boolean {
   // The `__proto__` values already checked end here.
   let protoEnd = 0;
   // Whether each group open at this point is a brace.

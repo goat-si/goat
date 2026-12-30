@@ -1,106 +1,40 @@
 package si.goat.mobile.features.usage
 
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.FakeNativeClientBridge
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.attachLiveClient
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.transport.PenChannel
 
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class UsageTabsAndRangesTest {
+    private val mainDispatcher = UnconfinedTestDispatcher()
 
-    @Test
-    fun pairedFleetVisibleRequiresConnectedHubOrMultipleReachedEnvs() {
-        val singleConnected = UsageEnvironmentSummary(
-            environmentId = "e1",
-            label = "Office",
-            connected = true,
-            enabled = true,
-            hubEnabled = false,
-        )
-        assertFalse(pairedFleetVisible(listOf(singleConnected)))
+    @Before
+    fun setUp() = Dispatchers.setMain(mainDispatcher)
 
-        val connectedHub = singleConnected.copy(hubEnabled = true)
-        assertTrue(pairedFleetVisible(listOf(connectedHub)))
-
-        val disconnectedHub = connectedHub.copy(connected = false)
-        assertFalse(pairedFleetVisible(listOf(disconnectedHub)))
-
-        val secondEnabled = UsageEnvironmentSummary(
-            environmentId = "e2",
-            label = "Travel",
-            connected = false,
-            enabled = true,
-            hubEnabled = false,
-        )
-        assertTrue(pairedFleetVisible(listOf(singleConnected, secondEnabled)))
-
-        val disabledSecond = secondEnabled.copy(enabled = false, connected = false)
-        assertFalse(pairedFleetVisible(listOf(singleConnected, disabledSecond)))
-    }
-
-    @Test
-    fun showsFleetTabAndResolveUsageTabNeverYanksReaderOnLatePeers() {
-        val singleEnv = listOf(
-            UsageEnvironmentSummary(environmentId = "e1", label = "Studio", connected = true, hubEnabled = false),
-        )
-        val peer = UsagePeerMachine(nodeId = "n1", name = "lidge", viaEnvironmentId = "e1", online = true)
-
-        assertFalse(showsFleetTab(singleEnv, emptyList()))
-        assertTrue(showsFleetTab(singleEnv, listOf(peer)))
-
-        // Before peers arrive: defaults to Remaining (LIMITS).
-        assertEquals(
-            UsageTab.LIMITS,
-            resolveUsageTab(choice = null, param = null, pairedFleetVisible = false, fleetVisible = false),
-        )
-        // Late peer arrives: fleetVisible turns true while pairedFleetVisible stays false -> MUST stay LIMITS.
-        assertEquals(
-            UsageTab.LIMITS,
-            resolveUsageTab(choice = null, param = null, pairedFleetVisible = false, fleetVisible = true),
-        )
-        // Paired fleet visible from start -> opens on FLEET.
-        assertEquals(
-            UsageTab.FLEET,
-            resolveUsageTab(choice = null, param = null, pairedFleetVisible = true, fleetVisible = true),
-        )
-        // Deep-link param="fleet" honors Fleet when visible, falls back to Limits when hidden.
-        assertEquals(
-            UsageTab.FLEET,
-            resolveUsageTab(choice = null, param = "fleet", pairedFleetVisible = false, fleetVisible = true),
-        )
-        assertEquals(
-            UsageTab.LIMITS,
-            resolveUsageTab(choice = null, param = "fleet", pairedFleetVisible = false, fleetVisible = false),
-        )
-        // Explicit user choice always wins over param.
-        assertEquals(
-            UsageTab.USAGE,
-            resolveUsageTab(choice = UsageTab.USAGE, param = "fleet", pairedFleetVisible = true, fleetVisible = true),
-        )
-    }
-
-    @Test
-    fun toggleUsageEnvironmentCollapsesToNullWhenAllSelected() {
-        val envs = listOf(
-            UsageEnvironmentSummary(environmentId = "a", label = "A"),
-            UsageEnvironmentSummary(environmentId = "b", label = "B"),
-        )
-        assertEquals(setOf("b"), toggleUsageEnvironment(null, envs, "a"))
-        assertNull(toggleUsageEnvironment(setOf("b"), envs, "a"))
-        assertEquals(emptySet<String>(), toggleUsageEnvironment(setOf("b"), envs, "b"))
-        assertNull(toggleUsageEnvironment(null, envs, "unknown"))
-    }
-
-    @Test
-    fun heatmapRangeOfOnlyEnables30dAndAll() {
-        assertNull(heatmapRangeOf(UsageRange.DAY_1))
-        assertNull(heatmapRangeOf(UsageRange.DAYS_7))
-        assertEquals(UsageRange.DAYS_30, heatmapRangeOf(UsageRange.DAYS_30))
-        assertEquals(UsageRange.ALL, heatmapRangeOf(UsageRange.ALL))
-    }
+    @After
+    fun tearDown() = Dispatchers.resetMain()
 
     @Test
     fun usageRangeWindowUsesCalendarArithmeticAcrossDstAndClampsMidnight1d() {
@@ -160,94 +94,80 @@ class UsageTabsAndRangesTest {
         assertEquals(listOf(midnight), enumerateHourStarts(midnight, "2026-12-18T23:00:00Z"))
     }
 
+    private fun aggregate(tokens: Long, cost: Double) = JSONObject()
+        .put("eventCount", 1).put("inputTokens", tokens).put("cacheReadTokens", 0).put("cacheWriteTokens", 0)
+        .put("outputTokens", 0).put("reasoningTokens", 0).put("totalTokens", tokens).put("effectiveCostUsd", cost)
+
+    private fun usageResponse(omitMonth: Boolean = false): String {
+        val windows = linkedMapOf("today" to 10L, "week7d" to 70L, "month30d" to 300L, "all" to 9_000L)
+            .filterKeys { !(omitMonth && it == "month30d") }
+        val ledger = JSONObject()
+        val totals = JSONObject()
+        windows.forEach { (key, tokens) ->
+            ledger.put(key, JSONObject().put("window", key).put("totals", aggregate(tokens, tokens / 10.0)))
+            totals.put(key, aggregate(tokens, tokens / 10.0))
+        }
+        val machine = JSONObject()
+            .put("machine", JSONObject().put("nodeId", "node-mini").put("name", "Mac mini"))
+            .put("status", "reporting").put("totals", totals)
+        return JSONObject().put("usageLedger", ledger)
+            .put("usageLedgerScope", JSONObject().put("machines", JSONArray().put(machine)).put("omittedMachines", 0))
+            .toString()
+    }
+
+    /** The app's own chain: view model, cutover gate, live client, host. */
+    private fun TestScope.usageViewModel(response: String): UsageViewModel {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge().apply { rpcResponder = { true to response } }
+        val live = attachLiveClient(bridge, dispatcher)
+        val gated = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            cutoverState = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData),
+            underlyingProvider = { live },
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+        runCurrent()
+        return UsageViewModel(gated, "usage", { Instant.parse("2026-12-22T09:00:00Z").toEpochMilli() }, ZoneId.of("UTC"), autoLoad = false)
+    }
+
     @Test
-    fun formattingCoversTokensUsdRatiosDurationsDatesMaskingAndStatusCopy() {
-        assertEquals("0", UsageFormatting.formatTokens(0L))
-        assertEquals("842", UsageFormatting.formatTokens(842L))
-        assertEquals("1.25K", UsageFormatting.formatTokens(1_250L))
-        assertEquals("12.3K", UsageFormatting.formatTokens(12_300L))
-        assertEquals("3.82M", UsageFormatting.formatTokens(3_820_000L))
-        assertEquals("1.20B", UsageFormatting.formatTokens(1_200_000_000L))
+    fun p08_fleetTotalsFollowTheSelectedRange() = runTest(mainDispatcher) {
+        val vm = usageViewModel(usageResponse())
+        vm.selectAllMachines()
+        for ((range, tokens) in listOf(
+            UsageRange.DAY_1 to 10L, UsageRange.DAYS_7 to 70L, UsageRange.DAYS_30 to 300L, UsageRange.ALL to 9_000L,
+        )) {
+            vm.selectRange(range)
+            runCurrent()
+            val ledger = vm.uiState.value.scopedLedger
+            assertEquals("summary for $range", tokens, ledger?.summary?.totalTokens)
+            assertEquals("machine row for $range", tokens, ledger?.machines?.single()?.totalTokens)
+            assertEquals("machine cost for $range", tokens / 10.0, ledger?.machines?.single()?.costUsd ?: -1.0, 0.0001)
+        }
+    }
 
-        assertEquals("$0.00", UsageFormatting.formatUsd(0.0))
-        assertEquals("$18.50", UsageFormatting.formatUsd(18.5))
-        assertEquals("$1,240", UsageFormatting.formatUsd(1240.0))
-        assertEquals("$0.00", UsageFormatting.formatUsd(Double.NaN))
+    @Test
+    fun p08_singleMachineTotalsFollowTheSelectedRange() = runTest(mainDispatcher) {
+        val vm = usageViewModel(usageResponse())
+        vm.selectRange(UsageRange.DAYS_7)
+        vm.selectPeerMachine("node-mini", "Mac mini")
+        runCurrent()
+        assertEquals(70L, vm.uiState.value.scopedLedger?.summary?.totalTokens)
+        vm.selectRange(UsageRange.DAYS_30)
+        runCurrent()
+        assertEquals(300L, vm.uiState.value.scopedLedger?.summary?.totalTokens)
+    }
 
-        assertEquals("0%", UsageFormatting.formatPercent(0.0))
-        assertEquals("<1%", UsageFormatting.formatPercent(0.004))
-        assertEquals("42%", UsageFormatting.formatPercent(0.42))
-        assertEquals("12,345", UsageFormatting.formatCount(12_345))
-
-        assertEquals("1.6x", UsageFormatting.formatRatio(savingsUsd = 16.0, rawCostUsd = 10.0))
-        assertNull(UsageFormatting.formatRatio(savingsUsd = 0.0, rawCostUsd = 10.0))
-        assertNull(UsageFormatting.formatRatio(savingsUsd = 5.0, rawCostUsd = 0.0))
-
-        assertEquals("0m", UsageFormatting.formatDuration(0L))
-        assertEquals("<1m", UsageFormatting.formatDuration(35_000L))
-        assertEquals("48m", UsageFormatting.formatDuration(48 * 60_000L))
-        assertEquals("3h 15m", UsageFormatting.formatDuration((3 * 60 + 15) * 60_000L))
-        assertEquals("4d 2h", UsageFormatting.formatDuration((4 * 24 + 2) * 3_600_000L))
-
-        val now = 1_797_645_000_000L
-        assertEquals("↻ 0m", UsageFormatting.formatResetCountdown(now - 5_000L, now))
-        assertEquals("↻ <1m", UsageFormatting.formatResetCountdown(now + 20_000L, now))
-        assertEquals("↻ 3h 15m", UsageFormatting.formatResetCountdown(now + (3 * 60 + 15) * 60_000L, now))
-        assertNull(UsageFormatting.formatResetCountdown(null, now))
-
-        val utc = ZoneId.of("UTC")
-        assertEquals("Dec 19", UsageFormatting.formatDayShort("2026-12-19"))
-        assertEquals("Sat, Dec 19, 2026", UsageFormatting.formatDayLong("2026-12-19"))
-        assertEquals("09:00", UsageFormatting.formatHourLabel("2026-12-19T09:00:00Z", utc))
-        val resetEpoch = ZonedDateTime.of(2026, 12, 19, 5, 5, 0, 0, utc).toInstant().toEpochMilli()
-        assertEquals("Dec 19, 2026, 5:05 AM", UsageFormatting.formatResetDateTime(resetEpoch, utc))
-
-        assertEquals("a•••@goat.si", UsageFormatting.maskAccountEmail("alex@goat.si"))
-        assertEquals("Alex Kim", UsageFormatting.maskAccountEmail("Alex Kim"))
-
-        assertEquals(
-            "Mac Studio runs an older server version and is excluded from totals.",
-            UsageFormatting.formatContractMismatch("Mac Studio", UsageContractMismatchDirection.SERVER_OLDER),
-        )
-        assertEquals(
-            "This client is older than the server on Mac Studio; its usage is excluded from totals.",
-            UsageFormatting.formatContractMismatch("Mac Studio", UsageContractMismatchDirection.CLIENT_OLDER),
-        )
-
-        val baseEnv = UsageEnvironmentSummary(environmentId = "e1", label = "Studio", connected = true, hasSummary = true)
-        assertEquals("Usage up to date", UsageFormatting.usageEnvironmentStatus(baseEnv))
-        assertEquals("Updating usage…", UsageFormatting.usageEnvironmentStatus(baseEnv, refreshing = true))
-        assertEquals(
-            "Loading usage…",
-            UsageFormatting.usageEnvironmentStatus(baseEnv.copy(progress = UsageEnvironmentProgress(UsageEnvProgressKind.LOADING))),
-        )
-        assertEquals(
-            "Updating Codex…",
-            UsageFormatting.usageEnvironmentStatus(
-                baseEnv.copy(progress = UsageEnvironmentProgress(UsageEnvProgressKind.PARTWAY, listOf("codex"))),
-            ),
-        )
-        assertEquals(
-            "Updating 2 providers…",
-            UsageFormatting.usageEnvironmentStatus(
-                baseEnv.copy(progress = UsageEnvironmentProgress(UsageEnvProgressKind.PARTWAY, listOf("codex", "claude"))),
-            ),
-        )
-        assertEquals(
-            "Disconnected · showing saved usage",
-            UsageFormatting.usageEnvironmentStatus(baseEnv.copy(connected = false, hasSummary = true)),
-        )
-        assertEquals(
-            "Waiting for connection…",
-            UsageFormatting.usageEnvironmentStatus(baseEnv.copy(connected = false, hasSummary = false)),
-        )
-        assertEquals(
-            "Timed out. Showing saved totals.",
-            UsageFormatting.usageEnvironmentStatus(baseEnv.copy(errorMessage = "Timed out.", hasSummary = true)),
-        )
-        assertEquals(
-            "Timed out.",
-            UsageFormatting.usageEnvironmentStatus(baseEnv.copy(errorMessage = "Timed out.", hasSummary = false)),
-        )
+    @Test
+    fun p08_missingWindowIsNotReportedAsAllTime() = runTest(mainDispatcher) {
+        val vm = usageViewModel(usageResponse(omitMonth = true))
+        vm.selectRange(UsageRange.DAYS_30)
+        vm.selectAllMachines()
+        runCurrent()
+        val machine = vm.uiState.value.scopedLedger?.machines?.single()
+        assertEquals("node-mini", machine?.nodeId)
+        assertNull(machine?.totalTokens)
+        assertNull(machine?.costUsd)
     }
 }

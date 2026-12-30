@@ -1,8 +1,4 @@
-//! Authenticated HTTP handlers for Unified Realtime Live Voice:
-//! - `GET  /api/speech/live/capabilities`
-//! - `POST /api/speech/live/sessions`
-//! - `POST /api/speech/live/sessions/{session_id}/barge-in`
-//! - `POST /api/speech/live/sessions/{session_id}/stop`
+//! Authenticated Live Voice capabilities and session controls.
 
 use axum::Json;
 use axum::body::Body;
@@ -18,7 +14,6 @@ use crate::speech::relay::{
 
 use super::LiveVoiceError;
 
-/// Maximum JSON request body accepted on live voice control endpoints (256 KiB).
 pub const MAX_LIVE_CONTROL_BODY_BYTES: usize = 256 * 1024;
 
 pub(crate) async fn preflight_live_get(
@@ -289,8 +284,7 @@ pub(crate) async fn upgrade_v2(
     claim(state.service, Owner::local(), id, ws, None, caps)
 }
 
-/// Ends one session by id, whether or not its socket is attached. A page that abandons a start needs
-/// no socket to let go of the microphone.
+/// Release the microphone by session ID even before socket attachment.
 pub(crate) async fn stop_v2(
     State(state): State<SpeechRouteState>,
     Path(session_id): Path<String>,
@@ -313,7 +307,6 @@ pub(crate) async fn stop_v2(
         match manager.v2.stop(&Owner::local(), &session_id).await {
             None => map_live_error(LiveVoiceError::NotFound),
             Some(true) => Json(serde_json::json!({ "ok": true })).into_response(),
-            // The call is over, and its provider is still being shut down.
             Some(false) => (
                 StatusCode::ACCEPTED,
                 Json(serde_json::json!({ "ok": true, "releasing": true })),
@@ -328,8 +321,7 @@ pub(crate) async fn stop_v2(
 #[derive(Clone, PartialEq, Eq)]
 pub struct Owner {
     pub(super) subject: String,
-    // The action port gets a stable authenticated subject. The socket
-    // additionally has to prove the same Noise identity used at POST.
+    // Bind the port to the subject and require the socket to prove the POST's Noise identity.
     phone_key: Option<[u8; 32]>,
 }
 impl Owner {
@@ -372,8 +364,7 @@ pub(super) struct Entry {
     pub(super) stop: watch::Sender<bool>,
 }
 impl Entry {
-    /// The first socket always may. A later one only replaces a socket of a page that comes back:
-    /// after sleep or a network change the host can still believe in the old one.
+    /// Only reconnecting pages may replace a socket the host still considers live.
     fn claimable(&self, caps: v2::SocketCaps) -> bool {
         !self.claimed || (self.resumable && caps.reattach)
     }
@@ -410,8 +401,7 @@ impl Registry {
         .await;
     }
 
-    /// Ends the matching sessions and waits, within a bound, until they let go of everything. None
-    /// when there is no such session, otherwise whether all of them were released in time.
+    /// Stop matching calls. Return None if none matched, otherwise whether all released in time.
     async fn end(&self, matches: impl Fn(&str, &Entry) -> bool) -> Option<bool> {
         let ending: Vec<_> = lock(&self.entries)
             .iter()
@@ -437,8 +427,7 @@ impl Registry {
             .await
     }
 
-    /// A new call replaces this owner's calls that only wait for a socket to come back. They hold the
-    /// microphone and a slot, and the person has moved on.
+    /// Reclaim the owner's microphone and slots from calls awaiting reconnection.
     pub(super) async fn end_detached(&self, owner: &Owner) {
         self.end(|_, entry| entry.owner == *owner && entry.detached.load(Ordering::Acquire))
             .await;
@@ -564,8 +553,7 @@ pub(super) async fn cancelled(rx: &mut Cancel) {
     }
 }
 
-/// Bind the registered port once per authenticated call, before handing it
-/// to the recorder and any independent action tasks it spawns.
+/// Bind once per authenticated call before sharing with recorder and action tasks.
 pub async fn start_http(
     service: Arc<SpeechService>,
     owner: Owner,
@@ -598,7 +586,6 @@ pub async fn start_http(
     }
 }
 
-/// The socket of a client that asks for nothing beyond the first version (paired phones).
 pub fn upgrade(
     service: Arc<SpeechService>,
     owner: Owner,
@@ -616,8 +603,7 @@ pub fn upgrade(
     )
 }
 
-/// Do not consume the claim until the HTTP upgrade actually succeeded. Expiry
-/// and competing sockets take the same lock and only one can win.
+/// Claim only after upgrade. Expiry and competing sockets serialize on the same lock.
 fn claim(
     service: Arc<SpeechService>,
     owner: Owner,

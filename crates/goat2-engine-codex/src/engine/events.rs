@@ -138,11 +138,8 @@ pub(super) fn active_turn_in_mismatch(message: &str) -> Option<String> {
     (!turn.is_empty()).then(|| turn.to_string())
 }
 
-/// Names the run's turn in an event of one of its later Codex turns (a goal continuation), also
-/// for one that arrives after that turn or the whole run ended (a native subagent the turn
-/// spawned): the host matches every event, steer and stop to the run by that one turn id. The
-/// item's own `providerTurnId` and its locator keep the Codex turn, so a later read finds it.
-/// Exhaustive, so a new event kind needs a decision here.
+/// Match late and continuation events to the run's original turn for host routing. Keep the native
+/// turn in providerTurnId and the item locator for later reads.
 pub(super) fn retarget_turn(event: &mut EngineEvent, host_turn: &dyn Fn(&str) -> Option<String>) {
     let fix = |turn: &mut String| {
         if let Some(to) = host_turn(turn) {

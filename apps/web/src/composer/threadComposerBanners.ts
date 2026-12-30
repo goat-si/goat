@@ -1,6 +1,4 @@
 import { webT } from "../i18n/index.ts";
-// Pure derivation helpers mapping GOAT 2 host cards, logs, running items, and agents
-// onto GOAT 1's ComposerBannerStack, ThreadActivityBanners, and ComposerTasksBadge inputs.
 // Adapted from GOAT 1 ChatView.tsx:1027-1052, ChatView.logic.ts:833-880, and
 // packages/client-runtime/src/goat2/shellProjection.ts:82-157 (@916b5ccc1b2).
 import {
@@ -97,12 +95,8 @@ function resolveProviderDriverFromInstance(
   return null;
 }
 
-/**
- * Derives GOAT 1 ComposerTasksProgress + ComposerTaskStep[] strictly from todo_list items
- * (matching GOAT 1 session-logic.ts:265-332 and ChatView.tsx:1027-1052).
- * Settled unfinished todo_lists persist across turns for any provider that emits them
- * until completed, switched to another provider, or superseded by a newer session/run.
- */
+// Keep unfinished todo lists across turns until completion, replacement or a provider switch.
+// See GOAT 1 session-logic.ts:265-332 and ChatView.tsx:1027-1052.
 export function deriveComposerTasksPresentation(
   lines: ReadonlyArray<LogLine> | null | undefined,
   running: Readonly<Record<string, TurnItem>> | null | undefined,
@@ -287,11 +281,8 @@ export function isDirectOrDelegatedChild(
   });
 }
 
-/**
- * The store key an agent row opens (banners hand ThreadMode store keys, opened as they are): an app-owned agent's
- * viewThreadId (its threadKey), else its raw childThreadId placed on the parent thread's machine first, as a thread id
- * from that thread's surfaces resolves (resolveThreadOpenKey; a provider-native agent of a remote thread stays there).
- */
+// viewThreadId is already a store key. Resolve raw child IDs on the parent's machine
+// first so provider-native agents of remote threads open there.
 function agentThreadKey(
   agent: Pick<AgentEntry, "viewThreadId" | "childThreadId">,
   cards: Readonly<Record<string, ThreadCard>>,
@@ -301,12 +292,7 @@ function agentThreadKey(
   return agent.childThreadId ? resolveThreadOpenKey(cards, agent.childThreadId, parentNodeId).key : undefined;
 }
 
-/**
- * Derives GOAT 1 pending background work tasks for an idle parent thread:
- * active direct/delegated child threads, active provider-native subagents,
- * and any lingering background command/tool items.
- * Hidden while the parent itself has an active run (matching GOAT 1).
- */
+/** Show child, agent and tool activity only when the parent is idle and unfenced. */
 export function derivePendingBackgroundWorkTasks(input: {
   readonly parentThreadId: string;
   readonly cards: Readonly<Record<string, ThreadCard>>;
@@ -427,11 +413,7 @@ export function pendingBackgroundWorkHoldsTurn(input: Parameters<typeof derivePe
   return backgroundWorkHoldsCompletion(derivePendingBackgroundWorkTasks(input));
 }
 
-/**
- * Builds StopAgentTarget[] for stopping active direct child threads from the background-work banner. Ids are per
- * machine: a child counts only on its parent's machine (`parentScope` card or machine ref, none for a local parent),
- * and `stop_agents` then goes to that machine with the children's own ids.
- */
+/** IDs are machine-local. Send stop_agents only the raw IDs of children on the parent's machine. */
 export function deriveStopAgentsTargetsForChildren(
   parentThreadId: string,
   cards: Readonly<Record<string, ThreadCard>>,
@@ -656,10 +638,7 @@ function parseProviderGoal(raw: unknown): OrchestrationV2ProviderGoal | null {
   };
 }
 
-/**
- * Forward-compatible reader for a provider goal attached to a GOAT 2 card or fold.
- * Unknown goal statuses remain hidden until the client understands them.
- */
+/** Hide provider goals with unknown statuses. */
 export function extractThreadGoal(card: ThreadCard | null | undefined): OrchestrationV2ProviderGoal | null {
   if (!card || !isRecord(card)) return null;
   return parseProviderGoal(card.goal);

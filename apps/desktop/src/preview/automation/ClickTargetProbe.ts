@@ -1,37 +1,47 @@
-export * from "@goat2/browser-core/shared/clickTargetProbe";
-import { probeClickTargetInIsolatedWorld, type ClickTargetState } from "@goat2/browser-core/shared/clickTargetProbe";
+import { CENTER_SCRIPT, isolatedWorld, readFrameTree, readTopFrameId, resolveInWorld, type FrameTree, type Send } from "./AutomationPortShared.ts";
 
-type Send = (method: string, params: Record<string, unknown>) => Promise<unknown>;
+/**
+ * Where a click aimed at an element would land: on it, outside the visible area, or on something covering it. via_label:
+ * on the label of the field it aims at, or on the code editor whose input catcher it aims at: only a left click passes on
+ * to the target. occluded_by_sticky: on a fixed or sticky bar at an edge of the page or of a scroll container, which
+ * scrolling the target away from that edge clears.
+ */
+export type ClickTargetState = "visible" | "via_label" | "not_in_viewport" | "occluded" | "occluded_by_sticky" | "unknown";
+
 type Point = { readonly x: number; readonly y: number };
+type Target = { readonly backendNodeId: number; readonly frameId?: string };
 
 /** The CDP sender of a frame's own target (undefined: the top document); null when the frame cannot be reached. */
 export type FrameSendLookup = (frameId: string | undefined) => Promise<Send | null>;
 
-interface FrameTree {
-  readonly frame?: { readonly id?: unknown; readonly parentId?: unknown };
-  readonly childFrames?: ReadonlyArray<FrameTree>;
+const MAX_FRAME_DEPTH = 8;
+const CLICK_TARGET_WORLD_NAME = "goat2-click-target-probe";
+
+/** Calls center_by_id.js on the node in an isolated world of its frame. */
+async function askCenter(send: Send, target: Target, options: Record<string, unknown>): Promise<unknown> {
+  const frameId = target.frameId ?? (await readTopFrameId(send));
+  const executionContextId = frameId === null ? null : await isolatedWorld(send, frameId, CLICK_TARGET_WORLD_NAME);
+  const objectId = executionContextId === null ? null : await resolveInWorld(send, target.backendNodeId, executionContextId);
+  if (objectId === null) return "unavailable";
+  try {
+    const reply = (await send("Runtime.callFunctionOn", {
+      objectId,
+      functionDeclaration: CENTER_SCRIPT,
+      arguments: [{ objectId }, { value: { dialogs: true, ...options } }],
+      returnByValue: true,
+      silent: true,
+    })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;
+    return reply?.exceptionDetails === undefined ? reply?.result?.value : undefined;
+  } finally {
+    await send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+  }
 }
 
-const MAX_FRAME_DEPTH = 8;
-const FRAME_POINT_WORLD_NAME = "goat2-click-target-probe";
-
-/** this = an iframe element. Maps a point of its document's viewport to the viewport of the document it shows. */
-const POINT_INTO_FRAME_SCRIPT = `function(px, py) {
-  var box = this.getBoundingClientRect();
-  if (!(box.width > 0 && box.height > 0 && this.offsetWidth > 0 && this.offsetHeight > 0)) return null;
-  var style = getComputedStyle(this);
-  var scaleX = box.width / this.offsetWidth, scaleY = box.height / this.offsetHeight;
-  var x = (px - box.left) / scaleX - this.clientLeft - (parseFloat(style.paddingLeft) || 0);
-  var y = (py - box.top) / scaleY - this.clientTop - (parseFloat(style.paddingTop) || 0);
-  return isFinite(x) && isFinite(y) ? { x: x, y: y } : null;
-}`;
-
-const readFrameTree = async (send: Send): Promise<FrameTree | undefined> =>
-  ((await send("Page.getFrameTree", {})) as { readonly frameTree?: FrameTree } | null)?.frameTree;
-
-export async function readTopFrameId(send: Send): Promise<string | null> {
-  const id = (await readFrameTree(send))?.frame?.id;
-  return typeof id === "string" && id.length > 0 ? id : null;
+/** The state a hit test answered, and the point it tested in the viewport of that session's document. */
+function readLanding(answer: unknown): { readonly state: ClickTargetState; readonly at: Point | null } {
+  const { state, pinned, x, y } = (answer ?? {}) as { readonly state?: unknown; readonly pinned?: unknown; readonly x?: unknown; readonly y?: unknown };
+  const known = state === "visible" || state === "via_label" || state === "not_in_viewport" || state === "occluded" ? state : "unknown";
+  return { state: known === "occluded" && pinned === true ? "occluded_by_sticky" : known, at: typeof x === "number" && typeof y === "number" ? { x, y } : null };
 }
 
 function parentIdOf(tree: FrameTree | undefined, frameId: string): string | null {
@@ -43,27 +53,6 @@ function parentIdOf(tree: FrameTree | undefined, frameId: string): string | null
   return null;
 }
 
-async function pointIntoFrame(send: Send, parentFrameId: string, ownerNodeId: number, point: Point): Promise<Point | null> {
-  const world = (await send("Page.createIsolatedWorld", { frameId: parentFrameId, worldName: FRAME_POINT_WORLD_NAME })) as { readonly executionContextId?: unknown } | null;
-  if (typeof world?.executionContextId !== "number") return null;
-  const resolved = (await send("DOM.resolveNode", { backendNodeId: ownerNodeId, executionContextId: world.executionContextId })) as { readonly object?: { readonly objectId?: unknown } } | null;
-  const objectId = resolved?.object?.objectId;
-  if (typeof objectId !== "string") return null;
-  try {
-    const mapped = (await send("Runtime.callFunctionOn", {
-      objectId,
-      functionDeclaration: POINT_INTO_FRAME_SCRIPT,
-      arguments: [{ value: point.x }, { value: point.y }],
-      returnByValue: true,
-      silent: true,
-    })) as { readonly result?: { readonly value?: { readonly x?: unknown; readonly y?: unknown } | null } } | null;
-    const value = mapped?.result?.value;
-    return typeof value?.x === "number" && typeof value.y === "number" ? { x: value.x, y: value.y } : null;
-  } finally {
-    await send("Runtime.releaseObject", { objectId }).catch(() => undefined);
-  }
-}
-
 /** Center of the node's box in the top-level viewport (child-frame senders translate quads there, OopifRouting.ts). */
 async function topViewportCenter(send: Send, backendNodeId: number): Promise<Point | null> {
   const reply = (await send("DOM.getContentQuads", { backendNodeId })) as { readonly quads?: ReadonlyArray<ReadonlyArray<unknown>> } | null;
@@ -73,60 +62,64 @@ async function topViewportCenter(send: Send, backendNodeId: number): Promise<Poi
   return { x: (x1 + x2 + x3 + x4) / 4, y: (y1 + y2 + y3 + y4) / 4 };
 }
 
-/**
- * Hit-tests the point in every document above the frame, from the top one down: each must hit the iframe element that
- * leads to the frame, so a parent page's dialog over the iframe counts as covering the target. "unknown" when a parent
- * document cannot be read.
- */
-async function probeParentDocuments(sendFor: FrameSendLookup, topFrameId: string, frameId: string, point: Point): Promise<ClickTargetState> {
-  const hops: Array<{ readonly send: Send; readonly parentFrameId: string; readonly ownerNodeId: number }> = [];
+// An overlay in any parent document can cover the iframe even if the target passes its own hit test. Answers the point in
+// the frame's own viewport when every document around it shows the frame there.
+async function throughParents(sendFor: FrameSendLookup, topFrameId: string, frameId: string, point: Point): Promise<Point | "occluded" | "not_in_viewport" | null> {
+  const hops: Array<{ readonly send: Send; readonly owner: Target }> = [];
   for (let current = frameId; current !== topFrameId; ) {
-    if (hops.length >= MAX_FRAME_DEPTH) return "unknown";
-    const own = await sendFor(current);
+    const own = hops.length < MAX_FRAME_DEPTH ? await sendFor(current) : null;
     const parentFrameId = own ? parentIdOf(await readFrameTree(own), current) : null;
     const send = parentFrameId === null ? null : await sendFor(parentFrameId === topFrameId ? undefined : parentFrameId);
-    if (parentFrameId === null || !send) return "unknown";
+    if (parentFrameId === null || !send) return null;
     const owner = (await send("DOM.getFrameOwner", { frameId: current })) as { readonly backendNodeId?: unknown } | null;
-    if (typeof owner?.backendNodeId !== "number") return "unknown";
-    hops.unshift({ send, parentFrameId, ownerNodeId: owner.backendNodeId });
+    if (typeof owner?.backendNodeId !== "number") return null;
+    hops.unshift({ send, owner: { backendNodeId: owner.backendNodeId, frameId: parentFrameId } });
     current = parentFrameId;
   }
   let at = point;
-  for (const [index, hop] of hops.entries()) {
-    const state = await probeClickTargetInIsolatedWorld(hop.send, { backendNodeId: hop.ownerNodeId, frameId: hop.parentFrameId }, at);
+  for (const { send, owner } of hops) {
+    const shown = readLanding(await askCenter(send, owner, { into: at }));
     // Scrolling the target clears a bar of its own document only: one of a parent document covers it like any layer.
-    if (state === "occluded_by_sticky") return "occluded";
-    if (state === "occluded" || state === "not_in_viewport") return state;
-    if (state !== "visible") return "unknown";
-    if (index === hops.length - 1) break;
-    const next = await pointIntoFrame(hop.send, hop.parentFrameId, hop.ownerNodeId, at);
-    if (!next) return "unknown";
-    at = next;
+    if (shown.state === "occluded_by_sticky") return "occluded";
+    if (shown.state === "occluded" || shown.state === "not_in_viewport") return shown.state;
+    if (shown.state !== "visible" || !shown.at) return null;
+    at = shown.at;
   }
-  return "visible";
+  return at;
 }
 
 /**
- * Read-only hit test before a click. The point is in top-level coordinates. A target in the top document is tested at
- * that point. A child-frame target is tested in two stages: first its parent documents at the point, then its box center
- * inside its own frame. A parent document that cannot be read leaves the answer to the second stage.
+ * Hit-tests the click point (in the top-level viewport) or the target's center. fileInput: the target's own file input
+ * may lie over it. A parent document that cannot be read leaves the answer to the hit test inside the frame.
  */
 export async function probeClickTargetAcrossFrames(
   sendFor: FrameSendLookup,
-  target: { readonly backendNodeId: number; readonly frameId?: string },
+  target: Target,
   point: Point | null,
+  options: { readonly fileInput?: boolean } = {},
 ): Promise<ClickTargetState | "unavailable"> {
   const top = await sendFor(undefined);
   const topFrameId = top ? await readTopFrameId(top) : null;
   if (!top || topFrameId === null) return "unavailable";
-  const { backendNodeId, frameId } = target;
-  if (frameId === undefined || frameId === topFrameId) {
-    return probeClickTargetInIsolatedWorld(top, { backendNodeId, frameId: topFrameId }, point);
-  }
-  const own = await sendFor(frameId);
+  const { backendNodeId, frameId = topFrameId } = target;
+  const own = frameId === topFrameId ? top : await sendFor(frameId);
   if (!own) return "unavailable";
-  const at = point ?? (await topViewportCenter(own, backendNodeId).catch(() => null));
-  const above = at ? await probeParentDocuments(sendFor, topFrameId, frameId, at).catch(() => "unknown" as const) : "unknown";
-  if (above === "occluded" || above === "not_in_viewport") return above;
-  return probeClickTargetInIsolatedWorld(own, { backendNodeId, frameId }, null);
+  let at = point;
+  if (frameId !== topFrameId) {
+    const aimed = point ?? (await topViewportCenter(own, backendNodeId).catch(() => null));
+    const within = aimed ? await throughParents(sendFor, topFrameId, frameId, aimed).catch(() => null) : null;
+    if (typeof within === "string") return within;
+    at = within;
+  }
+  const answer = await askCenter(own, { backendNodeId, frameId }, { button: "any", stay: true, ...(at ? { at } : {}), ...options });
+  return answer === "unavailable" ? answer : readLanding(answer).state;
+}
+
+/** Scrolls a target out from under the bar that covers its center. False when none does: nothing is scrolled then. */
+export async function scrollClearOfStickyInIsolatedWorld(send: Send, target: Target): Promise<boolean | "unavailable"> {
+  const before = await askCenter(send, target, { button: "any", stay: true });
+  if (before === "unavailable") return before;
+  if (readLanding(before).state !== "occluded_by_sticky") return false;
+  await askCenter(send, target, { button: "any" });
+  return true;
 }

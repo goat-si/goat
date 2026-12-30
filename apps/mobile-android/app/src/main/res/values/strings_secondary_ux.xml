@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="secondary_ux_collapse_view">Hide view</string>
+    <string name="secondary_ux_take_control">Take control</string>
+    <string name="secondary_ux_browser_open_status">Browser open (%1$d)</string>
+    <string name="secondary_ux_show_preview">Show preview</string>
+    <string name="secondary_ux_pc_tab_explainer">PC browser tab — close on computer</string>
+    <string name="secondary_ux_agent_tab_badge">Agent tab</string>
+    <string name="secondary_ux_unknown_tab_badge">Browser tab</string>
+    <string name="secondary_ux_close_all_agent_tabs">Close all agent tabs (%1$d)</string>
+    <string name="secondary_ux_close_all_agent_tabs_title">Close %1$d agent tabs on the computer?</string>
+    <string name="secondary_ux_close_all_agent_tabs_message">All agent browser tabs on %1$s will close. Personal computer tabs stay open.</string>
+    <string name="secondary_ux_this_machine">this machine</string>
+    <string name="secondary_ux_copied_url">Copied URL</string>
+    <string name="secondary_ux_copy_page_url">Copy page address %1$s</string>
+    <string name="secondary_ux_open_in_browser">Open in browser</string>
+    <string name="secondary_ux_reset_zoom">Reset zoom to %1$d%%</string>
+    <string name="secondary_ux_controlling_short">Controlling</string>
+    <string name="secondary_ux_release_short">Release</string>
+    <string name="secondary_ux_side_chat_done">Done</string>
+    <string name="secondary_ux_side_chat_finish_a11y">Finish and archive side chat</string>
+    <string name="secondary_ux_side_chat_archive_action">Finish &amp; archive</string>
+    <string name="secondary_ux_side_chat_archive_swipe">Archive</string>
+    <string name="secondary_ux_side_chat_reopen">Reopen</string>
+    <string name="secondary_ux_side_chat_delete">Delete</string>
+    <string name="secondary_ux_side_chat_delete_menu">Delete side chat</string>
+    <string name="secondary_ux_side_chat_delete_title">Delete side chat?</string>
+    <string name="secondary_ux_side_chat_delete_message">“%1$s” and its conversation will be deleted.</string>
+    <string name="secondary_ux_side_chat_no_open">No open side chats</string>
+    <string name="secondary_ux_side_chat_archived_disclosure">Archived side chats (%1$d)</string>
+    <string name="secondary_ux_side_chat_more_actions">More actions</string>
+    <string name="secondary_ux_side_chat_update_failed">Could not update side chat.</string>
+    <string name="secondary_ux_side_chat_delete_failed">Could not delete side chat.</string>
+</resources>

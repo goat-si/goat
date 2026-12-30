@@ -1,5 +1,3 @@
-//! One client session ([TunnelStream]) multiplexed onto a [TunnelSock].
-
 use std::sync::Arc;
 use std::time::Duration;
 

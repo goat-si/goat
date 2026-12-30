@@ -1,17 +1,11 @@
-// goat:// fullscreen exit (Part 4-2 2.9c). A deep link in one of the GOAT schemes means the person wants another GOAT
-// surface in front: a thread, Settings, or the GOAT 1 app the OS hands goat:// to. A page in HTML fullscreen inside a
-// browser tab, or the app page itself, would keep covering it, so HTML fullscreen is left first. OS fullscreen is the
-// person's own window mode and stays: tabs run with disableHtmlFullscreenWindowResize, so a tab's HTML fullscreen never
-// puts the window into OS fullscreen (window/attachMainWindow.ts).
-// Pure leaf module (no imports, ASCII only): main.ts loads it in the boot chunk.
+// Exit HTML fullscreen to reveal the deep link target. Leave the user's OS fullscreen setting
+// alone because disableHtmlFullscreenWindowResize keeps guest fullscreen independent.
 
-/** The URL protocols GOAT apps answer: GOAT 1 (goat, goat-thread) and every GOAT 2 channel. */
 const GOAT_DEEP_LINK_PROTOCOLS: ReadonlySet<string> = new Set(["goat:", "goat-thread:", "goat2:", "goat2-dev:", "goat2-nightly:", "goat2-preview:"]);
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/gu;
 /** Leaves the page's HTML fullscreen; returns undefined so no promise crosses the IPC. */
 const EXIT_HTML_FULLSCREEN = "(function(){if(document.fullscreenElement&&document.exitFullscreen){document.exitFullscreen().catch(function(){});}})()";
 
-/** Whether the URL opens a GOAT deep link: control characters are stripped, then the parsed URL's protocol decides. */
 export function isGoatDeepLinkSchemeUrl(rawUrl: unknown): boolean {
   if (typeof rawUrl !== "string" || rawUrl.length > 8192) return false;
   try {
@@ -22,7 +16,6 @@ export function isGoatDeepLinkSchemeUrl(rawUrl: unknown): boolean {
   }
 }
 
-/** The part of Electron's WebContents this module uses (a guest <webview> or a window's own page). */
 export interface FullscreenContentsLike {
   isDestroyed(): boolean;
   executeJavaScript?(code: string): Promise<unknown>;
@@ -32,7 +25,6 @@ export interface FullscreenGuestContentsLike extends FullscreenContentsLike {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
-/** The part of Electron's BrowserWindow this module uses: only its page, never its OS fullscreen state. */
 export interface FullscreenWindowLike {
   isDestroyed(): boolean;
   readonly webContents?: FullscreenContentsLike;

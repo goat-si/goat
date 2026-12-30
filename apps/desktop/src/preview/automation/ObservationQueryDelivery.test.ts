@@ -1,11 +1,13 @@
-// observe({ query }) picks from the delivered observation: everything is masked and admitted first, so a guess at a
-// cookie, a typed value or a token that only delivery masking hides never decides which elements come back.
-import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import assert from "node:assert/strict";
+import { describe, it, test } from "node:test";
+import { findByRoleSelector, parseRoleSelector } from "../../screen/ScreenTabVerify.ts";
+import { filterDraftElements, filterObservationByQuery } from "./AutomationSecretFence.ts";
+import { scopeObservation, type Observation } from "./Observation.ts";
 import { THREAD, harness, openTab, echoPage } from "./testing/automationPorts.test.harness.ts";
 
-test("a query never finds an element by text that redaction or delivery masking withheld", async () => {
+test("a query never finds an element by text that redaction or delivery masking withheld", async (t) => {
   const h = harness();
+  t.after(() => h.ports.destroy());
   const port = h.ports.portFor(THREAD);
   const { ref } = await openTab(h, port);
   const page = echoPage("Zq8Wn4Tr6");
@@ -26,4 +28,94 @@ test("a query never finds an element by text that redaction or delivery masking 
   const sensitive = await port.observe(ref, { query: { role: "textbox" } });
   assert.ok(!("kind" in sensitive));
   assert.ok(sensitive.elements.every((each) => each.role.includes("textbox")));
+});
+
+test("name and text match the redacted observation only, so a guess at a secret never matches", () => {
+  const finalized = {
+    elements: [
+      { role: "button", name: "Save", text: "Changes" },
+      { role: "generic", text: "token [REDACTED]" },
+      { role: "textbox", omitted: "sensitive" },
+    ],
+  };
+  const texts = (query: { text?: string; name?: string }) => filterObservationByQuery(finalized, query).elements.map((e) => e.text ?? e.omitted ?? "");
+  assert.deepEqual(texts({ text: "e chang", name: "sav" }), ["Changes"]);
+  assert.deepEqual(texts({ text: "token" }), ["token [REDACTED]"]);
+  assert.deepEqual(texts({ text: "s3cr" }), [], "a substring of the redacted value finds nothing");
+  assert.deepEqual(texts({ name: "save" }), ["Changes"]);
+  assert.equal(filterObservationByQuery(finalized, undefined), finalized);
+  assert.deepEqual(filterObservationByQuery(finalized, { role: "TEXT" }).elements.map((e) => e.role), ["textbox"], "a role-only query keeps withheld elements of that role");
+});
+
+describe("the subtree of one node", () => {
+  // Backend node ids repeat across processes: 10 is a menu in the tab and a card in the cross-process frame.
+  const elements = [
+    { frameId: "top", backendNodeId: 10, parentBackendNodeId: null, role: "menu" },
+    { frameId: "top", backendNodeId: 11, parentBackendNodeId: 10, role: "menuitem", name: "Ours" },
+    { frameId: "embed", backendNodeId: 10, parentBackendNodeId: null, role: "group" },
+    { frameId: "embed", backendNodeId: 12, parentBackendNodeId: 10, role: "button", name: "Theirs" },
+    { frameId: "embed", backendNodeId: 11, parentBackendNodeId: 12, role: "text", text: "Theirs too" },
+  ];
+  const keys = (list: ReadonlyArray<{ frameId: string; backendNodeId: number }>) => list.map((el) => `${el.frameId}:${el.backendNodeId}`);
+  it("stays in its frame for observe({ rootRef })", () => {
+    const observation = { elements, frames: [{ frameId: "top", parentFrameId: null }, { frameId: "embed", parentFrameId: "top" }] } as unknown as Observation;
+    const own = scopeObservation(observation, { rootBackendNodeId: 10 });
+    assert.deepEqual(keys(own.elements), ["top:10", "top:11"]);
+    assert.deepEqual(own.frames.map((frame) => frame.frameId), ["top"]);
+    assert.deepEqual(keys(scopeObservation(observation, { rootBackendNodeId: 10, frameId: "embed" }).elements), ["embed:10", "embed:12", "embed:11"]);
+    assert.deepEqual(keys(scopeObservation(observation, { rootBackendNodeId: 12 }).elements), ["embed:12", "embed:11"]);
+    assert.deepEqual(scopeObservation(observation, { rootBackendNodeId: 99 }).elements, []);
+  });
+  it("stays in its frame for observe({ scope })", () => {
+    assert.deepEqual(keys(filterDraftElements(elements, { scopeNodeId: 10, scopeFrameId: "top" })), ["top:10", "top:11"]);
+    // The scope matched a node that is not observed itself and has no observed children: nothing, not another frame's.
+    assert.deepEqual(filterDraftElements(elements, { scopeNodeId: 12, scopeFrameId: "top" }), []);
+    assert.deepEqual(filterDraftElements(elements, { scopeNodeId: null }), []);
+  });
+});
+
+test("B5.3: unified parseRoleSelector and findByRoleSelector support substring default, NFC normalization, exact, and RegExp", () => {
+  const obs = {
+    version: 1, ref: { threadId: "local:b5", tabId: "tab-b5", generation: 1 }, surfaceGeneration: 1, url: "https://app.example/", title: "App", frames: [],
+    elements: [
+      { frameId: "F0", backendNodeId: 10, parentBackendNodeId: null, role: "button", name: "Submit Order #42" },
+      { frameId: "F0", backendNodeId: 11, parentBackendNodeId: null, role: "button", name: "한글 저장" },
+    ],
+    truncated: false,
+    omitted: { total: 0, byReason: {} },
+    limits: { maxElements: 100, maxTextChars: 1000, maxFrames: 10, maxSelected: 10, maxNameChars: 100, maxRunChars: 100, maxUrlChars: 100 },
+  } as Observation;
+
+  for (const [query, id] of [
+    ['"submit order"', 10], ['"Submit Order" s', null], ['"Submit Order #42" s', 10],
+    ["/order #\\d+$/i", 10], [JSON.stringify("한글 저장".normalize("NFD")), 11],
+    ["/(?:submit|confirm)\\s+order\\s+(?<num>#\\d+)/i", 10],
+  ] as const) {
+    const selector = parseRoleSelector(`role=button[name=${query}]`);
+    assert.ok(selector, query);
+    const match = findByRoleSelector(obs, selector);
+    if (id === null) assert.equal(match, null);
+    else assert.equal(match?.backendNodeId, id, query);
+  }
+  for (const pattern of ["a{1,100}", "(?=a)a", "(a)\\1", "(a{64}){64}", "((((((?:){64}){64}){64}){64}){64}){64}"]) {
+    assert.equal(parseRoleSelector(`role=button[name=/${pattern}/]`), null, pattern);
+  }
+  // Linear-time Thompson NFA evaluates all classical & flat ReDoS patterns on 1024-char adversarial input without backtracking
+  const hostileObs = {
+    ...obs,
+    elements: [{ frameId: "F0", backendNodeId: 99, parentBackendNodeId: null, role: "button", name: `${"a".repeat(1023)}!` }],
+  } as Observation;
+  for (const pat of ["/(a+)+$/", "/^((a|a))+$/", "/a+a+a+a+a+a+a+a+b/", "/.*a.*a.*a.*a.*a.*a.*b/"]) {
+    const parsed = parseRoleSelector(`role=button[name=${pat}]`);
+    assert.ok(parsed, `linear NFA should accept regular pattern ${pat}`);
+    assert.equal(findByRoleSelector(hostileObs, parsed), null);
+  }
+  // Astral Unicode literal under /u flag matches surrogate-pair emoji
+  const emojiObs = {
+    ...obs,
+    elements: [{ frameId: "F0", backendNodeId: 77, parentBackendNodeId: null, role: "button", name: "Send 😀 now" }],
+  } as Observation;
+  const emojiRe = parseRoleSelector("role=button[name=/😀/u]");
+  assert.ok(emojiRe);
+  assert.equal(findByRoleSelector(emojiObs, emojiRe)?.backendNodeId, 77);
 });

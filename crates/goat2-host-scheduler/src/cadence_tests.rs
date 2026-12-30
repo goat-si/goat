@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use chrono::{TimeZone, Utc};
 use goat2_contracts::{
     ClientFrame, InputId, InputMode, LogEvent, ModelSelection, NotifyKind, RuntimeMode, ThreadId,
-    ThreadKind, UserNotified,
+    UserNotified,
 };
 
 use goat2_host_kit::push::sign::PushKind;
@@ -18,10 +18,9 @@ use goat2_host_ports::push::doorbell::Doorbell;
 use tokio::sync::broadcast;
 
 use crate::api::{ThreadLive, WsHost};
-use crate::core::{Host, HostOptions};
-use crate::engine::fake::{FakeEngine, FakeScript};
-use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
+use crate::core::Host;
+use crate::engine::fake::FakeEngine;
+use crate::tests::{open_test_host as open_host, start_user_thread};
 
 use super::quiet::is_silent_reply;
 use super::{
@@ -36,10 +35,11 @@ const HOUR: i64 = 60 * MIN;
 const DAY: i64 = 24 * HOUR;
 const MISSING_THREAD: &str = "thr_routine_target_gone";
 
-fn clock_at(ms: i64) -> (Arc<AtomicI64>, ScheduleClock) {
+fn service_at(ms: i64) -> (Arc<AtomicI64>, Arc<ScheduledTaskService>) {
     let now = Arc::new(AtomicI64::new(ms));
     let read = Arc::clone(&now);
-    (now, Arc::new(move || read.load(Ordering::SeqCst)))
+    let clock: ScheduleClock = Arc::new(move || read.load(Ordering::SeqCst));
+    (now, ScheduledTaskService::in_memory(Some(clock)).unwrap())
 }
 
 fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
@@ -67,6 +67,15 @@ fn request(schedule: StoredSchedule, bound: Option<&str>) -> CreateTaskRequest {
     }
 }
 
+fn interval(every_ms: i64, bound: Option<&str>) -> CreateTaskRequest {
+    request(
+        StoredSchedule::Interval {
+            every_ms: every_ms as u64,
+        },
+        bound,
+    )
+}
+
 fn fixed(time_of_day: &str) -> StoredSchedule {
     StoredSchedule::FixedTime {
         time_of_day: time_of_day.to_owned(),
@@ -83,63 +92,6 @@ fn window(start: &str, end: &str, timezone: Option<&str>, exact: bool) -> Stored
             timezone: timezone.map(str::to_owned),
         }),
     }
-}
-
-async fn open_host(auto_finish: bool) -> (tempfile::TempDir, Host, FakeEngine) {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish,
-        ..FakeScript::default()
-    });
-    let host = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "tok".into(),
-            dir.path().display().to_string(),
-        )
-        .with_scheduler_runner(Arc::new(crate::SchedulerDispatch)),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    (dir, host, fake)
-}
-
-async fn start_user_thread(host: &Host, key: &str) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: format!("req-{key}"),
-        client_request_id: format!("cid-{key}"),
-        kind: ThreadKind::User,
-        title: Some("Routine target".into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6-astra".into(),
-            options: None,
-        }),
-        runtime_mode: Some(RuntimeMode::FullAccess),
-        cwd: Some("/tmp".into()),
-        text: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
-    .await
-    .unwrap()
-    .thread_id
-    .unwrap()
 }
 
 async fn wait_turn(fake: &FakeEngine, thread: &ThreadId) {
@@ -216,12 +168,7 @@ async fn silent_run_settles_as_nothing_to_do_without_notification_or_unread_dot(
         assert!(!unread(&host, &thread), "a fresh thread starts read");
         let svc = host.scheduled_tasks();
         let created = svc
-            .create_task(request(
-                StoredSchedule::Interval {
-                    every_ms: HOUR as u64,
-                },
-                Some(thread.as_str()),
-            ))
+            .create_task(interval(HOUR, Some(thread.as_str())))
             .unwrap();
         svc.run_now(&host, &created.scheduled_task_id, None)
             .await
@@ -265,12 +212,7 @@ async fn silent_run_keeps_news_that_arrived_before_it_unread() {
     let thread = start_user_thread(&host, "prior-news").await;
     let svc = host.scheduled_tasks();
     let created = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(HOUR, Some(thread.as_str())))
         .unwrap();
     // A first, spoken run leaves the thread unread; the person has not looked yet.
     svc.run_now(&host, &created.scheduled_task_id, None)
@@ -337,12 +279,7 @@ async fn silent_run_on_a_bot_thread_posts_nothing_in_the_bot_chat() {
     let thread = bot.session_thread_id.clone();
     let svc = host.scheduled_tasks();
     let created = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(HOUR, Some(thread.as_str())))
         .unwrap();
     svc.run_now(&host, &created.scheduled_task_id, None)
         .await
@@ -427,12 +364,7 @@ async fn a_task_deleted_after_the_ticker_claimed_it_never_fires() {
     wait_turn(&fake, &thread).await;
     let svc = host.scheduled_tasks();
     let created = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(HOUR, Some(thread.as_str())))
         .unwrap();
     // The ticker claimed the task; the delete and its purge run before that dispatch takes the
     // task's guard.
@@ -465,15 +397,9 @@ async fn cancelling_a_queued_automatic_firing_is_silent_and_keeps_regular_cadenc
     person_says(&host, &thread, "work", "Work on it", InputMode::Followup).await;
     wait_turn(&fake, &thread).await;
     let t0 = utc(2026, 12, 1, 0, 0);
-    let (now, clock) = clock_at(t0);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (now, svc) = service_at(t0);
     let id = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: DAY as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(DAY, Some(thread.as_str())))
         .unwrap()
         .scheduled_task_id;
     let at = t0 + DAY;
@@ -517,20 +443,10 @@ async fn deleting_a_schedule_cancels_its_wake_still_waiting_in_the_queue() {
     wait_turn(&fake, &thread).await;
     let svc = host.scheduled_tasks();
     let created = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(HOUR, Some(thread.as_str())))
         .unwrap();
     let other = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(HOUR, Some(thread.as_str())))
         .unwrap();
     svc.run_now(&host, &created.scheduled_task_id, None)
         .await
@@ -571,12 +487,7 @@ async fn a_silent_run_never_marks_news_someone_else_wrote_during_it() {
     let thread = start_user_thread(&host, "foreign").await;
     let svc = host.scheduled_tasks();
     let created = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(HOUR, Some(thread.as_str())))
         .unwrap();
     svc.run_now(&host, &created.scheduled_task_id, None)
         .await
@@ -614,15 +525,9 @@ async fn failed_automatic_runs_back_off_from_2m_doubling_to_a_2h_cap_and_reset_o
     let (_dir, host, _fake) = open_host(true).await;
     let real_thread = start_user_thread(&host, "backoff").await;
     let t0 = utc(2026, 12, 1, 0, 0);
-    let (now, clock) = clock_at(t0);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (now, svc) = service_at(t0);
     let id = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: DAY as u64,
-            },
-            Some(MISSING_THREAD),
-        ))
+        .create_task(interval(DAY, Some(MISSING_THREAD)))
         .unwrap()
         .scheduled_task_id;
     let next = |svc: &ScheduledTaskService| svc.get_task(&id).unwrap().unwrap().next_run_at_ms;
@@ -682,15 +587,9 @@ async fn failed_automatic_runs_back_off_from_2m_doubling_to_a_2h_cap_and_reset_o
 async fn backoff_never_waits_past_the_next_regular_run() {
     let (_dir, host, _fake) = open_host(true).await;
     let t0 = utc(2026, 12, 1, 0, 0);
-    let (now, clock) = clock_at(t0);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (now, svc) = service_at(t0);
     let id = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: (5 * MIN) as u64,
-            },
-            Some(MISSING_THREAD),
-        ))
+        .create_task(interval(5 * MIN, Some(MISSING_THREAD)))
         .unwrap()
         .scheduled_task_id;
     let mut at = t0 + 5 * MIN;
@@ -709,15 +608,9 @@ async fn manual_failures_do_not_schedule_retries_and_retries_respect_active_hour
     let (_dir, host, _fake) = open_host(true).await;
     // 16:59Z, window 09:00-17:00 UTC: a 2-minute retry would land at 17:01, outside.
     let t0 = utc(2026, 12, 1, 16, 59);
-    let (now, clock) = clock_at(t0 - DAY);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (now, svc) = service_at(t0 - DAY);
     let id = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: DAY as u64,
-            },
-            Some(MISSING_THREAD),
-        ))
+        .create_task(interval(DAY, Some(MISSING_THREAD)))
         .unwrap()
         .scheduled_task_id;
     svc.set_task_timing(&id, None, window("09:00", "17:00", Some("UTC"), true))
@@ -743,15 +636,9 @@ async fn a_failed_run_retries_with_backoff_unless_its_schedule_or_timing_changed
     let (_dir, host, fake) = open_host(false).await;
     let thread = start_user_thread(&host, "stale-retry").await;
     let t0 = utc(2026, 12, 1, 0, 0);
-    let (now, clock) = clock_at(t0);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (now, svc) = service_at(t0);
     let id = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: DAY as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(DAY, Some(thread.as_str())))
         .unwrap()
         .scheduled_task_id;
     let next = |svc: &ScheduledTaskService| svc.get_task(&id).unwrap().unwrap().next_run_at_ms;
@@ -840,8 +727,7 @@ async fn a_routine_that_cannot_start_after_a_restart_cut_it_off_rings_once() {
             .count()
     };
     let t0 = utc(2026, 12, 1, 0, 0);
-    let (now, clock) = clock_at(t0);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (now, svc) = service_at(t0);
     let schedule = StoredSchedule::Interval {
         every_ms: DAY as u64,
     };
@@ -887,8 +773,7 @@ async fn a_team_routine_that_failed_halfway_rings_and_is_not_started_again() {
             .is_ok()
     );
     let t0 = utc(2026, 12, 1, 0, 0);
-    let (now, clock) = clock_at(t0);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (now, svc) = service_at(t0);
     let schedule = StoredSchedule::Interval {
         every_ms: DAY as u64,
     };
@@ -945,8 +830,7 @@ fn top_of_hour_tasks_get_a_deterministic_stagger_and_exact_timing_opts_out() {
     let nine = fixed("09:00");
     let probe = utc(2026, 12, 1, 0, 0);
     let slot = compute_next_run_ms(&nine, probe).unwrap();
-    let (_now, clock) = clock_at(slot - 3 * HOUR);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (_now, svc) = service_at(slot - 3 * HOUR);
     let task = svc.create_task(request(nine.clone(), None)).unwrap();
     let stagger = stagger_offset_ms(&task.scheduled_task_id);
     assert_eq!(
@@ -1011,8 +895,7 @@ fn the_ticker_fires_at_the_staggered_time_and_staggers_the_next_slot_too() {
     let slot = compute_next_run_ms(&nine, utc(2026, 12, 1, 0, 0)).unwrap();
     let following = compute_next_run_ms(&nine, slot).unwrap();
     let mut store = ScheduleStore::open_in_memory().unwrap();
-    let (_now, clock) = clock_at(slot - HOUR);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (_now, svc) = service_at(slot - HOUR);
     let mut task = svc
         .get_task(
             &svc.create_task(request(nine, None))
@@ -1105,15 +988,9 @@ async fn the_ticker_waits_for_the_window_and_manual_runs_do_not() {
     let (_dir, host, _fake) = open_host(true).await;
     let thread = start_user_thread(&host, "window").await;
     let t0 = utc(2026, 12, 1, 20, 0);
-    let (now, clock) = clock_at(t0);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (now, svc) = service_at(t0);
     let id = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(HOUR, Some(thread.as_str())))
         .unwrap()
         .scheduled_task_id;
     let view = svc
@@ -1156,15 +1033,9 @@ async fn the_ticker_waits_for_the_window_and_manual_runs_do_not() {
 
 #[test]
 fn timing_validation_refuses_bad_windows() {
-    let (_now, clock) = clock_at(utc(2026, 12, 1, 0, 0));
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (_now, svc) = service_at(utc(2026, 12, 1, 0, 0));
     let id = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            None,
-        ))
+        .create_task(interval(HOUR, None))
         .unwrap()
         .scheduled_task_id;
     for bad in [
@@ -1273,12 +1144,7 @@ async fn ticker_loop_backs_off_on_claim_error_and_empty_due_claim_and_wakes_on_n
     let svc = host.scheduled_tasks();
 
     let created = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(HOUR, Some(thread.as_str())))
         .unwrap();
     let task_id = created.scheduled_task_id;
     let db_path = dir.path().join("scheduled-tasks.sqlite");
@@ -1383,17 +1249,11 @@ async fn hub_connector_freeze_leaves_bot_due_and_allows_unrelated_timers() {
     let bot = host.bot(&goat2_contracts::BotId::new("goat")).unwrap();
     let user = start_user_thread(&host, "unrelated").await;
     let t0 = utc(2026, 12, 1, 0, 0);
-    let (now, clock) = clock_at(t0);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (now, svc) = service_at(t0);
     let create = |id: &ThreadId| {
-        svc.create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(id.as_str()),
-        ))
-        .unwrap()
-        .scheduled_task_id
+        svc.create_task(interval(HOUR, Some(id.as_str())))
+            .unwrap()
+            .scheduled_task_id
     };
     let bot_id = create(&bot.session_thread_id);
     let user_id = create(&user);
@@ -1424,15 +1284,9 @@ fn due_bot_timer(host: &Host) -> (Arc<ScheduledTaskService>, ThreadId, String, i
         .unwrap()
         .session_thread_id;
     let t0 = utc(2026, 12, 1, 0, 0);
-    let (now, clock) = clock_at(t0);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let (now, svc) = service_at(t0);
     let id = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: HOUR as u64,
-            },
-            Some(thread.as_str()),
-        ))
+        .create_task(interval(HOUR, Some(thread.as_str())))
         .unwrap()
         .scheduled_task_id;
     let due = t0 + HOUR;
@@ -1579,12 +1433,7 @@ async fn refused_hub_timer_claims_back_off_while_plain_timers_keep_firing() {
     let (_dir, host, _fake) = open_host(true).await;
     let (svc, _thread, id, due) = due_bot_timer(&host);
     let plain = svc
-        .create_task(request(
-            StoredSchedule::Interval {
-                every_ms: MIN as u64,
-            },
-            None,
-        ))
+        .create_task(interval(MIN, None))
         .unwrap()
         .scheduled_task_id;
     let mut asked = Vec::new();
@@ -1670,14 +1519,8 @@ async fn team_partial_failure_does_not_retry_the_successful_step() {
         .unwrap()
         .session_thread_id;
     let t0 = utc(2026, 12, 1, 0, 0);
-    let (now, clock) = clock_at(t0);
-    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
-    let mut req = request(
-        StoredSchedule::Interval {
-            every_ms: DAY as u64,
-        },
-        None,
-    );
+    let (now, svc) = service_at(t0);
+    let mut req = interval(DAY, None);
     req.creator_runtime_mode = Some(RuntimeMode::FullAccess);
     req.prompt = r#"goat-team-routine/v1
 id = "partial"

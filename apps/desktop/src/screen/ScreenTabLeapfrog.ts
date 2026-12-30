@@ -1,6 +1,3 @@
-// Browser 4.1 relay ops (2026-12-09): open_with_profile, wait_for_function, wait_for_download, pdf, export_har, route and
-// unroute. Every request is checked again here (defense in depth behind the host's contract types); the port methods
-// live in preview/automation/AutomationLeapfrogActions.ts and AutomationRoutes.ts.
 import { DOM_SETTLE_BOUNDS, DOM_SETTLE_DEFAULTS } from "@goat2/browser-core/shared/domSettle";
 import type { AgentTabRef, AutomationPort, AutomationReceipt } from "../preview/automation/AutomationPort.ts";
 import type { PdfOptions } from "../preview/automation/AutomationLeapfrogActions.ts";
@@ -41,7 +38,6 @@ function parseHeaders(raw: unknown): Array<{ name: string; value: string }> | nu
   return out;
 }
 
-/** The route a relay request carries, or null when any field is outside the contract's bounds. */
 export function parseRouteSpec(raw: unknown): RouteSpec | null {
   if (!isRecord(raw) || !only(raw, ["pattern", "action", "times"]) || !text(raw["pattern"], 512)) return null;
   if (raw["times"] !== undefined && !intIn(raw["times"], 1, 1000)) return null;
@@ -170,7 +166,6 @@ export async function serveLeapfrogOp(input: {
       if (typeof port.exportHar !== "function") return refused("unsupported_op");
       const read = await port.exportHar(tabRef, { ...(query["url"] !== undefined ? { url: query["url"] as string } : {}), ...(query["limit"] !== undefined ? { limit: query["limit"] as number } : {}) });
       if ("kind" in read) return refused(read.reason);
-      // Oldest entries go first until the HAR fits the reply.
       const entries = [...read.value.har.log.entries];
       let value = { ...read.value, truncated: false };
       while (bytes(value) > maxReplyBytes && entries.length > 0) {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { BotChat } from "../app/BotChat.tsx";
@@ -10,7 +10,7 @@ import { FakeHost } from "../host/fakeHost.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { BotRowData } from "../host/store.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
+import { BotChatTestTransport, botRow, installTimelineDomShims, makeBotCard } from "../bot-home/botChatTestHarness.tsx";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { BotModelCard } from "./BotSettings.tsx";
 import { ProvidersProvider, useProviderHandoff } from "./context.tsx";
@@ -22,59 +22,30 @@ import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let cleanup: (() => void) | null = null;
+const { cleanup, render } = createTestDom();
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
-const origMatchMedia = window.matchMedia;
-const origRAF = globalThis.requestAnimationFrame;
-const origCAF = globalThis.cancelAnimationFrame;
-const origRO = globalThis.ResizeObserver;
-
-function render(node: ReturnType<typeof createElement>) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
-  return host;
-}
+let restoreTimeline: () => void;
 
 function allSevenProviders(): ServerProviderEntry[] {
   const base = demoProviderEntries("2026-12-01T10:00:00.000Z");
-  return base.map((entry) => {
-    if (entry.instanceId === "claudeAgent") {
-      const { message: _msg, ...probe } = entry.probe;
-      return {
-        ...entry,
-        enabled: true,
-        probe: {
-          ...probe,
-          status: "ready" as const,
-          auth: { status: "authenticated" as const, label: "Claude Pro" },
-        },
-      };
-    }
-    if (entry.instanceId === "grok") {
-      return { ...entry, enabled: true };
-    }
-    if (entry.instanceId === "antigravity") {
-      const { message: _msg, ...probe } = entry.probe;
-      return {
-        ...entry,
-        enabled: true,
-        probe: {
-          ...probe,
-          status: "ready" as const,
-          auth: { status: "authenticated" as const, label: "Google" },
-          models: [
-            { slug: "gemini-3.5-pro", name: "Gemini 3.5 Pro", isCustom: false, isDefault: true, capabilities: null },
-          ],
-        },
-      };
-    }
-    return entry;
+  return base.map((entry): ServerProviderEntry => {
+    if (entry.instanceId === "grok") return { ...entry, enabled: true };
+    if (entry.instanceId !== "claudeAgent" && entry.instanceId !== "antigravity") return entry;
+
+    const { message: _msg, ...probe } = entry.probe;
+    const claude = entry.instanceId === "claudeAgent";
+    return {
+      ...entry,
+      enabled: true,
+      probe: {
+        ...probe,
+        status: "ready",
+        auth: { status: "authenticated", label: claude ? "Claude Pro" : "Google" },
+        models: claude ? probe.models : [
+          { slug: "gemini-3.5-pro", name: "Gemini 3.5 Pro", isCustom: false, isDefault: true, capabilities: null },
+        ],
+      },
+    };
   });
 }
 
@@ -90,70 +61,50 @@ function makePort(entries: ReadonlyArray<ServerProviderEntry>): HostProviderPort
   } as unknown as HostProviderPort;
 }
 
-class TestTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
-    const settingsFrame = frame as unknown as { type: string; reqId?: string };
-    if (settingsFrame.type === "client_settings_get" && settingsFrame.reqId) queueMicrotask(() => this.emit({ type: "command_result", reqId: settingsFrame.reqId!, ok: true, value: {} }));
+class TestTransport extends BotChatTestTransport {
+  override send(frame: ClientFrame) {
+    super.send(frame);
+    if (frame.type === "client_settings_get" && frame.reqId) {
+      queueMicrotask(() => this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} }));
+    }
   }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-  emit(frame: HostFrame) {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-  close() {}
 }
+
+function startedCard(id: string, overrides: Partial<ThreadCard>, cwd = "/repo"): ThreadCard {
+  return makeBotCard(id, {
+    engine: {
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+      runtimeMode: "full-access",
+      cwd,
+    },
+    engineRef: { driver: "codex", id: "native-codex-1" },
+    updatedAt: "2026-12-01T10:00:00Z",
+    appliedSeq: 5,
+    cardSeq: 5,
+    ...overrides,
+  });
+}
+
+function openPicker(host: HTMLElement) {
+  const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+  act(() => trigger.click());
+}
+
+const modelRow = (name: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) => b.textContent?.includes(name));
 
 beforeEach(() => {
   document.body.innerHTML = "";
   window.localStorage.clear();
   HTMLElement.prototype.scrollIntoView = vi.fn();
-  window.matchMedia = vi.fn((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(() => false),
-  })) as unknown as typeof window.matchMedia;
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  }) as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
-  }
+  restoreTimeline = installTimelineDomShims();
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  cleanup();
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
-  window.matchMedia = origMatchMedia;
-  globalThis.requestAnimationFrame = origRAF;
-  globalThis.cancelAnimationFrame = origCAF;
-  globalThis.ResizeObserver = origRO;
+  restoreTimeline();
   vi.restoreAllMocks();
 });
 
@@ -178,10 +129,7 @@ describe("BotModelCard multi-provider selection", () => {
       "New messages to this bot use this provider and model. Running work keeps its model, and conversation history stays intact.",
     );
 
-    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
-    act(() => {
-      trigger.click();
-    });
+    openPicker(host);
 
     // Zero locked-out providers on the rail.
     expect(document.querySelector("[data-locked-out]")).toBeNull();
@@ -201,9 +149,7 @@ describe("BotModelCard multi-provider selection", () => {
       act(() => {
         rail!.click();
       });
-      const row = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-        b.textContent?.includes(target.modelText),
-      );
+      const row = modelRow(target.modelText);
       expect(row, `model ${target.modelText}`).not.toBeNull();
       expect(row!.disabled).toBe(false);
       act(() => {
@@ -236,22 +182,12 @@ describe("useBotModelChange", () => {
       return null;
     }
 
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    cleanup = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
-
     const initial: Selection = { instanceId: "codex", model: "gpt-6.1-sol" };
-    act(() => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <Probe current={initial} />
-        </HostProvider>,
-      );
-    });
+    render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <Probe current={initial} />
+      </HostProvider>,
+    );
 
     // Queue two changes back-to-back: Claude then Antigravity.
     act(() => {
@@ -301,53 +237,22 @@ describe("useBotModelChange", () => {
     expect(latestState!.selection).toEqual(initial);
   });
 
-  it("BotChat composer BotModelPicker is unlocked on a started bot thread and emits update_bot", async () => {
+  async function openBotChat(threadId: string, status: "idle" | "running", line: string) {
     const entries = allSevenProviders();
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    const startedCard: ThreadCard = {
-      id: "t-bot-1",
-      kind: "bot",
-      title: "GOAT",
-      projectId: null,
-      botId: "main",
-      parent: null,
-      engine: {
-        providerInstanceId: "codex",
-        modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-        runtimeMode: "full-access",
-        cwd: "/repo",
-      },
-      engineRef: { driver: "codex", id: "native-codex-1" },
-      status: "idle",
-      needsYou: null,
-      latestAnswerExcerpt: "Done.",
-      children: { running: 0, waiting: 0, total: 0 },
-      followUpMode: "queue",
-      archivedAt: null,
-      updatedAt: "2026-12-01T10:00:00Z",
-      epoch: "e1",
-      appliedSeq: 5,
-      cardSeq: 5,
-    } as ThreadCard;
-
+    const card = startedCard(threadId, { status, latestAnswerExcerpt: line });
     const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards")!;
     if (cardsSub.type === "subscribe_cards") {
-      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: startedCard });
+      transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
       transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 5 } });
     }
 
     const bot: BotRowData = {
-      botId: "main",
-      name: "GOAT",
+      ...botRow(card),
       purpose: "Chief of staff",
-      role: "main",
-      face: { shape: "squircle", color: "goat", goat: true },
-      threadId: "t-bot-1",
-      card: startedCard,
-      state: "idle",
-      line: "Done.",
-      updatedAt: "2026-12-01T10:00:00Z",
+      state: status === "idle" ? "idle" : "working",
+      line,
     };
 
     const host = render(
@@ -358,26 +263,32 @@ describe("useBotModelChange", () => {
       </HostProvider>,
     );
 
-    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
-    act(() => {
-      trigger.click();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
     });
+    openPicker(host);
+    return { host, transport };
+  }
 
-    // Even with a live engineRef on Codex, the bot picker is NOT locked.
-    expect(document.querySelector("[data-locked-out]")).toBeNull();
-
+  async function pickOpus(tab: "Claude" | "Favorites") {
     act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="Claude"]')?.click();
+      document.querySelector<HTMLButtonElement>('button[aria-label="' + tab + '"]')?.click();
     });
-    const opusRow = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-      b.textContent?.includes("Claude Opus 5.5"),
-    );
+    const opusRow = modelRow("Claude Opus 5.5");
     expect(opusRow).not.toBeNull();
     await act(async () => {
       opusRow!.click();
       await Promise.resolve();
     });
+  }
+
+  it("BotChat composer BotModelPicker is unlocked on a started bot thread and emits update_bot", async () => {
+    const { transport } = await openBotChat("t-bot-1", "idle", "Done.");
+    // Even with a live engineRef on Codex, the bot picker is NOT locked.
+    expect(document.querySelector("[data-locked-out]")).toBeNull();
+
+    await pickOpus("Claude");
 
     const updateFrame = transport.sent.find((f) => f.type === "update_bot");
     expect(updateFrame).toMatchObject({
@@ -395,78 +306,8 @@ describe("useBotModelChange", () => {
     );
     __resetFavoritesCacheForTests();
 
-    const entries = allSevenProviders();
-    const transport = new TestTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    const runningCard = {
-      id: "t-bot-run",
-      kind: "bot",
-      title: "GOAT",
-      projectId: null,
-      botId: "main",
-      parent: null,
-      engine: {
-        providerInstanceId: "codex",
-        modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-        runtimeMode: "full-access",
-        cwd: "/repo",
-      },
-      engineRef: { driver: "codex", id: "native-codex-1" },
-      status: "running",
-      needsYou: null,
-      latestAnswerExcerpt: "",
-      children: { running: 0, waiting: 0, total: 0 },
-      followUpMode: "queue",
-      archivedAt: null,
-      updatedAt: "2026-12-01T10:00:00Z",
-      epoch: "e1",
-      appliedSeq: 5,
-      cardSeq: 5,
-    } as ThreadCard;
-
-    const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards")!;
-    if (cardsSub.type === "subscribe_cards") {
-      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: runningCard });
-      transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 5 } });
-    }
-
-    const bot: BotRowData = {
-      botId: "main",
-      name: "GOAT",
-      purpose: "Chief of staff",
-      role: "main",
-      face: { shape: "squircle", color: "goat", goat: true },
-      threadId: "t-bot-run",
-      card: runningCard,
-      state: "working",
-      line: "",
-      updatedAt: "2026-12-01T10:00:00Z",
-    };
-
-    const host = render(
-      <HostProvider value={{ client, now: () => new Date("2026-12-01T10:01:00Z"), desktop: false, build: null }}>
-        <ProvidersProvider port={makePort(entries)}>
-          <BotChat bot={bot} onOpenTask={vi.fn()} />
-        </ProvidersProvider>
-      </HostProvider>,
-    );
-
-    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
-    act(() => {
-      trigger.click();
-    });
-    act(() => {
-      document.querySelector<HTMLButtonElement>('button[aria-label="Favorites"]')?.click();
-    });
-    const favOpus = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
-      b.textContent?.includes("Claude Opus 5.5"),
-    );
-    expect(favOpus).not.toBeNull();
-    await act(async () => {
-      favOpus!.click();
-      await Promise.resolve();
-    });
+    const { host, transport } = await openBotChat("t-bot-run", "running", "");
+    await pickOpus("Favorites");
 
     // Deferred: neither stop_thread nor update_bot has been sent yet.
     expect(transport.sent.some((f) => f.type === "stop_thread")).toBe(false);
@@ -513,31 +354,13 @@ describe("FakeHost update_bot cross-provider sync", () => {
         ],
         threads: {
           "t-main": {
-            card: {
-              id: "t-main",
-              kind: "bot",
-              title: "GOAT",
-              projectId: null,
-              botId: "main",
-              parent: null,
-              engine: {
-                providerInstanceId: "codex",
-                modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-                runtimeMode: "full-access",
-                cwd: "~",
-              },
+            card: startedCard("t-main", {
               engineRef: { driver: "codex", id: "native-1" },
-              status: "idle",
-              needsYou: null,
-              latestAnswerExcerpt: "",
-              children: { running: 0, waiting: 0, total: 0 },
               followUpMode: "followup",
-              archivedAt: null,
               updatedAt: "2026-12-01T10:00:00.000Z",
-              epoch: "e1",
               appliedSeq: 0,
               cardSeq: 1,
-            } as ThreadCard,
+            }, "~"),
             lines: [],
           },
         },
@@ -599,32 +422,15 @@ describe("providerHandoff wiring (HostClient -> ProvidersProvider -> useProvider
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const port = hostProviderPort(client);
-    const startedUserCard: ThreadCard = {
-      id: "t-user-1",
+    const startedUserCard = startedCard("t-user-1", {
       kind: "user",
       title: "Work",
-      projectId: null,
       botId: null,
-      parent: null,
-      engine: {
-        providerInstanceId: "codex",
-        modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-        runtimeMode: "full-access",
-        cwd: "/repo",
-      },
       engineRef: { driver: "codex", id: "session-1" },
-      status: "idle",
-      needsYou: null,
       latestAnswerExcerpt: "Ready.",
-      children: { running: 0, waiting: 0, total: 0 },
-      followUpMode: "queue",
-      archivedAt: null,
-      updatedAt: "2026-12-01T10:00:00Z",
-      epoch: "e1",
       appliedSeq: 2,
       cardSeq: 2,
-    } as ThreadCard;
-
+    });
     const startedBotCard: ThreadCard = { ...startedUserCard, id: "t-bot-1", kind: "bot", botId: "goat" };
 
     let observedHandoff = false;

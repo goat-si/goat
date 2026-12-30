@@ -1,5 +1,3 @@
-// GOAT 2 (new, lane P3-B plan D1): what the preview modules need from Electron and the clock, injected so
-// node:test runs them with fakes and never imports electron. main.ts passes the real ones.
 export interface PreviewNativeImage {
   toPNG(): Uint8Array;
   isEmpty?(): boolean;
@@ -8,26 +6,17 @@ export interface PreviewNativeImage {
 }
 
 export interface PreviewPort {
-  /** electron webContents.fromId. */
   readonly fromId: (webContentsId: number) => Electron.WebContents | null | undefined;
   readonly platform: NodeJS.Platform;
-  /** Whether the window holding this guest is behind another one (backgroundPointerGuard.ts). */
   readonly windowInBackground?: (contents: Electron.WebContents) => boolean;
   /** Milliseconds since the epoch (v1 Clock.currentTimeMillis). */
   readonly now: () => number;
   readonly setTimeout: (callback: () => void, delayMs: number) => unknown;
   readonly clearTimeout: (handle: unknown) => void;
-  /** desktop.log (v1 Effect.logWarning / logDebug). */
   readonly log: (line: string) => void;
-  /** Optional electron nativeImage.createFromBuffer for resizing CDP PNG fallback captures. */
   readonly imageFromBuffer?: (buffer: Uint8Array) => PreviewNativeImage;
 }
 
-/**
- * Where screenshots go and the Electron calls around them (lane P3-B plan 2a): v1 environment.browserArtifactsDir
- * (DesktopEnvironment.ts:244, <state dir>/browser-artifacts; GOAT 2: <userData>/browser-artifacts), v1's
- * FileSystem, SecureRandom, shell.showItemInFolder, nativeImage.createFromPath and clipboard.write.
- */
 export interface PreviewArtifactPort {
   readonly directory: string;
   readonly makeDirectory: (directory: string) => Promise<void>;

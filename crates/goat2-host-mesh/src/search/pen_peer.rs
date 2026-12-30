@@ -10,7 +10,6 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use futures_util::SinkExt;
-use futures_util::stream::StreamExt;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::federated::{
@@ -18,7 +17,9 @@ use super::federated::{
     PeerSearchResponse, UNSUPPORTED_PEER_TTL,
 };
 use super::{SearchRequest, SearchResults};
-use crate::remote_links::{HelloCheck, HelloError, read_hello, ws_config};
+use crate::pen_links::peer_rpc::{
+    PeerWsOpenError, WsTextError, has_capability, open_peer_ws_hello, read_ws_text_frame,
+};
 use crate::ws::peer::{MESH_CAP_SEARCH_THREADS, MESH_CAP_SEARCH_THREADS_SCOPED, PEER_SEARCH_PATH};
 
 /// Whether a peer that advertised `capabilities` may be sent `req`: a plain search needs
@@ -132,50 +133,30 @@ impl PeerSearchClient for PenPeerSearchClient {
                 .ok_or_else(|| PeerSearchError::Unavailable("peer is no longer connected".into()))?
         };
 
-        let stream = resolved
-            .transport
-            .open(resolved.target.clone())
-            .await
-            .map_err(|err| PeerSearchError::Unavailable(err.to_string()))?;
-
         let uri = format!("ws://peer{PEER_SEARCH_PATH}");
-        let (mut socket, _) =
-            match tokio_tungstenite::client_async_with_config(uri, stream, Some(ws_config())).await
-            {
-                Ok(pair) => pair,
-                Err(tokio_tungstenite::tungstenite::Error::Http(resp))
-                    if matches!(resp.status().as_u16(), 404 | 501) =>
-                {
-                    self.mark_unsupported(&peer.peer_id);
-                    return Err(PeerSearchError::Unsupported);
-                }
-                Err(err) => return Err(PeerSearchError::Unavailable(err.to_string())),
-            };
-
-        let check = HelloCheck {
-            expect_device: resolved.expect_device.clone(),
-        };
-        let hello = match read_hello(&mut socket, &check).await {
-            Ok(hello) => hello,
-            Err(HelloError::Identity) => {
-                let _ = socket.close(None).await;
+        let (mut socket, hello) = match open_peer_ws_hello(
+            &resolved.transport,
+            &resolved.target,
+            &uri,
+            resolved.expect_device.clone(),
+        )
+        .await
+        {
+            Ok(pair) => pair,
+            Err(PeerWsOpenError::HttpStatus(404 | 501, _)) => {
+                self.mark_unsupported(&peer.peer_id);
+                return Err(PeerSearchError::Unsupported);
+            }
+            Err(PeerWsOpenError::IdentityMismatch) => {
                 return Err(PeerSearchError::IdentityMismatch);
             }
-            Err(err) => {
-                let _ = socket.close(None).await;
-                return Err(PeerSearchError::Unavailable(err.to_string()));
-            }
+            Err(err) => return Err(PeerSearchError::Unavailable(err.to_string())),
         };
 
         if !peer_can_answer(&req, &hello.hello.capabilities) {
             // A peer without search at all is skipped for a while; one that only lacks the scoped
             // fields still answers plain searches.
-            if !hello
-                .hello
-                .capabilities
-                .iter()
-                .any(|cap| cap == MESH_CAP_SEARCH_THREADS)
-            {
+            if !has_capability(&hello, MESH_CAP_SEARCH_THREADS) {
                 self.mark_unsupported(&peer.peer_id);
             }
             let _ = socket.close(None).await;
@@ -190,24 +171,15 @@ impl PeerSearchClient for PenPeerSearchClient {
             .await
             .map_err(|err| PeerSearchError::Unavailable(err.to_string()))?;
 
-        let response_text = loop {
-            match socket.next().await {
-                Some(Ok(Message::Text(text))) => break text,
-                Some(Ok(Message::Ping(payload))) => {
-                    let _ = socket.send(Message::Pong(payload)).await;
-                }
-                Some(Ok(Message::Pong(_))) => continue,
-                Some(Ok(Message::Close(_))) | None => {
-                    return Err(PeerSearchError::Unavailable(
+        let response_text =
+            read_ws_text_frame(&mut socket, true)
+                .await
+                .map_err(|err| match err {
+                    WsTextError::Closed => PeerSearchError::Unavailable(
                         "peer closed stream before returning search results".into(),
-                    ));
-                }
-                Some(Ok(_)) => continue,
-                Some(Err(err)) => {
-                    return Err(PeerSearchError::Unavailable(err.to_string()));
-                }
-            }
-        };
+                    ),
+                    WsTextError::Transport(msg) => PeerSearchError::Unavailable(msg),
+                })?;
         let _ = socket.close(None).await;
 
         let response: PeerSearchResponse = serde_json::from_str(&response_text).map_err(|_| {

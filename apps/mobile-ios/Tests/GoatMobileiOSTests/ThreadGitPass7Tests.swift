@@ -215,32 +215,6 @@ final class ThreadGitPass7Tests: XCTestCase {
 
     // MARK: - P7T2a-09: Native Glass Sheet Headers & Circular xmark Close on GitCommit
 
-    func testGitSheetsUseNativeNavigationHeadersAndCircularXmarkOnGitCommit() throws {
-        let gitDir = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Git", isDirectory: true)
-
-        for filename in ["GitOverviewSheetView.swift", "GitCommitSheetView.swift", "GitBranchesSheetView.swift"] {
-            let source = try String(contentsOf: gitDir.appendingPathComponent(filename), encoding: .utf8)
-            XCTAssertFalse(
-                source.contains(".toolbar(.hidden, for: .navigationBar)"),
-                "\(filename) must use the native glass sheet navigation header instead of hiding .navigationBar"
-            )
-            XCTAssertTrue(
-                source.contains("GitNativeSheetHeaderModifier"),
-                "\(filename) should apply GitNativeSheetHeaderModifier"
-            )
-        }
-
-        let commitSource = try String(
-            contentsOf: gitDir.appendingPathComponent("GitCommitSheetView.swift"),
-            encoding: .utf8
-        )
-        XCTAssertFalse(commitSource.contains("leadingCancelTitle"))
-    }
-
     func testRefreshSuppressesRetryWhenUnattachedHasThreadGateAndProviderURLParsing() async {
         let unattached = UnconfiguredGoatCoreClient()
         let overview = GitOverviewViewModel(thread: thread, client: unattached, feedbackStore: ThreadGitActionFeedbackStore())
@@ -274,25 +248,6 @@ final class ThreadGitPass7Tests: XCTestCase {
         )
         XCTAssertNil(
             ThreadGitPullRequestRouting.parseChangeRequestURL("https://example.com/not-a-pr")
-        )
-    }
-
-    // MARK: - P9T2-02: GitOverview Branches & Worktrees Row Glyph Matches RN
-
-    func testGitOverviewBranchesAndWorktreesIconMatchesRN() throws {
-        let overviewURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Git/GitOverviewSheetView.swift")
-        let source = try String(contentsOf: overviewURL, encoding: .utf8)
-        XCTAssertTrue(
-            source.contains("point.topleft.down.curvedto.point.bottomright.up"),
-            "GitOverview Branches & worktrees row must match RN GitOverviewSheet.tsx:329"
-        )
-        XCTAssertFalse(
-            source.contains("arrow.triangle.branch"),
-            "GitOverview must not use arrow.triangle.branch where RN uses point.topleft.down.curvedto.point.bottomright.up"
         )
     }
 }

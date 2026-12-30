@@ -12,7 +12,6 @@ import { webT } from "../../i18n/index.ts";
 
 type WorkEntry = Extract<TimelineEntry, { kind: "work" }>;
 
-/** The call that delivered the message: its thread.send, or the launch that opened the thread with it. */
 export function findSendingCall(
   entries: ReadonlyArray<TimelineEntry>,
   target: { readonly threadId: string; readonly messageId: string },
@@ -108,17 +107,12 @@ function useSentFromState() {
   );
 }
 
-/**
- * Opening a thread from a message it sent elsewhere scrolls to the call that sent it, once per
- * click, loading earlier history while the call is older than what is loaded. A call it cannot
- * reach says so instead of leaving the person at the end without a word.
- */
+/** Each click searches earlier pages for the sending call and reports when it cannot be reached. */
 export function useSentCallReveal(input: {
   readonly entries: ReadonlyArray<TimelineEntry>;
   readonly rows: ReadonlyArray<MessagesTimelineRow>;
   readonly listRef: RefObject<LegendListRef | null>;
   readonly listReady: boolean;
-  /** The thread this timeline shows. */
   readonly threadRef: { readonly environmentId: string; readonly threadId: string } | null;
   readonly history: MessagesTimelineHistoryControls | undefined;
   readonly foldKeyOf: (entryId: string) => string | undefined;

@@ -8,10 +8,6 @@ import {
 import type { TimelineEntry } from "../../session-logic";
 import { timelineEntryIsCompaction } from "../../components/chat/timelineResponseBoundary";
 
-/**
- * Maps each compaction run to its idle reason, the runs whose compaction item has landed, and
- * the idle age a resumed Claude session reported for each compaction entry.
- */
 export function scanCompactionRuns(timelineEntries: ReadonlyArray<TimelineEntry>) {
   const compactionRuns = new Map<RunId, OrchestrationV2IdleCompaction | undefined>();
   const compactedRunIds = new Set<RunId>();

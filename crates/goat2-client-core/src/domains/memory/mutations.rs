@@ -12,6 +12,7 @@ use crate::domains::memory::types::{
     MemoryBucket, MemoryChange, MemoryDomainError, MemoryEntry, MemoryMutationKind,
     MemoryMutationStatus, MemoryScope, PendingMemoryMutation,
 };
+use crate::text_util::truncate_utf8;
 
 impl MemoryStore {
     /// Enqueue an optimistic-revision-checked edit mutation for an existing writable entry.
@@ -440,17 +441,6 @@ struct NewMutation<'a> {
     kind: MemoryMutationKind,
     request: crate::contracts::RpcRequestSpec,
     now_ms: u64,
-}
-
-fn truncate_utf8(input: &str, max_bytes: usize) -> String {
-    if input.len() <= max_bytes {
-        return input.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !input.is_char_boundary(end) {
-        end -= 1;
-    }
-    input[..end].to_owned()
 }
 
 fn normalize_tags(tags: &[String]) -> Vec<String> {

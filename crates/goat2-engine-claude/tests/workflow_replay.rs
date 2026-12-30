@@ -8,8 +8,8 @@ use goat2_contracts::{
     TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    RequestAnswer, TurnOutcome, TurnSettings, TurnStartResult,
+    EngineError, EngineEvent, EngineFactory, EngineHandle, EngineSession, RequestAnswer,
+    TurnOutcome, TurnSettings, TurnStartResult,
 };
 use goat2_engine_claude::WorkflowAgentState;
 use support::*;
@@ -17,19 +17,6 @@ use support::*;
 const MODEL: &str = "claude-sonnet-5-5";
 const PROMPT: &str = "Review the crate.";
 const MODE: RuntimeMode = RuntimeMode::ApprovalRequired;
-
-fn input(text: &str) -> Vec<EngineInput> {
-    vec![EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        kind: goat2_engine_api::EngineInputKind::Prompt,
-        input_id: goat2_contracts::InputId::from("input-1"),
-        text: text.to_string(),
-        attachments: Vec::new(),
-    }]
-}
 
 /// Low effort with ultracode on.
 fn other_options() -> TurnSettings {

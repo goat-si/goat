@@ -15,6 +15,7 @@ use goat2_client_cache::{
     PRIORITY_FLAG_UNREAD, PRIORITY_FLAG_WOKE, QuiesceOutcome, ReadClass, ShellCardKey,
     ShellCardRecord, WriteClass, card_child_sort_rank, effective_priority_flags,
 };
+use support::open_cache;
 
 const SMALL_WAL_LIMIT: i64 = 64 * 1024;
 
@@ -81,6 +82,26 @@ fn sample_card(machine_idx: usize, card_idx: usize) -> ShellCardRecord {
     }
 }
 
+fn sample_cards(count: usize, machine_count: usize) -> Vec<ShellCardRecord> {
+    (0..count)
+        .map(|i| sample_card(i % machine_count, i))
+        .collect()
+}
+
+fn seed_cards(cache: &ClientCache, generation: u64, cards: &[ShellCardRecord], chunk_size: usize) {
+    for chunk in cards.chunks(chunk_size) {
+        cache
+            .write(
+                generation,
+                WriteClass::Essential,
+                CacheWrite::UpsertShellCards {
+                    cards: chunk.to_vec(),
+                },
+            )
+            .expect("seed cards");
+    }
+}
+
 #[test]
 fn delta_upsert_modifies_only_changed_rows_with_bounded_wal() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -91,18 +112,8 @@ fn delta_upsert_modifies_only_changed_rows_with_bounded_wal() {
     };
     let cache = ClientCache::open(&db, 1, config).expect("open");
 
-    let cards: Vec<ShellCardRecord> = (0..2_000).map(|i| sample_card(i % 20, i)).collect();
-    for chunk in cards.chunks(250) {
-        cache
-            .write(
-                1,
-                WriteClass::Essential,
-                CacheWrite::UpsertShellCards {
-                    cards: chunk.to_vec(),
-                },
-            )
-            .expect("seed chunk");
-    }
+    let cards = sample_cards(2_000, 20);
+    seed_cards(&cache, 1, &cards, 250);
     wait_for_wal_at_most(&db, SMALL_WAL_LIMIT as u64, "2000 card seed");
 
     // Re-upserting 500 unchanged rows must write 0 WAL bytes (zero full-table rewrite).
@@ -184,9 +195,7 @@ fn delta_upsert_modifies_only_changed_rows_with_bounded_wal() {
 
 #[test]
 fn ten_thousand_cards_indexed_query_and_needs_you_across_100_machines() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db = dir.path().join("cache.sqlite");
-    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+    let (_dir, _db, cache) = open_cache(1);
 
     let mut expected_needs_you: Vec<ShellCardRecord> = Vec::new();
     let mut expected_active_total = 0u64;
@@ -194,9 +203,8 @@ fn ten_thousand_cards_indexed_query_and_needs_you_across_100_machines() {
     let mut expected_running_total = 0u64;
     let mut expected_by_machine: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
 
-    let mut all_cards = Vec::with_capacity(10_000);
-    for i in 0..10_000 {
-        let card = sample_card(i % 100, i);
+    let all_cards = sample_cards(10_000, 100);
+    for card in &all_cards {
         let entry = expected_by_machine
             .entry(card.machine_id.clone())
             .or_insert((0, 0, 0, 0));
@@ -215,7 +223,6 @@ fn ten_thousand_cards_indexed_query_and_needs_you_across_100_machines() {
                 expected_needs_you.push(card.clone());
             }
         }
-        all_cards.push(card);
     }
     expected_needs_you.sort_by(|a, b| {
         b.updated_at_ms
@@ -435,22 +442,10 @@ fn ten_thousand_cards_indexed_query_and_needs_you_across_100_machines() {
 
 #[test]
 fn trim_memory_shrinks_wal_and_preserves_kv_and_shell_cards() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db = dir.path().join("cache.sqlite");
-    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+    let (_dir, db, cache) = open_cache(1);
 
-    let cards: Vec<ShellCardRecord> = (0..600).map(|i| sample_card(i % 10, i)).collect();
-    for chunk in cards.chunks(200) {
-        cache
-            .write(
-                1,
-                WriteClass::Essential,
-                CacheWrite::UpsertShellCards {
-                    cards: chunk.to_vec(),
-                },
-            )
-            .expect("seed");
-    }
+    let cards = sample_cards(600, 10);
+    seed_cards(&cache, 1, &cards, 200);
     cache
         .write(
             1,
@@ -561,18 +556,8 @@ fn trim_memory_and_background_suspend_release_all_sqlite_locks_for_exclusive_ext
         .write(1, WriteClass::Essential, kv_batch)
         .expect("seed migrated kv");
 
-    let cards: Vec<ShellCardRecord> = (0..10_000).map(|i| sample_card(i % 100, i)).collect();
-    for chunk in cards.chunks(500) {
-        cache
-            .write(
-                1,
-                WriteClass::Essential,
-                CacheWrite::UpsertShellCards {
-                    cards: chunk.to_vec(),
-                },
-            )
-            .expect("seed 10k cards");
-    }
+    let cards = sample_cards(10_000, 100);
+    seed_cards(&cache, 1, &cards, 500);
 
     // Exercise reader pool via FTS5 search + O(machines) summary.
     let search_page = cache
@@ -652,9 +637,7 @@ fn trim_memory_and_background_suspend_release_all_sqlite_locks_for_exclusive_ext
 
 #[test]
 fn index_only_upsert_preserves_existing_payload_and_card_seq() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db = dir.path().join("cache.sqlite");
-    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+    let (_dir, db, cache) = open_cache(1);
 
     let mut baseline_card = sample_card(1, 42);
     baseline_card.card_seq = 77;
@@ -723,9 +706,7 @@ fn index_only_upsert_preserves_existing_payload_and_card_seq() {
 
 #[test]
 fn search_promotes_older_exact_title_match_ahead_of_hundreds_of_newer_substring_hits() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db = dir.path().join("cache.sqlite");
-    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+    let (_dir, _db, cache) = open_cache(1);
 
     let mut cards: Vec<ShellCardRecord> = Vec::with_capacity(81);
     let mut older_exact = sample_card(0, 0);

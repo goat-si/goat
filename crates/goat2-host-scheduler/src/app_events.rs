@@ -32,11 +32,7 @@ const BUSY_RETRY_MS: i64 = 5_000;
 /// Batches claimed per drain pass.
 const DRAIN_BATCH_LIMIT: usize = 16;
 
-pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
+pub(crate) use goat2_host_kit::primitives::now_ms_i64 as now_ms;
 
 /// Header that marks a gateway delivery as normalized email JSON.
 const EMAIL_TRIGGER_HEADER: &str = "x-goat-trigger";

@@ -380,11 +380,6 @@ async function fetchWebhookDeliveryDetail(
   return parsed ? { raw: matched, parsed } : null;
 }
 
-/**
- * Host-backed RoutinesStorePort adapter.
- * Dispatches scheduled-task WS commands directly when connected and maps disconnected,
- * unsupported-command, and malformed-payload responses cleanly to explicit store states.
- */
 export function createHostRoutinesStore(client: HostClient | null): RoutinesStorePort {
   return {
     async listRoutines(): Promise<RoutinesListResult> {

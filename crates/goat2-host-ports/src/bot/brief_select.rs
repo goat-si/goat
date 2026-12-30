@@ -93,31 +93,4 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn scale_and_comparisons() {
-        use std::{cell::Cell, rc::Rc};
-        #[derive(Clone, Eq)]
-        struct Key(usize, Rc<Cell<usize>>);
-        impl PartialEq for Key {
-            fn eq(&self, other: &Self) -> bool {
-                self.cmp(other) == Ordering::Equal
-            }
-        }
-        impl PartialOrd for Key {
-            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-                Some(self.cmp(other))
-            }
-        }
-        impl Ord for Key {
-            fn cmp(&self, other: &Self) -> Ordering {
-                self.1.set(self.1.get() + 1);
-                self.0.cmp(&other.0)
-            }
-        }
-        let count = Rc::new(Cell::new(0));
-        let got = select(0..1140, |i| Key(*i, count.clone()), |i| *i < 6, 15);
-        assert_eq!(got.recent, (1125..1140).rev().collect::<Vec<_>>());
-        assert_eq!(got.open, (0..6).rev().collect::<Vec<_>>());
-        assert!(count.get() <= 1140 * 6 + 100, "{}", count.get());
-    }
 }

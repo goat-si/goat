@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { LinearScanMeter } from "@goat2/client/linear-text";
 import {
-  matchMemoryHeading,
-  matchMemoryListItem,
+  matchHeadingLine as matchMemoryHeading,
+  matchListItemLine as matchMemoryListItem,
   replaceMemoryImages,
-  type LinearMemoryMatch,
-  type LinearMemoryReplacer,
-} from "./memoryMarkdownLinear.ts";
+  type LinearMarkdownMatch as LinearMemoryMatch,
+  type LinearMarkdownReplacer as LinearMemoryReplacer,
+} from "~/lib/markdownLinear.ts";
 
 const IMAGE_RE = /!\[[^\]\n]*\]\([^)\n]*\)/g;
 const LIST_ITEM_RE = /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/;

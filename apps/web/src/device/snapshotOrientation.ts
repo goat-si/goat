@@ -1,10 +1,7 @@
 import type { DeviceScreenSize } from "~/lib/deviceStream.types.ts";
 
-/**
- * Turns an iOS Simulator snapshot into the space of its live video. The hub's snapshots are upright, while live frames
- * are the raw framebuffer, which stays portrait: the panel turns those by the device's orientation, and touches are
- * mapped the same way (rawPoint in stream.ts). Without this a rotated device's snapshot would be turned twice.
- */
+/** Simulator snapshots are upright. Restore the portrait framebuffer coordinates
+ * used by video and touch so the panel won’t rotate snapshots twice. */
 export function snapshotInLiveSpace(
   picture: ImageBitmap,
   screen: Pick<DeviceScreenSize, "width" | "height" | "orientation"> | null,

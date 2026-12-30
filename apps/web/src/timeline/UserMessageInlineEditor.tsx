@@ -1,7 +1,5 @@
-// GOAT 2 seam: inline editor that replaces a user message bubble when Edit is pressed on its hover bar (owner v2 spec
-// 2026-12-16). Resend rewinds the thread to this message and sends the edited text as a new branch (< 1 / 2 >). When the
-// message has a ready checkpoint, an opt-in checkbox (default off) previews the file restore plan and resends with it,
-// and "Restore files only" restores the files and keeps the conversation. Loaded as its own chunk on first open.
+// Resend branches the conversation and restores files only by explicit choice.
+// Restoring files alone preserves the conversation.
 import { useRef, useState } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";

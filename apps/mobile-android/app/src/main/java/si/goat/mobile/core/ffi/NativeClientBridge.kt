@@ -269,6 +269,8 @@ interface NativeClientBridge {
     /** Sends a `client_ping` and returns the number its `client_pong` carries, or null when it was not sent. */
     fun sendClientPing(socketId: String): Long? = null
 
+    fun noteNetworkChanged() = Unit
+
     /** What the transport sees of [socketId] below the frames, or null when the library does not say. */
     fun socketLinkHealth(socketId: String): si.goat.mobile.core.transport.SocketLinkHealth? = null
 
@@ -354,6 +356,16 @@ interface NativeClientBridge {
         deviceName: String,
         platform: String = "android",
     ): String = throw UnsupportedOperationException("PenPairingService.requestAccountPhoneAdmit unavailable")
+
+    fun fetchAccountRoomKey(
+        dial: PenPairingDialRequest,
+    ): String = throw UnsupportedOperationException("PenPairingService.fetchAccountRoomKey unavailable")
+
+    fun pairReadFirstFrame(
+        dial: PenPairingDialRequest,
+        wsPath: String = "/ws",
+        timeoutMs: Long = 10_000L,
+    ): String = throw UnsupportedOperationException("PenPairingService.pairReadFirstFrame unavailable")
 
     fun registerPushDevice(
         noiseKeyB64: String,

@@ -3,7 +3,7 @@ import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, setArtifactArchived, setArtifactPurpose, setArtifactStarred, useArtifactsFeed } from "./api.ts";
-import { servesArtifactLibrary } from "../host/artifacts.ts";
+import { servesArtifactLibrary } from "@goat2/client";
 import { artifactFilename } from "./artifactDownload.ts";
 import { openInArtifacts } from "./navigation.ts";
 import { ArtifactMoreIcon } from "./ArtifactIcons.tsx";

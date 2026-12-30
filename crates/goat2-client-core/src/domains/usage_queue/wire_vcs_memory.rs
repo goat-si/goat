@@ -5,11 +5,12 @@ use serde_json::{Map, Value, json};
 use super::UsageQueueError;
 use super::wire_common::{
     MAX_SEARCH_CONTENTS_LIMIT, MAX_VCS_PATCH_PATHS, MAX_WORKSPACE_FILE_CONTENTS_BYTES,
-    MAX_WORKSPACE_FILE_VERSION_BYTES, WireFrameOutput, WireMachineRef, build_frame_output,
-    parse_closed_params, validate_browse_path, validate_frame_id, validate_optional_frame_id,
-    validate_optional_machine, validate_project_text, validate_trimmed_bounded,
-    validate_trimmed_non_empty_exact, validate_u32_from_i64, validate_workspace_relative_path,
+    MAX_WORKSPACE_FILE_VERSION_BYTES, WireFrameOutput, build_frame_output, parse_closed_params,
+    validate_browse_path, validate_frame_id, validate_optional_frame_id, validate_project_text,
+    validate_trimmed_bounded, validate_trimmed_non_empty_exact, validate_u32_from_i64,
+    validate_workspace_relative_path,
 };
+use super::wire_thread_queue::wire_helpers::insert_opt_machine;
 use super::wire_vcs_memory_types::*;
 
 /// All 16 `PAR-13` + `PAR-08` Git/PR/VCS/Workspace/Forge/Memory frame discriminants.
@@ -31,18 +32,6 @@ pub const SUPPORTED_VCS_MEMORY_FRAME_TYPES: &[&str] = &[
     "memory_external_sources",
     "memory_list_history_runs",
 ];
-
-fn insert_opt_machine(
-    obj: &mut Map<String, Value>,
-    machine: Option<WireMachineRef>,
-) -> Result<(), UsageQueueError> {
-    if let Some(m) = validate_optional_machine(machine)? {
-        let v = serde_json::to_value(m)
-            .map_err(|err| UsageQueueError::invalid_json(err.to_string()))?;
-        obj.insert("machine".to_owned(), v);
-    }
-    Ok(())
-}
 
 pub fn build_vcs_memory_frame(
     frame_type: &str,

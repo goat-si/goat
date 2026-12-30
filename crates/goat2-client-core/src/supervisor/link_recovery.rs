@@ -95,11 +95,10 @@ impl ConnectionGovernor {
                 continue;
             }
             probed += 1;
+            let old = entry.probe.take();
+            let answer_due_ms = old.as_ref().and_then(|p| p.inherited_answer_due_ms(now_ms));
             // A probe whose time is over by now belongs to a phone that slept: it asks again.
-            let running = entry
-                .probe
-                .take()
-                .filter(|p| p.expired_at_ms.is_none() && p.slow_due_ms() > now_ms);
+            let running = old.filter(|p| p.expired_at_ms.is_none() && p.slow_due_ms() > now_ms);
             if let Some(mut probe) = running.clone().filter(LinkProbe::is_recovery) {
                 if path_changed {
                     probe.on_path_changed(now_ms);
@@ -117,6 +116,7 @@ impl ConnectionGovernor {
             }
             let answer = entry.answer_time_ms();
             let mut probe = LinkProbe::new(ProbeKind::Recovery, now_ms, Some(answer));
+            probe.answer_due_ms = answer_due_ms.unwrap_or(probe.answer_due_ms);
             if path_changed {
                 probe.on_path_changed(now_ms);
             }

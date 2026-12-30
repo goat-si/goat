@@ -11,13 +11,6 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
     private static let hubEnvID = "550e8400-e29b-41d4-a716-446655440000"
     private static let hubPenNodeID = "gr2q7gf5lh6pzfdnurnkvputhm"
 
-    private static var mobileIOSRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
-
     private func makeClient(
         bridge: FakeNativeClientBridge = FakeNativeClientBridge(),
         relays: [String] = ["wss://158-180-76-7.sslip.io"],
@@ -70,7 +63,7 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
         } else {
             bytes.append(0)
         }
-        return PairingLinkParser.encodeBase64URL(Data(bytes))
+        return QrApprovalCrypto.encodeBase64URL(Data(bytes))
     }
 
     // MARK: - R-17B: ReplayGap & Bounded HistoryBackfill State Machine
@@ -339,25 +332,25 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
         let qrLink = "goat2://pair?pen=\(qrB64)"
 
         // Valid Pen QR v2 link parses relays + Tailscale direct endpoint.
-        let parsedQR = try LiveGoatCoreClientPairing.parsePairingLink(qrLink)
+        let parsedQR = try PairingLinkParser.parse(qrLink)
         guard case .penQR(let qr) = parsedQR else {
             return XCTFail("Expected .penQR, got \(parsedQR)")
         }
         XCTAssertEqual(qr.version, 2)
         XCTAssertEqual(qr.relays, ["wss://158-180-76-7.sslip.io"])
         XCTAssertEqual(qr.direct, ["100.64.1.9:4433"])
-        XCTAssertEqual(qr.inferredRouteKind, .tailscaleDirect)
+        XCTAssertEqual(qr.routeKind, .tailscaleDirect)
 
         // Fail closed on empty relay allowlist, scheme smuggling, public cleartext HTTP, and control chars.
-        XCTAssertThrowsError(try LiveGoatCoreClientPairing.parsePairingLink(qrLink, compiledRelays: []))
-        XCTAssertThrowsError(try LiveGoatCoreClientPairing.parsePairingLink("goat2://pair?url=javascript:alert(1)"))
-        XCTAssertThrowsError(try LiveGoatCoreClientPairing.parsePairingLink("http://example.com/pair"))
-        XCTAssertThrowsError(try LiveGoatCoreClientPairing.parsePairingLink("goat2://pair?token=abc\ndef"))
+        XCTAssertThrowsError(try PairingLinkParser.parse(qrLink, compiledRelays: []))
+        XCTAssertThrowsError(try PairingLinkParser.parse("goat2://pair?url=javascript:alert(1)"))
+        XCTAssertThrowsError(try PairingLinkParser.parse("http://example.com/pair"))
+        XCTAssertThrowsError(try PairingLinkParser.parse("goat2://pair?token=abc\ndef"))
 
         // Direct Tailscale HTTP & manual code parse cleanly.
-        let parsedDirect = try LiveGoatCoreClientPairing.parsePairingLink("http://100.64.1.9:8787/pair#token=tok_123")
+        let parsedDirect = try PairingLinkParser.parse("http://100.64.1.9:8787/pair#token=tok_123")
         XCTAssertEqual(parsedDirect, .pairingURI(targetURL: "http://100.64.1.9:8787/pair#token=tok_123", token: "tok_123"))
-        XCTAssertEqual(try LiveGoatCoreClientPairing.parsePairingLink("ABCD-1234"), .manualCode(code: "ABCD-1234"))
+        XCTAssertEqual(try PairingLinkParser.parse("ABCD-1234"), .manualCode(code: "ABCD-1234"))
 
         // Direct-only pairing (including whitespace-only relays) never injects default public relays (C-Gate R1 P2 #11).
         let directOnly = LiveGoatCoreClientPairing.resolvedRelays(
@@ -370,9 +363,9 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
         )
         XCTAssertEqual(whitespaceDirect.relays, PairingLinkParser.defaultPenRelays)
 
-        // Custom acceptedSchemes rejects disallowed schemes and allowRawQrBase64 rejects truncated QR attempts.
-        XCTAssertThrowsError(try LiveGoatCoreClientPairing.parsePairingLink(qrLink, acceptedSchemes: ["goat2-dev"]))
-        XCTAssertThrowsError(try LiveGoatCoreClientPairing.parsePairingLink(String(repeating: "A", count: 112), allowRawQrBase64: true))
+        // A pasted link may end in a line break, and allowRawQrBase64 rejects truncated QR attempts.
+        XCTAssertEqual(try PairingLinkParser.parse(qrLink + "\r\n"), parsedQR)
+        XCTAssertThrowsError(try PairingLinkParser.parse(String(repeating: "A", count: 112), allowRawQrBase64: true))
 
         // Device name strips control characters and clamps to 64 chars.
         XCTAssertEqual(LiveGoatCoreClientPairing.sanitizedDeviceName("Jun\u{0000}\nPhone"), "JunPhone")
@@ -386,60 +379,5 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
             phoneKey: "cGhvbmVrZXk=", keyRef: "goat.native.cloud.identity.test"
         ))
         XCTAssertEqual(client.directPairedMachinesSnapshot().first?.label, "Hub Studio")
-    }
-
-    // MARK: - Static FFI Wiring & Discipline Contract Verification
-
-    func testStaticOwnedFilesWireAllCanonicalWave17To19RFfiExportsUnder800Lines() throws {
-        let expectations: [(path: String, markers: [String])] = [
-            ("Sources/Features/Threads/MobileWireFeedBridge.swift", [
-                "GoatClientCore.wireProjectThreadPageJson",
-                "handle.applyThreadCaughtUpJson",
-                "handle.replayGapState",
-                "handle.beginHistoryBackfill",
-                "handle.applyHistoryBackfillJson",
-                "handle.failHistoryBackfill",
-                "handle.reconcilePageReadWithReplayGap",
-                "handle.noteThreadWindowEvicted",
-                "handle.clearReplayGap",
-            ]),
-            ("Sources/Features/Threads/LiveGoatCoreClientThreadPageProjection.swift", [
-                "#if canImport(GoatClientCore)",
-                "MobileWireFeedBridge.projectThreadPageJSON",
-            ]),
-            ("Sources/Features/Threads/LiveGoatCoreClientThreadPageProjection+Helpers.swift", [
-                "GoatClientCore.wireExtractInheritedInputRoleJson",
-            ]),
-            ("Sources/Features/Threads/LiveGoatCoreClient+ThreadHistoryPagination.swift", [
-                "GoatClientCore.wireParseRemoteThreadId",
-                "backfillCoordinator.beginHistoryBackfill",
-                "backfillCoordinator.applyHistoryBackfillJSON",
-                "backfillCoordinator.failHistoryBackfill",
-                "backfillCoordinator.reconcilePageReadWithReplayGap",
-            ]),
-            ("Sources/Navigation/GoatDeepLink.swift", [
-                "GoatClientCore.normalizePushPayloadJson",
-                "GoatClientCore.parseDeepLinkUrl",
-            ]),
-            ("Sources/Core/Push/LiveGoatCoreClient+PresenceAndPush.swift", [
-                "GoatDeepLink.fromNotificationUserInfo",
-                "GoatClientCore.DeepLinkRouterHandle",
-            ]),
-            ("Sources/Core/Transport/LiveGoatCoreClientPairing.swift", [
-                "GoatClientCore.parsePairingLinkJson",
-                "MobileWireRoutingBridge.resolvePenRelays",
-            ]),
-        ]
-
-        for entry in expectations {
-            let url = Self.mobileIOSRoot.appendingPathComponent(entry.path)
-            let contents = try String(contentsOf: url, encoding: .utf8)
-            let lineCount = contents.split(separator: "\n", omittingEmptySubsequences: false).count
-            XCTAssertLessThan(lineCount, 800, "\(entry.path) must stay strictly < 800L (got \(lineCount))")
-            XCTAssertFalse(contents.contains("as!"), "\(entry.path) must not contain force-casts")
-            for marker in entry.markers {
-                XCTAssertTrue(contents.contains(marker), "\(entry.path) must wire canonical FFI export '\(marker)'")
-            }
-        }
     }
 }

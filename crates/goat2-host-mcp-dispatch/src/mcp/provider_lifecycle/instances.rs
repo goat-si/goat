@@ -1,11 +1,12 @@
 //! `provider.add` and `provider.remove` handlers (local and Pen 2 remote).
 
+use crate::mcp::refusal;
 use goat2_contracts::account_settings::{MAX_TAKEN_ACCOUNT_IDS, next_account_id};
 use goat2_contracts::{ClientFrame, ProviderCodeMode, ProviderConfigPatch, ProviderInstanceId};
 use goat2_host_ports::mcp::provider_lifecycle::{ProviderAddArgs, ProviderRemoveArgs};
 use serde_json::{Value, json};
 
-use crate::api::{Caller, ErrorCode, SurfaceResult, WsHost};
+use crate::api::{Caller, SurfaceResult, WsHost};
 use crate::core::Host;
 
 use super::audit_lifecycle;
@@ -84,11 +85,9 @@ fn new_instance_id<'a>(
 }
 
 fn already_exists(id: &str) -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::Conflict,
+    refusal::conflict(
         "already_exists",
         format!("Provider instance '{id}' already exists. Use provider.update to modify it."),
-        false,
     )
 }
 
@@ -141,12 +140,7 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
     let decoded: ProviderAddArgs = match serde_json::from_value(args) {
         Ok(v) => v,
         Err(err) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                err.to_string(),
-                false,
-            );
+            return refusal::invalid_params(err.to_string());
         }
     };
     let config = build_add_config(&decoded);
@@ -183,11 +177,9 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
         if let Some(drivers) = addable
             && !drivers.iter().any(|d| d == &decoded.driver)
         {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
+            return refusal::invalid(
                 "invalid_driver",
                 format!("Driver '{}' is not available on this host.", decoded.driver),
-                false,
             );
         }
         let gate_target = crate::control::remote_settings::gate_target(&actual_machine);
@@ -283,11 +275,9 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
     let isolated_home = !instance_id.eq_ignore_ascii_case(&decoded.driver);
     let addable = host.provider_registry().addable_drivers();
     if !addable.iter().any(|d| d == &decoded.driver) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        return refusal::invalid(
             "invalid_driver",
             format!("Driver '{}' is not available on this host.", decoded.driver),
-            false,
         );
     }
     let mut adding = Adding {
@@ -346,12 +336,7 @@ pub(super) async fn handle_remove(host: &Host, caller: &Caller, args: Value) -> 
     let decoded: ProviderRemoveArgs = match serde_json::from_value(args) {
         Ok(v) => v,
         Err(err) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                err.to_string(),
-                false,
-            );
+            return refusal::invalid_params(err.to_string());
         }
     };
     let target =

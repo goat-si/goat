@@ -1,7 +1,4 @@
-// Which skills a sent message names: the composer's own `$` catalog for this thread (owner bug 2026-12-04). GOAT 1
-// passed its provider skills to the timeline (ChatView.tsx -> MessagesTimeline `skills`) and drew each installed
-// `$name` with SkillInlineText; the phone decides the same way (enrichedSkillLinkRegex over the thread's skills).
-// An unknown `$word` is not in this list and stays plain text.
+// Use the thread's composer catalog so only installed $skills become chips in sent messages.
 import type { ServerProviderSkill } from "@goat2/contracts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice.tsx";

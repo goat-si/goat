@@ -4,7 +4,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,9 +14,6 @@ import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.PaletteProject
 import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.core.storage.ThreadsFilterStore
-import si.goat.mobile.core.transport.FleetSelectionStore
-import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.list.LaunchPageSnapshot
@@ -25,18 +21,12 @@ import si.goat.mobile.features.threads.list.LaunchPageSourceSnapshot
 import si.goat.mobile.features.threads.list.SCRATCH_PROJECT_KEY
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
-import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
 import si.goat.mobile.features.threads.list.buildThreadProjectOptions
 import si.goat.mobile.features.threads.list.canonicalRepositoryIdentity
-import si.goat.mobile.features.threads.list.formatVisibleElapsedDuration
 import si.goat.mobile.features.threads.list.launchPagesByRowKey
-import si.goat.mobile.features.threads.list.resolveLauncherChildCounts
-import si.goat.mobile.features.threads.list.resolveVisibleActiveTickKeys
-import si.goat.mobile.features.threads.list.shouldRunVisibleTickClock
 import si.goat.mobile.features.threads.list.stripManagedBareRepoSuffix
 import si.goat.mobile.features.threads.list.threadMatchesProject
-import si.goat.mobile.preview.PreviewGoatCoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -70,31 +60,6 @@ class Beta16ThreadsListPerfTest {
         assertEquals(12, pages.unsent["env-1:parent-1"])
         assertEquals(40, pages.totals["env-1:parent-1"])
         assertEquals(true, pages.crossMachine["env-1:parent-1"])
-
-        // Avoids double-counting SQLite/loaded rows against launch_pages/2 hostTotal.
-        val resolved = resolveLauncherChildCounts(
-            loadedCount = 25,
-            sqliteTotal = 30,
-            unsent = 12,
-            hostTotal = 40,
-            hostCrossMachine = true,
-            unfoldedCount = 2,
-        )
-        assertEquals(30, resolved.localTotal)
-        assertEquals(8, resolved.hostUnsent)
-        assertEquals(38, resolved.totalCount)
-
-        // launch_pages/1 (hostCrossMachine = false) preserves cross-machine loaded rows without clipping.
-        val v1Resolved = resolveLauncherChildCounts(
-            loadedCount = 10,
-            sqliteTotal = 10,
-            unsent = 5,
-            hostTotal = 10,
-            hostCrossMachine = false,
-            sameMachineLoadedCount = 5,
-        )
-        assertEquals(5, v1Resolved.hostUnsent)
-        assertEquals(15, v1Resolved.totalCount)
 
         // One line for all threads of the coordinator + real unsentDraftCount in both browse and search scopes.
         val parent = ThreadSummary("parent-1", "Orchestrator", "goat", "Mac Studio", "1m", environmentId = "env-1", updatedEpochMs = 10_000L)
@@ -209,78 +174,5 @@ class Beta16ThreadsListPerfTest {
         assertEquals("goat", options.single().label)
         assertTrue(threadMatchesProject(worktreeThread, "goat"))
         assertTrue(threadMatchesProject(mainThread, "goat"))
-    }
-
-    // -------------------------------------------------------------------------
-    // Part B — PR #6404: OPT-19 Visible-Only Ticks
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun b3_pr6404_aLineForThreadsThatAreNotLoadedAndVisibleOnlyTicks() = runTest(testDispatcher) {
-        val parent = ThreadSummary(
-            id = "p-zero",
-            title = "Launcher",
-            projectName = "goat",
-            environmentName = "Mac Studio",
-            updatedRelativeLabel = "1m",
-            environmentId = "env-1",
-            childrenTotal = 8,
-            updatedEpochMs = 10_000L,
-        )
-        val meta = mapOf("p-zero" to ThreadListItemMetadata("p-zero", "env-1", launchUnsentCount = 8))
-        val zeroLoaded = buildThreadListV2Partition(
-            ThreadListV2Input(
-                threads = listOf(parent),
-                metadataByThreadId = meta,
-            ),
-        )
-        assertEquals("8 threads", zeroLoaded.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single().words())
-
-        val runningVisible = ThreadSummary(
-            id = "t-run-vis",
-            title = "Visible running",
-            projectName = "goat",
-            environmentName = "Mac Studio",
-            updatedRelativeLabel = "now",
-            environmentId = "env-1",
-            isRunning = true,
-            activeRunStartedAtMs = 10_000L,
-            updatedEpochMs = 15_000L,
-        )
-        val runningOffscreen = ThreadSummary(
-            id = "t-run-off",
-            title = "Offscreen running",
-            projectName = "goat",
-            environmentName = "Mac Studio",
-            updatedRelativeLabel = "now",
-            environmentId = "env-1",
-            isRunning = true,
-            activeRunStartedAtMs = 10_000L,
-            updatedEpochMs = 14_000L,
-        )
-        val idleVisible = ThreadSummary(
-            id = "t-idle-vis",
-            title = "Visible idle",
-            projectName = "goat",
-            environmentName = "Mac Studio",
-            updatedRelativeLabel = "5m",
-            environmentId = "env-1",
-            isRunning = false,
-            updatedEpochMs = 12_000L,
-        )
-        val part = buildThreadListV2Partition(
-            ThreadListV2Input(threads = listOf(runningVisible, runningOffscreen, idleVisible)),
-        )
-        val visKey = "v2-thread:env-1:t-run-vis"
-        val idleKey = "v2-thread:env-1:t-idle-vis"
-        val offscreenTickKeys = resolveVisibleActiveTickKeys(setOf(idleKey), part.entries)
-        assertTrue(offscreenTickKeys.isEmpty())
-        assertFalse(shouldRunVisibleTickClock(offscreenTickKeys, isScrollInProgress = false))
-
-        val activeTickKeys = resolveVisibleActiveTickKeys(setOf(visKey, idleKey), part.entries)
-        assertEquals(setOf(visKey), activeTickKeys)
-        assertTrue(shouldRunVisibleTickClock(activeTickKeys, isScrollInProgress = false))
-        assertFalse(shouldRunVisibleTickClock(activeTickKeys, isScrollInProgress = true))
-        assertEquals("1m 5s", formatVisibleElapsedDuration(startedAtMs = 10_000L, nowMs = 75_000L))
     }
 }

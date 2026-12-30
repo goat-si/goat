@@ -17,7 +17,6 @@ import type { ServerProviderEntry } from "./wire.ts";
 
 type Translate = ReturnType<typeof useWebT>;
 
-/** The tooltip of a model that can't be picked yet. */
 export function setupFirstLabel(t: Translate, need: NeedsYou | null, name: string, machine: string | null): string {
   if (machine === null) return t("providers.modelChip.needsYouFirst", { name });
   return t(need === "sign-in" ? "providers.modelChip.signInFirstOn" : "providers.modelChip.setUpFirstOn", { name, machine });
@@ -30,7 +29,6 @@ function setupSentence(t: Translate, need: NeedsYou, name: string, message: stri
   return machine ? t("providers.modelChip.setupRepairOn", { name, machine }) : t("providers.modelChip.setupRepair", { name });
 }
 
-/** Why Settings can't open the machine now, or null when it can. */
 function blockedSentence(t: Translate, setup: MachineSetup, need: NeedsYou, name: string): string | null {
   const machine = setup.name;
   if (machine === null) return t("providers.modelChip.remoteSetup");

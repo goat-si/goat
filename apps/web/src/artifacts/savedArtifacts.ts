@@ -1,7 +1,5 @@
-// GOAT 2 (ART-UX, owner 2026-12-08): what the person saved with "Save as artifact" from a live visual or an html.render
-// page, per thread and source (the visual's id, the page's attachment id), so a chip under that visual or page opens
-// the saved artifact in the side panel, as an agent's artifact.create gets a chip under its turn. A UI save writes no
-// tool row into the thread, so this browser keeps the link (localStorage, at most MAX entries, newest kept).
+// UI saves leave no tool row, so this browser keeps the newest links by thread and source in localStorage.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 
@@ -61,12 +59,8 @@ export function rememberSavedArtifact(threadId: string, sourceKey: string, saved
   for (const listener of listeners) listener();
 }
 
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+const subscribe = subscribeToSet(listeners);
 
-/** The artifact saved from this source in this thread, if any. */
 export function useSavedArtifact(threadId: string | null, sourceKey: string | null): SavedArtifact | null {
   return useSyncExternalStore(
     subscribe,

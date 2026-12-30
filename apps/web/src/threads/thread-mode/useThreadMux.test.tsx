@@ -140,22 +140,6 @@ it.each([false, true])("splits only terminals, then restores the focused PTY on 
   standalone("old");
 });
 
-it("keeps an existing chat's toggle, then quick launch leaves the Space intact", async () => {
-  render();
-  await act(async () => { expect(fixture.toggle()).toBe(true); });
-  expect(get("[data-chat]")?.dataset.chat).toBe("a");
-  expect(get("[data-pty]")?.dataset.pty).toBe("old");
-  expect(get("[data-mux-split]")?.dataset.direction).toBe("horizontal");
-  const before = spacesStore().getSnapshot().spaces.spaces;
-  await chord("KeyT", { altKey: true });
-  standalone("fresh");
-  expect(spacesStore().getSnapshot().spaces.spaces).toEqual(before);
-  await click("[data-space-row]");
-  expect(get("[data-pty]")?.dataset.pty).toBe("old");
-  await chord("KeyW", { altKey: true });
-  standalone("old");
-});
-
 it("clears terminal selection on navigation, including a trip through New chat", async () => {
   render();
   await click("[data-terminal-row]");

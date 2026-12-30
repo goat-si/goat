@@ -37,10 +37,8 @@ pub enum ClaimGateFailure {
     },
 }
 
-/// Strips leading bullet/date tags, an optional leading supersession marker (`Superseded:`,
-/// `Replaced:`, `Archived:`), and an optional trailing supersession/provenance parenthetical
-/// (e.g. `(superseded 2026-12-12, thread:t1)` or `(2026-12-12, thread:t1).`) so agentic edits
-/// with provenance metadata satisfy exact claim preservation without weakening silent-drop detection.
+/// Ignore bullet dates and supersession or provenance wrappers when comparing claim text so
+/// metadata alone cannot cause a false drop.
 pub(super) fn strip_bullet_metadata(line: &str) -> &str {
     strip_history_claim_wrappers(line)
 }
@@ -85,17 +83,10 @@ fn strip_history_claim_wrappers(line: &str) -> &str {
     body
 }
 
-/// Checks whether a prior topic-page `## Current` bullet is losslessly preserved inside a single
-/// surviving `## Current` bullet (or split cleanly across surviving bullets) via provenance
-/// enrichment, duplicate collapse, or lossless synthesis.
-///
-/// Enforces all 5 semantic invariants:
-/// 1. Identical negative polarity (`detect_negative_polarity`).
-/// 2. Full subset preservation of numeric literals, comparison/logical operators, exact-case paths,
-///    exact-case URLs, and backticked inline-code spans.
-/// 3. At least 80% substantive-token coverage of the old claim.
-/// 4. Every independent clause (`;` or `. `) with >= 2 substantive tokens retains >= 75% token
-///    coverage across surviving `## Current` bullets.
+/// Accept equivalent claims directly. Otherwise require one survivor with matching polarity,
+/// all numbers and operators, case-sensitive paths, URLs and code spans, and 80%
+/// substantive-token coverage. Across survivors retain 75% coverage for each clause with at
+/// least two substantive tokens.
 pub(super) fn is_lossless_topic_synthesis(old_text: &str, new_claims: &[TopicClaim]) -> bool {
     let old_core = strip_bullet_metadata(old_text);
     if old_core.is_empty() {
@@ -184,13 +175,8 @@ pub(super) fn is_lossless_topic_synthesis(old_text: &str, new_claims: &[TopicCla
     false
 }
 
-/// Validates a proposed topic or L1 file mutation against all Memory v2 safety gates:
-/// 1. Secret & PII scan (zero credentials or PII).
-/// 2. Byte shrink-gate (>50% drop on >4 KiB file, unless verified archived demotion on L1).
-/// 3. **Zero `## History` deletions** (Invariant #3).
-/// 4. **Zero silent `## Current` drops** (every prior `## Current` claim stays in `Current`,
-///    moves to `History`, or matches a forget tombstone).
-/// 5. **Bounded L1 character & byte caps** (`USER.md <= 2,000` chars, `MEMORY.md <= 2,500` chars).
+/// Validate a topic or L1 edit for secrets, PII, L1 budgets and pinned content. See
+/// [`validate_claim_level_diff_gate_with_cleanup`] for the shared checks.
 pub fn validate_claim_level_diff_gate(
     path: &str,
     base_content: &str,
@@ -234,19 +220,12 @@ pub fn validate_claim_level_diff_gate_with_archive(
     )
 }
 
-/// Full claim-level diff gate enforcing true safety invariants while enabling fearless pruning
-/// and aggressive semantic compaction:
-/// 1. Secret & PII scan (zero credentials or PII).
-/// 2. Bounded L1 character & byte caps (`USER.md <= 2,000` chars, `MEMORY.md <= 2,500` chars).
-/// 3. Atomic pin preservation across L1, L2 `## Current`, and `## History` (every non-tombstoned
-///    pinned bullet or non-bullet line carrying `<!-- dream:pin -->`, `<!-- mem:... pinned -->`,
-///    `[pinned]`, `[core]`, `pinned:`, `core preference`, `core:true`, or `provenance:core` MUST
-///    survive with its pin intact, preserving multiset counts).
+/// Reject secrets and PII. Cap L1 at 8 KiB per file and 2,000 characters for `USER.md` or 2,500
+/// for `MEMORY.md`. Preserve every non-tombstoned pin across L1, Current and History, including
+/// duplicate counts and non-bullet lines.
 ///
-/// Non-pinned obsolete bullets, completed one-off tasks, verbose prose, duplicates, and heavy
-/// lossy compression (e.g. 16 KB -> 2 KB) are explicitly allowed; `.history/` pins pre-images
-/// within the 16 MiB history retention window and `.archive/<path>` durably preserves rotated or
-/// trimmed `## History` entries under the store lock.
+/// Unpinned content may be compacted aggressively. The store keeps pre-images within the 16 MiB
+/// history budget and archives rotated History under `.archive/<path>` while locked.
 pub fn validate_claim_level_diff_gate_with_cleanup(
     path: &str,
     base_content: &str,

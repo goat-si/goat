@@ -9,7 +9,6 @@ import { threadKey } from "../host/threadIdentity.ts";
 
 export const THREAD_POPOUT_OUTBOX_PREFIX = "goat2.outbox.v1:popout:";
 
-/** The stored outbox of the popout showing this thread. */
 function outboxPrefix(scope?: string | null) {
   return scope ? `goat2.outbox.v2.${scope}:popout:` : THREAD_POPOUT_OUTBOX_PREFIX;
 }

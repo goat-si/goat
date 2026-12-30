@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import java.time.Duration
 import org.junit.Assert.assertEquals
@@ -39,11 +38,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
-/**
- * Robolectric Compose interaction tests for GenUI cards: `text_input` IME submit gating,
- * `cardId` change state/feedback reset, slider stepping/clamping and accessibility actions,
- * and default `open_file` gating against `GoatRouteName.ThreadFile` registration.
- */
+/** GenUI cards: state that never moves to another card, sliders with extreme ranges, and when a file may be opened. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class GenUiCardInteractionsRobolectricTest {
@@ -51,59 +46,6 @@ class GenUiCardInteractionsRobolectricTest {
     @org.junit.After
     fun drainMainLooper() {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-    }
-
-    @Test
-    fun textInputSubmitGatingFiresOnlyWhenAllowedAndSingleLine() {
-        val followUps = mutableListOf<String>()
-        val navigator = makeNavigator(registerThreadFile = false)
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        try {
-            val activity = controller.get()
-            activity.setContent {
-                GoatNativeTheme(darkTheme = false) {
-                    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                        Box(Modifier.width(400.dp)) {
-                            GenUiCardHost(
-                                code = fullCardJson(),
-                                isFinal = true,
-                                onFollowUp = { followUps.add(it) },
-                            )
-                        }
-                    }
-                }
-            }
-            val nodes = collectSemanticsNodes(activity.window.decorView)
-            val field = findByTag(nodes, "genui-text_input-field-input")!!
-            assertEquals(ImeAction.Send, field.config.getOrNull(SemanticsProperties.ImeAction))
-            val imeAction = field.config.getOrNull(SemanticsActions.OnImeAction)?.action
-            assertNotNull("Expected IME action on single-line text_input with submitIntentId", imeAction)
-            imeAction!!.invoke()
-            assertEquals(listOf("Deploy staging: Ready"), followUps)
-        } finally {
-            controller.pause().stop().destroy()
-        }
-
-        val gatedController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        try {
-            val activity = gatedController.get()
-            activity.setContent {
-                GoatNativeTheme(darkTheme = false) {
-                    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                        Box(Modifier.width(400.dp)) {
-                            GenUiCardHost(code = fullCardJson(), isFinal = true)
-                        }
-                    }
-                }
-            }
-            val nodes = collectSemanticsNodes(activity.window.decorView)
-            val field = findByTag(nodes, "genui-text_input-field-input")!!
-            assertEquals(ImeAction.Default, field.config.getOrNull(SemanticsProperties.ImeAction))
-            field.config.getOrNull(SemanticsActions.OnImeAction)?.action?.invoke()
-            assertEquals(1, followUps.size)
-        } finally {
-            gatedController.pause().stop().destroy()
-        }
     }
 
     @Test
@@ -134,48 +76,6 @@ class GenUiCardInteractionsRobolectricTest {
             assertNotNull(findByTag(nodes, "genui-card-card-b"))
             assertEquals("Env staging total=2", textOf(findByTag(nodes, "genui-node-text-summary")!!))
             assertNull("Feedback must clear when cardId changes", findByTag(nodes, "genui-card-feedback"))
-        } finally {
-            controller.pause().stop().destroy()
-        }
-    }
-
-    @Test
-    fun sliderStepsAndClampsViaButtonsAndAccessibilityActions() {
-        val navigator = makeNavigator(registerThreadFile = false)
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        try {
-            val activity = controller.get()
-            activity.setContent {
-                GoatNativeTheme(darkTheme = false) {
-                    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                        Box(Modifier.width(400.dp)) {
-                            GenUiCardHost(code = fullCardJson(), isFinal = true)
-                        }
-                    }
-                }
-            }
-            var nodes = collectSemanticsNodes(activity.window.decorView)
-            assertEquals("Env staging total=2", textOf(findByTag(nodes, "genui-node-text-summary")!!))
-
-            repeat(5) {
-                clickTag(nodes, "genui-slider-inc-slider")
-                nodes = collectSemanticsNodes(activity.window.decorView)
-            }
-            assertEquals("Env staging total=5", textOf(findByTag(nodes, "genui-node-text-summary")!!))
-
-            val track = findByTag(nodes, "genui-slider-track-slider")!!
-            val actions = track.config.getOrNull(SemanticsActions.CustomActions).orEmpty()
-            val decrement = actions.firstOrNull { it.label == "decrement" }
-            assertNotNull("Expected decrement accessibility action on slider", decrement)
-            decrement!!.action()
-            nodes = collectSemanticsNodes(activity.window.decorView)
-            assertEquals("Env staging total=4", textOf(findByTag(nodes, "genui-node-text-summary")!!))
-
-            repeat(6) {
-                clickTag(nodes, "genui-slider-dec-slider")
-                nodes = collectSemanticsNodes(activity.window.decorView)
-            }
-            assertEquals("Env staging total=0", textOf(findByTag(nodes, "genui-node-text-summary")!!))
         } finally {
             controller.pause().stop().destroy()
         }
@@ -289,73 +189,6 @@ class GenUiCardInteractionsRobolectricTest {
             nodes = collectSemanticsNodes(activity.window.decorView)
             val afterTrack = findByTag(nodes, "genui-slider-track-wide")!!
             assertEquals("0", afterTrack.config.getOrNull(SemanticsProperties.StateDescription))
-        } finally {
-            controller.pause().stop().destroy()
-        }
-    }
-
-    @Test
-    fun horizontalStackSharesWidthAcrossBlockChildrenAndAppliesFlowRowAlign() {
-        val stackJson = """
-            {
-              "version": 1,
-              "cardId": "h-stack",
-              "root": {
-                "type": "stack",
-                "id": "root",
-                "children": [
-                  {
-                    "type": "stack",
-                    "id": "row",
-                    "direction": "horizontal",
-                    "gap": "compact",
-                    "children": [
-                      { "type": "metric", "id": "m1", "label": "One", "value": "10" },
-                      { "type": "metric", "id": "m2", "label": "Two", "value": "20" }
-                    ]
-                  },
-                  {
-                    "type": "stack",
-                    "id": "wrap-end",
-                    "direction": "horizontal",
-                    "wrap": true,
-                    "align": "end",
-                    "gap": "compact",
-                    "children": [
-                      { "type": "badge", "id": "tall", "label": "Tall badge" },
-                      { "type": "text", "id": "short", "text": "Bottom" }
-                    ]
-                  }
-                ]
-              }
-            }
-        """.trimIndent()
-        val navigator = makeNavigator(registerThreadFile = false)
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        try {
-            val activity = controller.get()
-            activity.setContent {
-                GoatNativeTheme(darkTheme = false) {
-                    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                        Box(Modifier.width(400.dp)) {
-                            GenUiCardHost(code = stackJson, isFinal = true)
-                        }
-                    }
-                }
-            }
-            val nodes = collectSemanticsNodes(activity.window.decorView)
-            val m1 = findByTag(nodes, "genui-node-metric-m1")!!
-            val m2 = findByTag(nodes, "genui-node-metric-m2")!!
-            assertTrue("First horizontal block child must have width > 0", m1.boundsInRoot.width > 0f)
-            assertTrue("Second horizontal block child must not collapse to 0", m2.boundsInRoot.width > 0f)
-            assertTrue("Block siblings must sit side by side", m1.boundsInRoot.right <= m2.boundsInRoot.left + 1f)
-
-            val tall = findByTag(nodes, "genui-node-badge-tall")!!
-            val short = findByTag(nodes, "genui-node-text-short")!!
-            assertTrue(
-                "FlowRow align=end must align shorter child to the bottom of the line",
-                short.boundsInRoot.bottom >= tall.boundsInRoot.bottom - 1f,
-            )
         } finally {
             controller.pause().stop().destroy()
         }

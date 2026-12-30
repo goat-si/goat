@@ -7,7 +7,6 @@ import { useSyncExternalStore } from "react";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
-/** The scoped key of a page's launcher row. */
 export const heldRowKey = (page: Pick<ProjectPageState, "nodeId" | "parentThreadId">) =>
   scopedThreadKey(scopeThreadRef((page.nodeId ?? GOAT2_ENVIRONMENT_ID) as never, page.parentThreadId as never));
 

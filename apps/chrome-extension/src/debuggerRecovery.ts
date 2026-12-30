@@ -8,6 +8,7 @@ import {
   type AttachedTabRuntime,
   type DebuggerChromeApi,
   type OrphanCandidate,
+  newAttachedTabRuntime,
 } from "./debuggerPolicy.ts";
 import {
   FOREIGN_IFRAME_RETRY_BACKOFF_MS,
@@ -228,16 +229,7 @@ export async function reconcileOrphanAttachmentsHelper(
 
   const registerAdoptedRuntime = async (tabId: number): Promise<boolean> => {
     if (ctx.attachedTabs.has(tabId)) return false;
-    const runtime: AttachedTabRuntime = {
-      tabId,
-      childSessions: new Map(),
-      isolatedWorlds: new Map(),
-      pendingDialogs: [],
-      idleTimer: null,
-      pinned: false,
-      mainFrameId: null,
-      hostEnabledNetwork: false,
-    };
+    const runtime: AttachedTabRuntime = newAttachedTabRuntime(tabId);
     const epoch = ctx.bumpTabEpoch(tabId);
     ctx.attachedTabs.set(tabId, runtime);
     ctx.setTabState(tabId, "attached");

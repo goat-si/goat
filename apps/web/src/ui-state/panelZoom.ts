@@ -40,13 +40,11 @@ function zoomTargetOf(element: Element | null): PanelZoomTarget | null {
 export interface PanelZoomOptions {
   /** This window can zoom a Browser tab's page (the desktop's preview bridge). */
   readonly browserZoom: boolean;
-  /** The person bound this chord to a command of their own. */
   readonly claimedByKeybinding: (event: KeyboardEvent) => boolean;
   /** The desktop's View menu asks before it zooms the window (goat2Desktop.onZoomRequest). */
   readonly onZoomRequest?: ((handler: (direction: ZoomDirection) => boolean) => () => void) | undefined;
 }
 
-/** Routes the zoom chords for this window's life. Returns the cleanup. */
 export function installPanelZoom(options: PanelZoomOptions): () => void {
   // Where the person last pressed or focused: it decides while focus is on nothing (a press on plain content).
   let last: Element | null = null;

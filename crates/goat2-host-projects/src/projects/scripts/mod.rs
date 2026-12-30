@@ -21,8 +21,7 @@
 //! `on_thread_settled`, `on_run_completed`) stays there at `goat2_host_core::projects::scripts`.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -334,17 +334,6 @@ impl Inner {
         version: Option<&str>,
         allow_pre_compaction: bool,
     ) -> Result<(), SpawnAttemptError> {
-        // Project-relative launch files (`--settings ../settings.json`, MCP trust and tool-search
-        // config) keep the project cwd as their base. Only the child process working directory moves
-        // to the junction: resolving those files through the alias would make `..` the links folder.
-        let req = LaunchRequest {
-            cwd: &self.cwd,
-            model,
-            permission_mode,
-            identity,
-            mcp_url: Some(&self.mcp_url),
-            subagents,
-        };
         // `#49350` parity: tag each spawned Claude CLI with a unique marker so detached
         // background jobs (`nohup`/`setsid`) are still swept if the CLI exits or stops. With a process
         // registry the launch is recorded before the CLI starts (#5694: the host's reaper or the next host
@@ -356,14 +345,39 @@ impl Inner {
             }
             None => None,
         };
-        let (mut launch, folds, effective_mode) = if self.bot_api_confined {
-            crate::launch::build_bot_api_confined_launch(selected, &req)
-                .map_err(SpawnAttemptError::Fatal)?
-        } else if let Some(allowed_tools) = &self.strict_mcp_only_tools {
-            crate::launch::build_strict_mcp_launch(selected, &req, allowed_tools)
-                .map_err(SpawnAttemptError::Fatal)?
-        } else {
-            build_launch(selected, &req).map_err(SpawnAttemptError::Fatal)?
+        // Project-relative launch files (`--settings ../settings.json`, MCP trust and tool-search
+        // config) keep the project cwd as their base. Only the child process working directory moves
+        // to the junction: resolving those files through the alias would make `..` the links folder.
+        // Build launch args on a blocking worker because `project_mcp::gate_for_launch` may invoke
+        // synchronous `git ls-files` with a bounded wait loop; never stall Tokio async workers.
+        let (mut launch, folds, effective_mode) = {
+            let selected_owned = selected.clone();
+            let cwd_owned = self.cwd.clone();
+            let model_owned = model.clone();
+            let identity_owned = identity.clone();
+            let mcp_url_owned = self.mcp_url.clone();
+            let bot_api_confined = self.bot_api_confined;
+            let strict_tools = self.strict_mcp_only_tools.clone();
+            tokio::task::spawn_blocking(move || {
+                let req = LaunchRequest {
+                    cwd: &cwd_owned,
+                    model: &model_owned,
+                    permission_mode,
+                    identity: &identity_owned,
+                    mcp_url: Some(&mcp_url_owned),
+                    subagents,
+                };
+                if bot_api_confined {
+                    crate::launch::build_bot_api_confined_launch(&selected_owned, &req)
+                } else if let Some(allowed_tools) = &strict_tools {
+                    crate::launch::build_strict_mcp_launch(&selected_owned, &req, allowed_tools)
+                } else {
+                    build_launch(&selected_owned, &req)
+                }
+            })
+            .await
+            .map_err(|e| SpawnAttemptError::Fatal(format!("launch build task failed: {e}")))?
+            .map_err(SpawnAttemptError::Fatal)?
         };
         let injected_pre_compaction = allow_pre_compaction
             && !self.bot_api_confined

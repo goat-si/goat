@@ -15,6 +15,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.b64UrlEncode
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.models.InboxBucket
@@ -22,7 +23,6 @@ import si.goat.mobile.core.models.InboxItemKind
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.ffi.NativeActivityItemRecord
-import si.goat.mobile.core.transport.PairingLinkParser
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPairingHttpResponse
 import si.goat.mobile.features.threads.ThreadMessageKind
@@ -97,7 +97,7 @@ class M3IntAndroidRound4FixesTest {
         out.write(byteArrayOf(100, 64, 1, 9))
         out.write((47021 ushr 8) and 0xFF)
         out.write(47021 and 0xFF)
-        return PairingLinkParser.encodeBase64Url(out.toByteArray())
+        return b64UrlEncode(out.toByteArray())
     }
 
     @Test

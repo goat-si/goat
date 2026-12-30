@@ -15,7 +15,6 @@ function responseContentSize(response: Response): number | undefined {
   return undefined;
 }
 
-/** The next part, or a rejection when nothing arrives for `stallMs`. */
 async function beforeStall<T>(part: Promise<T>, stallMs: number | undefined): Promise<T> {
   if (stallMs === undefined) return part;
   let timer: ReturnType<typeof setTimeout> | undefined;

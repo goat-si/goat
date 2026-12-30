@@ -111,7 +111,6 @@ function timelineRowIsWorkLog(row: MessagesTimelineRow | undefined): boolean {
 const WORKTREE_SETUP_ROW_ID = "worktree-setup-row";
 const CLOUD_RUN_ROW_ID = "cloud-run-row";
 
-/** Places the worktree setup row and reports whether setup owns the working row's slot. */
 export function insertWorktreeSetupRow(
   nextRows: MessagesTimelineRow[],
   worktreeSetup: WorktreeSetupSnapshot | null | undefined,
@@ -190,7 +189,6 @@ export function joinRunAssistantCopyTexts(nextRows: MessagesTimelineRow[]): void
   }
 }
 
-/** Marks the rows that show a run's memory work and the work-log rows that continue below. */
 export function markMemoryAndWorkLogRows(result: MessagesTimelineRow[]): MessagesTimelineRow[] {
   const userByRun = new Map<RunId, Extract<MessagesTimelineRow, { kind: "message" }>>();
   for (const row of result) {
@@ -218,12 +216,8 @@ export function markMemoryAndWorkLogRows(result: MessagesTimelineRow[]): Message
   );
 }
 
-/**
- * Shows a cloud run as one card. Its generic failure row, workspace preparation row and
- * failed result message repeat what the card says, so they are dropped. Rows are
- * filtered after folding so fold anchors and failed-run detection keep their inputs,
- * and the card takes the failed message's place in the timeline.
- */
+/** Fold before removing duplicate cloud rows so anchors and failure detection still see them.
+ * Put the card where the failed message was. */
 export function placeCloudRunCard(
   rows: MessagesTimelineRow[],
   card: CloudRunCard | null,

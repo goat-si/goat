@@ -1,8 +1,6 @@
-//! Port of v1 apps/server/src/screenCode/DesktopObserveDepth.ts @ 916b5ccc1b2: a large app window
-//! read in parts the model chooses: a shallow map to a given depth, and one element's subtree from
-//! the same read. Both work on the driver's raw tree text, the only place that still holds every
-//! node and its nesting before display folds text rows together. Maps and sets keep JavaScript's
-//! insertion order (Vecs). Proven against v1 by golden_tests.rs.
+//! Depth and subtree reads from v1 apps/server/src/screenCode/DesktopObserveDepth.ts @
+//! 916b5ccc1b2. Preserve JS insertion order and use raw nesting before display folding
+//! (golden_tests.rs).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -255,9 +253,7 @@ fn format_structured_line(entry: &Map<String, Value>, level: usize) -> String {
     )
 }
 
-/// Computes each structured element's nesting depth from `parent_index`/`parent` or `depth`
-/// metadata. Returns `None` when element numbers repeat, a parent cycle exists, or no usable
-/// nesting metadata is present (`DF-304`).
+/// Reject duplicate numbers, parent cycles and missing nesting metadata.
 fn structured_levels(elements: &[Map<String, Value>]) -> Option<Vec<usize>> {
     if elements.is_empty() {
         return None;
@@ -325,14 +321,12 @@ fn structured_levels(elements: &[Map<String, Value>]) -> Option<Vec<usize>> {
     Some(levels)
 }
 
-/// Whether `elements[]` carries consistent `depth`/`parent` metadata suitable for multiline-safe
-/// structured slicing (`DF-304`).
+/// Whether structured nesting supports safe multiline slicing.
 pub fn can_slice_structured(elements: &[Map<String, Value>]) -> bool {
     structured_levels(elements).is_some()
 }
 
-/// Slices structured `elements[]` to `depth` below root, escaping multiline values safely so
-/// windows whose text spans lines still support `observe({ depth })` (`DF-304`).
+/// Limit structured rows by depth and escape embedded line breaks.
 pub fn structured_tree_to_depth(
     elements: &[Map<String, Value>],
     depth: usize,
@@ -393,8 +387,7 @@ pub fn structured_tree_to_depth(
     })
 }
 
-/// Slices one element's subtree (with its ancestor chain as context) directly from structured
-/// `elements[]` `depth`/`parent` metadata, escaping multiline text safely (`DF-304`).
+/// Extract a structured subtree with ancestor context and escaped line breaks.
 pub fn structured_tree_within(
     elements: &[Map<String, Value>],
     index: usize,

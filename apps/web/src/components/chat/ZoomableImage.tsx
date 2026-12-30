@@ -1,10 +1,4 @@
 import { useLatestRef, useStableCallback } from "../../lib/useLatest";
-// Seam (goat2_chat_media_parity S1): lifted and adapted from GOAT 1
-// apps/web/src/components/chat/ZoomableImage.tsx @98ff572b9c2.
-// Provides 1x-8x cursor-anchored click zoom, Ctrl+wheel / trackpad pinch zoom,
-// two-finger touch pinch zoom, drag-to-pan, keyboard shortcuts (+/-/0/Enter/Space/Arrows),
-// SVG unbounded vector zoom, and imperative zoom controls for the lightbox toolbar.
-// Listed in docs/PROVENANCE.md.
 import { useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref } from "react";
 import { flushSync } from "react-dom";
 

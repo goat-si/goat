@@ -3,8 +3,7 @@
 use super::*;
 
 impl CuaAppEngine {
-    /// `DF-704` Step 1: attempts to revive a dead session label on an existing live driver
-    /// transport by re-issuing `start_session` followed by cursor settings sync.
+    /// Reissue `start_session` on the live transport, then sync the cursor.
     pub(super) async fn revive_session_on_driver(
         &self,
         driver: &CuaDriver,
@@ -41,8 +40,7 @@ impl CuaAppEngine {
         true
     }
 
-    /// `DF-704` Step 2: after in-place revival fails, recycles the cached driver ONLY when no
-    /// other thread has an in-flight call (drain guard); otherwise defers recycle until drained.
+    /// After failed revival, defer recycling until other threads' calls drain.
     pub(super) async fn apply_unrevived_session_dead_locked(
         &self,
         inner: &mut Inner,
@@ -76,11 +74,8 @@ impl CuaAppEngine {
         }
     }
 
-    /// `DF-704` Steps 1–4 unified dead-session recovery:
-    /// - Step 3: returns `NotSessionDead` immediately for any non-dead code (strictly excluding
-    ///   protocol errors `session_required` / `transport_lease_required` and `session_revoked`).
-    /// - Step 1: re-issues `start_session` on the existing transport with `goat-host-<generation>`.
-    /// - Step 2: only recycles the cached driver if revival fails AND no other thread is in flight.
+    /// Revive `goat-host-<generation>` in place before considering a drained recycle. Never
+    /// recover `session_required`, `transport_lease_required` or `session_revoked`.
     pub(super) async fn recover_dead_session_locked(
         &self,
         inner: &mut Inner,
@@ -121,9 +116,8 @@ impl CuaAppEngine {
             .await
     }
 
-    /// The running driver, restarted when the apps it must admit changed or when `timeout_suspect`
-    /// / deferred `DF-704` dead-session recycle is armed. Passes `current_thread` so recycle
-    /// honors the per-thread drain guard.
+    /// Restart for manifest changes, suspect timeouts or deferred recycling. Pass the current
+    /// thread to the drain guard.
     pub(super) async fn driver_for_thread<'a>(
         &self,
         inner: &'a mut Inner,
@@ -409,17 +403,19 @@ impl CuaAppEngine {
         let embedded_callbacks_for_driver =
             (transport == DriverTransport::EmbeddedDaemon).then(|| self.build_driver_callbacks());
         self.startup_phase.set(DriverStartupPhase::Spawn);
-        let start = CuaDriver::start_with_transport_phase_and_flags(
-            &launch,
-            transport,
-            &manifest,
-            callbacks,
-            &mask_env,
-            Some(&self.startup_phase),
-            mcp_flags,
-        );
+        let start = on_heap(|| {
+            CuaDriver::start_with_transport_phase_and_flags(
+                &launch,
+                transport,
+                &manifest,
+                callbacks,
+                &mask_env,
+                Some(&self.startup_phase),
+                mcp_flags,
+            )
+        });
         #[cfg(target_os = "linux")]
-        let start = Box::pin(self.start_on_linux_desktop(Box::pin(start)));
+        let start = Box::pin(self.start_on_linux_desktop(start));
         let started = self
             .start_within_deadline(deadline, start)
             .await
@@ -480,10 +476,8 @@ impl CuaAppEngine {
         let session = host_cursor_session_for_generation(inner.generation);
         self.cursor_emitter.lock().await.on_reconnect();
         self.startup_phase.set(DriverStartupPhase::SessionInit);
-        // Initialize the host cursor session (`start_session`) before any cursor is drawn, then
-        // apply typed cursor settings. Record `(generation, desired_cursor)` once the sync
-        // completes on a live transport so older drivers lacking an optional cursor tool do not
-        // repeat setup calls on every subsequent app call.
+        // Start the session before drawing, then sync cursor settings. Cache only after live
+        // sync so older drivers missing an optional tool avoid repeated setup.
         let sync_deadline = (tokio::time::Instant::now() + Duration::from_secs(3)).min(deadline);
         let start_out =
             start_driver_cursor_session_for(&driver, &desired_cursor, &session, sync_deadline)

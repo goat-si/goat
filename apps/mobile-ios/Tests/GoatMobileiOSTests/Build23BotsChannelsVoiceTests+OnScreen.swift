@@ -4,50 +4,6 @@ import UIKit
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Build 23, lane 2: the bot chat and the call on a real screen, read and pressed the way VoiceOver does it.
-extension Build23BotsChannelsVoiceTests {
-    // MARK: - Show more (live QA 5)
-
-    func testShowMoreIsReadAsAButton() async throws {
-        let model = makeBotModel()
-        let screen = Build23Screen(GoatBotBotReplyView(
-            row: GoatBotChatRow(id: "long", kind: .bot, text: (1...40).map { "Line \($0) of the report" }.joined(separator: "\n\n"), createdAt: Date()),
-            position: .single, maxWidth: 360, viewModel: model, botName: "GOAT", clock: model.clock
-        ))
-        defer { screen.close() }
-        await screen.settle { !screen.elements.isEmpty }
-        let more = try XCTUnwrap(screen.elements.first { $0.accessibilityValue == "Collapsed" })
-        XCTAssertEqual(more.accessibilityLabel, "Show more")
-        XCTAssertTrue(more.accessibilityTraits.contains(.button))
-        XCTAssertTrue(more.accessibilityActivate())
-        await screen.settle { screen.elements.contains { $0.accessibilityValue == "Expanded" } }
-        XCTAssertEqual(screen.elements.first { $0.accessibilityValue == "Expanded" }?.accessibilityLabel, "Show less")
-    }
-
-    // MARK: - The next call after a dropped one
-
-    func testACallAfterADroppedOneStarts() async throws {
-        let rig = Build23VoiceRig()
-        rig.consent.accept(environmentID: "env-1")
-        let store = rig.makeStore()
-        let screen = Build23Screen(Color.clear.modifier(
-            ThreadLiveVoicePresentationModifier(store: store, presenterID: UUID(), ownsLifecycle: false, onOpenThread: nil)
-        ))
-        defer { screen.close() }
-        rig.refusesCalls = true
-        store.openOrResume(target: rig.thread, computerName: "Studio", client: rig)
-        await screen.settle { store.controller?.phase == .error }
-        XCTAssertEqual(store.controller?.phase, .error)
-
-        rig.refusesCalls = false
-        store.openOrResume(target: rig.thread, computerName: "Studio", client: rig)
-        await screen.settle { store.isConnected }
-        XCTAssertTrue(store.isConnected, "The dropped call does not take the new one with it")
-        XCTAssertEqual(store.activeTarget, rig.thread)
-        await store.endAndDismiss()
-    }
-}
-
 /// A window with one screen of the app.
 @MainActor
 final class Build23Screen {

@@ -31,7 +31,8 @@ extension LiveGoatCoreClient {
         let workspaceAvailable = (meta?.workspaceRoot ?? summary.projectWorkspaceRoot) != nil
         let sideChatRole: ThreadSideChatRole
         if let parentID = meta?.sideChatOfThreadID ?? summary.sideChatOfThreadID {
-            sideChatRole = .sideChat(hasParent: !parentID.isEmpty, canArchive: true, subtitle: nil)
+            let canOperateEnv = frames.botSettings.snapshot(for: logicalEnvID).canOperate(connected: true)
+            sideChatRole = .sideChat(hasParent: !parentID.isEmpty, canArchive: !isRemote && canOperateEnv, subtitle: nil)
         } else {
             sideChatRole = .mainThread(canOpen: false)
         }
@@ -237,10 +238,7 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
 
-        let preparedContext = ComposerContextSerializer.prepareForSend(
-            text: trimmed,
-            currentEnvironmentID: target.threadEnvironmentID
-        )
+        let preparedContext = try ComposerContextWire.prepare(trimmed, target: target.threadEnvironmentID)
         // A thread that collects follow-ups keeps collecting, unless the person picked Steer or Queue (RN followUpMode.ts).
         let collects = dispatchMode == .auto && threadTurnControl(threadID: threadID, machineID: nil)?.followUpMode == .collect
         var payload: [String: Any] = [
@@ -251,8 +249,8 @@ extension LiveGoatCoreClient {
         if let machine = target.remoteMachineWire {
             payload["machine"] = machine
         }
-        if !preparedContext.wireContextRecords.isEmpty {
-            payload["contextRecords"] = preparedContext.wireContextRecords
+        if !preparedContext.contextRecords.isEmpty {
+            payload["contextRecords"] = preparedContext.contextRecords
         }
         if !uploadedWire.isEmpty {
             payload["attachments"] = uploadedWire

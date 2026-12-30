@@ -137,7 +137,6 @@ export interface ThreadForkMenuState {
   readonly needsServerUpdate: boolean;
 }
 
-/** The fork entry alone, for menus that do not use buildThreadActionMenuItems. */
 export function buildForkMenuItems(
   fork: ThreadForkMenuState | null | undefined,
   canOperate = true,

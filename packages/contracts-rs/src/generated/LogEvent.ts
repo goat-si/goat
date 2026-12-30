@@ -17,6 +17,7 @@ import type { RequestResolved } from "./RequestResolved.ts";
 import type { RunAccepted } from "./RunAccepted.ts";
 import type { RunFinished } from "./RunFinished.ts";
 import type { RunStarted } from "./RunStarted.ts";
+import type { SecretScrubbed } from "./SecretScrubbed.ts";
 import type { SessionCleared } from "./SessionCleared.ts";
 import type { ThreadChanged } from "./ThreadChanged.ts";
 import type { ThreadCreated } from "./ThreadCreated.ts";
@@ -25,4 +26,4 @@ import type { UserNotified } from "./UserNotified.ts";
 /**
  * The log events.
  */
-export type LogEvent = { "type": "goal.updated" } & GoalUpdated | { "type": "thread.created" } & ThreadCreated | { "type": "thread.changed" } & ThreadChanged | { "type": "input.accepted" } & InputAccepted | { "type": "input.changed" } & InputChanged | { "type": "input.delivered" } & InputDelivered | { "type": "input.steering" } & InputSteering | { "type": "input.steer_read" } & InputSteerRead | { "type": "run.started" } & RunStarted | { "type": "run.accepted" } & RunAccepted | { "type": "item.completed" } & ItemCompleted | { "type": "request.opened" } & RequestOpened | { "type": "request.resolved" } & RequestResolved | { "type": "run.finished" } & RunFinished | { "type": "child.started" } & ChildStarted | { "type": "child.reported" } & ChildReported | { "type": "user.notified" } & UserNotified | { "type": "checkpoint" } & Checkpoint | { "type": "provider.switched" } & ProviderSwitched | { "type": "session.cleared" } & SessionCleared | { "type": "branch.switched" } & BranchSwitched | { "type": "google_workspace.data" } & GoogleWorkspaceData;
+export type LogEvent = { "type": "goal.updated" } & GoalUpdated | { "type": "thread.created" } & ThreadCreated | { "type": "thread.changed" } & ThreadChanged | { "type": "input.accepted" } & InputAccepted | { "type": "input.changed" } & InputChanged | { "type": "input.delivered" } & InputDelivered | { "type": "input.steering" } & InputSteering | { "type": "input.steer_read" } & InputSteerRead | { "type": "run.started" } & RunStarted | { "type": "run.accepted" } & RunAccepted | { "type": "item.completed" } & ItemCompleted | { "type": "request.opened" } & RequestOpened | { "type": "request.resolved" } & RequestResolved | { "type": "run.finished" } & RunFinished | { "type": "child.started" } & ChildStarted | { "type": "child.reported" } & ChildReported | { "type": "user.notified" } & UserNotified | { "type": "checkpoint" } & Checkpoint | { "type": "provider.switched" } & ProviderSwitched | { "type": "session.cleared" } & SessionCleared | { "type": "branch.switched" } & BranchSwitched | { "type": "google_workspace.data" } & GoogleWorkspaceData | { "type": "secret.scrubbed" } & SecretScrubbed;

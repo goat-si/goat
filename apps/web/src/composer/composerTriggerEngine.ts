@@ -1,5 +1,3 @@
-// Composer trigger detection (@, #, $, /), Escape-dismiss state machine, ProseMirror caret-to-trigger mapping,
-// and keyboard routing for GOAT 2's TipTap composer (W5-S2).
 // Wraps @goat2/client/composer-trigger and adapts GOAT v1
 // apps/web/src/components/chat/useComposerTriggerState.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 import { useState } from "react";
@@ -27,7 +25,6 @@ export {
   type ComposerTriggerKind,
 };
 
-/** Trigger match anchored in a ProseMirror document (includes exact PM positions and trailing space info). */
 export interface EditorTriggerMatch extends ComposerTrigger {
   /** ProseMirror document start position of the trigger token (inclusive). */
   readonly pmFrom: number;
@@ -37,11 +34,6 @@ export interface EditorTriggerMatch extends ComposerTrigger {
   readonly hasTrailingSpace: boolean;
 }
 
-/**
- * Pure string trigger wrapper around lifted `detectComposerTrigger`.
- * Preserves `isPathWord` (suppresses `/` inside paths like `foo/bar` or `/usr/bin`)
- * and `isCurrencyAmountQuery` (ignores `$5`, `$10k`, `$9.99`).
- */
 const SKILL_TOKEN_START_PATTERN = /^[\p{L}_]/u;
 const MENTION_MULTI_TOKEN_MAX_CHARS = 32;
 const MENTION_MULTI_TOKEN_MAX_SPACES = 2;
@@ -52,13 +44,9 @@ function isTriggerBoundaryBefore(text: string, index: number): boolean {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "(";
 }
 
-/**
- * GOAT 2 unified composer trigger detection:
- * - `@` and `$` trigger ONLY at start of input, after whitespace, or after `(` (prevents `a@b.com`, `foo$bar`)
- * - `$` requires empty query (just typed `$`) or letter/valid skill token start (rejects `$5`, `$10k`, `$9.99`, `($5)`)
- * - `@` supports bounded multi-token queries (e.g. `@pr 123`) while rejecting newlines and double spaces
- * - Preserves lifted `/` path guard and `#` pull-request trigger detection
- */
+// Require a boundary before `@` or a currency symbol to avoid matches inside emails and words.
+// Mentions can span words (`@pr 123`) until a double space or line break.
+// Skill queries exclude amounts such as `($5)`.
 export function detectComposerTriggerAtCursor(
   text: string,
   cursorInput: number,
@@ -68,7 +56,6 @@ export function detectComposerTriggerAtCursor(
     : text.length;
   if (cursor <= 0) return null;
 
-  // 1. Check for `@` trigger, allowing up to 2 spaces for multi-token queries (e.g. `@pr 123`).
   let scan = cursor - 1;
   let spacesSeen = 0;
   let prevWasSpace = false;
@@ -99,7 +86,6 @@ export function detectComposerTriggerAtCursor(
     scan -= 1;
   }
 
-  // 2. Check current whitespace/paren-delimited token for `$` (including `($cxc`).
   let tokStart = cursor - 1;
   while (tokStart >= 0) {
     const ch = text[tokStart] ?? "";
@@ -121,7 +107,7 @@ export function detectComposerTriggerAtCursor(
     };
   }
 
-  // 3. Delegate `/` and `#` to lifted `detectComposerTrigger`.
+  // Keep the shared path guard for `/` and pull request detection for `#`.
   const fallback = detectComposerTrigger(text, cursor);
   if (!fallback) return null;
   if (fallback.kind === "path" || fallback.kind === "skill") {
@@ -130,10 +116,8 @@ export function detectComposerTriggerAtCursor(
   return fallback;
 }
 
-/**
- * Returns true when two triggers refer to the same token position and kind.
- * Uses `pmFrom` when both carry ProseMirror positions, falling back to `rangeStart`.
- */
+// Editing the query alone must not reopen a dismissed menu.
+// Compare ProseMirror positions when both triggers have them, otherwise use text offsets.
 export function isSameComposerTrigger(
   a: ComposerTrigger | EditorTriggerMatch | null,
   b: ComposerTrigger | EditorTriggerMatch | null,
@@ -146,7 +130,6 @@ export function isSameComposerTrigger(
   return a.rangeStart === b.rangeStart;
 }
 
-/** Returns true when the current selection sits inside a ProseMirror `codeBlock`. */
 function isSelectionInCodeBlock(state: EditorState): boolean {
   const { $from } = state.selection;
   for (let depth = $from.depth; depth > 0; depth -= 1) {
@@ -175,11 +158,7 @@ function typedMarkdownBeforeCursor(state: EditorState): string {
   return text;
 }
 
-/**
- * Inspects a ProseMirror `EditorState` at a collapsed caret and detects an active `@`, `#`, `$`, or `/` trigger.
- * Scans only the contiguous text run around the caret within the current textblock so inline atom chips and
- * hardBreaks act as clean token boundaries. Suppressed inside `codeBlock` nodes and non-empty selections.
- */
+/** Marks can split a trigger across text nodes. Chips and hard breaks end the run. */
 export function detectTriggerInEditorState(state: EditorState): EditorTriggerMatch | null {
   const { selection } = state;
   if (!selection.empty) return null;
@@ -188,14 +167,12 @@ export function detectTriggerInEditorState(state: EditorState): EditorTriggerMat
   const { $from } = selection;
   const parent = $from.parent;
   if (!parent.isTextblock) return null;
-  // Suppress triggers inside inline `code` marks.
   const activeMarks = state.storedMarks ?? $from.marks();
   if (activeMarks.some((mark) => mark.type.name === "code")) return null;
 
   const parentStart = $from.start();
   const caretOffset = $from.parentOffset;
 
-  // Walk direct inline children of the textblock to isolate the contiguous text run containing the caret.
   let runStartOffset = 0;
   const before: string[] = [];
   const after: string[] = [];
@@ -209,7 +186,6 @@ export function detectTriggerInEditorState(state: EditorState): EditorTriggerMat
       const text = child.text ?? "";
       if (!foundRun) {
         if (caretOffset >= offset && caretOffset <= childEnd) {
-          // Continue accumulating contiguous text nodes containing the caret.
           runStartOffset = offset;
           after.push(text);
           foundRun = true;
@@ -230,7 +206,6 @@ export function detectTriggerInEditorState(state: EditorState): EditorTriggerMat
         after.push(text);
       }
     } else if (foundRun) {
-      // Non-text inline node (atom chip or hardBreak) terminates the contiguous text run.
       break;
     }
     offset = childEnd;
@@ -259,12 +234,8 @@ export function detectTriggerInEditorState(state: EditorState): EditorTriggerMat
   };
 }
 
-/**
- * Pure Escape-dismiss trigger state machine mirroring GOAT v1 `useComposerTriggerState.ts`:
- * - Edits open suggestions unless `Escape` dismissed that exact trigger range.
- * - Caret moves without an edit ONLY close (never re-open a closed/dismissed trigger).
- * - `dismiss` suppresses the current trigger range until the user edits outside it or resets.
- */
+// Escape keeps suggestions closed while the same trigger is edited. Leaving the trigger or resetting
+// clears the dismissal. Caret movement alone never reopens the menu (v1 useComposerTriggerState.ts).
 export interface ComposerTriggerMachine<T extends ComposerTrigger = EditorTriggerMatch> {
   readonly getActive: () => T | null;
   readonly getDismissed: () => T | null;
@@ -321,11 +292,9 @@ export interface UseComposerTriggerStateResult<T extends ComposerTrigger = Edito
   readonly resetTrigger: (candidate?: T | null) => void;
 }
 
-/** React hook wrapping `createComposerTriggerMachine` with synchronous ref reads for ProseMirror key handlers. */
 export function useComposerTriggerState<T extends ComposerTrigger = EditorTriggerMatch>(
   initialTrigger: T | null = null,
 ): UseComposerTriggerStateResult<T> {
-  // One machine per mounted composer; the lazy initializer runs once, like the ref it replaces.
   const [machine] = useState<ComposerTriggerMachine<T>>(() => createComposerTriggerMachine<T>(initialTrigger));
   const [trigger, setTrigger] = useState<T | null>(initialTrigger);
 
@@ -393,10 +362,7 @@ export type TriggerKeyAction =
   | { readonly type: "retry" }
   | { readonly type: "dismiss" };
 
-/**
- * Pure keyboard router while the composer trigger popover is open.
- * Must run BEFORE Enter-to-send, BEFORE ArrowUp/ArrowDown prompt history, and BEFORE window Escape stop-turn!
- */
+/** Route menu keys before Enter sends, arrows recall history, or Escape stops a turn. */
 export function routeTriggerMenuKeyDown(input: {
   readonly open: boolean;
   readonly event: TriggerKeyEventLike;
@@ -422,7 +388,6 @@ export function routeTriggerMenuKeyDown(input: {
   if (event.isComposing || event.keyCode === 229) return null;
   if (event.metaKey || event.ctrlKey) return null;
 
-  // Option+ArrowDown / Option+ArrowUp jumps between sections when multiple sections exist.
   if (event.altKey) {
     if (event.shiftKey || itemCount === 0) return null;
     const starts =

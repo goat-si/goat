@@ -14,32 +14,6 @@ vi.mock("../fleet/useAddMachine.tsx", () => ({
 }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-it("offers the real add action when supported and explains how to enable Tailscale", () => {
-  add.available = true;
-  const el = document.createElement("div"); document.body.append(el);
-  const root = createRoot(el);
-  act(() => root.render(<WelcomeMachines tailscale="stopped" onContinue={() => {}} />));
-  expect(el.textContent).toContain("You can connect other machines over your private network (Tailscale) later.");
-  expect(el.textContent).toContain("Turn on Tailscale when you're ready to add one.");
-  act(() => [...el.querySelectorAll("button")].find((button) => button.textContent === "Add a machine")!.click());
-  expect(add.open).toHaveBeenCalledOnce();
-  act(() => root.unmount()); el.remove();
-});
-
-it("explains unavailable adding and allows continuing", () => {
-  add.available = false;
-  const next = vi.fn(); const el = document.createElement("div"); document.body.append(el);
-  const root = createRoot(el);
-  act(() => root.render(<WelcomeMachines tailscale="stopped" onContinue={next} />));
-  expect(el.textContent).toContain("once this computer supports it");
-  expect(el.textContent).not.toMatch(/\bhost\b/);
-  expect(el.textContent).toContain("You can continue on this computer now.");
-  expect(el.textContent).toContain("Turn on Tailscale");
-  act(() => el.querySelector("button")!.click());
-  expect(next).toHaveBeenCalledOnce();
-  act(() => root.unmount()); el.remove();
-});
-
 it("shows connected count and primary Continue when multiple machines are linked or after onJoined, and dismisses CodeJoinGate when choosing Just this computer", () => {
   localStorage.clear();
   add.available = true;

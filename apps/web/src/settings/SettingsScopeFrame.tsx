@@ -1,6 +1,4 @@
-// Which machine this Settings page changes, always in view (DESIGN.md §6.2 SettingsScopeBar): nothing extra for this
-// machine, a four-sided frame and a bar with one click back for another machine, a neutral bar for all environments.
-// The bar sits above the page, which scrolls inside itself, so it needs no sticky positioning.
+// Keep the scope outside the scrolling page so the target machine stays visible (DESIGN.md §6.2).
 import { useRef, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";

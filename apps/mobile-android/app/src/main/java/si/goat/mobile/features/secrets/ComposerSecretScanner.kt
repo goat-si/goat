@@ -93,6 +93,20 @@ object ComposerSecretScanner {
         return found
     }
 
+    /** Strips detected API keys/tokens from [text] (parity with iOS `SecretAnswerText.withoutKeys`). */
+    fun redactDetected(text: String): String {
+        val found = detect(text)
+        if (found.isEmpty()) return text
+        val out = StringBuilder(text.length)
+        var cursor = 0
+        for (secret in found) {
+            if (secret.start > cursor) out.append(text, cursor, secret.start)
+            cursor = maxOf(cursor, secret.end)
+        }
+        if (cursor < text.length) out.append(text, cursor, text.length)
+        return out.toString()
+    }
+
     fun isValidSecretName(name: String, value: CharSequence? = null): Boolean {
         if (name.isEmpty() || name.length > MAX_NAME_LENGTH || !isNameStart(name[0])) return false
         for (i in 1 until name.length) if (!isNamePart(name[i])) return false

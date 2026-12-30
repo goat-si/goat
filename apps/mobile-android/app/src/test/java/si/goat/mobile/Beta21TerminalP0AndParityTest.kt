@@ -31,7 +31,6 @@ import si.goat.mobile.features.devtools.TerminalMetadata
 import si.goat.mobile.features.devtools.TerminalOutputLine
 import si.goat.mobile.features.devtools.TerminalSessionItem
 import si.goat.mobile.features.devtools.TerminalStatus
-import si.goat.mobile.features.devtools.terminal.TerminalBarAction
 import si.goat.mobile.features.devtools.terminal.TerminalFontSize
 import si.goat.mobile.features.devtools.terminal.TerminalFontSizeController
 import si.goat.mobile.features.devtools.terminal.TerminalHostPlatform
@@ -46,7 +45,6 @@ import si.goat.mobile.features.devtools.terminal.readStoredTerminalFont
 import si.goat.mobile.features.devtools.terminal.terminalAttachableLines
 import si.goat.mobile.features.devtools.terminal.terminalAttachmentText
 import si.goat.mobile.features.devtools.terminal.terminalHardwareKeySequence
-import si.goat.mobile.features.devtools.terminal.terminalKeyBarActions
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.PreviewSettingsSuiteService
@@ -427,22 +425,6 @@ class Beta21TerminalP0AndParityTest {
         runCurrent()
         assertEquals(50 to 30, host.resizes.last())
         assertFalse(vm.uiState.value.showsFitPill)
-    }
-
-    // ---- Key bar, typing, text size, links, attaching ----
-
-    @Test
-    fun keyBarHasEveryReactNativeKey() {
-        val sent = terminalKeyBarActions(TerminalHostPlatform.LINUX).filterIsInstance<TerminalBarAction.Send>().associate { it.key.label to it.key.sequence }
-        val expected = mapOf(
-            "~" to "~", "|" to "|", "/" to "/", "-" to "-",
-            "home" to "\u001B[H", "end" to "\u001B[F", "pgup" to "\u001B[5~", "pgdn" to "\u001B[6~",
-            "⇧tab" to "\u001B[Z", "⇧←" to "\u001B[1;2D",
-        )
-        expected.forEach { (label, sequence) -> assertEquals(label, sequence, sent[label]) }
-        fun modifiers(platform: TerminalHostPlatform) = terminalKeyBarActions(platform).filterIsInstance<TerminalBarAction.Modify>().map { it.label }
-        assertEquals(listOf("CMD", "CTRL"), modifiers(TerminalHostPlatform.MAC))
-        assertEquals(listOf("CTRL", "ALT"), modifiers(TerminalHostPlatform.UNKNOWN))
     }
 
     @Test

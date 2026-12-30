@@ -1,7 +1,5 @@
-// Workspace-level Live Voice coordinator & lazy Live host mount.
-// Lives in Workspace.tsx (outside per-thread/per-bot composers) so a Live call persists across thread/bot/tab
-// navigation, auto-stops when the workspace is blocked, and stays fed with bounded context updates of the
-// thread it is bound to, with zero React useEffect hooks and stable mount refs.
+// Mount above composers so calls survive navigation and keep receiving bounded updates for their bound thread.
+// Stop when the workspace is blocked.
 import { lazy, Suspense, useRef, useState } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useClient } from "../host/HostProvider.tsx";
@@ -105,7 +103,7 @@ export function LiveVoiceWorkspaceHost({
         const curClient = propsRef.current.client;
         const card = curClient.getSnapshot().state.cards[threadId];
         if (!card) return { ok: false, code: "thread_not_found" };
-        // #6208: a Hub bot conversation is told under its Hub's fence, as Bot Home sends.
+        // Use the same Hub fence as Bot Home when sending to a Hub bot.
         const target = threadSendTarget(curClient, card);
         if (!target) return { ok: false, code: "send_failed", detail: webT("composer.hubBotUnavailable") };
         const result = await curClient.command({
@@ -193,7 +191,6 @@ export function LiveVoiceWorkspaceHost({
       }
     }
     lastObservedThreadRef.current = activeThreadId ?? lastObservedThreadRef.current;
-    // The bound thread was renamed: the header shows its current title.
     const boundTitle = live.mode === "thread_live" && live.activeThreadId ? (cards[live.activeThreadId]?.title ?? null) : null;
     if (boundTitle && boundTitle !== live.contextLabel) updateLiveVoiceContextMeta({ contextLabel: boundTitle });
   };

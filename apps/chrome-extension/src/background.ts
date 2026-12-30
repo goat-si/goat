@@ -217,6 +217,7 @@ export class BridgeController {
           this.updateActionBadge();
         },
         onDisconnected: () => {
+          this.debuggerManager.dropHostCommands();
           this.vaultGate.revokeAll();
           this.downloadGuard.disarmAll();
           void this.tabLifecycle.dissolveEmptyAgentGroups();
@@ -403,6 +404,7 @@ export class BridgeController {
         req.params,
         req.sessionId,
         effectiveBudgetMs,
+        req.effect,
       );
     } finally {
       this.maybeApplyDeferredUpdateReload();

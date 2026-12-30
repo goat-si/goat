@@ -41,6 +41,7 @@ import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.liveview.overlay.BrowserFloatHiddenCards
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserTab
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.formatBrowserFloatSubtitle
@@ -100,7 +101,7 @@ internal fun threadPillTexts(line: ThreadStatusLineState, activity: ThreadLiveAc
         },
     )
     val last = listOfNotNull(
-        activity.browserTabs.size.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.b40_pill_tabs_open, it, it) },
+        activity.browserTabs.size.takeIf { it > 0 }?.let { resources.getString(R.string.secondary_ux_browser_open_status, it) },
         activity.deviceCount.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.b40_pill_devices, it, it) },
     )
     val lineForms: List<String?> = if (line.isShown) line.texts(resources).filter(String::isNotBlank).ifEmpty { listOf(null) } else listOf(null)
@@ -133,6 +134,8 @@ internal class ThreadLiveActivityControls(
     val onOpenTab: ((String) -> Unit)?,
     val onCloseTab: ((String) -> Unit)?,
     val onOpenDevices: (() -> Unit)?,
+    val hasHiddenBrowserFloat: Boolean = false,
+    val onShowBrowserPreview: (() -> Unit)? = null,
 )
 
 /**
@@ -205,6 +208,12 @@ internal fun rememberThreadLiveActivity(
         else -> ThreadForceStop.NONE
     }
     val browserRoute = preview.browserRoute
+    val hiddenBrowserKeys by BrowserFloatHiddenCards.keys.collectAsStateWithLifecycle()
+    val hasHiddenFloat = BrowserFloatHiddenCards.hasHiddenTabs(
+        keys = hiddenBrowserKeys,
+        threadKey = surfaces.scopedThreadKey,
+        tabIds = preview.browserTabs.map { it.tabId },
+    )
     return ThreadLiveActivityControls(
         activity = ThreadLiveActivity(computerUse, preview.browserTabs, preview.deviceCount, forceStop),
         onEmergencyStop = {
@@ -237,6 +246,8 @@ internal fun rememberThreadLiveActivity(
             }
         },
         onOpenDevices = preview.deviceRoute?.let { route -> { navigator.navigate(route) } },
+        hasHiddenBrowserFloat = hasHiddenFloat,
+        onShowBrowserPreview = { BrowserFloatHiddenCards.unhideAll(surfaces.scopedThreadKey) },
     )
 }
 
@@ -306,6 +317,14 @@ internal fun ThreadLiveActivitySections(controls: ThreadLiveActivityControls, ca
                         )
                     }
                 }
+            }
+            if (controls.hasHiddenBrowserFloat && controls.onShowBrowserPreview != null) {
+                GoatPillButton(
+                    text = stringResource(R.string.secondary_ux_show_preview),
+                    onClick = { controls.onShowBrowserPreview.invoke(); onLeave() },
+                    enabled = true,
+                    modifier = Modifier.testTag("thread-status-show-browser-preview"),
+                )
             }
         }
     }

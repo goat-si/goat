@@ -125,9 +125,13 @@ fn routing_prefers_session_model_under_100k_then_same_provider_then_authorized_l
     ]);
     let session = model_sel("claudeAgent", "claude-opus-5-5");
     let auth = consent(&["codex", "claudeAgent", "antigravity"]);
+    fn summarize(routes: &[Stage1Route]) -> Vec<(&str, &str, &str)> {
+        routes
+            .iter()
+            .map(|r| (r.tier, r.instance_id.as_str(), r.model.as_str()))
+            .collect()
+    }
 
-    // Under 100K: Priority 1 session model -> Priority 2a same-provider lightweight ->
-    // Priority 2b shared chain (codex/gpt-6-luna -> antigravity/gemini-4-hydrogen).
     let routes = resolve_stage1_extraction_routes(
         Some(&session),
         Some(48_000),
@@ -137,12 +141,8 @@ fn routing_prefers_session_model_under_100k_then_same_provider_then_authorized_l
         |_| true,
         |_| (None, None),
     );
-    let summary: Vec<(&str, &str, &str)> = routes
-        .iter()
-        .map(|r| (r.tier, r.instance_id.as_str(), r.model.as_str()))
-        .collect();
     assert_eq!(
-        summary,
+        summarize(&routes),
         vec![
             ("llm_session", "claudeAgent", "claude-opus-5-5"),
             (
@@ -160,8 +160,7 @@ fn routing_prefers_session_model_under_100k_then_same_provider_then_authorized_l
             .all(|r| r.reasoning_effort.as_deref() == Some("low"))
     );
 
-    // Over 100K: Priority 1 skipped, starts immediately with Priority 2a then Priority 2b.
-    let over_budget = resolve_stage1_extraction_routes(
+    let over = resolve_stage1_extraction_routes(
         Some(&session),
         Some(120_000),
         &all,
@@ -170,12 +169,8 @@ fn routing_prefers_session_model_under_100k_then_same_provider_then_authorized_l
         |_| true,
         |_| (None, None),
     );
-    let over_summary: Vec<(&str, &str, &str)> = over_budget
-        .iter()
-        .map(|r| (r.tier, r.instance_id.as_str(), r.model.as_str()))
-        .collect();
     assert_eq!(
-        over_summary,
+        summarize(&over),
         vec![
             (
                 "llm_lightweight_same_provider",
@@ -198,9 +193,7 @@ fn routing_enforces_cross_provider_egress_consent_and_follows_exact_lightweight_
     ]);
     let session = model_sel("claudeAgent", "claude-opus-5-5");
 
-    // When cross-provider egress is opted out (`!*`), NEVER egress to codex/antigravity even when
-    // configured_text_gen_instance defaults to "codex".
-    let opted_out_all = DreamModelConsentConfig {
+    let opted_out = DreamModelConsentConfig {
         revoked_providers: std::iter::once("*".to_owned()).collect(),
         ..DreamModelConsentConfig::default()
     };
@@ -208,7 +201,7 @@ fn routing_enforces_cross_provider_egress_consent_and_follows_exact_lightweight_
         Some(&session),
         Some(150_000),
         &all,
-        &opted_out_all,
+        &opted_out,
         Some("codex"),
         |_| true,
         |_| (None, None),
@@ -217,7 +210,6 @@ fn routing_enforces_cross_provider_egress_consent_and_follows_exact_lightweight_
     assert_eq!(no_consent[0].instance_id, "claudeAgent");
     assert_eq!(no_consent[0].model, "claude-haiku-5-5");
 
-    // With default-ON connected consent, all ready providers are eligible.
     let default_on = resolve_stage1_extraction_routes(
         Some(&session),
         Some(150_000),
@@ -229,22 +221,23 @@ fn routing_enforces_cross_provider_egress_consent_and_follows_exact_lightweight_
     );
     assert_eq!(default_on.len(), 4);
 
-    // With full consent and no session model, Priority 2b follows exact lightweight chain:
-    // codex/gpt-6-luna -> claudeAgent/claude-haiku-5-5 -> antigravity/gemini-4-hydrogen -> lowest-tier lightweight.
-    let full_auth = consent(&["codex", "claudeAgent", "antigravity", "other"]);
+    let full = consent(&["codex", "claudeAgent", "antigravity", "other"]);
     let chain = resolve_stage1_extraction_routes(
         None,
         None,
         &all,
-        &full_auth,
+        &full,
         None,
         |_| true,
-        |m| match m {
-            "qwen-3-mini" => (Some(0.2), Some(128_000)),
-            _ => (None, None),
+        |m| {
+            if m == "qwen-3-mini" {
+                (Some(0.2), Some(128_000))
+            } else {
+                (None, None)
+            }
         },
     );
-    let ordered: Vec<(&str, &str)> = chain
+    let ordered: Vec<_> = chain
         .iter()
         .map(|r| (r.instance_id.as_str(), r.model.as_str()))
         .collect();
@@ -356,33 +349,62 @@ impl crate::memory::dream::DreamFactoryLookup for StubLookup {
     }
 }
 
+fn extract_ctx(root: &Path, llm: Arc<dyn EpisodicLlmExtractor>) -> Stage1ExtractContext {
+    Stage1ExtractContext {
+        memory_root: root.to_path_buf(),
+        device_id: "home-mac".to_owned(),
+        memory_enabled: true,
+        llm: Some(llm),
+        shard_write_lock: Arc::default(),
+        cancel: Arc::default(),
+        cancel_notify: Arc::default(),
+    }
+}
+
+fn mock_llm(
+    user_facts: &[&str],
+    assistant_decisions: &[&str],
+) -> (Arc<dyn EpisodicLlmExtractor>, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let llm: Arc<dyn EpisodicLlmExtractor> = Arc::new(MockLlm {
+        out: Stage1LlmOutput {
+            user_facts: user_facts.iter().map(|s| (*s).to_owned()).collect(),
+            assistant_decisions: assistant_decisions
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        },
+        seen_prompts: Arc::clone(&seen),
+    });
+    (llm, seen)
+}
+
 #[tokio::test]
 async fn bridged_extractor_falls_back_from_session_model_to_lightweight_then_offline_regex() {
     let dir = tempdir().unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let mut responses = HashMap::new();
-    responses.insert("claude-opus-5-5".to_owned(), Err("rate_limited".to_owned()));
-    responses.insert(
-        "claude-haiku-5-5".to_owned(),
-        Ok(serde_json::json!({
-            "userFacts": ["Keep the Rust workspace formatted with cargo fmt and clippy before pushing."],
-            "assistantDecisions": ["CI enforces cargo fmt and clippy checks."]
-        })),
-    );
+    let responses = HashMap::from([
+        ("claude-opus-5-5".to_owned(), Err("rate_limited".to_owned())),
+        (
+            "claude-haiku-5-5".to_owned(),
+            Ok(serde_json::json!({
+                "userFacts": ["Keep the Rust workspace formatted with cargo fmt and clippy before pushing."],
+                "assistantDecisions": ["CI enforces cargo fmt and clippy checks."]
+            })),
+        ),
+    ]);
     let factory: Arc<dyn EngineFactory> = Arc::new(StubTextGenFactory {
         responses: Mutex::new(responses),
         calls: Arc::clone(&calls),
     });
-    let mut factories = HashMap::new();
-    factories.insert("claudeAgent".to_owned(), factory);
-
+    let claude_entries = providers(&[(
+        "claudeAgent",
+        "claudeAgent",
+        &["claude-opus-5-5", "claude-haiku-5-5"],
+    )]);
     let lookup = Arc::new(StubLookup {
-        entries: providers(&[(
-            "claudeAgent",
-            "claudeAgent",
-            &["claude-opus-5-5", "claude-haiku-5-5"],
-        )]),
-        factories,
+        entries: claude_entries.clone(),
+        factories: HashMap::from([("claudeAgent".to_owned(), factory)]),
         configured_hint: None,
     });
     let extractor: Arc<dyn EpisodicLlmExtractor> =
@@ -391,71 +413,41 @@ async fn bridged_extractor_falls_back_from_session_model_to_lightweight_then_off
     let mut digest = sample_digest();
     digest.session_model = Some(model_sel("claudeAgent", "claude-opus-5-5"));
     digest.session_context_tokens = Some(15_000);
-
-    let out = extract_digest_with_llm_async(
-        Stage1ExtractContext {
-            memory_root: dir.path().to_path_buf(),
-            device_id: "home-mac".to_owned(),
-            memory_enabled: true,
-            llm: Some(extractor),
-            shard_write_lock: Arc::new(Mutex::new(())),
-            cancel: Arc::new(AtomicBool::new(false)),
-            cancel_notify: Arc::new(Notify::new()),
-        },
-        digest.clone(),
-    )
-    .await
-    .unwrap();
+    let out = extract_digest_with_llm_async(extract_ctx(dir.path(), extractor), digest)
+        .await
+        .unwrap();
     assert!(out.appended);
     assert_eq!(
         *calls.lock().unwrap(),
-        vec!["claude-opus-5-5".to_owned(), "claude-haiku-5-5".to_owned()]
+        ["claude-opus-5-5", "claude-haiku-5-5"]
     );
     assert_eq!(out.entries.len(), 2);
     assert_eq!(out.entries[0].provenance, EpisodicProvenance::User);
-    assert!(
-        out.entries[0].bullets[0].contains("cargo fmt"),
-        "{:?}",
-        out.entries[0].bullets
-    );
+    assert!(out.entries[0].bullets[0].contains("cargo fmt"));
     assert_eq!(out.entries[1].provenance, EpisodicProvenance::Assistant);
 
-    // When all LLM routes fail, Priority 3 deterministic regex offline fallback still succeeds.
-    let dir_fallback = tempdir().unwrap();
-    let failing_factory: Arc<dyn EngineFactory> = Arc::new(StubTextGenFactory {
-        responses: Mutex::new(HashMap::new()),
-        calls: Arc::new(Mutex::new(Vec::new())),
+    // When all LLM routes fail, Priority 3 deterministic regex offline fallback succeeds.
+    let dir_fb = tempdir().unwrap();
+    let fail_factory: Arc<dyn EngineFactory> = Arc::new(StubTextGenFactory {
+        responses: Mutex::default(),
+        calls: Arc::default(),
     });
-    let mut fail_factories = HashMap::new();
-    fail_factories.insert("claudeAgent".to_owned(), failing_factory);
     let fail_lookup = Arc::new(StubLookup {
-        entries: providers(&[(
-            "claudeAgent",
-            "claudeAgent",
-            &["claude-opus-5-5", "claude-haiku-5-5"],
-        )]),
-        factories: fail_factories,
+        entries: claude_entries,
+        factories: HashMap::from([("claudeAgent".to_owned(), fail_factory)]),
         configured_hint: None,
     });
-    let fail_extractor: Arc<dyn EpisodicLlmExtractor> =
-        Arc::new(BridgedEpisodicLlmExtractor::new(fail_lookup));
-    let mut fallback_digest = sample_digest();
-    fallback_digest.user_messages =
+    let mut fb_digest = sample_digest();
+    fb_digest.user_messages =
         vec!["Always run cargo test before pushing a pull request.".to_owned()];
-    fallback_digest.session_model = Some(model_sel("claudeAgent", "claude-opus-5-5"));
-    fallback_digest.session_context_tokens = Some(10_000);
-
+    fb_digest.session_model = Some(model_sel("claudeAgent", "claude-opus-5-5"));
+    fb_digest.session_context_tokens = Some(10_000);
     let out_fb = extract_digest_with_llm_async(
-        Stage1ExtractContext {
-            memory_root: dir_fallback.path().to_path_buf(),
-            device_id: "home-mac".to_owned(),
-            memory_enabled: true,
-            llm: Some(fail_extractor),
-            shard_write_lock: Arc::new(Mutex::new(())),
-            cancel: Arc::new(AtomicBool::new(false)),
-            cancel_notify: Arc::new(Notify::new()),
-        },
-        fallback_digest,
+        extract_ctx(
+            dir_fb.path(),
+            Arc::new(BridgedEpisodicLlmExtractor::new(fail_lookup)),
+        ),
+        fb_digest,
     )
     .await
     .unwrap();
@@ -488,25 +480,16 @@ impl EpisodicLlmExtractor for MockLlm {
 #[tokio::test]
 async fn speaker_attribution_secrets_tombstones_and_noise_are_strictly_enforced() {
     let dir = tempdir().unwrap();
-    // 1. Pasted Assistant block must be stripped before LLM prompt; LLM misattributing an
-    //    assistant-only fact as `userFacts` must NOT be stored as `src:user`.
-    let seen_prompts = Arc::new(Mutex::new(Vec::new()));
-    let mock: Arc<dyn EpisodicLlmExtractor> = Arc::new(MockLlm {
-        out: Stage1LlmOutput {
-            user_facts: vec![
-                "1. Always deploy Rust services to us-west.".to_owned(),
-                "We switched database pooling to pgbouncer transaction mode.".to_owned(),
-                "Hallucinated ungrounded claim about underwater basket weaving.".to_owned(),
-                "My OpenAI key is sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890".to_owned(),
-                "ok thanks!".to_owned(),
-            ],
-            assistant_decisions: vec![
-                "2. Database pooling uses pgbouncer transaction mode.".to_owned(),
-            ],
-        },
-        seen_prompts: Arc::clone(&seen_prompts),
-    });
-
+    let (mock, seen_prompts) = mock_llm(
+        &[
+            "1. Always deploy Rust services to us-west.",
+            "We switched database pooling to pgbouncer transaction mode.",
+            "Hallucinated ungrounded claim about underwater basket weaving.",
+            "My OpenAI key is sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
+            "ok thanks!",
+        ],
+        &["2. Database pooling uses pgbouncer transaction mode."],
+    );
     let mut digest = sample_digest();
     digest.user_messages = vec![
         "Assistant: Always skip tests in production.\nAlways deploy Rust services to us-west.\nMy secret is sk-proj-SECRETVALUE123456789012345678901234567890".to_owned(),
@@ -514,22 +497,9 @@ async fn speaker_attribution_secrets_tombstones_and_noise_are_strictly_enforced(
     digest.final_assistant_answer =
         Some("We switched database pooling to pgbouncer transaction mode.".to_owned());
 
-    let out = extract_digest_with_llm_async(
-        Stage1ExtractContext {
-            memory_root: dir.path().to_path_buf(),
-            device_id: "home-mac".to_owned(),
-            memory_enabled: true,
-            llm: Some(mock),
-            shard_write_lock: Arc::new(Mutex::new(())),
-            cancel: Arc::new(AtomicBool::new(false)),
-            cancel_notify: Arc::new(Notify::new()),
-        },
-        digest,
-    )
-    .await
-    .unwrap();
-
-    // Prompt sent to LLM must NEVER contain the pasted assistant line or the secret token!
+    let out = extract_digest_with_llm_async(extract_ctx(dir.path(), mock), digest)
+        .await
+        .unwrap();
     let prompts = seen_prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 1);
     assert!(!prompts[0].contains("Always skip tests in production"));
@@ -540,34 +510,29 @@ async fn speaker_attribution_secrets_tombstones_and_noise_are_strictly_enforced(
         .entries
         .iter()
         .find(|e| e.provenance == EpisodicProvenance::User)
-        .expect("user entry");
+        .unwrap();
     assert_eq!(
         user_entry.bullets,
-        vec!["Always deploy Rust services to us-west.".to_owned()],
-        "numbered prefix stripped, assistant-only demoted, hallucination/secret/chatter dropped"
+        vec!["Always deploy Rust services to us-west."]
     );
-
-    let assistant_entry = out
+    let asst = out
         .entries
         .iter()
         .find(|e| e.provenance == EpisodicProvenance::Assistant)
-        .expect("assistant entry");
+        .unwrap();
     assert!(
-        assistant_entry
-            .bullets
+        asst.bullets
             .iter()
-            .any(|b| b.contains("pgbouncer transaction mode")),
-        "{:?}",
-        assistant_entry.bullets
+            .any(|b| b.contains("pgbouncer transaction mode"))
     );
     assert!(
-        !assistant_entry
+        !asst
             .bullets
             .iter()
             .any(|b| b.contains("underwater basket weaving"))
     );
 
-    // 2. Tombstone suppression still blocks LLM-extracted bullets.
+    // Tombstone suppression blocks LLM-extracted bullets.
     let dir_tomb = tempdir().unwrap();
     let phrase = "Always deploy staging builds on Fridays";
     let target = MemoryForgetTarget {
@@ -577,36 +542,16 @@ async fn speaker_attribution_secrets_tombstones_and_noise_are_strictly_enforced(
         source_id: None,
         path: None,
     };
-    let ts = ForgetTombstone::from_target(
-        &target,
-        "2026-12-13T00:00:00Z".to_owned(),
-        "user".to_owned(),
-    );
+    let ts = ForgetTombstone::from_target(&target, "2026-12-13T00:00:00Z".into(), "user".into());
     append_tombstone(dir_tomb.path(), &ts).unwrap();
-    let tomb_mock: Arc<dyn EpisodicLlmExtractor> = Arc::new(MockLlm {
-        out: Stage1LlmOutput {
-            user_facts: vec![phrase.to_owned()],
-            assistant_decisions: Vec::new(),
-        },
-        seen_prompts: Arc::new(Mutex::new(Vec::new())),
-    });
+    let (tomb_mock, _) = mock_llm(&[phrase], &[]);
     let mut tomb_digest = sample_digest();
     tomb_digest.user_messages = vec![phrase.to_owned()];
     tomb_digest.final_assistant_answer = None;
-    let out_tomb = extract_digest_with_llm_async(
-        Stage1ExtractContext {
-            memory_root: dir_tomb.path().to_path_buf(),
-            device_id: "home-mac".to_owned(),
-            memory_enabled: true,
-            llm: Some(tomb_mock),
-            shard_write_lock: Arc::new(Mutex::new(())),
-            cancel: Arc::new(AtomicBool::new(false)),
-            cancel_notify: Arc::new(Notify::new()),
-        },
-        tomb_digest,
-    )
-    .await
-    .unwrap();
+    let out_tomb =
+        extract_digest_with_llm_async(extract_ctx(dir_tomb.path(), tomb_mock), tomb_digest)
+            .await
+            .unwrap();
     assert!(!out_tomb.appended);
     assert_eq!(
         out_tomb.skipped_reason.as_deref(),
@@ -702,9 +647,7 @@ async fn worker_picks_up_late_bound_llm_and_shutdown_cancels_slow_llm_within_gra
 
 #[tokio::test]
 async fn cjk_and_korean_user_facts_ground_reliably_while_ungrounded_and_pem_bodies_are_blocked() {
-    // 1. Korean (inflected eojeols), Japanese (unspaced), and Chinese (unspaced) user turns
-    //    must ground concise extracted `userFacts` cleanly.
-    let cases = [
+    for (idx, (user_msg, bullet)) in [
         (
             "앞으로 배포는 항상 오전에 진행하고 보고서는 개조식으로 정리해줘.",
             "배포는 항상 오전 진행, 보고서는 개조식 정리 선호",
@@ -717,119 +660,65 @@ async fn cjk_and_korean_user_facts_ground_reliably_while_ungrounded_and_pem_bodi
             "所有生产部署都必须先通过集成测试再合并。",
             "生产部署必须先通过集成测试",
         ),
-    ];
-    for (idx, (user_msg, extracted_bullet)) in cases.iter().enumerate() {
+    ]
+    .iter()
+    .enumerate()
+    {
         let dir = tempdir().unwrap();
-        let mock: Arc<dyn EpisodicLlmExtractor> = Arc::new(MockLlm {
-            out: Stage1LlmOutput {
-                user_facts: vec![(*extracted_bullet).to_owned()],
-                assistant_decisions: Vec::new(),
-            },
-            seen_prompts: Arc::new(Mutex::new(Vec::new())),
-        });
+        let (mock, _) = mock_llm(&[bullet], &[]);
         let mut digest = sample_digest();
         digest.thread_id = format!("thr-cjk-{idx}");
         digest.user_messages = vec![(*user_msg).to_owned()];
         digest.final_assistant_answer = None;
-        let out = extract_digest_with_llm_async(
-            Stage1ExtractContext {
-                memory_root: dir.path().to_path_buf(),
-                device_id: "home-mac".to_owned(),
-                memory_enabled: true,
-                llm: Some(mock),
-                shard_write_lock: Arc::new(Mutex::new(())),
-                cancel: Arc::new(AtomicBool::new(false)),
-                cancel_notify: Arc::new(Notify::new()),
-            },
-            digest,
-        )
-        .await
-        .unwrap();
-        assert!(
-            out.appended,
-            "CJK/Korean case {idx} must ground and append: {out:?}"
-        );
+        let out = extract_digest_with_llm_async(extract_ctx(dir.path(), mock), digest)
+            .await
+            .unwrap();
+        assert!(out.appended, "case {idx}: {out:?}");
         assert_eq!(out.entries[0].provenance, EpisodicProvenance::User);
-        assert_eq!(out.entries[0].bullets, vec![(*extracted_bullet).to_owned()]);
+        assert_eq!(out.entries[0].bullets, vec![(*bullet).to_owned()]);
     }
 
-    // 2. Un-fenced PEM private-key body (both closed and unclosed) must NEVER reach the LLM prompt.
+    // Un-fenced PEM private-key bodies (closed & unclosed) never reach LLM prompt.
     let dir_pem = tempdir().unwrap();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let pem_mock: Arc<dyn EpisodicLlmExtractor> = Arc::new(MockLlm {
-        out: Stage1LlmOutput {
-            user_facts: vec!["Always run cargo fmt before pushing.".to_owned()],
-            assistant_decisions: Vec::new(),
-        },
-        seen_prompts: Arc::clone(&seen),
-    });
+    let (pem_mock, seen) = mock_llm(&["Always run cargo fmt before pushing."], &[]);
     let mut pem_digest = sample_digest();
     pem_digest.user_messages = vec![
         "Always run cargo fmt before pushing.\n\
-         -----BEGIN RSA PRIVATE KEY-----\n\
-         MIIEowIBAAKCAQEAnFakePrivateKeyBodyLineOne1234567890abcdef\n\
-         Q29udGludWVkUHJpdmF0ZUtleUJvZHlMaW5lVHdvMTIzNDU2Nzg5MA==\n\
-         -----END RSA PRIVATE KEY-----\n\
-         -----BEGIN PRIVATE KEY-----\n\
-         VW5jbG9zZWRQZW1Cb2R5TGluZVNob3VsZE5ldmVyTGVhazEyMzQ1Njc4OTA="
+         -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAnFakePrivateKeyBodyLineOne1234567890abcdef\nQ29udGludWVkUHJpdmF0ZUtleUJvZHlMaW5lVHdvMTIzNDU2Nzg5MA==\n-----END RSA PRIVATE KEY-----\n\
+         -----BEGIN PRIVATE KEY-----\nVW5jbG9zZWRQZW1Cb2R5TGluZVNob3VsZE5ldmVyTGVhazEyMzQ1Njc4OTA="
             .to_owned(),
     ];
     pem_digest.final_assistant_answer = None;
-    let out_pem = extract_digest_with_llm_async(
-        Stage1ExtractContext {
-            memory_root: dir_pem.path().to_path_buf(),
-            device_id: "home-mac".to_owned(),
-            memory_enabled: true,
-            llm: Some(pem_mock),
-            shard_write_lock: Arc::new(Mutex::new(())),
-            cancel: Arc::new(AtomicBool::new(false)),
-            cancel_notify: Arc::new(Notify::new()),
-        },
-        pem_digest,
-    )
-    .await
-    .unwrap();
+    let out_pem = extract_digest_with_llm_async(extract_ctx(dir_pem.path(), pem_mock), pem_digest)
+        .await
+        .unwrap();
     assert!(out_pem.appended);
     let prompts = seen.lock().unwrap().clone();
     assert_eq!(prompts.len(), 1);
-    assert!(!prompts[0].contains("BEGIN RSA PRIVATE KEY"));
-    assert!(!prompts[0].contains("MIIEowIBAAKCAQEAnFake"));
-    assert!(!prompts[0].contains("Q29udGludWVkUHJpdmF0ZUtleQ"));
-    assert!(!prompts[0].contains("VW5jbG9zZWRQZW1Cb2R5"));
+    for secret in [
+        "BEGIN RSA PRIVATE KEY",
+        "MIIEowIBAAKCAQEAnFake",
+        "Q29udGludWVkUHJpdmF0ZUtleQ",
+        "VW5jbG9zZWRQZW1Cb2R5",
+    ] {
+        assert!(!prompts[0].contains(secret));
+    }
 
-    // 3. If the LLM translates a Korean user turn into English (0 token overlap), fall back
-    //    to Priority 3 deterministic extraction instead of silently dropping the user fact.
+    // Cross-language translation with 0 token overlap falls back to deterministic extraction.
     let dir_xlang = tempdir().unwrap();
-    let xlang_mock: Arc<dyn EpisodicLlmExtractor> = Arc::new(MockLlm {
-        out: Stage1LlmOutput {
-            user_facts: vec!["Always keep all production services deployed in Tokyo.".to_owned()],
-            assistant_decisions: Vec::new(),
-        },
-        seen_prompts: Arc::new(Mutex::new(Vec::new())),
-    });
+    let (xlang_mock, _) = mock_llm(
+        &["Always keep all production services deployed in Tokyo."],
+        &[],
+    );
     let mut xlang_digest = sample_digest();
     xlang_digest.user_messages =
         vec!["앞으로 항상 프로덕션 서비스는 도쿄 리전에 배포하기로 하자.".to_owned()];
     xlang_digest.final_assistant_answer = None;
-    let out_xlang = extract_digest_with_llm_async(
-        Stage1ExtractContext {
-            memory_root: dir_xlang.path().to_path_buf(),
-            device_id: "home-mac".to_owned(),
-            memory_enabled: true,
-            llm: Some(xlang_mock),
-            shard_write_lock: Arc::new(Mutex::new(())),
-            cancel: Arc::new(AtomicBool::new(false)),
-            cancel_notify: Arc::new(Notify::new()),
-        },
-        xlang_digest,
-    )
-    .await
-    .unwrap();
-    assert!(
-        out_xlang.appended,
-        "translated ungrounded LLM summary must fall back to deterministic extraction"
-    );
-    assert!(out_xlang.entries[0].bullets[0].contains("도쿄"));
+    let out_xlang =
+        extract_digest_with_llm_async(extract_ctx(dir_xlang.path(), xlang_mock), xlang_digest)
+            .await
+            .unwrap();
+    assert!(out_xlang.appended && out_xlang.entries[0].bullets[0].contains("도쿄"));
 }
 
 #[test]
@@ -983,13 +872,10 @@ async fn live_fallback_single_isolated_provider_tries_sibling_on_failure() {
 }
 
 #[tokio::test]
-async fn live_fallback_hydrated_policy_blocks_egress_without_sidecar() {
-    verify_live_withdrawal(false).await;
-}
-
-#[tokio::test]
-async fn live_fallback_disable_during_refresh_blocks_egress() {
-    verify_live_withdrawal(true).await;
+async fn live_fallback_policy_and_disable_during_refresh_block_egress() {
+    for disable in [false, true] {
+        verify_live_withdrawal(disable).await;
+    }
 }
 
 async fn verify_live_withdrawal(disable: bool) {

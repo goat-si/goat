@@ -120,11 +120,11 @@ impl CuaAppEngine {
                 ));
             }
         };
-        let mut apps = self
-            .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
-            .await?
-            .call_envelope("list_apps", json!({}), ctx.deadline)
-            .await;
+        let mut apps =
+            on_heap(|| self.driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline))
+                .await?
+                .call_envelope("list_apps", json!({}), ctx.deadline)
+                .await;
         let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps.envelope);
         Self::record_driver_call_outcome(inner, &apps.envelope);
         if is_driver_connection_lost(&apps.envelope)
@@ -164,9 +164,7 @@ impl CuaAppEngine {
         let listed = driver_value(&apps.envelope)
             .and_then(|v| v.get("apps"))
             .cloned();
-        // Validate caller-supplied `bundleId` before any approval or manifest admission:
-        // reject shared UWP container `ApplicationFrameHost.exe` and malformed/excluded Windows
-        // paths up front.
+        // Reject shared UWP hosts and invalid or excluded Windows paths before admission.
         if let Some(raw_b) = bundle_id.as_deref() {
             if crate::cua::windows_identity::is_shared_uwp_host_executable(raw_b) {
                 return Err(not_sent(
@@ -202,11 +200,9 @@ impl CuaAppEngine {
                 bundle_id = Some(norm);
             }
         }
-        // On Windows (`requested > 0` always), defer approval and manifest admission until
-        // `match_bind_window` + `resolve_windows_row_identity_live` have verified host ownership,
-        // live kernel image path, and non-elevated privilege level on the target window's PID
-        // (#5974). This prevents GOAT's own unpacked `electron.exe` or an elevated/mismatched app
-        // from entering approvals or the driver manifest before live verification.
+        // On Windows, defer approval and manifest admission until live PID checks verify host
+        // ownership, kernel image path and elevation. Otherwise GOAT's own electron.exe or an
+        // elevated or mismatched app could be admitted.
         let app_bundle = if cfg!(windows) {
             None
         } else {
@@ -255,23 +251,23 @@ impl CuaAppEngine {
         if let Some(app) = &app_bundle {
             self.approved(inner, ctx, app).await?;
         }
-        let driver = self
-            .driver_for_thread(
+        let driver = on_heap(|| {
+            self.driver_for_thread(
                 inner,
                 app_bundle.as_deref(),
                 Some(&ctx.thread),
                 ctx.deadline,
             )
-            .await?;
+        })
+        .await?;
         let pids: BTreeSet<u64> = listed
             .as_ref()
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter(|app| match &bundle_id {
-                // Field-only scan here keeps `0.73.1-goat.13` O(1): live Win32 probing runs only
-                // on the single target window's PID in `match_bind_window` and
-                // `resolve_windows_row_identity_live`.
+                // Scan fields only. Limit Win32 probes to the target PID to keep probe cost
+                // constant.
                 Some(b) => app.as_object().is_some_and(|rec| {
                     crate::cua::windows_identity::row_matches_app_id_fields(rec, b)
                 }),
@@ -388,14 +384,15 @@ impl CuaAppEngine {
                 self.approved(inner, ctx, &app_id).await?;
             }
             if row_bundle != app_bundle {
-                let _ = self
-                    .driver_for_thread(
+                let _ = on_heap(|| {
+                    self.driver_for_thread(
                         inner,
                         row_bundle.as_deref(),
                         Some(&ctx.thread),
                         ctx.deadline,
                     )
-                    .await?;
+                })
+                .await?;
             }
             let app_name = app_row
                 .and_then(|r| r.get("name").and_then(Value::as_str))
@@ -437,9 +434,8 @@ impl CuaAppEngine {
         } else {
             None
         };
-        // The driver enforces `resources.apps` on scoped `list_windows({ pid })` / `{ app }`
-        // calls across all OSes, so whenever `app_bundle` was deferred (`None`) we list every
-        // display window unfiltered (#5789 / #5974).
+        // Scoped listings require `resources.apps` on every OS. Use the display listing while
+        // app admission is deferred.
         let filter = if app_bundle.is_none() {
             None
         } else {
@@ -606,8 +602,8 @@ impl CuaAppEngine {
                 .as_ref()
                 .and_then(Value::as_object)
                 .and_then(crate::cua::windows_identity::bundle_of_row);
-            // #5789: the pinned Linux driver's rows name no program, and its manifest admits a Linux app only by its
-            // executable, so the bound process's own executable is the app (never the cell's bundle id or name).
+            // Linux rows lack program identity. Only the bound process's executable can
+            // authorize the app, never a cell-supplied name or bundle ID.
             #[cfg(target_os = "linux")]
             let row_identity = match row_identity {
                 Some(identity) => Some(identity),
@@ -648,7 +644,7 @@ impl CuaAppEngine {
                 "Wait until the person gives back control, then observe and continue.",
             ));
         }
-        // The identity the manifest admits is always the one approved (#5789 / #5974).
+        // Admit only the approved identity to the manifest.
         if app_bundle.as_deref().map(app_key).as_deref() != Some(app_key(&app_id).as_str()) {
             self.approved(inner, ctx, &app_id).await?;
         }

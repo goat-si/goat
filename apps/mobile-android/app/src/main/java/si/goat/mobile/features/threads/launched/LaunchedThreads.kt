@@ -124,6 +124,9 @@ interface LaunchedThreadsClient {
     /** The hosts' own counts by coordinator. A host that does not count its groups is missing here. */
     val groupCounts: StateFlow<Map<String, CoordinatorCounts>>
 
+    /** Projects with unread threads as their computers count them, also threads this phone does not hold. Only of computers that can be asked. */
+    val unreadProjects: StateFlow<List<CountedGroup>> get() = MutableStateFlow(emptyList())
+
     val externalJobs: StateFlow<ExternalJobLists>
 
     /** Jobs whose open sheet is out of date. */

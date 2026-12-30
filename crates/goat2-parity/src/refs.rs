@@ -1,9 +1,5 @@
 //! Validate source references in parity documents.
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fs, path::PathBuf, process::Command};
 
 pub const V1_COMMIT: &str = "916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4";
 #[derive(Debug, Clone)]
@@ -213,5 +209,3 @@ fn validate(
     }
     Ok(false)
 }
-#[allow(dead_code)]
-fn _path(_: &Path) {}

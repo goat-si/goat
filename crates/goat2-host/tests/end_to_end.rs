@@ -13,41 +13,47 @@ use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-/// A UI WebSocket client: frames in, and pongs out ([next_json]).
-trait Client:
-    StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + SinkExt<Message> + Unpin
-{
+#[path = "support/settings_ws.rs"]
+pub mod settings_ws;
+use settings_ws::{Ws as Client, connect, send};
+
+fn test_config(dir: &tempfile::TempDir, engine: EngineChoice) -> HostConfig {
+    HostConfig {
+        engine,
+        ..settings_ws::fake_config(dir.path())
+    }
 }
-impl<T> Client for T where
-    T: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
-        + SinkExt<Message>
-        + Unpin
-{
+
+async fn start_fake(dir: &tempfile::TempDir, fake: &FakeEngine) -> goat2_host::server::Running {
+    let cfg = test_config(dir, EngineChoice::Fake);
+    goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
+        .await
+        .unwrap()
+}
+
+async fn subscribe_thread(ws: &mut Client, sub: &str, thread: &str) {
+    send(
+        ws,
+        json!({"type":"subscribe_thread","subId":sub,"threadId":thread}),
+    )
+    .await;
 }
 
 /// The next text frame. The host's heartbeat ping is answered with the pong the app sends
 /// (apps/web/src/host/store.ts) and skipped: a run past the 30 s ping interval would otherwise
 /// read it among the frames it asserts on, and a client silent for three intervals is dropped.
-async fn next_json(ws: &mut impl Client) -> Value {
+async fn next_json(ws: &mut Client) -> Value {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
-            .await
-            .expect("frame in time")
-            .expect("open")
-            .expect("ok");
-        if let Message::Text(text) = msg {
-            let frame: Value = serde_json::from_str(&text).unwrap();
-            if frame["type"] == "ping" {
-                let pong = json!({"type": "pong", "at": frame["at"]}).to_string();
-                let _ = ws.send(Message::text(pong)).await;
-                continue;
-            }
+        let frame = settings_ws::next_frame(ws).await;
+        if frame["type"] != "ping" {
             return frame;
         }
+        let pong = json!({"type": "pong", "at": frame["at"]}).to_string();
+        let _ = ws.send(Message::text(pong)).await;
     }
 }
 
-async fn until(ws: &mut impl Client, pred: impl Fn(&Value) -> bool) -> (Value, Vec<Value>) {
+async fn until(ws: &mut Client, pred: impl Fn(&Value) -> bool) -> (Value, Vec<Value>) {
     let mut seen = Vec::new();
     loop {
         let frame = next_json(ws).await;
@@ -81,37 +87,15 @@ async fn ui_and_agent_paths_through_the_real_server() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
-        .await
-        .unwrap();
+    let running = start_fake(&dir, &fake).await;
     let ready = running.ready.clone();
     let health = reqwest::get(format!("http://127.0.0.1:{}/health", ready.port))
         .await
         .unwrap();
     assert_eq!(health.status(), 200);
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{}?token=ui-secret", ready.ws_url))
-        .await
-        .unwrap();
-    ws.send(Message::text(
-        json!({"type":"subscribe_cards","subId":"cards"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    let mut ws = connect(&running).await;
+    send(&mut ws, json!({"type":"subscribe_cards","subId":"cards"})).await;
     let (_, before) = until(&mut ws, |f| f["type"] == "cards_caught_up").await;
     assert!(
         before
@@ -121,11 +105,11 @@ async fn ui_and_agent_paths_through_the_real_server() {
     );
 
     // The providers subscription answers with the list (the fake cannot probe: a warning row).
-    ws.send(Message::text(
-        json!({"type":"subscribe_providers","subId":"providers"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send(
+        &mut ws,
+        json!({"type":"subscribe_providers","subId":"providers"}),
+    )
+    .await;
     let (list, _) = until(&mut ws, |f| {
         f["type"] == "providers" && f["subId"] == "providers"
     })
@@ -134,10 +118,10 @@ async fn ui_and_agent_paths_through_the_real_server() {
     assert_eq!(list["providers"][0]["probe"]["status"], "warning", "{list}");
     assert_eq!(list["providerHandoff"], true, "{list}");
 
-    ws.send(Message::text(json!({
+    send(&mut ws, json!({
         "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"hello",
         "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"hi there"
-    }).to_string())).await.unwrap();
+    })).await;
     let (result, _) = until(&mut ws, |f| {
         f["type"] == "command_result" && f["reqId"] == "r1"
     })
@@ -145,11 +129,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
     assert_eq!(result["ok"], true, "{result}");
     let thread_id = result["value"]["threadId"].as_str().unwrap().to_owned();
 
-    ws.send(Message::text(
-        json!({"type":"subscribe_thread","subId":"t","threadId":thread_id}).to_string(),
-    ))
-    .await
-    .unwrap();
+    subscribe_thread(&mut ws, "t", &thread_id).await;
     until(&mut ws, |f| {
         f["type"] == "thread_caught_up" && f["subId"] == "t"
     })
@@ -388,21 +368,13 @@ async fn ui_and_agent_paths_through_the_real_server() {
     let (frame, mut live_earlier) = until(&mut ws, |f| f["type"] == "item_started").await;
     live_earlier.extend(screen_earlier);
     assert_eq!(frame["item"]["id"], "tool-live");
-    // The borrowed live frame has the contract's shape (lane E review note).
     assert!(matches!(
         serde_json::from_value::<goat2_contracts::HostFrame>(frame.clone()).unwrap(),
         goat2_contracts::HostFrame::ItemStarted { .. }
     ));
     assert_eq!(std::fs::read(&log_path).unwrap(), before_started);
-    let (mut late, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", ready.ws_url))
-            .await
-            .unwrap();
-    late.send(Message::text(
-        json!({"type":"subscribe_thread","subId":"late","threadId":thread_id}).to_string(),
-    ))
-    .await
-    .unwrap();
+    let mut late = connect(&running).await;
+    subscribe_thread(&mut late, "late", &thread_id).await;
     let (frame, _) = until(&mut late, |f| f["type"] == "item_started").await;
     assert_eq!(frame["item"]["id"], "tool-live");
     assert!(fake.emit(
@@ -438,16 +410,8 @@ async fn ui_and_agent_paths_through_the_real_server() {
     })
     .await;
     live_earlier.extend(preceding);
-    let (mut after_completion, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", ready.ws_url))
-            .await
-            .unwrap();
-    after_completion
-        .send(Message::text(
-            json!({"type":"subscribe_thread","subId":"after","threadId":thread_id}).to_string(),
-        ))
-        .await
-        .unwrap();
+    let mut after_completion = connect(&running).await;
+    subscribe_thread(&mut after_completion, "after", &thread_id).await;
     let (_, replayed) = until(&mut after_completion, |f| {
         f["type"] == "item_started" && f["item"]["id"] == "tool-marker"
     })
@@ -490,16 +454,8 @@ async fn ui_and_agent_paths_through_the_real_server() {
     assert_eq!(next["streamKind"], "reasoning_text");
     assert_eq!(next["text"], " again");
     assert_eq!(std::fs::read(&log_path).unwrap(), before_delta);
-    let (mut joined, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", ready.ws_url))
-            .await
-            .unwrap();
-    joined
-        .send(Message::text(
-            json!({"type":"subscribe_thread","subId":"join","threadId":thread_id}).to_string(),
-        ))
-        .await
-        .unwrap();
+    let mut joined = connect(&running).await;
+    subscribe_thread(&mut joined, "join", &thread_id).await;
     let (snapshot, _) = until(&mut joined, |f| f["type"] == "text_append").await;
     assert_eq!(snapshot["streamKind"], "reasoning_text");
     assert_eq!(snapshot["offset"], 0);
@@ -566,20 +522,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
     // Connection tasks wind down after the client closed; the store lock goes with them.
     let started = std::time::Instant::now();
     let again = loop {
-        let cfg = HostConfig {
-            data_dir: dir.path().to_path_buf(),
-            port: 0,
-            ui_token: Some("ui-secret".into()),
-            engine: EngineChoice::Fake,
-            codex_bin: None,
-            claude_bin: None,
-            grok_bin: None,
-            fx_bin: None,
-            antigravity_bin: None,
-            exit_on_stdin_close: false,
-            owner: Default::default(),
-            owner_id: None,
-        };
+        let cfg = test_config(&dir, EngineChoice::Fake);
         match goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone()))).await {
             Ok(running) => break running,
             Err(goat2_host::server::StartError::AlreadyRunning { .. })
@@ -604,55 +547,32 @@ async fn ui_and_agent_paths_through_the_real_server() {
     again.shutdown().await;
 }
 
-/// A real Codex turn through the host: the UI WebSocket starts a thread, lane B's driver runs
-/// it on the installed `codex` (0.167.0), and the run ends with the agent's answer stored.
-/// Needs `codex` signed in; run with
-/// `cargo test -p goat2-host --test end_to_end -- --ignored real_codex` (model via
-/// `GOAT2_E2E_CODEX_MODEL`, default gpt-6.1-terra; gpt-5.5 is refused on a ChatGPT account).
+/// With Codex signed in, run `cargo test -p goat2-host --test end_to_end -- --ignored real_codex`.
+/// Override the model with `GOAT2_E2E_CODEX_MODEL`.
 #[tokio::test]
 #[ignore = "runs the real codex CLI; needs a signed-in codex"]
 async fn real_codex_turn_through_the_host() {
     let model = std::env::var("GOAT2_E2E_CODEX_MODEL").unwrap_or_else(|_| "gpt-6.1-terra".into());
     let dir = tempfile::tempdir().unwrap();
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Codex,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = test_config(&dir, EngineChoice::Codex);
     let running = goat2_host::server::start_with_engine(cfg, None)
         .await
         .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
+    let mut ws = connect(&running).await;
     let cwd = dir.path().join("work");
     std::fs::create_dir_all(&cwd).unwrap();
-    ws.send(Message::text(json!({
+    send(&mut ws, json!({
         "type":"start_thread","reqId":"r1","clientRequestId":"real-1","kind":"user","title":"real codex",
         "modelSelection":{"instanceId":"codex","model":model},"runtimeMode":"full-access",
         "cwd":cwd,"text":"Reply with exactly the word pong and nothing else. Do not run any tools."
-    }).to_string())).await.unwrap();
+    })).await;
     let (result, _) = until(&mut ws, |f| {
         f["type"] == "command_result" && f["reqId"] == "r1"
     })
     .await;
     assert_eq!(result["ok"], true, "{result}");
     let thread_id = result["value"]["threadId"].as_str().unwrap().to_owned();
-    ws.send(Message::text(
-        json!({"type":"subscribe_thread","subId":"t","threadId":thread_id}).to_string(),
-    ))
-    .await
-    .unwrap();
+    subscribe_thread(&mut ws, "t", &thread_id).await;
     let mut answer = None;
     let finished = tokio::time::timeout(Duration::from_secs(180), async {
         loop {
@@ -688,32 +608,12 @@ async fn real_codex_turn_through_the_host() {
 #[ignore = "runs the real codex CLI probe; needs a signed-in codex"]
 async fn real_codex_provider_row_through_the_host() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Codex,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = test_config(&dir, EngineChoice::Codex);
     let running = goat2_host::server::start_with_engine(cfg, None)
         .await
         .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
-    ws.send(Message::text(
-        json!({"type":"subscribe_providers","subId":"p"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    let mut ws = connect(&running).await;
+    send(&mut ws, json!({"type":"subscribe_providers","subId":"p"})).await;
     let list = tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             let Some(Ok(Message::Text(text))) = ws.next().await else {
@@ -751,40 +651,23 @@ async fn real_codex_provider_row_through_the_host() {
 async fn a_refresh_sends_the_list_before_its_answer() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeEngine::new(FakeScript::default());
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
-        .await
-        .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
-    ws.send(Message::text(
-        json!({"type":"subscribe_providers","subId":"providers"}).to_string(),
-    ))
-    .await
-    .unwrap();
+    let running = start_fake(&dir, &fake).await;
+    let mut ws = connect(&running).await;
+    send(
+        &mut ws,
+        json!({"type":"subscribe_providers","subId":"providers"}),
+    )
+    .await;
     until(&mut ws, |f| f["type"] == "providers").await;
     for round in 0..5 {
-        ws.send(Message::text(
-            json!({"type":"refresh_providers","reqId":format!("rf{round}"),"clientRequestId":format!("rf{round}")})
-                .to_string(),
-        ))
-        .await
-        .unwrap();
+        send(
+            &mut ws,
+            json!({
+                "type": "refresh_providers", "reqId": format!("rf{round}"),
+                "clientRequestId": format!("rf{round}")
+            }),
+        )
+        .await;
         let (answer, before) = until(&mut ws, |f| {
             f["type"] == "command_result" && f["reqId"] == format!("rf{round}")
         })
@@ -810,29 +693,12 @@ async fn stop_then_reload_keeps_the_cut_off_answer() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
-        .await
-        .unwrap();
-    let ws_url = format!("{}?token=ui-secret", running.ready.ws_url);
-    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
-    ws.send(Message::text(json!({
+    let running = start_fake(&dir, &fake).await;
+    let mut ws = connect(&running).await;
+    send(&mut ws, json!({
         "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"count",
         "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"count to 100"
-    }).to_string())).await.unwrap();
+    })).await;
     let (result, _) = until(&mut ws, |f| {
         f["type"] == "command_result" && f["reqId"] == "r1"
     })
@@ -840,11 +706,7 @@ async fn stop_then_reload_keeps_the_cut_off_answer() {
     assert_eq!(result["ok"], true, "{result}");
     let thread_id = result["value"]["threadId"].as_str().unwrap().to_owned();
     let tid = goat2_contracts::ThreadId::from(thread_id.as_str());
-    ws.send(Message::text(
-        json!({"type":"subscribe_thread","subId":"t","threadId":thread_id}).to_string(),
-    ))
-    .await
-    .unwrap();
+    subscribe_thread(&mut ws, "t", &thread_id).await;
     until(&mut ws, |f| {
         f["type"] == "thread_caught_up" && f["subId"] == "t"
     })
@@ -875,12 +737,11 @@ async fn stop_then_reload_keeps_the_cut_off_answer() {
     })
     .await;
 
-    ws.send(Message::text(
-        json!({"type":"stop_thread","reqId":"s1","clientRequestId":"s1","threadId":thread_id})
-            .to_string(),
-    ))
-    .await
-    .unwrap();
+    send(
+        &mut ws,
+        json!({"type":"stop_thread","reqId":"s1","clientRequestId":"s1","threadId":thread_id}),
+    )
+    .await;
     let (finished, before) = until(&mut ws, |f| {
         f["type"] == "thread_event" && f["line"]["type"] == "run.finished"
     })
@@ -895,13 +756,8 @@ async fn stop_then_reload_keeps_the_cut_off_answer() {
     assert_eq!(cut["line"]["item"]["id"], "answer-1", "{cut}");
 
     // A reload: a fresh connection and subscription.
-    let (mut reload, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
-    reload
-        .send(Message::text(
-            json!({"type":"subscribe_thread","subId":"reload","threadId":thread_id}).to_string(),
-        ))
-        .await
-        .unwrap();
+    let mut reload = connect(&running).await;
+    subscribe_thread(&mut reload, "reload", &thread_id).await;
     let (_, mut frames) = until(&mut reload, |f| {
         f["type"] == "thread_caught_up" && f["subId"] == "reload"
     })
@@ -920,13 +776,7 @@ async fn stop_then_reload_keeps_the_cut_off_answer() {
         .find(|f| f["type"] == "thread_event")
         .and_then(|f| f["line"]["seq"].as_u64())
         .expect("a line on subscribe");
-    reload
-        .send(Message::text(
-            json!({"type":"read_page","reqId":"p1","threadId":thread_id,"before":first_seq,"limit":500})
-                .to_string(),
-        ))
-        .await
-        .unwrap();
+    send(&mut reload, json!({"type":"read_page","reqId":"p1","threadId":thread_id,"before":first_seq,"limit":500})).await;
     let (page, _) = until(&mut reload, |f| f["type"] == "page" && f["reqId"] == "p1").await;
     let lines: Vec<&Value> = page["lines"]
         .as_array()
@@ -966,11 +816,7 @@ async fn stop_then_reload_keeps_the_cut_off_answer() {
 }
 
 /// Every frame read so far, and the first one matching `pred`.
-async fn until_all(
-    ws: &mut impl Client,
-    all: &mut Vec<Value>,
-    pred: impl Fn(&Value) -> bool,
-) -> Value {
+async fn until_all(ws: &mut Client, all: &mut Vec<Value>, pred: impl Fn(&Value) -> bool) -> Value {
     let (found, seen) = until(ws, pred).await;
     all.extend(seen);
     all.push(found.clone());
@@ -990,41 +836,20 @@ async fn a_reused_item_id_streams_fresh_in_each_run() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
-        .await
-        .unwrap();
-    let ws_url = format!("{}?token=ui-secret", running.ready.ws_url);
-    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let running = start_fake(&dir, &fake).await;
+    let mut ws = connect(&running).await;
     let mut all = Vec::new();
-    ws.send(Message::text(json!({
+    send(&mut ws, json!({
         "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"reuse",
         "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"one"
-    }).to_string())).await.unwrap();
+    })).await;
     let result = until_all(&mut ws, &mut all, |f| {
         f["type"] == "command_result" && f["reqId"] == "r1"
     })
     .await;
     let thread_id = result["value"]["threadId"].as_str().unwrap().to_owned();
     let tid = goat2_contracts::ThreadId::from(thread_id.as_str());
-    ws.send(Message::text(
-        json!({"type":"subscribe_thread","subId":"live","threadId":thread_id}).to_string(),
-    ))
-    .await
-    .unwrap();
+    subscribe_thread(&mut ws, "live", &thread_id).await;
     until_all(&mut ws, &mut all, |f| {
         f["type"] == "thread_caught_up" && f["subId"] == "live"
     })
@@ -1035,15 +860,14 @@ async fn a_reused_item_id_streams_fresh_in_each_run() {
     for (n, text) in runs.iter().enumerate() {
         if n > 0 {
             let key = format!("send-{n}");
-            ws.send(Message::text(
+            send(
+                &mut ws,
                 json!({
                     "type":"send_input","reqId":key,"clientRequestId":key,"threadId":thread_id,
                     "text":"again","mode":"followup"
-                })
-                .to_string(),
-            ))
-            .await
-            .unwrap();
+                }),
+            )
+            .await;
         }
         while fake.active_turn(&tid).is_none() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1070,12 +894,7 @@ async fn a_reused_item_id_streams_fresh_in_each_run() {
         .await;
         match n {
             0 => {
-                ws.send(Message::text(
-                    json!({"type":"stop_thread","reqId":"s1","clientRequestId":"s1","threadId":thread_id})
-                        .to_string(),
-                ))
-                .await
-                .unwrap();
+                send(&mut ws, json!({"type":"stop_thread","reqId":"s1","clientRequestId":"s1","threadId":thread_id})).await;
             }
             1 => {
                 assert!(fake.emit(
@@ -1125,11 +944,11 @@ async fn a_reused_item_id_streams_fresh_in_each_run() {
     assert_eq!(texts, runs, "{all:#?}");
 
     // resync_item on the live subscription: run 3's text only.
-    ws.send(Message::text(
-        json!({"type":"resync_item","subId":"live","itemId":reused.as_str()}).to_string(),
-    ))
-    .await
-    .unwrap();
+    send(
+        &mut ws,
+        json!({"type":"resync_item","subId":"live","itemId":reused.as_str()}),
+    )
+    .await;
     let (resync, _) = until(&mut ws, |f| {
         f["type"] == "text_append" && f["subId"] == "live" && f["replace"] == true
     })
@@ -1138,24 +957,18 @@ async fn a_reused_item_id_streams_fresh_in_each_run() {
     assert_eq!(resync["offset"], 0, "{resync}");
 
     // A reconnect: the snapshot, then resync_item, carry only run 3's text.
-    let (mut again, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
-    again
-        .send(Message::text(
-            json!({"type":"subscribe_thread","subId":"re","threadId":thread_id}).to_string(),
-        ))
-        .await
-        .unwrap();
+    let mut again = connect(&running).await;
+    subscribe_thread(&mut again, "re", &thread_id).await;
     let mut frames = Vec::new();
     until_all(&mut again, &mut frames, |f| {
         f["type"] == "thread_caught_up" && f["subId"] == "re"
     })
     .await;
-    again
-        .send(Message::text(
-            json!({"type":"resync_item","subId":"re","itemId":reused.as_str()}).to_string(),
-        ))
-        .await
-        .unwrap();
+    send(
+        &mut again,
+        json!({"type":"resync_item","subId":"re","itemId":reused.as_str()}),
+    )
+    .await;
     // The snapshot (before or after thread_caught_up) and the resync answer: two whole appends.
     let appends = |frames: &[Value]| -> Vec<Value> {
         frames

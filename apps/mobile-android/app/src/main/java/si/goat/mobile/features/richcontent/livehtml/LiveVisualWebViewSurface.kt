@@ -60,26 +60,12 @@ import kotlin.math.abs
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentRequest
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlRenderMode
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlSurface
 import si.goat.mobile.features.richcontent.Wave2NavigationDecision
 import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
-
-private const val CHART_RUNTIME_ASSET_PATH = "live_visual/chart_runtime.js"
-
-@Volatile
-private var cachedChartRuntimeAsset: String? = null
-
-internal fun loadOfflineChartRuntimeAsset(context: Context): String {
-    cachedChartRuntimeAsset?.let { return it }
-    val loaded = runCatching {
-        context.applicationContext.assets.open(CHART_RUNTIME_ASSET_PATH).bufferedReader(Charsets.UTF_8).use {
-            it.readText()
-        }
-    }.getOrDefault("")
-    if (loaded.isNotEmpty()) {
-        cachedChartRuntimeAsset = loaded
-    }
-    return loaded
-}
 
 /**
  * Resolves the opaque Android backing color for a live-HTML WebView surface so Chromium's
@@ -258,8 +244,8 @@ private class LiveVisualJsBridge(
 }
 
 /**
- * The sandboxed WebView. With [page], [html] is a finished page of its own and is loaded as written. Otherwise it is
- * patched into GOAT's shell, also while it is still being written.
+ * The sandboxed WebView. With [document], [html] is finished and loaded once: a page of its own as written, or an SVG, which
+ * runs no scripts. Otherwise it is patched into GOAT's shell, also while it is still being written.
  */
 @Composable
 internal fun LiveVisualWebViewSurface(
@@ -270,8 +256,8 @@ internal fun LiveVisualWebViewSurface(
     fullscreen: Boolean,
     compact: Boolean,
     visible: Boolean,
-    maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
-    page: Boolean = false,
+    surface: Wave2LiveHtmlSurface = Wave2LiveHtmlSurface.INLINE_FRAGMENT,
+    document: Wave2LiveHtmlRenderMode? = null,
     onReady: ((Int) -> Unit)? = null,
     onHeightChange: ((Int, Boolean) -> Unit)? = null,
     onError: ((LiveVisualRuntimeError) -> Unit)? = null,
@@ -280,7 +266,7 @@ internal fun LiveVisualWebViewSurface(
     val context = LocalContext.current
     val colors = GoatTheme.colors
     // A page that sets no background expects a browser's white one. It stays hidden until it is ready, so nothing flashes.
-    val surfaceBackgroundArgb = if (page) AndroidColor.WHITE else resolveLiveVisualSurfaceBackgroundColor(colors, fullscreen = fullscreen)
+    val surfaceBackgroundArgb = if (document == Wave2LiveHtmlRenderMode.LIVE_HTML) AndroidColor.WHITE else resolveLiveVisualSurfaceBackgroundColor(colors, fullscreen = fullscreen)
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -297,14 +283,15 @@ internal fun LiveVisualWebViewSurface(
 
     var generation by remember { mutableIntStateOf(0) }
     val bridgeSecret = remember { generateBridgeSecret() }
-    val initialTheme = remember(generation) { createGoatVizThemePayload(latestTheme) }
-    val themeScript = remember(theme) { buildGoatVizThemeInjectScript(theme) }
-    val visibilityScript = remember(visible) { buildLiveVisualVisibilityScript(visible) }
+    // No script can bring a new theme into an SVG, so it is loaded again.
+    val initialTheme = remember(generation, theme.takeIf { document == Wave2LiveHtmlRenderMode.SVG }) { createGoatVizThemePayload(latestTheme) }
+    val themeScript = remember(theme) { RustWave2RichContentAdapter.liveVisualThemeScriptOrNull(createGoatVizThemePayload(theme)).orEmpty() }
+    val visibilityScript = remember(visible) { RustWave2RichContentAdapter.liveVisualVisibilityScriptOrNull(visible).orEmpty() }
     val latestThemeScript by rememberUpdatedState(themeScript)
     val latestVisibilityScript by rememberUpdatedState(visibilityScript)
 
-    var ready by remember { mutableStateOf(false) }
-    var overflowX by remember { mutableStateOf(false) }
+    var ready by remember(initialTheme) { mutableStateOf(false) }
+    var overflowX by remember(initialTheme) { mutableStateOf(false) }
     // The renderer ended too often. The page stays away, and the caller shows why.
     var isStopped by remember { mutableStateOf(false) }
     val webViewHolder = remember { arrayOfNulls<LiveVisualPlatformWebView>(1) }
@@ -344,25 +331,29 @@ internal fun LiveVisualWebViewSurface(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val patchController = remember(scope, context, maxBytes) {
+    val patchController = remember(scope, context, surface) {
         LiveVisualPatchController(
             scope = scope,
-            chartRuntimeLoader = { loadOfflineChartRuntimeAsset(context) },
             processTerminatedMessage = context.getString(R.string.rich_live_visual_process_terminated),
-            maxBytes = maxBytes,
+            surface = surface,
             onEvaluateScript = { script ->
                 webViewHolder[0]?.evaluateJavascript(script, null)
             },
         )
     }
 
-    val shellHtml = remember(bridgeSecret, initialTheme, fullscreen, compact, maxBytes, generation) {
-        buildLiveVisualBootstrapShell(
-            bridgeSecret = bridgeSecret,
-            initialTheme = initialTheme,
-            fullscreen = fullscreen,
-            options = MobileLiveVisualShellOptions(compact = compact, maxBytes = maxBytes),
-        )
+    val shellHtml = remember(bridgeSecret, initialTheme, fullscreen, compact, document, generation) {
+        if (document != null) return@remember null
+        RustWave2RichContentAdapter.buildLiveHtmlDocument(
+            fragment = "",
+            request = Wave2LiveHtmlDocumentRequest(
+                surface = Wave2LiveHtmlSurface.STREAM_SHELL,
+                theme = initialTheme,
+                bridgeNonce = bridgeSecret,
+                fullscreen = fullscreen,
+                compact = compact,
+            ),
+        ).htmlOrNull
     }
 
     LaunchedEffect(patchController, html, isFinal) {
@@ -388,7 +379,7 @@ internal fun LiveVisualWebViewSurface(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (!isStopped) key(generation) {
+        if (!isStopped) key(generation, initialTheme) {
             val pendingRevealCancelled = remember(generation) { booleanArrayOf(false) }
             val localWebViewHolder = remember(generation) { arrayOfNulls<LiveVisualPlatformWebView>(1) }
 
@@ -539,7 +530,7 @@ internal fun LiveVisualWebViewSurface(
                                 )
                             ) {
                                 // Only a refresh brings a page to about:blank, and that would leave it empty.
-                                Wave2NavigationDecision.Allow -> page && request.isForMainFrame
+                                Wave2NavigationDecision.Allow -> document != null && request.isForMainFrame
                                 is Wave2NavigationDecision.OpenExternal -> {
                                     openVisualLink(decision.url)
                                     true
@@ -567,7 +558,7 @@ internal fun LiveVisualWebViewSurface(
                         }
 
                         override fun onPageFinished(view: WebView, url: String?) {
-                            if (page) {
+                            if (document != null) {
                                 scheduleDoubleFrameReveal()
                                 return
                             }
@@ -609,15 +600,33 @@ internal fun LiveVisualWebViewSurface(
                     if (shouldPause) {
                         runCatching { webView.onPause() }
                     }
-                    fun load(document: String) =
-                        webView.loadDataWithBaseURL(LIVE_VISUAL_BASE_URL, document, "text/html", "utf-8", null)
-                    if (page) {
+                    // Without a document of the Rust core nothing is shown. It is the only one that is sanitized and locked down.
+                    fun load(source: String?) {
+                        if (source != null) {
+                            webView.loadDataWithBaseURL(LIVE_VISUAL_BASE_URL, source, "text/html", "utf-8", null)
+                        } else {
+                            mainHandler.post {
+                                isStopped = true
+                                latestOnError?.invoke(LiveVisualRuntimeError(LiveVisualErrorKind.RUNTIME, defaultErrorMessage))
+                            }
+                        }
+                    }
+                    if (document != null) {
                         scope.launch {
                             // A page can be 1 MiB, too much to go through on the main thread.
-                            val document = withContext(Dispatchers.Default) {
-                                buildLiveVisualPage(html, bridgeSecret) { loadOfflineChartRuntimeAsset(viewContext) }
+                            val source = withContext(Dispatchers.Default) {
+                                RustWave2RichContentAdapter.buildLiveHtmlDocument(
+                                    fragment = html,
+                                    request = Wave2LiveHtmlDocumentRequest(
+                                        surface = Wave2LiveHtmlSurface.ARTIFACT_DOCUMENT,
+                                        mode = document,
+                                        theme = initialTheme,
+                                        bridgeNonce = bridgeSecret,
+                                        fullscreen = fullscreen,
+                                    ),
+                                ).htmlOrNull
                             }
-                            if (!pendingRevealCancelled[0]) load(document)
+                            if (!pendingRevealCancelled[0]) load(source)
                         }
                     } else {
                         load(shellHtml)

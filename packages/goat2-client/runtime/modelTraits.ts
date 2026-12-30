@@ -1,10 +1,5 @@
 import type { ModelSelection, ProviderDriverKind, ProviderOptionDescriptor } from "@goat2/contracts";
-import {
-  buildProviderOptionSelectionsFromDescriptors,
-  getProviderOptionCurrentLabel,
-  getProviderOptionCurrentValue,
-  isClaudeUltrathinkPrompt,
-} from "./shared/model.ts";
+import { getProviderOptionCurrentLabel, getProviderOptionCurrentValue } from "./shared/model.ts";
 
 /** The option ids providers use for a model's reasoning effort. */
 export const REASONING_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
@@ -35,26 +30,6 @@ export function isReasoningSelect(
   return descriptor.type === "select" && isReasoningControl(descriptor);
 }
 
-export function replaceDescriptorCurrentValue(
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-  descriptorId: string,
-  currentValue: string | boolean | undefined,
-): ReadonlyArray<ProviderOptionDescriptor> {
-  return descriptors.map((descriptor) =>
-    descriptor.id !== descriptorId
-      ? descriptor
-      : descriptor.type === "boolean"
-        ? {
-            ...descriptor,
-            ...(typeof currentValue === "boolean" ? { currentValue } : {}),
-          }
-        : {
-            ...descriptor,
-            ...(typeof currentValue === "string" ? { currentValue } : {}),
-          },
-  );
-}
-
 export function getDescriptorStringValue(
   descriptor: Extract<ProviderOptionDescriptor, { type: "select" }> | null,
   selection?: ModelSelection | null,
@@ -74,44 +49,6 @@ export function selectableProviderOptionChoices(
   return descriptor.options.filter(
     (option) => !descriptor.promptInjectedValues?.includes(option.id),
   );
-}
-
-export function getPromptControlledTraits(
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-  prompt: string,
-  allowPromptInjectedEffort = true,
-) {
-  const primarySelectDescriptor =
-    descriptors.find((descriptor) => descriptor.type === "select") ?? null;
-  const ultrathinkPromptControlled =
-    allowPromptInjectedEffort &&
-    (primarySelectDescriptor?.promptInjectedValues?.length ?? 0) > 0 &&
-    isClaudeUltrathinkPrompt(prompt);
-  const ultrathinkInBodyText =
-    ultrathinkPromptControlled && isClaudeUltrathinkPrompt(prompt.replace(/^Ultrathink:\s*/i, ""));
-  return { primarySelectDescriptor, ultrathinkPromptControlled, ultrathinkInBodyText };
-}
-
-export function getTraitSelectChange(
-  selected: ReturnType<typeof getPromptControlledTraits> & {
-    descriptors: ReadonlyArray<ProviderOptionDescriptor>;
-  },
-  descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>,
-  prompt: string,
-  value: string,
-) {
-  if (!value || descriptor.promptInjectedValues?.includes(value)) return null;
-  const isPrimary = descriptor.id === selected.primarySelectDescriptor?.id;
-  if (isPrimary && selected.ultrathinkInBodyText) return null;
-  return {
-    prompt:
-      isPrimary && selected.ultrathinkPromptControlled
-        ? prompt.replace(/^Ultrathink:\s*/i, "")
-        : prompt,
-    modelOptions: buildProviderOptionSelectionsFromDescriptors(
-      replaceDescriptorCurrentValue(selected.descriptors, descriptor.id, value),
-    ),
-  };
 }
 
 export function buildTraitsTriggerDisplay(input: {

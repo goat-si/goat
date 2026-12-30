@@ -135,11 +135,8 @@ async function readBoundedResponseBytes(
   return out.buffer;
 }
 
-/**
- * Inspects a ZIP archive strictly read-only in memory without extracting to disk or eagerly
- * decompressing entries. Enforces EOCD/ZIP64 central-directory validation, Info-ZIP `0x7075`
- * Unicode path checks, zip-slip / symlink / collision guards, and compression-ratio limits.
- */
+/** Inspect the ZIP directory in memory without extraction or eager decompression. Validate EOCD/ZIP64,
+ * Unicode paths (0x7075), traversal, symlinks, collisions and compression ratios. */
 export async function inspectZipArrayBuffer(bytes: ArrayBuffer): Promise<LoadedZipArchive> {
   if (bytes.byteLength > SAFE_ARCHIVE_MAX_BYTES) {
     throw new Error(webT("files.archive.tooLarge"));
@@ -200,10 +197,8 @@ export async function inspectZipArrayBuffer(bytes: ArrayBuffer): Promise<LoadedZ
   };
 }
 
-/**
- * Streams at most `ENTRY_TEXT_PREVIEW_MAX_BYTES` from a single ZIP entry via `internalStream`
- * with live decompression byte-cap & ratio bomb guards. Never calls `entry.async(...)`.
- */
+/** Stream up to ENTRY_TEXT_PREVIEW_MAX_BYTES and check expansion ratios as bytes arrive.
+ * entry.async() would inflate the entire entry before either limit could apply. */
 export async function readZipEntryTextBounded(
   archive: LoadedZipArchive,
   entry: SafeArchiveEntry,

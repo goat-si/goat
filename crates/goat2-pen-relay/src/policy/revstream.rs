@@ -1,10 +1,5 @@
-//! The revocation endpoints and the policy's revoke: `POST /revocations/push`, the resumable
-//! `GET /revocations/stream` (NDJSON, or SSE when asked), the admin and stream bearer checks, and `revokeJWTWithEvent`,
-//! which records, fans out, revokes entitlements and kicks sockets.
-//!
-//! Ports: `pen/internal/relayserver/revocation.go` (`revokeJWTWithEvent`, `authorizeBearerToken`, `authorizeAdmin`,
-//! `authorizeStream`, `handleRevocationPush`, `parseCursorString`, `parseResumeCursor`, `formatStreamCursor`,
-//! `handleRevocationStream`, `IsJWTRevoked`, `IsJWTRevokedAt`).
+//! Authenticated `POST /revocations/push` and resumable `GET /revocations/stream` (NDJSON or SSE) share the
+//! revocation store and socket kicks (`pen/internal/relayserver/revocation.go`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,8 +73,7 @@ pub fn parse_resume_cursor(headers: &HeaderMap, query: Option<&str>) -> (String,
     (String::new(), 0)
 }
 
-/// `authorizeBearerToken`: 404 when `expected` is unset, 401 without a well-formed bearer token, 403 when it differs
-/// (compared in constant time).
+/// Return 404 if unset, 401 for missing or malformed bearer and 403 on constant-time mismatch.
 pub fn authorize_bearer(headers: &HeaderMap, expected: &Token) -> Result<(), Box<Response<Body>>> {
     if !expected.is_set() {
         return Err(Box::new(Reply::new().error(404, "not found")));
@@ -135,8 +129,7 @@ fn control_line(kind: &str, epoch: &str, id: u64, sse: bool) -> Vec<u8> {
     }
 }
 
-/// A revocation that was not (wholly) recorded: the normalized event (none when it was invalid), the sockets kicked
-/// anyway, and why.
+/// Failed recording includes the normalized event if valid, sockets kicked and error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevokeFailure {
     pub event: Option<RevocationEvent>,
@@ -157,8 +150,7 @@ struct StreamLoop {
 }
 
 impl StreamLoop {
-    /// Sends one chunk; false when the client went or the relay closed (Go's write error and `revStop`), so a stream
-    /// blocked on a slow client still ends at Close.
+    /// Return false on disconnect or shutdown even when a slow reader blocks delivery.
     async fn send(&self, stop: &mut watch::Receiver<bool>, b: Vec<u8>) -> bool {
         if b.is_empty() {
             return true;
@@ -234,10 +226,8 @@ impl StreamLoop {
             let lines = match lines {
                 Some(lines) => lines,
                 None => {
-                    // A subscriber that lost events catches up from a full snapshot (Go's resync case).
-                    // The full snapshot is built on a blocking thread, off the runtime's workers, and read at the
-                    // time it runs. Waiting for it still ends at Close or when the client goes (Go's select,
-                    // revocation.go:1204-1221); a job not started yet is then dropped.
+                    // Resync from a full snapshot off the runtime workers. Stop waiting on disconnect or
+                    // shutdown and cancel pending work (`revocation.go:1204-1221`).
                     let rev = Arc::clone(&self.rev);
                     let clock = Arc::clone(&self.clock);
                     let mut job = tokio::task::spawn_blocking(move || {
@@ -283,10 +273,8 @@ impl Policy {
         self.is_jwt_revoked_at(jti, sub, node_id, GoTime::ZERO)
     }
 
-    /// `RevokeJWTWithErr` (`revokeJWTWithEvent`): record and fan out the event, revoke the matching entitlements,
-    /// and kick every matching socket `4401`, even when the store is full, so a live session never outlives its
-    /// revocation. Returns the recorded event and the sockets kicked; on a store error the normalized event, the kicks
-    /// and the error (an invalid event kicks nothing).
+    /// Record and broadcast valid events. Even on store failure revoke entitlements and kick matching sockets
+    /// with 4401, returning the normalized event, kick count and error. Invalid events kick nothing.
     pub fn revoke_jwt(
         &self,
         ev: RevocationEvent,
@@ -303,8 +291,7 @@ impl Policy {
                 })
             })?;
         let recorded = self.revocations.record_and_broadcast(norm.clone(), now);
-        // A deleted account never gets another entitlement, so all of its entitlements end, whatever their issue time:
-        // one issued just before the deletion can look newer than `revoked_at` when this relay's clock is behind.
+        // Clock skew can date a pre-deletion grant after revocation. Revoke all grants on deletion.
         let account_deleted =
             !norm.subject.is_empty() && norm.reason == REVOCATION_REASON_ACCOUNT_DELETED;
         let account_revoked_at = if account_deleted {
@@ -437,9 +424,8 @@ impl Policy {
         }
     }
 
-    /// `GET /revocations/stream` (`handleRevocationStream`): the catch-up snapshot after the request's cursor, a
-    /// `synced` marker, then live events, `resync` catch-ups and keepalives until the client goes or the relay
-    /// closes. Must run inside a tokio runtime (the stream is a task).
+    /// Stream cursor catch-up, `synced`, live events, resyncs and keepalives until disconnect or shutdown.
+    /// Requires Tokio.
     pub fn handle_revocation_stream<B>(&self, req: &Request<B>) -> Response<Body> {
         if let Err(r) = self.authorize_stream(req.headers()) {
             return *r;

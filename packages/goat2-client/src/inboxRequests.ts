@@ -29,8 +29,6 @@ export function inboxRequestKind(raw: string): InboxRequestKind | null {
 /** A full access escalation (host bot/escalation.rs): only a person in the app of the computer that asks may answer it. */
 export const isOwnerOnlyRequestId = (requestId: string): boolean => requestId.startsWith("escalation_");
 
-// ---- The request behind a summary ----
-
 export interface InboxListedRequest {
   /** Null for a summary that does not name its request. */
   readonly requestId: string | null;

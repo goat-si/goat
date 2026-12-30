@@ -1,5 +1,3 @@
-//! Host-managed `goat2-pen` supervisor configuration and lifecycle loop.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -35,6 +33,7 @@ pub fn spawn_supervisor(data_dir: &Path) -> Option<crate::pen_supervisor::PenSup
         .map(crate::pen_supervisor::PenSupervisor::start)
 }
 
+/// Finds the supervisor configuration for a data folder (None: no matching `goat2-pen` here).
 type SupervisorConfigFor =
     Box<dyn Fn(&Path) -> Option<crate::pen_supervisor::SupervisorConfig> + Send + Sync>;
 
@@ -65,7 +64,8 @@ impl ManagedPen {
 /// The supervisor starts when `<data_dir>/pen` is initialized for this host's channel, or on a
 /// fresh install where no node exists yet (after connections on this network were stored off, so
 /// the first Pen never listens on the LAN), and never when the node left its mesh, was marked down
-/// or belongs to another channel ([should_supervise]). Host shutdown signals the returned task
+/// or belongs to another channel ([should_supervise]). It checks periodically so a node that leaves
+/// or is marked down stops cleanly. Host shutdown signals the returned task
 /// ([goat2_host_core::core::PenServiceTask]): it stops the supervisor (SIGTERM, its grace, reaped)
 /// and the service, then ends; an abort still tears both down, without waiting for goat2-pen.
 pub fn spawn_managed(
@@ -91,6 +91,7 @@ pub(super) fn spawn_managed_with(
     mesh: MeshParts,
     pen: ManagedPen,
 ) -> tokio::task::JoinHandle<()> {
+    // Never signalled: the task runs until it is aborted.
     spawn_managed_until(host, data_dir, options, mesh, pen, watch::channel(false).1)
 }
 
@@ -165,6 +166,7 @@ pub(super) fn spawn_managed_until(
     })
 }
 
+/// Resolves once `stopping` turns true; never when its sender is gone without that.
 async fn stop_requested(stopping: &mut watch::Receiver<bool>) {
     if stopping.wait_for(|stop| *stop).await.is_err() {
         std::future::pending::<()>().await;

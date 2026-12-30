@@ -14,27 +14,6 @@ pub async fn host_diagnostics_remote(
     peer_host: &str,
     opts: crate::diagnostics::HostDiagnosticsOptions,
 ) -> SurfaceResult {
-    let mut client =
-        match open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await {
-            Ok(client) => client,
-            Err(e) => return e,
-        };
-    if !client.supports_remote_diagnostics {
-        // An older peer would refuse the operation as a bad frame; nothing was sent.
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "remote_outdated",
-            format!(
-                "Update GOAT 2 on {} to read its diagnostics from another machine",
-                client.peer_name
-            ),
-            false,
-        );
-    }
-    // A read: it changes nothing on the peer, so it carries no brain fence.
-    if let Err(e) = client.stamp(BrainStamp::NotGated).await {
-        return e;
-    }
     let body = PeerRpcBody::HostDiagnostics {
         caller_thread_id: caller.thread_id.clone(),
         include_logs: Some(opts.include_logs),
@@ -42,17 +21,26 @@ pub async fn host_diagnostics_remote(
         min_log_level: opts.min_log_level.map(|level| level.as_str().to_owned()),
         log_category: opts.log_category,
     };
-    match send_peer_rpc(client, body).await {
-        Ok((resp, _, peer_name)) if resp.ok => {
-            let mut value = resp.value.unwrap_or_else(|| json!({}));
-            crate::control::redact_host_value(host, &mut value);
-            if let Some(obj) = value.as_object_mut() {
-                obj.insert("host".to_owned(), json!(peer_name));
+    // Verify caller liveness before dialing; the RPC itself is a read (no peer brain fence frame).
+    match dispatch_stamped_peer_rpc(
+        host,
+        caller,
+        peer_host,
+        |c| c.supports_remote_diagnostics,
+        |name| format!("Update GOAT 2 on {name} to read its diagnostics from another machine"),
+        PeerRpcMode::Read,
+        |_| async move { Ok((body, None)) },
+    )
+    .await
+    .into_result()
+    {
+        Ok((mut resp, node, peer_name)) if resp.ok => {
+            if let Some(value) = resp.value.as_mut() {
+                crate::control::redact_host_value(host, value);
             }
-            SurfaceResult::ok(value)
+            finish_peer_rpc_with_host(Ok((resp, node, peer_name)))
         }
-        Ok((resp, _, _)) => resp.into_surface(),
-        Err(e) => e,
+        other => finish_peer_rpc_with_host(other),
     }
 }
 
@@ -103,4 +91,43 @@ pub(super) async fn handle_remote_diagnostics(
         SurfaceResult::NeedsHuman { .. } => {}
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn host_diagnostics_remote_refuses_ended_run_before_dialing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            crate::core::HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "ui-token".into(),
+                dir.path().display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let caller = Caller {
+            thread_id: ThreadId::new("ended-thread"),
+            run_id: RunId::new("ended-run"),
+            process_generation: 1,
+            kind: ThreadKind::User,
+        };
+        let opts = Host::host_diagnostics_options(Some(false), Some(10), None, None, false, false)
+            .unwrap();
+        let answer = host_diagnostics_remote(&host, &caller, "peer-a", opts).await;
+        match answer {
+            SurfaceResult::Error { error } => assert_eq!(error.reason, "no_active_run"),
+            other => panic!("expected no_active_run before dialing, got {other:?}"),
+        }
+        host.shutdown().await;
+    }
 }

@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 // Tracks the machine-qualified thread key currently displayed in Inbox detail so the notification
 // coordinator and client presence controller react cleanly without extra React hooks.
 let selectedInboxThreadId: string | null = null;
@@ -13,9 +14,4 @@ export function setActiveInboxThreadId(threadId: string | null): void {
   for (const listener of listeners) listener();
 }
 
-export function subscribeActiveInboxThread(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeActiveInboxThread = subscribeToSet(listeners);

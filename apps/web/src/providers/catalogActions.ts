@@ -1,5 +1,4 @@
-// Shared catalog action state, single-flight ID reservation, and ACP registry search for Catalog and ProvidersSidebar, and
-// the copy buttons' feedback (Catalog, AccountSection).
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AcpRegistrySearchAgent, AcpRegistrySearchResult, ServerProviderEntry } from "./wire.ts";
 import { useProviderCall } from "./context.tsx";
@@ -7,21 +6,12 @@ import { customAcpInstanceId, enableBody, registryInstanceId, type CatalogItem }
 
 export type ProviderCall = ReturnType<typeof useProviderCall>;
 
-/**
- * Instance ids handed to registry/custom adds this session. HANDED_OUT holds every one and is never cleared: an add's
- * outcome can stay unknown (a timed-out command may still apply on the host), so no moment is safe to free an id, and
- * keeping it costs at most a skipped _2. No other agent ever gets one of them, so no add can overwrite another agent's
- * instance. AGENT_IDS (agent id -> its latest id) lets the same agent get its id again; replacing an entry there never
- * frees the old id, which stays in HANDED_OUT. Module scope on purpose: it outlives individual provider views.
- */
+/** A timed-out add can still succeed. Reserve every ID across views for the session so
+ * only the same agent can reuse its latest ID, even if earlier IDs go unused. */
 export const HANDED_OUT = new Set<string>();
 const AGENT_IDS = new Map<string, string>();
 
-/**
- * The catalog action that is running (its item key, or null) and the last action's failure as a sentence. Module scope,
- * so closing/reopening the catalog or switching between search-to-add and the catalog keeps every other action locked
- * (one catalog action at a time) and surfaces that add's failure when it arrives.
- */
+/** Keep the lock and error across views so reopening the catalog cannot start a second add or hide a late failure. */
 export interface CatalogActionState {
   running: string | null;
   error: string | null;
@@ -35,12 +25,7 @@ function setAction(next: CatalogActionState) {
   for (const listener of actionListeners) listener();
 }
 
-const subscribeAction = (listener: () => void) => {
-  actionListeners.add(listener);
-  return () => {
-    actionListeners.delete(listener);
-  };
-};
+const subscribeAction = subscribeToSet(actionListeners);
 
 export const useCatalogAction = (): CatalogActionState =>
   useSyncExternalStore(subscribeAction, () => action);
@@ -65,7 +50,6 @@ export async function copyText(value: string): Promise<boolean> {
   }
 }
 
-/** How long a copy button reads "Copied". */
 const COPIED_MS = 2_000;
 
 /** What the latest copy did, by the key of what was copied. "Copied" goes back by itself; a failure stays until the next copy. */

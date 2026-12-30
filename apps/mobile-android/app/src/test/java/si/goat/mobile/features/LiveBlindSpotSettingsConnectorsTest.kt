@@ -1,5 +1,7 @@
 package si.goat.mobile.features
 
+import si.goat.mobile.testsupport.foregroundApplication
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.content.Intent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -26,7 +28,6 @@ import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskModelSelection
@@ -48,7 +49,6 @@ import si.goat.mobile.features.settings.scheduledtasks.SettingsTaskPatch
 import si.goat.mobile.features.settings.scheduledtasks.WebhookSignatureConfig
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Focused regression suite for Audit #1 P0-22, P0-21, and P0-20 in LiveSettingsSuiteService
@@ -65,16 +65,6 @@ class LiveBlindSpotSettingsConnectorsTest {
         val body: String?,
     )
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private fun TestScope.attachLiveClient(
         bridge: FakeNativeClientBridge,
@@ -84,7 +74,7 @@ class LiveBlindSpotSettingsConnectorsTest {
         label: String = "Mac Studio",
         httpHandler: ((method: String, path: String, body: String?) -> Pair<Int, String>)? = null,
     ): Pair<LiveGoatCoreClient, String> {
-        val appContext = RuntimeEnvironment.getApplication()
+        val appContext = foregroundApplication()
         val store = InMemorySecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,

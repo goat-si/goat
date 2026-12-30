@@ -172,11 +172,17 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         try XCTUnwrap(SettingsProjectRecord.parse(project(overrides)))
     }
 
-    func testAnActionAddedOnTheComputerMeanwhileSurvivesAnEditFromThePhone() async throws {
-        let service = ProjectService(["mac": try Self.record()])
+    private func loadedProject(_ overrides: [String: Any] = [:]) async throws
+        -> (ProjectService, SettingsProjectEditingModel, SettingsProjectOverviewMember) {
+        let service = ProjectService(["mac": try Self.record(overrides)])
         let model = SettingsProjectEditingModel(service: service)
         let member = Self.member("mac")
         await model.load([member])
+        return (service, model, member)
+    }
+
+    func testAnActionAddedOnTheComputerMeanwhileSurvivesAnEditFromThePhone() async throws {
+        let (service, model, member) = try await loadedProject()
         XCTAssertEqual(model.record(for: member)?.scripts.map(\.id), ["setup", "check"])
         service.change("mac") { $0.scripts.append(SettingsProjectScriptRecord(id: "deploy", name: "Deploy", command: "make deploy")) }
         var draft = SettingsProjectScriptDraft()
@@ -191,10 +197,7 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
     }
 
     func testARefusedEditSaysWhyAndKeepsTheStoredValue() async throws {
-        let service = ProjectService(["mac": try Self.record()])
-        let model = SettingsProjectEditingModel(service: service)
-        let member = Self.member("mac")
-        await model.load([member])
+        let (service, model, member) = try await loadedProject()
         service.refuse("Not allowed here.")
         let saved = await model.save(.autoPull(false), member: member)
         XCTAssertFalse(saved)
@@ -204,10 +207,7 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
     }
 
     func testTaskFoldersAreAddedAndRemovedButNeverTheProjectsOwn() async throws {
-        let service = ProjectService(["mac": try Self.record()])
-        let model = SettingsProjectEditingModel(service: service)
-        let member = Self.member("mac")
-        await model.load([member])
+        let (service, model, member) = try await loadedProject()
         let added = await model.addFolder(" /work/docs ", member: member)
         XCTAssertTrue(added)
         guard case .memberRoots(let sent)? = service.patches.last?.patch else { return XCTFail("No folders were sent") }
@@ -225,10 +225,7 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
     }
 
     func testMovingATaskFolderProjectSendsItsFoldersToo() async throws {
-        let service = ProjectService(["mac": try Self.record(["memberRoots": Self.folders])])
-        let model = SettingsProjectEditingModel(service: service)
-        let member = Self.member("mac")
-        await model.load([member])
+        let (service, model, member) = try await loadedProject(["memberRoots": Self.folders])
         let moved = await model.changeProjectFolder("/work/goat-v2", member: member)
         XCTAssertTrue(moved)
         let fields = try XCTUnwrap(service.patches.last?.patch.wireFields)
@@ -242,10 +239,7 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
     }
 
     func testMovingTheProjectOntoAMemberFolderKeepsThatFoldersOwnSettings() async throws {
-        let service = ProjectService(["mac": try Self.record(["memberRoots": Self.folders])])
-        let model = SettingsProjectEditingModel(service: service)
-        let member = Self.member("mac")
-        await model.load([member])
+        let (service, model, member) = try await loadedProject(["memberRoots": Self.folders])
         let moved = await model.changeProjectFolder("/work/docs", member: member)
         XCTAssertTrue(moved)
         let roots = try XCTUnwrap(service.patches.last?.patch.wireFields["memberRoots"] as? [[String: Any]])
@@ -253,10 +247,7 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
     }
 
     func testMovingTheProjectFolderKeepsItsIDAndTheNameThePersonGaveIt() async throws {
-        let service = ProjectService(["mac": try Self.record(["memberRoots": Self.folders])])
-        let model = SettingsProjectEditingModel(service: service)
-        let member = Self.member("mac")
-        await model.load([member])
+        let (service, model, member) = try await loadedProject(["memberRoots": Self.folders])
         _ = await model.changeProjectFolder("/work/goat-v2", member: member)
         let first = try XCTUnwrap((service.patches.last?.patch.wireFields["memberRoots"] as? [[String: Any]])?.first)
         XCTAssertEqual(first["id"] as? String, "goat")
@@ -264,10 +255,7 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
     }
 
     func testAProjectMovedOnTheComputerCanBeMovedBack() async throws {
-        let service = ProjectService(["mac": try Self.record()])
-        let model = SettingsProjectEditingModel(service: service)
-        let member = Self.member("mac")
-        await model.load([member])
+        let (service, model, member) = try await loadedProject()
         service.change("mac") { $0.workspaceRoot = "/work/elsewhere" }
         let moved = await model.changeProjectFolder("/work/goat", member: member)
         XCTAssertTrue(moved)
@@ -279,10 +267,7 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
     }
 
     func testAnEditChangesOnlyWhatThePersonChanged() async throws {
-        let service = ProjectService(["mac": try Self.record()])
-        let model = SettingsProjectEditingModel(service: service)
-        let member = Self.member("mac")
-        await model.load([member])
+        let (service, model, member) = try await loadedProject()
         let opened = SettingsProjectScriptDraft(script: try XCTUnwrap(model.record(for: member)?.scripts.last))
         service.change("mac") { $0.scripts[1].command = "pnpm test --all" }
         var draft = opened
@@ -406,6 +391,15 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
 
     private static func memoryFile(_ path: String) -> SettingsMemoryV2FileItem {
         SettingsMemoryV2FileItem(path: path, title: path, group: .core, bytes: 1, updatedAt: "2026-12-22T00:00:00Z", synced: true, kind: "l1")
+    }
+
+    func testAnEntityKindNamedAllAddsNoSecondAllChip() {
+        let files = ["all", "person", "person"].enumerated().map {
+            SettingsMemoryV2FileItem(path: "people/\($0).md", title: "", group: .people, entityKind: $1, bytes: 1, updatedAt: "", synced: true)
+        }
+        let model = SettingsMemoryV2ViewModel(environmentID: "mac", snapshot: Self.memorySnapshot(files))
+        XCTAssertEqual(model.entityKinds, ["person"])
+        XCTAssertEqual(model.fileSections.first { $0.group == .people }?.files.count, 3, "All still lists that file")
     }
 
     static func memorySnapshot(_ files: [SettingsMemoryV2FileItem]) -> SettingsMemoryV2Snapshot {
@@ -719,8 +713,9 @@ final class Build26ProjectsRoutinesMemoryTests: XCTestCase {
         let relay = Array("https://158-180-76-7.sslip.io".utf8), expiry: UInt32 = 1_900_000_000
         var bytes: [UInt8] = [2] + [UInt8](repeating: 0x11, count: 16) + [UInt8](repeating: 0x22, count: 32) + [UInt8](repeating: 0x33, count: 32)
         bytes += [24, 16, 8, 0].map { UInt8((expiry >> $0) & 0xFF) } + [1, UInt8(relay.count)] + relay + [1, 4, 100, 64, 1, 9, 0xB7, 0xAD]
-        let link = "goat2://pair?pen=" + PairingLinkParser.encodeBase64URL(Data(bytes))
-        XCTAssertEqual(try PairingRouteCheck.nodeID(in: link), try PairingLinkParser.decodePenQrBytes(Data(bytes)).nodeID)
+        let link = "goat2://pair?pen=" + QrApprovalCrypto.encodeBase64URL(Data(bytes))
+        guard case .penQR(let invite) = try PairingLinkParser.parse(link) else { return XCTFail("not an invite") }
+        XCTAssertEqual(try PairingRouteCheck.nodeID(in: link), invite.nodeID)
         XCTAssertThrowsError(try PairingRouteCheck.nodeID(in: penLink)) { XCTAssertTrue($0 is PairingFailureReason, "\($0)") }
     }
 

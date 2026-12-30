@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
 import si.goat.mobile.core.ffi.RustInternalDeliveryInput
 import si.goat.mobile.features.threads.ThreadFeedItem
 
@@ -22,19 +21,5 @@ internal fun classifyBotDelivery(item: ThreadFeedItem, senderBot: CrossThreadBot
         senderBotId = senderBot.botId,
         senderBotName = senderBot.name,
     )
-    (classifier.classifyDeliveryOverride?.invoke(input) ?: DirectWave19RoutingAndDeliveryUniFfi.classifyInternalDelivery(input))
-        ?.let { return classifier.mapRustClassification(it) }
-    // Without the shared core the same rule applies here: the logged sender counts, the note in the text does not.
-    val base = classifier.classify(item) ?: return null
-    if (base.kind != ThreadInternalDeliveryKind.CROSS_THREAD) return base
-    val body = crossThreadBody(base.body)
-    return base.copy(
-        senderThreadId = recorded,
-        senderMachine = null,
-        senderBotId = senderBot.botId,
-        senderBotName = senderBot.name,
-        senderIsBot = true,
-        summary = crossThreadPreview(body),
-        body = body,
-    )
+    return classifier.classifyWithRust(input)?.let(classifier::mapRustClassification)
 }

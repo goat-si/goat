@@ -2,7 +2,7 @@
 // ElectronUpdaterAdapter.ts, which keeps the network, cache and install steps).
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { resolveOfferMinOs } from "./minOs.ts";
-import { parseSemver } from "./semver.ts";
+import { parseSemver } from "@goat2/client/semver";
 import { parseFeedRollout, type FeedRollout } from "./updateRollout.ts";
 import {
   assertManifestArtifactVersionConsistency, assertManifestChannelConsistency, parseSha512Hex, parseSignatureBytes,

@@ -35,7 +35,6 @@ interface ScopedLedgerCache {
 const EMPTY_ANSWERS: ReadonlyMap<string, ScopedUsageLedger | null> = new Map();
 const EMPTY_PENDING: ReadonlySet<string> = new Set();
 
-/** How long after a read with warming machines the hook reads that target once more. */
 export const WARMING_RETRY_MS = 6_000;
 
 // Why a reachable machine missed a read while it was still warming up: a cold host scans its logs for several seconds
@@ -53,10 +52,7 @@ export function hasWarmingMachines(ledger: ScopedUsageLedger): boolean {
   );
 }
 
-/**
- * The scoped ledger for `target` (null: the connected host's own ledger applies). `supported` is the host's
- * remoteUsageLedger flag: null until the host answered, false for a host that would answer with its own ledger.
- */
+/** Wait for explicit remote ledger support because older hosts would return their own ledger for a remote query. */
 export function useScopedUsageLedger(
   client: ScopedUsageLedgerClient | null,
   supported: boolean | null,

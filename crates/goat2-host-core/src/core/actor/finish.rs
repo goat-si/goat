@@ -3,11 +3,28 @@
 use super::*;
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
+#[path = "finish/children.rs"]
+mod children;
+
+pub(super) fn resolved_request_event(
+    request_id: RequestId,
+    outcome: RequestOutcome,
+    text: Option<String>,
+) -> LogEvent {
+    LogEvent::RequestResolved(RequestResolved {
+        request_id,
+        outcome,
+        option_id: None,
+        text,
+        answers: None,
+    })
+}
+
 impl Actor {
     /// input.delivered {turn, unknown} for the active run's inputs that are still queued: the
     /// store holds each behind resend:<runId> (maybe delivered, never re-sent by itself).
     pub(super) fn unknown_deliveries(&self, run_id: &RunId) -> Vec<LogEvent> {
-        let fold = self.host.inner.store.fold(&self.id).unwrap_or_default();
+        let fold = self.fold().unwrap_or_default();
         if fold.active_run_id.as_ref() != Some(run_id) {
             return Vec::new();
         }
@@ -32,6 +49,72 @@ impl Actor {
         }
     }
 
+    async fn lock_run_fence(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.host.inner.screen.supervisor().cancel(self.id.as_str());
+        let fence = self.host.fence_lock(&self.id);
+        let fenced = fence.lock_owned().await;
+        self.host.inner.screen.supervisor().cancel(self.id.as_str());
+        fenced
+    }
+
+    fn clear_active_run_runtime(&self, expected_run: Option<&RunId>) {
+        if let Some(run_id) = expected_run {
+            self.host.finish_cursor_run(run_id.as_str());
+        }
+        self.host.runtime_update(&self.id, |rt| {
+            if expected_run.is_none_or(|run_id| rt.active_run.as_ref() == Some(run_id)) {
+                rt.active_run = None;
+                rt.stopping = false;
+                rt.run_slot = None;
+                rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
+            }
+            rt.start_hold = None;
+            rt.start_hold_pending_run = None;
+            rt.pending_start = None;
+            rt.run_stop = None;
+            // A late TurnStarted must not republish the ended run.
+            let take_gate = match expected_run {
+                Some(run_id) => rt.start_gate.take_if(|g| g.run_id == *run_id),
+                None => rt.start_gate.take(),
+            };
+            if let Some(gate) = take_gate {
+                if expected_run.is_some() {
+                    rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
+                }
+                gate.state.send_if_modified(crate::core::refuse);
+            }
+        });
+    }
+
+    fn push_run_end_request_cancellations(
+        &self,
+        open_requests: &[RequestOpened],
+        run_id: &RunId,
+        finished_outcome: Option<&RunOutcome>,
+        events: &mut Vec<LogEvent>,
+    ) {
+        for request in open_requests {
+            let keeps_person_card = finished_outcome.is_some_and(|outcome| {
+                *outcome != RunOutcome::Interrupted
+                    && crate::cua::desk::is_person_cua_card(&self.id, request)
+            });
+            let close_desk = request.run_id.as_ref() == Some(run_id)
+                && !keeps_person_card
+                && (crate::cua::desk::is_desk_request(&request.request_id)
+                    || crate::grants::is_grant_request(&request.request_id));
+            let close_secret = finished_outcome.is_some()
+                && request.kind == RequestKind::Secret
+                && (request.run_id.is_none() || request.run_id.as_ref() == Some(run_id));
+            if close_desk || close_secret {
+                events.push(resolved_request_event(
+                    request.request_id.clone(),
+                    RequestOutcome::Cancel,
+                    Some("the run ended".to_owned()),
+                ));
+            }
+        }
+    }
+
     /// Ends a run whose turn never started (the engine declined or refused the start) the way
     /// [Actor::finish_run] ends a running one. The run was published for MCP before the start
     /// was answered, so an agent may have acted for it: a write in progress commits first under
@@ -46,46 +129,18 @@ impl Actor {
                 rt.stopping = true;
             }
         });
-        self.host.inner.screen.supervisor().cancel(self.id.as_str());
-        let fence = self.host.fence_lock(&self.id);
-        let fenced = fence.lock_owned().await;
-        self.host.inner.screen.supervisor().cancel(self.id.as_str());
-        self.host.finish_cursor_run(run_id.as_str());
-        self.host.runtime_update(&self.id, |rt| {
-            if rt.active_run.as_ref() == Some(run_id) {
-                rt.active_run = None;
-                rt.stopping = false;
-                rt.run_slot = None;
-                rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
-            }
-            rt.start_hold = None;
-            rt.start_hold_pending_run = None;
-            rt.pending_start = None;
-            rt.run_stop = None;
-            // A late TurnStarted must not republish the ended run.
-            if let Some(gate) = rt.start_gate.take_if(|g| g.run_id == *run_id) {
-                rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
-                gate.state.send_if_modified(crate::core::refuse);
-            }
-        });
+        let fenced = self.lock_run_fence().await;
+        self.clear_active_run_runtime(Some(run_id));
         self.forget_from_other_vaults();
         // Built under the fence: MCP writes for the run in the start window are all in by now.
         let mut combined = Vec::new();
-        if let Some(fold) = self.host.inner.store.fold(&self.id) {
-            for request in &fold.open_requests {
-                if request.run_id.as_ref() == Some(run_id)
-                    && (crate::cua::desk::is_desk_request(&request.request_id)
-                        || crate::grants::is_grant_request(&request.request_id))
-                {
-                    combined.push(LogEvent::RequestResolved(RequestResolved {
-                        request_id: request.request_id.clone(),
-                        outcome: RequestOutcome::Cancel,
-                        option_id: None,
-                        text: Some("the run ended".to_owned()),
-                        answers: None,
-                    }));
-                }
-            }
+        if let Some(fold) = self.fold() {
+            self.push_run_end_request_cancellations(
+                &fold.open_requests,
+                run_id,
+                None,
+                &mut combined,
+            );
         }
         combined.extend(events(self));
         self.host
@@ -128,10 +183,7 @@ impl Actor {
         // MCP writes for this run commit under the same fence: one in progress finishes first,
         // later ones see the run ended and write nothing.
         self.host.runtime_update(&self.id, |rt| rt.stopping = true);
-        self.host.inner.screen.supervisor().cancel(self.id.as_str());
-        let fence = self.host.fence_lock(&self.id);
-        let fenced = fence.lock_owned().await;
-        self.host.inner.screen.supervisor().cancel(self.id.as_str());
+        let fenced = self.lock_run_fence().await;
         let Phase::Running(mut run) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             return;
         };
@@ -148,19 +200,7 @@ impl Actor {
         self.workspace_hold = None;
         run.aside_turn = None;
         // Publish the end alongside the phase change, before any async cleanup.
-        self.host.runtime_update(&self.id, |rt| {
-            rt.active_run = None;
-            rt.stopping = false;
-            rt.start_hold = None;
-            rt.start_hold_pending_run = None;
-            rt.pending_start = None;
-            rt.run_stop = None;
-            rt.run_slot = None;
-            rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
-            if let Some(gate) = rt.start_gate.take() {
-                gate.state.send_if_modified(crate::core::refuse);
-            }
-        });
+        self.clear_active_run_runtime(None);
         let mut events = Vec::new();
         // A start whose answer was lost (its turn was never accepted): the inputs still queued
         // are held as maybe delivered. Without this, an agent's request in the start window
@@ -171,13 +211,11 @@ impl Actor {
         }
         for (_, request_id) in &run.engine_requests {
             if self.is_open(request_id) {
-                events.push(LogEvent::RequestResolved(RequestResolved {
-                    request_id: request_id.clone(),
-                    outcome: RequestOutcome::Cancel,
-                    option_id: None,
-                    text: Some("the run ended".to_owned()),
-                    answers: None,
-                }));
+                events.push(resolved_request_event(
+                    request_id.clone(),
+                    RequestOutcome::Cancel,
+                    Some("the run ended".to_owned()),
+                ));
             }
         }
         // Preserve open in-turn sign-in requests when the run failed while the session is still
@@ -284,32 +322,17 @@ impl Actor {
         // Lane P3-U (cua::desk) and Blocker S6 (RequestKind::Secret): read `fold.open_requests`
         // AFTER all sign-in `.await`s, under `fenced` and right before `self.append(events)`, so
         // no concurrent `HostSecretLedger::record` can interleave and have its `Saved` overwritten.
-        if let Some(fold) = self.host.inner.store.fold(&self.id) {
-            for request in &fold.open_requests {
-                // A person's computer use card (computer_use.request foreground or app approval)
-                // outlives the normal end of its run: the agent ends its turn so the person can
-                // answer, and a report waking the thread right after must not dismiss it (owner
-                // 2026-12-10). It closes on the person's answer, the person's Stop (an
-                // interrupted run, closed here) or its expiry (bot::expiry); a late answer wakes
-                // the thread and carries to the run it starts (resolve.rs, begin_run.rs).
-                let keeps_person_card = outcome != RunOutcome::Interrupted
-                    && crate::cua::desk::is_person_cua_card(&self.id, request);
-                let close_desk = request.run_id.as_ref() == Some(&run.run_id)
-                    && !keeps_person_card
-                    && (crate::cua::desk::is_desk_request(&request.request_id)
-                        || crate::grants::is_grant_request(&request.request_id));
-                let close_secret = request.kind == RequestKind::Secret
-                    && (request.run_id.is_none() || request.run_id.as_ref() == Some(&run.run_id));
-                if close_desk || close_secret {
-                    events.push(LogEvent::RequestResolved(RequestResolved {
-                        request_id: request.request_id.clone(),
-                        outcome: RequestOutcome::Cancel,
-                        option_id: None,
-                        text: Some("the run ended".to_owned()),
-                        answers: None,
-                    }));
-                }
-            }
+        if let Some(fold) = self.fold() {
+            // A person's computer use card outlives a normal run end so they can answer, and a
+            // report waking the thread must not dismiss it. It closes only on answer, Stop (an
+            // interrupted run, closed here), or expiry (bot::expiry); a late answer carries into
+            // the next run (resolve.rs, begin_run.rs).
+            self.push_run_end_request_cancellations(
+                &fold.open_requests,
+                &run.run_id,
+                Some(&outcome),
+                &mut events,
+            );
             // Never mark unconfirmed steers read on TurnFinished without consumption evidence.
             // Any accepted steer that received neither `SteerUpdated(Completed)` nor
             // `SteerUpdated(Cancelled)` before the run ended is held behind one grouped resend
@@ -371,20 +394,26 @@ impl Actor {
                     _ => TurnItemStatus::Interrupted,
                 },
             )),
-            (None, Some(end)) if outcome == RunOutcome::Completed => Some((
-                end.episode,
-                end.failure.clone(),
-                end.retry.clone(),
-                end.since_ms,
-                TurnItemStatus::Completed,
-            )),
-            (None, Some(end)) => Some((
-                end.episode,
-                run.wait.given_up().unwrap_or_else(|| end.failure.clone()),
-                end.retry.clone(),
-                end.since_ms,
-                TurnItemStatus::Failed,
-            )),
+            (None, Some(end)) => {
+                let completed = outcome == RunOutcome::Completed;
+                let failure = if completed {
+                    end.failure.clone()
+                } else {
+                    run.wait.given_up().unwrap_or_else(|| end.failure.clone())
+                };
+                let status = if completed {
+                    TurnItemStatus::Completed
+                } else {
+                    TurnItemStatus::Failed
+                };
+                Some((
+                    end.episode,
+                    failure,
+                    end.retry.clone(),
+                    end.since_ms,
+                    status,
+                ))
+            }
             (None, None) => None,
         };
         if let Some((episode, failure, retry, since, status)) = settled_row {
@@ -415,7 +444,7 @@ impl Actor {
             // owns an active usage-limit snooze, refresh snoozedAt in this commit so
             // `lastRunCompletedAt` never appears newer than `snoozedAt`.
             if let Some((owned_until, owned_at)) = self.usage_limit_snooze.clone()
-                && let Some(card) = self.host.inner.store.card(&self.id)
+                && let Some(card) = self.card()
                 && card.snoozed_until.as_deref() == Some(owned_until.as_str())
                 && card.snoozed_at.as_deref() == Some(owned_at.as_str())
             {
@@ -453,7 +482,7 @@ impl Actor {
         // The folder as this turn's checkpoint (lane P3-D, v1 CheckpointCaptureService.ts), queued before
         // run.finished is written so a list read never sees the run ended with no capture pending. The
         // capture is queued on its own task; the next run's baseline waits for it within its budget.
-        if let Some(card) = self.host.inner.store.card(&self.id) {
+        if let Some(card) = self.card() {
             match crate::worktree::thread_cwd::resolve_cwd_for_person(&card).await {
                 Ok(cwd) => {
                     self.host
@@ -489,7 +518,7 @@ impl Actor {
         self.host.stream_end(&self.id, &self.outlived_items());
         let private_output = self.settle_private_output();
         if let Some(usage) = run.usage.as_deref()
-            && let Some(card) = self.host.inner.store.card(&self.id)
+            && let Some(card) = self.card()
         {
             let driver = card
                 .engine_ref
@@ -516,24 +545,12 @@ impl Actor {
                 self.trip_fence();
             })
             .ok();
-        self.host.inner.secrets.memory().end_turn_receipt(&self.id);
-        if self
-            .host
-            .inner
-            .secrets
-            .memory()
-            .receipts()
-            .has_receipts(&self.id)
-        {
-            self.host
-                .inner
-                .secrets
-                .memory()
+        let memory = self.host.inner.secrets.memory();
+        memory.end_turn_receipt(&self.id);
+        if memory.receipts().has_receipts(&self.id) {
+            memory
                 .receipts()
-                .persist_thread_receipts_async(
-                    self.host.inner.secrets.memory().memory_root().to_path_buf(),
-                    self.id.clone(),
-                );
+                .persist_thread_receipts_async(memory.memory_root().to_path_buf(), self.id.clone());
         }
         if outcome == RunOutcome::Completed {
             if appended.is_some() {
@@ -542,15 +559,11 @@ impl Actor {
                     self.id.clone(),
                     run.run_id.clone(),
                 );
-                if let Some(card) = self.host.inner.store.card(&self.id) {
+                if let Some(card) = self.card() {
                     let settings = self.host.inner.settings.get();
                     let memory_enabled = settings.memory_enabled
                         && crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
-                    let ceiling = self
-                        .host
-                        .inner
-                        .secrets
-                        .memory()
+                    let ceiling = memory
                         .thread_ceiling(&self.id)
                         .resolve(memory_enabled, &card.kind);
                     let bot_profile = resolve_owning_bot(&self.host, &card);
@@ -600,11 +613,7 @@ impl Actor {
                     // this copy, so a marked chat is left out in full access too: a chat in another
                     // mode would read its words without a mark.
                     if memory_enabled && !self.host.may_hold_workspace_data(&self.id) {
-                        self.host
-                            .inner
-                            .secrets
-                            .memory()
-                            .on_session_run_completed(digest);
+                        memory.on_session_run_completed(digest);
                     }
                 }
             } else {
@@ -616,12 +625,8 @@ impl Actor {
             }
         }
         let promise_answer = self.host.runtime_of(&self.id).and_then(|rt| {
-            (rt.kind == Some(ThreadKind::Bot) && outcome == RunOutcome::Completed)
-                .then_some(rt.last_answer)
-        });
-        if let Some(rt) = self.host.runtime_of(&self.id)
-            && let Some(kind) = rt.kind
-        {
+            let kind = rt.kind?;
+            let is_bot = kind == ThreadKind::Bot;
             crate::bot::run_finished(
                 &self.host,
                 kind,
@@ -630,7 +635,8 @@ impl Actor {
                 &outcome,
                 &rt.last_answer,
             );
-        }
+            (is_bot && outcome == RunOutcome::Completed).then_some(rt.last_answer)
+        });
         drop(fenced);
         if let Some(answer) = promise_answer {
             // A Pool quorum check or a busy fence must not hold this actor indefinitely.
@@ -670,7 +676,7 @@ impl Actor {
         self.tell_end(goes_on, run_id, status, reason_for_report)
             .await;
         self.apply_deferred_bot_switch().await;
-        if let Some(card) = self.host.inner.store.card(&self.id)
+        if let Some(card) = self.card()
             && self
                 .session
                 .as_ref()
@@ -683,335 +689,5 @@ impl Actor {
             self.maybe_start();
             self.try_settle_after().await;
         }
-    }
-
-    /// A run ended while an end-of-turn settle is armed (v1 ThreadSettlementAfterRun.ts
-    /// `make` :115-135 for the asked run, `settleAfterRun` :66-73 for its follow-ups).
-    pub(super) fn settle_after_run_ended(
-        &mut self,
-        run_id: &RunId,
-        outcome: &RunOutcome,
-        steers: &RunSteers,
-    ) {
-        let Some(armed) = &mut self.settle_after else {
-            return;
-        };
-        let keep = if Instant::now() > armed.deadline {
-            false
-        } else if armed.run_id == *run_id {
-            // Only a completed run settles, and not when a steer joined it after the request or
-            // the engine read an earlier one after it.
-            armed.run_done = true;
-            *outcome == RunOutcome::Completed
-                && steers.accepted <= armed.steers
-                && !steers.read.iter().any(|r| armed.unread.contains(r))
-        } else {
-            // An automatic follow-up that did not complete leaves the thread active.
-            !armed.run_done || *outcome == RunOutcome::Completed
-        };
-        if !keep {
-            self.settle_after = None;
-        }
-    }
-
-    /// Settle now if an armed end-of-turn settle's run is done and nothing but held automatic
-    /// wakes is left (v1 ThreadSettlementAfterRun.ts:37-93). Automatic wakes still to run make
-    /// it wait for their runs; a queued message of a person or a parent leaves the thread
-    /// active.
-    pub(super) async fn try_settle_after(&mut self) {
-        if !self.settle_after.as_ref().is_some_and(|s| s.run_done) {
-            return;
-        }
-        if !matches!(self.phase, Phase::Idle) {
-            return;
-        }
-        let continuations: Vec<InputId> =
-            self.continuations.iter().map(|(i, _)| i.clone()).collect();
-        let pending = self.pending();
-        if pending
-            .iter()
-            .any(|q| !crate::thread_actions::rules::is_automatic(q, &continuations))
-        {
-            self.settle_after = None;
-            return;
-        }
-        if !pending.is_empty() && !self.held {
-            return;
-        }
-        let armed = self.settle_after.take();
-        let op = crate::thread_actions::OrganizeOp::Settle {
-            settled_at: None,
-            expected_latest_run_id: None,
-        };
-        if let Err(refusal) = self.organize(op).await {
-            // v1 keeps waiting after a refused settle (:86-92 answer false, so the stream waits
-            // for the next run update): it is tried again at the next run end.
-            tracing::debug!(thread = %self.id, reason = %refusal.message, "end-of-turn settle refused; kept");
-            self.settle_after = armed;
-        }
-    }
-
-    /// After a run of a worker: report to the parent (waiters first, then the parent's log).
-    pub(super) async fn after_run(
-        &mut self,
-        run_id: Option<RunId>,
-        mut status: ChildResultStatus,
-        reason: Option<&str>,
-    ) {
-        self.untold_end = None;
-        let mut last_answer = String::new();
-        let mut report = None;
-        self.host.runtime_update(&self.id, |rt| {
-            report = rt.report.take();
-            last_answer = std::mem::take(&mut rt.last_answer);
-            rt.notified.clear();
-        });
-        if let Some(saved) = self.host.inner.store.fold(&self.id).and_then(|f| f.report)
-            && run_id.as_ref() == Some(&saved.run_id)
-        {
-            report = match saved.outcome {
-                goat2_contracts::ThreadReportOutcome::Succeeded => {
-                    Some((ReportOutcome::Succeeded, saved.summary))
-                }
-                goat2_contracts::ThreadReportOutcome::Failed => {
-                    Some((ReportOutcome::Failed, saved.summary))
-                }
-                goat2_contracts::ThreadReportOutcome::Blocked => {
-                    Some((ReportOutcome::Blocked, saved.summary))
-                }
-                goat2_contracts::ThreadReportOutcome::Cancelled => {
-                    Some((ReportOutcome::Cancelled, saved.summary))
-                }
-                goat2_contracts::ThreadReportOutcome::Unknown(_) => None,
-            };
-        }
-        let parent = self.parent.clone();
-        if parent.is_none() && !self.host.has_live_waiter(&self.id) {
-            if let Some(run_id) = run_id.as_ref() {
-                self.host
-                    .inner
-                    .mesh
-                    .remote_dispatch()
-                    .record_local_run_wait_delivered(&self.id, run_id, false);
-            }
-            return;
-        }
-        let mut summary = last_answer;
-        if let Some((outcome, text)) = report {
-            summary = match outcome {
-                ReportOutcome::Succeeded => text,
-                ReportOutcome::Failed => text,
-                ReportOutcome::Blocked => format!("blocked: {text}"),
-                ReportOutcome::Cancelled => format!("cancelled: {text}"),
-            };
-            status = match outcome {
-                ReportOutcome::Succeeded => ChildResultStatus::Completed,
-                ReportOutcome::Failed | ReportOutcome::Blocked => ChildResultStatus::Failed,
-                ReportOutcome::Cancelled => ChildResultStatus::Interrupted,
-            };
-        } else if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
-            if summary.is_empty() {
-                summary = reason.to_owned();
-            } else if matches!(
-                status,
-                ChildResultStatus::Failed | ChildResultStatus::KnownUnknown
-            ) && !summary.contains(reason)
-            {
-                summary = format!("{summary}\n\n{reason}");
-            }
-        }
-        let store = &self.host.inner.store;
-        let cursor = ThreadCursor {
-            epoch: store
-                .thread_epoch(&self.id)
-                .unwrap_or_else(|| goat2_contracts::Epoch::new("")),
-            seq: store.last_seq(&self.id).unwrap_or(0),
-        };
-        let outcome = ChildOutcome {
-            child_thread_id: self.id.clone(),
-            child_run_id: run_id,
-            status,
-            summary: clamp_bytes(&summary, CHILD_SUMMARY_MAX_BYTES),
-            cursor,
-        };
-        if let Some(parent) = parent {
-            // The parent records the result first, then releases waiters (child_result).
-            self.host.send(
-                &parent,
-                Msg::ChildResult {
-                    outcome,
-                    only_if_running: false,
-                },
-            );
-        } else {
-            // Launched top-level thread (`parent: None`): wake live `thread.wait` callers directly
-            // and record whether a waiter received the outcome so the local completion watcher does
-            // not emit a duplicate wake input (owner rule 2026-11-28).
-            let delivered = self.host.deliver_to_waiters(&outcome);
-            if let Some(run_id) = outcome.child_run_id.as_ref() {
-                self.host
-                    .inner
-                    .mesh
-                    .remote_dispatch()
-                    .record_local_run_wait_delivered(&self.id, run_id, delivered);
-            }
-        }
-    }
-
-    /// Parent side: record `child.reported` first, then wake with an input (PRD runtime.md).
-    #[inline(never)]
-    pub(super) fn child_result(
-        &mut self,
-        outcome: ChildOutcome,
-        only_if_running: bool,
-    ) -> BoxFuture<'_, ()> {
-        Box::pin(self.child_result_inner(outcome, only_if_running))
-    }
-
-    pub(super) async fn child_result_inner(
-        &mut self,
-        mut outcome: ChildOutcome,
-        only_if_running: bool,
-    ) {
-        if only_if_running
-            && !(self.host.inner.store.fold(&self.id))
-                .is_some_and(|f| f.running_child_ids.contains(&outcome.child_thread_id))
-        {
-            return;
-        }
-        self.strip_purged_child(&mut outcome);
-        let child = self.host.inner.store.card(&outcome.child_thread_id);
-        // A child detached since it finished (#7242) wakes its old parent no more.
-        let ours = (child.as_ref())
-            .is_none_or(|c| (c.parent.as_ref()).is_some_and(|p| p.thread_id == self.id));
-        let as_sent = outcome.clone();
-        let admitted = self.host.admit_child_outcome(&self.id, &mut outcome);
-        // A channel conversation (a Slack thread) wakes the model only for an escalation.
-        let wakes = goat2_contracts::child_result_wakes_parent(
-            &outcome.child_thread_id,
-            child.as_ref().and_then(|c| c.parent.as_ref()),
-            &outcome.status,
-        );
-        // P0-01: a routine result goes to the parent's board, if it takes it (fenced: on recovery).
-        let wakes = ours
-            && (self.is_fenced()
-                || !super::board_wake::route_child(&self.host, &self.id, &outcome, false).await)
-            && wakes;
-        let title = child_title(child.filter(|_| admitted));
-        let reported = ChildReported {
-            child_thread_id: outcome.child_thread_id.clone(),
-            child_run_id: outcome.child_run_id.clone(),
-            status: outcome.status.clone(),
-            summary: outcome.summary.clone(),
-            child_cursor: outcome.cursor.clone(),
-        };
-        // A wait still blocked on this child gets the result in its tool call, so no extra wake
-        // input (owner 2026-11-28). Record first, then release the waiter.
-        if self
-            .host
-            .has_live_child_waiter(&outcome.child_thread_id, &self.id)
-        {
-            let recorded = self
-                .append_async(vec![LogEvent::ChildReported(reported.clone())])
-                .await
-                .is_some();
-            if recorded && self.host.deliver_to_parent_waiters(&outcome, &self.id) {
-                return;
-            }
-            // The waiter went away in between: the result wakes as it would have without a wait.
-            if !wakes {
-                if !recorded {
-                    let _ = self
-                        .append_async(vec![LogEvent::ChildReported(reported)])
-                        .await;
-                }
-                return;
-            }
-            let _ = self
-                .accept_with_ceiling(
-                    self.host.child_wake(&self.id, &outcome, &title, admitted),
-                    Vec::new(),
-                    false,
-                    None,
-                    Some((&outcome, &title)),
-                    None,
-                )
-                .await;
-            return;
-        }
-        // Other callers can wait on it too. What each may read is checked where its result leaves.
-        self.host.deliver_to_waiters(&as_sent);
-        if let Some(expected_run) = self.stopped_wait_children.remove(&outcome.child_thread_id) {
-            let matches_stopped_run =
-                expected_run.is_none() || expected_run == outcome.child_run_id;
-            if matches_stopped_run && outcome.status == ChildResultStatus::Interrupted {
-                let _ = self
-                    .append_async(vec![LogEvent::ChildReported(reported)])
-                    .await;
-                return;
-            }
-        }
-        if !wakes {
-            let _ = self
-                .append_async(vec![LogEvent::ChildReported(reported)])
-                .await;
-            return;
-        }
-        let _ = self
-            .accept_with_ceiling(
-                self.host.child_wake(&self.id, &outcome, &title, admitted),
-                vec![LogEvent::ChildReported(reported)],
-                false,
-                None,
-                Some((&outcome, &title)),
-                None,
-            )
-            .await;
-    }
-
-    // ------------------------------------------------------------------ stop / requests / queue
-
-    pub(super) fn stop_wait_children(&mut self, run_id: &RunId) {
-        self.stop_wait_children_with_hold(run_id, false);
-    }
-
-    pub(super) fn stop_wait_children_with_hold(
-        &mut self,
-        run_id: &RunId,
-        hold: bool,
-    ) -> Vec<ThreadId> {
-        let mut children = self.host.wait_mode_children(run_id);
-        // Waits a person's follow-up promoted to the background are still this run's work: Stop
-        // them too while they still run, and record their interrupted report without a wake, as
-        // a cancelled wait's. One that already finished reported normally and is left alone.
-        for child in self.host.take_promoted_waits(run_id) {
-            let Some(rt) = self.host.runtime_of(&child).filter(|rt| rt.busy) else {
-                continue;
-            };
-            if !children.contains(&child) {
-                let active_run = rt.active_run;
-                self.stopped_wait_children.insert(child.clone(), active_run);
-                children.push(child);
-            }
-        }
-        for child in &children {
-            if self.host.has_live_waiter(child) {
-                let active_run = self.host.runtime_of(child).and_then(|rt| rt.active_run);
-                self.stopped_wait_children.insert(child.clone(), active_run);
-            }
-            let msg = if hold {
-                Msg::StopCascade { hold: true }
-            } else {
-                Msg::Stop {
-                    hold: false,
-                    fence: None,
-                    reply: None,
-                }
-            };
-            self.host.send(child, msg);
-        }
-        self.host.drop_waiters_of(run_id);
-        self.host.forget_wait_mode_children(run_id, &children);
-        children
     }
 }

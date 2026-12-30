@@ -1,5 +1,3 @@
-// Lifted from GOAT v1 apps/desktop/src/preview/GuestProtocol.ts:1-23 @ 916b5ccc1b2, without the voice-annotation,
-// recording pointer/key/controller and passkey channels and guest arguments GOAT 2 never sends.
 export const START_PICK_CHANNEL = "preview:start-pick";
 export const CANCEL_PICK_CHANNEL = "preview:cancel-pick";
 export const ELEMENT_PICKED_CHANNEL = "preview:element-picked";

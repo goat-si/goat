@@ -42,26 +42,15 @@ vi.mock("@legendapp/list/react", () => ({
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame, LogLine, ThreadCard } from "../host/wire.ts";
+import { BotChatTestTransport as TestTransport, installTimelineDomShims } from "../bot-home/botChatTestHarness.tsx";
+import type { ClientFrame, LogLine, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { ThreadColumn } from "./ThreadMode.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-/** One log event as the host writes it: a line without its seq and at. */
-type ThreadEvent = LogLine extends infer L ? (L extends LogLine ? Omit<L, "seq" | "at"> : never) : never;
-
-class TestTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  send(frame: ClientFrame) { this.sent.push(frame); }
-  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-  onState() { return () => {}; }
-  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  close() {}
-}
+/** The event body, before the test adds seq and at. */
+type ThreadEvent = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
 
 const THREAD = "t-steer-bottom";
 const AT = "2026-12-04T03:40:00Z";
@@ -78,7 +67,7 @@ function makeCard(patch: Partial<ThreadCard> = {}): ThreadCard {
 let cleanup: (() => void) | null = null;
 let seq = 0;
 
-function mount(transport: TestTransport, client: HostClient, patch: Partial<ThreadCard> = {}) {
+function mount(client: HostClient, patch: Partial<ThreadCard> = {}) {
   const el = document.createElement("div");
   document.body.appendChild(el);
   const root = createRoot(el);
@@ -115,46 +104,52 @@ function emitLine(transport: TestTransport, event: ThreadEvent, at: string = AT)
   });
 }
 
-/** A run is going: the first message started it and the agent answered. */
-function startRunningThread(transport: TestTransport) {
-  emitLine(transport, { type: "input.accepted", inputId: "i-0", from: { kind: "user" }, mode: "followup", text: "Start the work", clientRequestId: "c-0" } as ThreadEvent);
-  emitLine(transport, { type: "run.started", runId: "r-1", inputIds: ["i-0"], generation: 1, engineRef: null } as ThreadEvent);
+function startRun(transport: TestTransport, at = AT) {
+  emitLine(transport, {
+    type: "input.accepted", inputId: "i-0", from: { kind: "user" }, mode: "followup",
+    text: "Start the work", clientRequestId: "c-0",
+  }, at);
+  emitLine(transport, { type: "run.started", runId: "r-1", inputIds: ["i-0"], generation: 1, engineRef: null }, at);
+}
+
+function catchUp(transport: TestTransport) {
   act(() => {
     transport.emit({ type: "thread_caught_up", subId: threadSub(transport), threadId: THREAD, cursor: { epoch: "e1", seq } });
   });
 }
 
+function steerEvents(text: string, clientRequestId: string): [ThreadEvent, ThreadEvent, ThreadEvent] {
+  return [
+    { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text, clientRequestId },
+    { type: "input.steering", inputId: "i-s", runId: "r-1" },
+    { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" },
+  ];
+}
 
-const origRAF = globalThis.requestAnimationFrame;
-const origCAF = globalThis.cancelAnimationFrame;
+function sendSteer(client: HostClient, text: string) {
+  let requestId = "";
+  act(() => {
+    requestId = client.sendMessage({ threadId: THREAD }, text, "steer").clientRequestId;
+  });
+  return steerEvents(text, requestId);
+}
+
+let restoreTimeline: () => void;
 
 beforeEach(() => {
   seq = 0;
   // Frames publish on the next animation frame; run it at once so each emitted line is one rendered step.
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  }) as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
+  restoreTimeline = installTimelineDomShims();
   window.localStorage.clear();
   document.body.innerHTML = "";
-  window.matchMedia = vi.fn((query: string) => ({
-    matches: false, media: query, onchange: null, addEventListener: vi.fn(), removeEventListener: vi.fn(),
-    addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(() => false),
-  })) as unknown as typeof window.matchMedia;
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
-  }
 });
 
 afterEach(() => {
   cleanup?.();
   cleanup = null;
   vi.useRealTimers();
-  globalThis.requestAnimationFrame = origRAF;
-  globalThis.cancelAnimationFrame = origCAF;
+  restoreTimeline();
 });
-
 
 function textAppend(transport: TestTransport, itemId: string, offset: number, text: string, streamKind?: string) {
   act(() => {
@@ -187,26 +182,40 @@ function order(el: HTMLElement): string[] {
   }
   return out;
 }
+
+function foldedRows(el: HTMLElement) {
+  return [...el.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")].map((row) => {
+    const kind = row.getAttribute("data-timeline-row-kind");
+    const text = row.textContent ?? "";
+    return kind === "message" ? MARKERS.find((m) => text.includes(m)) ?? kind : kind;
+  });
+}
+
 const lastRowKind = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")].at(-1)?.getAttribute("data-timeline-row-kind");
 
 function setup(patch: Partial<ThreadCard> = {}) {
   const transport = new TestTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   seedCard(transport, patch);
-  const el = mount(transport, client, patch);
+  const el = mount(client, patch);
   return { transport, client, el };
+}
+
+function runningThread() {
+  const thread = setup();
+  startRun(thread.transport);
+  catchUp(thread.transport);
+  return thread;
 }
 
 describe("a steer lands at the bottom and the work after it shows below it (owner 2026-12-07, lane ST)", () => {
   it("my steer mid-answer: at the bottom at once, the answer in flight stays above it, later rows go below it, through every host step", () => {
-    const { transport, client, el } = setup();
-    startRunningThread(transport);
+    const { transport, client, el } = runningThread();
     completed(transport, turnItem("rs-1", "reasoning", { text: "Early thought", streaming: false }));
     textAppend(transport, "m-1", 0, "Answer before the steer");
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before"]);
 
-    let crid = "";
-    act(() => { crid = client.sendMessage({ threadId: THREAD }, "STEER: use the small chip", "steer").clientRequestId; });
+    const [accepted, steering, delivered] = sendSteer(client, "STEER: use the small chip");
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER"]);
 
     // The engine has not taken the steer yet and starts thinking again: that shows below the steer.
@@ -214,12 +223,12 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought"]);
     expect(lastRowKind(el)).toBe("work-live");
 
-    emitLine(transport, { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: use the small chip", clientRequestId: crid } as ThreadEvent);
+    emitLine(transport, accepted);
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought"]);
-    emitLine(transport, { type: "input.steering", inputId: "i-s", runId: "r-1" } as ThreadEvent);
+    emitLine(transport, steering);
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought"]);
     // Logged: the bubble stays where it was (no jump above the answer that was streaming).
-    emitLine(transport, { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" } as ThreadEvent);
+    emitLine(transport, delivered);
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought"]);
 
     // The answer in flight finishes after the steer: it stays above it, whole.
@@ -234,15 +243,15 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
   });
 
   it("a steer from another device: below the streaming answer when it arrives, and the rows after it below it", () => {
-    const { transport, el } = setup();
-    startRunningThread(transport);
+    const { transport, el } = runningThread();
     completed(transport, turnItem("rs-1", "reasoning", { text: "Early thought", streaming: false }));
     textAppend(transport, "m-1", 0, "Answer before the steer");
 
-    emitLine(transport, { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER from the phone", clientRequestId: "c-phone" } as ThreadEvent);
+    const [accepted, steering, delivered] = steerEvents("STEER from the phone", "c-phone");
+    emitLine(transport, accepted);
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER"]);
-    emitLine(transport, { type: "input.steering", inputId: "i-s", runId: "r-1" } as ThreadEvent);
-    emitLine(transport, { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" } as ThreadEvent);
+    emitLine(transport, steering);
+    emitLine(transport, delivered);
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER"]);
 
     completed(transport, turnItem("m-1", "assistant_message", { messageId: "m-1", text: "Answer before the steer", streaming: false }));
@@ -251,8 +260,7 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
   });
 
   it("tool rows: one running before the steer stays above it, one started after it shows below it", () => {
-    const { transport, client, el } = setup();
-    startRunningThread(transport);
+    const { transport, client, el } = runningThread();
     itemStarted(transport, turnItem("cmd-1", "command_execution", { input: "earlyprobe --once" }, AT, "running"));
     act(() => { client.sendMessage({ threadId: THREAD }, "STEER: stop after this", "steer"); });
     itemStarted(transport, turnItem("cmd-2", "command_execution", { input: "lateprobe --once" }, AT, "running"));
@@ -268,14 +276,11 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
     const t0 = "2026-12-07T11:33:00.000Z";
     const tSteer = "2026-12-07T11:33:05.000Z";
     const tLate = "2026-12-07T11:33:07.000Z";
-    emitLine(transport, { type: "input.accepted", inputId: "i-0", from: { kind: "user" }, mode: "followup", text: "Start the work", clientRequestId: "c-0" } as ThreadEvent, t0);
-    emitLine(transport, { type: "run.started", runId: "r-1", inputIds: ["i-0"], generation: 1, engineRef: null } as ThreadEvent, t0);
-    emitLine(transport, { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER sent earlier", clientRequestId: "c-s" } as ThreadEvent, tSteer);
-    emitLine(transport, { type: "input.steering", inputId: "i-s", runId: "r-1" } as ThreadEvent, tSteer);
-    emitLine(transport, { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" } as ThreadEvent, tSteer);
+    startRun(transport, t0);
+    for (const event of steerEvents("STEER sent earlier", "c-s")) emitLine(transport, event, tSteer);
     completed(transport, turnItem("m-1", "assistant_message", { messageId: "m-1", text: "Answer before the steer", streaming: false }, t0), tLate);
     completed(transport, turnItem("rs-2", "reasoning", { text: "Late thought", streaming: false }, tLate), tLate);
-    act(() => { transport.emit({ type: "thread_caught_up", subId: threadSub(transport), threadId: THREAD, cursor: { epoch: "e1", seq } }); });
+    catchUp(transport);
     expect(order(el)).toEqual(["Start the work", "Answer before", "STEER", "Late thought"]);
   });
 
@@ -283,8 +288,7 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
   it("a forked thread (inherited history composed): the same order, in the fork's own ids", () => {
     const parent = "t-steer-parent";
     const { transport, client, el } = setup({ forkedFrom: { threadId: parent, epoch: "e0", seq: 4, runId: "p-1" } } as Partial<ThreadCard>);
-    emitLine(transport, { type: "input.accepted", inputId: "i-0", from: { kind: "user" }, mode: "followup", text: "Start the work", clientRequestId: "c-0" } as ThreadEvent);
-    emitLine(transport, { type: "run.started", runId: "r-1", inputIds: ["i-0"], generation: 1, engineRef: null } as ThreadEvent);
+    startRun(transport);
     const parentLine = (s: number, event: Record<string, unknown>) => ({ v: 1, seq: s, at: AT, ...event });
     act(() => {
       transport.emit({
@@ -301,14 +305,11 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
     textAppend(transport, "m-1", 0, "Answer before the steer");
     expect(el.textContent).toContain("Parent answer");
 
-    let crid = "";
-    act(() => { crid = client.sendMessage({ threadId: THREAD }, "STEER: in the fork", "steer").clientRequestId; });
+    const events = sendSteer(client, "STEER: in the fork");
     textAppend(transport, "rs-2", 0, "Late thought", "reasoning_text");
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought"]);
 
-    emitLine(transport, { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: in the fork", clientRequestId: crid } as ThreadEvent);
-    emitLine(transport, { type: "input.steering", inputId: "i-s", runId: "r-1" } as ThreadEvent);
-    emitLine(transport, { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" } as ThreadEvent);
+    for (const event of events) emitLine(transport, event);
     expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought"]);
 
     completed(transport, turnItem("m-1", "assistant_message", { messageId: "m-1", text: "Answer before the steer", streaming: false }));
@@ -318,26 +319,18 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
   });
 
   it("the finished run keeps the order: the work before the steer above it, the work after it below it", () => {
-    const { transport, client, el } = setup();
-    startRunningThread(transport);
+    const { transport, client, el } = runningThread();
     completed(transport, turnItem("rs-1", "reasoning", { text: "Early thought", streaming: false }));
     textAppend(transport, "m-1", 0, "Answer before the steer");
-    let crid = "";
-    act(() => { crid = client.sendMessage({ threadId: THREAD }, "STEER: one more thing", "steer").clientRequestId; });
-    emitLine(transport, { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: one more thing", clientRequestId: crid } as ThreadEvent);
-    emitLine(transport, { type: "input.steering", inputId: "i-s", runId: "r-1" } as ThreadEvent);
-    emitLine(transport, { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" } as ThreadEvent);
+    const events = sendSteer(client, "STEER: one more thing");
+    for (const event of events) emitLine(transport, event);
     textAppend(transport, "rs-2", 0, "Late thought", "reasoning_text");
     completed(transport, turnItem("m-1", "assistant_message", { messageId: "m-1", text: "Answer before the steer", streaming: false }));
     completed(transport, turnItem("rs-2", "reasoning", { text: "Late thought", streaming: false }));
     completed(transport, turnItem("m-2", "assistant_message", { messageId: "m-2", text: "Answer after the steer", streaming: false, phase: "final_answer" }));
-    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" } as ThreadEvent);
+    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" });
     // Folded: the work before the steer under "Worked for" above it, the work after it under its own fold below it.
-    const rows = [...el.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")].map((row) => {
-      const kind = row.getAttribute("data-timeline-row-kind");
-      const text = row.textContent ?? "";
-      return kind === "message" ? MARKERS.find((m) => text.includes(m)) ?? kind : kind;
-    });
+    const rows = foldedRows(el);
     expect(rows).toEqual(["Start the work", "turn-fold", "STEER", "turn-fold", "Answer after"]);
     // Opened, each fold holds its own side of the steer.
     for (const fold of [...el.querySelectorAll<HTMLElement>('[data-timeline-row-kind="turn-fold"] button')]) act(() => fold.click());
@@ -345,37 +338,28 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
   });
 
   it("retains a pre-steer final_answer reply visible above the steer without an empty Worked fold", () => {
-    const { transport, client, el } = setup();
-    startRunningThread(transport);
+    const { transport, client, el } = runningThread();
     textAppend(transport, "m-1", 0, "Answer before the steer");
-    let crid = "";
-    act(() => { crid = client.sendMessage({ threadId: THREAD }, "STEER: follow up", "steer").clientRequestId; });
-    emitLine(transport, { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: follow up", clientRequestId: crid } as ThreadEvent);
-    emitLine(transport, { type: "input.steering", inputId: "i-s", runId: "r-1" } as ThreadEvent);
-    emitLine(transport, { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" } as ThreadEvent);
+    const events = sendSteer(client, "STEER: follow up");
+    for (const event of events) emitLine(transport, event);
     completed(transport, turnItem("m-1", "assistant_message", { messageId: "m-1", text: "Answer before the steer", streaming: false, phase: "final_answer" }));
     textAppend(transport, "rs-2", 0, "Late thought", "reasoning_text");
     completed(transport, turnItem("rs-2", "reasoning", { text: "Late thought", streaming: false }));
     completed(transport, turnItem("m-2", "assistant_message", { messageId: "m-2", text: "Answer after the steer", streaming: false, phase: "final_answer" }));
-    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" } as ThreadEvent);
+    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" });
 
-    const rows = [...el.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")].map((row) => {
-      const kind = row.getAttribute("data-timeline-row-kind");
-      const text = row.textContent ?? "";
-      return kind === "message" ? MARKERS.find((m) => text.includes(m)) ?? kind : kind;
-    });
+    const rows = foldedRows(el);
     // Pre-steer final_answer stays visible with NO empty turn-fold; post-steer reasoning folds under its own turn-fold.
     expect(rows).toEqual(["Start the work", "Answer before", "STEER", "turn-fold", "Answer after"]);
   });
 
   it("keeps contiguous unphased trailing assistant replies visible outside Worked fold while folding explicit commentary", () => {
-    const { transport, el } = setup();
-    startRunningThread(transport);
+    const { transport, el } = runningThread();
     completed(transport, turnItem("rs-1", "reasoning", { text: "Early thought", streaming: false }));
     completed(transport, turnItem("m-commentary", "assistant_message", { messageId: "m-commentary", text: "Checking deploy status...", streaming: false, phase: "commentary" }));
     completed(transport, turnItem("m-main", "assistant_message", { messageId: "m-main", text: "Main multi-section report", streaming: false }));
     completed(transport, turnItem("m-tail", "assistant_message", { messageId: "m-tail", text: "Deploy complete.", streaming: false, phase: "final_answer" }));
-    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" } as ThreadEvent);
+    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" });
 
     const visibleTexts = [...el.querySelectorAll<HTMLElement>('[data-timeline-row-kind="message"]')].map(
       (row) => row.textContent ?? "",
@@ -387,20 +371,16 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
   });
 
   it("keeps an unphased substantive reply from before the steer visible once the run folds", () => {
-    const { transport, client, el } = setup();
-    startRunningThread(transport);
+    const { transport, client, el } = runningThread();
     completed(transport, turnItem("rs-1", "reasoning", { text: "Early thought", streaming: false }));
     const report = "Report before the steer:\n- the cache is stale\n- the lock is never released";
     completed(transport, turnItem("m-1", "assistant_message", { messageId: "m-1", text: report, streaming: false }));
     completed(transport, turnItem("c-1", "command_execution", { input: "ls", exitCode: 0, output: "ok" }));
-    let crid = "";
-    act(() => { crid = client.sendMessage({ threadId: THREAD }, "STEER: check the lock too", "steer").clientRequestId; });
-    emitLine(transport, { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: check the lock too", clientRequestId: crid } as ThreadEvent);
-    emitLine(transport, { type: "input.steering", inputId: "i-s", runId: "r-1" } as ThreadEvent);
-    emitLine(transport, { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" } as ThreadEvent);
+    const events = sendSteer(client, "STEER: check the lock too");
+    for (const event of events) emitLine(transport, event);
     completed(transport, turnItem("rs-2", "reasoning", { text: "Late thought", streaming: false }));
     completed(transport, turnItem("m-2", "assistant_message", { messageId: "m-2", text: "Answer after the steer", streaming: false, phase: "final_answer" }));
-    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" } as ThreadEvent);
+    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" });
     // The thoughts fold; the report stays above the steer it was written before.
     expect(order(el)).toEqual(["Start the work", "Report before", "STEER", "Answer after"]);
   });

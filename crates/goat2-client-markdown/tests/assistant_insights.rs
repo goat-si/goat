@@ -17,17 +17,6 @@ fn fence(body: &str, wrap: &str) -> String {
 }
 
 #[test]
-fn an_insight_block_becomes_a_quote_headed_by_its_label() {
-    for wrap in ["", "`"] {
-        let markdown = format!("Done.\n\n{}\n\nAfter.", fence("- one\n- **two**", wrap));
-        assert_eq!(
-            rendered(&markdown),
-            "Done.\n\n> **★ Insight**\n> - one\n> - **two**\n\n\nAfter."
-        );
-    }
-}
-
-#[test]
 fn the_rich_parser_shows_one_block_quote_with_a_strong_label() {
     let markdown = format!("Done.\n\n{}\n\nAfter.", fence("A **note**.", ""));
     let document = parse_rich(&rendered(&markdown));

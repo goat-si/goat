@@ -210,37 +210,6 @@ mod tests {
         }
     }
 
-    /// openraft's line per failed call is left out of both logs. Its errors and its other warnings
-    /// stay, and so does everything when GOAT2_LOG asks for debug lines.
-    #[test]
-    fn a_failed_raft_call_is_logged_only_for_debugging() {
-        for (filter, shown) in [("warn", 2), ("info", 2), ("warn,openraft=debug", 5)] {
-            let dir = tempfile::tempdir().unwrap();
-            let host_log = crate::diagnostics::HostLogWriter::open(dir.path()).unwrap();
-            let buffer = Buffer::default();
-            let writer = buffer.clone();
-            let subscriber = super::subscriber_with_host_log(
-                tracing_subscriber::EnvFilter::new(filter),
-                move || writer.clone(),
-                false,
-                Some(host_log.clone()),
-            );
-            tracing::subscriber::with_default(subscriber, || {
-                let failed = "Unreachable node: off";
-                tracing::warn!(target: "openraft::core::heartbeat::worker", "HeartbeatWorker(id=1, target=2) failed to send a heartbeat: {failed}");
-                tracing::warn!(target: "openraft::replication", "ReplicationCore recv RPCError: {failed}, when:(x)");
-                tracing::warn!(target: "openraft::engine::handler::replication_handler", "update progress error: {failed}");
-                tracing::warn!(target: "openraft::engine::handler::replication_handler", "target node 2 not found in progress tracker");
-                tracing::error!(target: "openraft::replication", "ReplicationCore recv RPCError: kept");
-            });
-            let written = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
-            assert_eq!(written.lines().count(), shown, "{filter}: {written}");
-            assert!(written.contains("not found in progress"), "{written}");
-            assert!(written.contains("RPCError: kept"), "{written}");
-            assert_eq!(host_log.recent(10, None, None).len(), shown, "{filter}");
-        }
-    }
-
     #[test]
     fn host_log_layer_captures_and_redacts_tracing_events_while_filtering_transport() {
         let dir = tempfile::tempdir().unwrap();

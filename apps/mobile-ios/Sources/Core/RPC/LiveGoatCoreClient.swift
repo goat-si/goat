@@ -76,6 +76,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     /// The thread as its screen asked for it. How it is reached can change while the screen is open.
     var focusedThread: FocusedThreadRequest?
     let surfaceLock = NSLock()
+    var interruptedSocketIDByEnv: [String: String] = [:]
     var socketGenerationByEnv: [String: UInt64] = [:], connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
     var inFlightRemoteProviderHydrationTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -115,8 +116,6 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var earlyRPCResponses: [String: Result<String?, any Error>] = [:], earlyRPCOrder: [String] = []
     var inFlightMarkReadTasks: [String: Task<String?, any Error>] = [:]
     var markReadBackpressureRetryDelaysNs: [UInt64] = [150_000_000, 350_000_000]
-    /// Machines that refused `mark_read_many`, as host and machine id: they get single marks while the app runs.
-    var unbatchedReadMarkRoutes: Set<String> = []
     let heldFirstCards = HeldFirstCards()
     var subscriptionRetryDelaysNs: [UInt64] = [250_000_000, 500_000_000, 1_000_000_000]
 
@@ -160,6 +159,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         enableNetworkMonitor: Bool = true,
         hotShellStore: NativeHotShellSnapshotStore? = nil,
         cardCursorStore: LiveCardCursorStore? = nil,
+        waitingReadsFile: URL? = nil,
         goatBotSelection: @escaping @Sendable () -> GoatBotDeviceSelection = { .none }
     ) {
         self.bridge = bridge
@@ -173,7 +173,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.secretSigner = OwnerCheckedApprovalSigner(key: approvalKey, owner: DeviceOwnerAuthorizer())
         self.hotShellStore = hotShellStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         let cursorStore = cardCursorStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
-        self.frames = LiveGoatCoreClientFrames(cardCursorStore: cursorStore)
+        self.frames = LiveGoatCoreClientFrames(
+            cardCursorStore: cursorStore,
+            waitingReads: waitingReadsFile == nil && enableNetworkMonitor
+                ? .live(bundleIdentifier: identity.bundleIdentifier) : LiveThreadReadQueue(fileURL: waitingReadsFile)
+        )
         self.cachedHotShellSnapshot = self.hotShellStore.readSync()
         if let saved = self.cachedHotShellSnapshot { self.frames.catalog.awaitSavedMachines(saved.machines.map(\.id)) }
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
@@ -233,6 +237,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             }
             if notify { self.notifyTerminalsChanged() }
         }
+        frames.onWaitingReadsDue = { [weak self] in self?.resumeWaitingReads() }
         frames.onCardsRemoved = { [weak self] in self?.forgetOnSavedScreen($0) }
         frames.onMainListDue = { [weak self] envID, isAnswer in
             if isAnswer { self?.startMainListFill(environmentID: envID) } else { self?.continueMainListFill() }
@@ -491,10 +496,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         let now = Date(), nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
         let (lifecycles, visitedMsByID) = frames.threadList.allLifecycleRecordsAndLocalVisitedMs()
         let pinOrderKeys = frames.allPinOrderKeysByScopedID()
-        let lookup = ThreadListPartition.ThreadLookupIndex(threads)
+        let parentByChildID = Dictionary(ThreadListPartition.parentLinks(threads).map { ($0.childID, $0.parentID) }, uniquingKeysWith: { first, _ in first })
         var parentAttention = Set<String>(), parentWorking = Set<String>()
         for child in threads {
-            guard let parentID = lookup.resolveCandidateParentID(for: child) else { continue }
+            guard let parentID = parentByChildID[child.id] else { continue }
             let cRec = lifecycles[child.id]
             if child.status == .approval || child.status == .input || cRec?.needsInput == true || cRec?.hasChildAttention == true {
                 parentAttention.insert(parentID)

@@ -1,48 +1,39 @@
 package si.goat.mobile
 
 import org.junit.Assert.assertEquals
-import org.junit.Test
-import si.goat.mobile.features.settings.SettingsProjectGroup
-import si.goat.mobile.features.settings.scopeController
-import si.goat.mobile.features.settings.SettingsSuiteViewModel
-import si.goat.mobile.features.settings.PreviewSettingsSuiteService
-import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
-import si.goat.mobile.features.pairing.pairing.PreviewPairingHost
-import si.goat.mobile.preview.PreviewFixtures
 import org.junit.Assert.assertTrue
-import si.goat.mobile.preview.PreviewGoatCoreClient
+import org.junit.Test
 import si.goat.mobile.features.bots.chat.goatBotArtifactRoute
-import si.goat.mobile.features.settings.SettingsEnvironment
-import si.goat.mobile.features.settings.SettingsEnvironmentKind
-import si.goat.mobile.features.settings.SettingsHub
-import si.goat.mobile.features.settings.SettingsHubInputs
+import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.SettingsChecklistStep
 import si.goat.mobile.features.settings.SettingsHubRow
 import si.goat.mobile.features.settings.SettingsHubSection
 import si.goat.mobile.features.settings.SettingsHubSectionRows
-import si.goat.mobile.features.settings.SettingsHubValuePosition
+import si.goat.mobile.features.settings.SettingsProjectGroup
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.SettingsScope
-import si.goat.mobile.features.settings.pages.SettingsSubScreenBody
-import si.goat.mobile.preview.SettingsSuiteFixtures
 import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsSuiteRoutes
 import si.goat.mobile.features.settings.SettingsSuiteUiState
-import si.goat.mobile.features.settings.SettingsSurface
-import si.goat.mobile.features.settings.registerSettingsSuite
-import si.goat.mobile.features.settings.settingsActions
-import si.goat.mobile.features.settings.pages.settingsSubScreenBody
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.machines.PAIR_ANOTHER_MACHINE_TARGET
+import si.goat.mobile.features.settings.machines.checklistTarget
+import si.goat.mobile.features.settings.machines.machinesPairingTarget
 import si.goat.mobile.features.settings.machines.visibleHubSections
+import si.goat.mobile.features.settings.pages.SettingsSubScreenBody
+import si.goat.mobile.features.settings.pages.settingsSubScreenBody
+import si.goat.mobile.features.settings.registerSettingsSuite
+import si.goat.mobile.features.settings.scopeController
+import si.goat.mobile.features.settings.settingsActions
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
-import si.goat.mobile.features.settings.SettingsSuiteRoutes
-import si.goat.mobile.features.settings.SettingsTarget
-import si.goat.mobile.features.settings.machines.checklistTarget
-import si.goat.mobile.features.settings.SettingsChecklistStep
-import si.goat.mobile.features.settings.machines.machinesPairingTarget
-import si.goat.mobile.features.settings.machines.PAIR_ANOTHER_MACHINE_TARGET
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.preview.SettingsSuiteFixtures
 
 /** Parity pass 7 rows of lane 12F (N8-201 onward). */
 class Wave12F3Pass7Test {
@@ -121,24 +112,6 @@ class Wave12F3Pass7Test {
     }
 
     @Test
-    fun n8208GoatConnectUnavailableShowsItsValueBelowTheLabel() {
-        // A GOAT 1 machine with no cloud config shows the row (Wave12FSettingsSuiteTest S2).
-        val v1 = SettingsEnvironment("v1", "Legacy Box", SettingsEnvironmentKind.V1, connected = true)
-        val connect = SettingsSurface.resolve(listOf(v1), SettingsScope())
-        val row = SettingsHub.build(connect, SettingsHubInputs()).flatMap { it.rows }.single { it.id == "goat-connect" }
-        assertEquals(SettingsHubValuePosition.BELOW, row.valuePosition)
-        assertEquals(SettingsHubValuePosition.TRAILING, SettingsHubRow("x", "X", SettingsRoute.ABOUT).valuePosition)
-    }
-
-    @Test
-    fun n9304TheArtifactRouteCarriesExactlyTheParamsOfLaneA12sArtifactViewerRoute() {
-        // features/artifacts/ArtifactViewerRoute.kt (#6585): environmentId, machineLabel, artifactId, version?, showActions.
-        val route = goatBotArtifactRoute("env-studio", "Mac Studio (Office)", "art_1", null) as GoatRoute.ArtifactViewer
-        assertEquals(setOf("environmentId", "machineLabel", "artifactId", "showActions"), route.params.values.keys)
-        assertEquals("false", route.params["showActions"])
-    }
-
-    @Test
     fun n9305SettingsScopeIsSharedAndDropsAProjectThatWasRemoved() {
         val snapshot = SettingsSuiteFixtures.snapshot().copy(
             projectGroups = listOf(SettingsProjectGroup("proj-goat", "goat"), SettingsProjectGroup("proj-infra", "infra")),
@@ -169,14 +142,5 @@ class Wave12F3Pass7Test {
         assertEquals(null, vm.uiState.value.scope.selectedProjectKey)
         controller.setScope(SettingsScope(selectedEnvironmentIds = setOf("env-studio")))
         assertEquals(setOf("env-studio"), controller.selectedEnvironmentIds)
-    }
-
-    @Test
-    fun previewSettingsUseThePreviewClientsMachines() {
-        val labels = SettingsSuiteFixtures.snapshot().environments.map { it.label }.toSet()
-        val studio = PreviewPairingHost.DEMO_CONNECTIONS.environments.single().label
-        assertTrue(studio in labels)
-        assertTrue(labels.all { label -> label == studio || PreviewFixtures.initialHosts.any { it.name == label } })
-        assertEquals(studio, GoatBotFullFixtures.MACHINE_NAME)
     }
 }

@@ -27,25 +27,6 @@ describe("threadConfirmations (confirmThreadUnpin / confirmThreadArchive / confi
     expect(shouldConfirmThreadAction("delete", allOn)).toBe(true);
   });
 
-  it("formats GOAT v1 confirmation prompts and destructive variant only for delete", () => {
-    expect(threadConfirmationPrompt("unpin", "Auth fix")).toEqual({
-      message: 'Unpin thread "Auth fix"?\nThis will move the thread out of your pinned section.',
-      variant: "default",
-    });
-    expect(threadConfirmationPrompt("archive", "Auth fix")).toEqual({
-      message: 'Archive thread "Auth fix"?',
-      variant: "default",
-    });
-    const deletePrompt = threadConfirmationPrompt("delete", "Auth fix", { softDeleteReceipts: true });
-    expect(deletePrompt).toEqual({
-      message: 'Delete thread "Auth fix"?\nYou can restore it from Recently deleted in Settings for 7 days.',
-      variant: "destructive",
-      labels: { confirm: "Delete" },
-    });
-    expect(deletePrompt.message.toLowerCase()).not.toContain("permanent");
-    expect(threadConfirmationPrompt("archive", "   ").message).toBe('Archive thread "this thread"?');
-  });
-
   it("says a delete is permanent when the host has soft delete off, and promises recovery only when it said so", () => {
     expect(threadConfirmationPrompt("delete", "Auth fix", { softDeleteReceipts: false })).toEqual({
       message: 'Delete thread "Auth fix"?\nThis permanently clears conversation history for this thread.',

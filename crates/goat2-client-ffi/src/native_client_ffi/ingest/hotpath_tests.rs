@@ -2,25 +2,14 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use crate::cache::default_conversation_cache_config;
-use crate::cache_shell_ffi::default_cache_shell_config;
-use crate::native_client_ffi::{
-    FfiNativeClientChange, FfiNativeClientConfig, NativeClientHandle, default_native_client_config,
-};
+use crate::native_client_ffi::FfiNativeClientChange;
 use crate::rpc_ffi::FfiRpcRequestSpec;
 use crate::thread_session_ffi::{
     FfiActivityBucket, FfiActivityFilter, FfiActivityItemInput, FfiActivityItemKey,
     FfiActivityItemKind, FfiActivityTab, FfiNeedsYouReason,
 };
 
-fn test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
-    let conv = dir.path().join("conversations.sqlite");
-    let mut cfg: FfiNativeClientConfig =
-        default_native_client_config(conv.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.shell_cache = default_cache_shell_config();
-    NativeClientHandle::new(cfg).expect("new handle")
-}
+use super::tests::test_handle;
 
 #[test]
 fn merge_preserved_activity_input_preserves_all_user_metadata_and_plan_flag_without_full_scan() {

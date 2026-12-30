@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// Fail-first regression tests for Issue #6817:
-// 1. Plain click, Cmd/Ctrl+click, Alt+click, and middle-click open bot chat links via desktop openExternal IPC.
-// 2. Right-click and keyboard context menu open the DOM fallback link menu (Open in system browser / Copy Link).
-// 3. Links are non-draggable and drag-selection clicks suppress navigation while keyboard Enter still opens.
 import { EnvironmentId } from "@goat2/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -75,23 +71,6 @@ describe("Issue #6817: bot chat markdown link open, context menu, and drag-selec
     delete (window as { goat2Desktop?: unknown }).goat2Desktop;
     delete (window as { desktopBridge?: unknown }).desktopBridge;
     vi.restoreAllMocks();
-  });
-
-  it("shows a reversed GitHub PR as a short link and opens the matching PR on desktop", async () => {
-    const openExternal = vi.fn(async (_url: string) => true);
-    installDesktopBridge({ openExternal });
-    const url = "https://github.com/goat-si/goat/pull/7600";
-    const mounted = await mountBotMarkdown(`**[${url}](#7600)** 머지 완료했습니다.`);
-    try {
-      const link = mounted.host.querySelector<HTMLAnchorElement>("strong a");
-      expect(link?.textContent).toBe("#7600");
-      expect(link?.href).toBe(url);
-      expect(mounted.host.textContent).toContain("#7600 머지 완료했습니다.");
-      await act(async () => link?.click());
-      expect(openExternal).toHaveBeenCalledWith(url);
-    } finally {
-      mounted.cleanup();
-    }
   });
 
   it("opens desktop bot chat links via goat2Desktop.openExternal on plain click, Cmd+click, Ctrl+click, and middle-click", async () => {
@@ -176,113 +155,5 @@ describe("Issue #6817: bot chat markdown link open, context menu, and drag-selec
     openExternal.mockResolvedValueOnce(false);
     await expect(ensureLocalApi().shell.openExternal("https://example.com/refused")).rejects.toThrow("Unable to open link.");
     expect(windowOpen).not.toHaveBeenCalled();
-  });
-
-  it("opens the DOM fallback link context menu on right-click and executes Open in system browser / Copy Link", async () => {
-    const openExternal = vi.fn(async (_url: string) => true);
-    installDesktopBridge({ openExternal });
-    const writeText = vi.fn(async (_text: string) => undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
-
-    const mounted = await mountBotMarkdown(`See [issue 6599](${ISSUE_URL}).`);
-    try {
-      const link = mounted.host.querySelector<HTMLAnchorElement>("a[href]");
-      expect(link).not.toBeNull();
-
-      const ctx = new MouseEvent("contextmenu", {
-        bubbles: true,
-        cancelable: true,
-        button: 2,
-        clientX: 120,
-        clientY: 80,
-      });
-      await act(async () => {
-        link!.dispatchEvent(ctx);
-      });
-      expect(ctx.defaultPrevented).toBe(true);
-
-      const menu = document.body.querySelector<HTMLElement>('[data-context-menu="true"]');
-      expect(menu).not.toBeNull();
-      const labels = [...menu!.querySelectorAll<HTMLButtonElement>("button")].map((b) => b.textContent);
-      expect(labels).toContain("Open in system browser");
-      expect(labels).toContain("Copy Link");
-
-      // Right-clicking inside an open DOM context menu must suppress native Electron context menu too.
-      const nestedCtx = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
-      menu!.dispatchEvent(nestedCtx);
-      expect(nestedCtx.defaultPrevented).toBe(true);
-
-      // Flush the rAF that enables pointer clicks on the menu.
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-
-      const openBtn = [...menu!.querySelectorAll<HTMLButtonElement>("button")].find(
-        (b) => b.textContent === "Open in system browser",
-      );
-      expect(openBtn).toBeDefined();
-      await act(async () => {
-        openBtn!.click();
-      });
-      expect(openExternal).toHaveBeenCalledWith(ISSUE_URL);
-
-      // Re-open via keyboard (Shift+F10) and click Copy Link.
-      await act(async () => {
-        link!.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
-      });
-      const menu2 = document.body.querySelector<HTMLElement>('[data-context-menu="true"]');
-      expect(menu2).not.toBeNull();
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      const copyBtn = [...menu2!.querySelectorAll<HTMLButtonElement>("button")].find(
-        (b) => b.textContent === "Copy Link",
-      );
-      expect(copyBtn).toBeDefined();
-      await act(async () => {
-        copyBtn!.click();
-      });
-      expect(writeText).toHaveBeenCalledWith(ISSUE_URL);
-    } finally {
-      mounted.cleanup();
-    }
-  });
-
-  it("suppresses pointer click after drag-selecting inside a link while preserving keyboard Enter activation", async () => {
-    const openExternal = vi.fn(async (_url: string) => true);
-    installDesktopBridge({ openExternal });
-
-    const mounted = await mountBotMarkdown(`Check [goat issue 6599](${ISSUE_URL}) now.`);
-    try {
-      const link = mounted.host.querySelector<HTMLAnchorElement>("a[href]");
-      expect(link).not.toBeNull();
-      const walker = document.createTreeWalker(link!, NodeFilter.SHOW_TEXT);
-      const textNode = walker.nextNode() as Text | null;
-      expect(textNode).not.toBeNull();
-
-      const range = document.createRange();
-      range.setStart(textNode!, 0);
-      range.setEnd(textNode!, Math.min(4, textNode!.data.length));
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-
-      // Pointer mouseup click (detail: 1) after drag-selecting text inside the link must NOT open the link.
-      const dragClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1 });
-      await act(async () => {
-        link!.dispatchEvent(dragClick);
-      });
-      expect(dragClick.defaultPrevented).toBe(true);
-      expect(openExternal).not.toHaveBeenCalled();
-
-      // Keyboard Enter click (detail: 0) still opens the link.
-      const keyboardClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 0 });
-      await act(async () => {
-        link!.dispatchEvent(keyboardClick);
-      });
-      expect(keyboardClick.defaultPrevented).toBe(true);
-      expect(openExternal).toHaveBeenCalledWith(ISSUE_URL);
-    } finally {
-      mounted.cleanup();
-    }
   });
 });

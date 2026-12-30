@@ -256,11 +256,14 @@ internal class ThreadBranchController(
 
     fun sendEdit() {
         val current = edit ?: return
-        if (!canSend(state.value, current) || !mutating.compareAndSet(expect = false, update = true)) return
+        if (!canSend(state.value, current)) return
+        val typed = ComposerContextWire.expandCapabilities(ComposerSecretReferences.outgoingText(current.draft.text.trim(), current.secretNames))
+        if (typed == null) {
+            edit = current.copy(error = ComposerContextWire.REFUSED)
+            return
+        }
+        if (!mutating.compareAndSet(expect = false, update = true)) return
         edit = current.copy(error = null)
-        val typed = ComposerContextWireCodec.expandCapabilityMentionsForSend(
-            ComposerSecretReferences.outgoingText(current.draft.text.trim(), current.secretNames),
-        )
         // The computer keeps a quote that has a field of its own. One that was written above the words goes back there.
         val words = QuotedReplies.written(current.quote?.takeIf { it.isWrittenInText }, typed)
         val request = ThreadBranchRequests.key(threadKey, current.runId, words, current.restore, current.inputId)

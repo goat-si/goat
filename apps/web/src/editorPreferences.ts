@@ -97,7 +97,6 @@ function resolveAndPersistPreferredEditor(availableEditors: readonly EditorId[])
   return editor ?? null;
 }
 
-/** True when a scoped thread id refers to a thread running on a remote machine. */
 export function isRemoteThreadKey(threadId: string | null | undefined): boolean {
   return Boolean(threadId && threadKeyParts(threadId) !== null);
 }
@@ -186,12 +185,10 @@ export function useOpenInPreferredEditor(
   };
 }
 
-/** True when the desktop Electron bridge exposes openInEditor for editor.openFavorite shortcuts. */
 export function hasFavoriteEditorBridge(): boolean {
   return typeof window !== "undefined" && typeof window.goat2Desktop?.openInEditor === "function";
 }
 
-/** Imperative counterpart to OpenInPicker's editor.openFavorite handler (W8-4) for active threads without an open popover. */
 export async function openPathInFavoriteEditor(
   targetPath: string,
   options?: { readonly projectRoot?: string | undefined; readonly environmentId?: EnvironmentId | undefined },

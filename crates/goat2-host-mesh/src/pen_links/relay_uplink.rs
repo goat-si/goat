@@ -59,9 +59,11 @@ impl PenLinks {
             // Read again under the lock (P15-9, A-Gate R1): a direct candidate that committed since the first read
             // recorded its path under this lock, and its promoted link is not on the lost relay any more.
             let on_lost = self.links_on_relays(&lost);
+            let now = tokio::time::Instant::now();
             let mut to_detach: Vec<String> = Vec::new();
             {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                let mut waits = self.probe_waits();
                 for node in &on_lost {
                     let Some(m) = held.get_mut(node) else {
                         continue;
@@ -70,6 +72,11 @@ impl PenLinks {
                         continue;
                     };
                     if !self.links.has_link(&device) {
+                        continue;
+                    }
+                    // Rate-limit repeated retires per node on flapping relays so a jittery relay
+                    // cannot force continuous detach/reattach thundering-herd redials.
+                    if !waits.allow_relay_retire(node, now) {
                         continue;
                     }
                     // a new link generation: callbacks from the pinned link change nothing
@@ -106,3 +113,91 @@ impl PenLinks {
 #[cfg(test)]
 #[path = "relay_uplink_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod p1_cooldown_tests {
+    use super::*;
+    use goat2_contracts::MeshHello;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const T: &str = "2026-12-29T00:00:00Z";
+
+    struct PendingTransport;
+    impl PeerTransport for PendingTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    fn connect_on_relay(pen: &Arc<PenLinks>, relay: &str) {
+        let link_gen = pen.members.lock().unwrap().get(A).unwrap().link_gen;
+        let conn_gen = pen
+            .on_link_connected(
+                A,
+                "device-a",
+                link_gen,
+                PeerHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec!["cards".into()],
+                        host_version: "1".into(),
+                    },
+                    machine: MachineRef {
+                        node_id: "device-a".into(),
+                        name: "Peer".into(),
+                    },
+                },
+            )
+            .expect("connects");
+        pen.on_link_path(A, link_gen, conn_gen, &PenPath::Relay(Some(relay.into())));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn flapping_relay_retires_are_rate_limited_per_node() {
+        let bindings = Arc::new(Bindings::in_memory());
+        bindings.check_and_bind("device-a", A, T).unwrap();
+        let pen = PenLinks::with_transport(
+            Arc::new(PendingTransport),
+            "self".into(),
+            RemoteLinks::new(),
+            bindings,
+            Arc::new(IdentityAlerts::default()),
+            None,
+        );
+        pen.sync(&[SnapshotMember {
+            node_id: A.into(),
+            noise_pub: "x".into(),
+            name: "Peer".into(),
+            online: true,
+        }]);
+        pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+            .unwrap();
+        connect_on_relay(&pen, "https://r1.example/");
+
+        // First relay loss retires immediately.
+        assert_eq!(
+            pen.retire_links_on_lost_relays(&["https://r1.example".into()]),
+            vec![A.to_owned()]
+        );
+
+        // Immediate reconnect on flapping relay -> second retire within 1s must be suppressed.
+        // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        connect_on_relay(&pen, "https://r1.example/");
+        assert!(
+            pen.retire_links_on_lost_relays(&["https://r1.example".into()])
+                .is_empty(),
+            "rapid flapping relay must not trigger an immediate repeat detach/attach storm"
+        );
+
+        // After cooldown elapses, a subsequent relay loss retires again.
+        // discipline-allow: test-fixed-sleep start_paused virtual clock; no real child or wall time
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        assert_eq!(
+            pen.retire_links_on_lost_relays(&["https://r1.example".into()]),
+            vec![A.to_owned()]
+        );
+        pen.stop();
+    }
+}

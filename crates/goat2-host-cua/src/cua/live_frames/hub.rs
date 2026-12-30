@@ -240,13 +240,9 @@ impl PreviewFrameSubscription {
         self.state_signal.clone()
     }
 
-    /// Waits for and returns `(event, gate_generation, carry_private_wipe)`.
-    ///
-    /// If a fresh `Frame` replaced an undelivered `Private` wipe and the gate closed before this
-    /// call popped it, the stale `Frame` is dropped and `Unavailable { Private }` is yielded
-    /// directly. If a live `Frame` is popped while a `Private` wipe was still undelivered,
-    /// `carry_private_wipe` is `true` so the socket writer preserves the wipe until either the
-    /// replacement `Frame` or `Private` is actually written to the socket.
+    /// Return `(event, gate_generation, carry_private_wipe)`. If a frame supplants a pending
+    /// Private wipe and the gate closes, return the wipe instead. Otherwise carry the wipe until
+    /// the socket actually writes the replacement frame or Private.
     pub async fn next_stamped(&mut self) -> Option<(PreviewFrameEvent, u64, bool)> {
         loop {
             let notified = self.queue.notify.notified();

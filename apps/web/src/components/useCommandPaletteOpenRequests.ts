@@ -4,7 +4,6 @@ import { captureCommandPaletteOpener, onOpenCommandPalette } from "../commandPal
 import { setPendingAddProjectMachine } from "../palette/addProjectTarget";
 import { reduceCommandPaletteUiState } from "./CommandPalette.logic";
 
-/** Opens the palette when another part of the app asks for it. */
 export function useCommandPaletteOpenRequests(
   dispatch: Dispatch<Parameters<typeof reduceCommandPaletteUiState>[1]>,
   openAddProject: () => void,

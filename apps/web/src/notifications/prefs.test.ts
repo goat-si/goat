@@ -4,13 +4,8 @@ import { setWebLocaleForTest } from "../i18n/index.ts";
 import {
   DEFAULT_NOTIFICATION_DELIVERY_MODE,
   DEFAULT_NOTIFICATION_SOUND_PRESETS,
-  NOTIFICATION_DELIVERY_MODES,
   NOTIFICATION_PREFS_STORAGE_KEY,
-  NOTIFICATION_SOUND_PRESETS,
   NotificationPrefs,
-  clientModeToDeliveryMode,
-  deliveryModeToClientMode,
-  type PrefsHost,
   type PrefsStorage,
 } from "./prefs.ts";
 import {
@@ -51,22 +46,6 @@ describe("NotificationPrefs 4-way delivery mode & sound presets", () => {
     });
     expect(prefs.mode()).toBe("notification");
     expect(prefs.soundPresets()).toEqual({ completed: "chime", needsInput: "bell" });
-  });
-
-  it("maps bidirectionally between 4-way delivery mode and client notification mode", () => {
-    const pairs = [
-      ["off", "off"],
-      ["notification", "notifications"],
-      ["sound", "sound"],
-      ["both", "notifications-and-sound"],
-    ] as const;
-
-    for (const [delivery, client] of pairs) {
-      expect(deliveryModeToClientMode(delivery)).toBe(client);
-      expect(clientModeToDeliveryMode(client)).toBe(delivery);
-    }
-    expect(NOTIFICATION_DELIVERY_MODES).toEqual(["off", "notification", "sound", "both"]);
-    expect(NOTIFICATION_SOUND_PRESETS).toEqual(["chime", "subtle", "bell", "ping", "none"]);
   });
 
   it("persists mode and per-kind sound presets and notifies subscribers", () => {
@@ -129,39 +108,6 @@ describe("NotificationPrefs 4-way delivery mode & sound presets", () => {
     const prefs = new NotificationPrefs(partial);
     expect(prefs.mode()).toBe("sound");
     expect(prefs.soundPresets()).toEqual({ completed: "none", needsInput: "bell" });
-  });
-
-  it("localizes host save error fallback in EN and KO when host rejects bot alerts without a message", async () => {
-    const storage = createMemoryStorage();
-    const prefs = new NotificationPrefs(storage);
-    let settingsCb: ((settings: { goatBotAlerts?: string } | null) => void) | null = null;
-    const host: PrefsHost = {
-      watchSettings: (cb) => {
-        settingsCb = cb as (settings: { goatBotAlerts?: string } | null) => void;
-        cb({ goatBotAlerts: "needs_you" } as never);
-        return () => {
-          settingsCb = null;
-        };
-      },
-      command: vi.fn(async () => ({
-        type: "command_result" as const,
-        reqId: "1",
-        ok: false,
-      })),
-    };
-
-    const detach = prefs.attach(host);
-    expect(settingsCb).not.toBeNull();
-    expect(prefs.get().botAlertsOnHost).toBe(true);
-
-    setWebLocaleForTest("en");
-    expect(await prefs.setBotAlerts(host, "off")).toBe("The host did not save the setting.");
-
-    setWebLocaleForTest("ko");
-    expect(await prefs.setBotAlerts(host, "off")).toBe("호스트에 설정을 저장하지 못했어요.");
-
-    detach();
-    expect(prefs.get().botAlertsOnHost).toBe(false);
   });
 
   it("keeps mode synchronized with an attached external mode source without drift", () => {

@@ -80,10 +80,8 @@ function PreviewPanelShellFrame(
   const focusOrigin = useRef<HTMLElement | null>(null);
   const lastBlurred = useRef<EventTarget | null>(null);
   const { width, handlers, observeRow } = props.inlineSize;
-  // Width animates only for an open or close. Any other width change disables
-  // the transition in the same commit that changes the width, so the browser
-  // never starts one; the next open or close re-enables it in its own commit,
-  // so nothing waits for a paint.
+  // Change the transition and width in the same commit so only
+  // opening and closing animate, without waiting for paint.
   const [widthTransition, setWidthTransition] = useState(() => ({
     open,
     width,
@@ -142,7 +140,6 @@ function PreviewPanelShellFrame(
     if (collapsed && host.contains(host.ownerDocument.activeElement)) {
       returnedFocus.current = returnFocus(host, focusOrigin.current);
     }
-    // An origin belongs to one open; the next one records its own.
     if (collapsed) focusOrigin.current = null;
     host.toggleAttribute("inert", collapsed);
   }, [collapsible, open, hostRef]);

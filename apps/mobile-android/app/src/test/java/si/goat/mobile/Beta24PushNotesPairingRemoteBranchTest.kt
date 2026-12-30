@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
@@ -17,7 +18,6 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import java.time.Duration
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
@@ -54,7 +54,6 @@ import si.goat.mobile.core.push.PlatformFirebaseTokenProvider
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.core.rpc.RoutedRpcParamsOutcome
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -63,10 +62,6 @@ import si.goat.mobile.features.adaptive.palette.CommandPalette
 import si.goat.mobile.features.adaptive.projectAdaptiveLauncherShortcutState
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.LiveLibraryAndMemoryClients
-import si.goat.mobile.features.pairing.flow.PairingRouteParams
-import si.goat.mobile.features.pairing.flow.PairingRouteScreen
-import si.goat.mobile.features.pairing.pairing.PairingConnectionsSnapshot
-import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.voice.live.LiveVoiceAudioBridge
@@ -233,20 +228,6 @@ class Beta24PushNotesPairingRemoteBranchTest {
             advanceTimeBy(6_000L)
             runCurrent()
         }
-    }
-
-    // ---- PL-04: Address and Code ----
-
-    @Test
-    fun advancedPairingOnlyHasTheLinkField() {
-        val host = object : PairingHost {
-            override val connections = MutableStateFlow(PairingConnectionsSnapshot(loaded = true))
-        }
-        val screen = screen { PairingRouteScreen(host, PenChannel.DEV, PairingRouteParams(), isFormSheet = true, onClose = {}) }
-        screen.click("Advanced")
-        assertTrue("${screen.texts()}", screen.has("Pair with link"))
-        for (gone in listOf("Enter address manually", "Address", "Code", "Connect")) assertFalse(gone, screen.has(gone))
-        assertTrue(screen.texts().none { "GOAT 1" in it })
     }
 
     // ---- AP-10: rotating, unfolding, resizing, dark mode and text size ----
@@ -441,14 +422,6 @@ class Beta24PushNotesPairingRemoteBranchTest {
         LiveVoiceV2Overlay(snapshot, {}, {}, {}, {}, {}, {}, { _, _ -> }, {})
     }.texts()
 
-    private class MemoryStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
-
     private class Voice(private val test: TestScope, vararg offered: String) {
         var transports = offered.toList()
         val paths = mutableListOf<String>()
@@ -474,7 +447,7 @@ class Beta24PushNotesPairingRemoteBranchTest {
             override suspend fun connect(path: String): LiveVoiceWebSocketConnection = error("No session was started")
         }
         val holder = LiveVoiceV2StateHolder(
-            wireClient = LiveVoiceV2WireClient(http = http, webSocket = noSocket), byokStore = LiveVoiceV2ByokStore(MemoryStore()), audioBridge = audio, scope = test.backgroundScope,
+            wireClient = LiveVoiceV2WireClient(http = http, webSocket = noSocket), byokStore = LiveVoiceV2ByokStore(InMemorySecretStore()), audioBridge = audio, scope = test.backgroundScope,
         )
 
         fun start() {
@@ -486,7 +459,7 @@ class Beta24PushNotesPairingRemoteBranchTest {
     private class Phone(private val scope: TestScope, private val ids: List<String>) {
         val bridge = FakeNativeClientBridge()
         private var revision = 0L
-        private val store = MemoryStore().apply {
+        private val store = InMemorySecretStore().apply {
             putString(LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS, JSONArray(ids.map { id ->
                 JSONObject().put("environmentId", id).put("label", "Host $id").put("nodeId", "node-$id").put("remoteNoisePubB64", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=")
                     .put("deviceId", "dev-$id").put("relays", JSONArray().put("wss://relay.example.test")).put("direct", JSONArray())

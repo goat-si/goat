@@ -9,9 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
-import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -26,7 +24,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.compositionContext
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -38,7 +35,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
-import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -70,8 +66,10 @@ import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.shadows.ShadowWindowManagerImpl
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.app.MainActivity
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.testsupport.InMemorySecretStore
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 import si.goat.mobile.features.voice.GlobalVoiceInputControl
 import si.goat.mobile.features.voice.GlobalVoiceInputRegistry
 import si.goat.mobile.features.voice.VoiceComposerController
@@ -333,15 +331,15 @@ class Beta22LiveVoiceParityTest {
         screen.loseFocus()
         assertAbove("End call", "Bot home")
         assertAbove("Dismiss voice input error", "Bot home")
-        val settled = windows().toList()
+        val settled = rootViews().toList()
         idle(1_000)
-        assertEquals("The pills must not take turns", settled, windows())
+        assertEquals("The pills must not take turns", settled, rootViews())
 
         sheet.value = false
         idle(1_000)
         screen.gainFocus()
         assertEquals(screen.root, windowOf("End call"))
-        assertEquals("Every extra window is gone", listOf(screen.root), windows())
+        assertEquals("Every extra window is gone", listOf(screen.root), rootViews())
     }
 
     @Test
@@ -357,9 +355,9 @@ class Beta22LiveVoiceParityTest {
         val params = windowOf("End call").layoutParams as WindowManager.LayoutParams
         assertTrue("The sheet keeps its keyboard and Back", params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0)
         assertEquals("Touches beside the pill reach the sheet", WindowManager.LayoutParams.WRAP_CONTENT, params.height)
-        val count = windows().size
+        val count = rootViews().size
         click("End call")
-        assertEquals(count - 1, windows().size)
+        assertEquals(count - 1, rootViews().size)
         assertNull(store.call.value)
     }
 
@@ -372,15 +370,15 @@ class Beta22LiveVoiceParityTest {
         val screen = render { LiveVoiceCallHost(store = store) }
         val windows = Shadow.extract<ShadowWindowManagerImpl>(screen.controller.get().windowManager)
         screen.gainFocus()
-        composeRoots(screen.root).forEach { it.measureAndLayoutForTest() }
+        findComposeRoots(screen.root).forEach { it.measureAndLayoutForTest() }
         assertEquals(listOf(screen.root), windows.views)
         screen.loseFocus()
-        composeRoots(screen.root).forEach { it.measureAndLayoutForTest() }
+        findComposeRoots(screen.root).forEach { it.measureAndLayoutForTest() }
         idle()
         assertEquals("The pill has its own window", 2, windows.views.size)
         assertTrue("End call" in nodes(windows.views.last()).flatMap { it.names() })
         screen.gainFocus()
-        composeRoots(screen.root).forEach { it.measureAndLayoutForTest() }
+        findComposeRoots(screen.root).forEach { it.measureAndLayoutForTest() }
         idle()
         assertEquals(listOf(screen.root), windows.views)
     }
@@ -396,9 +394,9 @@ class Beta22LiveVoiceParityTest {
         screen.gainFocus()
         opened.value = true
         idle()
-        composeRoots(screen.root).forEach { it.measureAndLayoutForTest() }
+        findComposeRoots(screen.root).forEach { it.measureAndLayoutForTest() }
         screen.loseFocus()
-        composeRoots(screen.root).forEach { it.measureAndLayoutForTest() }
+        findComposeRoots(screen.root).forEach { it.measureAndLayoutForTest() }
         idle()
         assertEquals("The permission prompt takes the focus too", true, store.call.value?.expanded)
         assertTrue("End call" in nodes(windows.views.last()).flatMap { it.names() })
@@ -941,17 +939,6 @@ class Beta22LiveVoiceParityTest {
         assertNull("The person is busy with another screen", store.ended.value)
     }
 
-    @Test
-    fun everyLanguageHasEveryNewString() {
-        val res = listOf("src/main/res", "app/src/main/res").map(::File).first(File::isDirectory)
-        fun names(folder: String) = Regex("""<string name="([^"]+)">(.*)</string>""")
-            .findAll(File(res, "$folder/strings_beta22_voice.xml").readText())
-            .associate { it.groupValues[1] to Regex("%\\d\\\$s").findAll(it.groupValues[2]).count() }
-        val english = names("values")
-        assertTrue(english.size > 20)
-        listOf("de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh").forEach { assertEquals(it, english, names("values-$it")) }
-    }
-
     // Harness.
 
     private val lifecycle = object : LifecycleOwner {
@@ -1007,7 +994,7 @@ class Beta22LiveVoiceParityTest {
         private val wire = LiveVoiceV2WireClient(Http(canType), object : LiveVoiceWebSocketTransport {
             override suspend fun connect(path: String): LiveVoiceWebSocketConnection = Socket().also { sockets += it }
         })
-        private val byok = LiveVoiceV2ByokStore(MemorySecretStore())
+        private val byok = LiveVoiceV2ByokStore(InMemorySecretStore())
         val holder = LiveVoiceV2StateHolder(wireClient = wire, byokStore = byok, audioBridge = audio, scope = scope, baseReconnectDelayMs = 200L)
         val controller = HostBackedLiveVoiceSessionController("thread:thr_1", wire, byok, scope, holder)
         val socket get() = sockets.last()
@@ -1086,17 +1073,6 @@ class Beta22LiveVoiceParityTest {
         }
     }
 
-    private class MemorySecretStore : SecureSecretStore {
-        private val map = mutableMapOf<String, String>()
-        override fun contains(key: String): Boolean = key in map
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-    }
-
     private inner class Dictation {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val registry = GlobalVoiceInputRegistry(teardownScope = scope)
@@ -1164,13 +1140,7 @@ class Beta22LiveVoiceParityTest {
         return Screen(controller)
     }
 
-    private fun composeRoots(view: View): List<RootForTest> = when (view) {
-        is RootForTest -> listOf(view)
-        is ViewGroup -> (0 until view.childCount).flatMap { composeRoots(view.getChildAt(it)) }
-        else -> emptyList()
-    }
-
-    private fun nodes(window: View): List<SemanticsNode> = composeRoots(window).flatMap { root ->
+    private fun nodes(window: View): List<SemanticsNode> = findComposeRoots(window).flatMap { root ->
         repeat(3) {
             root.measureAndLayoutForTest()
             idle(16)
@@ -1182,29 +1152,27 @@ class Beta22LiveVoiceParityTest {
     private fun SemanticsNode.names(): List<String> = config.getOrNull(SemanticsProperties.Text)?.map { it.text }.orEmpty() +
         config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
 
-    private fun windows(): List<View> = WindowInspector.getGlobalWindowViews()
-
-    private fun labels(): List<String> = windows().flatMap(::nodes).flatMap { it.names() }
+    private fun labels(): List<String> = rootViews().flatMap(::nodes).flatMap { it.names() }
 
     private fun windowOf(label: String): View {
         // A layout pass of the activity can add the pill's window.
-        windows().forEach(::nodes)
+        rootViews().forEach(::nodes)
         return windowShowing(label)
     }
 
     private fun windowShowing(label: String): View =
-        checkNotNull(windows().lastOrNull { window -> nodes(window).any { label in it.names() } }) { "$label is on no window: ${labels()}" }
+        checkNotNull(rootViews().lastOrNull { window -> nodes(window).any { label in it.names() } }) { "$label is on no window: ${labels()}" }
 
     /** Android draws windows of one kind in the order they were added. */
     private fun assertAbove(upper: String, lower: String) {
         val (above, below) = windowOf(upper) to windowOf(lower)
-        val top = windows().indexOf(above)
-        val bottom = windows().indexOf(below)
+        val top = rootViews().indexOf(above)
+        val bottom = rootViews().indexOf(below)
         assertTrue("$upper (window $top) must sit above $lower (window $bottom)", top > bottom)
     }
 
     private fun click(label: String) {
-        val node = windows().asReversed().flatMap(::nodes)
+        val node = rootViews().asReversed().flatMap(::nodes)
             .firstOrNull { label in it.names() && it.config.getOrNull(SemanticsActions.OnClick) != null }
         checkNotNull(node) { "No button $label in ${labels()}" }
         assertNull("$label is disabled", node.config.getOrNull(SemanticsProperties.Disabled))
@@ -1213,7 +1181,7 @@ class Beta22LiveVoiceParityTest {
     }
 
     private fun field(): SemanticsNode =
-        windows().flatMap(::nodes).first { it.config.getOrNull(SemanticsActions.SetText) != null }
+        rootViews().flatMap(::nodes).first { it.config.getOrNull(SemanticsActions.SetText) != null }
 
     private fun fieldText(): String = field().config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
 

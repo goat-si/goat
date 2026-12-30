@@ -1,6 +1,5 @@
-//! What a live foreground read still says when its accessibility tree could not be read. The Home
-//! escape ([super::home_escape]) trusts none of it on its own: any app or security finding named
-//! here has to be screened before the press goes out.
+//! [super::home_escape] must screen every reported app and security finding even when the
+//! accessibility tree is unreadable.
 
 use serde_json::{Map, Value};
 
@@ -13,8 +12,7 @@ const SECURE_SCREEN_KEYS: &[&str] = &["secureScreenDetected", "secure_screen_det
 const PASSWORD_KEYS: &[&str] = &["hasPasswordField", "has_password_field"];
 const PAUSED_KEYS: &[&str] = &["controlPaused", "control_paused"];
 
-/// Banner, trigger and signal names that are findings here on top of the ones `phone.waitStable`
-/// refuses.
+/// Additional findings beyond those refused by `phone.waitStable`.
 const MORE_FINDINGS: &[&str] = &[
     "secure_screen",
     "secure_screen_detected",
@@ -33,14 +31,11 @@ const MORE_FINDINGS: &[&str] = &[
     "lock_overlay_detected",
 ];
 
-/// Not a finding: an unreadable tree often leaves the lock state unknown too, and the escape asks
-/// the daemon for it.
+/// Unknown lock state requires an independent daemon check.
 const LOCK_STATE_UNKNOWN: &str = "lock_state_unknown";
 
-/// A refusal code and its reason.
 pub(super) type Finding = (&'static str, String);
 
-/// The apps and the security finding one live read reported.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LiveEvidence {
     pub(super) locked: Option<bool>,
@@ -75,15 +70,13 @@ impl LiveEvidence {
     }
 }
 
-/// True when the read reports its privacy curtain as up or down at all.
 pub(super) fn reports_curtain(detail: &Value) -> bool {
     CURTAIN_KEYS
         .iter()
         .any(|key| detail.get(*key).is_some_and(Value::is_boolean))
 }
 
-/// True when the read names a curtain trigger, and it only says the app's accessibility tree could
-/// not be read. A trigger of any other name or type is another curtain.
+/// Only an explicit unreadable-tree trigger qualifies. Reject unknown names and types.
 fn trigger_is_unreadable_tree(obj: &Map<String, Value>) -> bool {
     let mut triggers = TRIGGER_KEYS
         .iter()
@@ -105,7 +98,6 @@ fn trigger_is_unreadable_tree(obj: &Map<String, Value>) -> bool {
         })
 }
 
-/// [trigger_is_unreadable_tree] for a whole read.
 pub(super) fn curtain_is_unreadable_tree(detail: &Value) -> bool {
     detail.as_object().is_some_and(trigger_is_unreadable_tree)
 }
@@ -193,7 +185,6 @@ fn squash(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// The known finding `name` stands for, in camelCase or snake_case.
 fn finding_name(name: &str) -> Option<&'static str> {
     let name = squash(name);
     HARD_SECURITY_BANNERS

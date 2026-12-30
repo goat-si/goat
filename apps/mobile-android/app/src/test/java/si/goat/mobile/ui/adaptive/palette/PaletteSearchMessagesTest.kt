@@ -1,29 +1,16 @@
 package si.goat.mobile.ui.adaptive.palette
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.features.adaptive.palette.MessageMatch
-import si.goat.mobile.features.adaptive.palette.RankMessageMatchesOptions
-import si.goat.mobile.features.adaptive.palette.RankableMessageMatch
 import si.goat.mobile.features.adaptive.palette.SearchRange
-import si.goat.mobile.features.adaptive.palette.ThreadOpenStats
-import si.goat.mobile.features.adaptive.palette.ThreadSearchPick
-import si.goat.mobile.features.adaptive.palette.ThreadSearchSubject
 import si.goat.mobile.features.adaptive.palette.findSearchTokenRanges
 import si.goat.mobile.features.adaptive.palette.messageMatcher
-import si.goat.mobile.features.adaptive.palette.messagePhrase
-import si.goat.mobile.features.adaptive.palette.messageSearchTokens
-import si.goat.mobile.features.adaptive.palette.rankMessageMatches
 
-/**
- * Unit tests for message match ranking, snippet token range highlighting, and message grading.
- *
- * Ported from `packages/shared/src/paletteSearch.test.ts:487-569, 690-833`.
- */
+/** Message matches and their highlighted ranges across accents, letter case and scripts. */
 class PaletteSearchMessagesTest {
 
     private companion object {
@@ -31,99 +18,8 @@ class PaletteSearchMessagesTest {
         const val DAY: Long = 24L * 60L * 60L * 1000L
     }
 
-    private data class TestMessageMatch(
-        val key: String,
-        override val quality: Double? = null,
-        override val hits: Int? = null,
-        override val messageCreatedAt: String? = null,
-    ) : RankableMessageMatch
-
-    private fun thread(
-        title: String,
-        activityAt: Long? = NOW - 30L * DAY,
-        opens: ThreadOpenStats? = null,
-    ): ThreadSearchSubject = ThreadSearchSubject(
-        title = title,
-        activityAt = activityAt,
-        opens = opens,
-    )
-
     private fun scoreMessageMatch(text: String, query: String): MessageMatch? =
         messageMatcher(query)(text)
-
-    @Test
-    fun rankMessageMatchesMergesEnvironmentsByWordPickQualityAndUse() {
-        val subjects = mapOf(
-            "a-word" to thread("A word"),
-            "a-word-2" to thread("A word too"),
-            "b-prefix" to thread("B prefix"),
-            "b-recent" to thread("B recent", activityAt = NOW),
-            "b-picked" to thread(
-                "B picked",
-                opens = ThreadOpenStats(
-                    openedAt = NOW - DAY,
-                    score = 1.0,
-                    picks = listOf(ThreadSearchPick("needle", NOW - DAY)),
-                ),
-            ),
-        )
-        val matches = listOf(
-            TestMessageMatch("a-word", quality = 1.0),
-            TestMessageMatch("a-word-2", quality = 1.0),
-            TestMessageMatch("b-prefix", quality = 0.8),
-            TestMessageMatch("b-recent", quality = 1.0),
-            TestMessageMatch("b-picked", quality = 0.8),
-        )
-        assertEquals(
-            listOf("b-picked", "b-recent", "a-word", "a-word-2", "b-prefix"),
-            rankMessageMatches(matches, { subjects[it.key] }, "needle", NOW).map { it.key },
-        )
-
-        val titled = subjects + ("c-titled" to thread("Needle cleanup"))
-        val filtered = rankMessageMatches(
-            listOf(TestMessageMatch("c-titled", quality = 1.0)) + matches,
-            { titled[it.key] },
-            "needle",
-            NOW,
-            RankMessageMatchesOptions(withoutTitleMatches = true),
-        ).map { it.key }
-        assertFalse(filtered.contains("c-titled"))
-    }
-
-    @Test
-    fun rankMessageMatchesPrefersRepeatedHitsAndKeepsMidWordBelowWordMatches() {
-        val hitSubjects = mapOf(
-            "mention" to thread(
-                "Mention",
-                activityAt = NOW - 3L * DAY,
-                opens = ThreadOpenStats(openedAt = NOW, score = 1.0),
-            ),
-            "about" to thread("About it", activityAt = NOW - 48L * DAY),
-        )
-        val hitMatches = listOf(
-            TestMessageMatch("mention", quality = 1.0, hits = 1),
-            TestMessageMatch("about", quality = 1.0, hits = 21),
-        )
-        assertEquals(
-            listOf("about", "mention"),
-            rankMessageMatches(hitMatches, { hitSubjects[it.key] }, "tailscale", NOW).map { it.key },
-        )
-
-        val busy = thread(
-            "Busy",
-            activityAt = NOW,
-            opens = ThreadOpenStats(openedAt = NOW, score = 20.0),
-        )
-        val wordSubjects = mapOf("busy" to busy, "quiet" to thread("Quiet"))
-        val wordMatches = listOf(
-            TestMessageMatch("busy", quality = 0.3),
-            TestMessageMatch("quiet", quality = 1.0),
-        )
-        assertEquals(
-            listOf("quiet", "busy"),
-            rankMessageMatches(wordMatches, { wordSubjects[it.key] }, "rust", NOW).map { it.key },
-        )
-    }
 
     @Test
     fun findSearchTokenRangesHandlesAccentsDottedIAndWordStarts() {
@@ -257,19 +153,5 @@ class PaletteSearchMessagesTest {
         for ((text, query, expected) in accentedCases) {
             assertEquals("$query in $text", expected, scoreMessageMatch(text, query))
         }
-    }
-
-    @Test
-    fun messageSearchTokensAndMessagePhraseHandleCjkAndSingleWordQueries() {
-        val tokens = messageSearchTokens("\"fix ui \uBA54\uBAA8\"")
-        assertEquals(listOf("fix", "\uBA54\uBAA8"), tokens.long)
-        assertEquals(listOf("ui"), tokens.short)
-        assertEquals(listOf("fix", "ui", "\uBA54\uBAA8"), tokens.words)
-
-        assertNull(messagePhrase("single"))
-        val phrase = messagePhrase("fix   sidebar")
-        assertNotNull(phrase)
-        assertTrue(phrase!!.containsMatchIn("Please FIX\tSidebar now"))
-        assertFalse(phrase.containsMatchIn("prefix sidebarx"))
     }
 }

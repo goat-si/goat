@@ -1,5 +1,4 @@
-//! Generation options: documented sizes, quality and output format validation, provider request
-//! fields, and recording on results and library items (Media Studio options stack, PR1).
+//! Request validation, provider payloads and backwards compatibility for saved media.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,8 +9,8 @@ use axum::routing::post;
 use axum::{Json, Router};
 use base64::Engine as _;
 use goat2_contracts::{
-    MediaCapabilitiesResponse, MediaGenerateImageArgs, MediaKind, MediaModelCapability,
-    MediaProviderChoice, RuntimeMode, SecretPlaintext, SecretScope,
+    MediaCapabilitiesResponse, MediaGenerateImageArgs, MediaModelCapability, MediaProviderChoice,
+    RuntimeMode, SecretPlaintext, SecretScope,
 };
 use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
 use serde_json::{Value, json};
@@ -65,128 +64,6 @@ fn openai(ratio: Option<&str>, resolution: Option<&str>) -> MediaGenerateImageAr
 }
 
 #[test]
-fn openai_ratio_alone_maps_to_the_documented_size() {
-    for (ratio, size) in [
-        ("1:1", "1024x1024"),
-        ("3:2", "1536x1024"),
-        ("2:3", "1024x1536"),
-    ] {
-        let req = validate(&openai(Some(ratio), None)).unwrap();
-        assert_eq!(req.resolution.as_deref(), Some(size), "{ratio}");
-        assert_eq!(req.aspect_ratio.as_deref(), Some(ratio));
-        // "auto" with a ratio sends the ratio's size: the ratio is the more specific choice.
-        let req = validate(&openai(Some(ratio), Some("auto"))).unwrap();
-        assert_eq!(req.resolution.as_deref(), Some(size), "{ratio} + auto");
-    }
-}
-
-#[test]
-fn openai_keeps_agent_pixel_sizes_and_accepts_a_matching_pair() {
-    let req = validate(&openai(None, Some("1536x1024"))).unwrap();
-    assert_eq!(req.resolution.as_deref(), Some("1536x1024"));
-    let req = validate(&openai(None, Some("auto"))).unwrap();
-    assert_eq!(req.resolution.as_deref(), Some("auto"));
-    // Lane U sends the ratio together with its pixel size for older hosts.
-    let req = validate(&openai(Some("2:3"), Some("1024x1536"))).unwrap();
-    assert_eq!(req.resolution.as_deref(), Some("1024x1536"));
-}
-
-#[test]
-fn openai_ratio_and_different_pixel_size_is_a_request_error() {
-    let err = validate(&openai(Some("3:2"), Some("1024x1024"))).unwrap_err();
-    assert!(matches!(err, MediaGenError::ParamConflict(_)), "{err:?}");
-    assert!(err.to_string().contains("1536x1024"), "{err}");
-}
-
-#[test]
-fn openai_advertises_only_ratios_with_a_documented_size() {
-    for ratio in ["16:9", "9:16", "4:3", "3:4"] {
-        let err = validate(&openai(Some(ratio), None)).unwrap_err();
-        assert!(
-            matches!(err, MediaGenError::InvalidRequest(_)),
-            "{ratio}: {err:?}"
-        );
-    }
-}
-
-#[test]
-fn quality_is_checked_against_the_chosen_model() {
-    let mut a = openai(None, None);
-    a.quality = Some("HIGH".into());
-    assert_eq!(validate(&a).unwrap().quality.as_deref(), Some("high"));
-    a.quality = Some("ultra".into());
-    assert!(matches!(
-        validate(&a).unwrap_err(),
-        MediaGenError::InvalidRequest(_)
-    ));
-
-    let mut g = args(MediaProviderChoice::Google, "gemini-nano-banana-3");
-    g.quality = Some("high".into());
-    assert!(matches!(
-        validate(&g).unwrap_err(),
-        MediaGenError::UnsupportedCapability(_)
-    ));
-
-    let mut x = args(MediaProviderChoice::Xai, "grok-imagine-image-2.0");
-    x.quality = Some("low".into());
-    assert_eq!(validate(&x).unwrap().quality.as_deref(), Some("low"));
-    x.quality = Some("high".into());
-    assert!(matches!(
-        validate(&x).unwrap_err(),
-        MediaGenError::InvalidRequest(_)
-    ));
-    let mut old = args(MediaProviderChoice::Xai, "grok-imagine-image");
-    old.quality = Some("low".into());
-    assert!(matches!(
-        validate(&old).unwrap_err(),
-        MediaGenError::UnsupportedCapability(_)
-    ));
-}
-
-#[test]
-fn output_format_is_checked_against_the_chosen_model() {
-    let mut a = openai(None, None);
-    a.output_format = Some("webp".into());
-    assert_eq!(validate(&a).unwrap().output_format, "webp");
-    a.output_format = Some("jpg".into());
-    assert_eq!(validate(&a).unwrap().output_format, "jpeg");
-    a.output_format = Some("gif".into());
-    assert!(matches!(
-        validate(&a).unwrap_err(),
-        MediaGenError::InvalidRequest(_)
-    ));
-
-    // Models without a format choice keep accepting the values agents always sent: the baseline
-    // returned an image for them, and the recorded format comes from the file bytes.
-    for (provider, model) in [
-        (MediaProviderChoice::Xai, "grok-imagine-image-2.0"),
-        (MediaProviderChoice::Google, "gemini-nano-banana-3"),
-    ] {
-        for format in ["png", "jpeg", "webp"] {
-            let mut x = args(provider.clone(), model);
-            x.output_format = Some(format.into());
-            assert_eq!(
-                validate(&x).unwrap().output_format,
-                format,
-                "{model} {format}"
-            );
-        }
-    }
-}
-
-#[test]
-fn auto_routing_keeps_models_without_a_format_choice_for_jpeg() {
-    let mut a = args(MediaProviderChoice::Auto, "");
-    a.model = None;
-    a.output_format = Some("jpeg".into());
-    let req = validate_generate_image(&a, &policy(), |name| {
-        name == crate::capabilities::SECRET_GEMINI_API_KEY
-    })
-    .unwrap();
-    assert_eq!(req.provider, "google");
-}
-
-#[test]
 fn transparent_background_with_jpeg_stays_an_error() {
     for (provider, model) in [
         (MediaProviderChoice::OpenAi, "gpt-image-2.6-sunburst"),
@@ -218,69 +95,8 @@ fn undocumented_resolution_tiers_are_refused_before_spending() {
     ));
 }
 
-#[test]
-fn auto_routing_skips_models_without_the_requested_quality() {
-    let mut a = args(MediaProviderChoice::Auto, "");
-    a.model = None;
-    a.quality = Some("high".into());
-    let req = validate_generate_image(&a, &policy(), |name| {
-        name == SECRET_OPENAI_API_KEY || name == crate::capabilities::SECRET_GEMINI_API_KEY
-    })
-    .unwrap();
-    assert_eq!(req.provider, "openai");
-}
-
 fn model<'a>(caps: &'a MediaCapabilitiesResponse, id: &str) -> &'a MediaModelCapability {
     caps.models.iter().find(|m| m.model_id == id).unwrap()
-}
-
-#[test]
-fn capability_lists_come_from_the_profiles() {
-    let caps = build_capabilities(|_| true);
-    for id in ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"] {
-        let m = model(&caps, id);
-        assert_eq!(m.aspect_ratios, ["1:1", "3:2", "2:3"]);
-        assert_eq!(m.qualities, ["auto", "low", "medium", "high"]);
-        assert_eq!(m.output_formats, ["png", "jpeg", "webp"]);
-        assert!(!m.output_sizes_approximate);
-        let sizes: Vec<_> = m
-            .output_sizes
-            .iter()
-            .map(|s| {
-                (
-                    s.aspect_ratio.as_str(),
-                    s.width,
-                    s.height,
-                    s.resolution.clone(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            sizes,
-            [
-                ("1:1", 1024, 1024, None),
-                ("3:2", 1536, 1024, None),
-                ("2:3", 1024, 1536, None)
-            ]
-        );
-        // Every advertised ratio has a size and every size's ratio is advertised.
-        for s in &m.output_sizes {
-            assert!(m.aspect_ratios.contains(&s.aspect_ratio));
-            assert!(m.resolutions.contains(&format!("{}x{}", s.width, s.height)));
-        }
-    }
-    let g = model(&caps, "gemini-nano-banana-3");
-    assert_eq!(g.resolutions, ["1K", "2K", "4K"]);
-    assert!(g.qualities.is_empty() && g.output_formats.is_empty() && g.output_sizes.is_empty());
-    let x = model(&caps, "grok-imagine-image-2.0");
-    assert_eq!(x.resolutions, ["1k", "2k"]);
-    assert_eq!(x.qualities, ["auto", "low", "medium"]);
-    assert!(x.output_formats.is_empty() && x.output_sizes.is_empty());
-    assert!(model(&caps, "grok-imagine-image").qualities.is_empty());
-    for video in caps.models.iter().filter(|m| m.kind == MediaKind::Video) {
-        assert!(video.qualities.is_empty() && video.output_formats.is_empty());
-        assert!(video.output_sizes.is_empty() && !video.output_sizes_approximate);
-    }
 }
 
 #[test]

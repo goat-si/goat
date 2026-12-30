@@ -5,17 +5,16 @@ use super::*;
 use crate::screen::browser_policy::{BrowserPolicy, BrowserPolicySource};
 use crate::screen::child::CellRequest;
 use crate::screen::relay::fake::{FakeDesktop, tab};
-use crate::screen::relay::{TabPort, TabRelay};
 use crate::screen::supervisor::{CellResult, Supervisor};
+use crate::screen::tabs::tests::{
+    DirectCalls, attach_observation, direct_ctx, ok, relay, screen_request, supervisor,
+};
 use goat2_contracts::screen_relay::{
     ScreenRelayValue, ScreenTabOutcome, ScreenTabRefusalReason, ScreenTabRequest,
     ScreenTabUnknownReason,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
-
-static EMPTY_HINTS: crate::screen::ScreenBindingHints = crate::screen::ScreenBindingHints::EMPTY;
 
 struct BlockedHostPolicy(Vec<String>);
 
@@ -27,23 +26,6 @@ impl BrowserPolicySource for BlockedHostPolicy {
             blocked_hosts: self.0.clone(),
             capture_redaction: Default::default(),
         }
-    }
-}
-
-fn relay() -> Arc<TabRelay> {
-    let r = Arc::new(TabRelay::with_credential(
-        crate::screen::relay::new_credential(),
-    ));
-    r.set_environment("env".into());
-    r
-}
-
-fn ok(value: Value) -> ScreenTabOutcome {
-    ScreenTabOutcome::Ok {
-        tab_ref: None,
-        value: Some(ScreenRelayValue::new(value).unwrap()),
-        truncated: false,
-        receipt: None,
     }
 }
 
@@ -103,26 +85,10 @@ fn default_desktop(req: &ScreenTabRequest) -> Option<ScreenTabOutcome> {
     }
 }
 
-fn direct_ctx<'a>(
-    return_bytes: usize,
-    policy: &'a dyn crate::screen::browser_policy::BrowserPolicySource,
-    site_notes: Option<&'a crate::screen::site_notes::SiteNotesStore>,
-) -> TabCallCtx<'a> {
+fn batch_ctx(return_bytes: usize, browser_policy: &dyn BrowserPolicySource) -> TabCallCtx<'_> {
     TabCallCtx {
-        thread: "t",
-        run_id: "run",
-        turn_id: "turn-direct",
-        cell_id: "cell-direct",
-        call_id: 1,
-        deadline: Instant::now() + Duration::from_secs(5),
-        return_bytes,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        binding_hints: &EMPTY_HINTS,
-        upload_roots: &[],
-        site_notes,
-        browser_policy: policy,
+        browser_policy,
+        ..direct_ctx(return_bytes)
     }
 }
 
@@ -140,28 +106,10 @@ fn seed_bound_tab(url: &str) -> (Value, Mutex<crate::screen::child::Bindings>) {
     (minted, bindings)
 }
 
-fn test_supervisor(relay: &Arc<TabRelay>) -> Supervisor {
-    Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
-        .with_tab_port(Some(relay.clone() as Arc<dyn TabPort>))
-        .with_browser_policy(Arc::new(
-            crate::screen::browser_policy::AllowAllBrowserPolicy,
-        ))
-}
-
 async fn run_cell(s: &Supervisor, turn: &str, cell_id: &str, code: &str) -> CellResult {
     let request = CellRequest {
-        brain_deadline: None,
-        binding_hints: &EMPTY_HINTS,
-        upload_roots: &[],
-        run_id: "run",
-        turn_id: turn,
-        cell_id,
-        code,
-        reset: false,
-        limits: json!({}),
         wall_ms: 15_000,
-        mode: crate::screen::goat_port::CellMode::Screen,
-        code_ctx: None,
+        ..screen_request(turn, cell_id, code)
     };
     s.run(s.admit("t").unwrap(), request).await.unwrap()
 }
@@ -176,9 +124,9 @@ async fn batch_enforces_1_to_25_bounds_and_atomic_preflight_refusals() {
         default_desktop(req)
     });
     let (target_ref, bindings) = seed_bound_tab("https://example.com/");
-    let images = Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&r);
     let policy = BlockedHostPolicy(vec!["blocked.example".to_owned()]);
-    let ctx = direct_ctx(65_536, &policy, None);
+    let ctx = batch_ctx(65_536, &policy);
 
     // 0 steps -> refused atomically
     let empty_frame = json!({
@@ -187,15 +135,9 @@ async fn batch_enforces_1_to_25_bounds_and_atomic_preflight_refusals() {
         "targetRef": target_ref,
         "args": [{"targetRef": target_ref, "steps": []}]
     });
-    let (res, landed) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &empty_frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (res, landed) = direct
+        .call(&ctx, &bindings, TabMethod::Batch, &empty_frame)
+        .await;
     assert!(!landed);
     assert_eq!(res["error"]["code"], json!("invalid_argument"));
 
@@ -209,15 +151,9 @@ async fn batch_enforces_1_to_25_bounds_and_atomic_preflight_refusals() {
         "targetRef": target_ref,
         "args": [{"targetRef": target_ref, "steps": steps_26}]
     });
-    let (res, landed) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &over_frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (res, landed) = direct
+        .call(&ctx, &bindings, TabMethod::Batch, &over_frame)
+        .await;
     assert!(!landed);
     assert_eq!(res["error"]["code"], json!("invalid_argument"));
 
@@ -228,15 +164,9 @@ async fn batch_enforces_1_to_25_bounds_and_atomic_preflight_refusals() {
         "targetRef": target_ref,
         "args": [{"targetRef": target_ref, "stopOnFailure": false, "steps": [{"method": "hover", "args": {"selector": "#a"}}]}]
     });
-    let (res, landed) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &no_stop,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (res, landed) = direct
+        .call(&ctx, &bindings, TabMethod::Batch, &no_stop)
+        .await;
     assert!(!landed);
     assert_eq!(res["error"]["code"], json!("invalid_argument"));
 
@@ -260,15 +190,7 @@ async fn batch_enforces_1_to_25_bounds_and_atomic_preflight_refusals() {
                 forbidden
             ]}]
         });
-        let (res, landed) = super::call(
-            Some(r.as_ref()),
-            &ctx,
-            TabMethod::Batch,
-            &frame,
-            &bindings,
-            &images,
-        )
-        .await;
+        let (res, landed) = direct.call(&ctx, &bindings, TabMethod::Batch, &frame).await;
         assert!(!landed);
         assert_eq!(res["error"]["code"], json!("invalid_argument"), "{res}");
     }
@@ -288,15 +210,7 @@ async fn batch_enforces_1_to_25_bounds_and_atomic_preflight_refusals() {
                 paste_step
             ]}]
         });
-        let (res, landed) = super::call(
-            Some(r.as_ref()),
-            &ctx,
-            TabMethod::Batch,
-            &frame,
-            &bindings,
-            &images,
-        )
-        .await;
+        let (res, landed) = direct.call(&ctx, &bindings, TabMethod::Batch, &frame).await;
         assert!(!landed);
         assert_eq!(res["error"]["code"], json!("permission_denied"), "{res}");
         assert_eq!(res["error"]["detail"], json!("clipboard_paste_blocked"));
@@ -314,15 +228,9 @@ async fn batch_enforces_1_to_25_bounds_and_atomic_preflight_refusals() {
         "targetRef": target_ref,
         "args": [{"targetRef": target_ref, "steps": steps_with_blocked}]
     });
-    let (res, landed) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &blocked_frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (res, landed) = direct
+        .call(&ctx, &bindings, TabMethod::Batch, &blocked_frame)
+        .await;
     assert!(!landed);
     assert_eq!(res["error"]["code"], json!("blocked_host"), "{res}");
     assert_eq!(
@@ -341,15 +249,9 @@ async fn batch_enforces_1_to_25_bounds_and_atomic_preflight_refusals() {
         "targetRef": target_ref,
         "args": [{"targetRef": target_ref, "steps": steps_25}]
     });
-    let (res, landed) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &ok_25_frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (res, landed) = direct
+        .call(&ctx, &bindings, TabMethod::Batch, &ok_25_frame)
+        .await;
     assert!(landed);
     let v = &res["result"]["v"];
     assert_eq!(v["halted"], json!(false), "{res}");
@@ -415,9 +317,9 @@ async fn batch_stop_on_refusal_effect_accounting_and_zero_retry() {
     });
 
     let (target_ref, bindings) = seed_bound_tab("https://example.com/");
-    let images = Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&r);
     let policy = crate::screen::browser_policy::AllowAllBrowserPolicy;
-    let ctx = direct_ctx(65_536, &policy, None);
+    let ctx = batch_ctx(65_536, &policy);
 
     // 1. Step 0 clean refusal -> BatchEffect::NotSent (may_have_landed == false), step 1 not sent
     let f0 = json!({
@@ -429,15 +331,7 @@ async fn batch_stop_on_refusal_effect_accounting_and_zero_retry() {
             {"method": "click", "args": {"selector": "#never"}}
         ]}]
     });
-    let (r0, landed0) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &f0,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (r0, landed0) = direct.call(&ctx, &bindings, TabMethod::Batch, &f0).await;
     assert!(!landed0);
     assert_eq!(r0["result"]["v"]["halted"], json!(true));
     assert_eq!(r0["result"]["v"]["haltedAtStep"], json!(0));
@@ -461,15 +355,7 @@ async fn batch_stop_on_refusal_effect_accounting_and_zero_retry() {
             {"method": "click", "args": {"selector": "#never"}}
         ]}]
     });
-    let (r1, landed1) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &f1,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (r1, landed1) = direct.call(&ctx, &bindings, TabMethod::Batch, &f1).await;
     assert!(landed1);
     assert!(
         r1.get("error").is_none(),
@@ -499,15 +385,7 @@ async fn batch_stop_on_refusal_effect_accounting_and_zero_retry() {
             {"method": "click", "args": {"selector": "#never"}}
         ]}]
     });
-    let (r2, landed2) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &f2,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (r2, landed2) = direct.call(&ctx, &bindings, TabMethod::Batch, &f2).await;
     assert!(landed2);
     assert_eq!(r2["error"]["code"], json!("unknown_outcome"), "{r2}");
     assert_eq!(r2["error"]["effectStarted"], json!(true));
@@ -546,19 +424,18 @@ async fn batch_retires_stale_element_refs_after_mutating_step_and_allows_leaving
     // 1. Stale ref guard: after step 0 clicks obs1 ref, step 1 targeting obs1 ref halts BEFORE dispatch
     // AND even after an in-batch observe (obs2), a pre-serialized obs1 ref is STILL refused as stale_snapshot.
     let (target_ref, bindings) = seed_bound_tab("https://example.com/");
-    let images = Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&r);
     let policy = crate::screen::browser_policy::AllowAllBrowserPolicy;
-    let ctx = direct_ctx(65_536, &policy, None);
+    let ctx = batch_ctx(65_536, &policy);
 
-    let (observed, _) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Observe,
-        &json!({"targetRef":target_ref,"args":[{"targetRef":target_ref}]}),
-        &bindings,
-        &images,
-    )
-    .await;
+    let (observed, _) = direct
+        .call(
+            &ctx,
+            &bindings,
+            TabMethod::Observe,
+            &json!({"targetRef":target_ref,"args":[{"targetRef":target_ref}]}),
+        )
+        .await;
     let rows = &observed["result"]["v"]["elements"];
     let stale_frame = json!({
         "callId": 1,
@@ -570,15 +447,9 @@ async fn batch_retires_stale_element_refs_after_mutating_step_and_allows_leaving
             {"method": "click", "args": {"ref": rows[1]["ref"]}}
         ]}]
     });
-    let (res, landed) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &stale_frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (res, landed) = direct
+        .call(&ctx, &bindings, TabMethod::Batch, &stale_frame)
+        .await;
     assert!(landed);
     assert_eq!(res["result"]["v"]["halted"], json!(true), "{res}");
     assert_eq!(res["result"]["v"]["haltReason"], json!("stale_snapshot"));
@@ -601,15 +472,9 @@ async fn batch_retires_stale_element_refs_after_mutating_step_and_allows_leaving
             {"method": "observe", "args": {}}
         ]}]
     });
-    let (res, landed) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &leave_frame,
-        &tier_a_bindings,
-        &images,
-    )
-    .await;
+    let (res, landed) = direct
+        .call(&ctx, &tier_a_bindings, TabMethod::Batch, &leave_frame)
+        .await;
     assert!(landed);
     assert_eq!(res["result"]["v"]["halted"], json!(false), "{res}");
     assert_eq!(res["result"]["v"]["completedSteps"], json!(2));
@@ -640,16 +505,12 @@ async fn compressed_snapshot_enforces_14000_char_cap_and_metadata_deterministica
         "omitted": {"total": 7, "byReason": {"hidden": 5, "offscreen": 2}},
         "truncated": false
     });
-    let payload_for_desktop = payload.clone();
-    let _desktop = FakeDesktop::attach(&r, move |req| match req {
-        ScreenTabRequest::Observe { .. } => Some(ok(payload_for_desktop.clone())),
-        other => default_desktop(other),
-    });
+    let _desktop = attach_observation(&r, payload.clone(), default_desktop);
 
     let (target_ref, bindings) = seed_bound_tab("https://example.com/list");
-    let images = Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&r);
     let policy = crate::screen::browser_policy::AllowAllBrowserPolicy;
-    let ctx = direct_ctx(65_536, &policy, None);
+    let ctx = batch_ctx(65_536, &policy);
     let frame = json!({
         "callId": 1,
         "method": "observe",
@@ -657,24 +518,12 @@ async fn compressed_snapshot_enforces_14000_char_cap_and_metadata_deterministica
         "args": [{"targetRef": target_ref}]
     });
 
-    let (rep1, landed1) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Observe,
-        &frame,
-        &bindings,
-        &images,
-    )
-    .await;
-    let (rep2, _) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Observe,
-        &frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (rep1, landed1) = direct
+        .call(&ctx, &bindings, TabMethod::Observe, &frame)
+        .await;
+    let (rep2, _) = direct
+        .call(&ctx, &bindings, TabMethod::Observe, &frame)
+        .await;
     assert!(!landed1);
     let v1 = &rep1["result"]["v"];
     let v2 = &rep2["result"]["v"];
@@ -727,16 +576,11 @@ async fn compressed_snapshot_enforces_14000_char_cap_and_metadata_deterministica
     );
 
     // End-to-end cell verification exposes obs.truncated, obs.totalChars, obs.omittedNodes, obs.text.length <= 14000
-    let s = test_supervisor(&r);
-    let out = run_cell(
-        &s,
-        "turn-14k",
-        "c14k",
-        "const t = await screen.openTab({ url: 'https://example.com/list' }); \
+    let s = supervisor(&r, None);
+    let code = "const t = await screen.openTab({ url: 'https://example.com/list' }); \
          const o = await t.observe(); \
-         return { truncated: o.truncated, totalChars: o.totalChars, omittedNodes: o.omittedNodes, textLen: o.text.length };",
-    )
-    .await;
+         return { truncated: o.truncated, totalChars: o.totalChars, omittedNodes: o.omittedNodes, textLen: o.text.length };";
+    let out = run_cell(&s, "turn-14k", "c14k", code).await;
     assert_eq!(out.frame["status"], json!("completed"), "{}", out.frame);
     assert_eq!(out.frame["value"]["truncated"], json!(true));
     assert!(out.frame["value"]["totalChars"].as_u64().unwrap_or(0) > 25_000);
@@ -766,13 +610,9 @@ async fn screen_cell_tab_batch_resolves_refs_charges_budget_and_halts_on_unknown
         other => default_desktop(other),
     });
 
-    let s = test_supervisor(&r);
+    let s = supervisor(&r, None);
     // 1. Resolves obs.ref(1) handle + friendly method names + trailing observe
-    let ok_out = run_cell(
-        &s,
-        "turn-batch-ok",
-        "c-ok",
-        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+    let code = "const t = await screen.openTab({ url: 'https://example.com/' }); \
          const o = await t.observe(); \
          const res = await t.batch([ \
            { method: 'click', target: o.ref(1) }, \
@@ -780,9 +620,8 @@ async fn screen_cell_tab_batch_resolves_refs_charges_budget_and_halts_on_unknown
            { method: 'press', key: 'Enter' }, \
            { method: 'observe' } \
          ]); \
-         return { halted: res.halted, completed: res.completedSteps, effect: res.effect, lastMethod: res.steps[3].method };",
-    )
-    .await;
+         return { halted: res.halted, completed: res.completedSteps, effect: res.effect, lastMethod: res.steps[3].method };";
+    let ok_out = run_cell(&s, "turn-batch-ok", "c-ok", code).await;
     assert_eq!(
         ok_out.frame["value"],
         json!({"halted": false, "completed": 4, "effect": "started", "lastMethod": "observe"}),
@@ -791,17 +630,12 @@ async fn screen_cell_tab_batch_resolves_refs_charges_budget_and_halts_on_unknown
     );
 
     // 2. CallBudget charges all N steps atomically: 2x25 + 1 open = 51 calls; 3rd 25-step batch exceeds 64 -> call_limit
-    let budget_out = run_cell(
-        &s,
-        "turn-batch-budget",
-        "c-budget",
-        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+    let code = "const t = await screen.openTab({ url: 'https://example.com/' }); \
          const batch25 = Array.from({ length: 25 }, () => ({ method: 'hover', args: { selector: '#x' } })); \
          await t.batch(batch25); \
          await t.batch(batch25); \
-         try { await t.batch(batch25); return 'unexpected_ok'; } catch (e) { return { code: e.code, nothingSent: e.nothingSent }; }",
-    )
-    .await;
+         try { await t.batch(batch25); return 'unexpected_ok'; } catch (e) { return { code: e.code, nothingSent: e.nothingSent }; }";
+    let budget_out = run_cell(&s, "turn-batch-budget", "c-budget", code).await;
     assert_eq!(
         budget_out.frame["value"],
         json!({"code": "call_limit", "nothingSent": true}),
@@ -810,11 +644,7 @@ async fn screen_cell_tab_batch_resolves_refs_charges_budget_and_halts_on_unknown
     );
 
     // 3. Unknown failure inside tab.batch exposes PII-free batchSummary AND trips cell_halted_by for later clicks
-    let halt_out = run_cell(
-        &s,
-        "turn-batch-halt",
-        "c-halt",
-        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+    let code = "const t = await screen.openTab({ url: 'https://example.com/' }); \
          let summary = null; \
          try { \
            await t.batch([ \
@@ -824,9 +654,8 @@ async fn screen_cell_tab_batch_resolves_refs_charges_budget_and_halts_on_unknown
          } catch (e) { summary = { code: e.code, batchSummary: e.batchSummary }; } \
          let afterCode = null; \
          try { await t.click('#after'); } catch (e) { afterCode = e.code; } \
-         return { summary, afterCode };",
-    )
-    .await;
+         return { summary, afterCode };";
+    let halt_out = run_cell(&s, "turn-batch-halt", "c-halt", code).await;
     assert_eq!(
         halt_out.frame["status"],
         json!("completed"),
@@ -872,17 +701,13 @@ async fn batch_with_multiple_observes_compacts_earlier_snapshots_instead_of_repl
         "omitted": {"total": 0, "byReason": {}},
         "truncated": false
     });
-    let payload_for_desktop = payload.clone();
-    let _desktop = FakeDesktop::attach(&r, move |req| match req {
-        ScreenTabRequest::Observe { .. } => Some(ok(payload_for_desktop.clone())),
-        other => default_desktop(other),
-    });
+    let _desktop = attach_observation(&r, payload.clone(), default_desktop);
 
     let (target_ref, bindings) = seed_bound_tab("https://example.com/multi");
-    let images = Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&r);
     let policy = crate::screen::browser_policy::AllowAllBrowserPolicy;
     // Tight 20 KiB return budget with two observe steps + hover in one batch must compact cleanly.
-    let ctx = direct_ctx(20_480, &policy, None);
+    let ctx = batch_ctx(20_480, &policy);
     let frame = json!({
         "callId": 1,
         "method": "tab_batch",
@@ -893,15 +718,7 @@ async fn batch_with_multiple_observes_compacts_earlier_snapshots_instead_of_repl
             {"method": "observe", "args": {}}
         ]}]
     });
-    let (res, landed) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let (res, landed) = direct.call(&ctx, &bindings, TabMethod::Batch, &frame).await;
     assert!(landed);
     assert!(
         res.get("error").is_none(),
@@ -927,7 +744,7 @@ async fn batch_hard_return_bytes_backstop_and_site_note_raii_drop() {
     let r = relay();
     let _desktop = FakeDesktop::attach(&r, default_desktop);
     let (target_ref, bindings) = seed_bound_tab("https://example.com/tight");
-    let images = Mutex::new(Vec::new());
+    let direct = DirectCalls::new(&r);
     let policy = crate::screen::browser_policy::AllowAllBrowserPolicy;
 
     // 1. Tiny return_bytes (512 B) on a 10-step batch hits hard backstop (`reply_too_large`).
@@ -938,16 +755,8 @@ async fn batch_hard_return_bytes_backstop_and_site_note_raii_drop() {
         "callId": 1, "method": "tab_batch", "targetRef": target_ref,
         "args": [{"targetRef": target_ref, "steps": steps}]
     });
-    let ctx = direct_ctx(512, &policy, None);
-    let (res, landed) = super::call(
-        Some(r.as_ref()),
-        &ctx,
-        TabMethod::Batch,
-        &frame,
-        &bindings,
-        &images,
-    )
-    .await;
+    let ctx = batch_ctx(512, &policy);
+    let (res, landed) = direct.call(&ctx, &bindings, TabMethod::Batch, &frame).await;
     assert!(landed);
     assert_eq!(res["error"]["code"], json!("reply_too_large"));
     assert_eq!(res["error"]["safety"]["possibleCommit"], json!(true));
@@ -964,7 +773,7 @@ async fn batch_hard_return_bytes_backstop_and_site_note_raii_drop() {
             .is_some()
     );
     {
-        let mut guard_ctx = direct_ctx(64 * 1024, &policy, None);
+        let mut guard_ctx = batch_ctx(64 * 1024, &policy);
         guard_ctx.thread = "t-drop";
         guard_ctx.site_notes = Some(&store);
         let mut guard = super::batch_compact::BatchSiteNotesGuard::new(&guard_ctx);
@@ -988,17 +797,13 @@ async fn prelude_tab_batch_rejects_stray_keys_getters_proto_method_and_normalize
             delta_x, delta_y, ..
         } => {
             seen_clone.lock().unwrap().push((*delta_x, *delta_y));
-            Some(ok(json!({"scrolled": true})))
+            Some(ok(Some(json!({"scrolled": true}))))
         }
         other => default_desktop(other),
     });
 
-    let s = test_supervisor(&r);
-    let out = run_cell(
-        &s,
-        "turn-prelude-hardening",
-        "c-prelude",
-        "const tab = await screen.openTab({ url: 'https://example.com/' }); \
+    let s = supervisor(&r, None);
+    let code = "const tab = await screen.openTab({ url: 'https://example.com/' }); \
          const obs = await tab.observe(); \
          const codes = []; \
          for (const run of [ \
@@ -1009,9 +814,8 @@ async fn prelude_tab_batch_rejects_stray_keys_getters_proto_method_and_normalize
            () => { const a = []; Object.defineProperty(a, 0, { enumerable: true, get() { return { method: 'click', target: '#ok' }; } }); return tab.batch(a); }, \
          ]) { try { await run(); codes.push('UNEXPECTED_OK'); } catch (e) { codes.push(e.code); } } \
          const scrollRes = await tab.batch([{ method: 'scroll', direction: 'down', amount: 2 }]); \
-         return { codes, completed: scrollRes.completedSteps, finalVerdict: scrollRes.finalVerdict };",
-    )
-    .await;
+         return { codes, completed: scrollRes.completedSteps, finalVerdict: scrollRes.finalVerdict };";
+    let out = run_cell(&s, "turn-prelude-hardening", "c-prelude", code).await;
     let val = &out.frame["value"];
     assert_eq!(
         val["codes"],
@@ -1054,20 +858,16 @@ async fn dom_settle_runs_only_as_a_batch_step_and_a_noisy_page_does_not_halt_the
         ScreenTabRequest::DomSettle { .. } => {
             let mut asked = seen.lock().unwrap();
             asked.push(serde_json::to_value(req).unwrap());
-            Some(ok(if asked.len() == 1 {
+            Some(ok(Some(if asked.len() == 1 {
                 json!({"status": "noisy", "settled": false, "elapsedMs": 604, "mutations": 40})
             } else {
                 json!({"status": "settled", "settled": true, "elapsedMs": 96, "mutations": 0})
-            }))
+            })))
         }
         other => default_desktop(other),
     });
-    let s = test_supervisor(&r);
-    let out = run_cell(
-        &s,
-        "turn-settle",
-        "c-settle",
-        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+    let s = supervisor(&r, None);
+    let code = "const t = await screen.openTab({ url: 'https://example.com/' }); \
          const res = await t.batch([ \
            { method: 'dom_settle' }, \
            { method: 'domSettle', args: { quietMs: 50, noisyCeilingMs: 200, timeoutMs: 900 } }, \
@@ -1078,9 +878,8 @@ async fn dom_settle_runs_only_as_a_batch_step_and_a_noisy_page_does_not_halt_the
            try { await t.batch([{ method: 'dom_settle' }, { method: 'dom_settle', args }]); refused.push('sent'); } \
            catch (e) { refused.push([e.code, e.nothingSent]); } \
          } \
-         return { halted: res.halted, values: res.steps.slice(0, 2).map((s) => s.value.status), direct: typeof t.domSettle, refused };",
-    )
-    .await;
+         return { halted: res.halted, values: res.steps.slice(0, 2).map((s) => s.value.status), direct: typeof t.domSettle, refused };";
+    let out = run_cell(&s, "turn-settle", "c-settle", code).await;
     let refusal = json!(["invalid_argument", true]);
     assert_eq!(
         out.frame["value"],
@@ -1116,7 +915,7 @@ fn a_compacted_batch_still_says_the_page_never_settled() {
         {"method": "dom_settle", "value": settle},
     ]});
     let policy = BlockedHostPolicy(Vec::new());
-    let ctx = direct_ctx(1_000, &policy, None);
+    let ctx = batch_ctx(1_000, &policy);
     let mut origins = super::batch_compact::BatchSiteNotesGuard::new(&ctx);
     super::batch_compact::compact_batch_payload(&mut payload, &mut origins, 1_000);
     assert_eq!(
@@ -1140,7 +939,7 @@ async fn a_settle_step_stopped_by_a_dialog_says_to_answer_it() {
         other => default_desktop(other),
     });
     let out = run_cell(
-        &test_supervisor(&r),
+        &supervisor(&r, None),
         "turn-settle-dialog",
         "c-settle-dialog",
         "const t = await screen.openTab({ url: 'https://example.com/' }); \

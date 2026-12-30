@@ -1,9 +1,4 @@
-//! P0-01.8 (GOAT 1 #3973): every ACP write that carries GOAT memory goes out under the host's send
-//! gate. The session's instructions reach the agent in session/new, session/load or
-//! session/resume (an ACP system prompt or the flavor's session meta) or, for an agent without
-//! either, as a preamble in front of the first session/prompt; a turn's recalled memory in its
-//! session/prompt. The fake agent logs every message it reads (GOAT_ACP_REQUEST_LOG_PATH), so these
-//! tests assert what the agent really received.
+//! Every ACP write carrying GOAT memory is checked through the host send gate.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -94,7 +89,6 @@ fn selection() -> ModelSelection {
     }
 }
 
-/// A session whose instructions carry frozen memory (the host gates such a start).
 fn memory_spec(cwd: &std::path::Path) -> SessionSpec {
     SessionSpec {
         instructions: Some(Instructions {
@@ -149,16 +143,65 @@ fn factory(flavor: Flavor) -> AcpEngineFactory {
         })
 }
 
-/// What one acquisition does before the fence decides.
+fn request_log_flavor(log: &std::path::Path) -> Flavor {
+    Flavor::new(&[("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap())])
+}
+
+fn system_prompt_flavor(log: &std::path::Path) -> Flavor {
+    Flavor::new(&[
+        ("GOAT_ACP_SYSTEM_PROMPT", "1"),
+        ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
+    ])
+}
+
+async fn start_memory(flavor: Flavor, cwd: &std::path::Path) -> EngineHandle {
+    factory(flavor)
+        .start(memory_spec(cwd))
+        .await
+        .expect("start")
+}
+
+async fn start_memory_gated(
+    flavor: Flavor,
+    cwd: &std::path::Path,
+    send_gate: &Arc<TestGate>,
+) -> EngineHandle {
+    factory(flavor)
+        .start_gated(memory_spec(cwd), gate(send_gate))
+        .await
+        .expect("start")
+}
+
+async fn start_turn(handle: &EngineHandle, text: &str, mode: RuntimeMode) -> TurnStartResult {
+    handle
+        .session
+        .start_turn(input(text), &settings(mode))
+        .await
+}
+
+async fn start_gated_turn(
+    handle: &EngineHandle,
+    text: &str,
+    mode: RuntimeMode,
+    send_gate: &Arc<TestGate>,
+) -> TurnStartResult {
+    handle
+        .session
+        .start_turn_gated(input(text), &settings(mode), gate(send_gate))
+        .await
+}
+
+async fn wait_for_acquire(gate: &Arc<TestGate>, number: usize, what: &str) {
+    let event = format!("acquire {number}");
+    wait_for(what, || gate.events().contains(&event)).await;
+}
+
 enum Step {
     Allow,
     Refuse,
-    /// Wait for a permit of this semaphore first (the test releases it).
     Hold(Arc<Semaphore>),
 }
 
-/// The host's gate in miniature: a shared hold of `fence` per permit (the memory pause takes
-/// it exclusively), and `*fence` is whether memory may still be sent. Every step is logged.
 struct TestGate {
     fence: Arc<RwLock<bool>>,
     script: Mutex<VecDeque<Step>>,
@@ -244,7 +287,6 @@ fn gate(gate: &Arc<TestGate>) -> Option<Arc<dyn SendGate>> {
     Some(Arc::clone(gate) as Arc<dyn SendGate>)
 }
 
-/// A milestone wait (bounded, 30 s): never a fixed sleep.
 async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(30);
     while !ready() {
@@ -268,7 +310,6 @@ fn logged(path: &std::path::Path, method: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The text the agent received in each session/prompt.
 fn prompt_texts(path: &std::path::Path) -> Vec<String> {
     logged(path, "session/prompt")
         .iter()
@@ -309,6 +350,40 @@ fn declined_refused(result: &TurnStartResult) {
     }
 }
 
+fn accepted(result: &TurnStartResult) {
+    assert!(
+        matches!(result, TurnStartResult::Accepted { .. }),
+        "{result:?}"
+    );
+}
+
+fn declined(result: &TurnStartResult) {
+    assert!(
+        matches!(result, TurnStartResult::Declined { .. }),
+        "{result:?}"
+    );
+}
+
+fn assert_stopped(result: &TurnStartResult) {
+    assert!(
+        matches!(result, TurnStartResult::Declined { reason } if reason.contains("stopped")),
+        "{result:?}"
+    );
+}
+
+fn no_prompts(log: &std::path::Path) {
+    assert!(prompt_texts(log).is_empty(), "{:?}", read_log(log));
+}
+
+fn no_turn_started(handle: &mut EngineHandle) {
+    while let Ok(event) = handle.events.try_recv() {
+        assert!(
+            !matches!(event, EngineEvent::TurnStarted { .. }),
+            "{event:?}"
+        );
+    }
+}
+
 async fn next(handle: &mut EngineHandle) -> EngineEvent {
     tokio::time::timeout(Duration::from_secs(30), handle.events.recv())
         .await
@@ -324,15 +399,11 @@ async fn until_finished(handle: &mut EngineHandle) -> TurnOutcome {
     }
 }
 
-/// (a) A start the gate refuses up front starts no agent process and creates no session.
 #[tokio::test]
 async fn a_refused_start_spawns_nothing_and_is_not_allowed() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.jsonl");
-    let factory = factory(Flavor::new(&[
-        ("GOAT_ACP_SYSTEM_PROMPT", "1"),
-        ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
-    ]));
+    let factory = factory(system_prompt_flavor(&log));
     assert!(factory.send_gate_support());
     let refusing = Arc::new(TestGate::new(false));
     refused_start(
@@ -344,9 +415,6 @@ async fn a_refused_start_spawns_nothing_and_is_not_allowed() {
     assert_eq!(refusing.events(), vec!["acquire 1", "refused 1"]);
 }
 
-/// (b) A start refused when its session/new (which carries the instructions as the ACP system
-/// prompt) is about to be written: nothing with memory reaches the agent, the start is
-/// NotAllowed(SEND_REFUSED) and is not retried, even by a flavor that retries transient failures.
 #[tokio::test]
 async fn a_start_refused_at_session_new_writes_no_memory_and_is_not_retried() {
     let dir = tempfile::tempdir().unwrap();
@@ -381,8 +449,6 @@ async fn a_start_refused_at_session_new_writes_no_memory_and_is_not_retried() {
     );
 }
 
-/// (c) An allowed start writes its session/new under a permit, held across that write and its
-/// flush only; ungated setup frames (initialize, session/set_mode) take no permit.
 #[tokio::test]
 async fn an_allowed_start_writes_session_new_under_a_permit_and_drops_it_after() {
     let dir = tempfile::tempdir().unwrap();
@@ -427,25 +493,16 @@ async fn an_allowed_start_writes_session_new_under_a_permit_and_drops_it_after()
     handle.session.shutdown().await;
 }
 
-/// (d) A turn whose recalled memory was withdrawn before its session/prompt was written: nothing
-/// is written, the turn is Declined(SEND_REFUSED) with no retry, and the session's preamble (its
-/// instructions, for an agent without a system prompt) still goes in front of the next prompt.
 #[tokio::test]
 async fn a_refused_turn_writes_no_prompt_and_keeps_the_preamble_for_the_next_turn() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.jsonl");
-    let factory = factory(Flavor::new(&[(
-        "GOAT_ACP_REQUEST_LOG_PATH",
-        log.to_str().unwrap(),
-    )]));
-    let mut handle = factory
-        .start_gated(
-            memory_spec(dir.path()),
-            gate(&Arc::new(TestGate::new(true))),
-        )
-        .await
-        .expect("start");
-    // No system prompt: session/new carries no instructions.
+    let mut handle = start_memory_gated(
+        request_log_flavor(&log),
+        dir.path(),
+        &Arc::new(TestGate::new(true)),
+    )
+    .await;
     assert!(!logged(&log, "session/new")[0].to_string().contains(MEMORY));
     let refusing = Arc::new(TestGate::new(false));
     let refused_settings = settings(RuntimeMode::FullAccess)
@@ -455,24 +512,12 @@ async fn a_refused_turn_writes_no_prompt_and_keeps_the_preamble_for_the_next_tur
         .start_turn_gated(input(RECALL), &refused_settings, gate(&refusing))
         .await;
     declined_refused(&refused);
-    while let Ok(event) = handle.events.try_recv() {
-        assert!(!matches!(event, EngineEvent::TurnStarted { .. }));
-    }
+    no_turn_started(&mut handle);
     assert_eq!(refusing.events(), vec!["acquire 1", "refused 1"]);
-    assert!(prompt_texts(&log).is_empty(), "{:?}", read_log(&log));
+    no_prompts(&log);
     let allowing = Arc::new(TestGate::new(true));
-    let started = handle
-        .session
-        .start_turn_gated(
-            input("one"),
-            &settings(RuntimeMode::FullAccess),
-            gate(&allowing),
-        )
-        .await;
-    assert!(
-        matches!(started, TurnStartResult::Accepted { .. }),
-        "{started:?}"
-    );
+    let started = start_gated_turn(&handle, "one", RuntimeMode::FullAccess, &allowing).await;
+    accepted(&started);
     assert_eq!(until_finished(&mut handle).await, TurnOutcome::Done);
     let prompts = prompt_texts(&log);
     assert_eq!(prompts.len(), 1, "{prompts:?}");
@@ -482,42 +527,23 @@ async fn a_refused_turn_writes_no_prompt_and_keeps_the_preamble_for_the_next_tur
     handle.session.shutdown().await;
 }
 
-/// (d') The first prompt carries the session's instructions as a preamble: it goes through the
-/// session's own gate even when the turn has none (an ungated start_turn).
 #[tokio::test]
 async fn a_first_prompt_with_the_preamble_goes_through_the_session_gate() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.jsonl");
     let session_gate = Arc::new(TestGate::scripted(vec![Step::Allow, Step::Refuse]));
-    let handle = factory(Flavor::new(&[(
-        "GOAT_ACP_REQUEST_LOG_PATH",
-        log.to_str().unwrap(),
-    )]))
-    .start_gated(memory_spec(dir.path()), gate(&session_gate))
-    .await
-    .expect("start");
-    let refused = handle
-        .session
-        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
-        .await;
+    let handle = start_memory_gated(request_log_flavor(&log), dir.path(), &session_gate).await;
+    let refused = start_turn(&handle, "hi", RuntimeMode::FullAccess).await;
     declined_refused(&refused);
-    assert!(prompt_texts(&log).is_empty(), "{:?}", read_log(&log));
+    no_prompts(&log);
     handle.session.shutdown().await;
 }
 
-/// (e) While a gated session/prompt waits for its permit, an ungated frame (a mode change) is
-/// written and answered.
 #[tokio::test]
 async fn an_ungated_frame_is_written_while_a_gated_prompt_waits_for_its_permit() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.jsonl");
-    let mut handle = factory(Flavor::new(&[(
-        "GOAT_ACP_REQUEST_LOG_PATH",
-        log.to_str().unwrap(),
-    )]))
-    .start(memory_spec(dir.path()))
-    .await
-    .expect("start");
+    let mut handle = start_memory(request_log_flavor(&log), dir.path()).await;
     let hold = Arc::new(Semaphore::new(0));
     let turn_gate = Arc::new(TestGate::scripted(vec![Step::Hold(Arc::clone(&hold))]));
     let turn_settings = settings(RuntimeMode::FullAccess);
@@ -525,10 +551,7 @@ async fn an_ungated_frame_is_written_while_a_gated_prompt_waits_for_its_permit()
         .session
         .start_turn_gated(input(RECALL), &turn_settings, gate(&turn_gate));
     let other = async {
-        wait_for("the prompt to wait for its permit", || {
-            turn_gate.events().contains(&"acquire 1".to_string())
-        })
-        .await;
+        wait_for_acquire(&turn_gate, 1, "the prompt to wait for its permit").await;
         handle
             .session
             .set_config(&settings(RuntimeMode::ApprovalRequired))
@@ -541,24 +564,19 @@ async fn an_ungated_frame_is_written_while_a_gated_prompt_waits_for_its_permit()
             "{:?}",
             read_log(&log)
         );
-        assert!(prompt_texts(&log).is_empty(), "{:?}", read_log(&log));
+        no_prompts(&log);
         hold.add_permits(1);
     };
     let (started, ()) =
         tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(turn, other) })
             .await
             .expect("the turn starts once the permit is given");
-    assert!(
-        matches!(started, TurnStartResult::Accepted { .. }),
-        "{started:?}"
-    );
+    accepted(&started);
     assert_eq!(until_finished(&mut handle).await, TurnOutcome::Done);
     assert_eq!(prompt_texts(&log).len(), 1);
     handle.session.shutdown().await;
 }
 
-/// (f) A gated session/load whose deadline passes while it waits for its permit is never written,
-/// even once the permit would be given.
 #[tokio::test]
 async fn a_gated_request_past_its_deadline_is_never_written() {
     let dir = tempfile::tempdir().unwrap();
@@ -575,19 +593,14 @@ async fn a_gated_request_past_its_deadline_is_never_written() {
         },
         id: "mock-session-1".into(),
     });
-    // The load's deadline only covers the gate wait: the agent proved it runs by answering
-    // initialize (under the long request deadline) before the load is sent.
-    let result = factory(Flavor::new(&[
-        ("GOAT_ACP_SYSTEM_PROMPT", "1"),
-        ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
-    ]))
-    .with_timeouts(AcpTimeouts {
-        request: Duration::from_secs(30),
-        session_load: Duration::from_millis(300),
-        cancel: Duration::from_secs(2),
-    })
-    .start_gated(spec, gate(&session_gate))
-    .await;
+    let result = factory(system_prompt_flavor(&log))
+        .with_timeouts(AcpTimeouts {
+            request: Duration::from_secs(30),
+            session_load: Duration::from_millis(300),
+            cancel: Duration::from_secs(2),
+        })
+        .start_gated(spec, gate(&session_gate))
+        .await;
     assert!(result.is_err(), "the load past its deadline started");
     hold.add_permits(1);
     assert_eq!(logged(&log, "initialize").len(), 1);
@@ -599,9 +612,6 @@ async fn a_gated_request_past_its_deadline_is_never_written() {
     assert!(!std::fs::read_to_string(&log).unwrap().contains(MEMORY));
 }
 
-/// (g) A memory pause that begins while a gated write is blocked (the agent is not reading a
-/// 4 MiB prompt) queues behind it, waits for that write and its flush, then gets through
-/// (bounded: no deadlock).
 #[tokio::test]
 async fn a_memory_pause_waits_for_a_slow_gated_write() {
     let dir = tempfile::tempdir().unwrap();
@@ -660,10 +670,7 @@ async fn a_memory_pause_waits_for_a_slow_gated_write() {
         tokio::join!(pausing, release);
     };
     let (started, ()) = tokio::join!(turn, pause);
-    assert!(
-        matches!(started, TurnStartResult::Accepted { .. }),
-        "{started:?}"
-    );
+    accepted(&started);
     assert_eq!(
         turn_gate.events(),
         vec![
@@ -679,20 +686,11 @@ async fn a_memory_pause_waits_for_a_slow_gated_write() {
     handle.session.shutdown().await;
 }
 
-/// (h) A stop while a gated session/prompt waits for its permit: the prompt is never written, the
-/// turn is Declined (nothing reached the agent), and neither the stop nor the turn waits for the
-/// permit.
 #[tokio::test]
 async fn a_stop_while_a_gated_prompt_waits_writes_nothing_and_does_not_hang() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.jsonl");
-    let mut handle = factory(Flavor::new(&[(
-        "GOAT_ACP_REQUEST_LOG_PATH",
-        log.to_str().unwrap(),
-    )]))
-    .start(memory_spec(dir.path()))
-    .await
-    .expect("start");
+    let mut handle = start_memory(request_log_flavor(&log), dir.path()).await;
     let hold = Arc::new(Semaphore::new(0));
     let turn_gate = Arc::new(TestGate::scripted(vec![Step::Hold(Arc::clone(&hold))]));
     let turn_settings = settings(RuntimeMode::FullAccess)
@@ -701,41 +699,24 @@ async fn a_stop_while_a_gated_prompt_waits_writes_nothing_and_does_not_hang() {
         .session
         .start_turn_gated(input(RECALL), &turn_settings, gate(&turn_gate));
     let stop = async {
-        wait_for("the prompt to wait for its permit", || {
-            turn_gate.events().contains(&"acquire 1".to_string())
-        })
-        .await;
+        wait_for_acquire(&turn_gate, 1, "the prompt to wait for its permit").await;
         handle.session.shutdown().await;
     };
     let (started, ()) =
         tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(turn, stop) })
             .await
             .expect("the stop and the turn end while the permit is still withheld");
-    assert!(
-        matches!(started, TurnStartResult::Declined { .. }),
-        "{started:?}"
-    );
-    assert!(prompt_texts(&log).is_empty(), "{:?}", read_log(&log));
+    declined(&started);
+    no_prompts(&log);
     assert_eq!(turn_gate.events(), vec!["acquire 1"]);
-    while let Ok(event) = handle.events.try_recv() {
-        assert!(!matches!(event, EngineEvent::TurnStarted { .. }));
-    }
+    no_turn_started(&mut handle);
 }
 
-/// A Stop while the turn's prompt still waits for its permit reaches the session as the host's
-/// stop during a start, which names no turn yet. When the permit comes the prompt is withdrawn:
-/// nothing is written, no TurnStarted is sent and the start is declined.
 #[tokio::test]
 async fn a_stop_during_a_start_withdraws_the_prompt_when_its_permit_comes() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.jsonl");
-    let mut handle = factory(Flavor::new(&[(
-        "GOAT_ACP_REQUEST_LOG_PATH",
-        log.to_str().unwrap(),
-    )]))
-    .start(memory_spec(dir.path()))
-    .await
-    .expect("start");
+    let mut handle = start_memory(request_log_flavor(&log), dir.path()).await;
     let hold = Arc::new(Semaphore::new(0));
     let turn_gate = Arc::new(TestGate::scripted(vec![Step::Hold(Arc::clone(&hold))]));
     let turn_settings = settings(RuntimeMode::FullAccess)
@@ -744,10 +725,7 @@ async fn a_stop_during_a_start_withdraws_the_prompt_when_its_permit_comes() {
         .session
         .start_turn_gated(input(RECALL), &turn_settings, gate(&turn_gate));
     let stop = async {
-        wait_for("the prompt to wait for its permit", || {
-            turn_gate.events().contains(&"acquire 1".to_string())
-        })
-        .await;
+        wait_for_acquire(&turn_gate, 1, "the prompt to wait for its permit").await;
         handle.session.interrupt("").await.expect("stop");
         hold.add_permits(1);
     };
@@ -755,22 +733,12 @@ async fn a_stop_during_a_start_withdraws_the_prompt_when_its_permit_comes() {
         tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(turn, stop) })
             .await
             .expect("the start ends once the permit comes");
-    assert!(
-        matches!(&started, TurnStartResult::Declined { reason } if reason.contains("stopped")),
-        "{started:?}"
-    );
-    assert!(prompt_texts(&log).is_empty(), "{:?}", read_log(&log));
-    while let Ok(event) = handle.events.try_recv() {
-        assert!(
-            !matches!(event, EngineEvent::TurnStarted { .. }),
-            "{event:?}"
-        );
-    }
+    assert_stopped(&started);
+    no_prompts(&log);
+    no_turn_started(&mut handle);
     handle.session.shutdown().await;
 }
 
-/// (i) A start that failed with a sign-in link keeps the session's gate: the later turn that
-/// starts the agent again is refused before it starts a process.
 #[tokio::test]
 async fn a_signin_restart_goes_through_the_session_gate() {
     let dir = tempfile::tempdir().unwrap();
@@ -792,29 +760,16 @@ async fn a_signin_restart_goes_through_the_session_gate() {
         .await
         .expect("a start that needs sign-in hands back a pending session");
     assert!(handle.session.send_gate_support());
-    let first = handle
-        .session
-        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
-        .await;
-    assert!(
-        matches!(first, TurnStartResult::Declined { .. }),
-        "{first:?}"
-    );
+    let first = start_turn(&handle, "hi", RuntimeMode::FullAccess).await;
+    declined(&first);
     std::fs::write(&signed_in, "").unwrap();
-    let refused = handle
-        .session
-        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
-        .await;
+    let refused = start_turn(&handle, "hi", RuntimeMode::FullAccess).await;
     declined_refused(&refused);
     assert_eq!(logged(&log, "initialize").len(), 1, "{:?}", read_log(&log));
     assert!(prompt_texts(&log).is_empty());
     handle.session.shutdown().await;
 }
 
-/// The host's stop during a start reaches the sign-in session while it is still starting the
-/// agent (its session/new waits for a permit): once the agent is up the start is declined as
-/// stopped, with no prompt and no TurnStarted. A stop sent while no start is in flight belongs
-/// to no start: the next turn runs.
 #[tokio::test]
 async fn a_signin_start_stopped_while_the_agent_starts_writes_no_prompt() {
     let dir = tempfile::tempdir().unwrap();
@@ -841,23 +796,19 @@ async fn a_signin_start_stopped_while_the_agent_starts_writes_no_prompt() {
         .start_gated(memory_spec(dir.path()), gate(&session_gate))
         .await
         .expect("a start that needs sign-in hands back a pending session");
-    let first = handle
-        .session
-        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
-        .await;
-    assert!(
-        matches!(first, TurnStartResult::Declined { .. }),
-        "{first:?}"
-    );
+    let first = start_turn(&handle, "hi", RuntimeMode::FullAccess).await;
+    declined(&first);
     std::fs::write(&signed_in, "").unwrap();
     let run = settings(RuntimeMode::FullAccess).with_run_id(Some(goat2_contracts::RunId::from(
         "stopped-while-signing-in",
     )));
     let turn = handle.session.start_turn(input("hi"), &run);
     let stop = async {
-        wait_for("the restarted agent to wait for its session permit", || {
-            session_gate.events().contains(&"acquire 2".to_string())
-        })
+        wait_for_acquire(
+            &session_gate,
+            2,
+            "the restarted agent to wait for its session permit",
+        )
         .await;
         handle.session.interrupt("").await.expect("stop");
         hold.add_permits(1);
@@ -866,26 +817,14 @@ async fn a_signin_start_stopped_while_the_agent_starts_writes_no_prompt() {
         tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(turn, stop) })
             .await
             .expect("the start ends once the agent is up");
-    assert!(
-        matches!(&stopped, TurnStartResult::Declined { reason } if reason.contains("stopped")),
-        "{stopped:?}"
-    );
-    assert!(prompt_texts(&log).is_empty(), "{:?}", read_log(&log));
-    while let Ok(event) = handle.events.try_recv() {
-        assert!(
-            !matches!(event, EngineEvent::TurnStarted { .. }),
-            "{event:?}"
-        );
-    }
-    // A late stop, with no start in flight, does not stop the next start.
+    assert_stopped(&stopped);
+    no_prompts(&log);
+    no_turn_started(&mut handle);
     handle.session.interrupt("").await.expect("late stop");
     let next = settings(RuntimeMode::FullAccess)
         .with_run_id(Some(goat2_contracts::RunId::from("after-a-late-stop")));
     let started = handle.session.start_turn(input("again"), &next).await;
-    assert!(
-        matches!(started, TurnStartResult::Accepted { .. }),
-        "{started:?}"
-    );
+    accepted(&started);
     handle.session.shutdown().await;
 }
 
@@ -902,28 +841,159 @@ async fn pending_signin_exposes_capabilities_only_after_a_live_session_is_instal
         ("GOAT_ACP_AUTH_STATE_PATH", signed_in.to_str().unwrap()),
     ]);
     flavor.stderr_url = true;
-    let handle = factory(flavor)
-        .start(memory_spec(dir.path()))
-        .await
-        .unwrap();
+    let handle = start_memory(flavor, dir.path()).await;
     assert!(handle.session.live_capabilities().is_none());
-    let first = handle
-        .session
-        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
-        .await;
-    assert!(
-        matches!(first, TurnStartResult::Declined { .. }),
-        "{first:?}"
-    );
+    let first = start_turn(&handle, "hi", RuntimeMode::FullAccess).await;
+    declined(&first);
     std::fs::write(&signed_in, "").unwrap();
-    let second = handle
+    let second = start_turn(&handle, "hi", RuntimeMode::FullAccess).await;
+    accepted(&second);
+    assert!(handle.session.live_capabilities().is_some());
+    handle.session.shutdown().await;
+}
+
+fn signin_flavor(log: &std::path::Path, signed_in: &std::path::Path) -> Flavor {
+    let mut flavor = Flavor::new(&[
+        ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
+        (
+            "GOAT_ACP_STDERR_LINE",
+            "LOGIN https://example.invalid/device",
+        ),
+        ("GOAT_ACP_AUTH_REQUIRED", "1"),
+        ("GOAT_ACP_AUTH_STATE_PATH", signed_in.to_str().unwrap()),
+    ]);
+    flavor.stderr_url = true;
+    flavor
+}
+
+async fn wait_turn_done(events: &mut tokio::sync::mpsc::UnboundedReceiver<EngineEvent>) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(ev) = events.recv().await {
+            if matches!(ev, EngineEvent::TurnFinished { .. }) {
+                return;
+            }
+        }
+        panic!("event stream closed before TurnFinished");
+    })
+    .await
+    .expect("TurnFinished");
+}
+
+fn prompt_turn_ids(log: &std::path::Path) -> Vec<Option<String>> {
+    logged(log, "session/prompt")
+        .iter()
+        .map(|req| {
+            req.pointer("/params/_meta/goatTurn")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn signin_pending_binds_and_cleans_up_goat_turn_without_leaking_across_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let (log, signed_in) = (dir.path().join("log.jsonl"), dir.path().join("signed-in"));
+    let hold = Arc::new(Semaphore::new(0));
+    let session_gate = Arc::new(TestGate::scripted(vec![
+        Step::Allow,
+        Step::Hold(Arc::clone(&hold)),
+        Step::Allow,
+        Step::Allow,
+    ]));
+    let mut handle =
+        start_memory_gated(signin_flavor(&log, &signed_in), dir.path(), &session_gate).await;
+    let full = settings(RuntimeMode::FullAccess);
+
+    handle
         .session
-        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+        .set_goat_turn(Some("goat-turn-declined-before-signin".into()));
+    let declined = handle
+        .session
+        .start_turn(input("before-signin"), &full)
         .await;
     assert!(
-        matches!(second, TurnStartResult::Accepted { .. }),
-        "{second:?}"
+        matches!(declined, TurnStartResult::Declined { .. }),
+        "{declined:?}"
     );
-    assert!(handle.session.live_capabilities().is_some());
+    assert!(logged(&log, "session/prompt").is_empty());
+
+    std::fs::write(&signed_in, "").unwrap();
+    handle
+        .session
+        .set_goat_turn(Some("goat-turn-stopped-during-restart".into()));
+    let run = full.clone().with_run_id(Some(goat2_contracts::RunId::from(
+        "stopped-signin-goat-turn",
+    )));
+    let turn = handle.session.start_turn(input("stopped"), &run);
+    let stop = async {
+        wait_for_acquire(
+            &session_gate,
+            2,
+            "restarted agent to wait for session permit",
+        )
+        .await;
+        handle.session.interrupt("").await.expect("stop");
+        hold.add_permits(1);
+    };
+    let (stopped, ()) =
+        tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(turn, stop) })
+            .await
+            .expect("stopped start finishes");
+    assert_stopped(&stopped);
+    assert!(logged(&log, "session/prompt").is_empty());
+
+    for (label, turn_id) in [
+        ("no-turn-id", None),
+        (
+            "with-turn-id",
+            Some(Some("goat-turn-live-after-signin".into())),
+        ),
+        ("cleared-turn-id", Some(None)),
+    ] {
+        if let Some(id) = turn_id {
+            handle.session.set_goat_turn(id);
+        }
+        let res = handle.session.start_turn(input(label), &full).await;
+        assert!(matches!(res, TurnStartResult::Accepted { .. }), "{res:?}");
+        wait_turn_done(&mut handle.events).await;
+    }
+
+    assert_eq!(
+        prompt_turn_ids(&log),
+        vec![None, Some("goat-turn-live-after-signin".to_owned()), None]
+    );
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn signin_pending_forwards_goat_turn_on_restart_turn_after_signin() {
+    let dir = tempfile::tempdir().unwrap();
+    let (log, signed_in) = (dir.path().join("log.jsonl"), dir.path().join("signed-in"));
+    let mut handle = start_memory(signin_flavor(&log, &signed_in), dir.path()).await;
+    let full = settings(RuntimeMode::FullAccess);
+
+    handle
+        .session
+        .set_goat_turn(Some("goat-turn-declined".into()));
+    let first = handle.session.start_turn(input("first"), &full).await;
+    declined(&first);
+
+    std::fs::write(&signed_in, "").unwrap();
+    handle
+        .session
+        .set_goat_turn(Some("goat-turn-restarted".into()));
+    let second = handle.session.start_turn(input("second"), &full).await;
+    accepted(&second);
+    wait_turn_done(&mut handle.events).await;
+
+    let third = handle.session.start_turn(input("third"), &full).await;
+    accepted(&third);
+    wait_turn_done(&mut handle.events).await;
+
+    assert_eq!(
+        prompt_turn_ids(&log),
+        vec![Some("goat-turn-restarted".to_owned()), None]
+    );
     handle.session.shutdown().await;
 }

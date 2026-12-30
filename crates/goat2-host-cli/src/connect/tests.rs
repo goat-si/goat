@@ -1255,16 +1255,14 @@ async fn revoke_compromised_resolves_revoked_member_passes_flag_and_warns_within
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn invite_phone_round_trips_create_phone_invite_over_verified_host_ws() {
+async fn serve_phone_command(
+    data: &std::path::Path,
+    respond: fn(goat2_contracts::ClientFrame) -> goat2_contracts::HostFrame,
+) -> tokio::task::JoinHandle<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
     use axum::extract::ws::Message as AxumWsMsg;
     use axum::{Router, extract::WebSocketUpgrade, http::HeaderMap, routing::get};
-    use goat2_contracts::{ClientFrame, CommandValue, HostFrame, PhoneInvite};
-
-    let dir = tempfile::tempdir().unwrap();
-    let data = std::fs::canonicalize(dir.path()).unwrap();
     let data_str = data.display().to_string();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1283,7 +1281,7 @@ async fn invite_phone_round_trips_create_phone_invite_over_verified_host_ws() {
     std::fs::write(&host_json_path, serde_json::to_vec(&record).unwrap()).unwrap();
     std::fs::set_permissions(&host_json_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-    let health_dir = data_str.clone();
+    let health_dir = data_str;
     let app = Router::new()
         .route(
             "/health",
@@ -1306,25 +1304,9 @@ async fn invite_phone_round_trips_create_phone_invite_over_verified_host_ws() {
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
                 assert_eq!(auth, format!("Bearer {expected_token}"));
-                ws.on_upgrade(|mut socket| async move {
+                ws.on_upgrade(move |mut socket| async move {
                     if let Some(Ok(AxumWsMsg::Text(text))) = socket.recv().await {
-                        let frame: ClientFrame = serde_json::from_str(&text).unwrap();
-                        let ClientFrame::CreatePhoneInvite { req_id, .. } = frame else {
-                            panic!("expected CreatePhoneInvite, got {frame:?}");
-                        };
-                        let reply = HostFrame::CommandResult {
-                            req_id,
-                            ok: true,
-                            value: Some(CommandValue {
-                                phone_invite: Some(Box::new(PhoneInvite {
-                                    invite_id: "_AbCdEfGhIjKlMnO".into(),
-                                    qr: "goat://pair?p=v1_test_phone_qr_payload".into(),
-                                    expires_at: "2026-12-02T13:10:00Z".into(),
-                                })),
-                                ..Default::default()
-                            }),
-                            error: None,
-                        };
+                        let reply = respond(serde_json::from_str(&text).unwrap());
                         let _ = socket
                             .send(AxumWsMsg::Text(
                                 serde_json::to_string(&reply).unwrap().into(),
@@ -1335,9 +1317,37 @@ async fn invite_phone_round_trips_create_phone_invite_over_verified_host_ws() {
             }),
         );
 
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    })
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn invite_phone_round_trips_create_phone_invite_over_verified_host_ws() {
+    use goat2_contracts::{ClientFrame, CommandValue, HostFrame, PhoneInvite};
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = std::fs::canonicalize(dir.path()).unwrap();
+    let server = serve_phone_command(&data, |frame| {
+        let ClientFrame::CreatePhoneInvite { req_id, .. } = frame else {
+            panic!("expected CreatePhoneInvite, got {frame:?}");
+        };
+        HostFrame::CommandResult {
+            req_id,
+            ok: true,
+            value: Some(CommandValue {
+                phone_invite: Some(Box::new(PhoneInvite {
+                    invite_id: "_AbCdEfGhIjKlMnO".into(),
+                    qr: "goat://pair?p=v1_test_phone_qr_payload".into(),
+                    expires_at: "2026-12-02T13:10:00Z".into(),
+                })),
+                ..Default::default()
+            }),
+            error: None,
+        }
+    })
+    .await;
 
     let outcome = execute(
         &data,
@@ -1363,15 +1373,10 @@ async fn invite_phone_round_trips_create_phone_invite_over_verified_host_ws() {
 #[cfg(unix)]
 #[tokio::test]
 async fn revoke_phone_dispatches_remove_phones_over_verified_host_ws() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use axum::extract::ws::Message as AxumWsMsg;
-    use axum::{Router, extract::WebSocketUpgrade, http::HeaderMap, routing::get};
     use goat2_contracts::{ClientFrame, HostFrame};
 
     let dir = tempfile::tempdir().unwrap();
     let data = std::fs::canonicalize(dir.path()).unwrap();
-    let data_str = data.display().to_string();
     std::fs::create_dir_all(data.join("mesh")).unwrap();
     std::fs::write(
         data.join("mesh/phones.json"),
@@ -1379,74 +1384,22 @@ async fn revoke_phone_dispatches_remove_phones_over_verified_host_ws() {
     )
     .unwrap();
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let expected_token = "host-phone-invite-test-token";
-    let record = crate::server::HostJson {
-        pid: std::process::id(),
-        port,
-        instance: "inst-phone-inv".into(),
-        version: "0.2.0".into(),
-        token: Some(expected_token.into()),
-        data_dir: data_str.clone(),
-        ..Default::default()
-    };
-    let host_json_path = data.join("host.json");
-    std::fs::write(&host_json_path, serde_json::to_vec(&record).unwrap()).unwrap();
-    std::fs::set_permissions(&host_json_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-
-    let health_dir = data_str.clone();
-    let app = Router::new()
-        .route(
-            "/health",
-            get(move || {
-                let health_dir = health_dir.clone();
-                async move {
-                    axum::Json(json!({
-                        "pid": std::process::id(),
-                        "instance": "inst-phone-inv",
-                        "dataDir": health_dir
-                    }))
-                }
-            }),
-        )
-        .route(
-            "/ws",
-            get(move |headers: HeaderMap, ws: WebSocketUpgrade| async move {
-                let auth = headers
-                    .get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("");
-                assert_eq!(auth, format!("Bearer {expected_token}"));
-                ws.on_upgrade(|mut socket| async move {
-                    if let Some(Ok(AxumWsMsg::Text(text))) = socket.recv().await {
-                        let frame: ClientFrame = serde_json::from_str(&text).unwrap();
-                        let ClientFrame::RemovePhones {
-                            req_id, phone_ids, ..
-                        } = frame
-                        else {
-                            panic!("expected RemovePhones, got {frame:?}");
-                        };
-                        assert_eq!(phone_ids, vec!["aaaaaaaaaaaaaaaaaaaaaaaaaa"]);
-                        let reply = HostFrame::CommandResult {
-                            req_id,
-                            ok: true,
-                            value: None,
-                            error: None,
-                        };
-                        let _ = socket
-                            .send(AxumWsMsg::Text(
-                                serde_json::to_string(&reply).unwrap().into(),
-                            ))
-                            .await;
-                    }
-                })
-            }),
-        );
-
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let server = serve_phone_command(&data, |frame| {
+        let ClientFrame::RemovePhones {
+            req_id, phone_ids, ..
+        } = frame
+        else {
+            panic!("expected RemovePhones, got {frame:?}");
+        };
+        assert_eq!(phone_ids, vec!["aaaaaaaaaaaaaaaaaaaaaaaaaa"]);
+        HostFrame::CommandResult {
+            req_id,
+            ok: true,
+            value: None,
+            error: None,
+        }
+    })
+    .await;
 
     let (pen, seen) = MockPen::new(|_| Ok(json!({"members": []})));
     let outcome = execute_with_transport(

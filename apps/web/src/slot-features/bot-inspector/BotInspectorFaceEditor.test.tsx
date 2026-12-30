@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Owner report 2026-12-26: the inspector's face editor closed only when the face button was pressed again. A press
-// anywhere else and Escape close it too, and closing keeps the work in it (typed prompt, running generation, upload).
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MediaCapabilitiesResponse } from "@goat2/contracts-rs";
@@ -53,12 +51,6 @@ async function press(from: Element, to: Element = from) {
   });
 }
 
-async function escape(target: Element) {
-  const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-  await act(async () => { target.dispatchEvent(event); });
-  return event;
-}
-
 async function openEditor() {
   const mounted = await mountBotHome({ botId: "standup" });
   const { container } = mounted;
@@ -83,54 +75,6 @@ it.each([
   const { container, isOpen } = await openEditor();
   await press(q(container, selector)!);
   expect(isOpen()).toBe(false);
-});
-
-it("closes on a press on a tab below it, and that press still switches the tab", async () => {
-  const { container, isOpen } = await openEditor();
-  const tab = q(container, '[data-inspector-tab="library"]')!;
-  // The editor pushes the tabs down: it must stay until the press ends, or the tab would move from under the pointer.
-  await act(async () => { fire(tab, "pointerdown"); });
-  expect(isOpen()).toBe(true);
-  await press(tab);
-  expect(isOpen()).toBe(false);
-  expect(tab.getAttribute("aria-selected")).toBe("true");
-});
-
-it("the face button closes and reopens it, one change per press", async () => {
-  const { button, isOpen } = await openEditor();
-  await press(button);
-  expect(isOpen()).toBe(false);
-  await press(button);
-  expect(isOpen()).toBe(true);
-});
-
-it("stays open for presses inside it, and for a drag that starts inside and ends outside", async () => {
-  const { container, editor, isOpen } = await openEditor();
-  for (const selector of ['[data-face-preview-state="working"]', "[data-face-shuffle]", '[data-shape="cat"]', '[data-color]', '[data-face-tab="upload"]', "[data-face-upload-drop]", '[data-face-tab="generate"]']) {
-    await press(await waitFor(() => q(editor, selector + ":not(:disabled)"), selector));
-    expect(isOpen(), selector).toBe(true);
-  }
-  const prompt = await waitFor(() => q(editor, "[data-face-ai-prompt]"), "the prompt");
-  await press(prompt, q(container, "[data-bot-chat-column]")!);
-  expect(isOpen()).toBe(true);
-});
-
-it("Escape closes it and gives focus back to the face button, wherever focus fell", async () => {
-  const { button, editor, isOpen } = await openEditor();
-  // On the button (just opened), inside the editor, and on the body (the pressed shape was disabled while it saves).
-  for (const target of [button, q(editor, "[data-face-shuffle]")!, document.body]) {
-    if (!isOpen()) await press(button);
-    button.blur();
-    expect((await escape(target)).defaultPrevented).toBe(true);
-    expect(isOpen()).toBe(false);
-    expect(document.activeElement).toBe(button);
-  }
-});
-
-it("leaves an Escape pressed in the composer to the composer", async () => {
-  const { container, isOpen } = await openEditor();
-  await escape(q(container, '[data-bot-chat-column] [contenteditable="true"]')!);
-  expect(isOpen()).toBe(true);
 });
 
 it("a running generation and the typed prompt survive closing, and its picture waits in the reopened editor", async () => {

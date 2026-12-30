@@ -30,7 +30,6 @@ export interface MediaGenCardProps {
   readonly data: MediaGenCardData;
   /** Resolved HTTP/blob URL for direct rendering when no custom media slot is provided. */
   readonly mediaSrc?: string | null | undefined;
-  /** Optional custom media preview node (e.g. ChatMarkdownAssetImage inside timeline seam). */
   readonly mediaSlot?: ReactNode;
   readonly onOpenViewer?: (() => void) | undefined;
   readonly onSavedPathChange?: ((savedPath: string) => void) | undefined;
@@ -46,7 +45,6 @@ function statusHeadingKey(data: MediaGenCardData) {
   return "mediaGen.card.generatingImage" as const;
 }
 
-/** A generated image or video in the chat: the media first, one quiet line under it, actions on hover or as icons. */
 export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer, onSavedPathChange, onInspect }: MediaGenCardProps) {
   const t = useWebT();
   const caps = useMediaCapabilities();

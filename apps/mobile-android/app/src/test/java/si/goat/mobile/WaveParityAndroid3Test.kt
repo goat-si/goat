@@ -1,5 +1,8 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.foregroundApplication
+import si.goat.mobile.testsupport.MemoryKv
+import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -17,7 +20,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.media.ArtifactKeyValueStore
 import si.goat.mobile.core.media.ArtifactRecord
@@ -38,7 +40,6 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.features.git.PreviewGitHostCalls
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.artifacts.ArtifactCacheEpochStore
 import si.goat.mobile.features.artifacts.ArtifactExportFormat
 import si.goat.mobile.features.artifacts.ArtifactExporter
@@ -59,7 +60,6 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.PreviewSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsLiveSubscriptionDecoder
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Red-first -> Green verification suite for Wave-Parity-Android-3 (`PAR-08`, `PAR-10`, `PAR-11`, `PAR-12`, `PAR-13`).
@@ -70,13 +70,6 @@ import java.util.concurrent.ConcurrentHashMap
 @Config(sdk = [34])
 class WaveParityAndroid3Test {
 
-    private class MemoryKv : ArtifactKeyValueStore {
-        private val map = linkedMapOf<String, String>()
-        override fun read(key: String): String? = map[key]
-        override fun write(key: String, value: String) { map[key] = value }
-        override fun remove(key: String) { map.remove(key) }
-        override fun keys(prefix: String): List<String> = map.keys.filter { it.startsWith(prefix) }
-    }
 
     private object TestArtifactStrings : ArtifactStrings {
         override fun kindHtml() = "HTML"
@@ -124,16 +117,6 @@ class WaveParityAndroid3Test {
         GitActionStateStore.clearAllForTest()
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private data class LiveHarness(
         val bridge: FakeNativeClientBridge,
@@ -150,7 +133,7 @@ class WaveParityAndroid3Test {
     ): LiveHarness {
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val appContext = RuntimeEnvironment.getApplication()
+        val appContext = foregroundApplication()
         val store = InMemorySecretStore()
         store.putString(
             LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,

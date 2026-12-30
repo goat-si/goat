@@ -1,6 +1,7 @@
 // Where the cards that approve a new computer are drawn. They float in a corner; a dialog that asks for such an approval
 // gives them a place inside itself, because the corner is behind its backdrop and outside its focus. The docks stay mounted
 // where they are and only draw elsewhere, so an answer on its way or an Undo that still runs is never lost.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
@@ -28,12 +29,7 @@ export function approvalSlotRef(node: HTMLElement | null) {
   };
 }
 
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
+const subscribe = subscribeToSet(listeners);
 const read = () => slot;
 
 export const useApprovalSlot = (): HTMLElement | null => useSyncExternalStore(subscribe, read, () => null);

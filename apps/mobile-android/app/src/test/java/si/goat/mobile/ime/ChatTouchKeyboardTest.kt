@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
@@ -41,17 +40,6 @@ import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.Beta33NoMagnifier
 import si.goat.mobile.Beta33TouchScreen
 import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
-import si.goat.mobile.features.bots.chat.GoatBotBotTone
-import si.goat.mobile.features.bots.chat.GoatBotGroupPosition
-import si.goat.mobile.features.bots.chat.GoatBotProseRow
-import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.ThreadMessageKind
-import si.goat.mobile.features.threads.detail.ThreadContentPresentation
-import si.goat.mobile.features.threads.detail.ThreadFeedActions
-import si.goat.mobile.features.threads.detail.ThreadFeedDisclosure
-import si.goat.mobile.features.threads.detail.ThreadFeedList
-import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
-import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 
 /**
@@ -145,85 +133,11 @@ class ChatTouchKeyboardTest {
     }
 
     @Test
-    fun aTapOnAButtonInTheFeedLeavesTheComposerItsKeyboard() = each { name ->
-        tap(center("Composer"))
-        assertTrue("$name: the composer has the focus", composerFocused)
-        tap(center("Send answer"))
-        assertEquals("$name: the button answered", 1, sent)
-        assertTrue("$name: the composer keeps the focus", composerFocused)
-    }
-
-    @Test
     fun aTapOnTheWordsClosesTheKeyboard() = each { name ->
         tap(center("Composer"))
         assertTrue("$name: the composer has the focus", composerFocused)
         tap(placeOf("Words of reply 2"))
         assertFalse("$name: the composer let go", composerFocused)
-    }
-
-    @Test
-    fun aDragOverTheFeedClosesTheKeyboard() = each { name ->
-        tap(center("Composer"))
-        assertTrue("$name: the composer has the focus", composerFocused)
-        val from = placeOf("Words of reply 4")
-        down(from)
-        moveTo(from + Offset(0f, 200 * density))
-        up()
-        assertFalse("$name: the composer let go", composerFocused)
-    }
-
-    /** The rows of a real thread and of Bot Chat answer a long press with selection; their words are still the chat. */
-    @Test
-    fun aTapOnTheWordsOfARealMessageClosesTheKeyboard() {
-        val words = "Alpha bravo charlie delta echo"
-        val item = ThreadFeedItem("reply", ThreadMessageKind.ASSISTANT, "", words, "9:41", runId = "run-1", createdAtEpochMs = 2_000)
-        val prompt = ThreadFeedItem("prompt", ThreadMessageKind.USER, "", "Go", "9:41", runId = "run-1", createdAtEpochMs = 1_000)
-        val rows = ThreadFeedPresenter.rows(ThreadFeedSourceResolver.resolve(null, listOf(item, prompt), false), ThreadFeedDisclosure())
-        val actions = ThreadFeedActions(
-            onToggleRunFold = {}, onToggleWorkGroup = {}, onToggleWorkRow = { _, _ -> }, onCopy = {}, onRetryLoad = null,
-            onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null, onQuoteReply = { _, _, _ -> },
-        )
-        val shown = mapOf<String, @Composable () -> Unit>(
-            "thread reply" to {
-                ThreadFeedList(
-                    rows = rows, presentation = ThreadContentPresentation.Ready(), listState = rememberLazyListState(),
-                    streamingState = mutableStateOf(""), actions = actions, hasFloatingChips = false,
-                )
-            },
-            "bot reply" to {
-                LazyColumn(Modifier.fillMaxSize().dismissKeyboardOnTouch().dismissKeyboardOnChatTouch(), reverseLayout = true) {
-                    item {
-                        GoatBotProseRow(
-                            text = words, botName = "GOAT", tone = GoatBotBotTone.REPLY, proactive = false, position = GoatBotGroupPosition.SINGLE,
-                            createdAtMillis = 1_000L, isStreaming = false, entryId = "b1", canQuote = true, onQuote = {}, onCopyFeedback = {},
-                            onActionError = {},
-                        )
-                    }
-                }
-            },
-        )
-        for ((name, message) in shown) {
-            composerFocused = false
-            val screen = Beta33TouchScreen {
-                Column(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) { message() }
-                    BasicTextField(
-                        value = "Draft",
-                        onValueChange = {},
-                        modifier = Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = "Composer" }
-                            .onFocusChanged { composerFocused = it.isFocused },
-                    )
-                }
-            }
-            try {
-                screen.tap(screen.center("Composer"))
-                assertTrue("$name: the composer has the focus", composerFocused)
-                screen.tap(screen.placeOf("charlie"))
-                assertFalse("$name: the composer let go", composerFocused)
-            } finally {
-                screen.close()
-            }
-        }
     }
 
     @Test

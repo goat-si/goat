@@ -1,9 +1,5 @@
-//! SHA-256 release pin for the standalone `agent-iphone` sidecar binary published to
-//! `https://github.com/goat-si/agent-iphone-releases`.
-//!
-//! Pinned to release tag `v0.1.0-alpha.29`; the binary reports `agent-iphone 0.1.0` from `--version`.
-//! [`crate::provision`] still fails closed whenever any archive descriptor carries `sha256: None`
-//! and never downloads or executes unverified bytes.
+//! SHA-256 pins for `https://github.com/goat-si/agent-iphone-releases`. [`crate::provision`]
+//! requires a digest before downloading or executing release assets.
 
 /// Public GitHub repository hosting prebuilt `agent-iphone` sidecar release archives.
 pub const RELEASES_REPO: &str = "goat-si/agent-iphone-releases";
@@ -12,18 +8,15 @@ pub const RELEASES_REPO: &str = "goat-si/agent-iphone-releases";
 pub const RELEASE_DOWNLOAD_BASE_URL: &str =
     "https://github.com/goat-si/agent-iphone-releases/releases/download";
 
-/// Pinned `agent-iphone` sidecar version exactly as `agent-iphone --version` reports it.
-/// The pre-release suffix lives only in [`RELEASE_TAG`] and the asset names; the verified cache
-/// manifest still pins the exact archive name and SHA-256.
+/// Binary `--version` omits the prerelease suffix in [`RELEASE_TAG`] and asset names. The cache
+/// manifest pins the exact archive name and digest.
 pub const SIDECAR_VERSION: &str = "0.1.0";
 
 /// Release tag corresponding to [`SIDECAR_VERSION`].
 pub const RELEASE_TAG: &str = "v0.1.0-alpha.29";
 
-/// One release asset descriptor and its optional pinned lowercase SHA-256 hex digest.
-///
-/// When `sha256` is `None`, auto-install and verified cache resolution fail closed so
-/// unverified bytes are never downloaded or executed.
+/// Release asset and optional lowercase SHA-256 hex digest. Missing digests disable both cache
+/// resolution and auto-install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArchiveDescriptor {
     pub name: &'static str,
@@ -61,8 +54,7 @@ pub const ANDROID_DEX: ArchiveDescriptor = ArchiveDescriptor {
     sha256: Some("a74800a0c8b33edec7c5242325f6d28806562ba5bb08b5bcf52f7799c57c84e2"),
 };
 
-/// Returns the pinned archive descriptor for an OS / architecture pair
-/// (using `std::env::consts::{OS, ARCH}` spellings).
+/// Resolve a pin using `std::env::consts::{OS, ARCH}` spellings.
 pub fn archive_for(os: &str, arch: &str) -> Option<ArchiveDescriptor> {
     match (os, arch) {
         ("macos", "aarch64") => Some(DARWIN_ARM64),

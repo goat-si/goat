@@ -1,7 +1,4 @@
-//! Bounded key-value metadata store (`kv_entries`) inside `goat2-client-cache`.
-//!
-//! Stores lightweight shell/boot metadata (last route, active machine, cursors, drafts) with versioning and
-//! optional TTL expiration, sharing the same WAL bounds and suspension lifecycle as conversation baselines.
+//! Shell metadata shares the conversation cache's WAL limits and suspension lifecycle.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -224,8 +221,7 @@ fn is_live(entry: &KvEntry, now_ms: Option<i64>) -> bool {
     }
 }
 
-/// Computes the smallest string strictly greater than every string starting with `prefix` in UTF-8 binary
-/// order (SQLite's default BINARY collation), so prefix scans use the primary key B-tree directly.
+/// Exclusive prefix bound for a primary-key range scan under SQLite's BINARY collation.
 fn prefix_upper_bound(prefix: &str) -> Option<String> {
     if prefix.is_empty() {
         return None;

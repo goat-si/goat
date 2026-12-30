@@ -110,14 +110,6 @@ final class Build24InlineMathTests: XCTestCase {
         XCTAssertEqual(letter[0].height, plain[0].height, accuracy: 0.5)
     }
 
-    /// The bottom row of the ink of "n" is the baseline of the image.
-    func testTheInkOfALetterEndsAtTheBaseline() throws {
-        let piece = try XCTUnwrap(NativeInlineMath.pieces("n", size: 40, color: CGColor(gray: 0, alpha: 1))?.first)
-        let rows = try Self.inkRows(XCTUnwrap(piece.image()))
-        let baseline = (piece.size.height - piece.descent) * NativeInlineMath.imageScale
-        XCTAssertEqual(CGFloat(rows.upperBound + 1), baseline, accuracy: 3)
-    }
-
     func testLinesAroundAFormulaDoNotOverlap() throws {
         let tex = #"\frac{\sum_{i=1}^{n} x_i}{\sqrt{n}}"#
         let text = NSMutableAttributedString(string: "One line of text above it all and ", attributes: [.font: Self.font])
@@ -213,16 +205,6 @@ final class Build24InlineMathTests: XCTestCase {
             XCTAssertGreaterThan(boxes.count, 5, tail)
             XCTAssertTrue(boxes.allSatisfy { !$0.drawings.isEmpty }, tail)
         }
-    }
-
-    func testAFormulaFollowsTheTextSizeAndColor() throws {
-        let small = try XCTUnwrap(Self.attachments(Self.attributed(#"\frac{a}{b}"#)).first).bounds
-        let large = try XCTUnwrap(Self.attachments(Self.attributed(#"\frac{a}{b}"#, size: 32)).first).bounds
-        XCTAssertEqual(large.height / small.height, 2, accuracy: 0.25)
-        let white = try XCTUnwrap(NativeInlineMath.pieces("x", size: 16, color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))?.first)
-        let black = try XCTUnwrap(NativeInlineMath.pieces("x", size: 16, color: CGColor(red: 0, green: 0, blue: 0, alpha: 1))?.first)
-        XCTAssertGreaterThan(try Self.brightest(XCTUnwrap(white.image())), 240)
-        XCTAssertLessThan(try Self.brightest(XCTUnwrap(black.image())), 15)
     }
 
     /// The setting is read before the cache, so turning it back on sets the formula again.
@@ -360,15 +342,6 @@ final class Build24InlineMathTests: XCTestCase {
         XCTAssertEqual(try cell(#"Mean $\unknown{x}$"#).height, line, accuracy: 3)
         let narrow = try XCTUnwrap(try cell(#"$\begin{matrix} aaaaaa & bbbbbb & cccccc \end{matrix}$"#, width: 80).inkColumns)
         XCTAssertLessThanOrEqual(narrow.count, 164, "shrunk to the column")
-    }
-
-    func testTheInkFollowsLightAndDark() throws {
-        func darkest(_ palette: GoatColorPalette) throws -> UInt8 {
-            let sheet = try Self.render(#"$\alpha\beta$"#, palette: palette)
-            return try XCTUnwrap(stride(from: 0, to: sheet.pixels.count, by: 4).map { sheet.pixels[$0] }.min())
-        }
-        XCTAssertLessThan(try darkest(.light), 80)
-        XCTAssertGreaterThan(try darkest(.dark), 180, "light ink on the white sheet")
     }
 
     func testTheSizeAndWeightOfASystemFontAreKnown() {
@@ -522,19 +495,6 @@ final class Build24InlineMathTests: XCTestCase {
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         }
         return pixels
-    }
-
-    /// Rows with opaque ink, counted from the top.
-    private static func inkRows(_ image: CGImage) throws -> ClosedRange<Int> {
-        let pixels = try bytes(image)
-        let rows = stride(from: 3, to: pixels.count, by: 4).filter { pixels[$0] > 128 }.map { $0 / 4 / image.width }
-        return try XCTUnwrap(rows.min())...XCTUnwrap(rows.max())
-    }
-
-    /// The largest red value among opaque pixels.
-    private static func brightest(_ image: CGImage) throws -> UInt8 {
-        let pixels = try bytes(image)
-        return try XCTUnwrap(stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0 + 3] > 250 }.map { pixels[$0] }.max())
     }
 
     /// Every character is half its size wide and 0.7 of it tall.

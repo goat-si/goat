@@ -309,8 +309,8 @@ NodeTest.test("goat2-windows-release.yml: shared steps stay identical to goat2-r
       NodeAssert.equal(text, counterpart, windowsId + " step \"" + name + "\" drifted from " + releaseId);
     }
   }
-  for (const name of SHARED_STEP_EXCEPTIONS.keys()) {
-    NodeAssert.ok(jobSteps(releaseJobs.get("desktop_other") ?? "").has(name) && jobSteps(windowsJobs.get("desktop_windows") ?? "").has(name), name);
+  for (const steps of [jobSteps(releaseJobs.get("desktop_other") ?? ""), jobSteps(windowsJobs.get("desktop_windows") ?? "")]) {
+    NodeAssert.match([...SHARED_STEP_EXCEPTIONS.keys()].map((name) => steps.get(name) ?? NodeAssert.fail(name)).join("\n"), /silent install failed[^]*\n {12}fi\n\n {12}node scripts\/release\/windows-cua-smoke\.ts "\$win_install_dir"\n\n[^]*silent uninstall failed/);
   }
 });
 

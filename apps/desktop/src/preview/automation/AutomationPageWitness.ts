@@ -1,6 +1,4 @@
-// Runs the shared in-page wait and action witness scripts (@goat2/secret-redaction pageWitness.ts) in an isolated
-// world of a tab's main frame, awaiting their promise. The world's context id is cached per tab and refreshed when
-// a navigation destroyed it. Every call goes through Manager.sessionFor, so DevTools refusal applies here too.
+// Cache the isolated world per tab and refresh it when navigation destroys the context.
 import type { LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
 
 const WORLD_NAME = "goat2-page-witness";

@@ -1,20 +1,12 @@
-//! Finding the program to start on Windows, where std appends only `.exe` to a bare name and
-//! would also look in the host's own folders.
-//!
-//! A bare name is searched on PATH with each PATHEXT extension, in PATH order, as v1
-//! `packages/shared/src/shell.ts:378-423` (PATHEXT candidates) and `:778-850` (`resolveSpawnCommand`,
-//! used for Codex by `apps/server/src/provider/CodexProvider.ts:423` and
-//! `orchestration-v2/Adapters/CodexAppServerClientFactory.ts:86`) do at 905c3e48af9. Only absolute PATH
-//! entries are searched and a miss is an error, so the file checked is the file started whatever
-//! the child's working folder (std's own search would add the host's exe folder and system folders).
-//!
-//! GOAT 2 starts only native binaries and never a shell: v1 runs a `.cmd` hit through an escaped
-//! cmd.exe (`shell.ts:831-848`); here a verified npm shim identifies the package's native binary.
-//! If PATH yields no usable CLI, the default instance can use the registered Windows desktop app's
-//! bundled CLI. No script is executed, and an explicit provider binary is never replaced.
-//!
-//! Paths are Windows strings joined with `\`, independent of the host, so the tests run anywhere.
+//! Resolve bare Windows programs in PATH and PATHEXT order (shell.ts:378-423, 778-850). Search only
+//! absolute directories so child cwd and std's implicit host folders cannot change the selected
+//! binary. Never execute scripts or invoke a shell. A verified npm shim can identify a native
+//! executable. Only the default instance may fall back to the desktop package. Preserve explicit
+//! overrides.
 
+use goat2_engine_api::windows_shim::{
+    join_windows_path, names_absolute_path, path_extensions, read_head,
+};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,17 +33,8 @@ fn is_separator(c: char) -> bool {
     c == '\\' || c == '/'
 }
 
-fn is_absolute(text: &str) -> bool {
-    let mut chars = text.chars();
-    match (chars.next(), chars.next(), chars.next()) {
-        (Some(a), Some(b), _) if is_separator(a) && is_separator(b) => true,
-        (Some(drive), Some(':'), Some(sep)) => drive.is_ascii_alphabetic() && is_separator(sep),
-        _ => false,
-    }
-}
-
 pub fn classify(program: &str) -> ProgramKind {
-    if is_absolute(program) {
+    if names_absolute_path(program) {
         ProgramKind::Absolute
     } else if program.contains(':') {
         ProgramKind::NotFullPath
@@ -62,7 +45,6 @@ pub fn classify(program: &str) -> ProgramKind {
     }
 }
 
-/// Why a program cannot be started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowsLookupError {
     /// No absolute PATH entry holds the name with a PATHEXT extension.
@@ -103,36 +85,6 @@ impl From<WindowsLookupError> for io::Error {
             _ => io::ErrorKind::InvalidInput,
         };
         io::Error::new(kind, error.to_string())
-    }
-}
-
-fn join(dir: &str, name: &str) -> String {
-    if dir.ends_with(is_separator) {
-        format!("{dir}{name}")
-    } else {
-        format!("{dir}\\{name}")
-    }
-}
-
-/// v1 `shell.ts:378-394`, keeping only well-formed entries (a dot and 1-8 letters or digits, so no
-/// entry can leave the PATH folder): upper-cased, duplicates dropped; none left is the default.
-fn path_extensions(pathext: Option<&OsStr>) -> Vec<String> {
-    let raw = pathext.map(OsStr::to_string_lossy).unwrap_or_default();
-    let mut parsed: Vec<String> = Vec::new();
-    for entry in raw.split(';') {
-        let entry = entry.trim();
-        let well_formed = entry.strip_prefix('.').is_some_and(|rest| {
-            (1..=8).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric())
-        });
-        let ext = entry.to_uppercase();
-        if well_formed && !parsed.contains(&ext) {
-            parsed.push(ext);
-        }
-    }
-    if parsed.is_empty() {
-        [".COM", ".EXE", ".BAT", ".CMD"].map(String::from).to_vec()
-    } else {
-        parsed
     }
 }
 
@@ -177,7 +129,7 @@ fn bare_hits(
     path: Option<&OsStr>,
     pathext: Option<&OsStr>,
 ) -> impl Iterator<Item = PathBuf> + use<> {
-    let extensions = path_extensions(pathext);
+    let extensions = path_extensions(pathext.map(OsStr::to_string_lossy).as_deref());
     // v1 shell.ts:396-423: each extension upper- and lower-cased (a case-sensitive folder).
     let candidates: Vec<String> = match extension(name) {
         Some(ext) if extensions.contains(&ext) => vec![name.to_owned()],
@@ -194,22 +146,18 @@ fn bare_hits(
     path.map(|path| goat2_engine_api::path_env::split_windows(&path.to_string_lossy()))
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| is_absolute(entry.trim()))
+        .filter(|entry| names_absolute_path(entry.trim()))
         .flat_map(move |entry| {
             candidates
                 .clone()
                 .into_iter()
-                .map(move |candidate| PathBuf::from(join(entry.trim(), &candidate)))
+                .map(move |candidate| PathBuf::from(join_windows_path(entry.trim(), &candidate)))
         })
 }
 
-/// The native binary npm's Codex shim starts, when the first PATH hit for `codex` is that shim:
-/// `npm i -g @openai/codex` leaves only scripts on PATH (`codex`, `codex.cmd`, `codex.ps1`), so a
-/// fresh Windows machine's Codex was never found (lane P, 2026-12-07: PC1 worked only because its
-/// binary path had been set by hand). Taken only for that exact install: the shim is `codex.cmd`
-/// and itself names `node_modules\@openai\codex\`, the folder beside it holds
-/// `node_modules\@openai\codex\package.json` naming `@openai/codex`, and the package's own platform
-/// package holds the binary ([NPM_NATIVE_CODEX_HINT] on x64). Anything else stays refused.
+/// Accept `codex.cmd` only when it names the expected package directory, adjacent package metadata
+/// identifies `@openai/codex`, and its platform package contains the native binary
+/// ([NPM_NATIVE_CODEX_HINT] on x64). Never run the shim.
 pub fn npm_native_codex(
     shim: &Path,
     arch: &str,
@@ -244,16 +192,25 @@ fn npm_payloads(
     if !starts_codex {
         return None;
     }
-    let package = join(dir, r"node_modules\@openai\codex");
-    let manifest: serde_json::Value =
-        serde_json::from_str(&read(Path::new(&join(&package, "package.json")))?).ok()?;
+    let package = join_windows_path(dir, r"node_modules\@openai\codex");
+    let manifest: serde_json::Value = serde_json::from_str(&read(Path::new(&join_windows_path(
+        &package,
+        "package.json",
+    )))?)
+    .ok()?;
     if manifest.get("name").and_then(serde_json::Value::as_str) != Some("@openai/codex") {
         return None;
     }
     // codex.js finds its platform package the way Node resolves it: nested in the package
     // first, then hoisted beside it (require.resolve("@openai/codex-win32-x64/package.json")).
     let binary = format!(r"node_modules\@openai\{platform}\vendor\{triple}\bin\codex.exe");
-    Some([join(&package, &binary), join(dir, &binary)].map(PathBuf::from))
+    Some(
+        [
+            join_windows_path(&package, &binary),
+            join_windows_path(dir, &binary),
+        ]
+        .map(PathBuf::from),
+    )
 }
 
 fn fallback_candidates_windows(
@@ -272,7 +229,7 @@ fn fallback_candidates_windows(
         } else if let Some(files) = npm_payloads(&hit, arch, read) {
             files.into_iter().find(|file| is_file(file))
         } else if first {
-            // Preserve the explicit refusal from resolve_on_host.
+            // Preserve the explicit refusal from resolve_with.
             break;
         } else {
             None
@@ -302,10 +259,8 @@ pub(crate) fn fallback_candidates_on_host(program: &Path, path: Option<&OsStr>) 
     )
 }
 
-/// The file npm's cmd-shim starts, relative to the shim's folder, as a lower-case `/`-separated
-/// path (`node_modules/@openai/codex/bin/codex.js`), read from the shim's last command line, which
-/// cmd-shim writes as `... "%dp0%\<target>" %*` (older versions: `"%~dp0\<target>"`). None for
-/// anything else, so a same-named script that only mentions a package is not taken for npm's.
+/// Accept only npm's final cmd-shim invocation and normalize its relative target to lowercase with
+/// forward slashes. A package mention elsewhere proves nothing.
 fn npm_cmd_shim_target(body: &str) -> Option<String> {
     let line = body.lines().map(str::trim).rfind(|l| !l.is_empty())?;
     let lower = line.to_ascii_lowercase();
@@ -325,10 +280,11 @@ fn npm_cmd_shim_target(body: &str) -> Option<String> {
 
 /// The program std is handed on Windows (process::resolve_program): an absolute path as given;
 /// a folder-relative one joined to the child's working folder (as on Unix); a bare name looked up
-/// by [resolve_bare_windows] with the child's PATH and this host's PATHEXT; anything else refused.
-pub fn resolve_on_host(
+/// by [resolve_bare_windows] with the child's PATH and PATHEXT; anything else refused.
+pub(crate) fn resolve_with(
     program: &Path,
     child_path: Option<&OsStr>,
+    pathext: Option<&OsStr>,
     cwd: Option<&Path>,
 ) -> io::Result<PathBuf> {
     let text = program.to_string_lossy();
@@ -350,9 +306,8 @@ pub fn resolve_on_host(
             Ok(base.join(program))
         }
         ProgramKind::Bare => {
-            let pathext = std::env::var_os("PATHEXT");
             let is_file = |candidate: &Path| candidate.is_file();
-            match resolve_bare_windows(&text, child_path, pathext.as_deref(), &is_file) {
+            match resolve_bare_windows(&text, child_path, pathext, &is_file) {
                 Err(WindowsLookupError::Script { path }) => {
                     npm_native_codex(&path, std::env::consts::ARCH, &read_head, &is_file)
                         .ok_or_else(|| WindowsLookupError::Script { path }.into())
@@ -367,15 +322,12 @@ pub fn resolve_on_host(
 #[cfg(windows)]
 pub fn default_cli_path() -> io::Result<PathBuf> {
     let options = crate::engine::instance_options(&crate::CodexEngineOptions::default(), None);
-    resolve_on_host(&options.program, std::env::var_os("PATH").as_deref(), None)
+    crate::process::resolve_program(&options.program, std::env::var_os("PATH").as_deref(), None)
 }
 
-/// With no provider override, keep a usable PATH install first. A refused wrapper is never run.
-/// When PATH holds nothing GOAT can start and std would find no native `codex.exe`, the
-/// alternatives are OpenAI's standalone install (`standalone`, [standalone_install]), whose folder
-/// a host started before the install has not got on PATH, then the CLI in the current user's
-/// registered Codex desktop package. `std_folders`: std's own Windows search folders
-/// (goat2_engine_api::windows_installs::host_std_folders on the host).
+/// Without an override, prefer a usable PATH binary. If neither PATH nor std's Windows search finds
+/// one, try [standalone_install] then the current user's registered Codex desktop package. Never
+/// execute a refused wrapper.
 #[cfg(windows)]
 pub(crate) fn use_installed_fallback(
     options: &mut crate::engine::CodexEngineOptions,
@@ -443,18 +395,6 @@ pub(crate) fn registered_desktop_root() -> Option<PathBuf> {
         .InstalledPath()
         .ok()?;
     Some(PathBuf::from(root.to_os_string()))
-}
-
-/// The first 64 KiB of a file as text (a shim or a package.json), None when unreadable.
-fn read_head(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut head = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(64 * 1024)
-        .read_to_end(&mut head)
-        .ok()?;
-    Some(String::from_utf8_lossy(&head).into_owned())
 }
 
 #[cfg(test)]

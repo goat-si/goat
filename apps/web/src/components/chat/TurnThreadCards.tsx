@@ -1,6 +1,6 @@
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { stripInlineMarks } from "@goat2/client/inline-mark-text";
-import { keptTurnThreadResultPlace } from "@goat2/client/runtime/shared/turnThreadTargets";
+import { keptTurnThreadResultPlace, turnThreadTargetKey } from "@goat2/client/runtime/shared/turnThreadTargets";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat2/client/runtime/shared/orchestrationV2PendingBackgroundWork";
@@ -65,7 +65,6 @@ function cardStatus(shell: EnvironmentThreadShell): CardStatus {
   return run === undefined ? "idle" : "done";
 }
 
-/** The threads a turn started or messaged, as cards after its answer. */
 export function TurnThreadCardsRow({
   row,
 }: {
@@ -80,7 +79,7 @@ export function TurnThreadCardsRow({
     <div className="chat-content-lane flex flex-col gap-1.5" data-turn-thread-cards="">
       {shown.map((target) => (
         <TurnThreadCard
-          key={`${target.nodeId ?? target.host ?? ""}:${target.threadId}`}
+          key={turnThreadTargetKey(target)}
           target={target}
           environmentId={ctx.activeThreadEnvironmentId}
           onOpen={ctx.onOpenThread}

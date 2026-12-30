@@ -167,6 +167,57 @@ impl CloudAuthConfig {
     }
 }
 
+/// Closed, non-secret diagnostic categories for OAuth callback verification failures.
+///
+/// Invariant: every [`Self::as_str`] value is a compile-time static ASCII token containing zero
+/// user input, URLs, query parameters, authorization codes, or OAuth `state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OAuthCallbackErrorCode {
+    InvalidSessionParams,
+    MalformedUrl,
+    RedirectMismatch,
+    UnexpectedFragment,
+    DuplicateParam,
+    MissingState,
+    StateMismatch,
+    ProviderDenied,
+    MissingCode,
+    InvalidCodeFormat,
+}
+
+impl OAuthCallbackErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidSessionParams => "invalid_session_params",
+            Self::MalformedUrl => "malformed_url",
+            Self::RedirectMismatch => "redirect_mismatch",
+            Self::UnexpectedFragment => "unexpected_fragment",
+            Self::DuplicateParam => "duplicate_param",
+            Self::MissingState => "missing_state",
+            Self::StateMismatch => "state_mismatch",
+            Self::ProviderDenied => "provider_denied",
+            Self::MissingCode => "missing_code",
+            Self::InvalidCodeFormat => "invalid_code_format",
+        }
+    }
+
+    pub fn from_reason(reason: &str) -> Option<Self> {
+        match reason {
+            "invalid_session_params" => Some(Self::InvalidSessionParams),
+            "malformed_url" => Some(Self::MalformedUrl),
+            "redirect_mismatch" => Some(Self::RedirectMismatch),
+            "unexpected_fragment" => Some(Self::UnexpectedFragment),
+            "duplicate_param" => Some(Self::DuplicateParam),
+            "missing_state" => Some(Self::MissingState),
+            "state_mismatch" => Some(Self::StateMismatch),
+            "provider_denied" => Some(Self::ProviderDenied),
+            "missing_code" => Some(Self::MissingCode),
+            "invalid_code_format" => Some(Self::InvalidCodeFormat),
+            _ => None,
+        }
+    }
+}
+
 /// Typed error surface for `M1-B` cloud authentication operations.
 ///
 /// Invariant: error reason strings must never carry raw tokens, secrets, proofs, or private keys.
@@ -188,4 +239,12 @@ pub enum CloudAuthError {
     SecretStore(#[from] SecretStoreError),
     #[error(transparent)]
     Contract(#[from] CoreContractError),
+}
+
+impl CloudAuthError {
+    pub(crate) fn invalid_callback(code: OAuthCallbackErrorCode) -> Self {
+        Self::InvalidCallback {
+            reason: code.as_str().into(),
+        }
+    }
 }

@@ -223,8 +223,10 @@ internal data class ModelPickerState(
     /** Rows of the active Stage 2 dock tab: the models of its active account, or favorites (all models while searching). */
     fun visibleModels(models: List<ComposerModelOption>): List<ComposerModelOption> {
         val needle = query.trim()
-        val revealLegacy = manageHidden || showLegacy
-        val scoped = when (val tab = activeTab(models)) {
+        val searching = needle.isNotEmpty()
+        val tab = activeTab(models)
+        val revealLegacy = manageHidden || showLegacy || searching || (tab == ModelPickerProviderTab.Favorites && !searching)
+        val scoped = when (tab) {
             ModelPickerProviderTab.Favorites -> if (needle.isEmpty()) models.filter { isFavorite(it) } else models
             is ModelPickerProviderTab.Provider -> {
                 val accountKey = activeAccount(models, tab.key)?.providerInstanceKey
@@ -235,15 +237,24 @@ internal data class ModelPickerState(
         val visibilityFiltered = scoped.filter { option ->
             val selected = rowMarking(option, draft).selectedFill
             val hidden = isHidden(option)
-            (!option.isLegacy || revealLegacy || selected) && (!hidden || manageHidden || selected)
+            val favorited = isFavorite(option)
+            (!option.isLegacy || revealLegacy || selected || favorited) && (!hidden || manageHidden || selected)
         }
-        if (needle.isEmpty()) return visibilityFiltered
-        return visibilityFiltered.filter { option ->
-            option.label.contains(needle, ignoreCase = true) ||
-                option.provider.contains(needle, ignoreCase = true) ||
-                option.id.contains(needle, ignoreCase = true) ||
-                option.subtitle?.contains(needle, ignoreCase = true) == true
+        val matched = if (needle.isEmpty()) {
+            visibilityFiltered
+        } else {
+            visibilityFiltered.filter { option ->
+                option.label.contains(needle, ignoreCase = true) ||
+                    option.provider.contains(needle, ignoreCase = true) ||
+                    option.id.contains(needle, ignoreCase = true) ||
+                    option.subtitle?.contains(needle, ignoreCase = true) == true
+            }
         }
+        if (tab == ModelPickerProviderTab.Favorites) return matched
+        // Float starred models to the top while preserving catalog order within each group (iOS ComposerPickerState.favoritesFirst).
+        val starred = matched.filter { isFavorite(it) }
+        if (starred.isEmpty() || starred.size == matched.size) return matched
+        return starred + matched.filterNot { isFavorite(it) }
     }
 
     fun searchPlaceholder(models: List<ComposerModelOption>): String = when (val tab = activeTab(models)) {

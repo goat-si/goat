@@ -421,11 +421,11 @@ async fn a_named_engine_wins_over_the_local_rule() {
 
 #[tokio::test]
 async fn every_skipped_engine_is_recorded_with_its_diagnosis() {
-    for state in [
-        EngineDiagnosisState::NotInstalled,
-        EngineDiagnosisState::NotRunning,
-        EngineDiagnosisState::NotSignedIn,
-        EngineDiagnosisState::Busy,
+    for (state, reason) in [
+        (EngineDiagnosisState::NotInstalled, "not installed: Fix it."),
+        (EngineDiagnosisState::NotRunning, "not running: Fix it."),
+        (EngineDiagnosisState::NotSignedIn, "not signed in: Fix it."),
+        (EngineDiagnosisState::Busy, "busy: Fix it."),
     ] {
         let aside = FakeExternal::serving(BrowserEngine::Aside, state.clone());
         let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
@@ -457,14 +457,7 @@ async fn every_skipped_engine_is_recorded_with_its_diagnosis() {
             ],
             "{state:?}"
         );
-        let words = routing::diagnosis_reason(&EngineDiagnosis {
-            device: String::new(),
-            engine: BrowserEngine::Aside,
-            state: state.clone(),
-            next_step: Some("Fix it.".into()),
-            checked_at: String::new(),
-        });
-        assert_eq!(choice.attempts[0].reason.as_deref(), Some(words.as_str()));
+        assert_eq!(choice.attempts[0].reason.as_deref(), Some(reason));
         assert_eq!(
             choice.attempts[1].reason.as_deref(),
             Some(routing::NO_ADAPTER_REASON)

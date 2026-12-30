@@ -76,7 +76,7 @@ enum PairingFailureReason: String, CaseIterable, Error, LocalizedError {
         }
     }
 
-    /// The newest invite format this app reads (`PairingLinkParser.decodePenQrBytes`, Rust `decode_pairing_qr`).
+    /// The newest invite format this app reads (Rust `decode_pairing_qr`).
     private static let newestInviteVersion: UInt8 = 2
 
     /// The constant texts of `map_qr_error` in `link_parser.rs`. The core reports a newer format as an invalid payload, so the
@@ -91,7 +91,7 @@ enum PairingFailureReason: String, CaseIterable, Error, LocalizedError {
     /// The first byte of a `goat2://pair?pen=` payload.
     static func inviteVersion(in payload: String) -> UInt8? {
         guard let token = URLComponents(string: payload)?.queryItems?.first(where: { $0.name == "pen" })?.value else { return nil }
-        return PairingLinkParser.decodeBase64URL(token)?.first
+        return QrApprovalCrypto.decodeBase64URL(token)?.first
     }
 
     private static func transportText(_ error: any Error) -> String {

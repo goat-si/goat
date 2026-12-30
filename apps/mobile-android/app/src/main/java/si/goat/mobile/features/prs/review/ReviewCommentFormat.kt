@@ -1,5 +1,9 @@
 package si.goat.mobile.features.prs.review
 
+import si.goat.mobile.features.threads.composer.ComposerReference
+import si.goat.mobile.features.threads.composer.ComposerInsertion
+import si.goat.mobile.features.threads.composer.contextLink
+
 data class ReviewCommentTarget(
     val sectionId: String,
     val sectionTitle: String,
@@ -207,5 +211,57 @@ object ReviewCommentFormat {
         }
         val hit = last ?: return FenceBody(rawBody.trim(), "diff", "")
         return FenceBody(rawBody.substring(0, hit.index).trim(), hit.language.trim().ifEmpty { "diff" }, hit.contents)
+    }
+}
+
+/** apps/mobile/src/state/use-composer-drafts.ts:269-318 and packages/contracts/src/composerContext.ts:190-200. */
+data class ComposerContextRecord(
+    override val kind: String,
+    override val contextId: String,
+    val label: String,
+    override val screenshotContextId: String? = null,
+    val sectionId: String? = null,
+    val sectionTitle: String? = null,
+    val filePath: String? = null,
+    val startIndex: Int? = null,
+    val endIndex: Int? = null,
+    val rangeLabel: String? = null,
+    val text: String? = null,
+    val diff: String? = null,
+    val fenceLanguage: String? = null,
+) : ComposerReference
+
+/** packages/shared/src/composerContextLegacy.ts:239-256 and composerContextReferences.ts:94-114.
+ * Build the record directly so comment text containing markup stays data.
+ */
+internal fun ReviewCommentTarget.contextRecord(comment: String): ComposerContextRecord {
+    val range = ReviewCommentFormat.rangeLabel(this)
+    val basename = filePath.substringAfterLast('/').substringAfterLast('\\')
+    val label = "$basename $range".replace(Regex("""[\[\]\\\s]+"""), " ").trim().take(200)
+        .dropLastWhile { it.isHighSurrogate() }
+    return ComposerContextRecord(
+        kind = "review-comment",
+        contextId = java.util.UUID.randomUUID().toString(),
+        label = label,
+        sectionId = sectionId,
+        sectionTitle = sectionTitle.trim().ifEmpty { "Review" },
+        filePath = filePath,
+        startIndex = minOf(startIndex, endIndex),
+        endIndex = maxOf(startIndex, endIndex),
+        rangeLabel = range,
+        text = comment.trim(),
+        diff = ReviewCommentFormat.selectedDiff(this),
+        fenceLanguage = "diff",
+    )
+}
+
+/** packages/shared/src/composerContextLegacySend.ts:9-26. Resolve only structured review links. */
+internal fun ComposerInsertion<ComposerContextRecord>.expandedReviewText(end: Int = text.length): String {
+    val byId = records.associateBy { it.contextId }
+    return contextLink.replace(text.take(end)) { match ->
+        val record = byId[match.groupValues[1]]
+        if (record?.kind == "review-comment" && record.filePath != null && record.sectionId != null) {
+            ReviewCommentFormat.formatContext(record)
+        } else match.value
     }
 }

@@ -7,16 +7,6 @@ import XCTest
 /// The real feed in a window: rows stay on screen whatever the run and the reader do (Build 27, blank feed). Needs a simulator.
 @MainActor
 final class Build27BlankFeedTests: XCTestCase {
-    private struct Screen: View {
-        @Bindable var viewModel: ThreadDetailViewModel
-        @State private var row: String?
-        var body: some View {
-            if let detail = viewModel.feedDetail {
-                ThreadFeedScrollView(viewModel: viewModel, detail: detail, scrolledRowID: $row).environment(\.goatPalette, .light)
-            }
-        }
-    }
-
     private var screen: Build23Screen?
     private var window: UIWindow { screen?.window ?? UIWindow() }
     private var host: SlowNetHost?
@@ -33,12 +23,8 @@ final class Build27BlankFeedTests: XCTestCase {
     private func show(_ lines: [[String: Any]]) async throws -> ThreadDetailViewModel {
         let host = try await SlowNetHost()
         log = PagedLog(lines)
-        let log = log
-        host.bridge.inner.rpcStructuredResponder = { log.answer($0, $1) }
-        let vm = host.screen()
-        await vm.load()
-        await vm.waitForLiveRefreshIdle()
-        let screen = Build23Screen(Screen(viewModel: vm))
+        let vm = await host.loadedScreen(log: log)
+        let screen = Build23Screen(Build26ScrollUpFeedTests.Screen(viewModel: vm))
         self.screen = screen
         addTeardownBlock { @MainActor [weak self] in
             self?.watching?.cancel()
@@ -62,10 +48,10 @@ final class Build27BlankFeedTests: XCTestCase {
         }
     }
 
-    private static func started(_ seq: Int) -> [[String: Any]] {
-        [
-            ["v": 1, "seq": seq, "type": "run.started", "runId": "live", "at": at],
-            ["v": 1, "seq": seq + 1, "type": "item.completed", "runId": "live", "at": at, "item": [
+    static var runningThread: [[String: Any]] {
+        history + [
+            ["v": 1, "seq": 41, "type": "run.started", "runId": "live", "at": at],
+            ["v": 1, "seq": 42, "type": "item.completed", "runId": "live", "at": at, "item": [
                 "id": "ask", "type": "user_message", "messageId": "ask", "text": "Go on",
             ]],
         ]
@@ -98,10 +84,7 @@ final class Build27BlankFeedTests: XCTestCase {
     }
 
     private var scrollView: UIScrollView? {
-        func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
-        return window.rootViewController.map { all($0.view) }?
-            .filter { !($0 is UITextView) && $0.bounds.width > 300 && $0.bounds.height > 200 }
-            .max { $0.contentSize.height < $1.contentSize.height }
+        Build30StreamingFeedTests.feedScrollView(in: window.rootViewController?.view)
     }
 
     /// The rows that reach into the visible area, by their top edge there.
@@ -169,7 +152,7 @@ final class Build27BlankFeedTests: XCTestCase {
     // MARK: A blank viewport comes back
 
     func testABlankFeedBringsAReaderWhoLeftTheEndBackToTheirRow() async throws {
-        _ = try await show(Self.history + Self.started(41) + (43...50).map(Self.command))
+        _ = try await show(Self.runningThread + (43...50).map(Self.command))
         let feed = try XCTUnwrap(scrollView), places = try XCTUnwrap(places)
         try await scroll(to: feed.contentSize.height * 0.4)
         let read = try XCTUnwrap(rowsOnScreen.min { $0.value < $1.value }), start = feed.contentOffset.y
@@ -190,7 +173,7 @@ final class Build27BlankFeedTests: XCTestCase {
 
     /// The rows come back while the rescue is away from the reader's place. It still ends there.
     func testRowsThatShowOnTheWayDoNotBecomeTheReadersPlace() async throws {
-        _ = try await show(Self.history + Self.started(41) + (43...50).map(Self.command))
+        _ = try await show(Self.runningThread + (43...50).map(Self.command))
         let feed = try XCTUnwrap(scrollView), places = try XCTUnwrap(places)
         try await scroll(to: feed.contentSize.height * 0.6)
         let read = try XCTUnwrap(rowsOnScreen.min { $0.value < $1.value }), start = feed.contentOffset.y
@@ -205,7 +188,7 @@ final class Build27BlankFeedTests: XCTestCase {
     }
 
     func testABlankFeedThatFollowsTheEndReturnsToTheEnd() async throws {
-        _ = try await show(Self.history + Self.started(41) + (43...50).map(Self.command))
+        _ = try await show(Self.runningThread + (43...50).map(Self.command))
         let feed = try XCTUnwrap(scrollView), places = try XCTUnwrap(places)
         places.hidesRowsForTesting = true
         await arrive([Self.command(51)])
@@ -273,7 +256,7 @@ final class Build27BlankFeedTests: XCTestCase {
     }
 
     func testTwoHundredToolEventsNeverLeaveAnEmptyViewport() async throws {
-        _ = try await show(Self.history + Self.started(41))
+        _ = try await show(Self.runningThread)
         watch()
         for seq in 43...242 { await arrive([seq.isMultiple(of: 9) ? Self.note(seq) : Self.command(seq)]) }
         try await settle(0.5)
@@ -282,7 +265,7 @@ final class Build27BlankFeedTests: XCTestCase {
     }
 
     func testTheEndOfATurnKeepsTheNewestRowOnScreen() async throws {
-        let vm = try await show(Self.history + Self.started(41) + (43...90).map { $0.isMultiple(of: 3) ? Self.command($0) : Self.note($0) })
+        let vm = try await show(Self.runningThread + (43...90).map { $0.isMultiple(of: 3) ? Self.command($0) : Self.note($0) })
         watch()
         await arrive([
             SlowNetHost.message(91, "All done").merging(["runId": "live"]) { $1 },

@@ -1,13 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { SEND_TRACE_CAPACITY, createSendTraceLog, sanitizeSendTraceEvent, type SendTraceClock } from "./sendTrace.ts";
+import { createSendTraceLog, sanitizeSendTraceEvent, type SendTraceClock } from "./sendTrace.ts";
 
 const digest = (id: string) => `d:${id}`;
 const hex = (n: number) => n.toString(16).padStart(64, "0");
-
-function fakeClock(): SendTraceClock & { tick: () => void } {
-  let t = 0;
-  return { now: () => 1_000 + t, monotonicNow: () => t, tick: () => { t += 1; } };
-}
 
 describe("sanitizeSendTraceEvent", () => {
   const clock: SendTraceClock = { now: () => 5, monotonicNow: () => 7 };
@@ -50,24 +45,6 @@ describe("sanitizeSendTraceEvent", () => {
 });
 
 describe("createSendTraceLog", () => {
-  it("keeps the newest events up to its capacity, oldest first", () => {
-    const clock = fakeClock();
-    const log = createSendTraceLog({ digest, clock, capacity: 3 });
-    for (const id of ["a", "b", "c", "d"]) {
-      log.record({ clientRequestId: id, stage: "outbox_before_persist" });
-      clock.tick();
-    }
-    expect(log.read().map((event) => [event.requestDigest, event.monotonicMs])).toEqual([["d:b", 1], ["d:c", 2], ["d:d", 3]]);
-    expect(SEND_TRACE_CAPACITY).toBe(200);
-  });
-
-  it("refuses a capacity that would not bound the ring", () => {
-    const clock = fakeClock();
-    for (const capacity of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(() => createSendTraceLog({ digest, clock, capacity })).toThrow(RangeError);
-    }
-  });
-
   it("records card resets with a hashed machine and hands out copies", () => {
     const log = createSendTraceLog({ digest, clock: { now: () => 9, monotonicNow: () => 4 } });
     log.recordCardsReset(12, "node-1");

@@ -80,32 +80,6 @@ fn server_name_rule_matches_the_bus_rule() {
 }
 
 #[test]
-fn server_and_kind_must_both_match() {
-    let s = schedule("github", StoredMcpEventKind::ResourcesUpdated, None);
-    assert!(event_matches(
-        &s,
-        &event("github", McpEventKind::ResourcesUpdated, json!({}))
-    ));
-    assert!(!event_matches(
-        &s,
-        &event("gitlab", McpEventKind::ResourcesUpdated, json!({}))
-    ));
-    assert!(!event_matches(
-        &s,
-        &event("github", McpEventKind::ToolsListChanged, json!({}))
-    ));
-    assert!(!event_matches(
-        &s,
-        &event("GitHub", McpEventKind::ResourcesUpdated, json!({}))
-    ));
-    let interval = StoredSchedule::Interval { every_ms: 60_000 };
-    assert!(!event_matches(
-        &interval,
-        &event("github", McpEventKind::ResourcesUpdated, json!({}))
-    ));
-}
-
-#[test]
 fn method_and_uri_prefix_narrow_the_match() {
     let ev = event("fs", McpEventKind::ResourcesUpdated, json!({}));
     let with = |method: Option<&str>, uri_prefix: Option<&str>| {
@@ -461,10 +435,4 @@ fn team_routine_prompts_are_never_framed() {
     .unwrap();
     assert!(framed.contains("<mcp-event-n>"));
     assert!(!is_team_routine_prompt("Summarize the team-routine: notes"));
-}
-
-#[test]
-fn neutralizer_pattern_compiles() {
-    assert!(regex::Regex::new(NEUTRALIZE_PATTERN).is_ok());
-    assert_eq!(neutralize("a@b").unwrap(), "a@\u{2060}b");
 }

@@ -1,4 +1,3 @@
-// OpenCodex model sync strip and feedback renderer for the Runtimes tab of UpdateEverythingDialog.
 import type { OpenCodexSyncResult } from "../host/fleetUpdateRpc.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";

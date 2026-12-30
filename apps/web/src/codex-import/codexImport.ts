@@ -31,7 +31,6 @@ export interface ImportState {
   readonly olderFailed: boolean;
   readonly picked: ReadonlySet<string>;
   readonly showArchived: boolean;
-  /** Conversations handled so far and asked for, while importing and after. */
   readonly progress: { readonly done: number; readonly total: number };
   readonly totals: ImportTotals;
   /** Stop was asked for and the running batch has not ended yet. */

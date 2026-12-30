@@ -220,75 +220,38 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
         func renameArtifact(machineID: String, artifactID: String, title: String) async throws -> ArtifactDetail {
             lock.withLock { renameCallCount += 1 }
             if let renameGate { await renameGate.enterAndWait() }
-            return lock.withLock {
-                let updated = ArtifactRecord(
-                    artifactId: currentArtifact.artifactId,
-                    title: title,
-                    kind: currentArtifact.kind,
-                    latestVersion: currentArtifact.latestVersion,
-                    latestVersionId: currentArtifact.latestVersionId,
-                    updatedAt: Date(),
-                    createdAt: currentArtifact.createdAt,
-                    starred: currentArtifact.starred,
-                    versionCount: currentArtifact.versionCount,
-                    pinnedCount: currentArtifact.pinnedCount
-                )
-                currentArtifact = updated
-                return ArtifactDetail(artifact: updated, versions: currentVersions)
-            }
+            return lock.withLock { updateMetadataLocked(title: title, starred: currentArtifact.starred) }
         }
 
         func setArtifactStarred(machineID: String, artifactID: String, starred: Bool) async throws -> ArtifactDetail {
             lock.withLock {
                 starCallCount += 1
-                let updated = ArtifactRecord(
-                    artifactId: currentArtifact.artifactId,
-                    title: currentArtifact.title,
-                    kind: currentArtifact.kind,
-                    latestVersion: currentArtifact.latestVersion,
-                    latestVersionId: currentArtifact.latestVersionId,
-                    updatedAt: Date(),
-                    createdAt: currentArtifact.createdAt,
-                    starred: starred,
-                    versionCount: currentArtifact.versionCount,
-                    pinnedCount: currentArtifact.pinnedCount
-                )
-                currentArtifact = updated
-                return ArtifactDetail(artifact: updated, versions: currentVersions)
+                return updateMetadataLocked(title: currentArtifact.title, starred: starred)
             }
+        }
+
+        private func updateMetadataLocked(title: String, starred: Bool) -> ArtifactDetail {
+            let updated = ArtifactRecord(
+                artifactId: currentArtifact.artifactId,
+                title: title,
+                kind: currentArtifact.kind,
+                latestVersion: currentArtifact.latestVersion,
+                latestVersionId: currentArtifact.latestVersionId,
+                updatedAt: Date(),
+                createdAt: currentArtifact.createdAt,
+                starred: starred,
+                versionCount: currentArtifact.versionCount,
+                pinnedCount: currentArtifact.pinnedCount
+            )
+            currentArtifact = updated
+            return ArtifactDetail(artifact: updated, versions: currentVersions)
         }
 
         func deleteArtifact(machineID: String, artifactID: String, expectedVersion: Int) async throws {}
 
         func restoreArtifact(machineID: String, artifactID: String, version: Int, expectedVersion: Int) async throws -> ArtifactWrite {
             lock.withLock {
-                let nextVer = currentArtifact.latestVersion + 1
-                let v = ArtifactVersionRecord(
-                    artifactId: currentArtifact.artifactId,
-                    version: nextVer,
-                    versionId: "ver-\(nextVer)",
-                    contentSha256: "sha-\(nextVer)",
-                    rawBytes: 16,
-                    pinned: false,
-                    change: "Restored v\(version)",
-                    createdAt: Date()
-                )
-                let updated = ArtifactRecord(
-                    artifactId: currentArtifact.artifactId,
-                    title: currentArtifact.title,
-                    kind: currentArtifact.kind,
-                    latestVersion: nextVer,
-                    latestVersionId: v.versionId,
-                    updatedAt: Date(),
-                    createdAt: currentArtifact.createdAt,
-                    starred: currentArtifact.starred,
-                    versionCount: nextVer,
-                    pinnedCount: currentArtifact.pinnedCount
-                )
-                currentArtifact = updated
-                currentVersions.insert(v, at: 0)
-                textByVersion[nextVer] = textByVersion[version] ?? ""
-                return ArtifactWrite(artifact: updated, version: v)
+                appendVersionLocked(text: textByVersion[version] ?? "", rawBytes: 16, change: "Restored v\(version)")
             }
         }
 
@@ -296,37 +259,41 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
             lock.withLock { updateCallCount += 1 }
             if let updateGate { await updateGate.enterAndWait() }
             let result: ArtifactWrite = lock.withLock {
-                let nextVer = currentArtifact.latestVersion + 1
-                let v = ArtifactVersionRecord(
-                    artifactId: currentArtifact.artifactId,
-                    version: nextVer,
-                    versionId: "ver-\(nextVer)",
-                    contentSha256: "sha-\(nextVer)",
-                    rawBytes: text.utf8.count,
-                    pinned: false,
-                    change: "Edited",
-                    createdAt: Date()
-                )
-                let updated = ArtifactRecord(
-                    artifactId: currentArtifact.artifactId,
-                    title: currentArtifact.title,
-                    kind: currentArtifact.kind,
-                    latestVersion: nextVer,
-                    latestVersionId: v.versionId,
-                    updatedAt: Date(),
-                    createdAt: currentArtifact.createdAt,
-                    starred: currentArtifact.starred,
-                    versionCount: nextVer,
-                    pinnedCount: currentArtifact.pinnedCount
-                )
-                currentArtifact = updated
-                currentVersions.insert(v, at: 0)
-                textByVersion[nextVer] = text
-                return ArtifactWrite(artifact: updated, version: v)
+                appendVersionLocked(text: text, rawBytes: text.utf8.count, change: "Edited")
             }
             // Emit host self-echo immediately on write!
             emitLiveChange(artifact: result.artifact)
             return result
+        }
+
+        private func appendVersionLocked(text: String, rawBytes: Int, change: String) -> ArtifactWrite {
+            let nextVer = currentArtifact.latestVersion + 1
+            let v = ArtifactVersionRecord(
+                artifactId: currentArtifact.artifactId,
+                version: nextVer,
+                versionId: "ver-\(nextVer)",
+                contentSha256: "sha-\(nextVer)",
+                rawBytes: rawBytes,
+                pinned: false,
+                change: change,
+                createdAt: Date()
+            )
+            let updated = ArtifactRecord(
+                artifactId: currentArtifact.artifactId,
+                title: currentArtifact.title,
+                kind: currentArtifact.kind,
+                latestVersion: nextVer,
+                latestVersionId: v.versionId,
+                updatedAt: Date(),
+                createdAt: currentArtifact.createdAt,
+                starred: currentArtifact.starred,
+                versionCount: nextVer,
+                pinnedCount: currentArtifact.pinnedCount
+            )
+            currentArtifact = updated
+            currentVersions.insert(v, at: 0)
+            textByVersion[nextVer] = text
+            return ArtifactWrite(artifact: updated, version: v)
         }
 
         func subscribeArtifactChanges(machineID: String) -> AsyncStream<ArtifactChangeEvent> {
@@ -346,12 +313,16 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
 
         func checkoutThreadGitBranch(thread: GoatThreadRef, branchName: String) async throws -> ThreadGitStatusSnapshot {
             if let checkoutBranchResult { return checkoutBranchResult }
-            return ThreadGitStatusSnapshot(
+            return Self.status(branchName: branchName, hasUpstream: false)
+        }
+
+        static func status(branchName: String?, hasUpstream: Bool) -> ThreadGitStatusSnapshot {
+            ThreadGitStatusSnapshot(
                 isRepo: true,
                 refName: branchName,
                 isDefaultRef: branchName == "main",
                 hasPrimaryRemote: true,
-                hasUpstream: false,
+                hasUpstream: hasUpstream,
                 hasWorkingTreeChanges: false,
                 workingTreeFiles: [],
                 aheadCount: 0,
@@ -402,9 +373,7 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
         }
     }
 
-    private func makeConnectedLiveHub(
-        scopes: [String] = ["orchestration:read", "orchestration:operate", "settings:write"]
-    ) async throws -> (LiveGoatCoreClient, FakeNativeClientBridge) {
+    private func connectBeforeHello() async throws -> (LiveGoatCoreClient, FakeNativeClientBridge, String) {
         let fake = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
         store.savePairedMachines([
@@ -433,6 +402,13 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
             hasMore: false
         ))
         await client.waitForDrainIdle()
+        return (client, fake, hubSocket)
+    }
+
+    private func makeConnectedLiveHub(
+        scopes: [String] = ["orchestration:read", "orchestration:operate", "settings:write"]
+    ) async throws -> (LiveGoatCoreClient, FakeNativeClientBridge) {
+        let (client, fake, hubSocket) = try await connectBeforeHello()
         fake.emitInboundFrame(
             environmentID: Self.hubEnvID,
             socketID: hubSocket,
@@ -746,28 +722,7 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
     func testS1P22CheckoutBranchUpdatesBranchesCurrentFlagAndWorktreePath() async {
         let client = GitBranchOpsMockClient()
         let thread = GoatThreadRef(environmentId: "studio", threadId: "thr-git-b20")
-        let initialStatus = ThreadGitStatusSnapshot(
-            isRepo: true,
-            refName: "main",
-            isDefaultRef: true,
-            hasPrimaryRemote: true,
-            hasUpstream: true,
-            hasWorkingTreeChanges: false,
-            workingTreeFiles: [],
-            aheadCount: 0,
-            behindCount: 0,
-            pr: nil,
-            sourceControlProviderKind: .github,
-            worktreePath: "/work/repo",
-            capabilities: ThreadGitCapabilities(
-                canWriteSourceControl: true,
-                canChangeThreadBranch: true,
-                canManageBranchRefs: true,
-                canCreateWorktree: true,
-                gitPullSupported: true,
-                gitTextGenerationAvailable: true
-            )
-        )
+        let initialStatus = GitBranchOpsMockClient.status(branchName: "main", hasUpstream: true)
         let mainBranch = ThreadGitBranchEntry(name: "main", current: true, isDefault: true, isRemote: false, worktreePath: "/work/repo")
         let featBranch = ThreadGitBranchEntry(name: "feature/b20", current: false, isDefault: false, isRemote: false, worktreePath: nil)
         let feedback = ThreadGitActionFeedbackStore(successAutoDismissDuration: .zero)
@@ -1020,34 +975,7 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
     // MARK: - 9. C-Gate R1 Regressions (P1 #1 Delayed phone_hello, P1 #2 Out-of-order PR viewed, P1 #3 PinBusy wedge)
 
     func testCGateR1P1DelayedPhoneHelloDoesNotPoisonNotesCapabilityAsReadOnly() async throws {
-        let fake = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        store.savePairedMachines([
-            PersistedPairedMachineRecord(
-                environmentID: Self.hubEnvID,
-                nodeID: Self.hubNodeID,
-                displayName: "jun's MacBook Pro",
-                remoteNoisePubB64: Self.samplePub,
-                relays: ["wss://relay.goat.si"],
-                direct: [],
-                hostAddress: "wss://relay.goat.si",
-                routeKindRaw: ConnectionRouteKind.penRelay.rawValue
-            ),
-        ])
-        let client = LiveGoatCoreClient(
-            bridge: fake,
-            identity: .preview,
-            machineStore: store,
-            enableNetworkMonitor: false
-        )
-        _ = try await client.loadWorkspaceSnapshot()
-        let hubSocket = fake.openedSockets.first(where: { $0.nodeID == Self.hubNodeID })?.socketID
-            ?? "sock-\(Self.hubEnvID)"
-        fake.triggerWake(with: NativeChangeBatch(
-            changes: [.socketStateChanged(environmentID: Self.hubEnvID, socketID: hubSocket, state: "connected", detail: nil)],
-            hasMore: false
-        ))
-        await client.waitForDrainIdle()
+        let (client, fake, hubSocket) = try await connectBeforeHello()
         // Notice: `phone_hello` has NOT arrived yet!
         fake.rpcResponder = { method, _ in
             if method == "notes.list" {
@@ -1198,13 +1126,7 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
         // 1. Detached HEAD in Korean locale must default `worktreeBaseBranch` to "main", never "분리된 HEAD".
         let client = GitBranchOpsMockClient()
         let thread = GoatThreadRef(environmentId: "studio", threadId: "thr-ko-detached")
-        let detachedStatus = ThreadGitStatusSnapshot(
-            isRepo: true, refName: nil, isDefaultRef: false, hasPrimaryRemote: true,
-            hasUpstream: false, hasWorkingTreeChanges: false, workingTreeFiles: [],
-            aheadCount: 0, behindCount: 0, pr: nil, sourceControlProviderKind: .github,
-            worktreePath: "/work/repo",
-            capabilities: ThreadGitCapabilities(canWriteSourceControl: true, canChangeThreadBranch: true, canManageBranchRefs: true, canCreateWorktree: true, gitPullSupported: true, gitTextGenerationAvailable: true)
-        )
+        let detachedStatus = GitBranchOpsMockClient.status(branchName: nil, hasUpstream: false)
         let branchesVM = GitBranchesViewModel(thread: thread, client: client, initialStatus: detachedStatus)
         XCTAssertEqual(branchesVM.currentBranchLabel, "분리된 HEAD")
         XCTAssertEqual(branchesVM.worktreeBaseBranch, "main", "C-Gate R2 P1 #1: worktreeBaseBranch must never inherit localized Detached HEAD label")

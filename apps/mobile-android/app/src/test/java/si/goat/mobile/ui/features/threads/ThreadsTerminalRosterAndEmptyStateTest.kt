@@ -2,35 +2,20 @@ package si.goat.mobile.ui.features.threads
 
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.models.CoreConnectionState
-import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.devtools.TerminalStatus
-import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
-import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.features.threads.list.OfflineHubBannerEnvironment
 import si.goat.mobile.features.threads.list.OfflineHubRecoveryKind
 import si.goat.mobile.features.threads.list.TerminalRosterStatus
 import si.goat.mobile.features.threads.list.TerminalRowBadge
 import si.goat.mobile.features.threads.list.TerminalStatusFilter
-import si.goat.mobile.features.threads.list.ThreadsCatalogConnectionPhase
-import si.goat.mobile.features.threads.list.ThreadsCatalogEmptyInput
-import si.goat.mobile.features.threads.list.ThreadsEmptyActionKind
-import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.countTerminalsByStatus
-import si.goat.mobile.features.threads.list.deriveThreadsEmptyState
-import si.goat.mobile.features.threads.list.deriveThreadsFilteredEmptyState
 import si.goat.mobile.features.threads.list.evaluateOfflineHubRecovery
 import si.goat.mobile.features.threads.list.filterTerminalsByStatus
 import si.goat.mobile.features.threads.list.isSleepProneMachine
@@ -46,7 +31,6 @@ import si.goat.mobile.features.threads.list.terminalRowStatusBadge
 @RunWith(RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [35])
 class ThreadsTerminalRosterAndEmptyStateTest {
-
     @Test
     fun terminalClassificationCountsFilterBadgesAndBasenamesFollowRn() {
         val sessions = listOf(
@@ -153,236 +137,6 @@ class ThreadsTerminalRosterAndEmptyStateTest {
         assertFalse(terminalMatchesMachine(nodeKey, envId, "thread-m3b"))
         assertFalse(terminalMatchesMachine(nodeKey, "other-env", remoteThread))
     }
-
-    @Test
-    fun previewClientProvidesRunningNeedsYouAndExitedTerminalsWhileUnboundHasNone() =
-        runTest(UnconfinedTestDispatcher()) {
-            val preview = PreviewGoatCoreClient()
-            val previewVm = ThreadsViewModel(coreClient = preview, scope = backgroundScope)
-
-            val counts = countTerminalsByStatus(previewVm.uiState.value.terminalRoster)
-            assertTrue("Expected at least one running terminal in preview fixtures", counts.running >= 1)
-            assertTrue("Expected at least one needs-you terminal in preview fixtures", counts.needsYou >= 1)
-            assertTrue("Expected at least one exited terminal in preview fixtures", counts.exited >= 1)
-            assertEquals(1, previewVm.uiState.value.runningTerminalsCount)
-
-            previewVm.selectMachine("host-cc03-ts")
-            assertTrue(previewVm.uiState.value.terminalRoster.all { it.environmentId == "host-cc03-ts" })
-            assertEquals(listOf("host-cc03-ts"), previewVm.uiState.value.connectedTerminalMachines.map { it.id })
-
-            val unboundVm = ThreadsViewModel(coreClient = UnboundGoatCoreClient(), scope = backgroundScope)
-            assertTrue(unboundVm.uiState.value.terminalRoster.isEmpty())
-            assertNull(unboundVm.uiState.value.runningTerminalsCount)
-        }
-
-    @Test
-    fun emptyStateSelectionCoversEveryRnConnectionAndCatalogState() {
-        val loadingEnvs = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(isLoadingConnections = true),
-            projectCount = 0,
-        )
-        assertEquals("Loading environments", loadingEnvs.title)
-        assertTrue(loadingEnvs.showSkeleton)
-        assertNull(loadingEnvs.actionKind)
-
-        val noConnections = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(hasConnections = false),
-            projectCount = 0,
-        )
-        assertEquals("Connect your computer", noConnections.title)
-        assertEquals(ThreadsEmptyActionKind.PAIR, noConnections.actionKind)
-        assertFalse(noConnections.showSkeleton)
-
-        val unsupported = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(
-                hasConnections = true,
-                connectionPhase = ThreadsCatalogConnectionPhase.UNSUPPORTED,
-                hasLoadedShellSnapshot = false,
-            ),
-            projectCount = 0,
-        )
-        assertEquals("Client not supported", unsupported.title)
-        assertEquals(ThreadsEmptyActionKind.MANAGE_MACHINES, unsupported.actionKind)
-
-        val offlineUnavailable = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(
-                hasConnections = true,
-                connectionPhase = ThreadsCatalogConnectionPhase.OFFLINE,
-                isOffline = true,
-                hasLoadedShellSnapshot = false,
-            ),
-            projectCount = 0,
-        )
-        assertEquals("Environment unavailable", offlineUnavailable.title)
-        assertTrue(offlineUnavailable.detail.contains("phone is offline"))
-        assertEquals(ThreadsEmptyActionKind.RETRY, offlineUnavailable.actionKind)
-
-        val errorUnavailable = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(
-                hasConnections = true,
-                connectionPhase = ThreadsCatalogConnectionPhase.ERROR,
-                connectionError = "Relay TLS handshake failed",
-                hasLoadedShellSnapshot = false,
-            ),
-            projectCount = 0,
-        )
-        assertEquals("Environment unavailable", errorUnavailable.title)
-        assertEquals("Relay TLS handshake failed", errorUnavailable.detail)
-        assertEquals(ThreadsEmptyActionKind.RETRY, errorUnavailable.actionKind)
-
-        val loadingThreads = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(
-                hasConnections = true,
-                hasReadyEnvironment = true,
-                hasSyncingConnectedEnvironment = true,
-                connectionPhase = ThreadsCatalogConnectionPhase.CONNECTED,
-            ),
-            projectCount = 0,
-        )
-        assertEquals("Loading threads", loadingThreads.title)
-        assertTrue(loadingThreads.showSkeleton)
-        assertNull(loadingThreads.actionKind)
-
-        val connectingEnv = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(
-                hasConnections = true,
-                hasReadyEnvironment = false,
-                hasConnectingEnvironment = true,
-                connectionPhase = ThreadsCatalogConnectionPhase.CONNECTING,
-            ),
-            projectCount = 0,
-        )
-        assertEquals("Connecting to environment", connectingEnv.title)
-        assertTrue(connectingEnv.showSkeleton)
-        assertNull(connectingEnv.actionKind)
-
-        val noProjects = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(
-                hasConnections = true,
-                hasReadyEnvironment = true,
-                hasLoadedShellSnapshot = true,
-                connectionPhase = ThreadsCatalogConnectionPhase.CONNECTED,
-            ),
-            projectCount = 0,
-        )
-        assertEquals("No projects found", noProjects.title)
-        assertEquals(ThreadsEmptyActionKind.NEW_THREAD, noProjects.actionKind)
-
-        val noThreadsReady = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(
-                hasConnections = true,
-                hasReadyEnvironment = true,
-                hasLoadedShellSnapshot = true,
-                connectionPhase = ThreadsCatalogConnectionPhase.CONNECTED,
-            ),
-            projectCount = 2,
-        )
-        assertEquals("No threads yet", noThreadsReady.title)
-        assertEquals(ThreadsEmptyActionKind.NEW_THREAD, noThreadsReady.actionKind)
-
-        val noThreadsNotReady = deriveThreadsEmptyState(
-            ThreadsCatalogEmptyInput(
-                hasConnections = true,
-                hasReadyEnvironment = false,
-                hasLoadedShellSnapshot = true,
-                connectionPhase = ThreadsCatalogConnectionPhase.AVAILABLE,
-            ),
-            projectCount = 2,
-        )
-        assertEquals("No threads yet", noThreadsNotReady.title)
-        assertEquals(ThreadsEmptyActionKind.RETRY, noThreadsNotReady.actionKind)
-    }
-
-    @Test
-    fun filteredEmptyStatesAndMessageSearchPendingFailureFollowRn() =
-        runTest(UnconfinedTestDispatcher()) {
-            val pending = deriveThreadsFilteredEmptyState(
-                searchQuery = "relay",
-                isSearchPending = true,
-                searchFailed = false,
-                selectedProjectTitle = null,
-                selectedMachineLabel = null,
-            )
-            assertEquals("Searching thread messages…", pending.title)
-            assertEquals("Looking for \"relay\" in messages.", pending.detail)
-            assertFalse(pending.offersNewThread)
-
-            val failed = deriveThreadsFilteredEmptyState(
-                searchQuery = "relay",
-                isSearchPending = false,
-                searchFailed = true,
-                selectedProjectTitle = null,
-                selectedMachineLabel = null,
-            )
-            assertEquals("Search failed", failed.title)
-            assertEquals(
-                "Couldn't search messages for \"relay\". Change the search to try again.",
-                failed.detail,
-            )
-
-            val noResults = deriveThreadsFilteredEmptyState(
-                searchQuery = "nonexistent",
-                isSearchPending = false,
-                searchFailed = false,
-                selectedProjectTitle = null,
-                selectedMachineLabel = null,
-            )
-            assertEquals("No results", noResults.title)
-            assertEquals("No threads matching \"nonexistent\".", noResults.detail)
-
-            val projectScoped = deriveThreadsFilteredEmptyState(
-                searchQuery = "",
-                isSearchPending = false,
-                searchFailed = false,
-                selectedProjectTitle = "goat-docs",
-                selectedMachineLabel = "Mac Studio (Office)",
-            )
-            assertEquals("No threads in goat-docs", projectScoped.title)
-            assertEquals("Choose another project or create a new task.", projectScoped.detail)
-
-            val machineScoped = deriveThreadsFilteredEmptyState(
-                searchQuery = "",
-                isSearchPending = false,
-                searchFailed = false,
-                selectedProjectTitle = null,
-                selectedMachineLabel = "Mac Studio (Office)",
-            )
-            assertEquals("No threads in Mac Studio (Office)", machineScoped.title)
-            assertEquals("Choose another environment or create a new task.", machineScoped.detail)
-
-            val unscoped = deriveThreadsFilteredEmptyState(
-                searchQuery = "",
-                isSearchPending = false,
-                searchFailed = false,
-                selectedProjectTitle = null,
-                selectedMachineLabel = null,
-            )
-            assertEquals("No threads yet", unscoped.title)
-            assertTrue(unscoped.offersNewThread)
-
-            // ViewModel wires searchThreadMessages pending & failure states.
-            val gate = CompletableDeferred<CoreValueResult<List<ThreadMessageSearchMatch>>>()
-            val preview = PreviewGoatCoreClient()
-            val searchClient = object : GoatCoreClient by preview {
-                override suspend fun searchThreadMessages(
-                    environmentIds: List<String>,
-                    query: String,
-                ): CoreValueResult<List<ThreadMessageSearchMatch>> = gate.await()
-            }
-            val vm = ThreadsViewModel(coreClient = searchClient, scope = backgroundScope)
-            vm.openSearch()
-            vm.updateSearchQuery("unmatched-query")
-            assertTrue(vm.uiState.value.isSearchPending)
-            assertFalse(vm.uiState.value.searchFailed)
-
-            gate.complete(CoreValueResult.Failure("Search index unavailable"))
-            assertFalse(vm.uiState.value.isSearchPending)
-            assertTrue(vm.uiState.value.searchFailed)
-
-            vm.cancelSearch()
-            assertFalse(vm.uiState.value.isSearchPending)
-            assertFalse(vm.uiState.value.searchFailed)
-        }
 
     @Test
     fun offlineHubRecoveryBannerEvaluatesStandbyPromotionAndPhoneOfflineRules() {

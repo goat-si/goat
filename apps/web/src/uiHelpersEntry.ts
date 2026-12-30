@@ -1,4 +1,3 @@
-// uiHelpersEntry.ts: the lifted DOM helpers GOAT 2 code may import (uiHelpersEntry.types.ts), re-exported unchanged.
 import { dispatchPreviewAction as dispatchPreviewActionImpl } from "./components/preview/previewActionBus.ts";
 import { observeResize as observeResizeImpl } from "./lib/observeResize.ts";
 import { browserTabOf as browserTabOfImpl, isBrowserSurfaceFocused as isBrowserSurfaceFocusedImpl } from "./lib/previewFocus.ts";

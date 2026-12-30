@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    ApprovalDecision, ClientFrame, LogEvent, ModelSelection, RequestOutcome, RuntimeMode,
+    ApprovalDecision, ClientFrame, LogEvent, ModelSelection, RequestOutcome, RuntimeMode, ThreadId,
     ThreadKind, TurnItemBody,
 };
 use goat2_host::api::WsHost;
@@ -31,6 +31,36 @@ fn private_tempdir() -> tempfile::TempDir {
             .expect("chmod 0700 tempdir");
     }
     dir
+}
+
+fn active_engine() -> FakeEngine {
+    FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    })
+}
+
+fn plan_capable_engine() -> FakeEngine {
+    let engine = active_engine();
+    engine.set_supports_plan_mode(true);
+    engine.set_probe(Ok(serde_json::from_value(json!({
+        "installed": true, "version": "1.0.0", "status": "ready",
+        "auth": {"status": "authenticated", "type": "chatgpt"},
+        "models": [], "checkedAt": "2026-11-29T00:00:00Z"
+    }))
+    .unwrap()));
+    engine
+}
+
+async fn wait_for_providers(
+    host: &goat2_host::core::Host,
+) -> tokio::sync::watch::Receiver<goat2_host::providers::ProviderList> {
+    let mut prov_rx = host.watch_providers();
+    tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
+        .await
+        .expect("providers snapshot timeout")
+        .expect("providers watch");
+    prov_rx
 }
 
 async fn start_test_host(dir: &Path, engine: FakeEngine) -> goat2_host::server::Running {
@@ -64,17 +94,108 @@ async fn start_test_host(dir: &Path, engine: FakeEngine) -> goat2_host::server::
     }
 }
 
-async fn mcp_post(client: &reqwest::Client, url: &str, token: &str, body: Value) -> Value {
-    let resp = client
-        .post(url)
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Accept", "application/json, text/event-stream")
-        .json(&body)
-        .send()
+struct CodeMcp<'a> {
+    client: &'a reqwest::Client,
+    url: &'a str,
+    token: &'a str,
+}
+
+impl<'a> CodeMcp<'a> {
+    fn new(client: &'a reqwest::Client, url: &'a str, token: &'a str) -> Self {
+        Self { client, url, token }
+    }
+
+    async fn list(&self) -> Value {
+        self.post(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+            .await
+    }
+
+    async fn tool(&self, id: u64, name: &str, arguments: Value) -> Value {
+        self.post(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        }))
         .await
-        .expect("POST /mcp");
-    assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    resp.json::<Value>().await.expect("parse MCP JSON")
+    }
+
+    async fn envelope(&self, id: u64, name: &str, arguments: Value) -> Value {
+        let resp = self.tool(id, name, arguments).await;
+        let text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("MCP content text");
+        parse_mcp_json(text).expect("parse surface envelope")
+    }
+
+    async fn post(&self, body: Value) -> Value {
+        let resp = self
+            .client
+            .post(self.url)
+            .header("Authorization", format!("Bearer {}", self.token))
+            .header("Accept", "application/json, text/event-stream")
+            .json(&body)
+            .send()
+            .await
+            .expect("POST /mcp");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        resp.json::<Value>().await.expect("parse MCP JSON")
+    }
+}
+
+fn codex_thread(
+    req_id: &str,
+    client_request_id: &str,
+    title: &str,
+    text: &str,
+    runtime_mode: RuntimeMode,
+    interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
+) -> ClientFrame {
+    ClientFrame::StartThread {
+        additional_workspace_roots: None,
+        context_records: None,
+        interaction_mode,
+        attachments: None,
+        machine: None,
+        req_id: req_id.into(),
+        client_request_id: client_request_id.into(),
+        kind: ThreadKind::User,
+        title: Some(title.into()),
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        model_selection: Some(ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-6.1-terra".into(),
+            options: None,
+        }),
+        runtime_mode: Some(runtime_mode),
+        cwd: Some("/tmp".into()),
+        text: Some(text.into()),
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    }
+}
+
+fn resolve(
+    thread_id: &ThreadId,
+    request_id: &str,
+    outcome: RequestOutcome,
+    req_id: &str,
+    client_request_id: &str,
+) -> ClientFrame {
+    ClientFrame::ResolveRequest {
+        machine: None,
+        req_id: req_id.into(),
+        client_request_id: client_request_id.into(),
+        thread_id: thread_id.clone(),
+        request_id: goat2_contracts::RequestId::new(request_id),
+        outcome,
+        option_id: None,
+        text: None,
+        answers: None,
+    }
 }
 
 async fn run_goat2(args: &[&str]) -> (i32, String, String) {
@@ -96,105 +217,19 @@ async fn code_mode_end_to_end_approval_ephemeral_script_purge_resume_and_cli() {
     let dir = private_tempdir();
     let data_dir = dir.path().to_str().expect("utf-8 tempdir");
 
-    let engine = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let engine = active_engine();
     let running = start_test_host(dir.path(), engine.clone()).await;
 
-    // Wait for providers snapshot to populate.
-    let mut prov_rx = running.host.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
-        .await
-        .expect("providers snapshot timeout")
-        .expect("providers watch");
+    let _providers = wait_for_providers(&running.host).await;
 
-    // Start a person thread on `codex` with RuntimeMode::Auto (non-full-access) so
-    // `provider.update` opens an inline approval card.
-    let thread_id = running
-        .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r1".into(),
-            client_request_id: "start-cm-e2e".into(),
-            kind: ThreadKind::User,
-            title: Some("Code Mode E2E".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::Auto),
-            cwd: Some("/tmp".into()),
-            text: Some("Run code mode".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .expect("start thread")
-        .thread_id
-        .expect("thread_id");
-
-    // Wait for the fake engine to receive the thread's MCP bearer token.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mcp_token = loop {
-        let calls = engine.calls();
-        let started_turn = calls
-            .iter()
-            .any(|c| matches!(c, FakeCall::Turn { thread_id: tid, .. } if tid == &thread_id));
-        if started_turn
-            && let Some(tok) = calls.into_iter().rev().find_map(|c| match c {
-                FakeCall::Start {
-                    thread_id: tid,
-                    mcp_token,
-                    ..
-                } if tid == thread_id => Some(mcp_token),
-                _ => None,
-            })
-        {
-            break tok;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "engine never received mcp_token + active turn"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    };
-
-    // Emit Layer 1 `NativeCodeModeDetected { has_native_code_mode: false }` from the engine so
-    // `actor.rs` wires it into `CodeModeProbeStore` and exposes `goat_run` on this session!
-    assert!(
-        engine.emit(
-            &thread_id,
-            EngineEvent::NativeCodeModeDetected {
-                has_native_code_mode: false,
-                source: "codex_config_read".into(),
-            }
-        ),
-        "expected active fake engine session to accept NativeCodeModeDetected"
-    );
+    let (thread_id, mcp_token) =
+        start_code_mode_thread(&running, &engine, "start-cm-e2e", "Code Mode E2E").await;
 
     let client = reqwest::Client::new();
-    let mcp_url = &running.ready.mcp_url;
+    let mcp = CodeMcp::new(&client, &running.ready.mcp_url, &mcp_token);
 
-    // 1. Wait briefly for actor to ingest the Layer 1 probe event, then verify `tools/list`
-    //    exposes `goat_run`.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let listed = mcp_post(
-        &client,
-        mcp_url,
-        &mcp_token,
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-    )
-    .await;
+    wait_for_probe_event().await;
+    let listed = mcp.list().await;
     let tool_names: Vec<&str> = listed["result"]["tools"]
         .as_array()
         .unwrap()
@@ -206,8 +241,6 @@ async fn code_mode_end_to_end_approval_ephemeral_script_purge_resume_and_cli() {
         "expected goat_run in tools/list after Layer 1 probe, got {tool_names:?}"
     );
 
-    // 2. Run a `goat_run` cell with a secret canary on line 1, read step 0, and write step 1
-    //    (`provider.update`) which triggers `control::gate` `NeedsHuman`.
     let secret_canary = "sk-canary9876543210abcdef9876543210";
     let script = format!(
         "// token: {secret_canary}\n\
@@ -216,27 +249,7 @@ const u = await goat.call(\"provider.update\", {{ instanceId: \"codex\", codeMod
 return {{ providers: p.providers.length, updated: u }};"
     );
 
-    let first_resp = mcp_post(
-        &client,
-        mcp_url,
-        &mcp_token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "goat_run",
-                "arguments": {
-                    "code": script
-                }
-            }
-        }),
-    )
-    .await;
-    let first_text = first_resp["result"]["content"][0]["text"]
-        .as_str()
-        .expect("MCP content text");
-    let first_body: Value = parse_mcp_json(first_text).expect("parse surface envelope");
+    let first_body = mcp.envelope(2, "goat_run", json!({ "code": script })).await;
     assert_eq!(first_body["status"], "needs_human", "{first_body}");
     let request_id = first_body["handoff"]["handoffId"]
         .as_str()
@@ -254,11 +267,6 @@ return {{ providers: p.providers.length, updated: u }};"
     );
     assert_eq!(first_body["cellAbort"]["blockedCall"]["stepIndex"], 1);
 
-    // 3. Inspect `goat.jsonl` lines for this thread:
-    //    - `RequestOpened` carries `code_cell_approval` with `script_blob_id`
-    //    - Approval options are strictly 1-call only (`Accept` / `Decline`, NO `AcceptForSession`)
-    //    - Neither the raw script nor `secret_canary` appears anywhere in `goat.jsonl`!
-    //    - `TurnItemBody::ScreenCell` stays strictly source-free!
     let lines = running.host.store().read_after(&thread_id, 0).unwrap();
     let full_log_json = serde_json::to_string(&lines).unwrap();
     assert!(
@@ -292,7 +300,6 @@ return {{ providers: p.providers.length, updated: u }};"
         .expect("scriptBlobId present")
         .to_owned();
 
-    // Check 1-call-only options (NO AcceptForSession).
     if let Some(item) = &opened.item
         && let TurnItemBody::ApprovalRequest {
             options: Some(opts),
@@ -316,8 +323,6 @@ return {{ providers: p.providers.length, updated: u }};"
         panic!("expected ApprovalRequest TurnItem on RequestOpened");
     }
 
-    // 4. Ephemeral script HTTP endpoint requires auth, serves redacted line-preserving script,
-    //    and purges immediately to 404 on ResolveRequest!
     let script_url = format!(
         "http://127.0.0.1:{}/api/threads/{}/code-cell-scripts/{}",
         running.ready.port, thread_id, blob_id
@@ -341,20 +346,15 @@ return {{ providers: p.providers.length, updated: u }};"
         "redacted script must preserve exact line count"
     );
 
-    // Resolve approval (`Accept`) -> ephemeral script blob is purged immediately!
     running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "resolve-1".into(),
-            client_request_id: "resolve-cm-1".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(request_id),
-            outcome: RequestOutcome::Accept,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &request_id,
+            RequestOutcome::Accept,
+            "resolve-1",
+            "resolve-cm-1",
+        ))
         .await
         .expect("resolve approval");
 
@@ -370,26 +370,16 @@ return {{ providers: p.providers.length, updated: u }};"
         "ephemeral script blob must return 404 immediately after ResolveRequest"
     );
 
-    // 5. Resume `goat_run` with the exact same `lineageId` -> step 0 replays from journal,
-    //    step 1 (`provider.update`) executes cleanly and sets claude's `codeMode` to `"off"`.
-    let resume_resp = mcp_post(
-        &client,
-        mcp_url,
-        &mcp_token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "goat_run",
-                "arguments": {
-                    "code": script,
-                    "lineageId": lineage_id
-                }
-            }
-        }),
-    )
-    .await;
+    let resume_resp = mcp
+        .tool(
+            3,
+            "goat_run",
+            json!({
+                "code": script,
+                "lineageId": lineage_id
+            }),
+        )
+        .await;
     let resume_text = resume_resp["result"]["content"][0]["text"]
         .as_str()
         .expect("resume content text");
@@ -401,7 +391,6 @@ return {{ providers: p.providers.length, updated: u }};"
         "{resume_body}"
     );
 
-    // Verify ServerProviderEntry reflects `codeMode: "off"` for codex.
     let providers_now = running.host.current_providers().expect("providers");
     let codex_entry = providers_now
         .iter()
@@ -413,7 +402,6 @@ return {{ providers: p.providers.length, updated: u }};"
     );
     assert_eq!(codex_entry.code_mode_note, None);
 
-    // 6. Test `goat2 provider update` CLI end-to-end against the running host!
     let (code, stdout, stderr) = run_goat2(&[
         "provider",
         "update",
@@ -447,75 +435,49 @@ return {{ providers: p.providers.length, updated: u }};"
     running.shutdown().await;
 }
 
-/// Helper: start a person thread on `codex` (`RuntimeMode::Auto`), emit Layer 1
-/// `NativeCodeModeDetected { has_native_code_mode: false }`, and return `(thread_id, mcp_token)`.
+async fn start_regression_thread(
+    running: &goat2_host::server::Running,
+    engine: &FakeEngine,
+    key: &str,
+) -> (ThreadId, String) {
+    let _providers = wait_for_providers(&running.host).await;
+    let started = start_code_mode_thread(running, engine, key, "Code Mode Regression").await;
+    wait_for_probe_event().await;
+    started
+}
+
+async fn wait_for_probe_event() {
+    // discipline-allow: test-fixed-sleep preserve the in-process actor's probe delay after FakeEngine emits the event
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
 async fn start_code_mode_thread(
     running: &goat2_host::server::Running,
     engine: &FakeEngine,
     client_req_id: &str,
-) -> (goat2_contracts::ThreadId, String) {
-    let mut prov_rx = running.host.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
-        .await
-        .expect("providers snapshot timeout")
-        .expect("providers watch");
-
+    title: &str,
+) -> (ThreadId, String) {
     let thread_id = running
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r1".into(),
-            client_request_id: client_req_id.into(),
-            kind: ThreadKind::User,
-            title: Some("Code Mode Regression".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::Auto),
-            cwd: Some("/tmp".into()),
-            text: Some("Run code mode".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(codex_thread(
+            "r1",
+            client_req_id,
+            title,
+            "Run code mode",
+            RuntimeMode::Auto,
+            None,
+        ))
         .await
         .expect("start thread")
         .thread_id
         .expect("thread_id");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mcp_token = loop {
-        let calls = engine.calls();
-        let started_turn = calls
-            .iter()
-            .any(|c| matches!(c, FakeCall::Turn { thread_id: tid, .. } if tid == &thread_id));
-        if started_turn
-            && let Some(tok) = calls.into_iter().rev().find_map(|c| match c {
-                FakeCall::Start {
-                    thread_id: tid,
-                    mcp_token,
-                    ..
-                } if tid == thread_id => Some(mcp_token),
-                _ => None,
-            })
-        {
-            break tok;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "engine never received mcp_token + active turn"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    };
+    let mcp_token = wait_for_turn(
+        engine,
+        &thread_id,
+        "engine never received mcp_token + active turn",
+    )
+    .await;
 
     assert!(
         engine.emit(
@@ -527,7 +489,6 @@ async fn start_code_mode_thread(
         ),
         "expected active fake engine session to accept NativeCodeModeDetected"
     );
-    tokio::time::sleep(Duration::from_millis(50)).await;
     (thread_id, mcp_token)
 }
 
@@ -535,84 +496,47 @@ async fn start_code_mode_thread(
 async fn p1_1_approval_in_code_cell_is_strictly_single_call_scoped() {
     let _helper = goat2_host::screen::test_support::ensure_helper();
     let dir = private_tempdir();
-    let engine = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let engine = active_engine();
     let running = start_test_host(dir.path(), engine.clone()).await;
-    let (thread_id, mcp_token) = start_code_mode_thread(&running, &engine, "start-p1-1").await;
+    let (thread_id, mcp_token) = start_regression_thread(&running, &engine, "start-p1-1").await;
 
     let client = reqwest::Client::new();
-    let mcp_url = &running.ready.mcp_url;
+    let mcp = CodeMcp::new(&client, &running.ready.mcp_url, &mcp_token);
 
-    // Script performs TWO `settings.write`-category writes in the SAME run:
-    // - step 0: `provider.update` with `{ instanceId: "codex", enabled: true }`
-    // - step 1: `environment.settings_update` with `{ memoryEnabled: true }`
-    // Approving step 0 MUST ONLY authorize step 0 (`provider.update` with those exact args) —
-    // step 1 MUST open a fresh approval request (`NeedsHuman`) with a distinct handoffId!
     let script = r#"
 const a = await goat.call("provider.update", { instanceId: "codex", enabled: true });
 const b = await goat.call("environment.settings_update", { patch: { autoResumeLimitedThreads: true } });
 return { a, b };
 "#;
 
-    let call1 = mcp_post(
-        &client,
-        mcp_url,
-        &mcp_token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": "goat_run", "arguments": { "code": script } }
-        }),
-    )
-    .await;
-    let body1: Value =
-        parse_mcp_json(call1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let call1 = mcp.tool(1, "goat_run", json!({ "code": script })).await;
+    let body1: Value = tool_body(&call1);
     assert_eq!(body1["status"], "needs_human", "{body1}");
     let req_step0 = body1["handoff"]["handoffId"].as_str().unwrap().to_owned();
     let lineage_id = body1["cellAbort"]["lineageId"].as_str().unwrap().to_owned();
     assert_eq!(body1["cellAbort"]["blockedCall"]["stepIndex"], 0);
     assert_eq!(body1["cellAbort"]["blockedCall"]["path"], "provider.update");
 
-    // Approve step 0 (`Accept`).
     running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-1".into(),
-            client_request_id: "resolve-p1-1-step0".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(req_step0.clone()),
-            outcome: RequestOutcome::Accept,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &req_step0,
+            RequestOutcome::Accept,
+            "res-1",
+            "resolve-p1-1-step0",
+        ))
         .await
         .expect("approve step 0");
 
-    // Resume with the same lineageId in the SAME run: step 0 MUST succeed, and step 1
-    // (`environment.settings_update`) MUST NOT inherit `settings.write` approval — it MUST return
-    // a fresh `NeedsHuman` with a DIFFERENT handoffId!
-    let call2 = mcp_post(
-        &client,
-        mcp_url,
-        &mcp_token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "goat_run",
-                "arguments": { "code": script, "lineageId": lineage_id }
-            }
-        }),
-    )
-    .await;
-    let body2: Value =
-        parse_mcp_json(call2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let call2 = mcp
+        .tool(
+            2,
+            "goat_run",
+            json!({ "code": script, "lineageId": lineage_id }),
+        )
+        .await;
+    let body2: Value = tool_body(&call2);
     assert_eq!(
         body2["status"], "needs_human",
         "step 1 in the SAME run must NOT bypass approval after step 0 was approved: {body2}"
@@ -629,31 +553,10 @@ return { a, b };
         "environment.settings_update"
     );
 
-    // Also verify a fresh cell calling `provider.update` with DIFFERENT args in the SAME run
-    // STILL requires a fresh approval!
-    let diff_args_call = mcp_post(
-        &client,
-        mcp_url,
-        &mcp_token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "goat_run",
-                "arguments": {
-                    "code": "return await goat.call(\"provider.update\", { instanceId: \"codex\", enabled: false });"
-                }
-            }
-        }),
-    )
-    .await;
-    let diff_body: Value = parse_mcp_json(
-        diff_args_call["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
+    let diff_args_call = mcp.tool(3, "goat_run", json!({
+        "code": "return await goat.call(\"provider.update\", { instanceId: \"codex\", enabled: false });"
+    })).await;
+    let diff_body: Value = tool_body(&diff_args_call);
     assert_eq!(
         diff_body["status"], "needs_human",
         "provider.update with different args in the SAME run MUST open a fresh approval: {diff_body}"
@@ -670,18 +573,13 @@ return { a, b };
 async fn p1_2_task_local_approval_context_isolates_reads_and_outer_calls() {
     let _helper = goat2_host::screen::test_support::ensure_helper();
     let dir = private_tempdir();
-    let engine = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let engine = active_engine();
     let running = start_test_host(dir.path(), engine.clone()).await;
-    let (thread_id, mcp_token) = start_code_mode_thread(&running, &engine, "start-p1-2").await;
+    let (thread_id, mcp_token) = start_regression_thread(&running, &engine, "start-p1-2").await;
 
     let client = reqwest::Client::new();
-    let mcp_url = &running.ready.mcp_url;
+    let mcp = CodeMcp::new(&client, &running.ready.mcp_url, &mcp_token);
 
-    // 1. Inside a code cell, run a parallel read containing `terminal.list` (which requires
-    //    `Grant::TerminalRead` in `grants.rs`) alongside `provider.list`.
     let read_script = r#"
 const [p, t] = await goat.parallel([
   { path: "provider.list", args: {} },
@@ -689,20 +587,10 @@ const [p, t] = await goat.parallel([
 ]);
 return { p, t };
 "#;
-    let cell_resp = mcp_post(
-        &client,
-        mcp_url,
-        &mcp_token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": "goat_run", "arguments": { "code": read_script } }
-        }),
-    )
-    .await;
-    let cell_body: Value =
-        parse_mcp_json(cell_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let cell_resp = mcp
+        .tool(1, "goat_run", json!({ "code": read_script }))
+        .await;
+    let cell_body: Value = tool_body(&cell_resp);
     assert_eq!(cell_body["status"], "needs_human", "{cell_body}");
     let term_req_id = cell_body["handoff"]["handoffId"]
         .as_str()
@@ -713,10 +601,6 @@ return { p, t };
         .unwrap()
         .to_owned();
 
-    // Verify the `RequestOpened` for the parallel read `terminal.list`:
-    // - carries its OWN `code_cell_approval` metadata (`blocked_path == "terminal.list"`,
-    //   `blocked_args_summary == Some("{}")`, `script_blob_id.is_some()`), AND
-    // - strips `AcceptForSession` (`Accept` / `Decline` only)!
     let lines = running.host.store().read_after(&thread_id, 0).unwrap();
     let term_opened = lines
         .iter()
@@ -752,8 +636,6 @@ return { p, t };
         panic!("expected ApprovalRequest item on terminal.list grant");
     }
 
-    // Verify P2 #6 (CORS Origin validation on script endpoint): untrusted Origin is rejected /
-    // NOT echoed as `Access-Control-Allow-Origin`!
     let script_url = format!(
         "http://127.0.0.1:{}/api/threads/{}/code-cell-scripts/{}",
         running.ready.port, thread_id, blob_id
@@ -774,57 +656,30 @@ return { p, t };
         "untrusted Origin must NEVER be echoed in Access-Control-Allow-Origin"
     );
 
-    // 2. Now issue an outer `goat_call` (`provider.update`) on the SAME thread concurrently with
-    //    a running code cell: the outer call MUST get NO `code_cell_approval` metadata and MUST
-    //    still offer `AcceptForSession`!
-    let outer_future = mcp_post(
-        &client,
-        mcp_url,
-        &mcp_token,
+    let outer_future = mcp.tool(
+        2,
+        "goat_call",
         json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "goat_call",
-                "arguments": {
-                    "path": "provider.update",
-                    "args": {
-                        "instanceId": "codex",
-                        "enabled": true,
-                        "clientRequestId": "outer-p1-2-1"
-                    }
-                }
+            "path": "provider.update",
+            "args": {
+                "instanceId": "codex",
+                "enabled": true,
+                "clientRequestId": "outer-p1-2-1"
             }
         }),
     );
-    let cell_concurrent = mcp_post(
-        &client,
-        mcp_url,
-        &mcp_token,
+    let cell_concurrent = mcp.tool(
+        3,
+        "goat_run",
         json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "goat_run",
-                "arguments": {
-                    "code": "return await goat.call(\"provider.list\", {});"
-                }
-            }
+            "code": "return await goat.call(\"provider.list\", {});"
         }),
     );
     let (outer_resp, concurrent_cell_resp) = tokio::join!(outer_future, cell_concurrent);
-    let concurrent_body: Value = parse_mcp_json(
-        concurrent_cell_resp["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
+    let concurrent_body: Value = tool_body(&concurrent_cell_resp);
     assert_eq!(concurrent_body["status"], "ok", "{concurrent_body}");
 
-    let outer_body: Value =
-        parse_mcp_json(outer_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let outer_body: Value = tool_body(&outer_resp);
     assert_eq!(outer_body["status"], "needs_human", "{outer_body}");
     let outer_req_id = outer_body["handoff"]["handoffId"]
         .as_str()
@@ -858,45 +713,26 @@ return { p, t };
         panic!("expected ApprovalRequest item on outer call");
     }
 
-    // 3. Verify terminal grant inside code cell is strictly 1-call scoped too: approve `term_req_id`
-    //    -> resume cell -> a SECOND `terminal.list` call in a new cell in the same run MUST ask again!
     running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-term".into(),
-            client_request_id: "resolve-p1-2-term".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(term_req_id.clone()),
-            outcome: RequestOutcome::Accept,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &term_req_id,
+            RequestOutcome::Accept,
+            "res-term",
+            "resolve-p1-2-term",
+        ))
         .await
         .expect("approve terminal.list step");
 
-    let second_term_cell = mcp_post(
-        &client,
-        mcp_url,
-        &mcp_token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {
-                "name": "goat_run",
-                "arguments": { "code": "return await goat.call(\"terminal.list\", {});" }
-            }
-        }),
-    )
-    .await;
-    let second_term_body: Value = parse_mcp_json(
-        second_term_cell["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
+    let second_term_cell = mcp
+        .tool(
+            4,
+            "goat_run",
+            json!({ "code": "return await goat.call(\"terminal.list\", {});" }),
+        )
+        .await;
+    let second_term_body: Value = tool_body(&second_term_cell);
     assert_eq!(
         second_term_body["status"], "needs_human",
         "second terminal.list call in a different cell/lineage MUST open a fresh approval: {second_term_body}"
@@ -913,10 +749,7 @@ return { p, t };
 async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
     let _helper = goat2_host::screen::test_support::ensure_helper();
     let dir = private_tempdir();
-    let engine = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let engine = active_engine();
     let (store, _report) =
         goat2_host::store::LaneAStore::open(dir.path()).expect("open LaneAStore");
     let store = Arc::new(store);
@@ -943,7 +776,6 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
     host.sandbox_probe()
         .record_failure("appcontainer_verify_failed");
 
-    // Bind an ephemeral MCP HTTP server for this host.
     let app = goat2_host::mcp::router_with_challenge_store(
         Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
         Arc::new(goat2_host::http_guard::McpChallengeStore::new()),
@@ -957,13 +789,7 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
         let _ = axum::serve(listener, app).await;
     });
 
-    // 1. Providers snapshot for `claudeAgent` (`codeMode: Auto`) MUST surface
-    //    `Auto (currently Off: appcontainer_verify_failed)`!
-    let mut prov_rx = host.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
-        .await
-        .expect("providers snapshot timeout")
-        .expect("providers watch");
+    let _providers = wait_for_providers(&host).await;
     let providers = host.current_providers().expect("current providers");
     let claude = providers
         .iter()
@@ -978,7 +804,6 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
         Some("Auto (currently Off: appcontainer_verify_failed)")
     );
 
-    // 2. Start a `claudeAgent` thread and obtain its MCP token.
     let thread_id = host
         .command(ClientFrame::StartThread {
             additional_workspace_roots: None,
@@ -1010,41 +835,17 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
         .thread_id
         .expect("thread_id");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mcp_token = loop {
-        let calls = engine.calls();
-        let started_turn = calls
-            .iter()
-            .any(|c| matches!(c, FakeCall::Turn { thread_id: tid, .. } if tid == &thread_id));
-        if started_turn
-            && let Some(tok) = calls.into_iter().rev().find_map(|c| match c {
-                FakeCall::Start {
-                    thread_id: tid,
-                    mcp_token,
-                    ..
-                } if tid == thread_id => Some(mcp_token),
-                _ => None,
-            })
-        {
-            break tok;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "engine never received mcp_token + active turn"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    };
+    let mcp_token = wait_for_turn(
+        &engine,
+        &thread_id,
+        "engine never received mcp_token + active turn",
+    )
+    .await;
 
     let client = reqwest::Client::new();
 
-    // 3. `tools/list` MUST hide `goat_run` when sandbox probe failed!
-    let listed = mcp_post(
-        &client,
-        &mcp_url,
-        &mcp_token,
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-    )
-    .await;
+    let mcp = CodeMcp::new(&client, &mcp_url, &mcp_token);
+    let listed = mcp.list().await;
     let tool_names: Vec<&str> = listed["result"]["tools"]
         .as_array()
         .unwrap()
@@ -1056,24 +857,10 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
         "sandbox probe failure must hide goat_run from tools/list, got {tool_names:?}"
     );
 
-    // 4. Direct `tools/call` to `goat_run` MUST be refused with `code_mode_unavailable`!
-    let call_resp = mcp_post(
-        &client,
-        &mcp_url,
-        &mcp_token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "goat_run",
-                "arguments": { "code": "return 1 + 1;" }
-            }
-        }),
-    )
-    .await;
-    let call_body: Value =
-        parse_mcp_json(call_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let call_resp = mcp
+        .tool(2, "goat_run", json!({ "code": "return 1 + 1;" }))
+        .await;
+    let call_body: Value = tool_body(&call_resp);
     assert_eq!(call_body["status"], "error", "{call_body}");
     assert_eq!(
         call_body["error"]["reason"], "code_mode_unavailable",
@@ -1084,7 +871,27 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
     host.shutdown().await;
 }
 
-async fn wait_for_mcp_token(engine: &FakeEngine, thread_id: &goat2_contracts::ThreadId) -> String {
+async fn expose_goat_run(engine: &FakeEngine, thread_id: &ThreadId) {
+    assert!(engine.emit(
+        thread_id,
+        EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode: false,
+            source: "codex_config_read".into(),
+        }
+    ));
+    wait_for_probe_event().await;
+}
+
+async fn wait_for_mcp_token(engine: &FakeEngine, thread_id: &ThreadId) -> String {
+    wait_for_turn(
+        engine,
+        thread_id,
+        &format!("engine never received mcp_token + active turn for {thread_id}"),
+    )
+    .await
+}
+
+async fn wait_for_turn(engine: &FakeEngine, thread_id: &ThreadId, timeout_message: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let calls = engine.calls();
@@ -1103,41 +910,15 @@ async fn wait_for_mcp_token(engine: &FakeEngine, thread_id: &goat2_contracts::Th
         {
             return tok;
         }
-        assert!(
-            Instant::now() < deadline,
-            "engine never received mcp_token + active turn for {thread_id}"
-        );
+        // discipline-allow: test-wall-clock bounds polling an in-process FakeEngine, no child process
+        assert!(Instant::now() < deadline, "{timeout_message}");
+        // discipline-allow: test-fixed-sleep poll the in-process FakeEngine for a matching start and turn
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
 }
 
-async fn mcp_tool_call_envelope(
-    client: &reqwest::Client,
-    mcp_url: &str,
-    token: &str,
-    id: u64,
-    tool_name: &str,
-    arguments: Value,
-) -> Value {
-    let resp = mcp_post(
-        client,
-        mcp_url,
-        token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "tools/call",
-            "params": {
-                "name": tool_name,
-                "arguments": arguments
-            }
-        }),
-    )
-    .await;
-    let text = resp["result"]["content"][0]["text"]
-        .as_str()
-        .expect("MCP content text");
-    parse_mcp_json(text).expect("parse surface envelope")
+fn tool_body(response: &Value) -> Value {
+    parse_mcp_json(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
 }
 
 fn parse_mcp_json(text: &str) -> serde_json::Result<Value> {
@@ -1146,7 +927,7 @@ fn parse_mcp_json(text: &str) -> serde_json::Result<Value> {
 
 fn assert_code_cell_request_single_call_only(
     host: &goat2_host::core::Host,
-    thread_id: &goat2_contracts::ThreadId,
+    thread_id: &ThreadId,
     request_id: &str,
     expected_path: &str,
     expected_step: u32,
@@ -1187,17 +968,10 @@ async fn s3_02_code_cell_appearance_theme_approval_never_unlocks_provider_drain_
  {
     let _helper = goat2_host::screen::test_support::ensure_helper();
     let dir = private_tempdir();
-    let engine = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let engine = active_engine();
     let running = start_test_host(dir.path(), engine.clone()).await;
 
-    let mut prov_rx = running.host.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
-        .await
-        .expect("providers snapshot timeout")
-        .expect("providers watch");
+    let _providers = wait_for_providers(&running.host).await;
 
     // Enable agent theme writes as a person so `appearance.theme_set` reaches the approval gate.
     let enable_theme_frame: ClientFrame = serde_json::from_value(json!({
@@ -1213,71 +987,35 @@ async fn s3_02_code_cell_appearance_theme_approval_never_unlocks_provider_drain_
         .await
         .expect("enableAgentThemeWrites");
 
-    // Thread 1: verify prior outer `AcceptForSession` is ignored inside `goat_run`,
-    // `AcceptForSession` on a code-cell card is rejected with `InvalidRequest`, and
-    // each step (`appearance.theme_set` -> `provider.set_enabled` -> `machine.drain`) gets a
-    // distinct single-call approval handoff.
     let thread_id = running
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            attachments: None,
-            context_records: None,
-            machine: None,
-            req_id: "r-s302-1".into(),
-            client_request_id: "start-s302-1".into(),
-            kind: ThreadKind::User,
-            title: Some("S3-02 Control Single Call".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::Auto),
-            cwd: Some("/tmp".into()),
-            text: Some("Test S3-02 control gate".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(codex_thread(
+            "r-s302-1",
+            "start-s302-1",
+            "S3-02 Control Single Call",
+            "Test S3-02 control gate",
+            RuntimeMode::Auto,
+            None,
+        ))
         .await
         .expect("start thread 1")
         .thread_id
         .expect("thread_id");
 
     let mcp_token = wait_for_mcp_token(&engine, &thread_id).await;
-    assert!(engine.emit(
-        &thread_id,
-        EngineEvent::NativeCodeModeDetected {
-            has_native_code_mode: false,
-            source: "codex_config_read".into(),
-        }
-    ));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    expose_goat_run(&engine, &thread_id).await;
 
     let client = reqwest::Client::new();
-    let mcp_url = &running.ready.mcp_url;
+    let mcp = CodeMcp::new(&client, &running.ready.mcp_url, &mcp_token);
 
-    // 1. Issue an outer `goat_call("environment.settings_update")` and resolve with AcceptForSession.
-    let outer_ask = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        1,
-        "goat_call",
-        json!({
-            "path": "environment.settings_update",
-            "args": {
-                "patch": { "snoozeLimitedThreads": true },
-                "clientRequestId": "outer-settings-session-1"
-            }
-        }),
-    )
-    .await;
+    let outer_args = json!({
+        "path": "environment.settings_update",
+        "args": {
+            "patch": { "snoozeLimitedThreads": true },
+            "clientRequestId": "outer-settings-session-1"
+        }
+    });
+    let outer_ask = mcp.envelope(1, "goat_call", outer_args.clone()).await;
     assert_eq!(outer_ask["status"], "needs_human", "{outer_ask}");
     let outer_req_id = outer_ask["handoff"]["handoffId"]
         .as_str()
@@ -1286,54 +1024,26 @@ async fn s3_02_code_cell_appearance_theme_approval_never_unlocks_provider_drain_
 
     running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-outer-session".into(),
-            client_request_id: "res-outer-session-1".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(outer_req_id),
-            outcome: RequestOutcome::AcceptForSession,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &outer_req_id,
+            RequestOutcome::AcceptForSession,
+            "res-outer-session",
+            "res-outer-session-1",
+        ))
         .await
         .expect("resolve outer settings.write with AcceptForSession");
 
-    let outer_ok = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        2,
-        "goat_call",
-        json!({
-            "path": "environment.settings_update",
-            "args": {
-                "patch": { "snoozeLimitedThreads": true },
-                "clientRequestId": "outer-settings-session-1"
-            }
-        }),
-    )
-    .await;
+    let outer_ok = mcp.envelope(2, "goat_call", outer_args).await;
     assert_eq!(outer_ok["status"], "ok", "{outer_ok}");
 
-    // 2. Run `goat_run` with step 0 = appearance.theme_set, step 1 = provider.set_enabled,
-    //    step 2 = machine.drain.
     let script = r#"
 const a = await goat.call("appearance.theme_set", { clear: true });
 const p = await goat.call("provider.set_enabled", { instanceId: "codex", enabled: true });
 const m = await goat.call("machine.drain", { nodeId: "local-dev" });
 return { a, p, m };
 "#;
-    let step0_resp = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        3,
-        "goat_run",
-        json!({ "code": script }),
-    )
-    .await;
+    let step0_resp = mcp.envelope(3, "goat_run", json!({ "code": script })).await;
     assert_eq!(
         step0_resp["status"], "needs_human",
         "step 0 appearance.theme_set must NOT honor prior AcceptForSession: {step0_resp}"
@@ -1358,21 +1068,15 @@ return { a, p, m };
         0,
     );
 
-    // 3. Attempting `ResolveRequest { outcome: AcceptForSession }` on step 0 MUST fail with
-    //    `InvalidRequest` so the card stays open!
     let bad_resolve = running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-step0-bad".into(),
-            client_request_id: "res-step0-bad-1".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(step0_req_id.clone()),
-            outcome: RequestOutcome::AcceptForSession,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &step0_req_id,
+            RequestOutcome::AcceptForSession,
+            "res-step0-bad",
+            "res-step0-bad-1",
+        ))
         .await
         .expect_err("AcceptForSession must be rejected on code_cell_approval card");
     assert_eq!(
@@ -1380,33 +1084,25 @@ return { a, p, m };
         "expected invalid_request, got {bad_resolve:?}"
     );
 
-    // Approve step 0 with `Accept` and resume same `lineageId` -> step 1 (`provider.set_enabled`)
-    // MUST return a fresh `NeedsHuman` with a distinct `handoffId`.
     running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-step0-ok".into(),
-            client_request_id: "res-step0-ok-1".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(step0_req_id.clone()),
-            outcome: RequestOutcome::Accept,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &step0_req_id,
+            RequestOutcome::Accept,
+            "res-step0-ok",
+            "res-step0-ok-1",
+        ))
         .await
         .expect("accept step 0");
 
-    let step1_resp = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        4,
-        "goat_run",
-        json!({ "code": script, "lineageId": lineage_id }),
-    )
-    .await;
+    let step1_resp = mcp
+        .envelope(
+            4,
+            "goat_run",
+            json!({ "code": script, "lineageId": lineage_id }),
+        )
+        .await;
     assert_eq!(
         step1_resp["status"], "needs_human",
         "step 1 provider.set_enabled must ask freshly: {step1_resp}"
@@ -1428,33 +1124,25 @@ return { a, p, m };
         1,
     );
 
-    // Approve step 1 with `Accept` and resume same `lineageId` -> step 2 (`machine.drain`)
-    // MUST return a fresh `NeedsHuman` with a distinct `handoffId`.
     running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-step1-ok".into(),
-            client_request_id: "res-step1-ok-1".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(step1_req_id.clone()),
-            outcome: RequestOutcome::Accept,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &step1_req_id,
+            RequestOutcome::Accept,
+            "res-step1-ok",
+            "res-step1-ok-1",
+        ))
         .await
         .expect("accept step 1");
 
-    let step2_resp = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        5,
-        "goat_run",
-        json!({ "code": script, "lineageId": lineage_id }),
-    )
-    .await;
+    let step2_resp = mcp
+        .envelope(
+            5,
+            "goat_run",
+            json!({ "code": script, "lineageId": lineage_id }),
+        )
+        .await;
     assert_eq!(
         step2_resp["status"], "needs_human",
         "step 2 machine.drain must ask freshly: {step2_resp}"
@@ -1477,59 +1165,28 @@ return { a, p, m };
         2,
     );
 
-    // 4. Fresh thread without prior `AcceptForSession`: approving `appearance.theme_set` inside
-    //    `goat_run` MUST NOT authorize an outer `goat_call("provider.set_enabled")` in the same run!
     let thread2_id = running
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            attachments: None,
-            context_records: None,
-            machine: None,
-            req_id: "r-s302-2".into(),
-            client_request_id: "start-s302-2".into(),
-            kind: ThreadKind::User,
-            title: Some("S3-02 Fresh Isolation".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::Auto),
-            cwd: Some("/tmp".into()),
-            text: Some("Test fresh isolation".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(codex_thread(
+            "r-s302-2",
+            "start-s302-2",
+            "S3-02 Fresh Isolation",
+            "Test fresh isolation",
+            RuntimeMode::Auto,
+            None,
+        ))
         .await
         .expect("start thread 2")
         .thread_id
         .expect("thread2_id");
     let token2 = wait_for_mcp_token(&engine, &thread2_id).await;
-    assert!(engine.emit(
-        &thread2_id,
-        EngineEvent::NativeCodeModeDetected {
-            has_native_code_mode: false,
-            source: "codex_config_read".into(),
-        }
-    ));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    expose_goat_run(&engine, &thread2_id).await;
 
+    let mcp2 = CodeMcp::new(&client, &running.ready.mcp_url, &token2);
     let single_script = r#"return await goat.call("appearance.theme_set", { clear: true });"#;
-    let ask_t2 = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &token2,
-        10,
-        "goat_run",
-        json!({ "code": single_script }),
-    )
-    .await;
+    let ask_t2 = mcp2
+        .envelope(10, "goat_run", json!({ "code": single_script }))
+        .await;
     assert_eq!(ask_t2["status"], "needs_human", "{ask_t2}");
     let t2_req_id = ask_t2["handoff"]["handoffId"]
         .as_str()
@@ -1542,48 +1199,39 @@ return { a, p, m };
 
     running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-t2-ok".into(),
-            client_request_id: "res-t2-ok-1".into(),
-            thread_id: thread2_id.clone(),
-            request_id: goat2_contracts::RequestId::new(t2_req_id),
-            outcome: RequestOutcome::Accept,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread2_id,
+            &t2_req_id,
+            RequestOutcome::Accept,
+            "res-t2-ok",
+            "res-t2-ok-1",
+        ))
         .await
         .expect("accept t2 step 0");
 
-    let done_t2 = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &token2,
-        11,
-        "goat_run",
-        json!({ "code": single_script, "lineageId": t2_lineage }),
-    )
-    .await;
+    let done_t2 = mcp2
+        .envelope(
+            11,
+            "goat_run",
+            json!({ "code": single_script, "lineageId": t2_lineage }),
+        )
+        .await;
     assert_eq!(done_t2["status"], "ok", "{done_t2}");
 
-    // Outer `goat_call("provider.set_enabled")` in the same run MUST still require approval!
-    let outer_after_cell = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &token2,
-        12,
-        "goat_call",
-        json!({
-            "path": "provider.set_enabled",
-            "args": {
-                "instanceId": "codex",
-                "enabled": true,
-                "clientRequestId": "outer-after-cell-1"
-            }
-        }),
-    )
-    .await;
+    let outer_after_cell = mcp2
+        .envelope(
+            12,
+            "goat_call",
+            json!({
+                "path": "provider.set_enabled",
+                "args": {
+                    "instanceId": "codex",
+                    "enabled": true,
+                    "clientRequestId": "outer-after-cell-1"
+                }
+            }),
+        )
+        .await;
     assert_eq!(
         outer_after_cell["status"], "needs_human",
         "code cell approval must NOT authorize outer goat_call in same run: {outer_after_cell}"
@@ -1596,79 +1244,45 @@ return { a, p, m };
 async fn s3_02_code_cell_schedule_write_is_strictly_single_call_scoped_and_ignores_session_grant() {
     let _helper = goat2_host::screen::test_support::ensure_helper();
     let dir = private_tempdir();
-    let engine = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let engine = active_engine();
     let running = start_test_host(dir.path(), engine.clone()).await;
 
-    let mut prov_rx = running.host.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
-        .await
-        .expect("providers snapshot timeout")
-        .expect("providers watch");
+    let _providers = wait_for_providers(&running.host).await;
 
     let thread_id = running
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            attachments: None,
-            context_records: None,
-            machine: None,
-            req_id: "r-s302-sched".into(),
-            client_request_id: "start-s302-sched".into(),
-            kind: ThreadKind::User,
-            title: Some("S3-02 Schedule Single Call".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::ApprovalRequired),
-            cwd: Some("/tmp".into()),
-            text: Some("Test S3-02 schedule gate".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(codex_thread(
+            "r-s302-sched",
+            "start-s302-sched",
+            "S3-02 Schedule Single Call",
+            "Test S3-02 schedule gate",
+            RuntimeMode::ApprovalRequired,
+            None,
+        ))
         .await
         .expect("start schedule thread")
         .thread_id
         .expect("thread_id");
 
     let mcp_token = wait_for_mcp_token(&engine, &thread_id).await;
-    assert!(engine.emit(
-        &thread_id,
-        EngineEvent::NativeCodeModeDetected {
-            has_native_code_mode: false,
-            source: "codex_config_read".into(),
-        }
-    ));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    expose_goat_run(&engine, &thread_id).await;
 
     let client = reqwest::Client::new();
-    let mcp_url = &running.ready.mcp_url;
+    let mcp = CodeMcp::new(&client, &running.ready.mcp_url, &mcp_token);
 
-    // 1. Resolve an outer `schedule.create` with `AcceptForSession`.
     let outer_args = json!({
         "title": "Outer task",
         "prompt": "Check status",
         "schedule": { "type": "interval", "everyMs": 300_000 },
         "clientRequestId": "outer-sched-1"
     });
-    let outer_ask = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        1,
-        "goat_call",
-        json!({ "path": "schedule.create", "args": outer_args }),
-    )
-    .await;
+    let outer_ask = mcp
+        .envelope(
+            1,
+            "goat_call",
+            json!({ "path": "schedule.create", "args": outer_args }),
+        )
+        .await;
     assert_eq!(outer_ask["status"], "needs_human", "{outer_ask}");
     let outer_req_id = outer_ask["handoff"]["handoffId"]
         .as_str()
@@ -1677,33 +1291,25 @@ async fn s3_02_code_cell_schedule_write_is_strictly_single_call_scoped_and_ignor
 
     running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-outer-sched".into(),
-            client_request_id: "res-outer-sched-1".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(outer_req_id),
-            outcome: RequestOutcome::AcceptForSession,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &outer_req_id,
+            RequestOutcome::AcceptForSession,
+            "res-outer-sched",
+            "res-outer-sched-1",
+        ))
         .await
         .expect("resolve outer schedule.create with AcceptForSession");
 
-    let outer_ok = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        2,
-        "goat_call",
-        json!({ "path": "schedule.create", "args": outer_args }),
-    )
-    .await;
+    let outer_ok = mcp
+        .envelope(
+            2,
+            "goat_call",
+            json!({ "path": "schedule.create", "args": outer_args }),
+        )
+        .await;
     assert_eq!(outer_ok["status"], "ok", "{outer_ok}");
 
-    // 2. Inside `goat_run`, step 0 `schedule.create` MUST still return `NeedsHuman` with
-    //    `code_cell_approval.is_some()` and NO `AcceptForSession` option!
     let script = r#"
 const first = await goat.call("schedule.create", {
   title: "Cell task 1",
@@ -1717,15 +1323,7 @@ const second = await goat.call("schedule.create", {
 });
 return { first: first.scheduledTaskId, second: second.scheduledTaskId };
 "#;
-    let step0 = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        3,
-        "goat_run",
-        json!({ "code": script }),
-    )
-    .await;
+    let step0 = mcp.envelope(3, "goat_run", json!({ "code": script })).await;
     assert_eq!(
         step0["status"], "needs_human",
         "code cell schedule.create must ignore prior AcceptForSession: {step0}"
@@ -1746,51 +1344,38 @@ return { first: first.scheduledTaskId, second: second.scheduledTaskId };
         0,
     );
 
-    // Reject `AcceptForSession` on code-cell schedule card too.
     let bad_sched_res = running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-sched-bad".into(),
-            client_request_id: "res-sched-bad-1".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(step0_req_id.clone()),
-            outcome: RequestOutcome::AcceptForSession,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &step0_req_id,
+            RequestOutcome::AcceptForSession,
+            "res-sched-bad",
+            "res-sched-bad-1",
+        ))
         .await
         .expect_err("AcceptForSession must be rejected on code-cell schedule card");
     assert_eq!(bad_sched_res.reason, "invalid_request");
 
-    // 3. Approve step 0 (`Accept`), resume same `lineageId` -> step 1 `schedule.create` MUST
-    //    return a fresh `NeedsHuman` with a distinct `handoffId`!
     running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-sched-step0".into(),
-            client_request_id: "res-sched-step0-1".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(step0_req_id.clone()),
-            outcome: RequestOutcome::Accept,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &step0_req_id,
+            RequestOutcome::Accept,
+            "res-sched-step0",
+            "res-sched-step0-1",
+        ))
         .await
         .expect("accept step 0 schedule.create");
 
-    let step1 = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        4,
-        "goat_run",
-        json!({ "code": script, "lineageId": lineage_id }),
-    )
-    .await;
+    let step1 = mcp
+        .envelope(
+            4,
+            "goat_run",
+            json!({ "code": script, "lineageId": lineage_id }),
+        )
+        .await;
     assert_eq!(
         step1["status"], "needs_human",
         "step 1 schedule.create must require its own approval: {step1}"
@@ -1808,32 +1393,25 @@ return { first: first.scheduledTaskId, second: second.scheduledTaskId };
         1,
     );
 
-    // Approve step 1 and verify clean completion.
     running
         .host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "res-sched-step1".into(),
-            client_request_id: "res-sched-step1-1".into(),
-            thread_id: thread_id.clone(),
-            request_id: goat2_contracts::RequestId::new(step1_req_id),
-            outcome: RequestOutcome::Accept,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
+        .command(resolve(
+            &thread_id,
+            &step1_req_id,
+            RequestOutcome::Accept,
+            "res-sched-step1",
+            "res-sched-step1-1",
+        ))
         .await
         .expect("accept step 1 schedule.create");
 
-    let done = mcp_tool_call_envelope(
-        &client,
-        mcp_url,
-        &mcp_token,
-        5,
-        "goat_run",
-        json!({ "code": script, "lineageId": lineage_id }),
-    )
-    .await;
+    let done = mcp
+        .envelope(
+            5,
+            "goat_run",
+            json!({ "code": script, "lineageId": lineage_id }),
+        )
+        .await;
     assert_eq!(done["status"], "ok", "{done}");
     assert!(done["value"]["value"]["first"].is_string(), "{done}");
     assert!(done["value"]["value"]["second"].is_string(), "{done}");
@@ -1848,52 +1426,21 @@ async fn s3_01_production_host_refuses_plan_and_runs_default() {
     // the host switch on (goat2-host-core extra_dispatch/control tests).
     let _helper = goat2_host::screen::test_support::ensure_helper();
     let dir = private_tempdir();
-    let engine = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    // Even a provider that could enforce Plan does not turn it on.
-    engine.set_supports_plan_mode(true);
-    engine.set_probe(Ok(serde_json::from_value(json!({
-        "installed": true, "version": "1.0.0", "status": "ready",
-        "auth": {"status": "authenticated", "type": "chatgpt"},
-        "models": [], "checkedAt": "2026-11-29T00:00:00Z"
-    }))
-    .unwrap()));
+    let engine = plan_capable_engine();
     let running = start_test_host(dir.path(), engine.clone()).await;
 
-    let mut prov_rx = running.host.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
-        .await
-        .expect("providers snapshot timeout")
-        .expect("providers watch");
+    let _providers = wait_for_providers(&running.host).await;
 
-    let start =
-        |mode: goat2_contracts::ProviderInteractionMode, key: &str| ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            interaction_mode: Some(mode),
-            attachments: None,
-            context_records: None,
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: format!("start-{key}"),
-            kind: ThreadKind::User,
-            title: Some("S3-01 Plan off".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: Some("Inspect".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        };
+    let start = |mode: goat2_contracts::ProviderInteractionMode, key: &str| {
+        codex_thread(
+            &format!("r-{key}"),
+            &format!("start-{key}"),
+            "S3-01 Plan off",
+            "Inspect",
+            RuntimeMode::FullAccess,
+            Some(mode),
+        )
+    };
     let refused = running
         .host
         .command(start(
@@ -1922,7 +1469,6 @@ async fn s3_01_production_host_refuses_plan_and_runs_default() {
 async fn legacy_launch_args_plan_runs_as_default_while_plan_mode_is_off() {
     // Owner 2026-12-05: a thread that was in Plan (here through the legacy `--permission-mode plan` launch argument)
     // loads and runs as default once Plan mode is off: a code cell write that Plan refused now lands.
-    use goat2_contracts::ThreadId;
     use goat2_host::api::McpHost;
 
     let _helper = goat2_host::screen::test_support::ensure_helper();
@@ -1941,17 +1487,7 @@ async fn legacy_launch_args_plan_runs_as_default_while_plan_mode_is_off() {
     )
     .unwrap();
 
-    let engine = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    engine.set_supports_plan_mode(true);
-    engine.set_probe(Ok(serde_json::from_value(json!({
-        "installed": true, "version": "1.0.0", "status": "ready",
-        "auth": {"status": "authenticated", "type": "chatgpt"},
-        "models": [], "checkedAt": "2026-11-29T00:00:00Z"
-    }))
-    .unwrap()));
+    let engine = plan_capable_engine();
     let running = start_test_host(dir.path(), engine.clone()).await;
     assert!(!running.host.is_thread_in_plan_mode(&thread_id));
     running
@@ -1975,22 +1511,15 @@ async fn legacy_launch_args_plan_runs_as_default_while_plan_mode_is_off() {
         !McpHost::is_plan_mode(running.host.mcp(), &caller).await,
         "legacy launch arguments no longer put a thread in Plan while Plan mode is off"
     );
-    assert!(engine.emit(
-        &thread_id,
-        EngineEvent::NativeCodeModeDetected {
-            has_native_code_mode: false,
-            source: "codex_config_read".into(),
-        }
-    ));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    expose_goat_run(&engine, &thread_id).await;
 
     let client = reqwest::Client::new();
-    let cell = mcp_tool_call_envelope(&client, &running.ready.mcp_url, &token, 1, "goat_run", json!({
+    let mcp = CodeMcp::new(&client, &running.ready.mcp_url, &token);
+    let cell = mcp.envelope(1, "goat_run", json!({
         "code": "try { await goat.call('memory.remember', {scope:'user', text:'allowed', clientRequestId:'legacy-default-write'}); return {ok:true}; } catch (e) { return {ok:false, reason:e.reason}; }"
     })).await;
     assert_eq!(cell["status"], "ok", "{cell}");
     assert_eq!(cell["value"]["status"], "completed", "{cell}");
-    // The write Plan refused (plan_mode_read_only) now lands.
     assert_eq!(cell["value"]["value"]["ok"], true, "{cell}");
     running.shutdown().await;
 }
@@ -2000,14 +1529,12 @@ async fn legacy_launch_args_plan_runs_as_default_while_plan_mode_is_off() {
 async fn a_code_cell_never_changes_the_vault_fence() {
     let _helper = goat2_host::screen::test_support::ensure_helper();
     let dir = private_tempdir();
-    let engine = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let engine = active_engine();
     let running = start_test_host(dir.path(), engine.clone()).await;
-    let (_thread_id, token) = start_code_mode_thread(&running, &engine, "start-fence").await;
+    let (_thread_id, token) = start_regression_thread(&running, &engine, "start-fence").await;
     let client = reqwest::Client::new();
-    let cell = mcp_tool_call_envelope(&client, &running.ready.mcp_url, &token, 1, "goat_run", json!({
+    let mcp = CodeMcp::new(&client, &running.ready.mcp_url, &token);
+    let cell = mcp.envelope(1, "goat_run", json!({
         "code": r#"
 const reasons = [];
 for (const host of [undefined, "device-b"]) {

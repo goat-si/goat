@@ -1,9 +1,9 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.LinkedSecretStore
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -30,7 +30,6 @@ import si.goat.mobile.features.inbox.InboxResponseCapability
 import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
-import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.NativeShellCardRecord
@@ -44,7 +43,6 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxBiometricOutcome
 import si.goat.mobile.features.inbox.InboxViewModel
@@ -60,19 +58,8 @@ import java.io.ByteArrayInputStream
 @Config(sdk = [34])
 class AndroidTF5AWireAndCoreTest {
 
-    private class InMemorySecureSecretStore : SecureSecretStore {
-        private val map = LinkedHashMap<String, String>()
-        override fun contains(key: String): Boolean = key in map
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-    }
-
     private fun seedPairedHosts(
-        store: InMemorySecureSecretStore,
+        store: LinkedSecretStore,
         vararg machines: CutoverPairedMachineRecord,
     ) {
         CutoverPairedMachineStore(store).savePairedMachines(machines.toList())
@@ -101,7 +88,7 @@ class AndroidTF5AWireAndCoreTest {
     fun p0_01_machineRefJsonUsesHostEnvironmentIdNotPenQrNodeId() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
-        val store = InMemorySecureSecretStore()
+        val store = LinkedSecretStore()
         val hostEnvUuid = "env-uuid-mac-studio-1111"
         val penBase32NodeId = "penbase32transportnodeid26"
         seedPairedHosts(
@@ -1269,7 +1256,7 @@ class AndroidTF5AWireAndCoreTest {
     fun sentPhotoAttachmentOptimisticPreviewWorksOnRemoteMultiHostThread() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
-        val store = InMemorySecureSecretStore()
+        val store = LinkedSecretStore()
         val hubEnv = "env-hub-att"
         val peerNode = "env-peer-att"
         seedPairedHosts(
@@ -1306,7 +1293,10 @@ class AndroidTF5AWireAndCoreTest {
             bridge = bridge,
             secretStore = store,
             ioDispatcher = dispatcher,
-            penHttpExecute = { _, body ->
+            penHttpExecute = { req, body ->
+                val uploadedSize = body?.size?.toLong()
+                    ?: req.optString("sourcePath").takeIf { it.isNotBlank() }?.let { java.io.File(it).length() }
+                    ?: 0L
                 JSONObject()
                     .put("status", 200)
                     .put(
@@ -1316,8 +1306,8 @@ class AndroidTF5AWireAndCoreTest {
                             .put("type", "image")
                             .put("name", "photo.png")
                             .put("mimeType", "image/png")
-                            .put("sizeBytes", body?.size ?: 0)
-                            .put("blob", JSONObject().put("path", "/blobs/att-photo-remote-1").put("sizeBytes", body?.size ?: 0))
+                            .put("sizeBytes", uploadedSize)
+                            .put("blob", JSONObject().put("path", "/blobs/att-photo-remote-1").put("sizeBytes", uploadedSize))
                             .toString(),
                     )
             },
@@ -1381,7 +1371,7 @@ class AndroidTF5AWireAndCoreTest {
     fun coldStartHotShellCachedCardsHydrateImmediatelyOnFrameZeroAndRefreshHostLabels() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
-        val store = InMemorySecureSecretStore()
+        val store = LinkedSecretStore()
         seedPairedHosts(
             store,
             CutoverPairedMachineRecord(

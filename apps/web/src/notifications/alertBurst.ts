@@ -20,7 +20,6 @@ export const threadAlertSource = (threadKey: string, name: string): AlertSource 
 
 export interface AlertBurst {
   readonly source: AlertSource;
-  /** When the mute ends; null while the source is not muted. */
   readonly mutedUntil: number | null;
 }
 
@@ -40,7 +39,6 @@ export const mutedAlertStore = createStoredValue<MutedAlerts>("goat2.notificatio
 /** A stored end further away than a mute lasts is not one this app wrote (a changed clock): it does not hold. */
 const holds = (until: number, now: number) => until > now && until <= now + MUTE_MS;
 
-/** The mutes that hold now, by source key. */
 export function activeMutes(muted: MutedAlerts, now: number): ReadonlyArray<AlertSource & { readonly until: number }> {
   return Object.entries(muted).filter(([, mute]) => holds(mute.until, now)).map(([key, mute]) => ({ key, ...mute }));
 }
@@ -111,5 +109,4 @@ export class AlertBursts {
   }
 }
 
-/** The page's bursts: the coordinator records into it and the banner shows it. */
 export const alertBursts = new AlertBursts();

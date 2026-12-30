@@ -545,22 +545,36 @@ pub fn priority_rank_for_card_status(
     if card.archived || card.snoozed {
         return None;
     }
-    let own_rank = if card.needs_attention {
-        Some(ThreadPriorityRank::NeedsYou)
-    } else if candidate.is_remote_delegated_child {
-        // Remote delegated children take a Priority place only when asking the user.
-        None
-    } else if matches!(
+    let is_running = matches!(
         card.status,
         ThreadListStatus::Working | ThreadListStatus::Waiting
-    ) {
-        Some(ThreadPriorityRank::Working)
-    } else if card.unread || card.woke {
-        Some(ThreadPriorityRank::Unread)
-    } else {
-        None
-    };
+    );
+    let own_rank = own_rank(
+        card.needs_attention,
+        candidate.is_remote_delegated_child,
+        is_running,
+        card.unread || card.woke,
+    );
     apply_launch_lift(own_rank, candidate.launch_lift)
+}
+
+/// RN `resolveThreadPriorityRank`. A failed thread has a place only while it is unread.
+pub(crate) fn own_rank(
+    needs_person: bool,
+    is_remote_task: bool,
+    is_running: bool,
+    is_unread: bool,
+) -> Option<ThreadPriorityRank> {
+    if needs_person {
+        Some(ThreadPriorityRank::NeedsYou)
+    } else if is_remote_task {
+        // Remote delegated children take a Priority place only when asking the user.
+        None
+    } else if is_running {
+        Some(ThreadPriorityRank::Working)
+    } else {
+        is_unread.then_some(ThreadPriorityRank::Unread)
+    }
 }
 
 /// Section of one row, or `None` when it is archived.
@@ -694,7 +708,7 @@ pub fn sort_and_bucket_priority_threads(
     result
 }
 
-fn apply_launch_lift(
+pub(crate) fn apply_launch_lift(
     own_rank: Option<ThreadPriorityRank>,
     lift: Option<LaunchLift>,
 ) -> Option<ThreadPriorityRank> {

@@ -1,5 +1,5 @@
 use super::*;
-use goat2_host_ports::api::{CardUpdate, Command, CommandReply, StreamingItem, ThreadLive};
+use goat2_host_ports::api::{Command, CommandReply};
 
 struct DummyWsHost {
     assets: Arc<AssetService>,
@@ -10,28 +10,10 @@ struct DummyWsHost {
 
 #[async_trait::async_trait]
 impl WsHost for DummyWsHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
+    crate::empty_status_feeds!();
 
     fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
         tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        tokio::sync::watch::channel(Vec::new()).1
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Ok(tokio::sync::watch::channel(Vec::new()).1)
     }
 
     fn ui_token(&self) -> String {
@@ -43,27 +25,8 @@ impl WsHost for DummyWsHost {
     fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
         Vec::new()
     }
-    fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<CardUpdate> {
-        tokio::sync::broadcast::channel(1).1
-    }
-    fn watch_thread(
-        &self,
-        _: &ThreadId,
-    ) -> (
-        tokio::sync::broadcast::Receiver<ThreadLive>,
-        Vec<StreamingItem>,
-    ) {
-        (tokio::sync::broadcast::channel(1).1, Vec::new())
-    }
-    fn live_streams(&self, _: &ThreadId, _: &[u64]) -> std::collections::HashSet<u64> {
-        std::collections::HashSet::new()
-    }
-    fn running_items(&self, _: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
-        Vec::new()
-    }
-    fn item_is_running(&self, _: &ThreadId, _: &Arc<goat2_contracts::TurnItem>) -> bool {
-        false
-    }
+    crate::empty_thread_feeds!();
+    crate::no_running_items!();
     fn asset_service(&self) -> Option<Arc<AssetService>> {
         Some(self.assets.clone())
     }

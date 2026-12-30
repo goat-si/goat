@@ -1,7 +1,4 @@
-// Runs tab.emulate's CDP plans on the tab's own debugger session (2026-12-09). The plan itself is pure
-// (../../screen/ScreenTabEmulate.ts); this module owns the session calls, the JS-dialog rule and the per-guest media
-// registry (../EmulatedMedia.ts) that ControlSession.sendColorScheme composes with, so a preview theme change keeps the agent's emulated
-// media and a reset restores the preview's own theme.
+// Share the guest's emulated media with preview theme updates until reset restores the preview theme.
 import { emulationPlan, type CdpStep, type PreviewColorScheme, type TabEmulationState } from "../../screen/ScreenTabEmulate.ts";
 import { setAgentMedia } from "../EmulatedMedia.ts";
 import type { AutomationController } from "./AutomationPort.ts";
@@ -12,7 +9,6 @@ export { mediaFeaturesFor, setAgentMedia } from "../EmulatedMedia.ts";
 
 /** Longest wait for one Emulation/Network command (a renderer paused on a dialog never answers them). */
 export const EMULATION_STEP_TIMEOUT_MS = 2_000;
-/** Longest a reset waits for an open JS dialog to close before it gives up. */
 export const EMULATION_RESET_DIALOG_WAIT_MS = 60_000;
 
 export type EmulationRun = "ok" | "dialog_open" | "failed";
@@ -32,7 +28,6 @@ export interface ZoomControlHandle {
   setZoomFactor(factor: number): void;
 }
 
-/** Sets Electron's webContents zoom to 1.0 before a viewport emulation. Returns what puts the zoom back, or null when it was 1.0. */
 function normalizeZoomForResize(zoom: ZoomControlHandle): (() => void) | null {
   try {
     const previous = zoom.getZoomFactor();
@@ -50,14 +45,12 @@ function normalizeZoomForResize(zoom: ZoomControlHandle): (() => void) | null {
   }
 }
 
-/** Sends the steps in order; stops at an open dialog (nothing more is sent) or a failed or unanswered step. */
 export async function runEmulationPlan(
   session: Pick<AutomationCdpSession, "send">,
   steps: ReadonlyArray<CdpStep>,
   dialogOpen: () => boolean,
   timeoutMs: number = EMULATION_STEP_TIMEOUT_MS,
   zoom?: ZoomControlHandle,
-  /** Told how to put the zoom back when a viewport emulation set it to 1.0: a reset does it. */
   keepZoom?: (restore: () => void) => void,
 ): Promise<EmulationRun> {
   const hasViewportResize = steps.some((step) => step.method === "Emulation.setDeviceMetricsOverride");
@@ -79,11 +72,8 @@ export async function runEmulationPlan(
   return "ok";
 }
 
-/**
- * Clears a tab's emulation. The media registry is cleared first, so the preview's next theme update is plain; while a
- * JS dialog holds the renderer the clear waits (bounded) for it to close: Page.javascriptDialogClosed for Chromium's own
- * dialogs, dialogClosed for window.prompt(), which the browser answers itself and Chromium never reports.
- */
+// Clear media first so theme updates take effect while the renderer waits for a dialog.
+// Chromium never reports window.prompt() closing, so listen for the browser's signal too.
 export async function clearTabEmulation(input: {
   readonly session: Pick<AutomationCdpSession, "send" | "onEvent">;
   readonly previous: TabEmulationState;
@@ -116,9 +106,7 @@ export async function clearTabEmulation(input: {
   return runEmulationPlan(input.session, steps, input.dialogOpen);
 }
 
-/** The tab.emulate and network-record fields an agent tab carries (AutomationPorts.ts AgentTab extends this). */
 export interface AgentEmulationFields {
-  /** HTTP/WebSocket record for tab.network/wsFrames/analyze, fed by the logs collector; reset with a new guest. */
   network?: NetworkRecorder | undefined;
   /** What tab.emulate set on this guest; cleared at the cell end (host) or when a person takes the tab. */
   emulation?: TabEmulationState | null;
@@ -127,7 +115,6 @@ export interface AgentEmulationFields {
   /** The clear under way and the plan being sent: never both, or the later answer would undo the other's work. */
   emulationClearing?: Promise<boolean> | undefined;
   emulationApplying?: Promise<unknown> | undefined;
-  /** Puts back the page zoom a viewport emulation set to 1.0. */
   restoreZoom?: (() => void) | undefined;
 }
 
@@ -138,17 +125,12 @@ interface EmulatedTab extends AgentEmulationFields {
   readonly incidentalHumanGesture?: boolean;
 }
 
-/**
- * Keeps an agent tab's emulation from outliving the agent's hold: a person taking the tab (not an incidental click,
- * which returns it) or a reset marks it for clearing, and the clear runs through the guest's own session (the lease
- * is gone once a person holds it). The record is dropped only once the clear landed; otherwise every later state event
- * tries again (debugger busy, a dialog that outlived the wait).
- */
+// A takeover ends the lease, so use the guest's session for cleanup.
+// Retry on state changes until cleanup succeeds.
 export function createAgentEmulationKeeper(deps: {
   readonly tabs: Pick<AutomationTabSource, "cdp" | "state" | "hasOpenDialog" | "waitForDialogClosed">;
   readonly tabOf: (runtimeTabId: string) => EmulatedTab | undefined;
 }) {
-  /** Forget a guest's emulation without sending anything (closed, or replaced by a new guest). */
   const drop = (tab: EmulatedTab): void => {
     setAgentMedia(tab.webContentsId, null);
     tab.emulation = null;
@@ -183,7 +165,6 @@ export function createAgentEmulationKeeper(deps: {
       return false;
     }
   };
-  /** True when nothing is left to clear. A clear under way is shared. */
   const tryClear = (runtimeTabId: string, tab: EmulatedTab): Promise<boolean> => {
     if (!tab.emulation) {
       tab.emulationMustClear = false;
@@ -199,12 +180,10 @@ export function createAgentEmulationKeeper(deps: {
   };
   return {
     drop,
-    /** After every state event of the tab: mark a real takeover, and (re)try a pending clear. */
     afterState(runtimeTabId: string, tab: EmulatedTab): void {
       if (tab.emulation && tab.controller === "human" && tab.incidentalHumanGesture !== true) tab.emulationMustClear = true;
       if (tab.emulationMustClear) void tryClear(runtimeTabId, tab);
     },
-    /** Marks the tab's emulation for clearing and tries now; false while it is still pending. */
     requestClear(runtimeTabId: string): Promise<boolean> {
       const tab = deps.tabOf(runtimeTabId);
       if (!tab?.emulation) return Promise.resolve(true);

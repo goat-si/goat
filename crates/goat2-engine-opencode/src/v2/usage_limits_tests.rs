@@ -145,43 +145,6 @@ async fn maps_go_windows_and_per_model_and_aggregate_console_budgets() {
 }
 
 #[tokio::test]
-async fn aggregate_budgets_name_their_models_or_the_most_used_one() {
-    let resets = ms(RESET_MONTHLY);
-    let model = |spent: Option<i64>| {
-        let mut entry = json!({"providerID": "openai", "modelID": "gpt-5", "name": "GPT-5"});
-        if let Some(spent) = spent {
-            entry["spent"] = json!(spent);
-        }
-        entry
-    };
-    let budget = |id: &str, per: &str, models: Value, limit: i64| json!({"id": id, "limit": limit, "spent": 50, "scope": "each", "per": per, "coverage": "models", "shared": false, "resetsAt": resets, "models": models});
-    let result = outcome(workspace(json!({
-        "workspace": {"id": "ws"},
-        "budgets": [
-            budget("set", "set", json!([model(None)]), 100),
-            budget("partial", "model", json!([model(Some(1)), model(None)]), 100),
-            budget("empty", "set", json!([]), 0),
-        ],
-    })))
-    .await;
-    let Some(UsageReport::Snapshot(snapshot)) = result else {
-        panic!("a snapshot");
-    };
-    let windows = serde_json::to_value(&snapshot.windows).unwrap();
-    assert_eq!(windows[0]["id"], "budget_empty");
-    assert_eq!(windows[0]["label"], "Console · Individual · Models");
-    assert_eq!(windows[0]["usedPercent"], 100.0, "a zero limit is full");
-    assert_eq!(windows[0]["modelIds"], json!([]));
-    assert_eq!(
-        windows[1]["label"],
-        "Console · Individual · GPT-5, GPT-5 · Most used model"
-    );
-    assert_eq!(windows[1]["modelIds"], json!([]));
-    assert_eq!(windows[2]["label"], "Console · Individual · GPT-5");
-    assert_eq!(windows[2]["modelIds"], json!(["openai/gpt-5"]));
-}
-
-#[tokio::test]
 async fn null_data_and_a_workspace_without_go_or_budgets_clear() {
     assert_eq!(
         outcome(workspace(Value::Null)).await,

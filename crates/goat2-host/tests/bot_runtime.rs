@@ -5,7 +5,12 @@
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
+#[path = "support/send_input.rs"]
+mod send_input;
+use send_input::send_input;
+
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
@@ -31,6 +36,12 @@ struct T {
     dir: tempfile::TempDir,
 }
 
+impl T {
+    fn lines(&self, id: &ThreadId) -> Vec<goat2_contracts::LogLine> {
+        self.host.store().read_after(id, 0).unwrap()
+    }
+}
+
 fn guards() -> GuardOptions {
     GuardOptions {
         ack_after: Duration::from_millis(300),
@@ -41,14 +52,32 @@ fn guards() -> GuardOptions {
     }
 }
 
-/// A host with test options changed by \`change\`.
 async fn setup_opts(change: impl FnOnce(&mut HostOptions)) -> T {
-    setup_prepared(|_| {}, change).await
+    setup_steering_opts(true, change).await
 }
 
-/// A host whose data folder `prep` changed before it opened.
+async fn setup_steering_opts(steering: bool, change: impl FnOnce(&mut HostOptions)) -> T {
+    open_fresh(|_| {}, steering, change).await
+}
+
+/// Prepare the data folder before the store opens.
 async fn setup_prepared(
     prep: impl FnOnce(&std::path::Path),
+    change: impl FnOnce(&mut HostOptions),
+) -> T {
+    open_fresh(prep, true, change).await
+}
+
+fn manual_turns() -> FakeScript {
+    FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    }
+}
+
+async fn open_fresh(
+    prep: impl FnOnce(&std::path::Path),
+    steering: bool,
     change: impl FnOnce(&mut HostOptions),
 ) -> T {
     let dir = tempfile::tempdir().unwrap();
@@ -56,10 +85,10 @@ async fn setup_prepared(
     prep(&path);
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let fake = FakeEngine::new(manual_turns());
+    if !steering {
+        fake.without_steering();
+    }
     let mut opts = options(path, 1);
     change(&mut opts);
     let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
@@ -71,20 +100,7 @@ async fn setup_prepared(
 /// A host whose expiry timer does not run during the test (an answer must meet the deadline
 /// itself).
 async fn setup_slow_expiry() -> T {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let mut opts = options(path, 1);
-    opts.bot_guards.expiry_tick = Duration::from_secs(3600);
-    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    T { host, fake, dir }
+    setup_opts(|opts| opts.bot_guards.expiry_tick = Duration::from_secs(3600)).await
 }
 
 fn options(path: std::path::PathBuf, generation: u64) -> HostOptions {
@@ -98,11 +114,7 @@ fn options(path: std::path::PathBuf, generation: u64) -> HostOptions {
 }
 
 async fn setup() -> T {
-    setup_with(true).await
-}
-
-async fn setup_with(steering: bool) -> T {
-    setup_steering_opts(steering, |_| {}).await
+    setup_opts(|_| {}).await
 }
 
 /// Guard timers far beyond the test: no host line can land on a loaded machine (for tests that
@@ -114,26 +126,6 @@ fn quiet(o: &mut HostOptions) {
 
 async fn setup_quiet() -> T {
     setup_opts(quiet).await
-}
-
-async fn setup_steering_opts(steering: bool, change: impl FnOnce(&mut HostOptions)) -> T {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    if !steering {
-        fake.without_steering();
-    }
-    let mut opts = options(path, 1);
-    change(&mut opts);
-    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    T { host, fake, dir }
 }
 
 async fn reopen(t: T) -> T {
@@ -171,13 +163,15 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
     }
 }
 
-fn bot(t: &T) -> (goat2_contracts::BotProfile, ThreadId) {
-    let b = t
-        .host
-        .bots()
+fn main_bot(host: &Host) -> goat2_contracts::BotProfile {
+    host.bots()
         .into_iter()
         .find(|b| b.role == BotRole::Main)
-        .unwrap();
+        .unwrap()
+}
+
+fn bot(t: &T) -> (goat2_contracts::BotProfile, ThreadId) {
+    let b = main_bot(&t.host);
     let id = b.session_thread_id.clone();
     (b, id)
 }
@@ -186,28 +180,15 @@ async fn command(
     t: &T,
     frame: serde_json::Value,
 ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
-    let frame: ClientFrame = serde_json::from_value(frame).unwrap();
-    t.host.command(frame).await
+    cmd_on(&t.host, frame).await
+}
+
+fn followup(id: &ThreadId, key: &str, text: &str) -> ClientFrame {
+    send_input(id, &format!("r-{key}"), key, text, InputMode::Followup)
 }
 
 async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
-    t.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            thread_id: id.clone(),
-            text: text.into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
+    t.host.command(followup(id, key, text)).await.unwrap();
 }
 
 /// A person's message with no mode: the thread decides (bots steer when the engine can).
@@ -219,24 +200,11 @@ async fn say_default(t: &T, id: &ThreadId, key: &str, text: &str) {
         "threadId": id,
         "text": text,
     }))
-    .unwrap_or_else(|_| ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: format!("r-{key}"),
-        client_request_id: key.into(),
-        thread_id: id.clone(),
-        text: text.into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    });
+    .unwrap_or_else(|_| followup(id, key, text));
     t.host.command(frame).await.unwrap();
 }
 
-/// The run ended and the thread is idle in the store (the actor finished it).
+/// The engine and stored card are idle. End-of-run hooks may still be running.
 async fn settled(t: &T, id: &ThreadId) {
     eventually("settled", || {
         !running(t, id)
@@ -245,14 +213,17 @@ async fn settled(t: &T, id: &ThreadId) {
     .await;
 }
 
-/// Makes the idle bot session look as if its last run ended longer ago than the engine idle stop. The card turns idle
-/// before the actor's end-of-run hook stamps the idle clock, and that stamp would replace this one. So the actor first
-/// answers a message it refuses without any effect: it takes the next message only after the run's end is done.
-async fn make_cold(t: &T, id: &ThreadId) {
+/// An idle thread without a Stop hold refuses this request without side effects.
+/// Its reply proves the actor finished the prior run's notification and idle hooks.
+async fn wait_for_run_hooks(t: &T, id: &ThreadId) {
     settled(t, id).await;
     let unknown = goat2_contracts::InputId::new("in_unknown");
     let refused = t.host.start_queued_input(id, &unknown).await.unwrap_err();
     assert_eq!(refused.code.as_str(), "thread_running");
+}
+
+async fn make_cold(t: &T, id: &ThreadId) {
+    wait_for_run_hooks(t, id).await;
     goat2_host::bot::brief::note_activity(
         &t.host,
         id,
@@ -264,6 +235,54 @@ async fn make_cold(t: &T, id: &ThreadId) {
 
 fn running(t: &T, id: &ThreadId) -> bool {
     t.fake.active_turn(id).is_some()
+}
+
+async fn launch(t: &T, key: &str, text: &str) -> ThreadId {
+    let (_, id) = bot(t);
+    say(t, &id, key, text).await;
+    eventually("running", || running(t, &id)).await;
+    id
+}
+
+async fn launch_caller(t: &T, key: &str, text: &str) -> (ThreadId, Caller) {
+    let id = launch(t, key, text).await;
+    let me = caller(t, &id).await;
+    (id, me)
+}
+
+async fn launch_worker(t: &T, key: &str, text: &str, task: &str) -> (ThreadId, Caller, ThreadId) {
+    let (id, me) = launch_caller(t, key, text).await;
+    let worker = start_worker(t, &me, task).await;
+    eventually("worker running", || running(t, &worker)).await;
+    (id, me, worker)
+}
+
+fn pending_resend(t: &T, id: &ThreadId) -> Option<goat2_contracts::RequestId> {
+    t.host
+        .store()
+        .fold(id)
+        .unwrap()
+        .open_requests
+        .iter()
+        .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
+        .map(|r| r.request_id.clone())
+}
+
+async fn resend_input(t: &T, id: &ThreadId, key: &str, request_id: goat2_contracts::RequestId) {
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: key.into(),
+            thread_id: id.clone(),
+            request_id,
+            outcome: goat2_contracts::RequestOutcome::Resend,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
 }
 
 /// The MCP caller of the thread's latest session. The token exists once the engine start ran,
@@ -484,15 +503,8 @@ async fn the_goat_face_flag_is_ignored_and_the_main_face_is_editable() {
     assert!(!on_disk.face.goat, "the old flag is stored false on load");
 }
 
-#[tokio::test]
-async fn the_bot_default_model_follows_the_live_catalog() {
-    let t = setup().await;
-    let (b, id) = bot(&t);
-    assert_eq!(
-        b.default_model_selection.model, "gpt-6-astra",
-        "v1 DEFAULT_MODEL before any catalog"
-    );
-    t.fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+fn set_codex_catalog(fake: &FakeEngine) {
+    fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
         "installed": true, "version": "1.0", "status": "ready",
         "auth": { "status": "authenticated", "type": "chatgpt" },
         "models": [
@@ -501,12 +513,18 @@ async fn the_bot_default_model_follows_the_live_catalog() {
         ],
         "checkedAt": "2026-11-29T00:00:00Z"
     })).unwrap()));
-    command(
-        &t,
-        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-1"}),
-    )
-    .await
-    .unwrap();
+}
+
+#[tokio::test]
+async fn the_bot_default_model_follows_the_live_catalog() {
+    let t = setup().await;
+    let (b, id) = bot(&t);
+    assert_eq!(
+        b.default_model_selection.model, "gpt-6-astra",
+        "v1 DEFAULT_MODEL before any catalog"
+    );
+    set_codex_catalog(&t.fake);
+    refresh_providers(&t.host, "rp-1").await;
     eventually("bot default resolved", || {
         t.host
             .bots()
@@ -537,10 +555,7 @@ async fn the_bot_default_model_follows_the_live_catalog() {
 async fn a_bot_registers_lists_and_cancels_a_wait_through_mcp() {
     use goat2_host::api::{BotCancelWaitArgs, BotListWaitsArgs, BotWaitUntilArgs, WaitCondition};
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "wait-start", "watch a file").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (_, me) = launch_caller(&t, "wait-start", "watch a file").await;
     let path = t.dir.path().join("not-yet-created");
     let args = BotWaitUntilArgs {
         condition: WaitCondition::FileExists {
@@ -640,6 +655,39 @@ async fn a_bot_reads_and_changes_its_notes_through_mcp() {
     assert_eq!(file.lines().filter(|l| l.starts_with("- ")).count(), 2);
 }
 
+fn proposal(name: impl Into<String>, key: impl Into<String>) -> goat2_host::api::BotProposeArgs {
+    goat2_host::api::BotProposeArgs {
+        name: name.into(),
+        face: None,
+        purpose: "Help".into(),
+        instructions: None,
+        reason: "Useful".into(),
+        client_request_id: key.into(),
+    }
+}
+
+fn resolve_proposal(key: &str, id: &str, accept: bool) -> serde_json::Value {
+    serde_json::json!({
+        "type": "resolve_bot_proposal",
+        "reqId": key,
+        "clientRequestId": key,
+        "proposalId": id,
+        "accept": accept,
+    })
+}
+
+async fn proposals_for(t: &T, who: &Caller, key: &str) -> SurfaceResult {
+    t.host
+        .mcp()
+        .bot_proposals(
+            who,
+            goat2_host::api::BotProposalsArgs {
+                client_request_id: key.into(),
+            },
+        )
+        .await
+}
+
 #[tokio::test]
 async fn bot_proposal_retry_accept_and_dismiss() {
     let t = setup_quiet().await;
@@ -649,12 +697,9 @@ async fn bot_proposal_retry_accept_and_dismiss() {
     say(&t, &thread, "proposal-start", "propose a helper").await;
     let me = caller(&t, &thread).await;
     let args = goat2_host::api::BotProposeArgs {
-        name: "Helper".into(),
-        face: None,
-        purpose: "Help".into(),
         instructions: Some("Be helpful".into()),
         reason: "Need help".into(),
-        client_request_id: "proposal-one".into(),
+        ..proposal("Helper", "proposal-one")
     };
     let mut outsider = me.clone();
     outsider.kind = goat2_contracts::ThreadKind::User;
@@ -665,16 +710,7 @@ async fn bot_proposal_retry_accept_and_dismiss() {
         panic!("{first:?}")
     };
     let proposal_id = value["proposalId"].as_str().unwrap().to_owned();
-    let reconciled = t
-        .host
-        .mcp()
-        .bot_proposals(
-            &me,
-            goat2_host::api::BotProposalsArgs {
-                client_request_id: "proposal-one".into(),
-            },
-        )
-        .await;
+    let reconciled = proposals_for(&t, &me, "proposal-one").await;
     assert!(
         matches!(reconciled, SurfaceResult::Ok { value, .. } if value["botProposals"][0]["proposalId"] == proposal_id)
     );
@@ -694,18 +730,9 @@ async fn bot_proposal_retry_accept_and_dismiss() {
     .unwrap();
     assert_eq!(listed.bot_proposals.unwrap()[0].proposal_id, proposal_id);
     let mut changes = t.host.watch_cards();
-    let resolve = |key: &str, accept: bool| serde_json::json!({"type":"resolve_bot_proposal", "reqId":key, "clientRequestId":key, "proposalId":proposal_id, "accept":accept});
+    let resolve = |key: &str, accept: bool| resolve_proposal(key, &proposal_id, accept);
     let accepted = command(&t, resolve("accept", true)).await.unwrap();
-    let reconciled = t
-        .host
-        .mcp()
-        .bot_proposals(
-            &me,
-            goat2_host::api::BotProposalsArgs {
-                client_request_id: "proposal-one".into(),
-            },
-        )
-        .await;
+    let reconciled = proposals_for(&t, &me, "proposal-one").await;
     assert!(
         matches!(reconciled, SurfaceResult::Ok { value, .. } if value["botProposals"][0]["status"] == "accepted")
     );
@@ -730,8 +757,12 @@ async fn bot_proposal_retry_accept_and_dismiss() {
         panic!("second proposal refused")
     };
     let second = value["proposalId"].as_str().unwrap();
-    command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"dismiss", "clientRequestId":"dismiss", "proposalId":second, "accept":false})).await.unwrap();
-    let error = command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"after-dismiss", "clientRequestId":"after-dismiss", "proposalId":second, "accept":true})).await.unwrap_err();
+    command(&t, resolve_proposal("dismiss", second, false))
+        .await
+        .unwrap();
+    let error = command(&t, resolve_proposal("after-dismiss", second, true))
+        .await
+        .unwrap_err();
     assert_eq!(error.reason, "not_found");
     let t = reopen(t).await;
     let after_restart = command(&t, resolve("accept-after-restart", true))
@@ -755,38 +786,25 @@ async fn bot_proposals_are_refused_with_the_kill_switch() {
     let result = t
         .host
         .mcp()
-        .bot_propose(
-            &me,
-            goat2_host::api::BotProposeArgs {
-                name: "Helper".into(),
-                face: None,
-                purpose: "Help".into(),
-                instructions: None,
-                reason: "Useful".into(),
-                client_request_id: "off".into(),
-            },
-        )
+        .bot_propose(&me, proposal("Helper", "off"))
         .await;
     assert!(
         matches!(result, SurfaceResult::Error { ref error } if error.reason == "not_available")
     );
     let mut outsider = me.clone();
     outsider.kind = goat2_contracts::ThreadKind::User;
-    let result = t
-        .host
-        .mcp()
-        .bot_proposals(
-            &outsider,
-            goat2_host::api::BotProposalsArgs {
-                client_request_id: "off".into(),
-            },
-        )
-        .await;
+    let result = proposals_for(&t, &outsider, "off").await;
     assert!(
         matches!(result, SurfaceResult::Error { ref error } if error.reason == "not_available")
     );
     assert_eq!(command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"off-list", "clientRequestId":"off-list"})).await.unwrap_err().reason, "not_available");
-    assert_eq!(command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"off-resolve", "clientRequestId":"off-resolve", "proposalId":"p", "accept":true})).await.unwrap_err().reason, "not_available");
+    assert_eq!(
+        command(&t, resolve_proposal("off-resolve", "p", true))
+            .await
+            .unwrap_err()
+            .reason,
+        "not_available"
+    );
     assert!(!t.dir.path().join("bots/proposals/store.json").exists());
 }
 
@@ -809,17 +827,7 @@ async fn corrupt_proposal_store_does_not_prevent_host_start() {
     let result = on
         .host
         .mcp()
-        .bot_propose(
-            &me,
-            goat2_host::api::BotProposeArgs {
-                name: "Helper".into(),
-                face: None,
-                purpose: "Help".into(),
-                instructions: None,
-                reason: "Useful".into(),
-                client_request_id: "corrupt".into(),
-            },
-        )
+        .bot_propose(&me, proposal("Helper", "corrupt"))
         .await;
     assert!(matches!(result, SurfaceResult::Error { .. }));
     assert!(command(&on, serde_json::json!({"type":"list_bot_proposals", "reqId":"corrupt-list", "clientRequestId":"corrupt-list"})).await.is_err());
@@ -831,14 +839,7 @@ async fn strand_accepted_proposal(t: &T, key: &str) -> (String, goat2_contracts:
     let (_, thread) = bot(t);
     say(t, &thread, &format!("{key}-start"), "propose").await;
     let me = caller(t, &thread).await;
-    let args = goat2_host::api::BotProposeArgs {
-        name: "Stranded".into(),
-        face: None,
-        purpose: "Help".into(),
-        instructions: None,
-        reason: "Useful".into(),
-        client_request_id: key.into(),
-    };
+    let args = proposal("Stranded", key);
     let SurfaceResult::Ok { value, .. } = t.host.mcp().bot_propose(&me, args).await else {
         panic!("proposal refused")
     };
@@ -846,7 +847,7 @@ async fn strand_accepted_proposal(t: &T, key: &str) -> (String, goat2_contracts:
     let bot_id = goat2_contracts::BotId::new(format!("bot_proposal_{id}"));
     let blocker = t.dir.path().join("bots").join(format!("{bot_id}.json"));
     std::fs::create_dir_all(blocker.join("block")).unwrap();
-    let frame = serde_json::json!({"type":"resolve_bot_proposal", "reqId":format!("{key}-accept"), "clientRequestId":format!("{key}-accept"), "proposalId":id, "accept":true});
+    let frame = resolve_proposal(&format!("{key}-accept"), &id, true);
     assert!(command(t, frame).await.is_err(), "the bot write must fail");
     assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
     std::fs::remove_dir_all(&blocker).unwrap();
@@ -868,7 +869,7 @@ async fn strand_accepted_proposal(t: &T, key: &str) -> (String, goat2_contracts:
 async fn stranded_accepted_proposal_is_finished_by_a_fresh_accept() {
     let t = setup_quiet().await;
     let (id, bot_id, card) = strand_accepted_proposal(&t, "stranded").await;
-    let retry = serde_json::json!({"type":"resolve_bot_proposal", "reqId":"stranded-retry", "clientRequestId":"stranded-retry", "proposalId":id, "accept":true});
+    let retry = resolve_proposal("stranded-retry", &id, true);
     let accepted = command(&t, retry).await.unwrap();
     assert_eq!(accepted.bot_id.as_ref(), Some(&bot_id));
     assert_eq!(
@@ -876,7 +877,7 @@ async fn stranded_accepted_proposal_is_finished_by_a_fresh_accept() {
         Some(&card),
         "the failed accept's thread is reused"
     );
-    let again = serde_json::json!({"type":"resolve_bot_proposal", "reqId":"stranded-again", "clientRequestId":"stranded-again", "proposalId":id, "accept":true});
+    let again = resolve_proposal("stranded-again", &id, true);
     assert_eq!(command(&t, again).await.unwrap().bot_id, accepted.bot_id);
     assert_eq!(
         t.host.bots().iter().filter(|b| b.bot_id == bot_id).count(),
@@ -936,19 +937,12 @@ async fn a_deleted_proposal_bot_is_not_recreated_from_a_mark_left_set() {
     let (_, thread) = bot(&t);
     say(&t, &thread, "mark-start", "propose").await;
     let me = caller(&t, &thread).await;
-    let args = goat2_host::api::BotProposeArgs {
-        name: "Marked".into(),
-        face: None,
-        purpose: "Help".into(),
-        instructions: None,
-        reason: "Useful".into(),
-        client_request_id: "marked".into(),
-    };
+    let args = proposal("Marked", "marked");
     let SurfaceResult::Ok { value, .. } = t.host.mcp().bot_propose(&me, args).await else {
         panic!("proposal refused")
     };
     let id = value["proposalId"].as_str().unwrap().to_owned();
-    let accept = serde_json::json!({"type":"resolve_bot_proposal", "reqId":"mark-accept", "clientRequestId":"mark-accept", "proposalId":id, "accept":true});
+    let accept = resolve_proposal("mark-accept", &id, true);
     let bot_id = command(&t, accept).await.unwrap().bot_id.unwrap();
     let store = t.dir.path().join("bots/proposals/store.json");
     let mut entries: serde_json::Value =
@@ -981,19 +975,12 @@ async fn deleted_accepted_proposal_bot_is_not_recreated() {
     let (_, thread) = bot(&t);
     say(&t, &thread, "deleted-start", "propose").await;
     let me = caller(&t, &thread).await;
-    let args = goat2_host::api::BotProposeArgs {
-        name: "Delete me".into(),
-        face: None,
-        purpose: "Help".into(),
-        instructions: None,
-        reason: "Useful".into(),
-        client_request_id: "deleted".into(),
-    };
+    let args = proposal("Delete me", "deleted");
     let SurfaceResult::Ok { value, .. } = t.host.mcp().bot_propose(&me, args.clone()).await else {
         panic!("proposal refused")
     };
     let id = value["proposalId"].as_str().unwrap().to_owned();
-    let resolve = |key: &str| serde_json::json!({"type":"resolve_bot_proposal", "reqId":key, "clientRequestId":key, "proposalId":id, "accept":true});
+    let resolve = |key: &str| resolve_proposal(key, &id, true);
     let bot_id = command(&t, resolve("delete-accept"))
         .await
         .unwrap()
@@ -1044,10 +1031,27 @@ async fn deleted_accepted_proposal_bot_is_not_recreated() {
     assert!(!t.host.bots().iter().any(|b| b.bot_id == bot_id));
 }
 
+async fn proposal_clock(tick: Duration) -> (T, Arc<AtomicI64>) {
+    use chrono::TimeZone;
+    let seconds = Arc::new(AtomicI64::new(1_800_000_000));
+    let clock = seconds.clone();
+    let t = setup_opts(move |options| {
+        quiet(options);
+        options.bot_guards.expiry_tick = tick;
+        options.proposal_clock = Arc::new(move || {
+            chrono::Utc
+                .timestamp_opt(clock.load(Ordering::SeqCst), 0)
+                .single()
+                .unwrap()
+        });
+    })
+    .await;
+    (t, seconds)
+}
+
 #[tokio::test]
 async fn bot_proposals_expire_and_the_capacity_is_bounded() {
-    use chrono::TimeZone;
-    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::layer::SubscriberExt;
     struct ExpiryLogs(Arc<AtomicUsize>);
@@ -1067,19 +1071,7 @@ async fn bot_proposals_expire_and_the_capacity_is_bounded() {
     let log_count = Arc::new(AtomicUsize::new(0));
     let dispatch =
         tracing::Dispatch::new(tracing_subscriber::registry().with(ExpiryLogs(log_count.clone())));
-    let seconds = Arc::new(AtomicI64::new(1_800_000_000));
-    let clock = seconds.clone();
-    let t = setup_opts(move |options| {
-        quiet(options);
-        options.bot_guards.expiry_tick = Duration::from_secs(3600);
-        options.proposal_clock = Arc::new(move || {
-            chrono::Utc
-                .timestamp_opt(clock.load(Ordering::SeqCst), 0)
-                .single()
-                .unwrap()
-        });
-    })
-    .await;
+    let (t, seconds) = proposal_clock(Duration::from_secs(3600)).await;
     let (_, thread) = bot(&t);
     say(&t, &thread, "proposals-start", "propose helpers").await;
     let me = caller(&t, &thread).await;
@@ -1091,14 +1083,7 @@ async fn bot_proposals_expire_and_the_capacity_is_bounded() {
             .mcp()
             .bot_propose(
                 &me,
-                goat2_host::api::BotProposeArgs {
-                    name: format!("Helper {i}"),
-                    face: None,
-                    purpose: "Help".into(),
-                    instructions: None,
-                    reason: "Useful".into(),
-                    client_request_id: format!("proposal-{i}"),
-                },
+                proposal(format!("Helper {i}"), format!("proposal-{i}")),
             )
             .await;
         let SurfaceResult::Ok { value, .. } = result else {
@@ -1111,23 +1096,18 @@ async fn bot_proposals_expire_and_the_capacity_is_bounded() {
     let full = t
         .host
         .mcp()
-        .bot_propose(
-            &me,
-            goat2_host::api::BotProposeArgs {
-                name: "Overflow".into(),
-                face: None,
-                purpose: "Help".into(),
-                instructions: None,
-                reason: "Useful".into(),
-                client_request_id: "overflow".into(),
-            },
-        )
+        .bot_propose(&me, proposal("Overflow", "overflow"))
         .await;
     assert!(matches!(full, SurfaceResult::Error { ref error } if error.reason == "bot_limit"));
     seconds.fetch_add(7 * 24 * 3600, Ordering::SeqCst);
     let listed = command(&t, serde_json::json!({"type":"list_bot_proposals", "reqId":"expired", "clientRequestId":"expired"})).with_subscriber(dispatch.clone()).await.unwrap();
     assert!(listed.bot_proposals.unwrap().is_empty());
-    let error = command(&t, serde_json::json!({"type":"resolve_bot_proposal", "reqId":"expired-resolve", "clientRequestId":"expired-resolve", "proposalId":first_proposal, "accept":true})).await.unwrap_err();
+    let error = command(
+        &t,
+        resolve_proposal("expired-resolve", &first_proposal, true),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.reason, "not_found");
     let expired = std::iter::from_fn(|| changes.try_recv().ok()).filter(|event| matches!(event, goat2_host::api::CardUpdate::BotProposalChanged(p) if p.status == goat2_contracts::BotProposalStatus::Expired)).count();
     assert_eq!(expired, 50);
@@ -1137,17 +1117,7 @@ async fn bot_proposals_expire_and_the_capacity_is_bounded() {
     let fresh = t
         .host
         .mcp()
-        .bot_propose(
-            &me,
-            goat2_host::api::BotProposeArgs {
-                name: "Fresh".into(),
-                face: None,
-                purpose: "Help".into(),
-                instructions: None,
-                reason: "Useful".into(),
-                client_request_id: "fresh".into(),
-            },
-        )
+        .bot_propose(&me, proposal("Fresh", "fresh"))
         .await;
     assert!(matches!(fresh, SurfaceResult::Ok { .. }));
     let persisted: serde_json::Value = serde_json::from_slice(
@@ -1159,21 +1129,7 @@ async fn bot_proposals_expire_and_the_capacity_is_bounded() {
 
 #[tokio::test]
 async fn bot_proposal_expiry_tick_broadcasts_without_a_list_request() {
-    use chrono::TimeZone;
-    use std::sync::atomic::{AtomicI64, Ordering};
-    let seconds = Arc::new(AtomicI64::new(1_800_000_000));
-    let clock = seconds.clone();
-    let t = setup_opts(move |options| {
-        quiet(options);
-        options.bot_guards.expiry_tick = Duration::from_millis(50);
-        options.proposal_clock = Arc::new(move || {
-            chrono::Utc
-                .timestamp_opt(clock.load(Ordering::SeqCst), 0)
-                .single()
-                .unwrap()
-        });
-    })
-    .await;
+    let (t, seconds) = proposal_clock(Duration::from_millis(50)).await;
     let (_, thread) = bot(&t);
     say(&t, &thread, "tick-start", "propose a helper").await;
     let me = caller(&t, &thread).await;
@@ -1181,17 +1137,7 @@ async fn bot_proposal_expiry_tick_broadcasts_without_a_list_request() {
     let result = t
         .host
         .mcp()
-        .bot_propose(
-            &me,
-            goat2_host::api::BotProposeArgs {
-                name: "Tick helper".into(),
-                face: None,
-                purpose: "Help".into(),
-                instructions: None,
-                reason: "Useful".into(),
-                client_request_id: "tick-proposal".into(),
-            },
-        )
+        .bot_propose(&me, proposal("Tick helper", "tick-proposal"))
         .await;
     assert!(matches!(result, SurfaceResult::Ok { .. }));
     seconds.fetch_add(7 * 24 * 3600, Ordering::SeqCst);
@@ -1260,10 +1206,7 @@ async fn bot_notes_list_and_write_with_a_revision_check() {
 }
 
 fn notified(t: &T, id: &ThreadId) -> Vec<UserNotified> {
-    t.host
-        .store()
-        .read_after(id, 0)
-        .unwrap()
+    t.lines(id)
         .into_iter()
         .filter_map(|l| match l.event {
             LogEvent::UserNotified(n) => Some(n),
@@ -1285,38 +1228,47 @@ async fn send_to_user(t: &T, c: &Caller, kind: NotifyKind, text: &str) -> Surfac
         .await
 }
 
-fn command_item(t: &T, id: &ThreadId, command: &str) -> EngineEvent {
-    let turn_id = t.fake.active_turn(id).unwrap();
-    let mut item = assistant_item(id, &ItemId::new("cmd-1"), &turn_id, "");
-    item.body = TurnItemBody::CommandExecution {
-        input: command.into(),
-        command_actions: None,
-        output: None,
-        output_omitted: None,
-        output_indicates_failure: None,
-        exit_code: Some(0),
-    };
-    EngineEvent::ItemCompleted {
-        turn_id,
-        item: Box::new(item),
-        locator: None,
+impl T {
+    fn complete(
+        &self,
+        id: &ThreadId,
+        turn_id: String,
+        item: Box<goat2_contracts::TurnItem>,
+    ) -> bool {
+        self.fake.emit(
+            id,
+            EngineEvent::ItemCompleted {
+                turn_id,
+                item,
+                locator: None,
+            },
+        )
+    }
+
+    fn emit_message(&self, id: &ThreadId, turn: &str, item: &str, text: &str) -> bool {
+        let message = assistant_item(id, &ItemId::new(item), turn, text);
+        self.complete(id, turn.into(), Box::new(message))
+    }
+
+    fn emit_command(&self, id: &ThreadId, item_id: &str, command: &str) {
+        let turn_id = self.fake.active_turn(id).unwrap();
+        let mut item = assistant_item(id, &ItemId::new(item_id), &turn_id, "");
+        item.body = TurnItemBody::CommandExecution {
+            input: command.into(),
+            command_actions: None,
+            output: None,
+            output_omitted: None,
+            output_indicates_failure: None,
+            exit_code: Some(0),
+        };
+        self.complete(id, turn_id, Box::new(item));
     }
 }
 
 /// The bot answers the person through goat_send_to_user (its result line).
 async fn reply(t: &T, id: &ThreadId, text: &str) {
     let me = caller(t, id).await;
-    let sent = t
-        .host
-        .mcp()
-        .user_send(
-            &me,
-            goat2_host::api::UserSendArgs {
-                kind: goat2_contracts::NotifyKind::Result,
-                text: text.into(),
-            },
-        )
-        .await;
+    let sent = send_to_user(t, &me, NotifyKind::Result, text).await;
     assert!(sent.is_ok(), "{sent:?}");
 }
 
@@ -1354,22 +1306,7 @@ async fn pi_and_omo_compact_preserve_bot_and_worker_briefs() {
         .await;
         assert!(t.fake.turn_texts(&id)[1].contains("## Identity\n"));
         let me = caller(&t, &id).await;
-        let started = t
-            .host
-            .mcp()
-            .thread_start(
-                &me,
-                goat2_host::api::ThreadStartMcpInput {
-                    capabilities: None,
-                    task: "/compact".into(),
-                    ..goat2_host::api::thread_start_input("")
-                },
-            )
-            .await;
-        let SurfaceResult::Ok { value, .. } = started else {
-            panic!("{started:?}")
-        };
-        let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+        let worker = start_worker(&t, &me, "/compact").await;
         eventually("worker compact starts", || running(&t, &worker)).await;
         assert_eq!(t.fake.turn_texts(&worker)[0], "/compact");
         t.fake.finish_turn(&worker, "done");
@@ -1386,9 +1323,7 @@ async fn pi_and_omo_compact_preserve_bot_and_worker_briefs() {
 #[tokio::test]
 async fn the_first_turn_of_a_bot_session_carries_the_brief() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "hi-1", "hello").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "hi-1", "hello").await;
     let brief = t.fake.turn_texts(&id).remove(0);
     assert!(brief.starts_with("## Identity\n"), "{brief}");
     assert!(brief.contains("## Standing instructions\nYou are GOAT Bot's working session"));
@@ -1597,28 +1532,13 @@ async fn a_cold_bot_session_drops_a_large_context_and_keeps_a_warm_or_small_one(
 #[tokio::test]
 async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "w-1", "fix the tests in this repo").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let started = t
-        .host
-        .mcp()
-        .thread_start(
-            &me,
-            goat2_host::api::ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "Fix the failing tests in /tmp/repo".into(),
-                ..goat2_host::api::thread_start_input("")
-            },
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = started else {
-        panic!("{started:?}")
-    };
-    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, _, worker) = launch_worker(
+        &t,
+        "w-1",
+        "fix the tests in this repo",
+        "Fix the failing tests in /tmp/repo",
+    )
+    .await;
     let card = t.host.store().card(&worker).unwrap();
     assert_eq!(card.parent.as_ref().unwrap().thread_id, id);
     let brief = t.fake.turn_texts(&worker).remove(0);
@@ -1635,9 +1555,7 @@ async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
 async fn hello_gets_one_answer_and_the_first_turn_carries_the_brief() {
     // Not about the timers: a loaded machine must not land a host line before the answer.
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "hi-1", "hello").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "hi-1", "hello").await;
     let brief = t.fake.turn_texts(&id).remove(0);
     assert!(brief.contains("## Standing instructions\nYou are GOAT Bot's working session"));
     assert!(brief.contains("goat_send_to_user"));
@@ -1664,7 +1582,7 @@ async fn unbacked_promise_nudges_once_then_notices_and_resets() {
     say(&t, &id, "promise-human-1", "Please check").await;
     eventually("first turn", || running(&t, &id)).await;
     t.fake.finish_turn(&id, "I'll check later.");
-    eventually("guard followup", || t.host.store().read_after(&id, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("guard:fake-async-promise:")))).await;
+    eventually("guard followup", || t.lines(&id).iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("guard:fake-async-promise:")))).await;
     eventually("guard turn", || running(&t, &id)).await;
     t.fake.finish_turn(&id, "I'll monitor later.");
     eventually("guard notice", || {
@@ -1673,7 +1591,7 @@ async fn unbacked_promise_nudges_once_then_notices_and_resets() {
             .any(|n| n.kind == NotifyKind::Notice)
     })
     .await;
-    let lines = t.host.store().read_after(&id, 0).unwrap();
+    let lines = t.lines(&id);
     assert_eq!(lines.iter().filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id.starts_with("guard:fake-async-promise:"))).count(), 1);
     assert_eq!(
         notified(&t, &id)
@@ -1688,7 +1606,7 @@ async fn unbacked_promise_nudges_once_then_notices_and_resets() {
     say(&t, &id, "promise-human-2", "Please check again").await;
     eventually("new turn", || running(&t, &id)).await;
     t.fake.finish_turn(&id, "I'll check later.");
-    eventually("new chain guard", || t.host.store().read_after(&id, 0).unwrap().iter().filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id.starts_with("guard:fake-async-promise:"))).count() == 2).await;
+    eventually("new chain guard", || t.lines(&id).iter().filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id.starts_with("guard:fake-async-promise:"))).count() == 2).await;
 }
 
 /// A bot that registered a wait (`bot.wait_until`) and says it will report later keeps its word
@@ -1698,10 +1616,7 @@ async fn unbacked_promise_nudges_once_then_notices_and_resets() {
 async fn a_promise_backed_by_an_active_wait_is_not_nudged() {
     use goat2_host::api::{BotWaitUntilArgs, WaitCondition};
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "wait-promise-1", "tell me when the file shows up").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "wait-promise-1", "tell me when the file shows up").await;
     let path = t.dir.path().join("arrives-later");
     let result = t
         .host
@@ -1726,7 +1641,7 @@ async fn a_promise_backed_by_an_active_wait_is_not_nudged() {
     eventually("idle", || !running(&t, &id)).await;
     // discipline-allow: test-fixed-sleep the assertion is that no guard turn follows the finished run in this window; no fake child, nothing it writes is read back
     tokio::time::sleep(Duration::from_millis(1_500)).await;
-    let lines = t.host.store().read_after(&id, 0).unwrap();
+    let lines = t.lines(&id);
     assert!(
         !lines
             .iter()
@@ -1745,10 +1660,7 @@ async fn a_promise_backed_by_an_active_wait_is_not_nudged() {
 #[tokio::test]
 async fn ack_first_then_result_and_no_second_ack() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "fix-1", "fix the tests in this repo").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "fix-1", "fix the tests in this repo").await;
     // Neither a control ack nor a marked result can reserve delivery for this input.
     for (kind, control) in [
         (NotifyKind::Ack, "`HEARTBEAT_OK`"),
@@ -1794,10 +1706,8 @@ async fn ack_first_then_result_and_no_second_ack() {
 #[tokio::test]
 async fn a_working_session_without_its_line_gets_the_20s_progress_line_only() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "work-1", "check the build").await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    let id = launch(&t, "work-1", "check the build").await;
+    t.emit_command(&id, "cmd-1", "cargo build");
     eventually("fallback", || !notified(&t, &id).is_empty()).await;
     tokio::time::sleep(Duration::from_millis(900)).await;
     let sent = notified(&t, &id);
@@ -1839,10 +1749,8 @@ async fn a_silent_session_gets_the_55s_fixed_line() {
 #[tokio::test]
 async fn wait_lines_follow_the_language_the_person_wrote_in() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "ko-1", "빌드 확인해 줘").await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    let id = launch(&t, "ko-1", "빌드 확인해 줘").await;
+    t.emit_command(&id, "cmd-1", "cargo build");
     eventually("fallback", || !notified(&t, &id).is_empty()).await;
     let sent = notified(&t, &id);
     assert_eq!(
@@ -1851,9 +1759,7 @@ async fn wait_lines_follow_the_language_the_person_wrote_in() {
     );
 
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "ko-2", "천천히 생각해 봐").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "ko-2", "천천히 생각해 봐").await;
     eventually("fixed line", || !notified(&t, &id).is_empty()).await;
     assert_eq!(
         notified(&t, &id)[0].text,
@@ -1865,14 +1771,8 @@ async fn wait_lines_follow_the_language_the_person_wrote_in() {
 async fn the_sessions_own_ack_stops_both_guards() {
     // Guard timers far beyond the test, so no host line can beat the ack on a loaded machine;
     // the guard state shows the ack took the message's receipt.
-    let t = setup_opts(|o| {
-        o.bot_guards.ack_after = Duration::from_secs(300);
-        o.bot_guards.fixed_after = Duration::from_secs(600);
-    })
-    .await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "ok-1", "look at the logs").await;
-    eventually("running", || running(&t, &id)).await;
+    let t = setup_quiet().await;
+    let id = launch(&t, "ok-1", "look at the logs").await;
     assert_eq!(goat2_host::bot::guards::owed(&t.host), 1);
     let me = caller(&t, &id).await;
     assert!(
@@ -1880,7 +1780,7 @@ async fn the_sessions_own_ack_stops_both_guards() {
             .await
             .is_ok()
     );
-    t.fake.emit(&id, command_item(&t, &id, "tail log"));
+    t.emit_command(&id, "cmd-1", "tail log");
     assert_eq!(
         goat2_host::bot::guards::owed(&t.host),
         0,
@@ -1892,9 +1792,7 @@ async fn the_sessions_own_ack_stops_both_guards() {
 #[tokio::test]
 async fn a_message_during_a_bot_turn_is_steered_in_when_the_engine_can() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "s-1", "start the long thing").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "s-1", "start the long thing").await;
     say_default(&t, &id, "s-2", "also, what time is it?").await;
     eventually("steered", || {
         t.fake
@@ -1922,17 +1820,10 @@ async fn a_message_during_a_bot_turn_is_steered_in_when_the_engine_can() {
             goat2_host::bot::STEERED_MESSAGE
         )]
     );
-    assert!(
-        t.host
-            .store()
-            .read_after(&id, 0)
-            .unwrap()
-            .iter()
-            .any(|l| matches!(
-                &l.event,
-                LogEvent::InputAccepted(i) if i.text == "also, what time is it?"
-            ))
-    );
+    assert!(t.lines(&id).iter().any(|l| matches!(
+        &l.event,
+        LogEvent::InputAccepted(i) if i.text == "also, what time is it?"
+    )));
     // Each message gets its own ack and its own result in the same run, oldest first.
     let me = caller(&t, &id).await;
     for (kind, text) in [
@@ -1972,9 +1863,7 @@ async fn without_steering_a_queued_message_gets_the_queued_line_at_20s() {
         o.bot_guards.fixed_after = Duration::from_secs(600);
     })
     .await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "q-1", "start the long thing").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "q-1", "start the long thing").await;
     say_default(&t, &id, "q-2", "and another thing").await;
     // Decided by the line itself: the first message's own guard may write its line too on a
     // loaded machine, so the count is not the signal.
@@ -2007,17 +1896,12 @@ async fn a_cancelled_queued_message_gets_no_host_line() {
         o.bot_guards.fixed_after = Duration::from_millis(3_000);
     })
     .await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "c-1", "start the long thing").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "c-1", "start the long thing").await;
     // Taken before the send: the guard's own clock starts inside it, never earlier.
     let accepted = Instant::now();
     say_default(&t, &id, "c-2", "and another thing").await;
     let queued = t
-        .host
-        .store()
-        .read_after(&id, 0)
-        .unwrap()
+        .lines(&id)
         .into_iter()
         .find_map(|l| match l.event {
             LogEvent::InputAccepted(input) if input.client_request_id == "c-2" => {
@@ -2038,10 +1922,7 @@ async fn a_cancelled_queued_message_gets_no_host_line() {
         "the cancel must land before the 20 s line is due for the test to mean anything"
     );
     assert!(
-        t.host
-            .store()
-            .read_after(&id, 0)
-            .unwrap()
+        t.lines(&id)
             .iter()
             .any(|l| matches!(&l.event, LogEvent::InputChanged(c)
                 if c.input_id == queued && c.cancelled == Some(true))),
@@ -2063,10 +1944,7 @@ async fn a_cancelled_queued_message_gets_no_host_line() {
 async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
     // Not about the timers: a loaded machine must not land a host line between the steps.
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "w-1", "fix the tests in this repo").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "w-1", "fix the tests in this repo").await;
     assert!(
         send_to_user(
             &t,
@@ -2077,23 +1955,7 @@ async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
         .await
         .is_ok()
     );
-    let started = t
-        .host
-        .mcp()
-        .thread_start(
-            &me,
-            goat2_host::api::ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "Fix the failing tests in /tmp/repo".into(),
-                ..goat2_host::api::thread_start_input("")
-            },
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = started else {
-        panic!("{started:?}")
-    };
-    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
     t.fake
         .finish_turn(&id, "Starting a worker to fix the tests.");
     eventually("worker running", || running(&t, &worker)).await;
@@ -2111,22 +1973,7 @@ async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
     assert!(brief.contains("goat_thread_report_result"));
     // The worker reports; the bot wakes with the result and tells the person.
     let wme = caller(&t, &worker).await;
-    let reported = t
-        .host
-        .mcp()
-        .report_result(
-            &wme,
-            goat2_host::api::ReportResultArgs {
-                outcome: goat2_host::api::ReportOutcome::Succeeded,
-                summary: "3 tests fixed, all green".into(),
-                branch: None,
-                commits: None,
-                pull_requests: None,
-                tests: None,
-                run_id: None,
-            },
-        )
-        .await;
+    let reported = report_success(&t, &wme, "3 tests fixed, all green".into()).await;
     assert!(reported.is_ok());
     t.fake.finish_turn(&worker, "Fixed.");
     eventually("bot woken", || {
@@ -2191,21 +2038,7 @@ async fn child_report_fixture_with_coalesce(coalesce: Duration) -> (T, ThreadId)
     say(&t, &id, "child-fallback-human", "Start a worker").await;
     eventually("parent running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
-    let started = t
-        .host
-        .mcp()
-        .thread_start(
-            &me,
-            goat2_host::api::ThreadStartMcpInput {
-                task: "Do the work".into(),
-                ..goat2_host::api::thread_start_input("")
-            },
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = started else {
-        panic!("{started:?}")
-    };
-    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    let worker = start_worker(&t, &me, "Do the work").await;
     t.fake.finish_turn(&id, "Started.");
     tokio::time::timeout(
         Duration::from_secs(10),
@@ -2219,32 +2052,12 @@ async fn child_report_fixture_with_coalesce(coalesce: Duration) -> (T, ThreadId)
         "ghp_abcdefghijklmnopqrstuvwxyz1234567890ABCD {}",
         "가".repeat(300)
     );
-    assert!(
-        t.host
-            .mcp()
-            .report_result(
-                &me,
-                goat2_host::api::ReportResultArgs {
-                    outcome: goat2_host::api::ReportOutcome::Succeeded,
-                    summary,
-                    branch: None,
-                    commits: None,
-                    pull_requests: None,
-                    tests: None,
-                    run_id: None,
-                }
-            )
-            .await
-            .is_ok()
-    );
+    assert!(report_success(&t, &me, summary).await.is_ok());
     t.fake.finish_turn(&worker, "Done.");
     tokio::time::timeout(
         Duration::from_secs(10),
         eventually("child report", || {
-            t.host
-                .store()
-                .read_after(&id, 0)
-                .unwrap()
+            t.lines(&id)
                 .iter()
                 .any(|l| matches!(l.event, LogEvent::ChildReported(_)))
         }),
@@ -2310,42 +2123,11 @@ async fn child_report_result_during_steer_suppresses_fallback() {
     say(&t, &id, "steered-child-human", "Start a worker").await;
     eventually("parent running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
-    let started = t
-        .host
-        .mcp()
-        .thread_start(
-            &me,
-            goat2_host::api::ThreadStartMcpInput {
-                task: "Do the work".into(),
-                ..goat2_host::api::thread_start_input("")
-            },
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = started else {
-        panic!("{started:?}")
-    };
-    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    let worker = start_worker(&t, &me, "Do the work").await;
     eventually("worker running", || running(&t, &worker)).await;
     let hold = t.fake.hold_steers();
     let me = caller(&t, &worker).await;
-    assert!(
-        t.host
-            .mcp()
-            .report_result(
-                &me,
-                goat2_host::api::ReportResultArgs {
-                    outcome: goat2_host::api::ReportOutcome::Succeeded,
-                    summary: "done".into(),
-                    branch: None,
-                    commits: None,
-                    pull_requests: None,
-                    tests: None,
-                    run_id: None,
-                }
-            )
-            .await
-            .is_ok()
-    );
+    assert!(report_success(&t, &me, "done".into()).await.is_ok());
     t.fake.finish_turn(&worker, "Done.");
     tokio::time::timeout(
         Duration::from_secs(10),
@@ -2440,62 +2222,21 @@ async fn a_persons_stop_leaves_a_short_line_for_a_queued_report() {
 #[tokio::test]
 async fn a_worker_brief_declined_before_a_restart_is_sent_with_the_resend() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "wd-1", "fix the tests").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "wd-1", "fix the tests").await;
     // The worker's first turn is declined: its brief never reached the engine.
     t.fake
         .push_next_turn_result(goat2_host::engine::TurnStartResult::Declined {
             reason: "busy".into(),
         });
-    let started = t
-        .host
-        .mcp()
-        .thread_start(
-            &me,
-            goat2_host::api::ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "Fix the failing tests in /tmp/repo".into(),
-                ..goat2_host::api::thread_start_input("")
-            },
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = started else {
-        panic!("{started:?}")
-    };
-    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
-    let resend = |t: &T| {
-        t.host
-            .store()
-            .fold(&worker)
-            .unwrap()
-            .open_requests
-            .iter()
-            .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
-            .map(|r| r.request_id.clone())
-    };
+    let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
+    let resend = |t: &T| pending_resend(t, &worker);
     eventually("resend offered", || resend(&t).is_some()).await;
     assert!(t.fake.turn_texts(&worker).is_empty());
     t.fake.finish_turn(&id, "Started a worker.");
     eventually("bot idle", || !running(&t, &id)).await;
     let t = reopen(t).await;
     let request_id = resend(&t).expect("the resend survives the restart");
-    t.host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "wd-resend".into(),
-            thread_id: worker.clone(),
-            request_id,
-            outcome: goat2_contracts::RequestOutcome::Resend,
-            text: None,
-            answers: None,
-            option_id: None,
-        })
-        .await
-        .unwrap();
+    resend_input(&t, &worker, "wd-resend", request_id).await;
     eventually("worker running", || running(&t, &worker)).await;
     let first = t.fake.turn_texts(&worker).remove(0);
     assert!(
@@ -2507,11 +2248,7 @@ async fn a_worker_brief_declined_before_a_restart_is_sent_with_the_resend() {
 #[tokio::test]
 async fn the_tail_reaches_past_other_events_and_the_journal_lists_running_work() {
     // No guard line may land inside the exchange on a loaded machine (not what this test is about).
-    let t = setup_opts(|o| {
-        o.bot_guards.ack_after = Duration::from_secs(300);
-        o.bot_guards.fixed_after = Duration::from_secs(600);
-    })
-    .await;
+    let t = setup_quiet().await;
     let (b, id) = bot(&t);
     say(&t, &id, "tl-1", "who am I?").await;
     eventually("running", || running(&t, &id)).await;
@@ -2520,15 +2257,7 @@ async fn the_tail_reaches_past_other_events_and_the_journal_lists_running_work()
     let started = t
         .host
         .mcp()
-        .thread_start(
-            &me,
-            goat2_host::api::ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "Watch the deploy".into(),
-                ..goat2_host::api::thread_start_input("")
-            },
-        )
+        .thread_start(&me, goat2_host::api::thread_start_input("Watch the deploy"))
         .await;
     assert!(started.is_ok(), "{started:?}");
     t.fake.finish_turn(&id, "You are Jun.");
@@ -2618,29 +2347,14 @@ async fn an_ack_in_the_start_window_is_the_messages_receipt() {
 /// is already_sent, and the final answer leaves out the line the person already read.
 #[tokio::test]
 async fn the_sessions_first_message_before_work_is_its_ack_like_v1() {
-    let t = setup_opts(|o| {
-        o.bot_guards.ack_after = Duration::from_secs(300);
-        o.bot_guards.fixed_after = Duration::from_secs(600);
-    })
-    .await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "cm-1", "check the build").await;
-    eventually("running", || running(&t, &id)).await;
+    let t = setup_quiet().await;
+    let id = launch(&t, "cm-1", "check the build").await;
     let turn_id = t.fake.active_turn(&id).unwrap();
-    let mut note = assistant_item(&id, &ItemId::new("c-1"), &turn_id, "Let me look.");
-    if let TurnItemBody::AssistantMessage { phase, .. } = &mut note.body {
-        *phase = Some(goat2_contracts::AssistantMessagePhase::Commentary);
-    }
-    t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id,
-            item: Box::new(note),
-            locator: None,
-        },
-    );
+    let commentary = goat2_contracts::AssistantMessagePhase::Commentary;
+    let note = phased(&id, "c-1", &turn_id, "Let me look.", commentary);
+    t.complete(&id, turn_id, note);
     assert_eq!(goat2_host::bot::guards::owed(&t.host), 1, "not sealed yet");
-    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    t.emit_command(&id, "cmd-1", "cargo build");
     eventually("the session's line", || !notified(&t, &id).is_empty()).await;
     let sent = notified(&t, &id);
     assert_eq!(sent.len(), 1);
@@ -2668,36 +2382,16 @@ async fn the_sessions_first_message_before_work_is_its_ack_like_v1() {
 /// second ack.
 #[tokio::test]
 async fn an_ack_sent_by_tool_is_not_repeated_by_the_first_message() {
-    let t = setup_opts(|o| {
-        o.bot_guards.ack_after = Duration::from_secs(300);
-        o.bot_guards.fixed_after = Duration::from_secs(600);
-    })
-    .await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "cm-2", "check the build").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let t = setup_quiet().await;
+    let (id, me) = launch_caller(&t, "cm-2", "check the build").await;
     assert!(
         send_to_user(&t, &me, NotifyKind::Ack, "Checking the build.")
             .await
             .is_ok()
     );
     let turn_id = t.fake.active_turn(&id).unwrap();
-    let note = assistant_item(
-        &id,
-        &ItemId::new("c-2"),
-        &turn_id,
-        "Running cargo build now.",
-    );
-    t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id,
-            item: Box::new(note),
-            locator: None,
-        },
-    );
-    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    t.emit_message(&id, &turn_id, "c-2", "Running cargo build now.");
+    t.emit_command(&id, "cmd-1", "cargo build");
     t.fake.finish_turn(&id, "The build passes.");
     eventually("result", || notified(&t, &id).len() == 2).await;
     let sent = notified(&t, &id);
@@ -2711,38 +2405,13 @@ async fn an_ack_sent_by_tool_is_not_repeated_by_the_first_message() {
 async fn only_bot_session_items_reach_the_first_message_observer() {
     use goat2_host::bot::guards::seen_batches;
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "ob-1", "start one").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Work").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, _, worker) = launch_worker(&t, "ob-1", "start one", "Work").await;
     let before = seen_batches(&t.host);
     for i in 0..20 {
-        let turn_id = t.fake.active_turn(&worker).unwrap();
-        let mut item = assistant_item(&worker, &ItemId::new(format!("w-{i}")), &turn_id, "");
-        item.body = TurnItemBody::CommandExecution {
-            input: format!("step {i}"),
-            command_actions: None,
-            output: None,
-            output_omitted: None,
-            output_indicates_failure: None,
-            exit_code: Some(0),
-        };
-        t.fake.emit(
-            &worker,
-            EngineEvent::ItemCompleted {
-                turn_id,
-                item: Box::new(item),
-                locator: None,
-            },
-        );
+        t.emit_command(&worker, &format!("w-{i}"), &format!("step {i}"));
     }
     eventually("worker items stored", || {
-        t.host
-            .store()
-            .read_after(&worker, 0)
-            .unwrap()
+        t.lines(&worker)
             .iter()
             .filter(|l| matches!(l.event, LogEvent::ItemCompleted(_)))
             .count()
@@ -2754,7 +2423,7 @@ async fn only_bot_session_items_reach_the_first_message_observer() {
         before,
         "nothing from a worker thread"
     );
-    t.fake.emit(&id, command_item(&t, &id, "ls"));
+    t.emit_command(&id, "cmd-1", "ls");
     eventually("the bot's item is passed on", || {
         seen_batches(&t.host) > before
     })
@@ -2765,14 +2434,8 @@ async fn only_bot_session_items_reach_the_first_message_observer() {
 async fn a_failed_run_without_an_answer_says_so_and_a_stopped_one_says_nothing() {
     // Guard timers far beyond the test, so no 20 s / 55 s line can come first on a loaded machine:
     // only the run's end decides what is sent.
-    let t = setup_opts(|o| {
-        o.bot_guards.ack_after = Duration::from_secs(300);
-        o.bot_guards.fixed_after = Duration::from_secs(600);
-    })
-    .await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "fl-1", "do the thing").await;
-    eventually("running", || running(&t, &id)).await;
+    let t = setup_quiet().await;
+    let id = launch(&t, "fl-1", "do the thing").await;
     t.fake.crash(&id, "engine died");
     eventually("failure line", || !notified(&t, &id).is_empty()).await;
     let sent = notified(&t, &id);
@@ -2829,34 +2492,12 @@ async fn a_bot_brief_declined_before_a_restart_is_sent_with_the_resend() {
         },
     );
     say(&t, &id, "bd-1", "hello").await;
-    let resend = |t: &T| {
-        t.host
-            .store()
-            .fold(&id)
-            .unwrap()
-            .open_requests
-            .iter()
-            .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
-            .map(|r| r.request_id.clone())
-    };
+    let resend = |t: &T| pending_resend(t, &id);
     eventually("resend offered", || resend(&t).is_some()).await;
     assert!(t.fake.turn_texts(&id).is_empty());
     let t = reopen(t).await;
     let request_id = resend(&t).expect("the resend survives the restart");
-    t.host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "bd-resend".into(),
-            thread_id: id.clone(),
-            request_id,
-            outcome: goat2_contracts::RequestOutcome::Resend,
-            text: None,
-            answers: None,
-            option_id: None,
-        })
-        .await
-        .unwrap();
+    resend_input(&t, &id, "bd-resend", request_id).await;
     eventually("running", || running(&t, &id)).await;
     let first = t.fake.turn_texts(&id).remove(0);
     assert!(
@@ -2868,9 +2509,7 @@ async fn a_bot_brief_declined_before_a_restart_is_sent_with_the_resend() {
 #[tokio::test]
 async fn a_steer_the_engine_cancels_keeps_its_guard_for_the_next_run() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "sc-1", "start the long thing").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "sc-1", "start the long thing").await;
     say_default(&t, &id, "sc-2", "also, what time is it?").await;
     let steered = || {
         t.fake.calls().into_iter().find_map(|c| match c {
@@ -2933,9 +2572,7 @@ async fn a_steer_the_engine_cancels_keeps_its_guard_for_the_next_run() {
 #[tokio::test]
 async fn one_host_line_is_the_receipt_of_every_message_of_the_run() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "tm-1", "think about it").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "tm-1", "think about it").await;
     tokio::time::sleep(Duration::from_millis(250)).await;
     say_default(&t, &id, "tm-2", "and this too").await;
     // No steps, no reply: the first 55 s line tells the person about both messages.
@@ -2954,9 +2591,7 @@ async fn one_host_line_is_the_receipt_of_every_message_of_the_run() {
 #[tokio::test]
 async fn a_guard_line_never_goes_out_for_a_run_the_message_left() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "rc-1", "start the long thing").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "rc-1", "start the long thing").await;
     say_default(&t, &id, "rc-2", "also this").await;
     let steered = || {
         t.fake.calls().into_iter().find_map(|c| match c {
@@ -2983,10 +2618,7 @@ async fn a_guard_line_never_goes_out_for_a_run_the_message_left() {
 #[tokio::test]
 async fn a_correction_without_a_request_key_still_replaces_the_note() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "nk-1", "remember: drafts").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (_, me) = launch_caller(&t, "nk-1", "remember: drafts").await;
     let change = |note: &str, replaces: Option<&str>| goat2_host::api::BotNotesChangeArgs {
         note: note.into(),
         replaces: replaces.map(str::to_owned),
@@ -3030,21 +2662,8 @@ async fn a_correction_without_a_request_key_still_replaces_the_note() {
 #[tokio::test]
 async fn a_bot_created_after_the_catalog_gets_its_model_resolved() {
     let t = setup().await;
-    t.fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
-        "installed": true, "version": "1.0", "status": "ready",
-        "auth": { "status": "authenticated", "type": "chatgpt" },
-        "models": [
-            { "slug": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "isCustom": false, "isDefault": true, "capabilities": null },
-            { "slug": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "isCustom": false, "capabilities": null }
-        ],
-        "checkedAt": "2026-11-29T00:00:00Z"
-    })).unwrap()));
-    command(
-        &t,
-        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-1"}),
-    )
-    .await
-    .unwrap();
+    set_codex_catalog(&t.fake);
+    refresh_providers(&t.host, "rp-1").await;
     let created = command(&t, serde_json::json!({
         "type": "create_bot", "reqId": "r", "clientRequestId": "cb-late", "name": "Scout", "purpose": "research",
         "face": {"shape": "round", "color": "#10A37F", "goat": false},
@@ -3082,19 +2701,29 @@ fn question(id: &str, labels: &[&str]) -> goat2_contracts::UserInputQuestion {
     }
 }
 
+async fn report_success(t: &T, who: &Caller, summary: String) -> SurfaceResult {
+    t.host
+        .mcp()
+        .report_result(
+            who,
+            goat2_host::api::ReportResultArgs {
+                outcome: goat2_host::api::ReportOutcome::Succeeded,
+                summary,
+                branch: None,
+                commits: None,
+                pull_requests: None,
+                tests: None,
+                run_id: None,
+            },
+        )
+        .await
+}
+
 async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
     let started = t
         .host
         .mcp()
-        .thread_start(
-            me,
-            goat2_host::api::ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: task.into(),
-                ..goat2_host::api::thread_start_input("")
-            },
-        )
+        .thread_start(me, goat2_host::api::thread_start_input(task))
         .await;
     let SurfaceResult::Ok { value, .. } = started else {
         panic!("{started:?}")
@@ -3102,17 +2731,32 @@ async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
     ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
 }
 
-fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
-    let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
+fn decision_option(id: &str, label: &str) -> goat2_contracts::DecisionOption {
+    goat2_contracts::DecisionOption {
         id: id.into(),
         label: label.into(),
         consequence: format!("{label} it is"),
-    };
+    }
+}
+
+fn database_decision(summary: &str, key: Option<&str>) -> goat2_host::api::RequestAskArgs {
+    goat2_host::api::RequestAskArgs {
+        options: vec![
+            decision_option("pg", "Postgres"),
+            decision_option("sqlite", "SQLite"),
+        ],
+        recommended: Some("sqlite".into()),
+        client_request_id: key.map(Into::into),
+        ..decision_args(summary)
+    }
+}
+
+fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
     goat2_host::api::RequestAskArgs {
         kind: goat2_host::api::AskKind::Decision,
         summary: summary.into(),
         detail: None,
-        options: vec![opt("a", "A"), opt("b", "B")],
+        options: vec![decision_option("a", "A"), decision_option("b", "B")],
         recommended: None,
         questions: Vec::new(),
         expires_at: None,
@@ -3133,6 +2777,16 @@ async fn listed(t: &T, c: &Caller) -> Vec<serde_json::Value> {
     value["items"].as_array().unwrap().clone()
 }
 
+async fn first_decision_id(t: &T, who: &Caller) -> String {
+    loop {
+        if let Some(item) = listed(t, who).await.first() {
+            return item["id"].as_str().unwrap().to_owned();
+        }
+        // discipline-allow: test-fixed-sleep poll the decision list until the new item appears
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 fn ask_args(summary: &str, expires_at: Option<String>) -> goat2_host::api::RequestAskArgs {
     let mut a = decision_args(summary);
     a.expires_at = expires_at;
@@ -3142,21 +2796,13 @@ fn ask_args(summary: &str, expires_at: Option<String>) -> goat2_host::api::Reque
 #[tokio::test]
 async fn a_bot_question_card_survives_a_restart_and_its_answer_wakes_the_bot() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "d-1", "fix the tests").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "d-1", "fix the tests").await;
     let asked = t
         .host
         .mcp()
         .request_ask(
             &me,
             goat2_host::api::RequestAskArgs {
-                kind: goat2_host::api::AskKind::Question,
-                summary: "How should I fix the tests?".into(),
-                detail: None,
-                options: Vec::new(),
-                recommended: None,
                 questions: vec![
                     question("scope", &["Unit tests (Recommended)", "E2E tests"]),
                     question(
@@ -3164,9 +2810,8 @@ async fn a_bot_question_card_survives_a_restart_and_its_answer_wakes_the_bot() {
                         &["One PR (Recommended)", "Separate PRs", "Just tell me"],
                     ),
                 ],
-                expires_at: None,
-                non_blocking: None,
                 client_request_id: Some("plan-1".into()),
+                ..question_args("How should I fix the tests?")
             },
         )
         .await;
@@ -3193,10 +2838,7 @@ async fn a_bot_question_card_survives_a_restart_and_its_answer_wakes_the_bot() {
         .clone()
         .expect("the card points at its questions");
     let questions = t
-        .host
-        .store()
-        .read_after(&id, 0)
-        .unwrap()
+        .lines(&id)
         .into_iter()
         .find_map(|l| match l.event {
             LogEvent::ItemCompleted(done) if done.item.id == item => Some(done.item.body),
@@ -3299,13 +2941,7 @@ async fn an_answer_to_a_question_without_questions_reaches_the_agent_as_words() 
         eventually("running", || running(&t, &id)).await;
         let me = caller(&t, &id).await;
         let summary = format!("What should it be called ({key})?");
-        let mut ask = ask_args(&summary, None);
-        ask.kind = goat2_host::api::AskKind::Question;
-        ask.options = Vec::new();
-        let request_id = match t.host.mcp().request_ask(&me, ask).await {
-            SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
-            other => panic!("{other:?}"),
-        };
+        let request_id = ask_question(&t, &me, &summary, false).await;
         let answers = answers
             .as_object()
             .unwrap()
@@ -3334,18 +2970,8 @@ async fn an_answer_to_a_question_without_questions_reaches_the_agent_as_words() 
             t.fake.turn_texts(&id).iter().any(|x| x.contains(&told))
         })
         .await;
-        let logged = t
-            .host
-            .store()
-            .read_after(&id, 0)
-            .unwrap()
-            .into_iter()
-            .find_map(|l| match l.event {
-                LogEvent::RequestResolved(r) if r.request_id.as_str() == request_id => Some(r),
-                _ => None,
-            })
-            .expect("resolved");
-        assert_eq!(logged.text.as_deref(), Some(words), "{key}: the thread log");
+        let logged = logged_answer_text(&t, &id, &request_id);
+        assert_eq!(logged.as_deref(), Some(words), "{key}: the thread log");
         let card = t.host.store().card(&id).unwrap();
         let history = goat2_host::bot::decisions::closed(&t.host, &card).unwrap();
         let item = history.iter().find(|i| i.title == summary).unwrap();
@@ -3364,10 +2990,7 @@ async fn an_answer_to_a_question_without_questions_reaches_the_agent_as_words() 
 #[tokio::test]
 async fn a_parents_answer_to_a_question_without_questions_brings_the_words_and_the_reason() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "pa-1", "name the build").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (_, me) = launch_caller(&t, "pa-1", "name the build").await;
     let worker = start_worker(&t, &me, "Name the build").await;
     let cases = [
         // (key, answer, reason, what everybody reads)
@@ -3421,30 +3044,9 @@ async fn a_parents_answer_to_a_question_without_questions_brings_the_words_and_t
         eventually("worker running", || running(&t, &worker)).await;
         let wme = caller(&t, &worker).await;
         let summary = format!("What should it be called ({key})?");
-        let mut ask = ask_args(&summary, None);
-        ask.kind = goat2_host::api::AskKind::Question;
-        ask.options = Vec::new();
-        let request_id = match t.host.mcp().request_ask(&wme, ask).await {
-            SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
-            other => panic!("{other:?}"),
-        };
+        let request_id = ask_question(&t, &wme, &summary, false).await;
         let item_id = format!("pending:{worker}:{request_id}");
-        let done = t
-            .host
-            .mcp()
-            .decision_answer(
-                &me,
-                goat2_contracts::DecisionAnswerInput {
-                    id: item_id.clone(),
-                    host: None,
-                    option_id: None,
-                    text: None,
-                    answers: Some(answers.as_object().unwrap().clone()),
-                    decision: None,
-                    reason: reason.into(),
-                },
-            )
-            .await;
+        let done = answer_as_a_parent(&t, &me, item_id.clone(), answers, reason).await;
         assert!(done.is_ok(), "{key}: {done:?}");
         t.fake.finish_turn(&worker, "asked");
         let told = format!(
@@ -3458,18 +3060,8 @@ async fn a_parents_answer_to_a_question_without_questions_brings_the_words_and_t
         let history = goat2_host::bot::decisions::closed(&t.host, &card).unwrap();
         let item = history.iter().find(|i| i.id == item_id).unwrap();
         assert_eq!(item.answer.as_deref(), Some(words), "{key}: the history");
-        let logged = t
-            .host
-            .store()
-            .read_after(&worker, 0)
-            .unwrap()
-            .into_iter()
-            .find_map(|l| match l.event {
-                LogEvent::RequestResolved(r) if r.request_id.as_str() == request_id => Some(r),
-                _ => None,
-            })
-            .expect("resolved");
-        assert_eq!(logged.text.as_deref(), Some(words), "{key}: the thread log");
+        let logged = logged_answer_text(&t, &worker, &request_id);
+        assert_eq!(logged.as_deref(), Some(words), "{key}: the thread log");
     }
 }
 
@@ -3477,13 +3069,8 @@ async fn a_parents_answer_to_a_question_without_questions_brings_the_words_and_t
 #[tokio::test]
 async fn an_answer_to_an_async_question_without_questions_is_steered_as_words() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "sa-1", "name the build").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let mut ask = ask_args("What should it be called?", None);
-    ask.kind = goat2_host::api::AskKind::Question;
-    ask.options = Vec::new();
+    let (id, me) = launch_caller(&t, "sa-1", "name the build").await;
+    let mut ask = question_args("What should it be called?");
     ask.non_blocking = Some(true);
     let asked = t.host.mcp().request_ask(&me, ask).await;
     assert!(matches!(asked, SurfaceResult::Ok { .. }), "{asked:?}");
@@ -3511,10 +3098,16 @@ async fn an_answer_to_an_async_question_without_questions_is_steered_as_words() 
     assert!(running(&t, &id));
 }
 
+fn question_args(summary: &str) -> goat2_host::api::RequestAskArgs {
+    goat2_host::api::RequestAskArgs {
+        kind: goat2_host::api::AskKind::Question,
+        options: Vec::new(),
+        ..decision_args(summary)
+    }
+}
+
 async fn ask_question(t: &T, who: &Caller, summary: &str, with_questions: bool) -> String {
-    let mut ask = ask_args(summary, None);
-    ask.kind = goat2_host::api::AskKind::Question;
-    ask.options = Vec::new();
+    let mut ask = question_args(summary);
     if with_questions {
         ask.questions = vec![question("scope", &["Unit tests", "E2E tests"])];
     }
@@ -3548,9 +3141,8 @@ async fn answer_as_a_parent(
     id: String,
     answers: serde_json::Value,
     reason: &str,
-) {
-    let done = t
-        .host
+) -> SurfaceResult {
+    t.host
         .mcp()
         .decision_answer(
             me,
@@ -3564,15 +3156,11 @@ async fn answer_as_a_parent(
                 reason: reason.into(),
             },
         )
-        .await;
-    assert!(done.is_ok(), "{done:?}");
+        .await
 }
 
 fn logged_answer_text(t: &T, id: &ThreadId, request: &str) -> Option<String> {
-    t.host
-        .store()
-        .read_after(id, 0)
-        .unwrap()
+    t.lines(id)
         .into_iter()
         .find_map(|l| match l.event {
             LogEvent::RequestResolved(r) if r.request_id.as_str() == request => Some(r),
@@ -3586,10 +3174,7 @@ fn logged_answer_text(t: &T, id: &ThreadId, request: &str) -> Option<String> {
 #[tokio::test]
 async fn an_answer_to_named_questions_is_not_repeated_as_a_note() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "pq-1", "fix the tests").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "pq-1", "fix the tests").await;
     let request = ask_question(&t, &me, "How should I fix them?", true).await;
     let answers = serde_json::json!({"scope": "Unit tests"});
     answer_as_a_phone(&t, &id, &request, "pq-answer", answers)
@@ -3608,17 +3193,13 @@ async fn an_answer_to_named_questions_is_not_repeated_as_a_note() {
 #[tokio::test]
 async fn a_parents_answer_to_named_questions_keeps_one_note() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "pn-1", "fix the tests").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Fix the tests").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (_, me, worker) = launch_worker(&t, "pn-1", "fix the tests", "Fix the tests").await;
     let wme = caller(&t, &worker).await;
     let request = ask_question(&t, &wme, "How should I fix them?", true).await;
     let answers = serde_json::json!({"scope": "Unit tests"});
     let item = format!("pending:{worker}:{request}");
-    answer_as_a_parent(&t, &me, item, answers, "Faster").await;
+    let done = answer_as_a_parent(&t, &me, item, answers, "Faster").await;
+    assert!(done.is_ok(), "{done:?}");
     t.fake.finish_turn(&worker, "asked");
     let told = "Answer:\n- Which scope?: Unit tests\n- note: Faster\nAnswered by: GOAT";
     eventually("the worker is told exactly this", || {
@@ -3635,10 +3216,7 @@ async fn a_parents_answer_to_named_questions_keeps_one_note() {
 #[tokio::test]
 async fn after_a_restart_an_answer_without_questions_arrives_once() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "rs-1", "name the build").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "rs-1", "name the build").await;
     let request = ask_question(&t, &me, "What should it be called?", false).await;
     let t = reopen(t).await;
     let first = serde_json::json!({request.as_str(): "Canary"});
@@ -3663,10 +3241,7 @@ async fn after_a_restart_an_answer_without_questions_arrives_once() {
 #[tokio::test]
 async fn too_long_an_answer_is_refused_and_the_question_stays_open() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "tl-1", "name the build").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "tl-1", "name the build").await;
     let request = ask_question(&t, &me, "What should it be called?", false).await;
     let long = serde_json::json!({request.as_str(): "x".repeat(40 * 1024)});
     let refused = answer_as_a_phone(&t, &id, &request, "tl-long", long).await;
@@ -3686,51 +3261,18 @@ async fn too_long_an_answer_is_refused_and_the_question_stays_open() {
 #[tokio::test]
 async fn a_bot_lists_and_answers_its_workers_decision() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "dl-1", "pick a database and build it").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let started = t
-        .host
-        .mcp()
-        .thread_start(
-            &me,
-            goat2_host::api::ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "Build the store".into(),
-                ..goat2_host::api::thread_start_input("")
-            },
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = started else {
-        panic!("{started:?}")
-    };
-    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, me, worker) = launch_worker(
+        &t,
+        "dl-1",
+        "pick a database and build it",
+        "Build the store",
+    )
+    .await;
     let wme = caller(&t, &worker).await;
-    let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
-        id: id.into(),
-        label: label.into(),
-        consequence: format!("{label} it is"),
-    };
     let asked = t
         .host
         .mcp()
-        .request_ask(
-            &wme,
-            goat2_host::api::RequestAskArgs {
-                kind: goat2_host::api::AskKind::Decision,
-                summary: "Pick a database".into(),
-                detail: None,
-                options: vec![opt("pg", "Postgres"), opt("sqlite", "SQLite")],
-                recommended: Some("sqlite".into()),
-                questions: Vec::new(),
-                expires_at: None,
-                non_blocking: None,
-                client_request_id: None,
-            },
-        )
+        .request_ask(&wme, database_decision("Pick a database", None))
         .await;
     assert!(
         matches!(asked, SurfaceResult::NeedsHuman { .. }),
@@ -3788,45 +3330,14 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
 #[tokio::test]
 async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "dft-1", "pick a database and build it").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let started = t
-        .host
-        .mcp()
-        .thread_start(
-            &me,
-            goat2_host::api::ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "Build the store".into(),
-                ..goat2_host::api::thread_start_input("")
-            },
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = started else {
-        panic!("{started:?}")
-    };
-    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
-    eventually("worker running", || running(&t, &worker)).await;
+    let (_, me, worker) = launch_worker(
+        &t,
+        "dft-1",
+        "pick a database and build it",
+        "Build the store",
+    )
+    .await;
     let wme = caller(&t, &worker).await;
-    let opt = |id: &str, label: &str| goat2_contracts::DecisionOption {
-        id: id.into(),
-        label: label.into(),
-        consequence: format!("{label} it is"),
-    };
-    let ask = |summary: &str, key: &str| goat2_host::api::RequestAskArgs {
-        kind: goat2_host::api::AskKind::Decision,
-        summary: summary.into(),
-        detail: None,
-        options: vec![opt("pg", "Postgres"), opt("sqlite", "SQLite")],
-        recommended: Some("sqlite".into()),
-        questions: Vec::new(),
-        expires_at: None,
-        non_blocking: None,
-        client_request_id: Some(key.into()),
-    };
     let open_id = |t: &T| -> String {
         let fold = t.host.store().fold(&worker).unwrap();
         let r = fold
@@ -3855,7 +3366,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     let asked = t
         .host
         .mcp()
-        .request_ask(&wme, ask("Pick a database", "dft-a"))
+        .request_ask(&wme, database_decision("Pick a database", Some("dft-a")))
         .await;
     assert!(
         matches!(asked, SurfaceResult::NeedsHuman { .. }),
@@ -3899,10 +3410,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     })
     .await;
     let resolved = t
-        .host
-        .store()
-        .read_after(&worker, 0)
-        .unwrap()
+        .lines(&worker)
         .into_iter()
         .find_map(|l| match l.event {
             LogEvent::RequestResolved(r) if first.ends_with(r.request_id.as_str()) => Some(r),
@@ -3939,7 +3447,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     let asked = t
         .host
         .mcp()
-        .request_ask(&wme, ask("Pick a cache", "dft-b"))
+        .request_ask(&wme, database_decision("Pick a cache", Some("dft-b")))
         .await;
     assert!(
         matches!(asked, SurfaceResult::NeedsHuman { .. }),
@@ -3967,7 +3475,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
     let asked = t
         .host
         .mcp()
-        .request_ask(&wme, ask("Pick a queue", "dft-c"))
+        .request_ask(&wme, database_decision("Pick a queue", Some("dft-c")))
         .await;
     assert!(
         matches!(asked, SurfaceResult::NeedsHuman { .. }),
@@ -4021,12 +3529,7 @@ async fn a_decision_takes_a_typed_answer_from_the_parent_or_the_person() {
 #[tokio::test]
 async fn an_option_beyond_the_wire_clamp_is_listed_cut_but_still_answerable() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "cl-1", "plan it").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Pick one").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (_, me, worker) = launch_worker(&t, "cl-1", "plan it", "Pick one").await;
     let wme = caller(&t, &worker).await;
     let mut ask = decision_args("Which of 25?");
     ask.options = (0..25)
@@ -4092,25 +3595,15 @@ async fn an_option_beyond_the_wire_clamp_is_listed_cut_but_still_answerable() {
 #[tokio::test]
 async fn a_dismissed_bot_ask_tells_the_bot_it_was_withdrawn() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "x-1", "pick one").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "x-1", "pick one").await;
     let asked = t
         .host
         .mcp()
         .request_ask(
             &me,
             goat2_host::api::RequestAskArgs {
-                kind: goat2_host::api::AskKind::Question,
-                summary: "Which branch?".into(),
-                detail: None,
-                options: Vec::new(),
-                recommended: None,
                 questions: vec![question("branch", &["main", "dev"])],
-                expires_at: None,
-                non_blocking: None,
-                client_request_id: None,
+                ..question_args("Which branch?")
             },
         )
         .await;
@@ -4138,10 +3631,7 @@ async fn a_dismissed_bot_ask_tells_the_bot_it_was_withdrawn() {
     })
     .await;
     let input = t
-        .host
-        .store()
-        .read_after(&id, 0)
-        .unwrap()
+        .lines(&id)
         .into_iter()
         .rev()
         .find_map(|l| match l.event {
@@ -4157,23 +3647,13 @@ async fn a_dismissed_bot_ask_tells_the_bot_it_was_withdrawn() {
 #[tokio::test]
 async fn a_caller_whose_run_ended_cannot_answer_a_decision() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "fe-1", "plan it").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Pick").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, me, worker) = launch_worker(&t, "fe-1", "plan it", "Pick").await;
     let wme = caller(&t, &worker).await;
     t.host
         .mcp()
         .request_ask(&wme, decision_args("Which?"))
         .await;
-    let item_id = loop {
-        if let Some(i) = listed(&t, &me).await.first() {
-            break i["id"].as_str().unwrap().to_owned();
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let item_id = first_decision_id(&t, &me).await;
     // The bot's run ends; its caller is now stale (the wake may start a new run, with a new id).
     t.fake.finish_turn(&id, "Asked.");
     eventually("the run ended", || {
@@ -4246,12 +3726,8 @@ async fn a_damaged_main_bot_profile_is_left_as_it_is() {
 #[tokio::test]
 async fn a_workers_decision_goes_to_its_bot_first_until_the_bots_turn_ends() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "r-1", "plan the release").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Prepare the release").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, me, worker) =
+        launch_worker(&t, "r-1", "plan the release", "Prepare the release").await;
     let wme = caller(&t, &worker).await;
     assert!(matches!(
         t.host
@@ -4262,7 +3738,7 @@ async fn a_workers_decision_goes_to_its_bot_first_until_the_bots_turn_ends() {
     ));
     // The bot is woken (its wake waits behind the running turn) and asked first.
     eventually("routed to the bot", || {
-        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| matches!(&l.event,
+        t.lines(&id).iter().any(|l| matches!(&l.event,
             LogEvent::InputAccepted(i) if i.text.contains("asked you to decide \"Ship today?\"") && i.text.contains("goat_decision_escalate")))
     }).await;
     let items = listed(&t, &me).await;
@@ -4311,12 +3787,7 @@ async fn a_workers_decision_goes_to_its_bot_first_until_the_bots_turn_ends() {
 #[tokio::test]
 async fn an_unanswered_routed_item_goes_to_the_person_when_the_bots_turn_ends() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "r2-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Do it").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, _, worker) = launch_worker(&t, "r2-1", "go", "Do it").await;
     let wme = caller(&t, &worker).await;
     t.host
         .mcp()
@@ -4353,19 +3824,14 @@ async fn an_unanswered_routed_item_goes_to_the_person_when_the_bots_turn_ends() 
 #[tokio::test]
 async fn a_parent_whose_mode_drops_below_the_workers_hands_the_item_to_the_person() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "md-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Do it").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, me, worker) = launch_worker(&t, "md-1", "go", "Do it").await;
     let wme = caller(&t, &worker).await;
     t.host
         .mcp()
         .request_ask(&wme, decision_args("Ship today?"))
         .await;
     eventually("routed to the bot", || {
-        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| {
+        t.lines(&id).iter().any(|l| {
             matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))
         })
     })
@@ -4384,29 +3850,16 @@ async fn a_parent_whose_mode_drops_below_the_workers_hands_the_item_to_the_perso
 async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
     use goat2_host::bot::routing;
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "rr-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Do it").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, me, worker) = launch_worker(&t, "rr-1", "go", "Do it").await;
     let wme = caller(&t, &worker).await;
     t.host
         .mcp()
         .request_ask(&wme, decision_args("Ship today?"))
         .await;
-    let item = loop {
-        if let Some(i) = listed(&t, &me).await.first() {
-            break i["id"].as_str().unwrap().to_owned();
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let item = first_decision_id(&t, &me).await;
     eventually("routed", || routing::route(&t.host, &item).is_some()).await;
     let wakes = |t: &T| {
-        t.host
-            .store()
-            .read_after(&id, 0)
-            .unwrap()
+        t.lines(&id)
             .iter()
             .filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide")))
             .count()
@@ -4437,12 +3890,7 @@ async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
 async fn an_unrouted_ask_with_no_wake_wakes_the_parent_at_start() {
     use goat2_host::bot::routing;
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "nw-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Do it").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, me, worker) = launch_worker(&t, "nw-1", "go", "Do it").await;
     command(&t, serde_json::json!({
         "type": "change_thread", "reqId": "r", "clientRequestId": "nw-2", "threadId": id, "runtimeMode": "auto",
     })).await.unwrap();
@@ -4451,12 +3899,7 @@ async fn an_unrouted_ask_with_no_wake_wakes_the_parent_at_start() {
         .mcp()
         .request_ask(&wme, decision_args("Ship today?"))
         .await;
-    let item = loop {
-        if let Some(i) = listed(&t, &me).await.first() {
-            break i["id"].as_str().unwrap().to_owned();
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let item = first_decision_id(&t, &me).await;
     assert!(
         routing::route(&t.host, &item).is_none(),
         "too wide for the parent: not routed"
@@ -4472,7 +3915,7 @@ async fn an_unrouted_ask_with_no_wake_wakes_the_parent_at_start() {
     })
     .await;
     eventually("the bot is woken", || {
-        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| {
+        t.lines(&id).iter().any(|l| {
             matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))
         })
     })
@@ -4482,12 +3925,7 @@ async fn an_unrouted_ask_with_no_wake_wakes_the_parent_at_start() {
 #[tokio::test]
 async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "h-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Do it").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, me, worker) = launch_worker(&t, "h-1", "go", "Do it").await;
     // The bot runs with less access than its worker.
     command(&t, serde_json::json!({
         "type": "change_thread", "reqId": "r", "clientRequestId": "cm-1", "threadId": id, "runtimeMode": "auto",
@@ -4496,10 +3934,7 @@ async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() 
         "type": "change_thread", "reqId": "r", "clientRequestId": "cm-2", "threadId": worker, "runtimeMode": "full-access",
     })).await.unwrap();
     let wme = caller(&t, &worker).await;
-    let mut ask = decision_args("unused");
-    ask.kind = goat2_host::api::AskKind::Question;
-    ask.options = Vec::new();
-    ask.summary = "Delete the old branch?".into();
+    let mut ask = question_args("Delete the old branch?");
     ask.questions = vec![question("del", &["Yes", "No"])];
     t.host.mcp().request_ask(&wme, ask).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -4530,12 +3965,7 @@ async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() 
         "{refused:?}"
     );
     assert!(
-        !t.host
-            .store()
-            .read_after(&id, 0)
-            .unwrap()
-            .iter()
-            .any(|l| matches!(&l.event,
+        !t.lines(&id).iter().any(|l| matches!(&l.event,
         LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))),
         "no wake for a question the bot may not answer"
     );
@@ -4548,14 +3978,8 @@ async fn approvals_never_go_to_the_parent_and_a_wider_worker_needs_the_person() 
 async fn an_unreadable_log_makes_the_inbox_an_error_not_a_wrong_item() {
     use std::os::unix::fs::PermissionsExt;
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "ie-1", "ask me").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let mut ask = decision_args("unused");
-    ask.kind = goat2_host::api::AskKind::Question;
-    ask.options = Vec::new();
-    ask.summary = "Which branch?".into();
+    let (id, me) = launch_caller(&t, "ie-1", "ask me").await;
+    let mut ask = question_args("Which branch?");
     ask.questions = vec![question("branch", &["main", "dev"])];
     t.host.mcp().request_ask(&me, ask).await;
     eventually("the question is listed", || {
@@ -4578,15 +4002,9 @@ async fn an_unreadable_log_makes_the_inbox_an_error_not_a_wrong_item() {
 #[tokio::test]
 async fn a_damaged_thread_does_not_take_the_inbox_down() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "dm-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "dm-1", "go").await;
     let question = |summary: &str| {
-        let mut ask = decision_args("unused");
-        ask.kind = goat2_host::api::AskKind::Question;
-        ask.options = Vec::new();
-        ask.summary = summary.into();
+        let mut ask = question_args(summary);
         ask.questions = vec![question("q", &["Yes", "No"])];
         ask
     };
@@ -4687,10 +4105,7 @@ async fn the_inbox_lists_resend_holds_and_routing_changes_signal_it() {
 #[tokio::test]
 async fn an_ask_past_its_expiry_closes_expired_and_the_bot_hears_it() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "ex-1", "decide later").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "ex-1", "decide later").await;
     let past = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
     let refused = t
         .host
@@ -4720,7 +4135,7 @@ async fn an_ask_past_its_expiry_closes_expired_and_the_bot_hears_it() {
     assert!(r.expires_at.is_some());
     t.fake.finish_turn(&id, "Asked.");
     eventually("expired", || {
-        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| matches!(&l.event,
+        t.lines(&id).iter().any(|l| matches!(&l.event,
             LogEvent::RequestResolved(d) if d.request_id.as_str() == handoff.handoff_id && d.outcome == goat2_contracts::RequestOutcome::Expired))
     }).await;
     eventually("the bot hears it", || {
@@ -4757,12 +4172,7 @@ async fn an_ask_past_its_expiry_closes_expired_and_the_bot_hears_it() {
 async fn history_lists_answered_expired_and_withdrawn_items() {
     use goat2_contracts::DecisionStatus;
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "hs-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Do it").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (_, me, worker) = launch_worker(&t, "hs-1", "go", "Do it").await;
     let wme = caller(&t, &worker).await;
     let SurfaceResult::NeedsHuman { handoff: a, .. } = t
         .host
@@ -4868,10 +4278,7 @@ async fn inbox_items_carry_kind_bot_counted_and_dock() {
 #[tokio::test]
 async fn an_answer_past_the_deadline_is_refused_and_the_ask_expires() {
     let t = setup_slow_expiry().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "dl-1", "decide").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "dl-1", "decide").await;
     let soon = (chrono::Utc::now() + chrono::Duration::milliseconds(300)).to_rfc3339();
     let SurfaceResult::NeedsHuman { handoff, .. } = t
         .host
@@ -4899,10 +4306,7 @@ async fn an_answer_past_the_deadline_is_refused_and_the_ask_expires() {
     .unwrap_err();
     assert_eq!(late.reason, "not_allowed", "{late:?}");
     let resolved: Vec<goat2_contracts::RequestOutcome> = t
-        .host
-        .store()
-        .read_after(&id, 0)
-        .unwrap()
+        .lines(&id)
         .into_iter()
         .filter_map(|l| match l.event {
             LogEvent::RequestResolved(d) if d.request_id.as_str() == handoff.handoff_id => {
@@ -5016,10 +4420,7 @@ async fn unread_follows_the_bots_messages_and_mark_read_survives_a_restart() {
 async fn attention_events_survive_a_restart_and_sequences_continue() {
     use goat2_host::bot::alerts;
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "ar-1", "ask me").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "ar-1", "ask me").await;
     assert!(matches!(
         t.host.mcp().request_ask(&me, decision_args("First?")).await,
         SurfaceResult::NeedsHuman { .. }
@@ -5091,10 +4492,7 @@ async fn lost_through_counts_retention_and_survives_a_restart_but_not_a_skipped_
     let page = alerts::page_after(&t.host, 0).unwrap();
     assert_eq!(page.gap, Some((1, 5)));
     assert!(page.events.is_empty());
-    let (_, id) = bot(&t);
-    say(&t, &id, "lt-1", "ask me").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (_, me) = launch_caller(&t, "lt-1", "ask me").await;
     t.host.mcp().request_ask(&me, decision_args("After?")).await;
     eventually("one event", || {
         alerts::events_after(&t.host, 0).unwrap().len() == 1
@@ -5147,19 +4545,13 @@ async fn an_unreadable_store_at_start_keeps_events_until_it_can_be_read() {
         quiet,
     )
     .await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "ur-1", "ask me").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "ur-1", "ask me").await;
     assert!(matches!(
         t.host.mcp().request_ask(&me, decision_args("Kept?")).await,
         SurfaceResult::NeedsHuman { .. }
     ));
     eventually("the ask is logged", || {
-        t.host
-            .store()
-            .read_after(&id, 0)
-            .unwrap()
+        t.lines(&id)
             .iter()
             .any(|l| matches!(&l.event, LogEvent::RequestOpened(r) if r.summary == "Kept?"))
     })
@@ -5265,23 +4657,9 @@ async fn a_failed_append_never_reuses_its_sequence_after_a_restart() {
 #[tokio::test]
 async fn a_bot_run_stopped_mid_answer_reports_the_cut_answer() {
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "cut-1", "do the thing").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "cut-1", "do the thing").await;
     let turn = t.fake.active_turn(&id).unwrap();
-    assert!(t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn.clone(),
-            item: Box::new(assistant_item(
-                &id,
-                &goat2_contracts::ItemId::from("first"),
-                &turn,
-                "an earlier message",
-            )),
-            locator: None,
-        },
-    ));
+    assert!(t.emit_message(&id, &turn, "first", "an earlier message"));
     assert!(t.fake.content_delta(
         &id,
         goat2_contracts::ItemId::from("answer"),
@@ -5324,12 +4702,7 @@ async fn a_bot_run_stopped_mid_answer_reports_the_cut_answer() {
 async fn a_computer_use_app_approval_is_answered_only_by_the_person() {
     use goat2_host::cua::engine::ApprovalDesk;
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "cu-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Use TextEdit").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (_, me, worker) = launch_worker(&t, "cu-1", "go", "Use TextEdit").await;
     let wme = caller(&t, &worker).await;
     let desk = goat2_host::cua::desk::HostDesk::default();
     desk.attach(&t.host);
@@ -5401,10 +4774,7 @@ async fn a_computer_use_app_approval_is_answered_only_by_the_person() {
 async fn an_unanswered_computer_use_app_approval_outlives_its_runs_end_until_the_persons_stop() {
     use goat2_host::cua::engine::ApprovalDesk;
     let t = setup().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "cu-end-1", "go").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "cu-end-1", "go").await;
     let request = goat2_host::cua::desk::request_id(&id, &me.run_id, "com.apple.TextEdit");
     let desk = goat2_host::cua::desk::HostDesk::default();
     desk.attach(&t.host);
@@ -5427,10 +4797,7 @@ async fn an_unanswered_computer_use_app_approval_outlives_its_runs_end_until_the
     t.fake.finish_turn(&id, "Done.");
     eventually("the run ends", || !running(&t, &id)).await;
     eventually("the run's end is recorded", || {
-        t.host
-            .store()
-            .read_after(&id, 0)
-            .unwrap()
+        t.lines(&id)
             .iter()
             .any(|l| matches!(&l.event, LogEvent::RunFinished(done) if done.run_id == me.run_id))
     })
@@ -5502,6 +4869,106 @@ fn simple_models(slugs: &[(&str, bool)]) -> serde_json::Value {
     )
 }
 
+fn set_default_model(fake: &FakeEngine, model: &str) {
+    fake.set_probe(Ok(probe_ready_with_models(simple_models(&[(model, true)]))));
+}
+
+async fn refresh_providers(host: &Host, key: &str) {
+    cmd_on(
+        host,
+        serde_json::json!({
+            "type": "refresh_providers",
+            "reqId": "r",
+            "clientRequestId": key,
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+async fn switch_provider(
+    host: &Host,
+    bot: &goat2_contracts::BotId,
+    key: &str,
+    instance: &str,
+    model: &str,
+) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+    cmd_on(
+        host,
+        serde_json::json!({
+            "type": "update_bot",
+            "reqId": "r",
+            "clientRequestId": key,
+            "botId": bot,
+            "defaultModelSelection": {"instanceId": instance, "model": model},
+        }),
+    )
+    .await
+}
+
+async fn send_followup(host: &Host, id: &ThreadId, key: &str, text: &str) {
+    cmd_on(
+        host,
+        serde_json::json!({
+            "type": "send_input",
+            "reqId": "r",
+            "clientRequestId": key,
+            "threadId": id,
+            "text": text,
+            "mode": "followup",
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+async fn wait_for_turn(host: &Host, engine: &FakeEngine, id: &ThreadId, what: &str) {
+    eventually(what, || {
+        !engine.turn_texts(id).is_empty()
+            && host.store().card(id).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+}
+
+struct Providers {
+    codex: FakeEngine,
+    claude: FakeEngine,
+    antigravity: FakeEngine,
+    grok: FakeEngine,
+}
+
+async fn four_providers() -> (Host, tempfile::TempDir, Providers) {
+    let codex = FakeEngine::new(FakeScript::default());
+    let claude = FakeEngine::new(FakeScript::default());
+    let antigravity = FakeEngine::new(FakeScript::default());
+    let grok = FakeEngine::new(FakeScript::default());
+    set_default_model(&codex, "gpt-6.1-terra");
+    set_default_model(&claude, "claude-sonnet-4-6");
+    set_default_model(&antigravity, "gemini-3-pro");
+    set_default_model(&grok, "grok-4");
+
+    let (host, dir) = setup_multi_provider(
+        vec![
+            ("codex", codex.clone()),
+            ("claudeAgent", claude.clone()),
+            ("antigravity", antigravity.clone()),
+            ("grok", grok.clone()),
+        ],
+        None,
+    )
+    .await;
+    (
+        host,
+        dir,
+        Providers {
+            codex,
+            claude,
+            antigravity,
+            grok,
+        },
+    )
+}
+
 async fn setup_multi_provider(
     engines: Vec<(&str, FakeEngine)>,
     pre_instances: Option<serde_json::Value>,
@@ -5560,9 +5027,7 @@ async fn main_bot_reconciles_unstarted_fallback_onto_first_enabled_ready_provide
         ("claude-sonnet-4-6", true),
     ]))));
     let grok = FakeEngine::new(FakeScript::default());
-    grok.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "grok-4", true,
-    )]))));
+    set_default_model(&grok, "grok-4");
 
     let (host, dir) = setup_multi_provider(
         vec![("claudeAgent", claude), ("grok", grok)],
@@ -5573,27 +5038,14 @@ async fn main_bot_reconciles_unstarted_fallback_onto_first_enabled_ready_provide
     )
     .await;
 
-    let main_before = host
-        .bots()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main_before = main_bot(&host);
     assert_eq!(
         main_before.default_model_selection.instance_id.as_str(),
         "codex",
         "before catalog loads, fallback is codex"
     );
 
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "refresh_providers",
-            "reqId": "r",
-            "clientRequestId": "rp-mp-1",
-        }),
-    )
-    .await
-    .unwrap();
+    refresh_providers(&host, "rp-mp-1").await;
 
     eventually("main bot reconciled to claudeAgent", || {
         host.bots().iter().any(|b| {
@@ -5608,29 +5060,12 @@ async fn main_bot_reconciles_unstarted_fallback_onto_first_enabled_ready_provide
     assert_eq!(card.engine.provider_instance_id.as_str(), "claudeAgent");
     assert_eq!(card.engine.model_selection.model, "claude-sonnet-4-6");
 
-    // Now test the disabled-Codex case where Antigravity is the enabled ready provider and
-    // verify an already-chosen enabled provider (Grok) is NEVER clobbered by reconcile.
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-pick-grok",
-            "botId": main_before.bot_id,
-            "defaultModelSelection": {"instanceId": "grok", "model": "grok-4"},
-        }),
-    )
-    .await
-    .unwrap();
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "refresh_providers",
-            "reqId": "r",
-            "clientRequestId": "rp-mp-2",
-        }),
-    )
-    .await
-    .unwrap();
-    // Give reconcile a chance to run and verify it keeps the user's chosen enabled Grok provider.
+    // Reconciliation must preserve the person's choice of an enabled provider.
+    switch_provider(&host, &main_before.bot_id, "ub-pick-grok", "grok", "grok-4")
+        .await
+        .unwrap();
+    refresh_providers(&host, "rp-mp-2").await;
+    // Give reconciliation a chance to run.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let after_refresh = find_bot(&host, &main_before.bot_id);
     assert_eq!(
@@ -5639,21 +5074,14 @@ async fn main_bot_reconciles_unstarted_fallback_onto_first_enabled_ready_provide
     );
     assert_eq!(after_refresh.default_model_selection.model, "grok-4");
 
-    // Verify dynamic Main Bot initial selection when catalog is already published: remove the
-    // saved bot file and trigger load_bots logic via a fresh host whose codex is disabled.
+    // A fresh host with Codex disabled must reconcile onto Antigravity.
     host.shutdown().await;
     drop(dir);
 
     let codex_disabled = FakeEngine::new(FakeScript::default());
-    codex_disabled.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "gpt-6.1-terra",
-        true,
-    )]))));
+    set_default_model(&codex_disabled, "gpt-6.1-terra");
     let antigravity = FakeEngine::new(FakeScript::default());
-    antigravity.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "gemini-3-pro",
-        true,
-    )]))));
+    set_default_model(&antigravity, "gemini-3-pro");
     let (host2, _dir2) = setup_multi_provider(
         vec![("codex", codex_disabled), ("antigravity", antigravity)],
         Some(serde_json::json!([
@@ -5662,16 +5090,7 @@ async fn main_bot_reconciles_unstarted_fallback_onto_first_enabled_ready_provide
         ])),
     )
     .await;
-    cmd_on(
-        &host2,
-        serde_json::json!({
-            "type": "refresh_providers",
-            "reqId": "r",
-            "clientRequestId": "rp-ag-1",
-        }),
-    )
-    .await
-    .unwrap();
+    refresh_providers(&host2, "rp-ag-1").await;
     eventually(
         "main bot reconciled onto antigravity when codex is disabled",
         || {
@@ -5688,57 +5107,24 @@ async fn main_bot_reconciles_unstarted_fallback_onto_first_enabled_ready_provide
 
 #[tokio::test]
 async fn member_bots_created_on_claude_antigravity_grok_and_codex_run_on_their_providers() {
-    let codex = FakeEngine::new(FakeScript::default());
-    let claude = FakeEngine::new(FakeScript::default());
-    let antigravity = FakeEngine::new(FakeScript::default());
-    let grok = FakeEngine::new(FakeScript::default());
-    codex.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "gpt-6.1-terra",
-        true,
-    )]))));
-    claude.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "claude-sonnet-4-6",
-        true,
-    )]))));
-    antigravity.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "gemini-3-pro",
-        true,
-    )]))));
-    grok.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "grok-4", true,
-    )]))));
-
-    let (host, _dir) = setup_multi_provider(
-        vec![
-            ("codex", codex.clone()),
-            ("claudeAgent", claude.clone()),
-            ("antigravity", antigravity.clone()),
-            ("grok", grok.clone()),
-        ],
-        None,
-    )
-    .await;
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "refresh_providers",
-            "reqId": "r",
-            "clientRequestId": "rp-members",
-        }),
-    )
-    .await
-    .unwrap();
+    let (host, _dir, engines) = four_providers().await;
+    refresh_providers(&host, "rp-members").await;
 
     let specs: [(&str, &str, &str, &FakeEngine); 4] = [
-        ("ClaudeBot", "claudeAgent", "claude-sonnet-4-6", &claude),
+        (
+            "ClaudeBot",
+            "claudeAgent",
+            "claude-sonnet-4-6",
+            &engines.claude,
+        ),
         (
             "AntigravityBot",
             "antigravity",
             "gemini-3-pro",
-            &antigravity,
+            &engines.antigravity,
         ),
-        ("GrokBot", "grok", "grok-4", &grok),
-        ("CodexBot", "codex", "gpt-6.1-terra", &codex),
+        ("GrokBot", "grok", "grok-4", &engines.grok),
+        ("CodexBot", "codex", "gpt-6.1-terra", &engines.codex),
     ];
 
     for (idx, (name, instance_id, model, engine)) in specs.iter().enumerate() {
@@ -5761,24 +5147,14 @@ async fn member_bots_created_on_claude_antigravity_grok_and_codex_run_on_their_p
         assert_eq!(card.engine.provider_instance_id.as_str(), *instance_id);
         assert_eq!(card.engine.model_selection.model, *model);
 
-        cmd_on(
+        send_followup(
             &host,
-            serde_json::json!({
-                "type": "send_input",
-                "reqId": "r",
-                "clientRequestId": format!("send-mp-{idx}"),
-                "threadId": tid,
-                "text": format!("hello {name}"),
-                "mode": "followup",
-            }),
+            &tid,
+            &format!("send-mp-{idx}"),
+            &format!("hello {name}"),
         )
-        .await
-        .unwrap();
-        eventually(&format!("{name} ran on {instance_id}"), || {
-            !engine.turn_texts(&tid).is_empty()
-                && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
-        })
         .await;
+        wait_for_turn(&host, engine, &tid, &format!("{name} ran on {instance_id}")).await;
     }
     host.shutdown().await;
 }
@@ -5846,10 +5222,7 @@ async fn started_bots_switch_providers_seamlessly_without_double_wrapping_or_pol
             }
         }
     ]))));
-    antigravity.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "gemini-3-pro",
-        true,
-    )]))));
+    set_default_model(&antigravity, "gemini-3-pro");
 
     let (host, dir) = setup_multi_provider(
         vec![
@@ -5860,18 +5233,9 @@ async fn started_bots_switch_providers_seamlessly_without_double_wrapping_or_pol
         None,
     )
     .await;
-    cmd_on(
-        &host,
-        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-sw"}),
-    )
-    .await
-    .unwrap();
+    refresh_providers(&host, "rp-sw").await;
 
-    let main = host
-        .bots()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = main_bot(&host);
     let main_tid = main.session_thread_id.clone();
 
     // Customize Main Bot persona/instructions and add two distinct notes (one matching a keyword
@@ -5922,29 +5286,14 @@ async fn started_bots_switch_providers_seamlessly_without_double_wrapping_or_pol
 
     // Turn 1 on Codex mentioning "zephyr" with an explicit short reply (avoiding FakeEngine's
     // default full-prompt echo quoting turn 1's brief headings back into Recent conversation).
-    codex.set_script(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "turn-1",
-            "threadId": main_tid, "text": "Check zephyr status", "mode": "followup",
-        }),
-    )
-    .await
-    .unwrap();
+    codex.set_script(manual_turns());
+    send_followup(&host, &main_tid, "turn-1", "Check zephyr status").await;
     eventually("turn 1 started on codex", || {
         codex.active_turn(&main_tid).is_some()
     })
     .await;
     codex.finish_turn(&main_tid, "Zephyr status is green.");
-    eventually("turn 1 done on codex", || {
-        !codex.turn_texts(&main_tid).is_empty()
-            && host.store().card(&main_tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
-    })
-    .await;
+    wait_for_turn(&host, &codex, &main_tid, "turn 1 done on codex").await;
     codex.set_script(FakeScript::default());
     assert!(
         host.store().card(&main_tid).unwrap().engine_ref.is_some(),
@@ -6006,20 +5355,8 @@ async fn started_bots_switch_providers_seamlessly_without_double_wrapping_or_pol
     assert!(card_after.handoff_pending.is_some());
 
     // Turn 2 on Claude with raw query mentioning "quasar" (NOT "zephyr").
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "turn-2",
-            "threadId": main_tid, "text": "Run quasar verification now", "mode": "followup",
-        }),
-    )
-    .await
-    .unwrap();
-    eventually("turn 2 done on claude", || {
-        !claude.turn_texts(&main_tid).is_empty()
-            && host.store().card(&main_tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
-    })
-    .await;
+    send_followup(&host, &main_tid, "turn-2", "Run quasar verification now").await;
+    wait_for_turn(&host, &claude, &main_tid, "turn 2 done on claude").await;
 
     let claude_prompt = claude.turn_texts(&main_tid).pop().unwrap();
     // Single clean bot brief envelope (NO double-wrapping with generic 64 KiB handoff dump!)
@@ -6126,20 +5463,8 @@ async fn started_bots_switch_providers_seamlessly_without_double_wrapping_or_pol
     );
     assert!(host.store().card(&main_tid).unwrap().engine_ref.is_none());
 
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "turn-3",
-            "threadId": main_tid, "text": "Now running on Antigravity", "mode": "followup",
-        }),
-    )
-    .await
-    .unwrap();
-    eventually("turn 3 done on antigravity", || {
-        !antigravity.turn_texts(&main_tid).is_empty()
-            && host.store().card(&main_tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
-    })
-    .await;
+    send_followup(&host, &main_tid, "turn-3", "Now running on Antigravity").await;
+    wait_for_turn(&host, &antigravity, &main_tid, "turn 3 done on antigravity").await;
 
     // Also verify a STARTED member bot switches seamlessly Codex -> Claude while keeping face/purpose/notes.
     let member = cmd_on(
@@ -6155,28 +5480,15 @@ async fn started_bots_switch_providers_seamlessly_without_double_wrapping_or_pol
     .unwrap();
     let member_id = member.bot_id.unwrap();
     let member_tid = member.thread_id.unwrap();
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "m-turn-1",
-            "threadId": member_tid, "text": "initial member turn", "mode": "followup",
-        }),
-    )
-    .await
-    .unwrap();
-    eventually("member turn 1 done", || {
-        !codex.turn_texts(&member_tid).is_empty()
-            && host.store().card(&member_tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
-    })
-    .await;
+    send_followup(&host, &member_tid, "m-turn-1", "initial member turn").await;
+    wait_for_turn(&host, &codex, &member_tid, "member turn 1 done").await;
 
-    let member_updated = cmd_on(
+    let member_updated = switch_provider(
         &host,
-        serde_json::json!({
-            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-member-claude",
-            "botId": member_id,
-            "defaultModelSelection": {"instanceId": "claudeAgent", "model": "claude-sonnet-4-6"},
-        }),
+        &member_id,
+        "ub-member-claude",
+        "claudeAgent",
+        "claude-sonnet-4-6",
     )
     .await
     .unwrap()
@@ -6188,84 +5500,22 @@ async fn started_bots_switch_providers_seamlessly_without_double_wrapping_or_pol
     assert_eq!(member_updated.face.color, "#FF6B00");
     assert!(host.store().card(&member_tid).unwrap().engine_ref.is_none());
 
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "m-turn-2",
-            "threadId": member_tid, "text": "member turn on claude", "mode": "followup",
-        }),
-    )
-    .await
-    .unwrap();
-    eventually("member turn 2 done on claude", || {
-        !claude.turn_texts(&member_tid).is_empty()
-            && host.store().card(&member_tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
-    })
-    .await;
+    send_followup(&host, &member_tid, "m-turn-2", "member turn on claude").await;
+    wait_for_turn(&host, &claude, &member_tid, "member turn 2 done on claude").await;
     host.shutdown().await;
 }
 
 #[tokio::test]
 async fn started_bot_allows_consecutive_unused_switches_a_to_b_to_c() {
-    let codex = FakeEngine::new(FakeScript::default());
-    let claude = FakeEngine::new(FakeScript::default());
-    let antigravity = FakeEngine::new(FakeScript::default());
-    let grok = FakeEngine::new(FakeScript::default());
-    codex.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "gpt-6.1-terra",
-        true,
-    )]))));
-    claude.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "claude-sonnet-4-6",
-        true,
-    )]))));
-    antigravity.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "gemini-3-pro",
-        true,
-    )]))));
-    grok.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "grok-4", true,
-    )]))));
+    let (host, _dir, engines) = four_providers().await;
+    refresh_providers(&host, "rp-abc").await;
 
-    let (host, _dir) = setup_multi_provider(
-        vec![
-            ("codex", codex.clone()),
-            ("claudeAgent", claude.clone()),
-            ("antigravity", antigravity.clone()),
-            ("grok", grok.clone()),
-        ],
-        None,
-    )
-    .await;
-    cmd_on(
-        &host,
-        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-abc"}),
-    )
-    .await
-    .unwrap();
-
-    let main = host
-        .bots()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = main_bot(&host);
     let tid = main.session_thread_id.clone();
 
     // Start the bot on Codex (A).
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "abc-t1",
-            "threadId": tid, "text": "hello on A", "mode": "followup",
-        }),
-    )
-    .await
-    .unwrap();
-    eventually("turn 1 on codex", || {
-        !codex.turn_texts(&tid).is_empty()
-            && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
-    })
-    .await;
+    send_followup(&host, &tid, "abc-t1", "hello on A").await;
+    wait_for_turn(&host, &engines.codex, &tid, "turn 1 on codex").await;
 
     // Switch A -> B -> C -> D without sending any turn in between!
     for (req, inst, model) in [
@@ -6273,16 +5523,9 @@ async fn started_bot_allows_consecutive_unused_switches_a_to_b_to_c() {
         ("sw-c", "antigravity", "gemini-3-pro"),
         ("sw-d", "grok", "grok-4"),
     ] {
-        cmd_on(
-            &host,
-            serde_json::json!({
-                "type": "update_bot", "reqId": "r", "clientRequestId": req,
-                "botId": main.bot_id,
-                "defaultModelSelection": {"instanceId": inst, "model": model},
-            }),
-        )
-        .await
-        .unwrap();
+        switch_provider(&host, &main.bot_id, req, inst, model)
+            .await
+            .unwrap();
     }
 
     let fold = host.store().fold(&tid).unwrap();
@@ -6293,83 +5536,44 @@ async fn started_bot_allows_consecutive_unused_switches_a_to_b_to_c() {
         "origin provider preserved across unused switches"
     );
     assert_eq!(pending.to_provider_instance_id.as_str(), "grok");
-    assert!(claude.turn_texts(&tid).is_empty());
-    assert!(antigravity.turn_texts(&tid).is_empty());
+    assert!(engines.claude.turn_texts(&tid).is_empty());
+    assert!(engines.antigravity.turn_texts(&tid).is_empty());
 
     // Next turn runs directly on Grok (D) and settles the pending handoff cleanly!
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "abc-t2",
-            "threadId": tid, "text": "hello on D", "mode": "followup",
-        }),
-    )
-    .await
-    .unwrap();
-    eventually("turn 2 ran on grok", || {
-        !grok.turn_texts(&tid).is_empty()
-            && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
-    })
-    .await;
+    send_followup(&host, &tid, "abc-t2", "hello on D").await;
+    wait_for_turn(&host, &engines.grok, &tid, "turn 2 ran on grok").await;
     assert!(host.store().card(&tid).unwrap().handoff_pending.is_none());
     host.shutdown().await;
 }
 
 #[tokio::test]
 async fn bot_provider_switch_while_running_keeps_active_turn_and_applies_on_next_turn() {
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let codex = FakeEngine::new(manual_turns());
     let claude = FakeEngine::new(FakeScript::default());
-    codex.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "gpt-6.1-terra",
-        true,
-    )]))));
-    claude.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "claude-sonnet-4-6",
-        true,
-    )]))));
+    set_default_model(&codex, "gpt-6.1-terra");
+    set_default_model(&claude, "claude-sonnet-4-6");
 
     let (host, _dir) = setup_multi_provider(
         vec![("codex", codex.clone()), ("claudeAgent", claude.clone())],
         None,
     )
     .await;
-    cmd_on(
-        &host,
-        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-run"}),
-    )
-    .await
-    .unwrap();
+    refresh_providers(&host, "rp-run").await;
 
-    let main = host
-        .bots()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = main_bot(&host);
     let tid = main.session_thread_id.clone();
 
     // Start a long-running turn on Codex.
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "run-t1",
-            "threadId": tid, "text": "long task on codex", "mode": "followup",
-        }),
-    )
-    .await
-    .unwrap();
+    send_followup(&host, &tid, "run-t1", "long task on codex").await;
     eventually("codex turn active", || codex.active_turn(&tid).is_some()).await;
 
     // Switch Main Bot to Claude WHILE the Codex turn is running!
-    let updated = cmd_on(
+    let updated = switch_provider(
         &host,
-        serde_json::json!({
-            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-while-running",
-            "botId": main.bot_id,
-            "defaultModelSelection": {"instanceId": "claudeAgent", "model": "claude-sonnet-4-6"},
-        }),
+        &main.bot_id,
+        "ub-while-running",
+        "claudeAgent",
+        "claude-sonnet-4-6",
     )
     .await
     .unwrap()
@@ -6407,11 +5611,7 @@ async fn bot_provider_switch_while_running_keeps_active_turn_and_applies_on_next
 
     // Finish the active Codex turn -> deferred switch applies automatically -> turn 2 runs on Claude!
     codex.finish_turn(&tid, "Finished on Codex.");
-    eventually("follow-up ran on claude", || {
-        !claude.turn_texts(&tid).is_empty()
-            && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
-    })
-    .await;
+    wait_for_turn(&host, &claude, &tid, "follow-up ran on claude").await;
 
     assert_eq!(
         host.store()
@@ -6432,17 +5632,9 @@ async fn bot_provider_switch_rejects_disabled_provider_and_foreign_model_without
     let codex = FakeEngine::new(FakeScript::default());
     let claude = FakeEngine::new(FakeScript::default());
     let grok = FakeEngine::new(FakeScript::default());
-    codex.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "gpt-6.1-terra",
-        true,
-    )]))));
-    claude.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "claude-sonnet-4-6",
-        true,
-    )]))));
-    grok.set_probe(Ok(probe_ready_with_models(simple_models(&[(
-        "grok-4", true,
-    )]))));
+    set_default_model(&codex, "gpt-6.1-terra");
+    set_default_model(&claude, "claude-sonnet-4-6");
+    set_default_model(&grok, "grok-4");
 
     let (host, _dir) = setup_multi_provider(
         vec![
@@ -6457,35 +5649,14 @@ async fn bot_provider_switch_rejects_disabled_provider_and_foreign_model_without
         ])),
     )
     .await;
-    cmd_on(
-        &host,
-        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-neg"}),
-    )
-    .await
-    .unwrap();
+    refresh_providers(&host, "rp-neg").await;
 
-    let main = host
-        .bots()
-        .into_iter()
-        .find(|b| b.role == BotRole::Main)
-        .unwrap();
+    let main = main_bot(&host);
     let tid = main.session_thread_id.clone();
 
     // Start the bot on Codex first so we test validation on a started bot too.
-    cmd_on(
-        &host,
-        serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "neg-t1",
-            "threadId": tid, "text": "hello", "mode": "followup",
-        }),
-    )
-    .await
-    .unwrap();
-    eventually("turn 1 done", || {
-        !codex.turn_texts(&tid).is_empty()
-            && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
-    })
-    .await;
+    send_followup(&host, &tid, "neg-t1", "hello").await;
+    wait_for_turn(&host, &codex, &tid, "turn 1 done").await;
 
     let before_bot = find_bot(&host, &main.bot_id);
     let before_card = host.store().card(&tid).unwrap();
@@ -6508,13 +5679,12 @@ async fn bot_provider_switch_rejects_disabled_provider_and_foreign_model_without
     assert_eq!(host.store().card(&tid).unwrap().engine, before_card.engine);
 
     // 2. Foreign model (Codex model requested on Claude) is rejected without mutating.
-    let err = cmd_on(
+    let err = switch_provider(
         &host,
-        serde_json::json!({
-            "type": "update_bot", "reqId": "r", "clientRequestId": "neg-foreign",
-            "botId": main.bot_id,
-            "defaultModelSelection": {"instanceId": "claudeAgent", "model": "gpt-6.1-terra"},
-        }),
+        &main.bot_id,
+        "neg-foreign",
+        "claudeAgent",
+        "gpt-6.1-terra",
     )
     .await
     .unwrap_err();
@@ -6554,10 +5724,7 @@ async fn bot_provider_switch_rejects_disabled_provider_and_foreign_model_without
 #[tokio::test]
 async fn a_reply_is_one_to_three_result_bubbles_and_a_fourth_is_refused() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "bb-1", "write a draft email to Kim about Friday").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "bb-1", "write a draft email to Kim about Friday").await;
     for text in [
         "Here is a draft you can paste:",
         "Hi Kim, can we move Friday's sync to 3pm? Thanks!",
@@ -6595,19 +5762,9 @@ async fn a_reply_is_one_to_three_result_bubbles_and_a_fourth_is_refused() {
 #[tokio::test]
 async fn a_result_settles_the_first_message_so_a_later_tool_call_never_acks_with_it() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "fm-1", "check the build").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "fm-1", "check the build").await;
     let turn_id = t.fake.active_turn(&id).unwrap();
-    let first = assistant_item(&id, &ItemId::new("fm-c"), &turn_id, "Let me look.");
-    t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id,
-            item: Box::new(first),
-            locator: None,
-        },
-    );
+    t.emit_message(&id, &turn_id, "fm-c", "Let me look.");
     let me = caller(&t, &id).await;
     assert!(
         send_to_user(&t, &me, NotifyKind::Result, "The build passes.")
@@ -6622,7 +5779,7 @@ async fn a_result_settles_the_first_message_so_a_later_tool_call_never_acks_with
             .any(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == &id))
     })
     .await;
-    t.fake.emit(&id, command_item(&t, &id, "cargo clippy"));
+    t.emit_command(&id, "cmd-1", "cargo clippy");
     tokio::time::sleep(Duration::from_millis(500)).await;
     let sent = notified(&t, &id);
     assert_eq!(sent.len(), 1, "no stale first message as an ack: {sent:?}");
@@ -6636,29 +5793,15 @@ async fn a_result_settles_the_first_message_so_a_later_tool_call_never_acks_with
 #[tokio::test]
 async fn a_persons_message_runs_before_a_queued_worker_report_on_a_bot() {
     let t = setup_steering_opts(false, quiet).await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "mb-1", "fix the tests in this repo").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
-    let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
-    eventually("worker running", || running(&t, &worker)).await;
+    let (id, _, worker) = launch_worker(
+        &t,
+        "mb-1",
+        "fix the tests in this repo",
+        "Fix the failing tests in /tmp/repo",
+    )
+    .await;
     let wme = caller(&t, &worker).await;
-    let reported = t
-        .host
-        .mcp()
-        .report_result(
-            &wme,
-            goat2_host::api::ReportResultArgs {
-                outcome: goat2_host::api::ReportOutcome::Succeeded,
-                summary: "3 tests fixed, all green".into(),
-                branch: None,
-                commits: None,
-                pull_requests: None,
-                tests: None,
-                run_id: None,
-            },
-        )
-        .await;
+    let reported = report_success(&t, &wme, "3 tests fixed, all green".into()).await;
     assert!(reported.is_ok());
     t.fake.finish_turn(&worker, "Fixed.");
     let queued = |t: &T| {
@@ -6715,14 +5858,14 @@ async fn a_quick_message_carries_the_fast_tier_hint_and_the_model_stays() {
     say(&t, &id, "ft-3", "fix the tests in this repo").await;
     eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
     assert_eq!(turn(&t, 2), "fix the tests in this repo");
-    t.fake.emit(&id, command_item(&t, &id, "cargo test"));
+    t.emit_command(&id, "cmd-1", "cargo test");
     t.fake.finish_turn(&id, "Done.");
     settled(&t, &id).await;
     say(&t, &id, "ft-4", "thanks").await;
     eventually("fourth turn", || t.fake.turn_texts(&id).len() == 4).await;
     assert_eq!(turn(&t, 3), "thanks", "the turn before used tools");
     // The log keeps the person's words; the model is the one the person chose.
-    let lines = t.host.store().read_after(&id, 0).unwrap();
+    let lines = t.lines(&id);
     assert!(lines.iter().any(|l| matches!(
         &l.event,
         LogEvent::InputAccepted(i) if i.text == "고마워"
@@ -6783,9 +5926,7 @@ async fn korean_greetings_answered_directly_get_exactly_one_session_result_each(
 #[tokio::test]
 async fn a_result_sent_by_tool_is_not_sent_again_and_a_filler_final_message_stays_out() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "tf-1", "하이").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "tf-1", "하이").await;
     reply(&t, &id, "안녕하세요! GOAT입니다.").await;
     t.fake.finish_turn(&id, "전송했습니다.");
     settled(&t, &id).await;
@@ -6798,7 +5939,7 @@ async fn a_result_sent_by_tool_is_not_sent_again_and_a_filler_final_message_stay
     say(&t, &id, "tf-2", "how is the build").await;
     eventually("running again", || running(&t, &id)).await;
     reply(&t, &id, "The first half passed.").await;
-    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    t.emit_command(&id, "cmd-1", "cargo build");
     t.fake.finish_turn(&id, "The whole build passes.");
     settled(&t, &id).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -6816,10 +5957,8 @@ async fn a_result_sent_by_tool_is_not_sent_again_and_a_filler_final_message_stay
 #[tokio::test]
 async fn a_bot_run_marks_the_persons_message_read_when_it_starts() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "rd-1", "hello").await;
-    eventually("running", || running(&t, &id)).await;
-    let lines = t.host.store().read_after(&id, 0).unwrap();
+    let id = launch(&t, "rd-1", "hello").await;
+    let lines = t.lines(&id);
     let input = lines
         .iter()
         .find_map(|l| match &l.event {
@@ -6837,7 +5976,7 @@ async fn a_bot_run_marks_the_persons_message_read_when_it_starts() {
     assert!(card.active_run_started_at.is_some());
     say_default(&t, &id, "rd-2", "and you?").await;
     eventually("the steer is delivered", || {
-        t.host.store().read_after(&id, 0).unwrap().iter().any(|l| {
+        t.lines(&id).iter().any(|l| {
             matches!(
                 &l.event,
                 LogEvent::InputDelivered(d)
@@ -6850,10 +5989,7 @@ async fn a_bot_run_marks_the_persons_message_read_when_it_starts() {
 }
 
 fn finished(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunFinished> {
-    t.host
-        .store()
-        .read_after(id, 0)
-        .unwrap()
+    t.lines(id)
         .into_iter()
         .filter_map(|l| match l.event {
             LogEvent::RunFinished(f) => Some(f),
@@ -6988,30 +6124,8 @@ async fn narrowing_a_bots_tools_stops_its_work_refuses_new_runs_and_replaces_its
     // Every tool again: the person resends the refused message and it runs in a fresh session.
     set_tools(&t, &b, "tc-widen", serde_json::json!("all")).await;
     let before = starts(&t, &id).len();
-    let resend = t
-        .host
-        .store()
-        .fold(&id)
-        .unwrap()
-        .open_requests
-        .iter()
-        .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
-        .map(|r| r.request_id.clone())
-        .expect("the refused start offers a resend");
-    t.host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "tc-resend".into(),
-            thread_id: id.clone(),
-            request_id: resend,
-            outcome: goat2_contracts::RequestOutcome::Resend,
-            text: None,
-            answers: None,
-            option_id: None,
-        })
-        .await
-        .unwrap();
+    let resend = pending_resend(&t, &id).expect("the refused start offers a resend");
+    resend_input(&t, &id, "tc-resend", resend).await;
     eventually("a new session", || starts(&t, &id).len() == before + 1).await;
     assert_eq!(
         starts(&t, &id).last().unwrap(),
@@ -7235,23 +6349,9 @@ fn sent_lines(t: &T, id: &ThreadId) -> Vec<SentLine> {
 #[tokio::test]
 async fn a_trailing_empty_final_answer_keeps_the_bots_reply() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "te-1", "summarize my notes").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "te-1", "summarize my notes").await;
     let turn = t.fake.active_turn(&id).unwrap();
-    t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn.clone(),
-            item: Box::new(assistant_item(
-                &id,
-                &ItemId::new("answer-1"),
-                &turn,
-                "Here is the summary.",
-            )),
-            locator: None,
-        },
-    );
+    t.emit_message(&id, &turn, "answer-1", "Here is the summary.");
     // An item that streamed text and then completed blank keeps no answer either.
     t.fake.emit(
         &id,
@@ -7261,14 +6361,7 @@ async fn a_trailing_empty_final_answer_keeps_the_bots_reply() {
             text: "draft".into(),
         },
     );
-    t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn.clone(),
-            item: Box::new(assistant_item(&id, &ItemId::new("late-1"), &turn, "")),
-            locator: None,
-        },
-    );
+    t.emit_message(&id, &turn, "late-1", "");
     t.fake.finish_turn(&id, "");
     eventually("result", || !notified(&t, &id).is_empty()).await;
     settled(&t, &id).await;
@@ -7318,32 +6411,13 @@ async fn a_placeholder_final_answer_is_never_sent_as_the_reply() {
 #[tokio::test]
 async fn an_ack_and_a_worker_then_no_reply_sends_nothing_more() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "aw-1", "fix the tests in this repo").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "aw-1", "fix the tests in this repo").await;
     assert!(
         send_to_user(&t, &me, NotifyKind::Ack, "On it — I'll report back.")
             .await
             .is_ok()
     );
-    let started = t
-        .host
-        .mcp()
-        .thread_start(
-            &me,
-            goat2_host::api::ThreadStartMcpInput {
-                capabilities: None,
-                interaction_mode: None,
-                task: "Fix the failing tests in /tmp/repo".into(),
-                ..goat2_host::api::thread_start_input("")
-            },
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = started else {
-        panic!("{started:?}")
-    };
-    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
     eventually("worker running", || running(&t, &worker)).await;
     t.fake.finish_turn(&id, "NO_REPLY");
     settled(&t, &id).await;
@@ -7362,10 +6436,8 @@ async fn an_ack_and_a_worker_then_no_reply_sends_nothing_more() {
 #[tokio::test]
 async fn a_completed_run_with_no_reply_and_no_work_says_so() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "nr-1", "check the build").await;
-    eventually("running", || running(&t, &id)).await;
-    t.fake.emit(&id, command_item(&t, &id, "cargo build"));
+    let id = launch(&t, "nr-1", "check the build").await;
+    t.emit_command(&id, "cmd-1", "cargo build");
     t.fake.finish_turn(&id, "");
     eventually("line", || notified(&t, &id).len() == 1).await;
     settled(&t, &id).await;
@@ -7530,7 +6602,7 @@ async fn scheduled_bot_quiet_endings_stay_silent() {
 async fn steer_in(t: &T, id: &ThreadId, key: &str, text: &str) -> goat2_contracts::InputId {
     say_default(t, id, key, text).await;
     let accepted = || {
-        let lines = t.host.store().read_after(id, 0).unwrap();
+        let lines = t.lines(id);
         let input = lines.iter().find_map(|l| match &l.event {
             LogEvent::InputAccepted(i) if i.text == text => Some(i.input_id.clone()),
             _ => None,
@@ -7559,7 +6631,7 @@ async fn steers_read(t: &T, id: &ThreadId, inputs: &[goat2_contracts::InputId]) 
         },
     );
     eventually("steers read", || {
-        let lines = t.host.store().read_after(id, 0).unwrap();
+        let lines = t.lines(id);
         inputs.iter().all(|input| {
             lines
                 .iter()
@@ -7582,10 +6654,7 @@ fn session_line(kind: NotifyKind, text: &str) -> SentLine {
 #[tokio::test]
 async fn a_combined_result_answers_every_message_the_bot_had_read() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "cb-1", "find a cafe for Saturday").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "cb-1", "find a cafe for Saturday").await;
     let car = steer_in(&t, &id, "cb-2", "we are going by car").await;
     let ok = steer_in(&t, &id, "cb-3", "ok").await;
     steers_read(&t, &id, &[car, ok]).await;
@@ -7618,7 +6687,7 @@ async fn a_result_before_the_read_report_neither_complains_nor_drops_the_final_a
         assert!(sent.is_ok(), "{sent:?}");
         steers_read(&t, &id, &[steer]).await;
         t.fake.finish_turn(&id, last);
-        settled(&t, &id).await;
+        wait_for_run_hooks(&t, &id).await;
         let mut lines = vec![session_line(NotifyKind::Result, "The long thing is done.")];
         lines.extend(expected.map(|text| session_line(NotifyKind::Result, text)));
         assert_eq!(sent_lines(&t, &id), lines, "{last}");
@@ -7629,16 +6698,13 @@ async fn a_result_before_the_read_report_neither_complains_nor_drops_the_final_a
 #[tokio::test]
 async fn a_steer_after_the_last_result_is_still_owed_an_answer() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "ls-1", "check the build").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "ls-1", "check the build").await;
     let sent = send_to_user(&t, &me, NotifyKind::Result, "The build passes.").await;
     assert!(sent.is_ok(), "{sent:?}");
     let late = steer_in(&t, &id, "ls-2", "and the lint?").await;
     steers_read(&t, &id, &[late]).await;
     t.fake.finish_turn(&id, "NO_REPLY");
-    settled(&t, &id).await;
+    wait_for_run_hooks(&t, &id).await;
     assert_eq!(
         sent_lines(&t, &id),
         vec![
@@ -7662,9 +6728,7 @@ fn fixed_soon(o: &mut HostOptions) {
 #[tokio::test]
 async fn a_burst_of_steers_gets_one_fixed_receipt() {
     let t = setup_opts(fixed_soon).await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "bu-1", "find a cafe for Saturday").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "bu-1", "find a cafe for Saturday").await;
     steer_in(&t, &id, "bu-2", "we are going by car").await;
     steer_in(&t, &id, "bu-3", "ok").await;
     eventually("the fixed line", || !notified(&t, &id).is_empty()).await;
@@ -7681,10 +6745,7 @@ async fn a_burst_of_steers_gets_one_fixed_receipt() {
 async fn a_session_line_is_the_receipt_of_every_message_the_run_carries() {
     for kind in [NotifyKind::Ack, NotifyKind::Result] {
         let t = setup_opts(fixed_soon).await;
-        let (_, id) = bot(&t);
-        say(&t, &id, "sr-1", "find a cafe for Saturday").await;
-        eventually("running", || running(&t, &id)).await;
-        let me = caller(&t, &id).await;
+        let (id, me) = launch_caller(&t, "sr-1", "find a cafe for Saturday").await;
         steer_in(&t, &id, "sr-2", "we are going by car").await;
         steer_in(&t, &id, "sr-3", "ok").await;
         let sent = send_to_user(&t, &me, kind.clone(), "By car, got it.").await;
@@ -7702,21 +6763,11 @@ async fn a_session_line_is_the_receipt_of_every_message_the_run_carries() {
 #[tokio::test]
 async fn a_leaked_directive_is_neither_an_ack_nor_an_answer() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "ld-1", "is the browser free?").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "ld-1", "is the browser free?").await;
     let turn_id = t.fake.active_turn(&id).unwrap();
     let leak = "::browser-complete{title=\"Checked browser availability only\"}";
-    let item = assistant_item(&id, &ItemId::new("ld-c"), &turn_id, leak);
-    t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id,
-            item: Box::new(item),
-            locator: None,
-        },
-    );
-    t.fake.emit(&id, command_item(&t, &id, "true"));
+    t.emit_message(&id, &turn_id, "ld-c", leak);
+    t.emit_command(&id, "cmd-1", "true");
     t.fake.finish_turn(&id, &format!("It is free.\n{leak}"));
     settled(&t, &id).await;
     assert_eq!(
@@ -7729,10 +6780,7 @@ async fn a_leaked_directive_is_neither_an_ack_nor_an_answer() {
 #[tokio::test]
 async fn a_run_that_fails_after_a_result_for_a_steer_still_says_so() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "fs-1", "write the long report").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "fs-1", "write the long report").await;
     let steer = steer_in(&t, &id, "fs-2", "what time is it?").await;
     steers_read(&t, &id, &[steer]).await;
     let sent = send_to_user(&t, &me, NotifyKind::Result, "It is noon.").await;
@@ -7753,10 +6801,7 @@ async fn a_run_that_fails_after_a_result_for_a_steer_still_says_so() {
 #[tokio::test]
 async fn a_burst_with_a_receipt_gets_no_second_one_when_work_is_handed_on() {
     let t = setup_opts(fixed_soon).await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "bw-1", "fix the tests in this repo").await;
-    eventually("running", || running(&t, &id)).await;
-    let me = caller(&t, &id).await;
+    let (id, me) = launch_caller(&t, "bw-1", "fix the tests in this repo").await;
     let lint = steer_in(&t, &id, "bw-2", "and the lint").await;
     let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
     eventually("worker running", || running(&t, &worker)).await;
@@ -7789,9 +6834,7 @@ fn phased(
 #[tokio::test]
 async fn commentary_cut_by_a_provider_retry_never_becomes_an_answer() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "cr-1", "is the browser free?").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "cr-1", "is the browser free?").await;
     let turn_id = t.fake.active_turn(&id).unwrap();
     let commentary = goat2_contracts::AssistantMessagePhase::Commentary;
     t.fake.emit(
@@ -7828,10 +6871,7 @@ async fn commentary_cut_by_a_provider_retry_never_becomes_an_answer() {
     t.fake.finish_turn(&id, "It is free.");
     settled(&t, &id).await;
     let said: Vec<String> = t
-        .host
-        .store()
-        .read_after(&id, 0)
-        .unwrap()
+        .lines(&id)
         .into_iter()
         .filter_map(|line| match line.event {
             LogEvent::ItemCompleted(done) => match done.item.body {
@@ -7848,20 +6888,11 @@ async fn commentary_cut_by_a_provider_retry_never_becomes_an_answer() {
 #[tokio::test]
 async fn a_partial_answer_is_not_the_reply_of_a_failed_run() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "pa-1", "is the browser free?").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "pa-1", "is the browser free?").await;
     let turn_id = t.fake.active_turn(&id).unwrap();
     let partial = goat2_contracts::AssistantMessagePhase::PartialAnswer;
     let item = phased(&id, "pa-part", &turn_id, "It is", partial);
-    t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id,
-            item,
-            locator: None,
-        },
-    );
+    t.complete(&id, turn_id, item);
     t.fake.crash(&id, "engine died");
     eventually("failure line", || !notified(&t, &id).is_empty()).await;
     assert_eq!(
@@ -7878,9 +6909,7 @@ async fn a_partial_answer_is_not_the_reply_of_a_failed_run() {
 #[tokio::test]
 async fn a_resumed_goal_does_not_stream_into_a_bot_chat() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "gr-1", "keep the build green").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "gr-1", "keep the build green").await;
     t.fake.finish_turn(&id, "It is green.");
     settled(&t, &id).await;
     t.host
@@ -7917,9 +6946,7 @@ async fn a_resumed_goal_does_not_stream_into_a_bot_chat() {
 #[tokio::test]
 async fn named_commentary_never_streams_into_a_bot_chat() {
     let t = setup_quiet().await;
-    let (_, id) = bot(&t);
-    say(&t, &id, "cs-1", "is the browser free?").await;
-    eventually("running", || running(&t, &id)).await;
+    let id = launch(&t, "cs-1", "is the browser free?").await;
     let turn_id = t.fake.active_turn(&id).unwrap();
     let commentary = goat2_contracts::AssistantMessagePhase::Commentary;
     let note = phased(&id, "cs-note", &turn_id, "", commentary);

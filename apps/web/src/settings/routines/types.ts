@@ -14,10 +14,8 @@ import type {
 import { uiDateTimeFormat } from "../../uiDateTime.ts";
 import type { SettingsScopeMachine } from "../settingsScopeContext.ts";
 
-/** A computer whose routines this page can show (#7636). */
 export type RoutineComputer = SettingsScopeMachine;
 
-/** One computer of a list: its bots, and why its routines are missing when they could not be read. */
 export interface RoutineComputerStatus {
   readonly computer: RoutineComputer;
   /** The bots a routine there can belong to; null for this computer, whose bots the page already has. */
@@ -104,10 +102,7 @@ export interface RoutineEntry {
   readonly createdByThreadId: string | null;
   readonly createdByThreadTitle: string | null;
   readonly createdAt: string;
-  /**
-   * The thread every run posts into (ScheduledTaskView.boundThreadId), or null when each run starts a new thread.
-   * A bot owns a routine when this is its sessionThreadId (GOAT 1 botRoutines.ts: task.threadId === botThreadId).
-   */
+  /** A bot owns runs bound to its sessionThreadId. With no binding, each run starts a new thread. */
   readonly boundThreadId: string | null;
   /** When the routine starts (RFC 3339); before that only a manual run starts it. Null or absent without a start. */
   readonly startsAt?: string | null;
@@ -223,10 +218,7 @@ export interface RoutinesStorePort {
   ): Promise<RoutinesMutationResult<WebhookDeliveryRecord>>;
 }
 
-/**
- * The policies a routine may use: "important_updates" posts into a chat, so the host refuses it on a routine with no
- * bound thread (scheduled_tasks/runner.rs create_task and update_task).
- */
+/** The host rejects important_updates without a bound chat to receive the posts. */
 export function allowedNotificationPolicies(boundThreadId: string | null): readonly RoutineNotificationPolicy[] {
   return boundThreadId ? ["important_updates", "all_runs", "failed_runs_only"] : ["all_runs", "failed_runs_only"];
 }
@@ -237,10 +229,7 @@ export interface RoutineBotChoice {
   readonly label: string;
 }
 
-/**
- * The owner picker's options: every active bot, then "Another thread" when the routine is bound to a thread that is no
- * bot's chat (an agent's own cron), then no bot.
- */
+/** Keep a binding to a non-bot chat selectable as “Another thread”. */
 export function routineBotChoices(
   bots: readonly RoutineBotOption[],
   current: string | null,

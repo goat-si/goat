@@ -28,8 +28,35 @@ use crate::util::now_rfc3339;
 
 /// A tick later than this is recorded.
 pub const STALL_THRESHOLD: Duration = Duration::from_millis(100);
-const TICK: Duration = Duration::from_millis(50);
+/// High-resolution probe cadence used when work starts or right after a late wake.
+const TICK_PROBE: Duration = Duration::from_millis(100);
+/// Intermediate cadence after a short clean streak with no event-loop delay.
+const TICK_STEADY: Duration = Duration::from_millis(250);
+/// Steady-state cadence during sustained healthy runs (2 Hz vs the old 20 Hz, 10x less Tokio
+/// worker park/unpark + EWMA churn).
+const TICK_QUIET: Duration = Duration::from_millis(500);
+/// Any wake at least this late resets immediately to [TICK_PROBE].
+const LATE_RESET_THRESHOLD: Duration = Duration::from_millis(50);
+/// Consecutive clean ticks before stepping from [TICK_PROBE] -> [TICK_STEADY] -> [TICK_QUIET].
+const CLEAN_TICKS_TO_STEADY: u32 = 5;
+const CLEAN_TICKS_TO_QUIET: u32 = 4;
 const KEEP: usize = 1024;
+
+/// Advances the adaptive event-loop ticker cadence: sharp (`100 ms`) on startup or after any
+/// wake delay >= 50 ms, stepping down to `250 ms` and `500 ms` while the runtime stays healthy.
+fn next_tick_cadence(current: Duration, clean_ticks: u32, late: Duration) -> (Duration, u32) {
+    if late >= LATE_RESET_THRESHOLD {
+        return (TICK_PROBE, 0);
+    }
+    let clean = clean_ticks.saturating_add(1);
+    if current == TICK_PROBE && clean >= CLEAN_TICKS_TO_STEADY {
+        (TICK_STEADY, 0)
+    } else if current == TICK_STEADY && clean >= CLEAN_TICKS_TO_QUIET {
+        (TICK_QUIET, 0)
+    } else {
+        (current, clean)
+    }
+}
 /// `stalls.ndjson` is rotated before it would pass this size, keeping one older file
 /// (`stalls.ndjson.1`): 16 MiB, plus 2 MiB of Codex diagnostics, is all the host writes to
 /// `<dataDir>/logs` itself. With the desktop app's caps (`desktop.log` 20 MiB, the captured
@@ -461,19 +488,44 @@ impl StallRecorder {
                     continue;
                 }
                 // The runtime's clock (the real one outside paused tests).
-                let mut expected = tokio::time::Instant::now() + TICK;
+                // Keep the timer pinned across active/busy count changes so command churn does not
+                // push back stall detection, while returning to 0 Hz immediately once both drop to 0.
+                let mut tick = TICK_PROBE;
+                let mut clean_ticks = 0u32;
+                let mut expected = tokio::time::Instant::now() + tick;
+                let sleep = tokio::time::sleep_until(expected);
+                tokio::pin!(sleep);
                 while *active.borrow_and_update() > 0 || *busy.borrow_and_update() > 0 {
                     if active.has_changed().is_err() {
                         return; // the host is gone, whatever its last counts were
                     }
-                    tokio::time::sleep_until(expected).await;
-                    rec.inner.ticks.fetch_add(1, Ordering::Relaxed);
-                    let now = tokio::time::Instant::now();
-                    let late = now.saturating_duration_since(expected);
-                    if late >= STALL_THRESHOLD {
-                        rec.record("event_loop", late.as_millis() as u64, json!({}));
+                    tokio::select! {
+                        biased;
+                        changed = active.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                        }
+                        _ = busy.changed() => {}
+                        () = &mut sleep => {
+                            rec.inner.ticks.fetch_add(1, Ordering::Relaxed);
+                            let now = tokio::time::Instant::now();
+                            let late = now.saturating_duration_since(expected);
+                            if late >= STALL_THRESHOLD {
+                                rec.record("event_loop", late.as_millis() as u64, json!({}));
+                            }
+                            (tick, clean_ticks) = next_tick_cadence(tick, clean_ticks, late);
+                            expected = now + tick;
+                            sleep.as_mut().reset(expected);
+                        }
                     }
-                    expected = now + TICK;
+                }
+                // If a blocking command stalled past `expected` and dropped its `BusyGuard`
+                // before yielding, `busy.changed()` can win the select above: still record the
+                // overdue stall once without keeping any trailing timer armed.
+                let late = tokio::time::Instant::now().saturating_duration_since(expected);
+                if late >= STALL_THRESHOLD {
+                    rec.record("event_loop", late.as_millis() as u64, json!({}));
                 }
             }
         })
@@ -588,20 +640,51 @@ mod tests {
         runs.send_replace(1);
         tokio::time::sleep(Duration::from_secs(1)).await;
         let busy = rec.ticks();
-        assert!(busy >= 19, "a run wakes the ticker every 50 ms: {busy}");
-
-        runs.send_replace(0);
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let stopped = rec.ticks();
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(rec.ticks(), stopped, "idle again: the ticker sleeps");
+        // Adaptive cadence: 5 probe ticks (100 ms) + 2 steady ticks (250 ms) in the first second.
         assert!(
-            stopped <= busy + 2,
-            "at most one tick after the last run: {stopped}"
+            (6..=8).contains(&busy),
+            "adaptive startup ticks in first second: {busy}"
+        );
+
+        // Over 10 more healthy seconds the ticker relaxes to 500 ms (2 Hz, ~20 ticks instead of 200).
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let sustained = rec.ticks() - busy;
+        assert!(
+            (18..=24).contains(&sustained),
+            "sustained healthy run relaxes to ~2 Hz (500 ms): {sustained}"
+        );
+
+        let before_stop = rec.ticks();
+        runs.send_replace(0);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(
+            rec.ticks(),
+            before_stop,
+            "idle again: pending timer is cancelled immediately with 0 trailing wakeups"
         );
         ticker.abort();
         rec.flush().unwrap();
         assert!(!rec.path().exists() || fs::read_to_string(rec.path()).unwrap().is_empty());
+    }
+
+    /// Adaptive cadence backs off smoothly while healthy and immediately snaps back to 100 ms
+    /// when a wake arrives late.
+    #[test]
+    fn adaptive_cadence_relaxes_when_healthy_and_snaps_back_on_delay() {
+        let mut tick = TICK_PROBE;
+        let mut clean = 0;
+        for _ in 0..CLEAN_TICKS_TO_STEADY {
+            (tick, clean) = next_tick_cadence(tick, clean, Duration::ZERO);
+        }
+        assert_eq!(tick, TICK_STEADY);
+        for _ in 0..CLEAN_TICKS_TO_QUIET {
+            (tick, clean) = next_tick_cadence(tick, clean, Duration::ZERO);
+        }
+        assert_eq!(tick, TICK_QUIET);
+        // Any delay >= 50 ms snaps back immediately to 100 ms probe resolution.
+        (tick, clean) = next_tick_cadence(tick, clean, LATE_RESET_THRESHOLD);
+        assert_eq!(tick, TICK_PROBE);
+        assert_eq!(clean, 0);
     }
 
     /// SB-06: with no run, a command in flight wakes the ticker and a runtime it blocks is
@@ -619,16 +702,26 @@ mod tests {
         let second = rec.busy();
         tokio::time::sleep(Duration::from_secs(1)).await;
         let busy = rec.ticks();
-        assert!(busy >= 19, "a command wakes the ticker every 50 ms: {busy}");
+        assert!(
+            (6..=8).contains(&busy),
+            "a command wakes the adaptive ticker: {busy}"
+        );
         drop(first);
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(rec.ticks() >= busy + 19, "one command still in flight");
+        assert!(
+            rec.ticks() >= busy + 2,
+            "one command still in flight keeps ticking: {}",
+            rec.ticks()
+        );
 
+        let before_stop = rec.ticks();
         drop(second);
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let stopped = rec.ticks();
         tokio::time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(rec.ticks(), stopped, "idle again: the ticker parks");
+        assert_eq!(
+            rec.ticks(),
+            before_stop,
+            "idle again: the ticker cancels and parks immediately"
+        );
         ticker.abort();
     }
 

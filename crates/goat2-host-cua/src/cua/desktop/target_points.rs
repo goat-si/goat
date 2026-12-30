@@ -1,12 +1,7 @@
-//! Port of v1 apps/server/src/screenCode/DesktopTargetPoints.ts @ 916b5ccc1b2: desktop pointer
-//! coordinate resolution: converts macOS points and drag endpoints to window_points with
-//! window_basis. On Linux and Windows, click, right-click, drag, scroll and move_cursor take
-//! screenshot pixels sent with the driver's basis id for that capture, which the driver checks
-//! at dispatch.
-//!
-//! pointerStateFor, which only copies a bound window's fields, is a struct literal here, and the
-//! host says whether it is macOS (v1 read HostProcess's platform). Ids are minted by the caller.
-//! Proven against v1 by golden_tests.rs.
+//! Pointer resolution from v1 apps/server/src/screenCode/DesktopTargetPoints.ts @ 916b5ccc1b2
+//! (golden_tests.rs). Send macOS window points with `window_basis`, including drag endpoints.
+//! Windows and Linux use screenshot pixels and a capture basis ID checked at dispatch. The host
+//! supplies platform and IDs.
 
 use std::collections::HashMap;
 
@@ -766,10 +761,8 @@ fn observed_hit(value: Option<&Value>) -> Value {
     Value::Object(out)
 }
 
-/// Gives a pointer tool's result GOAT's point and hit: the driver's point when it is in window
-/// points, else the window point GOAT sent, else none (other spaces have no basis here). Without a
-/// tool, a result counts as a pointer's when GOAT sent a window point or the driver reported
-/// either. None when the result is not a pointer's and stays as it is.
+/// Prefer driver window points, then sent window points. Other spaces lack a basis. Without a
+/// tool, infer pointer results only from a sent window point or reported point or hit.
 pub fn annotate_pointer_value(
     value: Option<&Value>,
     window_point: Option<(f64, f64)>,

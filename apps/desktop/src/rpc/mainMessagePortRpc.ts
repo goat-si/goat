@@ -1,8 +1,4 @@
-// Main-process point-to-point MessagePort RPC host (PRD Part 5):
-// - Pull handshake over IPC_CHANNELS.RPC_PORT gated strictly by trustedInvoke (main windows + thread popouts only).
-// - Zero raw-port exposure; closed Map allowlist (immune to prototype lookup); bounded in-flight requests.
-// - Immediate port revocation on did-start-navigation (main frame, non-in-place), did-navigate, render-process-gone,
-//   destroyed, replacement handshake, and will-quit dispose().
+// Bind each port to a trusted document and revoke it on navigation. A Map keeps prototype keys out of dispatch.
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import {
   isRpcRequestMessage,

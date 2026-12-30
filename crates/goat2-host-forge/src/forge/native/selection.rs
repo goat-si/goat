@@ -1,20 +1,14 @@
-//! `GOAT2_FORGE_NATIVE`: the forge provider selection a production host reads once at start.
-//!
-//! Every forge provider runs natively in Rust (Forge Track B Step 6B removed the Node forge
-//! helper). Unset, blank, `all`, `1`, `on`, `true` or a list naming all seven providers select
-//! every provider. The former escape hatch (`0`, `off`, `false`, `helper`, `none`) and a list that
-//! leaves a provider out asked for the removed helper: they are refused loudly with a migration
-//! error ([NativeConfigError::HelperRemoved]) instead of being ignored, and every forge request
-//! answers `Unavailable` until the variable is unset.
+//! Production reads `GOAT2_FORGE_NATIVE` once at startup. Only all-native configurations work.
+//! Requests for the retired Node helper fail with [NativeConfigError::HelperRemoved], making
+//! every forge call `Unavailable` until the setting is corrected.
 
 use std::collections::BTreeSet;
 
 /// The environment variable a production host reads once at start.
 pub const FORGE_NATIVE_ENV: &str = "GOAT2_FORGE_NATIVE";
 
-/// The forge providers GOAT serves (the retired helper's registry,
-/// `apps/forge-helper/src/drivers/registry.ts` `kinds` @ 82fda87602), named by the same slug
-/// `CredentialIdentity::provider` carries.
+/// `CredentialIdentity::provider` slugs from `apps/forge-helper/src/drivers/registry.ts`
+/// (`kinds` at 82fda87602).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NativeProvider {
     Github,
@@ -57,9 +51,8 @@ impl NativeProvider {
     }
 }
 
-/// Which providers the router serves. A production host always serves all of them
-/// ([NativeSelection::parse] accepts nothing else); a narrower set is only built by tests and
-/// provider lanes through [NativeSelection::of], and a provider outside it is refused.
+/// [NativeSelection::parse] requires all providers in production. [NativeSelection::of] can
+/// restrict routing to a subset.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeSelection {
     native: BTreeSet<NativeProvider>,
@@ -73,7 +66,7 @@ impl NativeSelection {
         }
     }
 
-    /// Exactly these providers (tests and provider lanes); every other provider is refused.
+    /// Select only these providers and refuse all others.
     pub fn of(providers: impl IntoIterator<Item = NativeProvider>) -> Self {
         Self {
             native: providers.into_iter().collect(),
@@ -88,11 +81,9 @@ impl NativeSelection {
         self.native.iter().copied()
     }
 
-    /// Parse the variable's value. `None` (unset), empty, blank, `all`, `1`, `on` and `true` mean
-    /// every provider native; so does a comma-separated list of distinct provider slugs naming all
-    /// seven. `0`, `off`, `false`, `helper`, `none` and a list that leaves a provider out asked for
-    /// the removed Node forge helper: [NativeConfigError::HelperRemoved]. Case and spaces around
-    /// items are ignored. Anything else is an error too: the caller must refuse, never guess.
+    /// Accept unset, blank, `all`, `1`, `on`, `true` or all seven distinct comma-separated
+    /// slugs. Ignore case and surrounding spaces. `0`, `off`, `false`, `helper`, `none` and
+    /// incomplete lists yield [NativeConfigError::HelperRemoved]. Refuse all invalid values.
     pub fn parse(value: Option<&str>) -> Result<Self, NativeConfigError> {
         let Some(value) = value else {
             return Ok(Self::all());

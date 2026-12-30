@@ -1,5 +1,4 @@
-//! Home-compressed, single-line skill paths for prompts (split out of `skills/mod.rs`, no
-//! behavior change).
+//! Single-line skill paths and shared root aliases for prompts.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,13 +13,8 @@ fn single_line_path(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A path as prompts show it: one line, and `/` between components on every OS. The root table
-/// (`[r0]/...`) and the read-in-full notice already join with `/`, so a Windows path joined from
-/// native parts would otherwise mix separators (`[r0]/alpha\SKILL.md`) and the prompt would differ
-/// by OS. Windows file APIs, PowerShell and agents' file tools take `/`; these paths are read by
-/// agents and never handed to Explorer or cmd (which read `/` as a switch; they do not expand the
-/// leading `~` either). A verbatim `\\?\` prefix is dropped first. On other systems a backslash is
-/// a file-name character and stays.
+/// Agent tools accept forward slashes. Strip Windows verbatim prefixes before converting
+/// separators, and preserve literal backslashes on other systems.
 fn prompt_path(raw: &str, windows: bool) -> String {
     let line = single_line_path(raw);
     if !windows {
@@ -31,9 +25,7 @@ fn prompt_path(raw: &str, windows: bool) -> String {
         .replace('\\', "/")
 }
 
-/// Compresses a filesystem path by replacing a leading `home_dir` prefix with `~` (Codex `#65791`
-/// path compression) and collapsing embedded whitespace/newlines to a single line, with `/`
-/// separators on every OS ([prompt_path]).
+/// Replace a leading home path with `~` and normalize whitespace and separators.
 pub fn compress_path_with_home(raw: &str, home_dir: Option<&Path>) -> String {
     compress_path_with_home_on(raw, home_dir, cfg!(windows))
 }
@@ -69,15 +61,10 @@ pub fn compress_path_for_prompt(path: &Path) -> String {
     compress_path_with_home(&path.to_string_lossy(), home.as_deref())
 }
 
-/// Compresses a slice of `(label, skill_file_path)` pairs using `~/` home compression and a
-/// shared-root alias table (`r0=...`, `r1=...`) whenever 2+ entries share the same parent root
-/// directory (two levels above `SKILL.md`, or one level above for non-`SKILL.md` files).
-///
-/// `(root_table, compressed_entries)` returned by [`compress_skill_file_paths`].
+/// Shared root aliases and labeled display paths in input order.
 pub type CompressedSkillPaths = (Vec<(String, String)>, Vec<(String, String)>);
 
-/// Returns `(root_table, compressed_entries)` where `root_table` is `(alias, root_path)` and
-/// `compressed_entries` is `(label, compressed_display_path)` in input order.
+/// Alias roots shared by multiple files, counting a skill folder's parent as its root.
 pub fn compress_skill_file_paths(
     items: &[(&str, &Path)],
     home_dir: Option<&Path>,
@@ -92,7 +79,6 @@ pub fn compress_skill_file_paths(
             return (None, compressed);
         };
         let parts: Vec<&str> = compressed.split(sep).collect();
-        // For `.../<root>/<skill-folder>/SKILL.md`, group on `.../<root>`.
         if parts.len() >= 3
             && parts
                 .last()
@@ -152,7 +138,7 @@ pub fn compress_skill_file_paths(
     (root_table, entries)
 }
 
-/// Formats a compact, root-compressed `Read these skills in full: ...` notice (Codex `#65791`).
+/// Format the read-in-full notice with shared root aliases.
 pub fn compress_skill_paths(
     items: &[(String, Option<PathBuf>)],
     home_dir: Option<&Path>,

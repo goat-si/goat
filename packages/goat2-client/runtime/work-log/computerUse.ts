@@ -1,5 +1,5 @@
 import type { OrchestrationV2TurnItem } from "@goat2/contracts";
-import { COMPUTER_USE_TOOL_SOURCE, cuaDriverToolName } from "../shared/toolSurface.ts";
+import { asRecord as record, COMPUTER_USE_TOOL_SOURCE, cuaDriverToolName } from "../shared/toolSurface.ts";
 import {
   computerUseTypedTextLength,
   replaceComputerUseTypedText,
@@ -62,12 +62,6 @@ const SUMMARIES: Readonly<Record<string, string>> = {
   run_steps: "Run steps",
   run_script: "Run a script",
 };
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
 
 function label(value: unknown, max = 60): string | undefined {
   if (typeof value !== "string" && typeof value !== "number") return undefined;

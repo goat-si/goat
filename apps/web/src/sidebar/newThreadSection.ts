@@ -1,8 +1,8 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 
-// #6109: the top section whose + opened the new-thread composer. The started thread joins it; the draft's own project
-// and folder stay as the person picks them. Kept in memory for this window only. Each pick is its own object, so a start
-// that was sent for an earlier pick never clears a later one.
+// The section selected by + is local to this window and independent of the project and folder.
+// Give each pick its own identity so an earlier start cannot clear a later selection.
 export interface PendingTopSection { readonly id: string; readonly title: string }
 let pending: PendingTopSection | null = null;
 const listeners = new Set<() => void>();
@@ -17,15 +17,11 @@ function readPendingPick(): PendingTopSection | null {
 export function pendingTopSectionForStart(): PendingTopSection | null {
   return pending;
 }
-/** A section's + picks it (its title is what the composer's banner names); null drops the pick. */
 export function setPendingTopSection(section: { readonly id: string; readonly title: string } | null) {
   pending = section === null ? null : { id: section.id, title: section.title };
   for (const listener of listeners) listener();
 }
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+const subscribe = subscribeToSet(listeners);
 // The sections store (topSections.ts, loaded with the sidebar that sets every pick) registers how a started thread joins
 // its section, so the thread view that starts it never loads that store.
 let join: ((sectionId: string, key: string) => void) | null = null;

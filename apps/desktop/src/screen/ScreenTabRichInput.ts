@@ -1,7 +1,4 @@
-// B6: Rich editor (ProseMirror / Monaco / CodeMirror / ContentEditable) & IME / NFC input helpers.
-// Normalizes text to Unicode NFC and partitions control characters into real CDP key events only
-// when targeting rich editors (or Enter on textareas), avoiding Tab focus jumps or form submission
-// on standard <input>/<textarea> controls.
+// Real Enter and Tab events are opt-in because they can submit a form or move focus.
 import type { AutomationReceipt } from "../preview/automation/AutomationPort.ts";
 export {
   buildVirtualClipboardPasteExpression,
@@ -25,10 +22,6 @@ export function normalizeInputText(raw: string): string {
   return raw.normalize("NFC");
 }
 
-/**
- * Splits NFC-normalized text into contiguous text runs plus optional real `Enter`/`Tab` key steps.
- * Converts `\r\n` and `\r` to `\n` before splitting.
- */
 export function splitRichTextRuns(raw: string, opts?: RichTextSplitOptions): ReadonlyArray<RichTextStep> {
   const translateEnter = opts?.translateEnter === true;
   const translateTab = opts?.translateTab === true;

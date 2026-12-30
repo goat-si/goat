@@ -56,7 +56,7 @@ const PR_MERGED: WirePullRequestSummary = {
   reviewDecision: "approved",
 };
 
-function makeHarness() {
+function openForgeHost() {
   const sent: ClientFrame[] = [];
   let frameCb: ((frame: HostFrame) => void) | null = null;
   let stateCb: ((state: ConnectionState) => void) | null = null;
@@ -80,20 +80,67 @@ function makeHarness() {
     close() {},
   };
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  appAtomRegistry.set(timelineHostAtom, client);
+  const open = () => stateCb?.("open");
+  open();
+
+  const emit = (frame: HostFrame) => frameCb?.(frame);
+  const gets = () => sent.filter((f) => f.type === "pull_request_get");
+  const statusSubs = () => sent.filter((f) => f.type === "subscribe_host_status");
+  function status(fields: { forge: boolean; threadPrTracking?: boolean }) {
+    // The client keeps its own subscription besides the feature's. A host answers each.
+    for (const sub of statusSubs()) {
+      emit({ type: "host_status", subId: sub.subId, ...fields } as HostFrame);
+    }
+  }
+
+  async function answer(reqId: string, summary: WirePullRequestSummary, body?: string) {
+    emit({
+      type: "command_result",
+      reqId,
+      ok: true,
+      value: {
+        pullRequest: summary,
+        ...(body === undefined ? {} : { pullRequestDetail: { summary, body, checks: [] } }),
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  return { sent, emit, gets, statusSubs, status, answer };
+}
+
+function summaryPort(overrides: Pick<ForgePort, "isEnabled" | "getPullRequest" | "subscribePullRequest">): ForgePort {
   return {
-    client,
-    sent,
-    open: () => stateCb?.("open"),
-    close: () => stateCb?.("closed"),
-    emit: (frame: HostFrame) => frameCb?.(frame),
+    getVersion: () => 1,
+    subscribe: () => () => {},
+    getGitStatus: async () => { throw new Error("unused"); },
+    initGit: async () => { throw new Error("not used"); },
+    runGitAction: async () => { throw new Error("unused"); },
+    getThreadPullRequest: async () => ({ pullRequest: null }),
+    ...overrides,
   };
+}
+
+function reference(number = 7712) {
+  return { projectId: ProjectId.make("forge"), repository: "goat-si/goat", number };
 }
 
 describe("pullRequests seam", () => {
   let container: HTMLDivElement;
   let root: Root;
+  let observed: V1PullRequestSummary | null;
+
+  function Summary({ number, host }: { number?: number; host?: string }) {
+    observed = useSharedPullRequestSummary(GOAT2_ENVIRONMENT_ID, {
+      ...reference(number),
+      ...(host === undefined ? {} : { host }),
+    });
+    return null;
+  }
 
   beforeEach(() => {
+    observed = null;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -128,39 +175,17 @@ describe("pullRequests seam", () => {
     let pushDetail: ((detail: WirePullRequestDetail) => void) | null = null;
     const unsub = vi.fn();
     const getPullRequest = vi.fn(async () => ({ summary: PR_OPEN }));
-    const port: ForgePort = {
+    installForgePort(summaryPort({
       isEnabled: () => true,
-      getVersion: () => 1,
-      subscribe: () => () => {},
-      getGitStatus: async () => {
-        throw new Error("unused");
-      },
-      initGit: async () => { throw new Error("not used"); },
-      runGitAction: async () => {
-        throw new Error("unused");
-      },
-      getThreadPullRequest: async () => ({ pullRequest: null }),
       getPullRequest,
       subscribePullRequest: (_input, cb) => {
         pushDetail = cb;
         return unsub;
       },
-    };
-    installForgePort(port);
-
-    let observed: V1PullRequestSummary | null = null;
-    function Harness() {
-      observed = useSharedPullRequestSummary(GOAT2_ENVIRONMENT_ID, {
-        projectId: ProjectId.make("forge"),
-        host: "github.com",
-        repository: "goat-si/goat",
-        number: 7712,
-      });
-      return null;
-    }
+    }));
 
     await act(async () => {
-      root.render(<Harness />);
+      root.render(<Summary host="github.com" />);
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -201,35 +226,15 @@ describe("pullRequests seam", () => {
     const getPullRequest = vi.fn(async () => {
       throw new Error("network down");
     });
-    const port: ForgePort = {
+    const port = summaryPort({
       isEnabled: () => false,
-      getVersion: () => 1,
-      subscribe: () => () => {},
-      getGitStatus: async () => {
-        throw new Error("unused");
-      },
-      initGit: async () => { throw new Error("not used"); },
-      runGitAction: async () => {
-        throw new Error("unused");
-      },
-      getThreadPullRequest: async () => ({ pullRequest: null }),
       getPullRequest,
       subscribePullRequest: () => () => {},
-    };
+    });
     installForgePort(port);
 
-    let observed: V1PullRequestSummary | null = null;
-    function Harness() {
-      observed = useSharedPullRequestSummary(GOAT2_ENVIRONMENT_ID, {
-        projectId: ProjectId.make("forge"),
-        repository: "goat-si/goat",
-        number: 7712,
-      });
-      return null;
-    }
-
     await act(async () => {
-      root.render(<Harness />);
+      root.render(<Summary />);
       await Promise.resolve();
     });
 
@@ -239,7 +244,7 @@ describe("pullRequests seam", () => {
     // Now enable forge with failing getPullRequest: must degrade cleanly to null without unhandled rejection
     await act(async () => {
       installForgePort({ ...port, isEnabled: () => true });
-      root.render(<Harness />);
+      root.render(<Summary />);
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -252,38 +257,25 @@ describe("pullRequests seam", () => {
       pullRequestEnvironment.detail({ environmentId: GOAT2_ENVIRONMENT_ID, input: { repository: "", number: 0 } }),
     ).toBeNull();
 
-    const h = makeHarness();
-    appAtomRegistry.set(timelineHostAtom, h.client);
-    h.open();
+    const h = openForgeHost();
 
     const atom = linkedPullRequestDetailAtom({
       environmentId: GOAT2_ENVIRONMENT_ID,
-      input: {
-        projectId: ProjectId.make("forge"),
-        repository: "goat-si/goat",
-        number: 7712,
-        url: "https://github.com/goat-si/goat/pull/7712",
-      },
+      input: { ...reference(), url: "https://github.com/goat-si/goat/pull/7712" },
     });
     expect(atom).not.toBeNull();
 
     const unmount = appAtomRegistry.mount(atom!);
     try {
       // Before host_status.forge === true, no pull_request_get frame is sent
-      expect(h.sent.filter((f) => f.type === "pull_request_get")).toHaveLength(0);
+      expect(h.gets()).toHaveLength(0);
       expect(AsyncResult.isInitial(appAtomRegistry.get(atom!))).toBe(true);
 
       // Advertise forge capability
-      // The client keeps one host_status subscription per connection besides the feature's own; a host answers each.
-      const hostStatusSubs = h.sent.filter((f) => f.type === "subscribe_host_status");
-      expect(hostStatusSubs.length).toBeGreaterThan(0);
-      for (const sub of hostStatusSubs) {
-        h.emit({ type: "host_status", subId: (sub as { subId: string }).subId, forge: true } as HostFrame);
-      }
+      expect(h.statusSubs().length).toBeGreaterThan(0);
+      h.status({ forge: true });
 
-      const prGetFrame = h.sent.find((f) => f.type === "pull_request_get") as
-        | { reqId: string; cwd: string; pullRequest: { host: string; repository: string; number: number } }
-        | undefined;
+      const prGetFrame = h.gets()[0];
       expect(prGetFrame).toBeDefined();
       expect(prGetFrame?.cwd).toBe("/repo");
       expect(prGetFrame?.pullRequest).toEqual({
@@ -343,30 +335,13 @@ describe("pullRequests seam", () => {
   });
 
   it("reads an open pull request detail again with refresh when the host's pull_request_refreshes epoch moves, never on its first or a repeated epoch, and not while forge is off", async () => {
-    const h = makeHarness();
-    appAtomRegistry.set(timelineHostAtom, h.client);
-    h.open();
+    const h = openForgeHost();
+    const { gets, status, answer } = h;
     const atom = linkedPullRequestDetailAtom({
       environmentId: GOAT2_ENVIRONMENT_ID,
-      input: { projectId: ProjectId.make("forge"), host: "github.com", repository: "goat-si/goat", number: 7712 },
+      input: { ...reference(), host: "github.com" },
     });
     const unmount = appAtomRegistry.mount(atom!);
-    const gets = () => h.sent.filter((f) => f.type === "pull_request_get") as Array<{ reqId: string; refresh?: boolean }>;
-    const answer = async (reqId: string, summary: WirePullRequestSummary, body: string) => {
-      h.emit({
-        type: "command_result",
-        reqId,
-        ok: true,
-        value: { pullRequest: summary, pullRequestDetail: { summary, body, checks: [] } },
-      } as HostFrame);
-      await Promise.resolve();
-      await Promise.resolve();
-    };
-    const status = (fields: Record<string, unknown>) => {
-      for (const sub of h.sent.filter((f) => f.type === "subscribe_host_status")) {
-        h.emit({ type: "host_status", subId: (sub as { subId: string }).subId, ...fields } as HostFrame);
-      }
-    };
     try {
       status({ forge: true, threadPrTracking: true });
       expect(gets()).toHaveLength(1);
@@ -414,37 +389,19 @@ describe("pullRequests seam", () => {
   });
 
   it("useSharedPullRequestSummary reads past the ForgePort cache with refresh when the refresh epoch moves", async () => {
-    const h = makeHarness();
-    appAtomRegistry.set(timelineHostAtom, h.client);
-    h.open();
-    let observed: V1PullRequestSummary | null = null;
-    function Harness() {
-      observed = useSharedPullRequestSummary(GOAT2_ENVIRONMENT_ID, {
-        projectId: ProjectId.make("forge"),
-        host: "github.com",
-        repository: "goat-si/goat",
-        number: 7712,
-      });
-      return null;
-    }
+    const h = openForgeHost();
+    const { gets } = h;
     await act(async () => {
-      root.render(<Harness />);
+      root.render(<Summary host="github.com" />);
     });
-    const gets = () => h.sent.filter((f) => f.type === "pull_request_get") as Array<{ reqId: string; refresh?: boolean; includeDetail?: boolean }>;
     // The app's own ForgePort (no override installed) over the real client.
     await act(async () => {
-      for (const sub of h.sent.filter((f) => f.type === "subscribe_host_status")) {
-        h.emit({ type: "host_status", subId: (sub as { subId: string }).subId, forge: true, threadPrTracking: true } as HostFrame);
-      }
+      h.status({ forge: true, threadPrTracking: true });
     });
     expect(gets()).toHaveLength(1);
     expect(gets()[0]).toMatchObject({ includeDetail: false });
     expect(gets()[0]!.refresh).toBeUndefined();
-    await act(async () => {
-      h.emit({ type: "command_result", reqId: gets()[0]!.reqId, ok: true, value: { pullRequest: PR_OPEN } } as HostFrame);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await act(() => h.answer(gets()[0]!.reqId, PR_OPEN));
     expect(observed).toMatchObject({ state: "open" });
     const feedSub = h.sent.find((f) => f.type === "subscribe_pull_request_refreshes") as { subId: string } | undefined;
     expect(feedSub).toBeDefined();
@@ -458,11 +415,7 @@ describe("pullRequests seam", () => {
     });
     expect(gets()).toHaveLength(2);
     expect(gets()[1]).toMatchObject({ includeDetail: false, refresh: true });
-    await act(async () => {
-      h.emit({ type: "command_result", reqId: gets()[1]!.reqId, ok: true, value: { pullRequest: PR_MERGED } } as HostFrame);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await act(() => h.answer(gets()[1]!.reqId, PR_MERGED));
     expect(observed).toMatchObject({ state: "merged" });
   });
 
@@ -487,21 +440,10 @@ describe("pullRequests seam", () => {
     );
     expect(recorded.map((pr) => pr.number)).toEqual([7713, 7712]);
 
-    let observedSecond: V1PullRequestSummary | null = null;
-    function Harness() {
-      observedSecond = useSharedPullRequestSummary(GOAT2_ENVIRONMENT_ID, {
-        projectId: ProjectId.make("forge"),
-        host: "github.com",
-        repository: "goat-si/goat",
-        number: 7713,
-      });
-      return null;
-    }
-
     await act(async () => {
-      root.render(<Harness />);
+      root.render(<Summary host="github.com" number={7713} />);
     });
-    expect(observedSecond).toMatchObject({
+    expect(observed).toMatchObject({
       number: 7713,
       title: "Second linked PR",
       checksState: "passing",
@@ -511,7 +453,7 @@ describe("pullRequests seam", () => {
   it("notifies detail subscribers when one check changes status with the same count, body and summary", () => {
     const atom = linkedPullRequestDetailAtom({
       environmentId: GOAT2_ENVIRONMENT_ID,
-      input: { projectId: ProjectId.make("forge"), host: "github.com", repository: "goat-si/goat", number: 7712 },
+      input: { ...reference(), host: "github.com" },
     });
     const detailWith = (checks: WirePullRequestDetail["checks"], reviewers: WirePullRequestDetail["reviewers"] = []) => ({
       pullRequest: PR_OPEN,
@@ -530,10 +472,13 @@ describe("pullRequests seam", () => {
       const first = appAtomRegistry.get(atom!);
       expect(AsyncResult.isSuccess(first) && first.value.checks[0]?.status).toBe("pending");
 
-      recordThreadPullRequestObservations(
-        detailWith([{ name: "ci", status: "success", description: "All good", url: "https://ci.example/1" }]),
-        { cwd: "/repo" },
-      );
+      const recordSuccess = (reviewers: WirePullRequestDetail["reviewers"] = []) => {
+        const checks: WirePullRequestDetail["checks"] = [
+          { name: "ci", status: "success", description: "All good", url: "https://ci.example/1" },
+        ];
+        recordThreadPullRequestObservations(detailWith(checks, reviewers), { cwd: "/repo" });
+      };
+      recordSuccess();
       const updated = appAtomRegistry.get(atom!);
       expect(AsyncResult.isSuccess(updated)).toBe(true);
       if (AsyncResult.isSuccess(updated)) {
@@ -542,25 +487,13 @@ describe("pullRequests seam", () => {
       expect(seen).toContain("success");
 
       // A requested reviewer added on its own also reaches subscribers.
-      recordThreadPullRequestObservations(
-        detailWith(
-          [{ name: "ci", status: "success", description: "All good", url: "https://ci.example/1" }],
-          [{ login: "mira", name: null, avatarUrl: null }],
-        ),
-        { cwd: "/repo" },
-      );
+      recordSuccess([{ login: "mira", name: null, avatarUrl: null }]);
       const withReviewer = appAtomRegistry.get(atom!);
       expect(AsyncResult.isSuccess(withReviewer) && withReviewer.value.reviewers.map((actor) => actor.login)).toEqual(["mira"]);
 
       // An identical observation does not notify again.
       const before = seen.length;
-      recordThreadPullRequestObservations(
-        detailWith(
-          [{ name: "ci", status: "success", description: "All good", url: "https://ci.example/1" }],
-          [{ login: "mira", name: null, avatarUrl: null }],
-        ),
-        { cwd: "/repo" },
-      );
+      recordSuccess([{ login: "mira", name: null, avatarUrl: null }]);
       expect(seen.length).toBe(before);
 
       // An older observation (stale read landing after a push) does not roll the checks back.

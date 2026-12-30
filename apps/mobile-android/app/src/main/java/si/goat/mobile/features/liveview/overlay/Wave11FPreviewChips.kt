@@ -1,9 +1,13 @@
 package si.goat.mobile.features.liveview.overlay
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import si.goat.mobile.features.liveview.devicepreview.threadDevicePreviews
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -50,6 +54,11 @@ internal fun rememberThreadPreviewActivity(surfaces: Wave11FThreadSurfaces): Thr
 private fun WatchThreadDevices(surfaces: Wave11FThreadSurfaces) {
     val source = surfaces.services.devicePreviewSource ?: return
     val focused = wave11fNavigationFocused(LocalGoatNavigator.current.stack, LocalGoatEntryKey.current)
+    // The steps of the thread's agent, which opens nearly every device here.
+    if (focused) LaunchedEffect(source, surfaces) {
+        surfaces.automationFeed.map { feed -> feed.sumOf { it.activities.size } to feed.lastOrNull()?.activities?.lastOrNull()?.status }
+            .distinctUntilChanged().drop(1).collect { source.refreshDevices(surfaces.scopedThreadKey) }
+    }
     if (focused) LifecycleStartEffect(source, surfaces.scopedThreadKey) {
         val watch = source.watchDevices(surfaces.scopedThreadKey)
         onStopOrDispose { watch.close() }

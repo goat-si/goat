@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="b35_bot_send_hub_moving">你的机器人正在迁移到另一台主电脑，因此这条消息未发送。迁移结束后请重试。</string>
-    <string name="b35_bot_send_hub_unreachable">当前连接的电脑无法连上主电脑，因此这条消息未发送。请检查连接后重试。</string>
-    <string name="b35_bot_send_hub_locked">在当前连接的电脑完成加入之前，主电脑处于锁定状态，因此这条消息未发送。请让你的电脑保持在线后重试。</string>
-    <string name="b35_bot_send_hub_busy">主电脑暂时无法接收这条消息，因此未发送。请检查连接后重试。</string>
-</resources>

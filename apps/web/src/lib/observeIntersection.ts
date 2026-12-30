@@ -1,7 +1,6 @@
 type IntersectionCallback = (entry: IntersectionObserverEntry) => void;
 
 export interface ObserveIntersectionOptions {
-  /** A scroll container to intersect with instead of the viewport. */
   readonly root?: Element | null;
   readonly rootMargin?: string;
   readonly threshold?: number;
@@ -60,11 +59,7 @@ function observersFor(root: Element): Map<string, SharedObserver> {
   return observers;
 }
 
-/**
- * Observes an element's intersection with the viewport, or with `root`, through
- * one shared IntersectionObserver per root and option set. Returns the unsubscribe, so it can be
- * returned from a ref callback.
- */
+/** Share observers by root and options so a ref callback can unsubscribe its own element independently. */
 export function observeIntersection(
   element: Element,
   callback: IntersectionCallback,

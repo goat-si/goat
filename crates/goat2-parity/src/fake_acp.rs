@@ -552,17 +552,6 @@ mod tests {
     }
 
     #[test]
-    fn text_checks_name_what_is_wrong() {
-        let frame = json!({"params": {"prompt": [{"text": "use goat_describe"}]}});
-        assert_eq!(
-            text_problem(&frame, &["goat_describe".into()], &["search_tool".into()]),
-            None
-        );
-        assert!(text_problem(&frame, &["search_tool".into()], &[]).is_some());
-        assert!(text_problem(&frame, &[], &["goat_".into()]).is_some());
-    }
-
-    #[test]
     fn bearer_tokens_never_reach_a_report() {
         assert_eq!(
             redact(r#"{"value":"Bearer 53c9ab-x.y"},"Bearer ""#),

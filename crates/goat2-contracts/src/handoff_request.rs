@@ -239,6 +239,19 @@ impl<'de> Deserialize<'de> for HandoffTarget {
     }
 }
 
+crate::open_enum! {
+    /// Why only a person can do the step.
+    pub enum HandoffNeed {
+    Captcha => "captcha",
+    AuthWall => "auth_wall",
+    OAuth => "oauth",
+    TwoFactor => "two_factor",
+    Payment => "payment",
+    /// Anything else. The title says what.
+    Custom => "custom",
+    }
+}
+
 /// The value-free card of a `handoff` request: what to do, where, and what is held.
 ///
 /// The host builds `title` and `location` from v1's fixed copy (`PreviewHandoffs.ts:485-523`:
@@ -257,6 +270,10 @@ pub struct RequestHandoff {
     pub target: HandoffTarget,
     pub title: HandoffTitle,
     pub location: HandoffLocation,
+    /// Absent when the host does not know it, and on requests written before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub need: Option<HandoffNeed>,
 }
 
 #[cfg(test)]
@@ -281,11 +298,10 @@ mod tests {
             assert_eq!(serde_json::to_value(&target).unwrap(), value);
             assert!(schema_valid::<HandoffTarget>(&value), "{value}");
         }
-        let unknown: HandoffTarget =
-            serde_json::from_value(json!({"kind": "kiosk", "deviceId": "p-1"})).unwrap();
+        let read = |value| serde_json::from_value::<HandoffTarget>(value).unwrap();
+        let unknown = read(json!({"kind": "kiosk", "deviceId": "p-1"}));
         assert!(matches!(unknown, HandoffTarget::Unknown(ref u) if u.kind() == "kiosk"));
-        let phone: HandoffTarget =
-            serde_json::from_value(json!({"kind": "phone", "deviceId": "p-1"})).unwrap();
+        let phone = read(json!({"kind": "phone", "deviceId": "p-1"}));
         assert!(matches!(
             phone,
             HandoffTarget::Known(HandoffTargetKnown::Phone { ref device_id }) if device_id.as_str() == "p-1"
@@ -342,32 +358,26 @@ mod tests {
             ("", false),
         ];
         for (text, ok) in cases {
-            assert_eq!(HandoffTitle::parse(text).is_ok(), ok, "serde {text:?}");
-            assert_eq!(
-                schema_valid::<HandoffTitle>(&json!(text)),
-                ok,
-                "schema {text:?}"
-            );
-            assert_eq!(
-                HandoffLocation::parse(text).is_ok(),
-                ok,
-                "location serde {text:?}"
-            );
-            assert_eq!(
-                schema_valid::<HandoffLocation>(&json!(text)),
-                ok,
-                "location schema {text:?}"
-            );
-            assert_eq!(
-                HandoffTargetId::parse(text).is_ok(),
-                ok,
-                "id serde {text:?}"
-            );
-            assert_eq!(
-                schema_valid::<HandoffTargetId>(&json!(text)),
-                ok,
-                "id schema {text:?}"
-            );
+            let value = json!(text);
+            for (name, serde, schema) in [
+                (
+                    "title",
+                    HandoffTitle::parse(text).is_ok(),
+                    schema_valid::<HandoffTitle>(&value),
+                ),
+                (
+                    "location",
+                    HandoffLocation::parse(text).is_ok(),
+                    schema_valid::<HandoffLocation>(&value),
+                ),
+                (
+                    "id",
+                    HandoffTargetId::parse(text).is_ok(),
+                    schema_valid::<HandoffTargetId>(&value),
+                ),
+            ] {
+                assert_eq!((serde, schema), (ok, ok), "{name} {text:?}");
+            }
         }
         assert!(HandoffTitle::parse(&"t".repeat(200)).is_ok());
         assert!(HandoffTitle::parse(&"t".repeat(201)).is_err());

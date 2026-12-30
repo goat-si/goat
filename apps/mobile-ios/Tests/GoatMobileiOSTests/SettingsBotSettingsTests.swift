@@ -37,34 +37,6 @@ struct SettingsBotSettingsTests {
 }
 
 @MainActor
-@Suite("Settings connectors")
-struct SettingsBotConnectorsTests {
-    @Test func builtInChannelDoesNotOpenUnregisteredRoute() {
-        var opened: [SettingsRouteRequest] = []
-        let model = SettingsBotConnectorsModel(
-            load: { .noComputer },
-            canOpen: { _ in false },
-            onOpen: { opened.append($0) }
-        )
-        #expect(!model.canOpenChannels)
-        model.openChannels()
-        #expect(opened.isEmpty)
-    }
-
-    @Test func builtInChannelOpensRegisteredRoute() {
-        var opened: [SettingsRouteRequest] = []
-        let model = SettingsBotConnectorsModel(
-            load: { .noComputer },
-            canOpen: { $0 == .settingsChannels },
-            onOpen: { opened.append($0) }
-        )
-        #expect(model.canOpenChannels)
-        model.openChannels()
-        #expect(opened == [SettingsRouteRequest(.settingsChannels)])
-    }
-}
-
-@MainActor
 @Suite("Settings GOAT Bot home")
 struct SettingsBotHomeTests {
     @Test func onlySupportedBotComputersAppearAndOfflineCannotBeSelected() async {

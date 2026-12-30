@@ -3,6 +3,7 @@
 //! Split out of `extra_dispatch.rs` (PART_HOT W3 slice 5); items keep their `extra_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 // ------------------------------------------------------------------ Computer Use
 
@@ -34,14 +35,12 @@ pub(super) fn clean_cua_apps(
     for raw in apps.unwrap_or_default() {
         let candidate = valid_cua_wire_app(&raw, "apps")?;
         if is_excluded(&candidate.app) {
-            return Err(Box::new(SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return Err(Box::new(refusal::denied(
                 "app_excluded",
                 format!(
                     "Application '{}' cannot be controlled by computer use.",
                     candidate.app
                 ),
-                false,
             )));
         }
         if seen.insert(app_key(&candidate.app)) {
@@ -345,27 +344,21 @@ pub(super) fn check_plan_mode(
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)
 pub(super) fn check_cua_available(host: &Host) -> Result<(), SurfaceResult> {
     if !host.settings_store().get().computer_use_enabled {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "computer_use_disabled",
             crate::cua::engine::COMPUTER_USE_DISABLED_TEXT,
-            false,
         ));
     }
     if is_computer_use_emergency_stopped(host) {
-        return Err(SurfaceResult::err(
-            ErrorCode::Unavailable,
+        return Err(refusal::unavailable(
             "computer_use_emergency_stopped",
             "Computer use is halted by an emergency stop; a person must resume computer use before requesting or updating app access.",
-            false,
         ));
     }
     if !WsHost::serves_computer_use_apps(host) {
-        return Err(SurfaceResult::err(
-            ErrorCode::Unavailable,
+        return Err(refusal::unavailable(
             "computer_use_unavailable",
             "Computer use desktop app admission is not available on this host.",
-            false,
         ));
     }
     Ok(())
@@ -518,11 +511,9 @@ pub(super) async fn open_cua_app_approvals(
         let revoke_base = cua_revoke_request_base(&caller.thread_id, &app.app);
         match cua_request_state_in(events.iter(), &base, Some(&revoke_base)) {
             CuaRequestState::Decided(AppAnswer::Deny) => {
-                return Err(SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return Err(refusal::denied(
                     "app_denied",
                     format!("Computer use for '{}' was declined in this run.", app.app),
-                    false,
                 ));
             }
             CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => continue,

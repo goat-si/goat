@@ -440,11 +440,4 @@ impl McpOAuthBroker {
             self.mark_needs_sign_in(&mut rec);
         }
     }
-
-    /// [Self::mark_rejected_for_account] for `server`'s own record.
-    #[allow(dead_code)]
-    pub(crate) async fn mark_rejected(&self, server: &str, token: &str) {
-        self.mark_rejected_for_account(server, None, true, token)
-            .await;
-    }
 }

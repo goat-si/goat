@@ -1,8 +1,5 @@
-//! Native Forgejo / Gitea backend, owned by Forge-to-Rust Track B Step 5 (Forgejo + GitCafe + Cursor Origin lane).
-//!
-//! The helper driver it replaces: `apps/forge-helper/src/drivers/forgejo*.ts`. Talk HTTP only
-//! through `ForgeHttpClient` and prove parity
-//! with recorded fixtures in `tests/fixtures/forge-contract/forgejo/` (see `native/replay.rs`).
+//! Forgejo/Gitea via `ForgeHttpClient` only. See `apps/forge-helper/src/drivers/forgejo*.ts` and
+//! the recorded replies in `tests/fixtures/forge-contract/forgejo/` (`native/replay.rs`).
 
 use std::sync::Arc;
 

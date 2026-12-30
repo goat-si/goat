@@ -299,7 +299,9 @@ pub(crate) fn parse_thread_card_summary(
     let latest_answer = non_empty_str(
         obj.get("latestAnswerExcerpt")
             .or_else(|| obj.get("lastMessagePreview")),
-    );
+    )
+    .map(|s| crate::internal_delivery::strip_citation_tags(&s).into_owned())
+    .filter(|s| !s.trim().is_empty());
     let silent = latest_answer.as_deref().is_some_and(is_no_reply_suppressed);
     let time = |millis: &str, text: &str| {
         obj.get(millis)

@@ -16,10 +16,12 @@ extension SettingsComputerUseReadinessInfo {
         var steps: [String] = []
         if let next = word("nextStep"), !next.isEmpty { steps.append(next) }
         if let recording = grant("screenRecording"), recording.lowercased() != "granted" {
-            steps.append(GoatL10n.sourceText("Screen Recording: \(shown(recording))", locale: locale))
+            let status = shown(recording)
+            steps.append(GoatL10n.sourceText("Screen Recording: \(status)", ko: "화면 기록: \(status)", locale: locale))
         }
         if let accessibility = grant("accessibility"), accessibility.lowercased() != "granted" {
-            steps.append(GoatL10n.sourceText("Accessibility: \(shown(accessibility))", locale: locale))
+            let status = shown(accessibility)
+            steps.append(GoatL10n.sourceText("Accessibility: \(status)", ko: "손쉬운 사용: \(status)", locale: locale))
         }
         if driver == "not_installed" {
             steps.append(GoatL10n.sourceText("Install the Computer Use driver on GOAT desktop.", locale: locale))

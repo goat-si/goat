@@ -100,6 +100,8 @@ internal open class FakeNativeClientBridge : NativeClientBridge {
     var deviceLoginStartHandler: ((noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String) -> String)? = null
     var deviceTokenPollHandler: ((noiseKeyB64: String, loginUrl: String, deviceCode: String) -> String)? = null
     var accountPhoneAdmitHandler: ((dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String) -> String)? = null
+    var fetchAccountRoomKeyHandler: ((dial: PenPairingDialRequest) -> String)? = null
+    var pairReadFirstFrameHandler: ((dial: PenPairingDialRequest, wsPath: String, timeoutMs: Long) -> String)? = null
     var pushRegisterHandler: ((noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, platform: String, pushToken: String, environment: String, entitlement: String) -> Boolean)? = null
     var pushUnregisterHandler: ((noiseKeyB64: String, baseUrl: String, accountId: String, deviceId: String, entitlement: String) -> Unit)? = null
     var metrics: FfiBoundaryMetricsSnapshot = FfiBoundaryMetricsSnapshot(
@@ -406,6 +408,17 @@ internal open class FakeNativeClientBridge : NativeClientBridge {
         platform: String,
     ): String = accountPhoneAdmitHandler?.invoke(dial, assertionJson, deviceName, platform)
         ?: error("requestAccountPhoneAdmit handler not configured in FakeNativeClientBridge")
+
+    override fun fetchAccountRoomKey(dial: PenPairingDialRequest): String =
+        fetchAccountRoomKeyHandler?.invoke(dial)
+            ?: error("fetchAccountRoomKey handler not configured in FakeNativeClientBridge")
+
+    override fun pairReadFirstFrame(
+        dial: PenPairingDialRequest,
+        wsPath: String,
+        timeoutMs: Long,
+    ): String = pairReadFirstFrameHandler?.invoke(dial, wsPath, timeoutMs)
+        ?: error("pairReadFirstFrame handler not configured in FakeNativeClientBridge")
 
     override fun registerPushDevice(
         noiseKeyB64: String,

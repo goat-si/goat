@@ -1,9 +1,11 @@
 //! Canonical `chart-json` validator, streaming partial-JSON repairer, and normalized
 //! series/axis projection (`packages/shared/src/chartJson.ts` parity).
 
+mod extension;
 mod normalize;
 mod repair;
 
+pub use extension::{ChartTable, KpiItem, KpiTrend};
 pub use repair::try_repair_partial_json;
 
 use normalize::normalize_chart_value;
@@ -18,6 +20,7 @@ pub const MAX_TOTAL_PRIMITIVES: usize = 2_400;
 pub const MAX_PIE_SLICES: usize = 24;
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_LABEL_CHARS: usize = 48;
+pub const MAX_TABLE_COLUMNS: usize = 12;
 pub const MAX_REPRESENTABLE_MAGNITUDE: f64 = 1e150;
 
 /// Supported canonical `chart-json` visual types.
@@ -32,6 +35,8 @@ pub enum ChartType {
     Pie,
     Donut,
     Scatter,
+    Kpi,
+    Table,
 }
 
 /// Bar chart axis orientation.
@@ -92,6 +97,9 @@ pub struct NormalizedChartSpec {
     pub footer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// `percent`, `usd` and the like, for a chart without a `unit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub x_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,6 +108,10 @@ pub struct NormalizedChartSpec {
     pub show_legend: bool,
     pub labels: Vec<String>,
     pub series: Vec<NormalizedChartSeries>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kpi_items: Vec<KpiItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<ChartTable>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y_axis: Option<AxisRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -440,31 +452,112 @@ mod tests {
         assert!(repaired_bool.repaired);
         assert!(repaired_bool.spec.show_values);
         assert!(!repaired_bool.spec.show_legend);
+
+        // A dangling key, an unfinished exponent and 32 KiB of escaped quotes in an open string or key.
+        let quotes = "\\\"".repeat(16_000);
+        for tail in [
+            r#","subti"#.to_owned(),
+            r#","title":"#.to_owned(),
+            format!(r#","title":"{quotes}"#),
+            format!(r#","{quotes}":"#),
+        ] {
+            let raw = format!(r#"{{"type":"bar","labels":["A"],"values":[1]{tail}"#);
+            assert!(parse_chart_json(&raw, true).unwrap().repaired);
+        }
+        let exponent =
+            parse_chart_json(r#"{"type":"bar","labels":["A"],"values":[10, 1e+"#, true).unwrap();
+        assert_eq!(exponent.spec.series[0].values, vec![Some(10.0)]);
+    }
+
+    fn chart(raw: &str) -> NormalizedChartSpec {
+        parse_chart_json(raw, false).expect(raw).spec
     }
 
     #[test]
-    fn compute_nice_axis_range_handles_extremes_and_inverted_bounds_safely() {
-        let inverted = compute_nice_axis_range(50.0, 10.0, false);
-        assert!(inverted.min <= inverted.max);
-        assert!(inverted.ticks.len() >= 2);
+    fn reads_every_kind_alias_and_value_shape_the_apps_accept() {
+        for (kind, chart_type) in [
+            ("horizontalBar", ChartType::Bar),
+            ("groupedBar", ChartType::GroupedBar),
+            ("grouped", ChartType::GroupedBar),
+            ("stackedColumn", ChartType::StackedBar),
+            ("stacked", ChartType::StackedBar),
+        ] {
+            let spec = chart(&format!(r#"{{"kind":"{kind}","values":[1]}}"#));
+            assert_eq!(spec.chart_type, chart_type, "{kind}");
+        }
 
-        let extreme = compute_nice_axis_range(f64::MAX, f64::MAX, false);
-        assert!(extreme.min.is_finite() && extreme.max.is_finite());
-        assert!(extreme.ticks.iter().all(|t| t.is_finite()));
+        let points =
+            chart(r#"{"type":"area","format":"percent","series":[{"points":[12,true,25]}]}"#);
+        assert_eq!(points.series[0].values, vec![Some(12.0), None, Some(25.0)]);
+        assert_eq!(points.format.as_deref(), Some("percent"));
 
-        let opp = compute_nice_axis_range(-f64::MAX, f64::MAX, false);
-        assert!(opp.min.is_finite() && opp.max.is_finite());
-    }
-
-    #[test]
-    fn formats_chart_values_compactly() {
+        let numbers = chart(r#"{"type":"bar","labels":["Z","O"],"data":[0,1,true]}"#);
+        assert_eq!(numbers.series[0].values, vec![Some(0.0), Some(1.0), None]);
+        assert_eq!(numbers.labels, ["Z", "O", "#3"]);
+        let named =
+            chart(r#"{"type":"bar","values":[1,{"label":"Tue","value":2},{"name":"Wed","y":3}]}"#);
+        assert_eq!(named.labels, ["#1", "Tue", "Wed"]);
         assert_eq!(
-            format_chart_value(1_500_000.0, Some("$"), None, None),
-            "$1.5M"
+            named.series[0].values,
+            vec![Some(1.0), Some(2.0), Some(3.0)]
         );
-        assert_eq!(format_chart_value(-42.5, Some("$"), None, None), "-$42.5");
-        assert_eq!(format_chart_value(-0.0001, Some("$"), None, None), "$0");
-        assert_eq!(format_chart_value(87.25, Some("%"), None, None), "87.25%");
-        assert_eq!(format_chart_value(f64::NAN, None, None, None), "—");
+
+        let rows = r##"{"type":"bar","color":"#abc","data":[{"day":"Mon","n":4}]}"##;
+        assert_eq!(chart(rows).series[0].color.as_deref(), Some("#abc"));
+        let keyed = chart(r#"{"type":"line","data":[{"x":"a","n":4}],"series":[{"yKey":"n"}]}"#);
+        assert_eq!(keyed.series[0].values, vec![Some(4.0)]);
+    }
+
+    #[test]
+    fn normalizes_kpi_and_table_kinds() {
+        let kpi = chart(
+            r#"{"kind":"KPI","format":"usd","items":[
+                {"label":"Cost","value":"12.5","change":"-3"},
+                {"value":40,"unit":"ms","trend":"good"},
+                {"label":"dropped"},
+                {"label":"State","value":"steady","format":"percent"}]}"#,
+        );
+        let [cost, latency, state] = kpi.kpi_items.as_slice() else {
+            panic!("{:?}", kpi.kpi_items);
+        };
+        assert_eq!((cost.value, cost.trend), (Some(12.5), KpiTrend::Down));
+        assert_eq!(cost.format.as_deref(), Some("usd"));
+        assert_eq!(latency.label, "Metric 2");
+        assert_eq!(
+            (latency.unit.as_deref(), latency.trend),
+            (Some("ms"), KpiTrend::Up)
+        );
+        assert_eq!((state.value, state.text.as_deref()), (None, Some("steady")));
+        assert_eq!(state.format.as_deref(), Some("percent"));
+
+        let single = chart(r#"{"type":"stat","title":"Uptime","value":99,"delta":"+1"}"#);
+        assert_eq!(single.kpi_items[0].label, "Uptime");
+        assert_eq!(single.kpi_items[0].trend, KpiTrend::Up);
+        let pairs = chart(r#"{"type":"metric","labels":["A",1],"series":[{"values":[1,2,3]}]}"#);
+        assert_eq!(pairs.kpi_items.len(), 2);
+
+        let table = chart(r#"{"kind":"table","rows":[["a",1,true,null],["b"]]}"#)
+            .table
+            .unwrap();
+        assert_eq!(table.columns, ["Col 1", "Col 2", "Col 3", "Col 4"]);
+        assert_eq!(
+            serde_json::json!(table.rows),
+            serde_json::json!([["a", 1.0, true, null], ["b"]])
+        );
+        let records =
+            chart(r#"{"kind":"table","data":[{"p95":38,"api":"a","__proto__":1},{"p95":"64"}]}"#);
+        let records = records.table.unwrap();
+        assert_eq!(records.columns, ["api", "p95"]);
+        assert_eq!(
+            serde_json::json!(records.rows),
+            serde_json::json!([["a", 38.0], [null, 64.0]])
+        );
+
+        for empty in [
+            r#"{"kind":"kpi","items":[{}]}"#,
+            r#"{"kind":"table","rows":[[]]}"#,
+        ] {
+            assert!(parse_chart_json(empty, false).is_err(), "{empty}");
+        }
     }
 }

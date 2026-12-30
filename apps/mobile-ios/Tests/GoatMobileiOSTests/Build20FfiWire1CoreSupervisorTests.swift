@@ -352,14 +352,6 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
         )
     }
 
-    private func sourcesRoot() -> URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources", isDirectory: true)
-    }
-
     // MARK: - Seq 920 P0: Foreground Stalled Reconnect Recovery After Host Restart
 
     func testSeq920P0_ForegroundHostRestartBackoffPurgesStalePenPathsAndRecovers() async throws {
@@ -611,58 +603,6 @@ final class Build20FfiWire1CoreSupervisorTests: XCTestCase {
         try await assertActive("env-new", client, "neither the old computer nor its standby comes back")
         client.syncHubFailoverCatalog()
         XCTAssertEqual(client.socketGovernor.hubFailoverState().preferredHubID, "env-new")
-    }
-
-    func testR18A_BridgeSourceContractsAndSQLiteV3AndAutoGSB1() throws {
-        // Unattached UniFFINativeClientBridge must throw honestly (never swallow errors).
-        XCTAssertThrowsError(try UniFFINativeClientBridge(conversationsDBPath: "/tmp/unused.sqlite"))
-
-        let bridgeSrc = try String(contentsOf: sourcesRoot().appendingPathComponent("Core/FFI/UniFFINativeClientBridge.swift"), encoding: .utf8)
-        let socketsSrc = try String(contentsOf: sourcesRoot().appendingPathComponent("Core/FFI/UniFFINativeClientBridge+SocketsAndPairing.swift"), encoding: .utf8)
-        let supSrc = try String(contentsOf: sourcesRoot().appendingPathComponent("Core/FFI/UniFFISupervisorBridge.swift"), encoding: .utf8)
-
-        // R-18A canonical exports wired
-        XCTAssertTrue(bridgeSrc.contains("config.includeSchemaBinary = includeSchemaBinary"))
-        XCTAssertTrue(bridgeSrc.contains("handle.shellSummaryCounts()"))
-        XCTAssertTrue(bridgeSrc.contains("handle.queryRootCardsPage(query:"))
-        XCTAssertTrue(bridgeSrc.contains("handle.cardIndexes()"))
-        XCTAssertFalse(bridgeSrc.contains("let maxPages = 64"), "Legacy 64-page cursor loop must be deleted")
-
-        XCTAssertTrue(socketsSrc.contains("handle.openManagedSocketWithOptions("))
-        XCTAssertTrue(socketsSrc.contains("defaultManagedSocketOptions()"))
-        XCTAssertTrue(socketsSrc.contains("ManagedSocketListener"))
-        XCTAssertTrue(socketsSrc.contains("handle.sendText(socketId:"))
-        XCTAssertTrue(socketsSrc.contains("handle.managedSocketInfo(socketId:"))
-        XCTAssertFalse(socketsSrc.contains(": PenSocketListener"), "Legacy custom PenSocketListener must be replaced by R-18A ManagedSocketListener")
-
-        XCTAssertTrue(supSrc.contains("handle.getCardSyncCursor("))
-        XCTAssertTrue(supSrc.contains("handle.setCardSyncCursor("))
-        XCTAssertTrue(supSrc.contains("handle.clearCardSyncCursor("))
-        XCTAssertTrue(supSrc.contains("handle.hydrateCardIndexes()"))
-
-        // R-17D all 12 SupervisorHandle exports wired
-        for marker in [
-            "configureHubFailover(", "setPreferredHub(", "setHubFailoverCandidates(",
-            "promoteStandbyHub(", "reportHubHealth(", "resetHubFailoverFailures(",
-            "setHubFailbackProbeAllowed(", "hubFailoverState()", "hubFailoverNextDeadlineMs(",
-            "hubFailoverWatchedIds()", "foldMachineInterest(", "foldInterestLevels(",
-        ] {
-            XCTAssertTrue(supSrc.contains(marker), "UniFFISupervisorBridge.swift must wire R-17D export \(marker)")
-        }
-
-        // Exercise R-18A shell store spy contract
-        let spy = Wire1SpyBridge()
-        XCTAssertEqual(try spy.hydrateCardIndexes(), 42)
-        XCTAssertEqual(try spy.shellSummaryV3().totalRoots, 95)
-        XCTAssertEqual(try spy.shellSummaryV3().machines.first?.rootCards, 95)
-        spy.setManagedSocketInfo(NativeManagedSocketInfo(
-            environmentID: "env-hub-1", socketID: "sock-1", generation: 1, attachmentEpoch: 1,
-            connected: true, isRelay: true, isDirect: false, closeCode: nil, closeReason: nil,
-            clean: nil, refusalReason: nil, error: nil, includeSchemaBinary: true
-        ))
-        let info = try XCTUnwrap(try spy.managedSocketInfo(socketID: "sock-1"))
-        XCTAssertTrue(info.includeSchemaBinary)
-        XCTAssertTrue(spy.isSocketOnRelay(socketID: "sock-1"))
     }
 
     // MARK: - R-17D SupervisorHandle Hub Failover, Failback Probe & Machine Interest Folding

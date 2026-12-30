@@ -9,30 +9,9 @@ use super::*;
 
 fn personal_launch(key: &str) -> ThreadLaunchArgs {
     ThreadLaunchArgs {
-        capabilities: None,
-        interaction_mode: None,
-        title: key.into(),
-        host: Some("peer-b".into()),
-        project_id: None,
-        cwd: Some("/tmp".into()),
-        scratch: Some(true),
-        generate_title: None,
-        model_selection: None,
-        runtime_mode: None,
-        workspace_strategy: None,
-        message: None,
         notify_on_completion: Some(false),
-        linked: None,
-        report_delivery: None,
         client_request_id: Some(key.into()),
-        bot_work_kind: None,
-        attachments: None,
-        parent_thread_id: None,
-        job_id: None,
-        job_key: None,
-        session_key: None,
-        job_title: None,
-        agent: None,
+        ..scratch_launch(key, Some("peer-b"))
     }
 }
 
@@ -60,22 +39,11 @@ fn mention(id: &ThreadId, key: &str) -> ClientFrame {
 
 #[tokio::test]
 async fn a_capability_change_does_not_wait_for_a_vouching_launchs_answer() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Mac Studio A");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a.clone());
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Mac Mini B");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b.clone());
-    let (_, caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-slow-peer-vouch",
-        "Origin",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (peer_a, peer_b) = unlinked_pair(instant_script()).await;
+    let (_dialer_a, _dialer_b) = connect_named(&peer_a, &peer_b, "Mac Studio A", "Mac Mini B");
+    let (_, caller) = peer_a
+        .active_thread("coord-slow-peer-vouch", "Origin", RuntimeMode::FullAccess)
+        .await;
 
     // Peer B holds the vouching launch: it received the frame and has not answered.
     let key = "slow-peer-vouch";
@@ -135,22 +103,11 @@ async fn a_capability_change_does_not_wait_for_a_vouching_launchs_answer() {
 /// its bound runs out), and the frame then goes out with the vouch it was checked with.
 #[tokio::test]
 async fn the_send_fence_still_covers_the_vouch_until_its_frame_is_written() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], instant_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "Mac Studio A");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a.clone());
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "Mac Mini B");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b.clone());
-    let (_, caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-vouch-fence",
-        "Origin",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (peer_a, peer_b) = unlinked_pair(instant_script()).await;
+    let (_dialer_a, _dialer_b) = connect_named(&peer_a, &peer_b, "Mac Studio A", "Mac Mini B");
+    let (_, caller) = peer_a
+        .active_thread("coord-vouch-fence", "Origin", RuntimeMode::FullAccess)
+        .await;
 
     let key = "vouch-before-write";
     let (vouched, write) = peer_a

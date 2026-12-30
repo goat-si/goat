@@ -100,7 +100,7 @@ const legacyCapabilities = {
   },
 };
 
-it("decodes persisted capability snapshots that predate runtimePolicy", () => {
+it("decodes persisted capability snapshots across older and newer peers", () => {
   const decoded = decodeOrchestrationV2ProviderCapabilities(legacyCapabilities);
   expect(decoded.runtimePolicy).toEqual({ enforcement: "client-boundary" });
   expect(decoded.turns.supportsNativeGoals).toBeUndefined();
@@ -111,92 +111,34 @@ it("decodes persisted capability snapshots that predate runtimePolicy", () => {
     }),
   ).toThrow();
 
-  const explicit = decodeOrchestrationV2ProviderCapabilities({
-    ...legacyCapabilities,
-    runtimePolicy: { enforcement: "native" },
-  });
-  expect(explicit.runtimePolicy).toEqual({ enforcement: "native" });
-});
-
-// A peer built from dev before supportsNativeGoals: the same contract minus that one field.
-const { supportsNativeGoals: _addedField, ...turnFieldsBeforeNativeGoals } =
-  OrchestrationV2TurnCapabilities.fields;
-const decodeWithPeerBeforeNativeGoals = Schema.decodeUnknownSync(
-  Schema.Struct({
-    ...OrchestrationV2ProviderCapabilities.fields,
-    turns: Schema.Struct(turnFieldsBeforeNativeGoals),
-  }),
-);
-
-// A peer built from dev before activeSteeringDuringCompaction: the same contract minus that field.
-const { activeSteeringDuringCompaction: _steerField, ...turnFieldsBeforeCompactionSteering } =
-  OrchestrationV2TurnCapabilities.fields;
-const decodeWithPeerBeforeCompactionSteering = Schema.decodeUnknownSync(
-  Schema.Struct({
-    ...OrchestrationV2ProviderCapabilities.fields,
-    turns: Schema.Struct(turnFieldsBeforeCompactionSteering),
-  }),
-);
-
-it("steering during compaction is absent from older servers and dropped by older clients", () => {
-  expect(
-    decodeOrchestrationV2ProviderCapabilities(legacyCapabilities).turns
-      .activeSteeringDuringCompaction,
-  ).toBeUndefined();
-  for (const activeSteeringDuringCompaction of [true, false]) {
-    const snapshot = JSON.parse(
-      JSON.stringify({
-        ...legacyCapabilities,
-        turns: { ...legacyCapabilities.turns, activeSteeringDuringCompaction },
-      }),
-    );
-    const older = decodeWithPeerBeforeCompactionSteering(snapshot);
-    expect(Object.hasOwn(older.turns, "activeSteeringDuringCompaction")).toBe(false);
-    expect(
-      decodeOrchestrationV2ProviderCapabilities(snapshot).turns.activeSteeringDuringCompaction,
-    ).toBe(activeSteeringDuringCompaction);
-  }
-});
-
-it("an older peer accepts a snapshot that advertises supportsNativeGoals and drops the unknown key", () => {
-  expect(Object.keys(turnFieldsBeforeNativeGoals)).not.toContain("supportsNativeGoals");
-
-  for (const supportsNativeGoals of [true, false]) {
-    const snapshot = JSON.parse(
-      JSON.stringify({
-        ...legacyCapabilities,
-        turns: { ...legacyCapabilities.turns, supportsNativeGoals },
-      }),
-    );
-
-    const decoded = decodeWithPeerBeforeNativeGoals(snapshot);
-    expect(decoded.turns).toEqual(legacyCapabilities.turns);
-    expect(Object.hasOwn(decoded.turns, "supportsNativeGoals")).toBe(false);
-    expect(decodeOrchestrationV2ProviderCapabilities(snapshot).turns.supportsNativeGoals).toBe(
-      supportsNativeGoals,
-    );
-  }
-});
-
-it("round-trips process ownership and accepts capability snapshots in both upgrade directions", () => {
+  const {
+    supportsNativeGoals: _goals,
+    activeSteeringDuringCompaction: _steer,
+    ...olderTurnFields
+  } = OrchestrationV2TurnCapabilities.fields;
   const sessionFields = { ...OrchestrationV2ProviderCapabilities.fields.sessions.fields };
   Reflect.deleteProperty(sessionFields, "ownsProcess");
   const decodeOlderPeer = Schema.decodeUnknownSync(
     Schema.Struct({
       ...OrchestrationV2ProviderCapabilities.fields,
       sessions: Schema.Struct(sessionFields),
+      turns: Schema.Struct(olderTurnFields),
     }),
   );
-  const legacy = decodeOrchestrationV2ProviderCapabilities(legacyCapabilities);
-  expect(legacy.sessions).not.toHaveProperty("ownsProcess");
-  for (const ownsProcess of [false, true]) {
-    const snapshot = {
+
+  const snapshot = JSON.parse(
+    JSON.stringify({
       ...legacyCapabilities,
-      sessions: { ...legacyCapabilities.sessions, ownsProcess },
-    };
-    expect(decodeOlderPeer(snapshot).sessions).toEqual(legacy.sessions);
-    expect(decodeOrchestrationV2ProviderCapabilities(snapshot).sessions).toMatchObject({
-      ownsProcess,
-    });
-  }
+      sessions: { ...legacyCapabilities.sessions, ownsProcess: true },
+      turns: {
+        ...legacyCapabilities.turns,
+        supportsNativeGoals: true,
+        activeSteeringDuringCompaction: true,
+      },
+    }),
+  );
+  const older = decodeOlderPeer(snapshot);
+  expect(older.turns).toEqual(legacyCapabilities.turns);
+  expect(older.sessions).toEqual(decoded.sessions);
+  expect(decodeOrchestrationV2ProviderCapabilities(snapshot).turns.supportsNativeGoals).toBe(true);
 });

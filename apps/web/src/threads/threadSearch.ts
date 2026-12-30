@@ -7,19 +7,12 @@ import { threadSearchPullRequests } from "@goat2/client/thread-pull-requests";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { getThreadSortTimestamp } from "@goat2/client/thread-sort";
 
-// When this client last sent an open per thread, by its own clock: a server
-// timestamp would be off by any clock skew. The server merges opens closer
-// together than THREAD_OPEN_DEDUPE_MS anyway, so skipping them saves a command
-// and a broadcast while flipping between threads.
+// Use local time to avoid clock skew and skip commands and broadcasts for opens the server would merge.
 const sentThreadOpens = new Map<string, number>();
 // When this client last opened each thread, sent or not, so recent threads
 // follow quick switches the server merges.
 const localThreadOpens = new Map<string, number>();
 let localThreadOpensVersion = 0;
-/**
- * Records that this client opened a thread, and says whether to send the open
- * to the server now.
- */
 export function claimThreadOpen(environmentId: EnvironmentId, threadId: string, now: number) {
   const key = `${environmentId}:${threadId}`;
   localThreadOpens.set(key, now);
@@ -35,11 +28,8 @@ export interface EnvironmentThreadSearchMatch extends OrchestrationThreadSearchM
   readonly environmentId: EnvironmentId;
 }
 
-/**
- * How a search reaches environments whose shells omit older settled threads (others ignore it):
- * the caller's project scope and its names for environments, which its own ranking matches, and
- * whether to skip message search.
- */
+/** Hosts that omit older settled threads need the caller's project
+ * scope and environment labels to match local ranking. */
 export const ThreadSearchScope = Schema.Struct({
   projectIds: Schema.optionalKey(Schema.Array(ProjectId)),
   environmentLabels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -67,10 +57,7 @@ export type ThreadSearchShell = Pick<
 > &
   Partial<Pick<EnvironmentThreadShell, "pullRequests" | "linkedPullRequest" | "branchPullRequest">>;
 
-/**
- * What the web and mobile palettes rank a thread shell by. Pass the
- * environment label only when there are two or more environments.
- */
+/** Include environment labels in ranking only when there are multiple environments. */
 export function threadSearchSubject(
   thread: ThreadSearchShell,
   projectTitle: string | null | undefined,
@@ -130,7 +117,6 @@ function buildThreadSearchSubject(
   };
 }
 
-/** Message result keys in the order a search box last showed them for `query`. */
 export interface ShownOrder {
   readonly query: string;
   readonly keys: ReadonlyArray<string>;
@@ -179,12 +165,7 @@ export interface SettledThreadSearch {
   readonly matches: ReadonlyArray<EnvironmentThreadSearchMatch>;
 }
 
-/**
- * What a search box shows for `query`: its own results once they arrive
- * (`ready`), else the previous results if `query` refines or widens their
- * query, so result rows do not blink out and back on every keystroke.
- * Results for an unrelated query clear.
- */
+/** Keep results while a query narrows or widens to avoid flicker, but clear them for unrelated searches. */
 export function visibleThreadSearch(
   query: string,
   ready: SettledThreadSearch | null,

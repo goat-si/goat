@@ -72,6 +72,8 @@ data class ThreadListItemMetadata(
     val lastError: String? = null,
     val launchedByThreadId: String? = null,
     val launchedByEnvironmentId: String? = null,
+    /** The thread that the person put this one under. */
+    val organizedParentThreadId: String? = null,
     val launchUnsentCount: Int = 0,
     val hasQueuedMessages: Boolean = false,
     val prKind: ThreadPrLinkKind = ThreadPrLinkKind.PULL_REQUEST,

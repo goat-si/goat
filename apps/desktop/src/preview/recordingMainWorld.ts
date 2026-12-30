@@ -1,18 +1,6 @@
-// GOAT 2 (new, lane P3-B plan 2b Revision A1 (b) and A2): the MAIN-world half of the live recording mask. The
-// isolated world (captureRedactionPage.ts) cannot see what a page's own script does at the moment it does it, so this
-// function runs in the page's main world, in every existing frame at the start of a recording (RecordingRedaction.ts
-// through DOM.resolveNode + Runtime.callFunctionOn) and in every later document before its scripts
-// (Page.addScriptToEvaluateOnNewDocument without a world name):
-// - Element.prototype.attachShadow: every script-made shadow root, open or closed, gets the mask sheet and the
-//   "pending" sheet (all its text hidden) synchronously at creation, and the binding tells main to adopt it in the
-//   isolated world (which masks its text there and takes the pending sheet off).
-// - The adoptedStyleSheets setters of Document.prototype and ShadowRoot.prototype keep every sheet of ours on any list
-//   the page assigns, so a page replacing its sheets never drops the mask.
-// Like captureRedactionPage it is sent as source and uses nothing outside its own body. It decides nothing about
-// secrets. The page can see these hooks and the per-recording key (docs/parity/goat2-browser-differences.md); it can
-// only reveal what it already holds. globalThis[key + "Main"]() undoes everything (RecordingRedaction cleanup).
+// This self-contained hook runs in the page, where scripts can see its key. Keep secret decisions in the host.
+// Mask new shadow roots synchronously until the isolated world adopts them, even if the page replaces its sheets.
 
-/** Installs the hooks once per main world. Returns true when installed (or already there). */
 export function recordingMainWorldHook(key: string, maskCss: string, pendingCss: string, bindingName: string): boolean {
   const scope = globalThis as unknown as Record<string, unknown>;
   const slot = key + "Main";

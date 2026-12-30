@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { BotProfile, ThreadCard } from "@goat2/contracts-rs";
 import { attachTurnThreadCards, goatThreadCallOf } from "../components/chat/turnThreadTargets.ts";
 import { botIdentityOfThread, reachableBots, remoteBotSignature } from "../host/botIdentity.ts";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 import { item, line } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
 import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";

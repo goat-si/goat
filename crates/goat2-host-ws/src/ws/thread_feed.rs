@@ -123,15 +123,11 @@ pub(super) async fn thread(
     };
     let mut cursor_open = true;
     tx.burst_done();
-    let mut tick = tokio::time::interval(coalesce.every);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Start widget coalescing after one full window (not immediately at t=0) and re-arm on the
-    // first delta of each fresh widget burst so idle gaps never cause a 0ms partial flush.
-    let mut widget_tick = tokio::time::interval_at(
-        tokio::time::Instant::now() + WIDGET_COALESCE_EVERY,
-        WIDGET_COALESCE_EVERY,
-    );
-    widget_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Demand-driven coalescing deadlines: armed only when pending deltas exist so idle thread
+    // subscriptions hold zero Tokio timer entries and the first delta after an idle gap always
+    // receives its full coalescing window instead of firing immediately on a stale interval.
+    let mut text_due: Option<tokio::time::Instant> = None;
+    let mut widget_due: Option<tokio::time::Instant> = None;
     loop {
         // Over the connection's queue cap a frame of this subscription was dropped: once the
         // client has read most of what is queued, resume from the last line it was sent.
@@ -140,9 +136,17 @@ pub(super) async fn thread(
             streams.pending.clear();
             streams.pending_bytes = 0;
             streams.pending_widget_bytes = 0;
+            text_due = None;
+            widget_due = None;
             again = Some(Again::Resume);
         }
         if again.is_none() {
+            if !streams.has_pending_non_widget() {
+                text_due = None;
+            }
+            if !streams.has_pending_widget() {
+                widget_due = None;
+            }
             tokio::select! {
                 owner = async { match owner_rx.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } }, if owner_rx.is_some() => match owner {
                     Ok(owner) if owner_key.as_ref().is_some_and(|key| owner.tab_ref.thread_id.as_str() == key.as_str()) => {
@@ -185,8 +189,14 @@ pub(super) async fn thread(
                         }
                     }
                 },
-                _ = tick.tick(), if streams.has_pending_non_widget() => streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id),
-                _ = widget_tick.tick(), if streams.has_pending_widget() => streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id),
+                () = sleep_or_never(text_due), if text_due.is_some() => {
+                    text_due = None;
+                    streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id);
+                }
+                () = sleep_or_never(widget_due), if widget_due.is_some() => {
+                    widget_due = None;
+                    streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id);
+                }
                 cursor = cursor_rx.recv(), if cursor_open => match cursor {
                     Some(snapshot) => {
                         streams.flush(host.as_ref(), &tx, &full, &sub, &id);
@@ -249,19 +259,22 @@ pub(super) async fn thread(
                         }
                     }
                     Ok(ThreadLive::Text { item_id, stream, offset, stream_kind, text }) => {
-                        let had_pending_widget = streams.has_pending_widget();
                         if !streams.append(item_id, stream, offset, stream_kind, text) {
                             // Refresh rather than retain an incomplete or divergent buffer: the
                             // resume's snapshot (offset 0) replaces the client's text of the item.
                             again = Some(Again::Resume);
                         } else if stream_kind == goat2_contracts::ContentStreamKind::WidgetHtml {
                             if streams.pending_widget_bytes >= WIDGET_COALESCE_BYTES {
+                                widget_due = None;
                                 streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id);
-                            } else if !had_pending_widget && streams.has_pending_widget() {
-                                widget_tick.reset();
+                            } else if streams.has_pending_widget() {
+                                widget_due.get_or_insert_with(|| tokio::time::Instant::now() + WIDGET_COALESCE_EVERY);
                             }
                         } else if streams.pending_bytes >= coalesce.bytes {
+                            text_due = None;
                             streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id);
+                        } else if streams.has_pending_non_widget() {
+                            text_due.get_or_insert_with(|| tokio::time::Instant::now() + coalesce.every);
                         }
                     }
                     Ok(ThreadLive::ItemStarted(item)) => {

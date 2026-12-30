@@ -70,7 +70,6 @@ type ZedTheme = NonNullable<DiffsTheme["zed"]>;
 const FURTHER_COLORS = new Set(["#1ca1c7", "#636363", "#1a85d4"]);
 const FURTHER_MIN_CONTRAST = 6;
 
-/** The goat-light color for a pierre-light syntax color. */
 export function readableSyntaxColor(color: string): string {
   return readableOnLightCode(
     color,
@@ -85,7 +84,6 @@ const DARK_FURTHER_MIN_CONTRAST = new Map([
   ["#a3a3a3", 5.5],
 ]);
 
-/** The goat-dark color for a pierre-dark syntax color. */
 export function readableDarkSyntaxColor(color: string): string {
   return readableOnDarkCode(
     color,

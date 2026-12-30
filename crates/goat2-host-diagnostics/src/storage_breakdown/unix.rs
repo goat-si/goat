@@ -13,7 +13,7 @@
 //!   `renameat2(RENAME_NOREPLACE)` / `renameatx_np(RENAME_EXCL)` for dirs, `.storage-kept-*`
 //!   fallback if `EEXIST`) on any pre-unlink refusal, and unlinks bottom-up via `unlinkat`.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::io;
@@ -21,13 +21,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
-use super::{
-    BreakdownStatus, CleanupOutcome, CleanupScope, DiskUsageBreakdown, DiskUsageCategory,
-    StorageBreakdownService, ThreadDiskUsage, TraversalLimits, is_root_db_or_wal_name,
-    is_valid_thread_id,
-};
+use super::CleanupOutcome;
+use super::scan::{ChildStat, ScanBackend, StatError};
 
 struct DirStream(*mut libc::DIR);
 impl Drop for DirStream {
@@ -115,8 +111,7 @@ fn mount_identity(fd: libc::c_int) -> io::Result<MountIdentity> {
     Ok(MountIdentity { fsid, mount_point })
 }
 
-/// Opens an existing directory root without following symlinks and verifies its opened `(st_dev, st_ino)`
-/// matches `canonicalize(path)` so root swaps between canonicalization and open fail closed.
+/// Reject root swaps by comparing the no-follow handle's device and inode to the canonical path.
 pub(crate) fn open_verified_root(
     path: &Path,
 ) -> Result<(OwnedFd, MountBoundary, PathBuf), (CleanupOutcome, String)> {
@@ -214,8 +209,7 @@ pub(crate) fn open_verified_root(
     Ok((fd, boundary, canonical))
 }
 
-/// Resolves a single child entry beneath an opened parent directory fd without following symlinks
-/// or crossing mount boundaries. On Linux, uses `SYS_openat2` and NEVER downgrades to `openat`.
+/// Open one child without crossing mounts or following links. Linux requires `openat2`.
 pub(crate) fn open_confined(
     parent_fd: libc::c_int,
     name: &CStr,
@@ -365,378 +359,74 @@ pub(crate) fn stat_child_confined(
     }
 }
 
-pub(super) fn scan_breakdown(
-    service: &StorageBreakdownService,
-    limits: TraversalLimits,
-    normalized_active: &BTreeSet<String>,
-) -> DiskUsageBreakdown {
-    let mut report = DiskUsageBreakdown::empty(
-        &service.data_dir,
-        service.cache_root.as_deref(),
-        BreakdownStatus::Complete,
-    );
-    let deadline = Instant::now() + limits.max_duration;
-    let mut scanned_scratch_roots: Vec<PathBuf> = Vec::new();
-
-    if let Ok((root_fd, boundary, canon_data)) = open_verified_root(&service.data_dir) {
-        if let Ok(entries) = read_dir_entries(root_fd.as_raw_fd()) {
-            for cname in entries {
-                if report.visited_entries >= limits.max_entries || Instant::now() >= deadline {
-                    report.status = BreakdownStatus::Partial;
-                    break;
-                }
-                report.visited_entries += 1;
-                let name_str = cname.to_string_lossy();
-                let category = match name_str.as_ref() {
-                    "threads" => Some(DiskUsageCategory::ThreadDbsWal),
-                    "blobs" | "assets" => Some(DiskUsageCategory::AttachmentsBlobs),
-                    "worktrees" | "trash" => Some(DiskUsageCategory::ManagedWorktrees),
-                    "tmp" | "temp" | "cache" | "caches" | "scratch" | "antigravity-tmp" => {
-                        Some(DiskUsageCategory::ScratchCaches)
-                    }
-                    other if is_root_db_or_wal_name(other) => Some(DiskUsageCategory::ThreadDbsWal),
-                    _ => None,
-                };
-                let Some(cat) = category else {
-                    continue;
-                };
-                let st = match stat_child_confined(root_fd.as_raw_fd(), &cname, &boundary) {
-                    Ok(st) => st,
-                    Err(e) => {
-                        record_stat_error(&mut report, cat, &e);
-                        continue;
-                    }
-                };
-                match st.st_mode & libc::S_IFMT {
-                    libc::S_IFLNK => {
-                        if let Some(entry) = report.categories.get_mut(&cat) {
-                            entry.skipped_symlinks += 1;
-                        }
-                    }
-                    libc::S_IFREG => {
-                        let size = st.st_size.max(0) as u64;
-                        if let Some(entry) = report.categories.get_mut(&cat) {
-                            entry.bytes = entry.bytes.saturating_add(size);
-                            entry.file_count += 1;
-                        }
-                    }
-                    libc::S_IFDIR => {
-                        if cat == DiskUsageCategory::ScratchCaches {
-                            scanned_scratch_roots.push(canon_data.join(name_str.as_ref()));
-                        }
-                        if limits.max_depth == 0 {
-                            mark_truncated(&mut report, cat);
-                            continue;
-                        }
-                        match open_confined(
-                            root_fd.as_raw_fd(),
-                            &cname,
-                            libc::O_RDONLY | libc::O_DIRECTORY,
-                            &boundary,
-                        ) {
-                            Ok(child_fd) => {
-                                if let Some(entry) = report.categories.get_mut(&cat) {
-                                    entry.dir_count += 1;
-                                }
-                                let is_threads_root = name_str == "threads";
-                                let ctx = WalkCtx {
-                                    boundary: &boundary,
-                                    limits: &limits,
-                                    deadline,
-                                    normalized_active,
-                                };
-                                walk_breakdown_dir(
-                                    child_fd,
-                                    1,
-                                    cat,
-                                    is_threads_root,
-                                    None,
-                                    &ctx,
-                                    &mut report,
-                                );
-                            }
-                            Err(e) => record_stat_error(&mut report, cat, &e),
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        } else {
-            report.status = BreakdownStatus::Partial;
-        }
-    } else if service.data_dir.exists() {
-        report.status = BreakdownStatus::Partial;
-    }
-
-    if let Some(cache_root) = &service.cache_root {
-        match open_verified_root(cache_root) {
-            Ok((cache_fd, cache_boundary, canon_cache)) => {
-                for sub in CleanupScope::ManagedCacheRoot.allowed_subroots() {
-                    if report.visited_entries >= limits.max_entries || Instant::now() >= deadline {
-                        mark_truncated(&mut report, DiskUsageCategory::ScratchCaches);
-                        break;
-                    }
-                    let sub_path = canon_cache.join(sub);
-                    let canon_sub = fs::canonicalize(&sub_path).unwrap_or(sub_path);
-                    if scanned_scratch_roots
-                        .iter()
-                        .any(|seen| canon_sub.starts_with(seen) || seen.starts_with(&canon_sub))
-                    {
-                        continue;
-                    }
-                    let Ok(cname) = CString::new(*sub) else {
-                        continue;
-                    };
-                    match stat_child_confined(cache_fd.as_raw_fd(), &cname, &cache_boundary) {
-                        Ok(st) if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK => {
-                            if let Some(entry) =
-                                report.categories.get_mut(&DiskUsageCategory::ScratchCaches)
-                            {
-                                entry.skipped_symlinks += 1;
-                            }
-                        }
-                        Ok(st) if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR => {
-                            match open_confined(
-                                cache_fd.as_raw_fd(),
-                                &cname,
-                                libc::O_RDONLY | libc::O_DIRECTORY,
-                                &cache_boundary,
-                            ) {
-                                Ok(sub_fd) => {
-                                    scanned_scratch_roots.push(canon_sub);
-                                    if let Some(entry) =
-                                        report.categories.get_mut(&DiskUsageCategory::ScratchCaches)
-                                    {
-                                        entry.dir_count += 1;
-                                    }
-                                    let ctx = WalkCtx {
-                                        boundary: &cache_boundary,
-                                        limits: &limits,
-                                        deadline,
-                                        normalized_active,
-                                    };
-                                    walk_breakdown_dir(
-                                        sub_fd,
-                                        1,
-                                        DiskUsageCategory::ScratchCaches,
-                                        false,
-                                        None,
-                                        &ctx,
-                                        &mut report,
-                                    );
-                                }
-                                Err(e) => record_stat_error(
-                                    &mut report,
-                                    DiskUsageCategory::ScratchCaches,
-                                    &e,
-                                ),
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                        Err(e) => {
-                            record_stat_error(&mut report, DiskUsageCategory::ScratchCaches, &e)
-                        }
-                    }
-                }
-            }
-            Err((CleanupOutcome::SkippedMissing, _)) => {}
-            Err((CleanupOutcome::RefusedSymlinkOrReparse, _)) => {
-                if let Some(entry) = report.categories.get_mut(&DiskUsageCategory::ScratchCaches) {
-                    entry.skipped_symlinks += 1;
-                }
-                mark_truncated(&mut report, DiskUsageCategory::ScratchCaches);
-            }
-            Err(_) => {
-                mark_truncated(&mut report, DiskUsageCategory::ScratchCaches);
-            }
-        }
-    }
-
-    report.finalize_totals();
-    report
-}
-
-fn mark_truncated(report: &mut DiskUsageBreakdown, cat: DiskUsageCategory) {
-    report.status = BreakdownStatus::Partial;
-    if let Some(entry) = report.categories.get_mut(&cat) {
-        entry.truncated = true;
-    }
-}
-
-fn record_stat_error(report: &mut DiskUsageBreakdown, cat: DiskUsageCategory, err: &io::Error) {
+fn map_stat_error(err: io::Error) -> StatError {
     match err.raw_os_error() {
-        Some(libc::ELOOP) => {
-            if let Some(entry) = report.categories.get_mut(&cat) {
-                entry.skipped_symlinks += 1;
-            }
-        }
-        Some(libc::EXDEV) => {
-            report.status = BreakdownStatus::Partial;
-            if let Some(entry) = report.categories.get_mut(&cat) {
-                entry.skipped_cross_device += 1;
-                entry.truncated = true;
-            }
-        }
-        _ => mark_truncated(report, cat),
+        Some(libc::ENOENT) => StatError::Missing,
+        Some(libc::ELOOP) => StatError::Symlink,
+        Some(libc::EXDEV) => StatError::CrossDevice,
+        _ => StatError::Other,
     }
 }
 
-struct WalkCtx<'a> {
-    boundary: &'a MountBoundary,
-    limits: &'a TraversalLimits,
-    deadline: Instant,
-    normalized_active: &'a BTreeSet<String>,
-}
+pub(super) struct UnixBackend;
 
-fn walk_breakdown_dir(
-    dir_fd: OwnedFd,
-    depth: usize,
-    category: DiskUsageCategory,
-    in_threads_root: bool,
-    thread_id: Option<&str>,
-    ctx: &WalkCtx<'_>,
-    report: &mut DiskUsageBreakdown,
-) {
-    let Ok(entries) = read_dir_entries(dir_fd.as_raw_fd()) else {
-        mark_truncated(report, category);
-        return;
-    };
+impl ScanBackend for UnixBackend {
+    type Boundary = MountBoundary;
+    type Dir = OwnedFd;
+    type EntryName = CString;
+    type DirId = libc::ino_t;
 
-    for cname in entries {
-        if report.visited_entries >= ctx.limits.max_entries || Instant::now() >= ctx.deadline {
-            mark_truncated(report, category);
-            return;
+    fn open_root(path: &Path) -> Result<(Self::Dir, Self::Boundary, PathBuf), StatError> {
+        open_verified_root(path).map_err(|(outcome, _)| match outcome {
+            CleanupOutcome::SkippedMissing => StatError::Missing,
+            CleanupOutcome::RefusedSymlinkOrReparse => StatError::Symlink,
+            _ => StatError::Other,
+        })
+    }
+
+    fn read_dir(dir: &Self::Dir) -> Result<Vec<Self::EntryName>, StatError> {
+        read_dir_entries(dir.as_raw_fd()).map_err(|_| StatError::Other)
+    }
+
+    fn entry_name_lossy(name: &Self::EntryName) -> Cow<'_, str> {
+        name.to_string_lossy()
+    }
+
+    fn make_entry_name(name: &str) -> Option<Self::EntryName> {
+        CString::new(name).ok()
+    }
+
+    fn stat_child(
+        parent: &Self::Dir,
+        name: &Self::EntryName,
+        boundary: &Self::Boundary,
+    ) -> Result<ChildStat<Self::DirId>, StatError> {
+        let st = stat_child_confined(parent.as_raw_fd(), name, boundary).map_err(map_stat_error)?;
+        Ok(match st.st_mode & libc::S_IFMT {
+            libc::S_IFLNK => ChildStat::Symlink,
+            libc::S_IFREG => ChildStat::File(st.st_size.max(0) as u64),
+            libc::S_IFDIR => ChildStat::Dir(st.st_ino),
+            _ => ChildStat::Other,
+        })
+    }
+
+    fn open_child_dir(
+        parent: &Self::Dir,
+        name: &Self::EntryName,
+        expected_id: Self::DirId,
+        boundary: &Self::Boundary,
+    ) -> Result<Self::Dir, StatError> {
+        let child_fd = open_confined(
+            parent.as_raw_fd(),
+            name,
+            libc::O_RDONLY | libc::O_DIRECTORY,
+            boundary,
+        )
+        .map_err(map_stat_error)?;
+        let opened_st = fstat_fd(child_fd.as_raw_fd()).map_err(|_| StatError::Other)?;
+        if opened_st.st_ino != expected_id || opened_st.st_dev != boundary.device {
+            return Err(StatError::Other);
         }
-        report.visited_entries += 1;
-
-        let st = match stat_child_confined(dir_fd.as_raw_fd(), &cname, ctx.boundary) {
-            Ok(st) => st,
-            Err(e) => {
-                record_stat_error(report, category, &e);
-                continue;
-            }
-        };
-
-        let ftype = st.st_mode & libc::S_IFMT;
-        if ftype == libc::S_IFLNK {
-            if let Some(entry) = report.categories.get_mut(&category) {
-                entry.skipped_symlinks += 1;
-            }
-            continue;
-        }
-
-        let name_str = cname.to_string_lossy();
-        let child_thread: Option<String> = if in_threads_root && depth == 1 {
-            if ftype == libc::S_IFDIR
-                && !name_str.starts_with(".trash-")
-                && !name_str.starts_with(".restore-staging-")
-                && !name_str.starts_with(".restore-intent-")
-                && is_valid_thread_id(&name_str)
-            {
-                Some(name_str.into_owned())
-            } else {
-                None
-            }
-        } else {
-            thread_id.map(ToOwned::to_owned)
-        };
-
-        let child_cat = if depth == 2
-            && category == DiskUsageCategory::ThreadDbsWal
-            && child_thread.is_some()
-            && cname.as_bytes() == b"blobs"
-        {
-            DiskUsageCategory::AttachmentsBlobs
-        } else {
-            category
-        };
-
-        match ftype {
-            libc::S_IFREG => {
-                let size = st.st_size.max(0) as u64;
-                if let Some(entry) = report.categories.get_mut(&child_cat) {
-                    entry.bytes = entry.bytes.saturating_add(size);
-                    entry.file_count += 1;
-                }
-                if let Some(tid) = child_thread.as_deref() {
-                    let is_active = ctx.normalized_active.contains(&tid.to_ascii_lowercase());
-                    let t =
-                        report
-                            .threads
-                            .entry(tid.to_owned())
-                            .or_insert_with(|| ThreadDiskUsage {
-                                thread_id: tid.to_owned(),
-                                db_wal_bytes: 0,
-                                blob_bytes: 0,
-                                total_bytes: 0,
-                                file_count: 0,
-                                is_active,
-                            });
-                    if child_cat == DiskUsageCategory::AttachmentsBlobs {
-                        t.blob_bytes = t.blob_bytes.saturating_add(size);
-                    } else {
-                        t.db_wal_bytes = t.db_wal_bytes.saturating_add(size);
-                    }
-                    t.total_bytes = t.total_bytes.saturating_add(size);
-                    t.file_count += 1;
-                }
-            }
-            libc::S_IFDIR => {
-                if depth >= ctx.limits.max_depth.min(32) {
-                    mark_truncated(report, child_cat);
-                    continue;
-                }
-                match open_confined(
-                    dir_fd.as_raw_fd(),
-                    &cname,
-                    libc::O_RDONLY | libc::O_DIRECTORY,
-                    ctx.boundary,
-                ) {
-                    Ok(child_fd) => {
-                        let Ok(opened_st) = fstat_fd(child_fd.as_raw_fd()) else {
-                            mark_truncated(report, child_cat);
-                            continue;
-                        };
-                        if opened_st.st_ino != st.st_ino || opened_st.st_dev != ctx.boundary.device
-                        {
-                            mark_truncated(report, child_cat);
-                            continue;
-                        }
-                        if let Some(entry) = report.categories.get_mut(&child_cat) {
-                            entry.dir_count += 1;
-                        }
-                        if in_threads_root
-                            && depth == 1
-                            && let Some(tid) = child_thread.as_deref()
-                        {
-                            let is_active =
-                                ctx.normalized_active.contains(&tid.to_ascii_lowercase());
-                            report.threads.entry(tid.to_owned()).or_insert_with(|| {
-                                ThreadDiskUsage {
-                                    thread_id: tid.to_owned(),
-                                    db_wal_bytes: 0,
-                                    blob_bytes: 0,
-                                    total_bytes: 0,
-                                    file_count: 0,
-                                    is_active,
-                                }
-                            });
-                        }
-                        walk_breakdown_dir(
-                            child_fd,
-                            depth + 1,
-                            child_cat,
-                            false,
-                            child_thread.as_deref(),
-                            ctx,
-                            report,
-                        );
-                    }
-                    Err(e) => record_stat_error(report, child_cat, &e),
-                }
-            }
-            _ => {}
-        }
+        Ok(child_fd)
     }
 }

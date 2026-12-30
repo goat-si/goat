@@ -1,27 +1,5 @@
-// GOAT 2 (new): capture-time redaction of a browser tab's screenshot (lane P3-B plan 2a, Revision A1 and A2 steps
-// 1-7; PART3.md P3-B quality gates: "capture-time DOM redaction consuming P3-V's single secret-classification ruleset,
-// no duplicate ruleset"). Secrets are decided ONLY by @goat2/secret-redaction (isSensitiveField, redactText); this
-// file and captureRedactionPage.ts only find fields and text, mask them, check the masks hold and undo everything.
-//
-// Everything runs over the tab's CDP control session (ControlSession.ts); without one the capture is refused.
-// 1. An auto-attach lease (AutoAttachCoordinator.ts) so cross-process frames get sessions; Page.getFrameTree per session;
-//    Page.createIsolatedWorld per frame (as v1 confirmPreviewPaint.ts).
-// 2. In each frame's isolated world install the default-mask stylesheet (document + every shadow root found with
-//    DOM.getDocument({depth: -1, pierce: true}), closed roots included via DOM.resolveNode + Runtime.callFunctionOn).
-// 3. Collect fields (attributes + live value) and text, at most 256 KiB of text per capture; past it, every
-//    text-bearing element is masked. A frame the setting shows is screened then too, once GOAT filled any value.
-// 4. Decide here: a field is shown iff !isSensitiveField(attrs) && redactText(value) === value; a text node whose
-//    redactText differs masks its parent. A frame-hosting element (DOM.getFrameOwner) is shown only after its frame
-//    was masked and verified; late or unmatched frames stay hidden (fail closed).
-// 5. Verify computed styles; a mask that does not hold gets an inline !important mask; still failing -> refuse.
-// 6. Until cleanup, a MutationObserver and input listener per frame mask what changes.
-// 7. The caller confirms paint, calls verify() again right before capturePage and once more after it (a frame
-//    that navigated in between has lost its masks: the pixels are discarded), and always calls cleanup().
-// Every CDP command here has a deadline (CAPTURE_REDACTION_COMMAND_TIMEOUT_MS): a cross-process frame that drops a
-// command mid-redirect must not hold the tab's capture lock. A child session that misses one deadline is not asked
-// again in this capture, so its frames stay masked; a miss while masking or verifying the top frame refuses the
-// capture. A deadline does not cancel the command, so a frame owner whose unmask (showOwner) timed out counts as
-// shown: that frame must keep verifying, and its navigation or a failed check refuses the capture.
+// Fail-closed CDP capture-time redaction; secret classification lives solely in @goat2/secret-redaction.
+// Stalled child sessions stay masked; top-frame or shown-owner failures refuse the capture.
 import { changesAreHarmless, decideFrame, matchesFilledSecret } from "./captureRedactionDecide.ts";
 import { autoAttachCoordinatorFor, type AttachedFrameTarget, type AutoAttachLease } from "./AutoAttachCoordinator.ts";
 import { isWorkletTargetType } from "./cdpAutoAttach.ts";
@@ -40,39 +18,20 @@ import { PreviewCaptureRedactionError, type CaptureRefusalDiagnostic, type Previ
 import { mayHideFilled, showFrame, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { redactPngBuffer, type RedactCssRect } from "./pngRedaction.ts";
 import { mergeDriftedGeometry } from "./redactionDrift.ts";
-import { isSensitiveOriginHost } from "./sensitiveOriginHosts.ts";
+import { isSensitiveSubframeUrl } from "./sensitiveOriginHosts.ts";
 
-export { decideFrame, matchesFilledSecret };
+export { decideFrame, isSensitiveSubframeUrl, matchesFilledSecret };
 
-const SENSITIVE_SUBFRAME_SUBDOMAIN_RE = /^(?:auth|login|signin|sso|oauth|accounts?|id|checkout|pay|billing|vault)\./i;
-
-export const isSensitiveSubframeUrl = (rawUrl: string | undefined): boolean => {
-  if (!rawUrl) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    const host = parsed.hostname.toLowerCase();
-    if (SENSITIVE_SUBFRAME_SUBDOMAIN_RE.test(host)) return true;
-    return isSensitiveOriginHost(host);
-  } catch {
-    return false;
-  }
-};
-
-/** Text read from the page per capture, in UTF-8 bytes (plan A2 step 3). */
 export const CAPTURE_TEXT_BUDGET_BYTES = 256 * 1024;
-/** Deadline of one CDP command of a capture (auto-attach, frame trees, worlds, masks, verify, cleanup). */
 export const CAPTURE_REDACTION_COMMAND_TIMEOUT_MS = 2_000;
-/** Deadline of the reads whose cost grows with the page (the full DOM.getDocument, the helper's text collect). */
 export const CAPTURE_REDACTION_DOCUMENT_TIMEOUT_MS = 8_000;
 const WORLD_NAME = "goat2-capture-redaction";
 const OBJECT_GROUP = "goat2-capture-redaction";
 
-/** A CDP command of a capture missed its deadline, or went to a child session that already missed one. */
 export class CaptureRedactionCommandTimeoutError extends Error {
   readonly method: string;
   readonly timeoutMs: number;
-  /** False when the command was never sent (its session had missed an earlier deadline): it had no effect. */
+  /** False when skipped because the session missed an earlier deadline (never sent). */
   readonly sent: boolean;
   constructor(method: string, timeoutMs: number, stalledEarlier: boolean) {
     super(
@@ -87,7 +46,6 @@ export class CaptureRedactionCommandTimeoutError extends Error {
   }
 }
 
-/** The part of Electron.Debugger this module uses (flattened CDP sessions through sessionId). */
 export interface RedactionDebuggee {
   sendCommand(method: string, params?: object, sessionId?: string): Promise<unknown>;
   on(event: "message", listener: RedactionMessageListener): unknown;
@@ -96,23 +54,15 @@ export interface RedactionDebuggee {
 type RedactionMessageListener = (event: unknown, method: string, params: unknown, sessionId?: string) => void;
 
 export interface CaptureRedaction {
-  /** Step 5 again (also adopts shadow roots made since): throws PreviewCaptureRedactionError on a mismatch. */
   readonly verify: () => Promise<void>;
-  /** True when at least one verified frame has sensitive CSS rectangles to paint onto the captured PNG. */
   readonly deviceScaleFactor: () => number | undefined;
   readonly hasRects: () => boolean;
-  /** Paints opaque #808080 boxes over every verified sensitive rect on the captured PNG buffer (fail closed). */
   readonly redactPng: (
     png: Uint8Array,
     options?: { readonly cropRect?: RedactCssRect; readonly cssWidth?: number; readonly cssHeight?: number },
   ) => Uint8Array;
-  /** Step 7: removes listeners and detaches the sessions it attached. Never throws. */
   readonly cleanup: () => Promise<void>;
-  /**
-   * True when the shared ruleset hid anything on the page (a sensitive or secret-bearing field, secret text, text past
-   * the budget), a frame is a sign-in/payment host, or any frame could not be checked and shown (fail closed). A
-   * hibernation poster is skipped for such a page rather than kept with masks on it.
-   */
+  /** True when anything was hidden, a frame is sensitive, or any frame could not be verified (fail closed). */
   readonly sensitive: () => boolean;
 }
 
@@ -122,10 +72,7 @@ const randomToken = (): string => {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 };
 
-/**
- * Debuggers a recording holds (lane P3-B plan 2b, RecordingRedaction.ts): a screenshot taken meanwhile leaves the
- * recording's DOM domain on. The returned function releases the hold.
- */
+// Reference-counted hold so a screenshot during an active recording leaves the recording's DOM domain enabled.
 const debuggeeHolds = new WeakMap<object, number>();
 export const holdDebuggee = (debuggee: object): (() => void) => {
   debuggeeHolds.set(debuggee, (debuggeeHolds.get(debuggee) ?? 0) + 1);
@@ -139,7 +86,6 @@ export const holdDebuggee = (debuggee: object): (() => void) => {
   };
 };
 
-/** A capture of a tab nothing is hidden in: only that this still holds is checked around the pixels. */
 const unscreened = async (
   exemption: CaptureExemption,
   send: <A>(method: string, params: object, sessionId: string | undefined) => Promise<A>,
@@ -168,16 +114,11 @@ export const prepareCaptureRedaction = async (input: {
   readonly tabId: string;
   readonly webContentsId: number;
   readonly log: (line: string) => void;
-  /** Test seam: the per-capture random token. */
   readonly token?: string;
-  /** Secrets previously filled on this thread; fields/text echoing them stay masked. */
   readonly filledSecrets?: ReadonlyArray<string>;
-  /** The person's setting and every value GOAT filled. It leaves no frame unscreened while filledSecrets holds one. */
   readonly exemption?: CaptureExemption | undefined;
-  /** Non-sensitive subframes that navigated during an earlier capture attempt and must stay opaquely masked. */
   readonly documentSize?: { width: number; height: number; startsBeforeOrigin?: boolean };
   readonly keepHiddenFrameIds?: ReadonlyArray<string>;
-  /** Test seam: command deadlines (defaults CAPTURE_REDACTION_COMMAND_TIMEOUT_MS / _DOCUMENT_TIMEOUT_MS). */
   readonly timeouts?: { readonly commandMs?: number; readonly documentMs?: number };
 }): Promise<CaptureRedaction> => {
   const { debuggee, tabId, webContentsId, log } = input;
@@ -190,7 +131,6 @@ export const prepareCaptureRedaction = async (input: {
   const filledSecrets = (): ReadonlyArray<string> => [...new Set([...(input.filledSecrets ?? []), ...(input.exemption?.filled() ?? [])])];
   const keepHiddenFrames = new Set(hasFilledSecrets ? [] : (input.keepHiddenFrameIds ?? []));
   let phase: CaptureRefusalDiagnostic["phase"] = "prepare";
-  /** From fixed words only: what is known about a frame, never what the page says. */
   const diagnose = (rule: CaptureRefusalDiagnostic["rule"], frame: FrameRecord | undefined): CaptureRefusalDiagnostic => {
     const [category, elementRole] = (frame?.hid ?? ["none", "none"]) as readonly [CaptureRefusalDiagnostic["category"], CaptureRefusalDiagnostic["elementRole"]];
     return { rule, category, phase, elementRole, frameKind: !frame ? "none" : frame.isTop ? "top" : frame.sessionId === undefined ? "same_process" : "cross_process" };
@@ -215,7 +155,6 @@ export const prepareCaptureRedaction = async (input: {
     );
   const commandTimeoutMs = input.timeouts?.commandMs ?? CAPTURE_REDACTION_COMMAND_TIMEOUT_MS;
   const documentTimeoutMs = input.timeouts?.documentMs ?? CAPTURE_REDACTION_DOCUMENT_TIMEOUT_MS;
-  /** Child sessions that missed a deadline: not asked again, their frames stay masked. */
   const stalledSessions = new Set<string>();
   const send = <A>(method: string, params: object, sessionId: string | undefined, timeoutMs = commandTimeoutMs): Promise<A> => {
     if (sessionId !== undefined && stalledSessions.has(sessionId))
@@ -256,23 +195,17 @@ export const prepareCaptureRedaction = async (input: {
   refuseForgotten();
   if (exemption?.everything()) return unscreened(exemption, send, refuse);
 
-  /** Held until cleanup: the cross-process iframes stay attached whatever observation or a recording does meanwhile. */
   let lease: AutoAttachLease | undefined;
   const children = (): ReadonlyArray<AttachedFrameTarget> => lease?.targets() ?? [];
   const frames = new Map<string, FrameRecord>();
   let topFrameId: string | undefined;
-  /** The ruleset hid a field or text in some frame (sensitive()). */
   let hidSomething = false;
-  /** Non-top frames genuinely removed from the DOM (Page.frameDetached with reason === "remove"). */
   const detachedFrames = new Set<string>();
-  /** Frames that navigated during capture (never excused even if subsequently detached). */
   const navigatedFrames = new Set<string>();
   const touchedSessions = new Set<string | undefined>([undefined]);
   let cleaned = false;
   const snapshots = new Map<string | undefined, DomNode>();
-  /** Shadow roots the page helper reads, as session:backendNodeId. */
   const adoptedRoots = new Set<string>();
-  /** Changed texts this capture found harmless. */
   const cleared = new Set<string>();
   let domGeneration = 0;
 
@@ -408,7 +341,6 @@ export const prepareCaptureRedaction = async (input: {
     return found;
   };
 
-  // Step 2: every shadow root of every installed frame adopts the mask (closed roots too).
   const adoptShadowRoots = async (reuseSnapshot = false): Promise<void> => {
     for (const sessionId of touchedSessions) {
       const sessionFrames = [...frames.values()].filter((frame) => frame.sessionId === sessionId);
@@ -468,12 +400,8 @@ export const prepareCaptureRedaction = async (input: {
     }
   };
 
-  /** The most elements taken out of a page during one check that are looked into. */
   const MAX_TAKEN_OUT = 2_048;
-  /**
-   * Refuses when an element the page took out has a shadow root this capture never read. The page cannot see a closed
-   * one, and the document no longer has it, but it stays with its element.
-   */
+  // Detached elements retain closed shadow roots invisible to page JS; refuse if any went unread.
   const checkTakenOut = async (frame: FrameRecord, count: number, early = false): Promise<void> => {
     if (count > MAX_TAKEN_OUT) throw new Error(`${count} elements taken out`);
     const list = await send<{ result?: { objectId?: string } }>(
@@ -497,7 +425,6 @@ export const prepareCaptureRedaction = async (input: {
     }));
   };
 
-  /** Masks what a frame changed before the decision, as if none of it could be judged. */
   const maskEarly = async (frame: FrameRecord): Promise<void> => {
     frame.early = false;
     try {
@@ -506,15 +433,12 @@ export const prepareCaptureRedaction = async (input: {
       return failFrame(frame, "mask", cause);
     }
     frame.hides = true;
-    // The new masks are compared from the next check on.
     frame.hasRectGeometry = false;
   };
 
-  /** A frame shown as it is may show anything but a value GOAT filled. */
   const changedHarmlessly = (frame: FrameRecord, result: FrameVerification | undefined): boolean =>
     !result?.changed || (frame.exemptOrigin !== undefined ? exemption?.holdsFilled(textsOf(result.changed)) === false : changesAreHarmless(result.changed, filledSecrets(), cleared));
 
-  /** Checks a frame once more after masking its early changes, unless they are harmless. Only before the pixels are taken. */
   const settleEarly = async (frame: FrameRecord, result: FrameVerification): Promise<FrameVerification> => {
     if (!result?.ok || result.early === undefined) return result;
     let harmless = changedHarmlessly(frame, result);
@@ -545,7 +469,6 @@ export const prepareCaptureRedaction = async (input: {
         { subreason: "subframe-navigated", navigatedFrameIds: navigatedShownIds },
       );
     }
-    /** Frames that moved further than their masks can follow. */
     const drifted: FrameRecord[] = [];
     for (const frame of frames.values()) {
       if (frame.state !== "installed" && frame.state !== "verified") continue;
@@ -671,10 +594,7 @@ export const prepareCaptureRedaction = async (input: {
   const hidingFrame = (hiddenOwners: (frame: FrameRecord) => number): FrameRecord | undefined =>
     [...frames.values()].find((frame) => frame.hides || hiddenOwners(frame) > 0 || frame.state !== "verified" || (!frame.isTop && !frame.ownerShown));
 
-  /**
-   * A frame could show what another one hides, and no rule finds a password or a short code. So once text changed, every
-   * frame must have been read, shown and still, and hide nothing. Checked when the iframes that can be shown are.
-   */
+  // Fail closed if text mutated while any frame hides content (copied passwords/codes evade text rules).
   const refuseChangesWhileHiding = (): void => {
     if (![...frames.values()].some((frame) => frame.changed)) return;
     const hiding = hidingFrame((frame) => frame.hiddenOwners);
@@ -696,24 +616,20 @@ export const prepareCaptureRedaction = async (input: {
       }
       for (const sessionId of touchedSessions) {
         await send("Runtime.releaseObjectGroup", { objectGroup: OBJECT_GROUP }, sessionId).catch(() => undefined);
-        // ControlSession never enables the DOM domain (slice 1); DOM.getDocument did, in every session it ran in, and
-        // the sessions may outlive this capture. A recording keeps its own on.
+        // DOM.getDocument enables DOM per session; disable it unless a live recording holds the debuggee.
         if (!debuggeeHolds.has(debuggee)) await send("DOM.disable", {}, sessionId).catch(() => undefined);
       }
     } finally {
-      // Whatever happened above, the lease ends here: the next capture on this tab takes its own.
       debuggee.off("message", onMessage);
       await lease?.release().catch((cause: unknown) => log(`capture redaction: auto-attach not restored: ${String(cause)}`));
     }
   };
 
   try {
-    // Step 1: sessions for cross-process frames, then every frame of every session.
     debuggee.on("message", onMessage);
     lease = autoAttachCoordinatorFor(debuggee).acquire({ send });
     if (!lease.isEnabled()) await lease.enable();
-    // Chromium reports attached targets before it answers; nested cross-process frames need their own call. All
-    // sessions found so far are asked at once, so silent frames cost one deadline per nesting level, not per frame.
+    // Ask each nesting wave in parallel so silent cross-process frames cost one deadline per level, not per frame.
     const asked = new Set<string>();
     const unasked = () => children().map((child) => child.sessionId).filter((id) => !asked.has(id));
     for (let wave = unasked(); wave.length > 0; wave = unasked()) {
@@ -781,7 +697,6 @@ export const prepareCaptureRedaction = async (input: {
       walk(tree.frameTree, undefined, true);
     }
 
-    // Step 2: the mask in every frame's isolated world.
     const install = (frame: FrameRecord) => `(${captureRedactionPage.toString()})(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)}, false, ${captureRedactionChanges.toString()}, ${JSON.stringify(frame.isTop ? input.documentSize : undefined)}, ${captureRedactionGenerated.toString()})`;
     for (const frame of frames.values()) {
       try {
@@ -805,7 +720,6 @@ export const prepareCaptureRedaction = async (input: {
     }
     await adoptShadowRoots();
 
-    // Steps 3 and 4: collect, decide with the shared ruleset, apply.
     const origins = new Map<string, string>();
     let budget = CAPTURE_TEXT_BUDGET_BYTES;
     for (const frame of frames.values()) {
@@ -828,12 +742,10 @@ export const prepareCaptureRedaction = async (input: {
       }
     }
 
-    // Step 5, then frame-hosting elements of verified frames are shown.
     await verifyFrames(true);
     const shouldKeepHidden = (frame: FrameRecord): boolean => {
       if (hasFilledSecrets || keepHiddenFrames.size === 0) return false;
       if (topFrameId !== undefined && navigatedFrames.has(topFrameId)) return false;
-      if (isSensitiveSubframeUrl(frame.url)) return false;
       let cur: FrameRecord | undefined = frame;
       const visited = new Set<string>();
       while (cur && !cur.isTop && !visited.has(cur.frameId)) {
@@ -861,12 +773,10 @@ export const prepareCaptureRedaction = async (input: {
         if (typeof owner?.backendNodeId !== "number" || !(await callOnNode(parent, owner.backendNodeId, "showOwner", frame.frameId)))
           throw new Error("frame owner not found");
         frame.ownerShown = true;
-        // The box over the iframe is gone and its content box is tracked instead: the caller's verify() before the
-        // pixels are taken starts the comparison anew.
         parent.hasRectGeometry = false;
       } catch (cause) {
         if (cause instanceof CaptureRedactionCommandTimeoutError && cause.sent && cause.method === "Runtime.callFunctionOn") {
-          // The page may still run the unmask: hold this frame to the rules of a shown one.
+          // A timed-out unmask may still execute in the page, so treat the frame as shown.
           frame.ownerShown = true;
           parent.hasRectGeometry = false;
           log(`capture redaction: frame ${frame.frameId} may be shown (owner: ${String(cause)})`);
@@ -875,7 +785,6 @@ export const prepareCaptureRedaction = async (input: {
         }
       }
     }
-    // The iframes that can be shown are: a frame that hides something may have it in what another one changed early.
     const shownIn = (parent: FrameRecord): number => [...frames.values()].filter((frame) => frame.parentId === parent.frameId && frame.ownerShown).length;
     if (navigatedFrames.size > 0 || hidingFrame((frame) => frame.hiddenOwners - shownIn(frame)) || [...frames.values()].some((frame) => frame.couldTakeSecret))
       for (const frame of frames.values()) if (frame.early && frame.state === "verified") await maskEarly(frame);
@@ -885,14 +794,11 @@ export const prepareCaptureRedaction = async (input: {
   }
 
   let framesPainted = false;
-  /** Waits until every frame has painted since the first check froze its page: pixels from before would not match it. */
   const waitForPaint = async (): Promise<void> => {
     if (framesPainted) return;
     await Promise.all([...frames.values()].filter((frame) => frame.state === "verified").map((frame) =>
-      // An iframe that is scrolled out of sight paints nothing: it does not hold up the page for as long.
+      // Shorter timeout for subframes since off-screen iframes do not paint.
       callHelper(frame, "painted", frame.isTop ? 500 : 250).catch((cause: unknown) => {
-        // The top page may still be a frame away from its paused place. A session of a cross-process frame that missed a
-        // deadline is not asked again, so the check after the capture refuses that one.
         if (frame.isTop) throw cause;
         log(`capture redaction: no paint seen in frame ${frame.frameId}: ${String(cause)}`);
       })));

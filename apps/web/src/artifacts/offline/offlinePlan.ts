@@ -3,10 +3,8 @@
 
 /** Bytes every saved copy together may take, text and metadata. */
 export const OFFLINE_CAP_BYTES = 64 * 1024 * 1024;
-/** A copy is dropped this long after it was saved. */
 export const OFFLINE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** What a saved copy is, without its text. */
 export interface OfflineMeta {
   /** owner, node and artifact: one copy per artifact, its newest version read here. */
   readonly key: string;

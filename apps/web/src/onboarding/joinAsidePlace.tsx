@@ -1,5 +1,6 @@
 // Where the join requests that were put aside wait: a small button in the title bar, left of the buttons there, in the flow
 // of the bar so it covers nothing. Each title bar offers the place; the one mounted last has it.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 
 let places: ReadonlyArray<HTMLElement> = [];
@@ -21,12 +22,7 @@ export function JoinAsidePlace() {
   return <span ref={joinAsideRef} data-join-aside-place="" style={{ display: "contents" }} />;
 }
 
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
+const subscribe = subscribeToSet(listeners);
 
 export const useJoinAsidePlace = (): HTMLElement | null => useSyncExternalStore(subscribe, () => places.at(-1) ?? null, () => null);
 

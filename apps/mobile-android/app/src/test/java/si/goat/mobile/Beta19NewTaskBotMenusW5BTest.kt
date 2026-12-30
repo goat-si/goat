@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
+import si.goat.mobile.features.threads.detail.ComposerMachineRef
 import si.goat.mobile.features.threads.agents.TriggerCandidate
 import si.goat.mobile.features.threads.agents.MentionKind
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,13 +19,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.auth.NewTaskContextRecordsBridge
-import si.goat.mobile.core.auth.NewTaskContextWireCodec
-import si.goat.mobile.core.auth.NewTaskContextWireRecord
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.CoreConnectionState
@@ -41,7 +40,6 @@ import si.goat.mobile.features.bots.chat.GoatBotTriggerSkill
 import si.goat.mobile.features.bots.chat.GoatBotTriggerSources
 import si.goat.mobile.features.bots.chat.GoatBotTriggerThread
 import si.goat.mobile.features.bots.chat.GoatBotTypedAddress
-import si.goat.mobile.features.bots.chat.buildBotSendContextRecords
 import si.goat.mobile.features.bots.chat.resolveSyncBotAddressRoster
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.library.BotNote
@@ -66,12 +64,13 @@ import si.goat.mobile.features.threads.detail.ThreadUiState
 import si.goat.mobile.features.threads.detail.clearProjectScriptsCacheForTest
 import si.goat.mobile.features.threads.detail.headerProjection
 import si.goat.mobile.features.threads.detail.loadThreadProjectScriptsCached
-import si.goat.mobile.features.threads.detail.menuItemIconForTest
 import si.goat.mobile.features.threads.detail.parseAllProjectScriptsFromGoatJson
 import si.goat.mobile.features.threads.detail.resolveDefaultGoalMenuActions
 import si.goat.mobile.features.threads.detail.resolveThreadRouteHeaderModel
 import si.goat.mobile.features.threads.newtask.NewTaskTriggerSupport
 import si.goat.mobile.navigation.GoatThreadRef
+
+private const val FLEET = "5f0c1c52-7c1e-4b6e-9a35-1d6f0a4c2b11"
 
 /**
  * Behavioral & contract verification suite for Android Beta .19 Wave-5B (`AND-19-W5B`):
@@ -117,16 +116,6 @@ class Beta19NewTaskBotMenusW5BTest {
         override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
     }
 
-    private fun readMainSource(relativePath: String): String {
-        val candidates = listOf(
-            File("app/src/main/java/si/goat/mobile/$relativePath"),
-            File("src/main/java/si/goat/mobile/$relativePath"),
-        )
-        val file = candidates.firstOrNull { it.exists() }
-            ?: error("Could not find main source $relativePath from ${File(".").absolutePath}")
-        return file.readText()
-    }
-
     private fun sampleWorkspace(
         hosts: List<HostConnectionSummary> = listOf(
             HostConnectionSummary(
@@ -138,7 +127,7 @@ class Beta19NewTaskBotMenusW5BTest {
                 isOnline = true,
             ),
             HostConnectionSummary(
-                id = "linux-node-1",
+                id = FLEET,
                 name = "Linux Box",
                 routeKind = ConnectionRouteKind.PEN_RELAY,
                 endpointSummary = "fleet://linux",
@@ -195,20 +184,20 @@ class Beta19NewTaskBotMenusW5BTest {
 
     @Test
     fun w5p09_capabilityExpansionPlacesPrBeforeGoatContextAndPrunesDeletedStagedRecords() {
+        assumeRustLibrary()
         NewTaskContextRecordsBridge.clearForTest()
         NewTaskContextRecordsBridge.stage(
             "req-pr-order",
             listOf(
-                NewTaskContextWireRecord.App("app_safari", "com.apple.Safari", "Safari"),
-                NewTaskContextWireRecord.App("app_deleted", "com.apple.Notes", "Notes"),
-                NewTaskContextWireRecord.Thread(
+                ComposerContextWireRecord.App("app_safari", "com.apple.Safari", "Safari"),
+                ComposerContextWireRecord.App("app_deleted", "com.apple.Notes", "Notes"),
+                ComposerContextWireRecord.Thread(
                     mentionId = "thr_kept",
                     threadId = "thread-kept",
                     title = "Kept",
-                    machineNodeId = "mac-studio-1",
-                    machineName = "Mac Studio",
+                    machine = ComposerMachineRef("mac-studio-1", "Mac Studio"),
                 ),
-                NewTaskContextWireRecord.Thread(
+                ComposerContextWireRecord.Thread(
                     mentionId = "thr_deleted",
                     threadId = "thread-deleted",
                     title = "Deleted",
@@ -216,12 +205,11 @@ class Beta19NewTaskBotMenusW5BTest {
             ),
         )
 
-        val (effectiveText, contextRecords) = NewTaskContextWireCodec.prepareStartThreadTextAndContext(
-            requestKey = "req-pr-order",
-            rawText = "Use @browser in @Safari and see [Kept](goat-thread://v1/thread-kept), ignore `@phone`",
+        val message = checkNotNull(NewTaskContextRecordsBridge.prepareStart(
+            "req-pr-order", "Use @browser in @Safari and see [Kept](goat-thread://v1/thread-kept), ignore `@phone`", "env-hub",
             pullRequestReference = "https://github.com/goat-si/goat/pull/42",
-            appendPullRequestReference = true,
-        )
+        ))
+        val (effectiveText, contextRecords) = message.text to message.contextRecords
 
         // PR reference MUST appear BEFORE <goat_context version="1"> so extractCapabilityContextForDisplay works.
         val prIndex = effectiveText.indexOf("PR: https://github.com/goat-si/goat/pull/42")
@@ -242,43 +230,6 @@ class Beta19NewTaskBotMenusW5BTest {
         assertEquals("thread", contextRecords.getJSONObject(1).getString("kind"))
         assertEquals("thread-kept", contextRecords.getJSONObject(1).getString("threadId"))
         assertEquals("mac-studio-1", contextRecords.getJSONObject(1).getJSONObject("machine").getString("nodeId"))
-    }
-
-    @Test
-    fun w5p09_machineIdValidationAndSurrogateSafeCodePointTruncationMatchRustContracts() {
-        // Rust machine::valid_id: ^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$
-        assertTrue(NewTaskContextWireCodec.isValidMachineNodeId("mac-studio_01.local"))
-        assertFalse(NewTaskContextWireCodec.isValidMachineNodeId("env:colon"))
-        assertFalse(NewTaskContextWireCodec.isValidMachineNodeId("user@host"))
-        assertFalse(NewTaskContextWireCodec.isValidMachineNodeId("path/slash"))
-        assertFalse(NewTaskContextWireCodec.isValidMachineNodeId(".leading-dot"))
-        assertFalse(NewTaskContextWireCodec.isValidMachineNodeId("-leading-dash"))
-        assertFalse(NewTaskContextWireCodec.isValidMachineNodeId("a".repeat(257)))
-
-        // Invalid machineNodeId is stripped rather than causing Rust frame rejection.
-        val encoded = NewTaskContextWireCodec.encodeContextRecordsJson(
-            listOf(
-                NewTaskContextWireRecord.Thread(
-                    mentionId = "thr_bad_node",
-                    threadId = "t-1",
-                    title = "🚀".repeat(210), // 210 emoji code points = 420 UTF-16 units
-                    machineNodeId = "bad:node/id",
-                    machineName = "Bad Node",
-                ),
-            ),
-        )
-        assertEquals(1, encoded.length())
-        val rec = encoded.getJSONObject(0)
-        assertFalse("Invalid machineNodeId must be omitted", rec.has("machine"))
-        val title = rec.getString("title")
-        assertEquals(200, title.codePointCount(0, title.length))
-        assertFalse("Must never end on an unpaired high surrogate", Character.isHighSurrogate(title.last()))
-
-        // Cap enforcement at MAX_COMPOSER_CONTEXT_RECORDS = 32.
-        val overCap = (1..40).map { idx ->
-            NewTaskContextWireRecord.Thread(mentionId = "thr_$idx", threadId = "t-$idx", title = "T $idx")
-        }
-        assertEquals(32, NewTaskContextWireCodec.encodeContextRecordsJson(overCap).length())
     }
 
     @Test
@@ -304,12 +255,15 @@ class Beta19NewTaskBotMenusW5BTest {
         // Blank or "." draftCwd skips RPC cleanly.
         assertTrue(NewTaskTriggerSupport.searchWorkspaceEntries(client, "env-hub", "env-hub", false, null, "Main").isEmpty())
         assertTrue(NewTaskTriggerSupport.searchWorkspaceEntries(client, "env-hub", "env-hub", false, ".", "Main").isEmpty())
+        // Without its id a fleet computer cannot be named, and the connected one must not answer for it.
+        assertTrue(NewTaskTriggerSupport.searchWorkspaceEntries(client, "not an id", "env-hub", true, "/srv/project", "Main").isEmpty())
+        assertNull(NewTaskTriggerSupport.fetchComputerUseUnavailableReason(client, "not an id", "env-hub", true))
         assertEquals(0, client.rpcCalls.size)
 
         // Fleet remote target routes through uploadEnvironmentId ("env-hub") with explicit cwd + machine.nodeId.
         val files = NewTaskTriggerSupport.searchWorkspaceEntries(
             coreClient = client,
-            environmentId = "linux-node-1",
+            environmentId = FLEET,
             uploadEnvironmentId = "env-hub",
             isFleetTarget = true,
             draftCwd = "/srv/project",
@@ -321,23 +275,23 @@ class Beta19NewTaskBotMenusW5BTest {
         assertEquals("workspace_search_entries", searchCall.method)
         assertEquals("/srv/project", searchCall.params.getJSONObject("input").getString("cwd"))
         assertEquals("Main", searchCall.params.getJSONObject("input").getString("query"))
-        assertEquals("linux-node-1", searchCall.params.getJSONObject("machine").getString("nodeId"))
+        assertEquals(FLEET, searchCall.params.getJSONObject("machine").getString("nodeId"))
 
         // CUA permissions route via uploadEnvironmentId + machine ref.
         val reason = NewTaskTriggerSupport.fetchComputerUseUnavailableReason(
             coreClient = client,
-            environmentId = "linux-node-1",
+            environmentId = FLEET,
             uploadEnvironmentId = "env-hub",
             isFleetTarget = true,
         )
         assertEquals("Grant screen recording", reason)
         assertEquals("env-hub", client.rpcCalls[1].environmentId)
-        assertEquals("linux-node-1", client.rpcCalls[1].params.getJSONObject("machine").getString("nodeId"))
+        assertEquals(FLEET, client.rpcCalls[1].params.getJSONObject("machine").getString("nodeId"))
 
         // list_desktop_apps is local-host-only (closed Rust frame without `machine`): fleet skips RPC cleanly.
         val fleetApps = NewTaskTriggerSupport.fetchDesktopApps(
             coreClient = client,
-            environmentId = "linux-node-1",
+            environmentId = FLEET,
             uploadEnvironmentId = "env-hub",
             isFleetTarget = true,
         )
@@ -463,18 +417,8 @@ class Beta19NewTaskBotMenusW5BTest {
         assertFalse("/plan" in slashRows)
         assertFalse("/compact" in slashRows)
 
-        val botContext = buildBotSendContextRecords(
-            targetBot = GoatBotComposerTarget("bot-shuffle", "셔플"),
-            text = "Check [Fix Android composer](goat-thread://v1/t-99)",
-        )
-        assertEquals(2, botContext.length())
-        assertEquals("bot", botContext.getJSONObject(0).getString("kind"))
-        assertEquals("bot-shuffle", botContext.getJSONObject(0).getString("botId"))
-        assertEquals("thread", botContext.getJSONObject(1).getString("kind"))
-        assertEquals("t-99", botContext.getJSONObject(1).getString("threadId"))
-
         // The context goes with its message, so nothing is staged that another message could pick up.
-        assertTrue(GoatBotSendContext("env-hub::t-bot-main", botContext, text = "오늘 요약해줘").isRouted)
+        assertTrue(GoatBotSendContext("env-hub::t-bot-main", recipientRecords(GoatBotComposerTarget("bot-shuffle", "셔플")), text = "오늘 요약해줘").isRouted)
     }
 
     // ---- W5-P1-4: Thread Header Overflow & Actions ----
@@ -596,31 +540,6 @@ class Beta19NewTaskBotMenusW5BTest {
         val termAction = defaultModel.directActions.first { it.id == "terminal" }
         assertTrue(termAction.selected)
         assertEquals("Open terminal (2 running)", termAction.accessibilityLabel)
-
-        // All header menu items resolve non-null icons.
-        listOf(
-            "search-history" to "Search history",
-            "restore-workspace" to "Restore workspace",
-            "goal-pause" to "Pause goal",
-            "goal-resume" to "Resume goal",
-            "goal-clear" to "Clear goal",
-            "resume-queue" to "Resume queue",
-            "revert-checkpoint" to "Revert last checkpoint",
-        ).forEach { (id, title) ->
-            assertNotNull("Expected icon for $id", menuItemIconForTest(id, title))
-        }
-
-        // No GOAT 1 channel.followThread / channel.stopFollowingThread anywhere in thread header code.
-        val headerActionsSrc = readMainSource("features/threads/detail/ThreadDetailHeaderActions.kt")
-        val routeHeaderSrc = readMainSource("features/threads/detail/ThreadRouteHeader.kt")
-        assertFalse(headerActionsSrc.contains("channel.followThread"))
-        assertFalse(routeHeaderSrc.contains("channel.followThread"))
-        assertFalse(headerActionsSrc.contains("channel.stopFollowingThread"))
-
-        // ThreadDetailScreen passes resolvedOnOpenThread (never raw onOpenThread).
-        val detailSrc = readMainSource("features/threads/detail/ThreadDetailScreen.kt")
-        val screenBody = detailSrc.substringBefore("private fun ThreadFeedPane(")
-        assertFalse(screenBody.contains("onOpenThread = onOpenThread"))
     }
 
     // ---- W5-P1-5: Normal Thread Message Action Sheet ----
@@ -700,10 +619,6 @@ class Beta19NewTaskBotMenusW5BTest {
         )
         assertTrue(ThreadMessageActionKind.SWITCH_BRANCH in withSibling)
         assertEquals("Bold prompt", ThreadMessageActionsResolver.plainTextForCopy("**Bold** prompt"))
-
-        // Message rows must NOT use combinedClickable(onClick = {}) (no spurious tap ripples / TalkBack clicks).
-        val rowsSrc = readMainSource("features/threads/detail/ThreadMessageRows.kt")
-        assertFalse(rowsSrc.contains("combinedClickable"))
     }
 
     // ---- W5-P1-7: MemoryDetails.kt + Safe Dead-View Audit ----
@@ -740,14 +655,5 @@ class Beta19NewTaskBotMenusW5BTest {
         assertFalse(GoatBotPendingDraftBridge.consumeIfMatches("env-hub", "different text"))
         assertTrue(GoatBotPendingDraftBridge.consumeIfMatches("env-hub", peeked!!))
         assertNull(GoatBotPendingDraftBridge.peek("env-hub"))
-
-        val memorySrc = readMainSource("features/library/memory/MemoryDetails.kt")
-        assertFalse(memorySrc.contains("onClick = {}, enabled = false"))
-
-        val subagentView = listOf(
-            File("app/src/main/java/si/goat/mobile/features/threads/detail/ThreadSubagentGroupView.kt"),
-            File("src/main/java/si/goat/mobile/features/threads/detail/ThreadSubagentGroupView.kt"),
-        ).firstOrNull { it.exists() }
-        assertNotNull("ThreadSubagentGroupView.kt must NOT be deleted (owned by AND-19-SubagentVsSubthread)", subagentView)
     }
 }

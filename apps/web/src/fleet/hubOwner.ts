@@ -7,7 +7,6 @@ import { readyPoolOwner, type HostStatus } from "../host/hostStatus.ts";
 
 export type HubOwner =
   | { readonly phase: "ready"; readonly nodeId: string }
-  /** Being set up or moved. */
   | { readonly phase: "preparing" }
   /** The host cannot confirm it: no answer from there, a leader still missing, a link that is down. */
   | { readonly phase: "unavailable" }

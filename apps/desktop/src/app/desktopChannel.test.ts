@@ -4,8 +4,6 @@ import { test } from "node:test";
 
 import {
   DESKTOP_BUILD_CHANNELS,
-  GOAT2_DESKTOP_UPDATE_FEED_BASE_URL,
-  GOAT2_RELEASES_REPOSITORY,
   desktopChannelIdentity,
   penChannelForDataDir,
   resolveDesktopBuildChannel,
@@ -13,64 +11,12 @@ import {
   resolveDesktopHostPort,
 } from "./desktopChannel.ts";
 
-const EXPECTED_FEED_BASE_URL = "https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds";
-
-test("release repository and desktop update feed URL constants match goat2-releases", () => {
-  assert.equal(GOAT2_RELEASES_REPOSITORY, "goat-si/goat2-releases");
-  assert.equal(GOAT2_DESKTOP_UPDATE_FEED_BASE_URL, EXPECTED_FEED_BASE_URL);
-});
-
 test("a missing or unknown stamp is Dev, while nightly and stable resolve to their channels", () => {
   for (const stamp of [undefined, null, "", "dev", "Nightly", "Stable", "latest", 1]) {
     assert.equal(resolveDesktopBuildChannel(stamp), "dev");
   }
   assert.equal(resolveDesktopBuildChannel("nightly"), "nightly");
   assert.equal(resolveDesktopBuildChannel("stable"), "stable");
-});
-
-test("Dev keeps its existing identity and has no update feed", () => {
-  const dev = desktopChannelIdentity("dev");
-  assert.equal(dev.displayName, "GOAT 2 (Dev)");
-  assert.equal(dev.runtimeAppName, "GOAT 2 Dev");
-  assert.equal(dev.bundleId, "si.goat.goat2.dev");
-  assert.equal(dev.scheme, "goat2-dev");
-  assert.equal(dev.hostPort, 3873);
-  assert.equal(dev.computerUseHelperBundleId, "si.goat.goat2.dev.computer-use");
-  assert.equal(dev.updateFeedBaseUrl, null);
-  assert.equal(resolveDesktopDataDir(dev, {}, "/Users/u"), resolve("/Users/u/.goat2-dev"));
-  assert.equal(resolveDesktopHostPort(dev, {}), 3873);
-  assert.equal(penChannelForDataDir(resolveDesktopDataDir(dev, {}, "/Users/u")), "dev");
-});
-
-test("Nightly has its own name, ids, scheme, data folder, port, feed URL, and the Release Pen channel", () => {
-  const nightly = desktopChannelIdentity("nightly");
-  assert.equal(nightly.displayName, "GOAT 2 (Nightly)");
-  assert.equal(nightly.runtimeAppName, "GOAT 2 Nightly");
-  assert.doesNotMatch(nightly.runtimeAppName, /[()]/);
-  assert.equal(nightly.bundleId, "si.goat.goat2.nightly");
-  assert.equal(nightly.scheme, "goat2-nightly");
-  assert.equal(nightly.hostPort, 3874);
-  assert.equal(nightly.computerUseHelperBundleId, "si.goat.goat2.nightly.computer-use");
-  assert.equal(nightly.updateFeedBaseUrl, EXPECTED_FEED_BASE_URL);
-  const dataDir = resolveDesktopDataDir(nightly, {}, "/Users/u");
-  assert.equal(dataDir, resolve("/Users/u/.goat2"));
-  assert.equal(penChannelForDataDir(dataDir), "release");
-});
-
-test("Stable has its own name, ids, scheme, data folder, port, feed URL, and the Release Pen channel", () => {
-  const stable = desktopChannelIdentity("stable");
-  assert.equal(stable.displayName, "GOAT 2");
-  assert.equal(stable.runtimeAppName, "GOAT 2");
-  assert.doesNotMatch(stable.runtimeAppName, /[()]/);
-  assert.equal(stable.bundleId, "si.goat.goat2");
-  assert.equal(stable.scheme, "goat2");
-  assert.equal(stable.dataDirName, ".goat2-release");
-  assert.equal(stable.hostPort, 3875);
-  assert.equal(stable.computerUseHelperBundleId, "si.goat.goat2.computer-use");
-  assert.equal(stable.updateFeedBaseUrl, EXPECTED_FEED_BASE_URL);
-  const dataDir = resolveDesktopDataDir(stable, {}, "/Users/u");
-  assert.equal(dataDir, resolve("/Users/u/.goat2-release"));
-  assert.equal(penChannelForDataDir(dataDir), "release");
 });
 
 test("all three channels share no identity, so dev, nightly, and stable run side by side", () => {

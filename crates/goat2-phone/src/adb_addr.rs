@@ -1,21 +1,15 @@
-//! Loopback ADB server address resolution for the `agent-iphone` sidecar (#5820).
-//!
-//! `adb` CLI commands (`goat2-host-device`) honor `ADB_SERVER_SOCKET` and
-//! `ANDROID_ADB_SERVER_PORT`, whereas `agent-iphone serve` connects to `127.0.0.1:5037` unless
-//! `--adb-addr <host:port>` is passed explicitly. Resolving the loopback endpoint here keeps
-//! `device.list` / `device.open` and `screen.phone()` pointed at the exact same ADB server.
+//! Pass the CLI's loopback ADB address via `--adb-addr` so `device.list`, `device.open` and
+//! `screen.phone()` use the same server. Otherwise the sidecar uses `127.0.0.1:5037` (#5820).
 
 use std::ffi::OsString;
 use std::net::IpAddr;
 
-/// Resolves a configured non-default loopback ADB server address from the process environment,
-/// returning `None` when neither `ADB_SERVER_SOCKET` nor `ANDROID_ADB_SERVER_PORT` is set (so
-/// `agent-iphone` uses its default `127.0.0.1:5037`) or when a value is invalid or non-loopback.
+/// Read `ADB_SERVER_SOCKET` or `ANDROID_ADB_SERVER_PORT`. Missing, invalid or non-loopback settings
+/// return `None`, leaving the sidecar default.
 pub fn resolve_adb_server_addr() -> Option<String> {
     resolve_adb_server_addr_from(|key| std::env::var_os(key))
 }
 
-/// Pure testable variant of [`resolve_adb_server_addr`].
 pub fn resolve_adb_server_addr_from<F>(get: F) -> Option<String>
 where
     F: Fn(&str) -> Option<OsString>,
@@ -24,8 +18,7 @@ where
         && let Some(text) = raw_socket.to_str()
         && !text.trim().is_empty()
     {
-        // ADB_SERVER_SOCKET takes strict precedence over ANDROID_ADB_SERVER_PORT; an invalid or
-        // non-loopback socket value fails closed instead of falling through to the port variable.
+        // An invalid or remote socket must never fall through to the port override.
         parse_loopback_adb_server_socket(text)
     } else if let Some(raw_port) = get("ANDROID_ADB_SERVER_PORT")
         && let Some(text) = raw_port.to_str()
@@ -47,8 +40,7 @@ fn parse_nonzero_port(raw: &str) -> Option<u16> {
     (port != 0).then_some(port)
 }
 
-/// Parses `ADB_SERVER_SOCKET` values of the form `tcp:<host>:<port>` or `tcp::<port>`,
-/// accepting only loopback hosts so the sidecar is never redirected to a remote host.
+/// Accept only loopback `tcp:<host>:<port>` or `tcp::<port>`.
 fn parse_loopback_adb_server_socket(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let rest = trimmed

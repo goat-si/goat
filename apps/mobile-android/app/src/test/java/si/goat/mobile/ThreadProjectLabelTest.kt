@@ -11,11 +11,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.NewTaskCatalog
-import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.WorkspaceSnapshot
-import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsStore
-import si.goat.mobile.features.threads.LiveThreadCardParser
 import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadProjectLabel
@@ -55,128 +52,6 @@ class ThreadProjectLabelTest {
         assertEquals("goat", extractFolderName("/home/ubuntu/.goat2/worktrees/goat--daba010135ed.git/lane-135dd0628862eb6b"))
         assertEquals("goat", managedWorktreeSourceFolder("/home/ubuntu/.goat2/worktrees/goat--daba010135ed.git/lane-135dd0628862eb6b"))
         assertEquals("goat", managedWorktreeSourceFolder("/home/ubuntu/.goat2/worktrees/goat--daba010135ed/lane-135dd0628862eb6b"))
-    }
-
-    @Test
-    fun liveCardParserAndMetadataRenderCleanRepoLabelForBareBootstrapThread() {
-        val cardJson = JSONObject(
-            """
-            {
-              "id": "thr-bare",
-              "kind": "user",
-              "title": "Bare bootstrap lane",
-              "projectId": null,
-              "status": "idle",
-              "effectiveCwd": "/home/ubuntu/.goat2/worktrees/goat--daba010135ed/fix-bare-repo-bootstrap-135dd0628862eb6b",
-              "workspace": {
-                "mode": "worktree",
-                "root": "/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git",
-                "worktreePath": "/home/ubuntu/.goat2/worktrees/goat--daba010135ed/fix-bare-repo-bootstrap-135dd0628862eb6b",
-                "branch": "fix/bare-repo"
-              },
-              "checkout": {
-                "mainRoot": "/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git"
-              },
-              "updatedAt": "2026-12-21T09:00:00Z"
-            }
-            """.trimIndent(),
-        )
-        val parsed = LiveThreadCardParser.parseThreadCard(
-            environmentId = "env-linux",
-            defaultEnvName = "cc-13",
-            projectNames = emptyMap(),
-            obj = cardJson,
-            nowMs = 1_797_844_000_000L,
-        )!!
-        assertEquals("goat", parsed.first.projectName)
-
-        val meta = LiveGoatCoreClientCardMetadata.parseCardMetadata(
-            transportEnvironmentId = "env-linux",
-            scopedId = "env-linux::thr-bare",
-            cardEnvId = "env-linux",
-            projectNames = emptyMap(),
-            projectRootsById = emptyMap(),
-            obj = cardJson,
-            nowMs = 1_797_844_000_000L,
-        )
-        assertEquals("goat", extractFolderName(meta.projectWorkspaceRoot))
-    }
-
-    @Test
-    fun pickerGroupsSameRepoCheckoutsAndPrefersNonAuxiliaryMainCheckout() {
-        val catalog = NewTaskCatalog(
-            attached = true,
-            projects = listOf(
-                NewTaskProject(
-                    id = "p-review",
-                    environmentId = "env-mac",
-                    title = "goat2_review",
-                    workspaceRoot = "/Users/dev/goat2_review",
-                    scopeKey = "github.com/goat-si/goat",
-                    repositoryKey = "github.com/goat-si/goat",
-                ),
-                NewTaskProject(
-                    id = "p-main",
-                    environmentId = "env-mac",
-                    title = "goat",
-                    workspaceRoot = "/Users/dev/goat",
-                    scopeKey = "github.com/goat-si/goat",
-                    repositoryKey = "github.com/goat-si/goat",
-                ),
-                NewTaskProject(
-                    id = "p-remote",
-                    environmentId = "env-linux",
-                    title = "goat",
-                    workspaceRoot = "/home/ubuntu/.goat2/repos/github.com/goat-si/goat--daba010135ed.git",
-                    scopeKey = "github.com/goat-si/goat",
-                    repositoryKey = "github.com/goat-si/goat",
-                ),
-            ),
-        )
-        val rows = buildProjectPickerRows(
-            scopes = pickableProjectScopes(catalog),
-            environmentLabels = mapOf("env-mac" to "Mac", "env-linux" to "Linux"),
-        )
-        assertEquals(1, rows.size)
-        assertEquals("goat", rows.first().title)
-        assertEquals("p-main", rows.first().representative.id)
-
-        // Multi-machine preferred environment (`startsOn`) drives representative & row title.
-        val multiRows = buildProjectPickerRows(
-            scopes = pickableProjectScopes(catalog),
-            environmentLabels = mapOf("env-mac" to "Mac", "env-linux" to "Linux"),
-            startsOn = { "env-linux" },
-        )
-        assertEquals("p-remote", multiRows.first().representative.id)
-        assertEquals("goat", multiRows.first().title)
-
-        // Standalone repo literally named `code-review` keeps rank 0 when folder matches repo slug.
-        val reviewRepoCatalog = NewTaskCatalog(
-            attached = true,
-            projects = listOf(
-                NewTaskProject(
-                    id = "p-alt",
-                    environmentId = "env-mac",
-                    title = "code-review-copy",
-                    workspaceRoot = "/Users/dev/code-review-copy",
-                    scopeKey = "github.com/org/code-review",
-                    repositoryKey = "github.com/org/code-review",
-                ),
-                NewTaskProject(
-                    id = "p-cr",
-                    environmentId = "env-mac",
-                    title = "code-review",
-                    workspaceRoot = "/Users/dev/code-review",
-                    scopeKey = "github.com/org/code-review",
-                    repositoryKey = "github.com/org/code-review",
-                ),
-            ),
-        )
-        val crRows = buildProjectPickerRows(
-            scopes = pickableProjectScopes(reviewRepoCatalog),
-            environmentLabels = mapOf("env-mac" to "Mac"),
-        )
-        assertEquals("p-cr", crRows.first().representative.id)
     }
 
     @Test

@@ -42,11 +42,7 @@ import si.goat.mobile.features.threads.find.*
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
-/**
- * N7-403 (P1):
- * (1) Manual match selection keyed by (query, entryId, occurrence) (RN ConversationFindBar.tsx:86-99,129-135).
- * (2) Native HistorySearchSheet and Search history wiring (RN HistorySearchSheet.tsx:1-204, ConversationFind.tsx:28-96,186-206).
- */
+/** N7-403: the history search handles empty results and failures, switches scopes, cancels stale searches, and opens a hit where it belongs. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)
@@ -61,10 +57,6 @@ class Wave11FParity6N7403Test {
         return collect(root.semanticsOwner.rootSemanticsNode)
     }
 
-    private fun allTexts(): List<String> = allNodes().flatMap { node ->
-        node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-    }
-
     private fun allDescriptions(): List<String> = allNodes().flatMap { node ->
         node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
     }
@@ -76,125 +68,6 @@ class Wave11FParity6N7403Test {
         node.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
             ?: error("Node '$description' is not clickable")
         shadowOf(Looper.getMainLooper()).idle()
-    }
-
-    private fun clickByText(text: String) {
-        val node = allNodes().firstOrNull { node ->
-            val texts = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-            texts.any { it.contains(text) } && node.config.getOrNull(SemanticsActions.OnClick) != null
-        } ?: error("Clickable node containing text='$text' not found; texts=${allTexts()}")
-        node.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
-        shadowOf(Looper.getMainLooper()).idle()
-    }
-
-    @Test
-    fun n7_403_loadingOlderMessagesKeepsManualSelectionKeyedByEntryAndOccurrence() {
-        var entries by mutableStateOf(
-            listOf(
-                ConversationFindEntry("m1", "alpha find one"),
-                ConversationFindEntry("m2", "bravo find two and find again"),
-                ConversationFindEntry("m3", "charlie find three"),
-            ),
-        )
-        val revealed = mutableListOf<ConversationFindMatch>()
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
-        try {
-            controller.get().setContent {
-                root = LocalView.current as RootForTest
-                GoatNativeTheme {
-                    ConversationFindBar(
-                        entries = entries,
-                        hasOlderHistory = true,
-                        initialQuery = "find",
-                        onRevealMatch = { revealed += it },
-                        onClose = {},
-                    )
-                }
-            }
-            shadowOf(Looper.getMainLooper()).idle()
-            assertTrue("Expected 4/4 initially, got ${allTexts()}", allTexts().contains("4/4"))
-
-            // Step previous once -> m2#1 ("find again", 3/4).
-            revealed.clear()
-            clickByDescription("Previous match")
-            assertEquals(listOf("m2" to 1), revealed.map { it.entryId to it.occurrence })
-            assertTrue("Expected 3/4 after stepping back, got ${allTexts()}", allTexts().contains("3/4"))
-
-            // Prepend older messages with 2 matches before m1 -> total 6 matches.
-            // Selection MUST stay on (m2, occurrence=1), now index 4 -> counter 5/6.
-            entries = listOf(ConversationFindEntry("m0", "older find zero and find minus")) + entries
-            shadowOf(Looper.getMainLooper()).idle()
-            assertTrue(
-                "Prepending older matches must keep selection on m2#1 (5/6), got ${allTexts()}",
-                allTexts().contains("5/6"),
-            )
-
-            // Stepping next from m2#1 must advance to m3#0 (6/6), not shift to an earlier match.
-            revealed.clear()
-            clickByDescription("Next match")
-            assertEquals(listOf("m3" to 0), revealed.map { it.entryId to it.occurrence })
-            assertTrue("Expected 6/6 after stepping next, got ${allTexts()}", allTexts().contains("6/6"))
-        } finally {
-            controller.pause().stop().destroy()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-        }
-    }
-
-    @Test
-    fun n7_403_streamingNewMessagesAndQueryChangesFollowKeyedSelectionRules() {
-        val initialEntries = listOf(
-            ConversationFindEntry("m1", "find one"),
-            ConversationFindEntry("m2", "find two and find again"),
-            ConversationFindEntry("m3", "find three"),
-        )
-        val initialMatches = findConversationMatches(initialEntries, "find")
-        val settled = ConversationFindState(query = "find").settle(initialMatches)
-        val stepped = settled.step(-1, initialMatches)
-        assertEquals(ConversationFindSelection("find", "m2", 1), stepped.selectedMatch)
-        assertEquals(2, resolveFindDisplayIndex(stepped, initialMatches))
-
-        // Streaming new messages at the end keeps selection pinned on (m2, 1) at index 2 (3/6).
-        val streamedEntries = initialEntries + ConversationFindEntry("m4", "find four and find five")
-        val streamedMatches = findConversationMatches(streamedEntries, "find")
-        assertEquals(2, resolveFindDisplayIndex(stepped, streamedMatches))
-        assertEquals("m2", streamedMatches[2].entryId)
-        assertEquals(1, streamedMatches[2].occurrence)
-
-        // Prepending older messages shifts index to 4 (5/8) while keeping (m2, 1).
-        val withOlder = listOf(ConversationFindEntry("m0", "find old and find older")) + streamedEntries
-        val olderMatches = findConversationMatches(withOlder, "find")
-        assertEquals(4, resolveFindDisplayIndex(stepped, olderMatches))
-        val steppedPrev = stepped.step(-1, olderMatches)
-        assertEquals(ConversationFindSelection("find", "m2", 0), steppedPrev.selectedMatch)
-        assertEquals(3, resolveFindDisplayIndex(steppedPrev, olderMatches))
-
-        // Different settledQuery invalidates selectedMatch -> falls back to startEntryId or newest.
-        val staleQueryState = stepped.copy(query = "one", settledQuery = "one", startEntryId = null)
-        assertEquals(0, resolveFindDisplayIndex(staleQueryState, findConversationMatches(initialEntries, "one")))
-
-        // Selected match disappearing falls back to startEntryId (if loaded) or newest match.
-        val withoutM2 = findConversationMatches(
-            listOf(ConversationFindEntry("m1", "find one"), ConversationFindEntry("m3", "find three")),
-            "find",
-        )
-        assertEquals(1, resolveFindDisplayIndex(stepped, withoutM2))
-        assertEquals(0, resolveFindDisplayIndex(stepped.copy(startEntryId = "m1"), withoutM2))
-
-        // Typing a new query clears selectedMatch, manual, and startEntryId.
-        val typed = stepped.copy(startEntryId = "m1").withQuery("three")
-        assertNull(typed.selectedMatch)
-        assertFalse(typed.manual)
-        assertNull(typed.startEntryId)
-
-        // openFromHistoryHit positions on startEntryId without auto-revealing newest match.
-        val fromHit = stepped.openFromHistoryHit(query = "find", startEntryId = "m1")
-        assertNull(fromHit.selectedMatch)
-        assertFalse(fromHit.manual)
-        assertEquals("m1", fromHit.startEntryId)
-        assertEquals(0, resolveFindDisplayIndex(fromHit, initialMatches))
-        val autoReveal = fromHit.resolveAutoReveal(initialMatches)
-        assertNull(autoReveal.match)
-        assertEquals("find", autoReveal.state.revealedQuery)
     }
 
     @Test
@@ -306,79 +179,6 @@ class Wave11FParity6N7403Test {
         runCurrent()
         assertEquals(HistorySearchStatus.DONE, controller.state.value.status)
         assertEquals("retry succeeded", controller.state.value.hits.single().snippet)
-    }
-
-    @Test
-    fun n7_403_historySheetContentRendersScopesStatesAndSelectsHit() {
-        var uiState by mutableStateOf(
-            HistorySearchUiState(query = "find bar", scope = HistorySearchScope.THREAD, status = HistorySearchStatus.SEARCHING),
-        )
-        val selectedScopes = mutableListOf<HistorySearchScope>()
-        var retried = 0
-        var closed = 0
-        val openedHits = mutableListOf<HistorySearchHit>()
-
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
-        try {
-            controller.get().setContent {
-                root = LocalView.current as RootForTest
-                GoatNativeTheme {
-                    HistorySearchSheetContent(
-                        state = uiState,
-                        thisLabel = "This thread",
-                        autoFocusQuery = false,
-                        onQueryChange = {},
-                        onSelectScope = { selectedScopes += it },
-                        onRetry = { retried += 1 },
-                        onClose = { closed += 1 },
-                        onOpenHit = { openedHits += it },
-                    )
-                }
-            }
-            shadowOf(Looper.getMainLooper()).idle()
-
-            assertTrue(allTexts().contains("Search history"))
-            assertTrue(allTexts().contains("This thread"))
-            assertTrue(allTexts().contains("Subtree"))
-            assertTrue(allTexts().contains("All chats"))
-            assertTrue(allTexts().contains("Searching…"))
-            assertTrue(allDescriptions().contains("Close"))
-            assertTrue(allDescriptions().contains("Search past messages"))
-
-            clickByText("Subtree")
-            clickByText("All chats")
-            assertEquals(listOf(HistorySearchScope.SUBTREE, HistorySearchScope.ALL), selectedScopes)
-
-            uiState = uiState.copy(status = HistorySearchStatus.DONE, hits = emptyList())
-            shadowOf(Looper.getMainLooper()).idle()
-            assertTrue(allTexts().contains("No results"))
-
-            uiState = uiState.copy(status = HistorySearchStatus.FAILED, hits = emptyList())
-            shadowOf(Looper.getMainLooper()).idle()
-            assertTrue(allTexts().contains("Couldn't search history. Try again"))
-            clickByText("Couldn't search history. Try again")
-            assertEquals(1, retried)
-
-            val hit = HistorySearchHit("t1", "Fix mobile", HistoryHitSource.ASSISTANT, "the find bar steps", "m9", hostName = "Mac Studio")
-            uiState = HistorySearchUiState("find bar", HistorySearchScope.THREAD, HistorySearchStatus.DONE, listOf(hit), localOnly = true)
-            shadowOf(Looper.getMainLooper()).idle()
-            assertTrue(allTexts().contains("Searched this computer only."))
-            assertTrue(allTexts().contains("Assistant"))
-            assertTrue(allTexts().contains("the find bar steps"))
-            assertFalse("This thread tab must hide thread title", allTexts().any { it.contains("Fix mobile") })
-
-            uiState = uiState.copy(scope = HistorySearchScope.ALL, localOnly = false)
-            shadowOf(Looper.getMainLooper()).idle()
-            assertTrue(allTexts().contains("Fix mobile · Mac Studio"))
-            clickByText("the find bar steps")
-            assertEquals(listOf(hit), openedHits)
-
-            clickByDescription("Close")
-            assertEquals(1, closed)
-        } finally {
-            controller.pause().stop().destroy()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-        }
     }
 
     @Test

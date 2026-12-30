@@ -14,13 +14,10 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 
 use super::WorkerKey;
 
-/// Maximum single JSON reply line accepted from a speech worker (1 MiB).
 const MAX_REPLY_BYTES: u64 = 1024 * 1024;
-/// Short reap window after an escalated kill.
 const POST_KILL_REAP_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Every live speech worker process (checked out or idling in the warm pool), reachable without
-/// holding any async session lock so shutdown can terminate every worker immediately.
+/// Track idle and active workers so shutdown can kill both without async session locks.
 #[derive(Default)]
 pub(crate) struct WorkerProcessRegistry {
     next: AtomicU64,
@@ -32,14 +29,12 @@ pub(crate) struct WorkerProc {
     /// The worker's pid, which leads its Unix process group; Windows closes the job instead.
     #[cfg(unix)]
     pid: Option<u32>,
-    /// Records the worker's process group in `host.json` while it lives so a SIGKILLed host's
-    /// worker is still cleaned up on recovery.
+    /// Register in `host.json` for process group cleanup after a host crash.
     _group: Option<goat2_engine_api::owned_groups::OwnedGroup>,
 }
 
 impl WorkerProc {
-    /// Ends the worker and everything it started: the Windows job, or the Unix process group.
-    /// Must only be called while the leader child is still unreaped so the PGID cannot be reused.
+    /// Kill the job or process group before reaping its leader to prevent PGID reuse.
     fn kill(&self) {
         self.tree.close();
         #[cfg(unix)]
@@ -77,9 +72,7 @@ impl WorkerProcessRegistry {
     }
 }
 
-/// A worker's entry in [`WorkerProcessRegistry`]. Placed as the first field of [`WarmWorker`] so
-/// it drops before [`Child`]: the process group is ended while its leader is still unreaped, then
-/// `Child` drops with `kill_on_drop(true)`.
+/// First in [`WarmWorker`] so the group dies before [`Child`] can reap its leader on drop.
 pub(crate) struct WorkerRegistration {
     procs: Arc<WorkerProcessRegistry>,
     id: u64,
@@ -112,12 +105,10 @@ impl Drop for WorkerRegistration {
     }
 }
 
-/// Error kind from a single JSON-line request to a [`WarmWorker`].
 #[derive(Debug)]
 pub(crate) enum WorkerRequestError {
     /// Stdin write or stdout read failed or reached premature EOF (worker died/crashed).
     Transport(&'static str),
-    /// Worker did not answer before the request timeout.
     Timeout,
     /// Worker returned malformed JSON, mismatched request id, or `ok: false`.
     Protocol(&'static str),
@@ -147,8 +138,7 @@ pub(super) enum UnixPeekState {
     Error,
 }
 
-/// Peeks on Unix whether `pid` has exited WITHOUT reaping it (`WNOWAIT`), retrying `EINTR` so the
-/// leader stays pinned in the kernel until its process group is terminated.
+/// Retry EINTR and inspect with WNOWAIT to pin the leader until group termination.
 #[cfg(unix)]
 pub(super) fn peek_exited_without_reap(pid: u32) -> UnixPeekState {
     let id = libc::id_t::from(pid);
@@ -178,7 +168,6 @@ pub(super) fn peek_exited_without_reap(pid: u32) -> UnixPeekState {
     }
 }
 
-/// A live speech worker child process with a loaded model, ready to serve dictation turns.
 pub(crate) struct WarmWorker {
     /// MUST stay first so `Drop` ends the process group before `child` drops/reaps.
     registration: WorkerRegistration,
@@ -213,8 +202,7 @@ impl WarmWorker {
         goat2_engine_api::process::scrub_host_runtime_env(&mut command);
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
-        // Own process group on Unix (job object on Windows via ProcessTree): ending the worker ends
-        // any native subprocesses it started too.
+        // Isolate descendants in a Unix process group or Windows job for teardown.
         #[cfg(unix)]
         command.process_group(0);
         let (mut child, tree) =
@@ -277,11 +265,8 @@ impl WarmWorker {
         Ok(worker)
     }
 
-    /// Returns `true` if the child process has not exited yet.
-    ///
-    /// On Unix, inspects exit state without reaping (`waitid(..., WNOWAIT)`) under `procs.live` so
-    /// a crashed or indeterminate leader stays pinned while its process group (`killpg`) is
-    /// terminated before reaping. Never falls through to bare `try_wait()` on Unix.
+    /// On Unix check with WNOWAIT under `procs.live`, never `try_wait()`. Kill the group before
+    /// reaping an exited or indeterminate leader while its PGID is pinned.
     pub(crate) fn is_alive(&mut self) -> bool {
         #[cfg(unix)]
         {
@@ -329,8 +314,7 @@ impl WarmWorker {
         match state {
             UnixPeekState::Alive => true,
             UnixPeekState::ExitedUnreaped | UnixPeekState::Error => {
-                // Leader is still pinned unreaped: kill its entire Unix process group before
-                // reaping so zero descendants can survive and no recycled PGID can be signaled.
+                // Kill descendants before reaping to avoid signalling a recycled PGID.
                 if !self.registration.reaped {
                     self.registration.reaped = true;
                     if let Some(proc) = live.remove(&self.registration.id) {
@@ -420,9 +404,7 @@ impl WarmWorker {
         .map_err(|_| WorkerRequestError::Timeout)?
     }
 
-    /// Closes stdin so the worker frees its model and closes stdout, then terminates the owned
-    /// process group / Windows job while the leader is still unreaped (ending any Unix descendants
-    /// without any PGID-reuse race), and finally reaps the leader child.
+    /// Close stdin for graceful shutdown, then kill the group or job before reaping its leader.
     pub(crate) async fn graceful_shutdown(mut self, timeout: Duration) {
         drop(self.stdin.take());
         let mut drain = [0u8; 64];
@@ -435,8 +417,7 @@ impl WarmWorker {
             }
         })
         .await;
-        // Leader has NOT been reaped yet so its PID/PGID is still pinned by the OS: remove from
-        // `procs.live` and kill its process group / Windows job before reaping.
+        // Unregister and kill before reaping while the OS still pins the PGID.
         self.registration.kill_now();
         let _ = self.child.start_kill();
         let _ = tokio::time::timeout(POST_KILL_REAP_TIMEOUT, self.child.wait()).await;

@@ -10,7 +10,6 @@ import type { OrchestrationV2ProjectedTurnItem, OrchestrationV2TurnItem, RunId }
 import type { TimelineEntry, WorkLogEntry } from "../../session-logic";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
-/** A thread a turn started or messaged, shown as a card at the end of that turn. */
 export interface TurnThreadTarget {
   readonly threadId: string;
   readonly title: string | null;
@@ -21,15 +20,10 @@ export interface TurnThreadTarget {
   readonly nodeId: string | null;
   /** What the turn last sent the thread, when the log holds it. */
   readonly sentText?: string;
-  /** The host's preview of that same message. */
   readonly messagePreview?: string;
-  /** The bot the host's result says the thread belongs to. */
   readonly bot?: { readonly botId: string; readonly name: string };
-  /**
-   * Set while nothing the timeline holds says which machine the thread runs on: the call that started or messaged it,
-   * whose kept output does (get_turn_item; the log keeps only its thread ids). A
-   * thread_created item names no machine either, a remote launch's included (remote_dispatch.rs).
-   */
+  /** Even remote thread_created events omit the machine.
+   * Use get_turn_item on the launch or send call when the log has only thread IDs. */
   readonly result?: OrchestrationV2ProjectedTurnItem;
 }
 
@@ -55,7 +49,6 @@ export function turnThreadTargetsEqual(
   );
 }
 
-/** A turn item as the shared thread card rules read it. */
 export function turnThreadItemInput(item: OrchestrationV2TurnItem, runId: string | null, itemId: string): TurnThreadItemInput {
   const base = { runId, itemId, itemType: item.type, status: item.status };
   if (item.type === "thread_created") return { ...base, targetThreadId: item.targetThreadId, title: item.title };
@@ -108,11 +101,7 @@ function targetsByRunOf(timelineEntries: ReadonlyArray<TimelineEntry>): Readonly
   return byRun;
 }
 
-/**
- * Collects the threads each run started or messaged into one card row after its closing
- * answer. The created-thread events themselves leave the timeline once a closing answer holds
- * them, or when their turn is folded away.
- */
+/** Remove creation events once the closing answer shows their cards or the turn folds away. */
 export function attachTurnThreadCards(
   rows: MessagesTimelineRow[],
   timelineEntries: ReadonlyArray<TimelineEntry>,

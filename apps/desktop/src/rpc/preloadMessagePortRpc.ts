@@ -1,7 +1,4 @@
-// Preload-side point-to-point MessagePort RPC client (PRD Part 5):
-// - Zero static Electron import so it bundles cleanly into preload.cjs and unit tests in Node.
-// - Lazily initiates the pull handshake on first call() or subscribe() and re-acquires after port close.
-// - Never exposes the raw MessagePort object to the renderer; returns a frozen { call, subscribe, isConnected } bridge.
+// Keep the raw port private so only the frozen bridge is available to renderer code.
 import {
   DEFAULT_RPC_TIMEOUT_MS,
   isRpcEventMessage,

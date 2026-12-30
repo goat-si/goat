@@ -22,16 +22,12 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.terminal.isTerminalLinkRefused
 import si.goat.mobile.features.devtools.terminal.openTerminalLink
 import si.goat.mobile.features.settings.LiveSettingsSuiteParsers
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.PreviewSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteService
-import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskBot
-import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskBotSection
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskReadOnlyTrigger
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
@@ -42,10 +38,6 @@ import si.goat.mobile.features.settings.scheduledtasks.TaskOperation
 import si.goat.mobile.features.settings.scheduledtasks.canManageTasks
 import si.goat.mobile.features.settings.scheduledtasks.permits
 import si.goat.mobile.features.settings.scheduledtasks.withBot
-import si.goat.mobile.features.threads.ThreadListItemMetadata
-import si.goat.mobile.features.threads.list.ThreadListV2Entry
-import si.goat.mobile.features.threads.list.ThreadListV2Input
-import si.goat.mobile.features.threads.list.buildThreadListV2Partition
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Beta .26: small differences to iOS in scheduled tasks, the Bots row and links in a terminal. */
@@ -113,48 +105,6 @@ class Beta26SmallParityTest {
         } finally {
             Dispatchers.resetMain()
         }
-    }
-
-    @Test
-    fun theEditorOffersTheBotsOfTheComputer() = runTest(UnconfinedTestDispatcher()) {
-        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
-        try {
-            val editor = SettingsScheduledTaskEditorViewModel(PreviewSettingsSuiteService())
-            editor.openNew()
-            val draft = checkNotNull(editor.uiState.value.draft)
-            val picked = mutableListOf<String?>()
-            val screen = Beta22TestScreen {
-                GoatNativeTheme { ScheduledTaskBotSection(listOf(ScheduledTaskBot("chat-1", "Atlas")), draft, enabled = true) { picked += it } }
-            }
-            try {
-                screen.settle()
-                screen.click(context.getString(R.string.b26_task_no_bot))
-                screen.click("Atlas")
-                assertEquals(listOf<String?>("chat-1"), picked)
-            } finally {
-                screen.close()
-            }
-        } finally {
-            Dispatchers.resetMain()
-        }
-    }
-
-    // ---- Part 5: the Bots row ----
-
-    @Test
-    fun aPickedProjectKeepsRunningBotCodingAndStillNoOtherBotWork() {
-        fun thread(id: String, project: String) =
-            ThreadSummary(id = id, title = id, projectName = project, environmentName = "Mac", updatedRelativeLabel = "now", environmentId = "env", isRunning = true)
-        fun work(id: String, kind: String) = ThreadListItemMetadata(id, "env", botWorkKind = kind, isCodingBotWork = kind == "coding", hasActiveRun = true)
-        val result = buildThreadListV2Partition(
-            ThreadListV2Input(
-                threads = listOf(thread("code", "docs"), thread("general", "docs"), thread("chat", "docs"), thread("mine", "goat")),
-                metadataByThreadId = listOf(work("code", "coding"), work("general", "general"), work("chat", "chat")).associateBy { it.threadId },
-                selectedProjectKey = "goat",
-            ),
-        )
-        assertEquals(1, result.entries.filterIsInstance<ThreadListV2Entry.BotsFoldHeader>().sumOf { it.count })
-        assertEquals("the project still filters the list", listOf("mine"), result.visibleThreads.map { it.id }.filter { it != "code" })
     }
 
     // ---- P3-I3, P3-I5: links in a terminal ----

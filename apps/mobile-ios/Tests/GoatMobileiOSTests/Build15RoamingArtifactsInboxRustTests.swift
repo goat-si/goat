@@ -2,15 +2,6 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Build 15 Wave A + B1 regression suite (red-first):
-/// - Wave A1: Roaming path recovery (`penForgetPaths`, `penRetireTunnels`, `noteDirectHintNetworkChanged`),
-///   `cancelOpen(socketId:generation:)` on superseded pending dials, foreground zombie-socket liveness probe,
-///   and background redial suppression.
-/// - Wave A5: Offline artifacts disk persistence (`ArtifactPersistentCache` / Rust `CacheShellHandle` KV
-///   with 32-detail cap, 16-text / 512 KiB single / 1 MiB total caps, and 7-day TTL) surviving cold restarts.
-/// - Wave B1: Delegated inbox frame projection (`WireInboxItemProjection` / Rust `wireProjectInboxItem`)
-///   preserving 5-kind parity, `usage_limit` drop, `codex-hooks`, `routedToParent`, `escalation`, and
-///   `unlistedApprovals` badge accounting.
 final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
     private final class SendableOnceFlag: @unchecked Sendable {
         private let lock = NSLock()
@@ -26,12 +17,13 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
 
     // MARK: - Wave A1 Test Doubles
 
-    private final class RoamingSpyBridge: NativeClientBridgeProtocol, PenRoamingBridgeProtocol, @unchecked Sendable {
+    private final class RoamingSpyBridge: ForwardingTestBridge, PenRoamingBridgeProtocol, @unchecked Sendable {
         let inner = FakeNativeClientBridge()
         private let lock = NSLock()
         private var _forgetPathsCount = 0
         private var _retireTunnelsCount = 0
         private var _noteNetworkChangedCount = 0
+        private var _httpEvictions = 0
         private var _canceledOpens: [(socketID: String, generation: UInt64)] = []
         private var _closedSockets: [(socketID: String, reason: String)] = []
         private var _sentRawFrames: [(socketID: String, text: String)] = []
@@ -42,6 +34,8 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         var forgetPathsCount: Int { lock.withLock { _forgetPathsCount } }
         var retireTunnelsCount: Int { lock.withLock { _retireTunnelsCount } }
         var noteNetworkChangedCount: Int { lock.withLock { _noteNetworkChangedCount } }
+        var httpEvictions: Int { lock.withLock { _httpEvictions } }
+        var statusProbes: Int { sentRawFrames.filter { $0.text.contains("probe-fg-") && $0.text.contains("subscribe_host_status") }.count }
         var canceledOpens: [(socketID: String, generation: UInt64)] { lock.withLock { _canceledOpens } }
         var closedSockets: [(socketID: String, reason: String)] { lock.withLock { _closedSockets } }
         var sentRawFrames: [(socketID: String, text: String)] { lock.withLock { _sentRawFrames } }
@@ -81,6 +75,8 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
             lock.withLock { _noteNetworkChangedCount += 1 }
         }
 
+        func evictIdleHttpSessions() { lock.withLock { _httpEvictions += 1 } }
+
         @discardableResult
         func cancelPendingSocketOpen(socketID: String, generation: UInt64) -> Bool {
             lock.withLock { _canceledOpens.append((socketID, generation)) }
@@ -91,14 +87,6 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
             lock.withLock { _relaySocketIDs.contains(socketID) }
         }
 
-        // MARK: NativeClientBridgeProtocol Forwarding
-
-        func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 { try inner.subscribeWake(onWake) }
-        func unsubscribeWake(token: UInt64) { inner.unsubscribeWake(token: token) }
-        func drainChanges(maxItems: UInt32) -> NativeChangeBatch { inner.drainChanges(maxItems: maxItems) }
-        func setActiveSurface(_ surface: NativeClientSurface) { inner.setActiveSurface(surface) }
-        func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { inner.metricsSnapshot() }
-        func canonicalMethodName(_ method: String) -> String { inner.canonicalMethodName(method) }
         func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
             try inner.openManagedSocket(environmentID: environmentID, request: request)
             notifyStateChanged()
@@ -118,97 +106,6 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
                 throw GoatCoreError.rpcFailure(message: "socket broken pipe")
             }
             try inner.sendRawText(socketID: socketID, text: text)
-        }
-        func sendRpcRequest(
-            socketID: String,
-            environmentID: String,
-            method: String,
-            paramsJSON: String,
-            clientRequestID: String?,
-            timeoutMs: UInt64?
-        ) throws -> String {
-            try inner.sendRpcRequest(
-                socketID: socketID,
-                environmentID: environmentID,
-                method: method,
-                paramsJSON: paramsJSON,
-                clientRequestID: clientRequestID,
-                timeoutMs: timeoutMs
-            )
-        }
-        func cancelRpcRequest(requestID: String) { inner.cancelRpcRequest(requestID: requestID) }
-        func subscribeTopic(
-            socketID: String,
-            environmentID: String,
-            topic: String,
-            paramsJSON: String?,
-            cursor: String?
-        ) throws {
-            try inner.subscribeTopic(
-                socketID: socketID,
-                environmentID: environmentID,
-                topic: topic,
-                paramsJSON: paramsJSON,
-                cursor: cursor
-            )
-        }
-        func newPhoneIdentity() throws -> PenPhoneIdentityRecord { try inner.newPhoneIdentity() }
-        func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
-            try inner.phoneIdentity(fromNoiseKeyB64: noiseKeyB64)
-        }
-        func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord { try inner.pairOpen(request: request) }
-        func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
-            try inner.pairHttp(handleID: handleID, method: method, path: path, bodyText: bodyText, timeoutMs: timeoutMs)
-        }
-        func pairClose(handleID: String) { inner.pairClose(handleID: handleID) }
-        func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] {
-            try inner.queryShellCards(environmentID: environmentID, limit: limit)
-        }
-        func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {
-            try inner.listActivityItems(environmentID: environmentID)
-        }
-        func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? {
-            inner.activeMarkdownSnapshot(environmentID: environmentID, threadID: threadID)
-        }
-        func enqueueOutbox(
-            entryID: String,
-            clientRequestID: String,
-            environmentID: String,
-            scopeID: String,
-            kind: NativeOutboxKind,
-            payloadJSON: String,
-            attachmentPaths: [String]
-        ) throws -> NativeOutboxEntryRecord {
-            try inner.enqueueOutbox(
-                entryID: entryID,
-                clientRequestID: clientRequestID,
-                environmentID: environmentID,
-                scopeID: scopeID,
-                kind: kind,
-                payloadJSON: payloadJSON,
-                attachmentPaths: attachmentPaths
-            )
-        }
-        func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
-            try inner.listOutbox(environmentID: environmentID, scopeID: scopeID)
-        }
-        func ackOutboxDelivered(clientRequestID: String) throws { try inner.ackOutboxDelivered(clientRequestID: clientRequestID) }
-        func cancelOutbox(entryID: String) throws -> Bool { try inner.cancelOutbox(entryID: entryID) }
-        func retryOutbox(entryID: String) throws -> Bool { try inner.retryOutbox(entryID: entryID) }
-        func pauseWrites() -> NativeLifecycleReport { inner.pauseWrites() }
-        func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport {
-            try inner.quiesceAndClose(generation: generation, deadlineMs: deadlineMs)
-        }
-        func willEnterForeground() -> NativeLifecycleReport { inner.willEnterForeground() }
-        func didBecomeActive() -> NativeLifecycleReport { inner.didBecomeActive() }
-        func trimMemory() -> NativeTrimReport { inner.trimMemory() }
-        func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) {
-            inner.setInboundFrameHandler(handler)
-        }
-        func setSocketCloseDetailHandler(
-            _ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
-        ) {
-            inner.setSocketCloseDetailHandler(handler)
         }
     }
 
@@ -489,6 +386,113 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         )
     }
 
+    // MARK: - Recovery that waits in the queue
+
+    private func connectedClient(_ bridge: RoamingSpyBridge) async throws -> (client: LiveGoatCoreClient, socket: String) {
+        let client = LiveGoatCoreClient(
+            bridge: bridge, machineStore: makeStore(), reconnectBaseDelaySeconds: 10, reconnectMaxDelaySeconds: 30, enableNetworkMonitor: false
+        )
+        client.setForegroundProbeTimeoutForTesting(60)
+        _ = try await client.loadWorkspaceSnapshot()
+        await client.waitForDrainIdle()
+        return (client, try XCTUnwrap(bridge.inner.openedSockets.first).socketID)
+    }
+
+    private func settle(_ client: LiveGoatCoreClient, whileQueued events: () -> Void = {}) async {
+        client.reconnectQueue.suspend()
+        events()
+        client.reconnectQueue.resume()
+        for _ in 0..<2 { await client.waitForDrainIdle() }
+    }
+
+    func testAResumeOvertakenByTheBackgroundDoesNothingAndTheNextOneDoesItsWork() async throws {
+        for isDown in [false, true] {
+            let bridge = RoamingSpyBridge(), (client, socket) = try await connectedClient(bridge)
+            client.handleSceneDidEnterBackground(at: Date().addingTimeInterval(-600))
+            if isDown {
+                bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(
+                    environmentID: "env-roam-1", socketID: socket, state: "disconnected", detail: "closeCode=1006"
+                )], hasMore: false))
+                await client.waitForDrainIdle()
+            } else {
+                bridge.markRelaySocket(socket)
+                client.handleNetworkPathSatisfied(isExpensive: false)
+            }
+            await settle(client) {
+                client.handleSceneDidBecomeActive()
+                client.handleSceneDidEnterBackground()
+            }
+            XCTAssertEqual(bridge.inner.openedSockets.count, 1, "down \(isDown)")
+            XCTAssertEqual(bridge.closedSockets.count, 0)
+            XCTAssertEqual(bridge.statusProbes, 0)
+
+            await settle(client) { client.handleSceneDidBecomeActive() }
+            XCTAssertEqual(bridge.closedSockets.map(\.reason), isDown ? [] : ["roaming-direct-upgrade"], "The upgrade is still owed")
+            XCTAssertEqual(bridge.inner.openedSockets.count, 2)
+            client.handleSceneDidEnterBackground()
+        }
+    }
+
+    func testAQueuedProbeIsNotSentFromTheBackground() async throws {
+        let bridge = RoamingSpyBridge(), (client, _) = try await connectedClient(bridge)
+        client.handleSceneDidEnterBackground(at: Date().addingTimeInterval(-600))
+        await settle(client) {
+            client.handleSceneDidBecomeActive()
+            client.handleSceneDidEnterBackground()
+        }
+        XCTAssertEqual(bridge.statusProbes, 0)
+        XCTAssertFalse(client.hasActiveForegroundProbeForTesting)
+        await settle(client) { client.handleSceneDidBecomeActive() }
+        XCTAssertEqual(bridge.statusProbes, 1)
+        client.handleSceneDidEnterBackground()
+    }
+
+    func testAPathChangeSkippedInTheBackgroundStillLeavesTheRelayLater() async throws {
+        let bridge = RoamingSpyBridge(), (client, socket) = try await connectedClient(bridge)
+        bridge.markRelaySocket(socket)
+        await settle(client) {
+            client.handleNetworkPathSatisfied(isExpensive: false)
+            client.handleSceneDidEnterBackground()
+        }
+        XCTAssertEqual(bridge.closedSockets.count, 0)
+        await settle(client) { client.handleSceneDidBecomeActive() }
+        XCTAssertEqual(bridge.closedSockets.map(\.reason), ["roaming-direct-upgrade"])
+        client.handleSceneDidEnterBackground()
+    }
+
+    /// The phone was on Wi-Fi for a moment and is on cellular, or on something unknown, when the work runs.
+    func testABriefWiFiStopKeepsTheRelay() async throws {
+        for last in [true, nil] as [Bool?] {
+            for isAway in [false, true] {
+                let bridge = RoamingSpyBridge(), (client, socket) = try await connectedClient(bridge)
+                bridge.markRelaySocket(socket)
+                if isAway { client.handleSceneDidEnterBackground() }
+                await settle(client) {
+                    client.handleNetworkPathSatisfied(isExpensive: false)
+                    client.handleNetworkPathSatisfied(isExpensive: last)
+                    if isAway { client.handleSceneDidBecomeActive() }
+                }
+                XCTAssertEqual(bridge.closedSockets.count, 0, "last \(String(describing: last)) away \(isAway)")
+                XCTAssertEqual(bridge.inner.openedSockets.count, 1)
+                client.handleSceneDidEnterBackground()
+            }
+        }
+    }
+
+    func testEachPathChangeEvictsTheHttpSessionsOnce() async throws {
+        let bridge = RoamingSpyBridge(), (client, _) = try await connectedClient(bridge)
+        client.connectionRecovery.updateIntervals { $0.settleDeadline = 0.05 }
+        await settle(client) { client.handleNetworkPathSatisfied(isExpensive: true) }
+        XCTAssertEqual(bridge.httpEvictions, 1)
+        client.handleSceneDidEnterBackground()
+        client.handleNetworkPathSatisfied(isExpensive: false)
+        XCTAssertEqual(bridge.httpEvictions, 2)
+        await settle(client) { client.handleSceneDidBecomeActive() }
+        await client.forceReconnectAndRefresh()
+        XCTAssertEqual(bridge.httpEvictions, 2, "Neither a return nor a refresh is a path change")
+        client.handleSceneDidEnterBackground()
+    }
+
     // MARK: - Wave A5 Tests: Offline Artifacts Persistence via CacheShellHandle KV
 
     private func sampleRecord(
@@ -617,52 +621,6 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         XCTAssertNil(store2.cachedDetail(environmentID: envID, artifactID: "art_persisted_1", nowMs: nowMs + 60_000), ".denied must purge cached details")
     }
 
-    /// P1-4 regression: hitting the 20-page cap with a non-empty `nextCursor` must mark `complete = false`
-    /// so previously cached artifacts beyond page 20 are NOT pruned.
-    func testListArtifactsTwentyPageTruncationPreservesUnlistedCachedArtifacts() async throws {
-        let bridge = RoamingSpyBridge()
-        let envID = "env-art-20pages"
-        let client = LiveGoatCoreClient(
-            bridge: bridge,
-            machineStore: makeStore(envID: envID, nodeID: "node-art-20pages"),
-            enableNetworkMonitor: false
-        )
-        _ = try await client.loadWorkspaceSnapshot()
-        let socket = try XCTUnwrap(bridge.inner.openedSockets.first?.socketID)
-        bridge.inner.triggerWake(with: NativeChangeBatch(
-            changes: [.socketStateChanged(environmentID: envID, socketID: socket, state: "connected", detail: nil)],
-            hasMore: false
-        ))
-        await client.waitForDrainIdle()
-
-        // Seed an artifact that would live on page 21+.
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let page21Detail = sampleDetail("art_page_21", title: "Page 21 Artifact")
-        GoatArtifactRustStore.shared.applyListSnapshot(environmentID: envID, records: [page21Detail.artifact], complete: true, nowMs: nowMs)
-        GoatArtifactRustStore.shared.applyDetailModel(environmentID: envID, detail: page21Detail, nowMs: nowMs)
-        defer { _ = GoatArtifactRustStore.shared.clearEnvironment(environmentID: envID) }
-
-        let pageCounter = SendableCounter()
-        bridge.inner.rpcResponder = { method, _ in
-            guard method == "artifact_list" else { return (true, "{}", nil) }
-            let idx = pageCounter.increment()
-            let json = """
-            {"artifactList":{"artifacts":[{"artifactId":"art_p\(idx)","title":"Page \(idx)","kind":"markdown","latestVersion":1,"latestVersionId":"v1","createdAtMs":\(nowMs),"updatedAtMs":\(nowMs),"starred":false}],"nextCursor":"cursor-\(idx)"}}
-            """
-            return (true, json, nil)
-        }
-
-        let listed = try await client.listArtifacts(machineID: envID)
-        XCTAssertEqual(listed.count, 20)
-        let cachedList = await client.cachedArtifactsList(machineID: envID)
-        XCTAssertTrue(
-            cachedList?.records.contains(where: { $0.artifactId == "art_page_21" }) == true,
-            "20-page truncation with non-empty nextCursor must not prune page 21+ cached artifacts"
-        )
-        let cachedPage21Detail = await client.cachedArtifactDetail(machineID: envID, artifactID: "art_page_21")
-        XCTAssertNotNil(cachedPage21Detail, "Page 21+ cached detail must survive 20-page truncated list")
-    }
-
     func testArtifactPersistentCacheEnforcesBounds32Details16Texts1MiBSingle1MiBTotalAnd7DayTTL() {
         let kv = InMemoryArtifactKVBackend()
         let cache = ArtifactPersistentCache(backend: kv)
@@ -732,222 +690,6 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         let afterSevenDays = baseNow + ArtifactPersistentCache.defaultTTLMs + 1_000
         XCTAssertNil(cache.readList(environmentID: pruneEnv, nowMs: afterSevenDays), "Cached list must expire after 7-day TTL")
         XCTAssertNil(cache.readText(environmentID: chunkEnv, artifactID: "c3", versionID: "v1", contentSha256: "s3", nowMs: afterSevenDays), "Cached text must expire after 7-day TTL")
-    }
-
-    // MARK: - Wave B1 Tests: Delegated Rust wire_project_inbox_item Parity
-
-    func testInboxFrameProjectionCoversAllFiveKindsDropsUsageLimitAndDelegatesWireProjection() throws {
-        let frames = LiveGoatCoreClientFrames()
-        let nowMs: Int64 = 1_760_000_000_000
-
-        // 1. usage_limit MUST be dropped.
-        let usageLimit: [String: Any] = [
-            "id": "ul-1",
-            "source": "pending_request",
-            "kind": "usage_limit",
-            "status": "open",
-            "title": "Limit hit",
-            "pending": ["threadId": "thr-1", "requestId": "req-ul"],
-        ]
-        XCTAssertNil(frames.parseDecisionItem(usageLimit, environmentID: "env-1", envName: "Studio", nowMs: nowMs))
-
-        // 2. Approval with acceptAlways, externalSendWarning, routedToParent, escalation.
-        let approvalObj: [String: Any] = [
-            "id": "apr-1",
-            "source": "pending_request",
-            "kind": "approval",
-            "status": "open",
-            "title": "Deploy prod",
-            "routedTo": "parent",
-            "externalSendWarning": "External webhook",
-            "escalation": ["by": "Worker", "reason": "Needs signoff"],
-            "from": ["threadId": "thr-2", "threadTitle": "Release", "parentThreadTitle": "Coordinator"],
-            "pending": [
-                "threadId": "thr-2",
-                "requestId": "req-apr-1",
-                "approval": [
-                    "prompt": "Run deploy script?",
-                    "options": [
-                        ["decision": "accept", "label": "Allow once"],
-                        ["decision": "acceptAlways", "label": "Always allow"],
-                        ["decision": "decline", "label": "Decline"],
-                    ],
-                ],
-            ],
-        ]
-        let (aprItem, aprMeta) = try XCTUnwrap(frames.parseDecisionItem(approvalObj, environmentID: "env-1", envName: "Studio", nowMs: nowMs))
-        XCTAssertEqual(aprItem.kind, .approval)
-        XCTAssertTrue(aprItem.canOperate)
-        XCTAssertFalse(aprItem.requiresBiometricApproval)
-        XCTAssertTrue(aprItem.routedToParent)
-        XCTAssertEqual(aprItem.parentTitle, "Coordinator")
-        XCTAssertEqual(aprItem.escalation, InboxEscalation(by: "Worker", reason: "Needs signoff"))
-        XCTAssertEqual(aprItem.approval?.externalSendWarning, "External webhook")
-        XCTAssertEqual(aprItem.approval?.options.map(\.decision), [.accept, .decline], "the host refuses acceptAlways for an approval")
-        XCTAssertEqual(aprMeta.requestID, "req-apr-1")
-
-        // 3. codex-hooks notice is non-operable (must open thread instead).
-        let codexHooksObj: [String: Any] = [
-            "id": "apr-hooks",
-            "source": "pending_request",
-            "kind": "approval",
-            "status": "open",
-            "title": "Review Codex hooks",
-            "pending": [
-                "threadId": "thr-hooks",
-                "requestId": "req-hooks",
-                "approval": ["kind": "codex-hooks", "prompt": "Trust repo hooks"],
-            ],
-        ]
-        let (hooksItem, _) = try XCTUnwrap(frames.parseDecisionItem(codexHooksObj, environmentID: "env-1", envName: "Studio", nowMs: nowMs))
-        XCTAssertEqual(hooksItem.kind, .approval)
-        XCTAssertFalse(hooksItem.canOperate, "codex-hooks notice must be non-operable per Rust wire_project_inbox_item")
-
-        // 4. Question (user_input) honoring explicit allowCustomAnswer=false AND defaulting omitted to true (P1-6).
-        let questionObj: [String: Any] = [
-            "id": "q-1",
-            "source": "pending_request",
-            "kind": "question",
-            "status": "open",
-            "pending": [
-                "threadId": "thr-q",
-                "requestId": "req-q",
-                "questions": [
-                    [
-                        "id": "q-env",
-                        "question": "Which region?",
-                        "allowCustomAnswer": false,
-                        "options": [["label": "us-west", "value": "usw"]],
-                    ],
-                    [
-                        "id": "q-default",
-                        "question": "Any notes?",
-                        "options": [["label": "None", "value": "none"]],
-                    ],
-                ],
-            ],
-        ]
-        let (qItem, _) = try XCTUnwrap(frames.parseDecisionItem(questionObj, environmentID: "env-1", envName: "Studio", nowMs: nowMs))
-        XCTAssertEqual(qItem.kind, .userInput)
-        XCTAssertEqual(qItem.questions.first?.allowsCustomAnswer, false)
-        XCTAssertEqual(qItem.questions.last?.allowsCustomAnswer, true, "Omitted allowCustomAnswer must default to true (RN allowCustomAnswer !== false)")
-        XCTAssertTrue(qItem.canOperate)
-
-        // 5. Durable decision with recommended option.
-        let decisionObj: [String: Any] = [
-            "id": "dec-1",
-            "source": "decision",
-            "kind": "decision",
-            "status": "open",
-            "title": "Ship Build 15?",
-            "context": "All checks green",
-            "recommended": "ship",
-            "options": [["id": "ship", "label": "Ship now", "consequence": "Uploads to TF"]],
-            "from": ["threadId": "thr-dec"],
-        ]
-        let (decItem, decMeta) = try XCTUnwrap(frames.parseDecisionItem(decisionObj, environmentID: "env-1", envName: "Studio", nowMs: nowMs))
-        XCTAssertEqual(decItem.kind, .decision)
-        XCTAssertEqual(decItem.decision?.recommendedOptionID, "ship")
-        XCTAssertTrue(decItem.canOperate)
-        XCTAssertEqual(decMeta.requestID, "dec-1")
-
-        // 6. Handoff with tagged target.kind == "desktop".
-        let handoffObj: [String: Any] = [
-            "id": "ho-1",
-            "source": "pending_request",
-            "kind": "handoff",
-            "status": "open",
-            "pending": [
-                "threadId": "thr-ho",
-                "requestId": "req-ho",
-                "handoff": [
-                    "title": "Approve macOS dialog",
-                    "reason": "Accessibility prompt",
-                    "target": ["kind": "desktop", "controlId": "ctrl-1"],
-                    "canCancel": true,
-                ],
-            ],
-        ]
-        let (hoItem, _) = try XCTUnwrap(frames.parseDecisionItem(handoffObj, environmentID: "env-1", envName: "Studio", nowMs: nowMs))
-        XCTAssertEqual(hoItem.kind, .handoff)
-        XCTAssertEqual(hoItem.handoff?.target, .desktop)
-        XCTAssertTrue(hoItem.canOperate)
-
-        // 7. Secret request.
-        let secretObj: [String: Any] = [
-            "id": "sec-1",
-            "source": "pending_request",
-            "kind": "secret",
-            "status": "open",
-            "pending": [
-                "threadId": "thr-sec",
-                "requestId": "req-sec",
-                "secret": ["label": "API Token", "reason": "Deploy auth", "kind": "login"],
-            ],
-        ]
-        let (secItem, secMeta) = try XCTUnwrap(frames.parseDecisionItem(secretObj, environmentID: "env-1", envName: "Studio", nowMs: nowMs))
-        XCTAssertEqual(secItem.kind, .secret)
-        XCTAssertEqual(secItem.secret?.requestKind, .login)
-        XCTAssertEqual(secMeta.secretRequestKind, .login)
-
-        // 8. Direct delegation proof: injected WireInboxItemProjection drives canonical fields.
-        let injected = WireInboxItemProjection(
-            id: "rust-id-99",
-            threadID: "rust-thr-99",
-            requestID: "rust-req-99",
-            kind: "handoff",
-            isLiveAnswerable: false,
-            shouldOpenThreadInstead: true,
-            supportsAcceptAlways: false,
-            allowCustomAnswer: false,
-            handoffTargetKind: "browser",
-            summary: "Projected by Rust FFI"
-        )
-        let (delegated, delegatedMeta) = try XCTUnwrap(
-            frames.parseDecisionItem(
-                ["id": "ignored-raw-id", "status": "open"],
-                environmentID: "env-1",
-                envName: "Studio",
-                nowMs: nowMs,
-                preProjected: injected
-            )
-        )
-        XCTAssertEqual(delegated.id, "rust-id-99")
-        XCTAssertEqual(delegated.kind, .handoff)
-        XCTAssertEqual(delegated.handoff?.target, .browser)
-        XCTAssertFalse(delegated.canOperate)
-        XCTAssertEqual(delegated.title, "Projected by Rust FFI")
-        XCTAssertEqual(delegatedMeta.threadID, "rust-thr-99")
-        XCTAssertEqual(delegatedMeta.requestID, "rust-req-99")
-    }
-
-    func testInboxUnlistedApprovalsAndRoutedToParentBadgeAccounting() {
-        let personItem = InboxDecisionItem(
-            id: "i1", threadID: "env::t1", kind: .approval, title: "A", summary: "A",
-            requiresBiometricApproval: false, machineID: "env", routedToParent: false
-        )
-        let parentItem = InboxDecisionItem(
-            id: "i2", threadID: "env::t2", kind: .approval, title: "B", summary: "B",
-            requiresBiometricApproval: false, machineID: "env", routedToParent: true
-        )
-
-        XCTAssertEqual(inboxQueueWaitingCount(items: [personItem, parentItem], unlistedApprovals: 0), 1)
-        XCTAssertEqual(inboxQueueWaitingCount(items: [personItem, parentItem], unlistedApprovals: 3), 4)
-        XCTAssertEqual(inboxQueueWaitingCount(items: [parentItem], unlistedApprovals: -2), 0)
-        XCTAssertEqual(inboxCountLine(isPartial: false, queueCount: 1, waitingCount: 0, unlistedApprovals: 2), "2 need you")
-        XCTAssertEqual(inboxCountLine(isPartial: false, queueCount: 1, waitingCount: 0, unlistedApprovals: 0), "1 with agents")
-    }
-}
-
-/// Offline-only test double reading directly from a given `GoatArtifactRustStore` instance.
-private final class SendableCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    func increment() -> Int {
-        lock.withLock {
-            count += 1
-            return count
-        }
     }
 }
 

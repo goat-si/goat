@@ -38,12 +38,8 @@ function rowOf(node: Node) {
   return element?.closest<HTMLElement>("[data-line]") ?? null;
 }
 
-/**
- * A text selection in a virtualized file, kept as offsets into the file's text.
- * The browser's own selection can only reach mounted rows: an end whose row unmounts
- * collapses onto whatever is still there, so the offsets outlive it and are drawn back
- * onto the rows after every render.
- */
+/** Browser selection collapses when an endpoint unmounts. Keep file offsets across renders
+ * and project them back onto the mounted rows. */
 export class SourceSelection {
   #text = "";
   #lineStarts: number[] | undefined;
@@ -51,10 +47,8 @@ export class SourceSelection {
   #pressed = false;
   /** A press that places a caret, where a collapsed selection is the click's and never a kept one. */
   #clicking = false;
-  /**
-   * The browser's selection as last left: by a render during a press when nothing was drawn over it,
-   * or (`clippedByRender`) as drawn clipped to the mounted rows, which must not be read back as the ends.
-   */
+  /** Never read clipped endpoints back as real offsets. During a press the browser may
+   * also retain its own range if the render drew nothing. */
   #parked:
     | { readonly range: StaticRange | undefined; readonly clippedByRender: boolean }
     | undefined;
@@ -156,11 +150,8 @@ export class SourceSelection {
     return { node: row, offset: row.childNodes.length };
   }
 
-  /**
-   * Reads the browser's selection into the offsets. An end resting on the edge of the
-   * mounted rows keeps its offset when that offset lies past the edge, and a render
-   * (`afterRender`) keeps every end its unmounted row left between rows.
-   */
+  /** Keep offscreen offsets at mounted edges. After a render, also preserve endpoints
+   * left between rows by unmounting. */
   #read(root: ShadowRoot, afterRender: boolean) {
     const selection = document.getSelection();
     let range: StaticRange | undefined;

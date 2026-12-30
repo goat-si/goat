@@ -30,11 +30,9 @@ pub(super) async fn pause_task(
     }
 }
 
-/// A witness never campaigns in the normal course, but it can be the only voter left holding the
-/// newest entries (the leader crashed right after replicating to it): then it refuses every vote
-/// from the campaigner and nobody could ever lead. So after `3 x election_max_ms` without a
-/// leader (longer than any campaigner needs, see [`ControlTimings::leaderless_ms`]) it runs one
-/// election itself, and as leader it hands over at once to a voter that has caught up.
+/// A witness with the newest entries can block every other candidate after a crash.
+/// After [`ControlTimings::leaderless_ms`] it campaigns once, then hands leadership
+/// to a voter that has caught up.
 pub(super) async fn witness_watch(id: NodeId, raft: Raft, timings: ControlTimings) {
     let leaderless = std::time::Duration::from_millis(timings.leaderless_ms());
     let heartbeat = std::time::Duration::from_millis(timings.heartbeat_ms);

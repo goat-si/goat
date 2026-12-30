@@ -1,5 +1,6 @@
 // Settings › Providers Code Mode control (D-2026-12-01-R §9.2): per-instance Auto / Off toggle.
 import type { ProviderCodeMode, ServerProviderEntry } from "./wire.ts";
+import { baseWireInstance } from "./baseWireInstance.ts";
 import { useAction, useProviderCall } from "./context.tsx";
 import { ErrorLine, FAINT, MUTED, Row, Section, text } from "./ui.tsx";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
@@ -8,16 +9,6 @@ const CODE_MODE_OPTIONS: ReadonlyArray<{ readonly value: ProviderCodeMode; reado
   { value: "auto", labelKey: "providers.codeMode.auto" },
   { value: "off", labelKey: "providers.state.off" },
 ];
-
-function baseWireInstance(e: ServerProviderEntry) {
-  return {
-    instanceId: e.instanceId,
-    driver: e.driver,
-    enabled: e.enabled,
-    ...(e.displayName ? { displayName: e.displayName } : {}),
-    ...(e.acpAgentId ? { acpAgentId: e.acpAgentId } : {}),
-  };
-}
 
 export function CodeModeSection({ e }: { e: ServerProviderEntry }) {
   const tr = useWebT();

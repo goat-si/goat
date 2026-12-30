@@ -26,7 +26,7 @@ import {
   type UsageLedgerBucket,
   type UsageLedgerSnapshot,
 } from "./usageData.ts";
-import { V1UsageScreen } from "./V1UsageScreen.tsx";
+import { V1UsageScreen, type V1UsageScreenProps } from "./V1UsageScreen.tsx";
 import { resetUsageLimitsRefreshForTests } from "./limitsRefresh.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -37,7 +37,7 @@ const EMPTY_CAPS = {} as ProviderCapabilities;
 
 function makeProvider(
   instanceId: string,
-  driver: string,
+  driver = instanceId,
   overrides: Partial<ServerProviderEntry> = {},
 ): ServerProviderEntry {
   return {
@@ -55,6 +55,38 @@ function makeProvider(
     },
     ...overrides,
   };
+}
+
+type ProviderUsage = NonNullable<ServerProviderEntry["usage"]>;
+
+function reporting(
+  driver: string,
+  windows: ProviderUsage["windows"],
+  { instanceId = driver, ...usage }: Pick<ProviderUsage, "status" | "statusDetail"> & { instanceId?: string } = {},
+) {
+  return makeProvider(instanceId, driver, {
+    usage: { providerInstanceId: instanceId, checkedAt: CHECKED_AT, windows, ...usage },
+  });
+}
+
+function exhaustedGrok() {
+  return reporting("grok", [
+    { id: "daily", kind: "other", label: "Daily", usedPercent: 100, exhausted: true, resetsAt: "2026-12-01T00:00:00.000Z" },
+  ]);
+}
+
+function withProbe(driver: string, probe: Partial<ServerProviderEntry["probe"]>) {
+  const entry = makeProvider(driver);
+  return { ...entry, probe: { ...entry.probe, ...probe } };
+}
+
+function signedOut(driver: string, version: string, message?: string) {
+  return withProbe(driver, {
+    version,
+    status: "warning",
+    auth: { status: "unauthenticated" },
+    ...(message === undefined ? {} : { message }),
+  });
 }
 
 function makeCard(
@@ -192,7 +224,7 @@ function ledgerFromSessions(specs: ReadonlyArray<LedgerSessionSpec>): UsageLedge
 }
 
 
-function mountScreen(props: Parameters<typeof V1UsageScreen>[0]) {
+async function mountScreen(props: Pick<V1UsageScreenProps, "entries"> & Partial<V1UsageScreenProps>) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -200,18 +232,31 @@ function mountScreen(props: Parameters<typeof V1UsageScreen>[0]) {
     act(() => root.unmount());
     host.remove();
   };
-  return {
-    host,
-    async render(nextProps: Parameters<typeof V1UsageScreen>[0] = props) {
-      await act(async () => {
-        root.render(
-          <V1I18n>
-            <V1UsageScreen {...nextProps} />
-          </V1I18n>,
-        );
-      });
-    },
-  };
+  await act(async () => {
+    root.render(
+      <V1I18n>
+        <V1UsageScreen
+          providersRefused={null}
+          cards={{}}
+          onRefreshProviders={async () => {}}
+          onOpenThread={() => {}}
+          now={NOW}
+          {...props}
+        />
+      </V1I18n>,
+    );
+  });
+  return host;
+}
+
+function click(element: HTMLElement | null | undefined) {
+  return act(async () => {
+    element?.click();
+  });
+}
+
+function button(host: Element | null, label: string, selector = "button") {
+  return [...(host?.querySelectorAll<HTMLButtonElement>(selector) ?? [])].find((b) => b.textContent?.trim() === label);
 }
 
 beforeEach(() => {
@@ -242,56 +287,19 @@ afterEach(() => {
 describe("Shared @goat2/usage-model integration in web adapter", () => {
   it("builds QuotaView omitting non-reporting drivers (Pi, Muse, OmO) and grouping Antigravity labels", () => {
     const entries: ServerProviderEntry[] = [
-      makeProvider("codex", "codex", {
-        displayName: "Personal",
-        usage: {
-          providerInstanceId: "codex",
-          checkedAt: CHECKED_AT,
-          windows: [
-            { id: "session", kind: "session", label: "5-hour", usedPercent: 32, resetsAt: "2026-11-30T15:00:00.000Z", windowDurationMins: 300 },
-            { id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 64, resetsAt: "2026-12-05T12:00:00.000Z", windowDurationMins: 10080 },
-          ],
-        },
-      }),
-      makeProvider("antigravity", "antigravity", {
-        usage: {
-          providerInstanceId: "antigravity",
-          checkedAt: CHECKED_AT,
-          windows: [
-            { id: "claude-weekly", kind: "weekly", label: "Claude Models · Weekly", usedPercent: 12, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
-            { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 40, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
-            { id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 18, resetsAt: "2026-11-30T16:00:00.000Z", windowDurationMins: 300 },
-          ],
-        },
-      }),
-      makeProvider("grok", "grok", {
-        usage: {
-          providerInstanceId: "grok",
-          checkedAt: CHECKED_AT,
-          windows: [
-            { id: "daily", kind: "other", label: "Daily", usedPercent: 100, exhausted: true, resetsAt: "2026-12-01T00:00:00.000Z" },
-          ],
-        },
-      }),
-      makeProvider("pi", "pi", {
-        usage: {
-          providerInstanceId: "pi",
-          checkedAt: CHECKED_AT,
-          status: "unavailable",
-          windows: [],
-        },
-      }),
-      makeProvider("muse", "muse", {
-        probe: {
-          installed: true,
-          version: "0.8.0",
-          status: "warning",
-          auth: { status: "unauthenticated" },
-          models: [],
-          checkedAt: CHECKED_AT,
-        },
-      }),
-      makeProvider("omo", "omo"),
+      { ...reporting("codex", [
+        { id: "session", kind: "session", label: "5-hour", usedPercent: 32, resetsAt: "2026-11-30T15:00:00.000Z", windowDurationMins: 300 },
+        { id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 64, resetsAt: "2026-12-05T12:00:00.000Z", windowDurationMins: 10080 },
+      ]), displayName: "Personal" },
+      reporting("antigravity", [
+        { id: "claude-weekly", kind: "weekly", label: "Claude Models · Weekly", usedPercent: 12, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
+        { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 40, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
+        { id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 18, resetsAt: "2026-11-30T16:00:00.000Z", windowDurationMins: 300 },
+      ]),
+      exhaustedGrok(),
+      reporting("pi", [], { status: "unavailable" }),
+      signedOut("muse", "0.8.0"),
+      makeProvider("omo"),
     ];
 
     const view = buildQuotaView(entries, NOW);
@@ -334,73 +342,26 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     const onOpenProviderSettings = vi.fn();
 
     const entries: ServerProviderEntry[] = [
-      makeProvider("codex", "codex", {
-        displayName: "Personal",
-        usage: {
-          providerInstanceId: "codex",
-          checkedAt: CHECKED_AT,
-          windows: [
-            { id: "session", kind: "session", label: "5-hour", usedPercent: 35, resetsAt: "2026-11-30T15:00:00.000Z", windowDurationMins: 300 },
-          ],
-        },
-      }),
-      makeProvider("antigravity", "antigravity", {
-        usage: {
-          providerInstanceId: "antigravity",
-          checkedAt: CHECKED_AT,
-          windows: [
-            { id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 20, resetsAt: "2026-11-30T15:00:00.000Z", windowDurationMins: 300 },
-            { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 45, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
-            { id: "claude-weekly", kind: "weekly", label: "Claude Models · Weekly", usedPercent: 10, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
-          ],
-        },
-      }),
-      makeProvider("grok", "grok", {
-        usage: {
-          providerInstanceId: "grok",
-          checkedAt: CHECKED_AT,
-          windows: [
-            { id: "daily", kind: "other", label: "Daily", usedPercent: 100, exhausted: true, resetsAt: "2026-12-01T00:00:00.000Z" },
-          ],
-        },
-      }),
-      makeProvider("opencode", "opencode", {
-        usage: {
-          providerInstanceId: "opencode",
-          checkedAt: CHECKED_AT,
-          status: "stale",
-          windows: [
-            { id: "burst", kind: "session", label: "Burst", usedPercent: 25, resetsAt: "2026-11-30T13:00:00.000Z" },
-          ],
-        },
-      }),
-      makeProvider("claudeAgent", "claudeAgent"),
-      makeProvider("cursor", "cursor", {
-        probe: {
-          installed: true,
-          version: "1.0.0",
-          status: "warning",
-          auth: { status: "unauthenticated" },
-          models: [],
-          checkedAt: CHECKED_AT,
-        },
-      }),
-      makeProvider("pi", "pi"),
-      makeProvider("muse", "muse"),
-      makeProvider("omo", "omo"),
+      { ...reporting("codex", [
+        { id: "session", kind: "session", label: "5-hour", usedPercent: 35, resetsAt: "2026-11-30T15:00:00.000Z", windowDurationMins: 300 },
+      ]), displayName: "Personal" },
+      reporting("antigravity", [
+        { id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 20, resetsAt: "2026-11-30T15:00:00.000Z", windowDurationMins: 300 },
+        { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 45, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
+        { id: "claude-weekly", kind: "weekly", label: "Claude Models · Weekly", usedPercent: 10, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
+      ]),
+      exhaustedGrok(),
+      reporting("opencode", [
+        { id: "burst", kind: "session", label: "Burst", usedPercent: 25, resetsAt: "2026-11-30T13:00:00.000Z" },
+      ], { status: "stale" }),
+      makeProvider("claudeAgent"),
+      signedOut("cursor", "1.0.0"),
+      makeProvider("pi"),
+      makeProvider("muse"),
+      makeProvider("omo"),
     ];
 
-    const screen = mountScreen({
-      entries,
-      providersRefused: null,
-      cards: {},
-      onRefreshProviders,
-      onOpenThread: () => {},
-      onOpenProviderSettings,
-      now: NOW,
-    });
-    await screen.render();
-    const { host } = screen;
+    const host = await mountScreen({ entries, onRefreshProviders, onOpenProviderSettings });
 
     // No noisy pill row
     expect(host.querySelector('div[role="group"][aria-label="Filter providers"]')).toBeNull();
@@ -454,23 +415,15 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     expect(quiet?.textContent).toContain("Cursor");
 
     // Inline Refresh link in quiet footer invokes onRefreshProviders
-    const quietRefresh = [...(quiet?.querySelectorAll("button") ?? [])].find(
-      (b) => b.textContent?.trim() === "Refresh",
-    );
+    const quietRefresh = button(quiet, "Refresh");
     expect(quietRefresh).toBeTruthy();
-    await act(async () => {
-      quietRefresh?.click();
-    });
+    await click(quietRefresh);
     expect(onRefreshProviders).toHaveBeenCalledTimes(2); // once automatically on opening Remaining (v1 UsagePage.tsx:324-331), once by the link
 
     // Inline Sign-in provider button navigates to provider settings
-    const cursorSettingsBtn = [...(quiet?.querySelectorAll("button") ?? [])].find(
-      (b) => b.textContent?.trim() === "Cursor",
-    );
+    const cursorSettingsBtn = button(quiet, "Cursor");
     expect(cursorSettingsBtn).toBeTruthy();
-    await act(async () => {
-      cursorSettingsBtn?.click();
-    });
+    await click(cursorSettingsBtn);
     expect(onOpenProviderSettings).toHaveBeenCalledWith("cursor");
   });
 
@@ -478,73 +431,17 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     const onOpenProviderSettings = vi.fn();
     const entries: ServerProviderEntry[] = [
       // Unavailable with explicit statusDetail
-      makeProvider("antigravity", "antigravity", {
-        usage: {
-          providerInstanceId: "antigravity",
-          checkedAt: CHECKED_AT,
-          status: "unavailable",
-          statusDetail: "agy 1.5.11 < 1.5.20 — run agy update",
-          windows: [],
-        },
-      }),
+      reporting("antigravity", [], { status: "unavailable", statusDetail: "agy 1.5.11 < 1.5.20 — run agy update" }),
       // No reading yet: custom endpoint, CLI not installed, and generic authenticated
-      makeProvider("codex", "codex", {
-        probe: {
-          installed: true,
-          version: "1.0.0",
-          status: "ready",
-          auth: { status: "authenticated", endpoint: "http://127.0.0.1:10100" },
-          models: [],
-          checkedAt: CHECKED_AT,
-        },
-      }),
-      makeProvider("opencode", "opencode", {
-        probe: {
-          installed: false,
-          version: null,
-          status: "error",
-          auth: { status: "unknown" },
-          models: [],
-          checkedAt: CHECKED_AT,
-        },
-      }),
-      makeProvider("grok", "grok"),
+      withProbe("codex", { auth: { status: "authenticated", endpoint: "http://127.0.0.1:10100" } }),
+      withProbe("opencode", { installed: false, version: null, status: "error", auth: { status: "unknown" } }),
+      makeProvider("grok"),
       // Sign in: specific failure detail vs generic unauthenticated prompt
-      makeProvider("cursor", "cursor", {
-        probe: {
-          installed: true,
-          version: "1.0.0",
-          status: "warning",
-          auth: { status: "unauthenticated" },
-          models: [],
-          checkedAt: CHECKED_AT,
-          message: "Keychain access denied",
-        },
-      }),
-      makeProvider("claudeAgent", "claudeAgent", {
-        probe: {
-          installed: true,
-          version: "1.0.0",
-          status: "warning",
-          auth: { status: "unauthenticated" },
-          models: [],
-          checkedAt: CHECKED_AT,
-          message: "Not signed in. Run `claude login`.",
-        },
-      }),
+      signedOut("cursor", "1.0.0", "Keychain access denied"),
+      signedOut("claudeAgent", "1.0.0", "Not signed in. Run `claude login`."),
     ];
 
-    const screen = mountScreen({
-      entries,
-      providersRefused: null,
-      cards: {},
-      onRefreshProviders: async () => {},
-      onOpenThread: () => {},
-      onOpenProviderSettings,
-      now: NOW,
-    });
-    await screen.render();
-    const { host } = screen;
+    const host = await mountScreen({ entries, onOpenProviderSettings });
 
     const quiet = host.querySelector("[data-usage-quiet-providers]");
     expect(quiet).not.toBeNull();
@@ -576,9 +473,7 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     expect(cursorItem?.getAttribute("aria-description")).toBe("Keychain access denied");
     const cursorBtn = cursorItem?.querySelector("button");
     expect(cursorBtn?.textContent?.trim()).toBe("Cursor");
-    await act(async () => {
-      cursorBtn?.click();
-    });
+    await click(cursorBtn);
     expect(onOpenProviderSettings).toHaveBeenCalledWith("cursor");
 
     // Sign in: generic unauthenticated prompt renders without parens, preserving full tooltip
@@ -591,46 +486,21 @@ describe("V1UsageScreen redesigned Remaining view", () => {
   it("filters providers via the All providers dropdown menu and surfaces refresh errors", async () => {
     const onRefreshProviders = vi.fn().mockRejectedValue(new Error("Host offline"));
     const entries: ServerProviderEntry[] = [
-      makeProvider("codex", "codex", {
-        usage: {
-          providerInstanceId: "codex",
-          checkedAt: CHECKED_AT,
-          windows: [{ id: "session", kind: "session", label: "5-hour", usedPercent: 25 }],
-        },
-      }),
-      makeProvider("claudeAgent", "claudeAgent", {
-        usage: {
-          providerInstanceId: "claudeAgent",
-          checkedAt: CHECKED_AT,
-          windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 10 }],
-        },
-      }),
+      reporting("codex", [{ id: "session", kind: "session", label: "5-hour", usedPercent: 25 }]),
+      reporting("claudeAgent", [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 10 }]),
     ];
 
-    const screen = mountScreen({
-      entries,
-      providersRefused: null,
-      cards: {},
-      onRefreshProviders,
-      onOpenThread: () => {},
-      now: NOW,
-    });
-    await screen.render();
-    const { host } = screen;
+    const host = await mountScreen({ entries, onRefreshProviders });
 
     // Open All providers dropdown menu (portaled into document.body)
     const filterTrigger = host.querySelector<HTMLButtonElement>("[data-usage-provider-filter]");
     expect(filterTrigger).not.toBeNull();
-    await act(async () => {
-      filterTrigger?.click();
-    });
+    await click(filterTrigger);
 
     const menuItems = [...document.querySelectorAll<HTMLElement>('[data-slot="menu-checkbox-item"]')];
     const claudeItem = menuItems.find((item) => item.textContent?.includes("Claude Code"));
     expect(claudeItem).toBeTruthy();
-    await act(async () => {
-      claudeItem?.click();
-    });
+    await click(claudeItem);
 
     expect(host.querySelector('[data-usage-provider-section="claudeAgent"]')).toBeNull();
     expect(host.querySelector('[data-usage-provider-section="codex"]')).not.toBeNull();
@@ -640,9 +510,7 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     // Header icon Refresh button surfaces error cleanly
     const refreshBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Refresh provider limits"]');
     expect(refreshBtn).not.toBeNull();
-    await act(async () => {
-      refreshBtn?.click();
-    });
+    await click(refreshBtn);
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("Host offline");
   });
 });
@@ -651,8 +519,8 @@ describe("V1UsageScreen redesigned Tokens & cost view and ModelPricesDialog", ()
   it("switches to Tokens & cost, toggles Tokens|Cost, opens ModelPricesDialog from Unpriced button, expands Top threads, and jumps to thread", async () => {
     const onOpenThread = vi.fn();
     const entries: ServerProviderEntry[] = [
-      makeProvider("codex", "codex"),
-      makeProvider("claudeAgent", "claudeAgent"),
+      makeProvider("codex"),
+      makeProvider("claudeAgent"),
     ];
     const cards: Record<string, ThreadCard> = {
       "t-1": makeCard("t-1", "codex", "gpt-6.1-sol", {
@@ -682,9 +550,8 @@ describe("V1UsageScreen redesigned Tokens & cost view and ModelPricesDialog", ()
       cards[card.id] = { ...card, engineRef: { driver: card.engine.providerInstanceId === "claudeAgent" ? "claudeAgent" : "codex", id: card.id } };
     }
 
-    const screen = mountScreen({
+    const host = await mountScreen({
       entries,
-      providersRefused: null,
       cards,
       usageLedger: ledgerFromSessions([
         { provider: "codex", sessionId: "t-1", model: "gpt-6.1-sol", input: 400_000, cacheRead: 400_000, output: 200_000 },
@@ -694,21 +561,13 @@ describe("V1UsageScreen redesigned Tokens & cost view and ModelPricesDialog", ()
         { provider: "codex", sessionId: "t-5", model: "gpt-6.1-sol", input: 70_000 },
         { provider: "codex", sessionId: "t-6", model: "gpt-6.1-sol", input: 60_000 },
       ]),
-      onRefreshProviders: async () => {},
       onOpenThread,
-      now: NOW,
     });
-    await screen.render();
-    const { host } = screen;
 
     // Default tab is Remaining -> switch to Tokens & cost
-    const tokensTabBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
-      (b) => b.textContent?.trim() === "Tokens & cost",
-    );
+    const tokensTabBtn = button(host, "Tokens & cost", '[data-slot="toggle"]');
     expect(tokensTabBtn).toBeTruthy();
-    await act(async () => {
-      tokensTabBtn?.click();
-    });
+    await click(tokensTabBtn);
     expect(readUsagePagePreferences().metric).toBe("tokens");
 
     // Hero, By type, 5-metric Totals row, By model, and subtle footnote
@@ -722,31 +581,21 @@ describe("V1UsageScreen redesigned Tokens & cost view and ModelPricesDialog", ()
     // Top threads shows 5 rows by default + "Show all 6" toggle
     expect(host.querySelectorAll("[data-usage-thread-row]")).toHaveLength(5);
     expect(host.textContent).not.toContain("Sixth thread");
-    const showAllBtn = [...host.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Show all 6",
-    );
+    const showAllBtn = button(host, "Show all 6");
     expect(showAllBtn).toBeTruthy();
-    await act(async () => {
-      showAllBtn?.click();
-    });
+    await click(showAllBtn);
     expect(host.querySelectorAll("[data-usage-thread-row]")).toHaveLength(6);
     expect(host.textContent).toContain("Sixth thread");
 
     // Clicking top thread calls onOpenThread
     const firstThreadRow = host.querySelector<HTMLButtonElement>('[data-usage-thread-row="t-1"]');
-    await act(async () => {
-      firstThreadRow?.click();
-    });
+    await click(firstThreadRow);
     expect(onOpenThread).toHaveBeenCalledWith("t-1");
 
     // Toggle Tokens | Cost metric
-    const costToggle = [...host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
-      (b) => b.textContent?.trim() === "Cost",
-    );
+    const costToggle = button(host, "Cost", '[data-slot="toggle"]');
     expect(costToggle).toBeTruthy();
-    await act(async () => {
-      costToggle?.click();
-    });
+    await click(costToggle);
     expect(readUsagePagePreferences().metric).toBe("cost");
     expect(host.textContent).toContain("$2.50");
 
@@ -756,9 +605,7 @@ describe("V1UsageScreen redesigned Tokens & cost view and ModelPricesDialog", ()
     // Clicking "Unpriced" button for gpt-6.1-sol opens ModelPricesDialog prefilled with "gpt-6.1-sol"
     const unpricedBtn = host.querySelector<HTMLButtonElement>('[data-usage-unpriced-model="gpt-6.1-sol"]');
     expect(unpricedBtn).not.toBeNull();
-    await act(async () => {
-      unpricedBtn?.click();
-    });
+    await click(unpricedBtn);
 
     const modelInput = document.querySelector<HTMLInputElement>("#usage-price-model");
     expect(modelInput?.value).toBe("gpt-6.1-sol");
@@ -795,9 +642,7 @@ describe("V1UsageScreen redesigned Tokens & cost view and ModelPricesDialog", ()
       'button[aria-label="Remove price override for gpt-6.1-sol"]',
     );
     expect(removeBtn).not.toBeNull();
-    await act(async () => {
-      removeBtn?.click();
-    });
+    await click(removeBtn);
     expect(readLocalPriceOverrides()["gpt-6.1-sol"]).toBeUndefined();
   });
 });
@@ -809,13 +654,7 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
     expect(driverToUsageProviderKind("__proto__")).toBeNull();
 
     const entries = [
-      makeProvider("inst-proto", "toString", {
-        usage: {
-          providerInstanceId: "inst-proto",
-          checkedAt: CHECKED_AT,
-          windows: [{ id: "w1", kind: "session", label: "Window", usedPercent: 20 }],
-        },
-      }),
+      reporting("toString", [{ id: "w1", kind: "session", label: "Window", usedPercent: 20 }], { instanceId: "inst-proto" }),
       makeProvider("inst-ctor", "constructor"),
     ];
 
@@ -845,35 +684,22 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
     expect(breakdown.totalCostUsd).toBeNull();
     expect(breakdown.topThreads.every((t) => t.costUsd === null)).toBe(true);
 
-    const screen = mountScreen({
+    const host = await mountScreen({
       entries,
-      providersRefused: null,
       cards,
       usageLedger: ledgerFromSessions([
         { provider: "toString", sessionId: "t-tostring", model: "toString", input: 80_000, output: 20_000 },
         { provider: "constructor", sessionId: "t-ctor", model: "constructor", input: 40_000, output: 10_000 },
       ]),
-      onRefreshProviders: async () => {},
-      onOpenThread: () => {},
-      now: NOW,
     });
-    await screen.render();
-    const { host } = screen;
     expect(host.textContent).not.toContain("NaN");
 
     // Switch to Tokens & cost and click Unpriced for "toString" -> must not crash or inject Function
-    const tokensTabBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
-      (b) => b.textContent?.trim() === "Tokens & cost",
-    );
-    await act(async () => {
-      tokensTabBtn?.click();
-    });
+    await click(button(host, "Tokens & cost", '[data-slot="toggle"]'));
 
     const unpricedToString = host.querySelector<HTMLButtonElement>('[data-usage-unpriced-model="toString"]');
     expect(unpricedToString).not.toBeNull();
-    await act(async () => {
-      unpricedToString?.click();
-    });
+    await click(unpricedToString);
     const inputRate = document.querySelector<HTMLInputElement>("#usage-price-inputCostPerMillionTokens");
     expect(inputRate?.value).toBe("");
   });
@@ -905,27 +731,13 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
     }
 
     const entries = badDrivers.map((driver, idx) =>
-      makeProvider(`bad-${idx}`, driver, {
-        usage: {
-          providerInstanceId: `bad-${idx}`,
-          checkedAt: CHECKED_AT,
-          windows: [{ id: "w", kind: "session", label: "Window", usedPercent: 10 }],
-        },
-      }),
+      reporting(driver, [{ id: "w", kind: "session", label: "Window", usedPercent: 10 }], { instanceId: `bad-${idx}` }),
     );
     const view = buildQuotaView(entries, NOW);
     expect(view.sections).toHaveLength(badDrivers.length);
 
-    const screen = mountScreen({
-      entries,
-      providersRefused: null,
-      cards: {},
-      onRefreshProviders: async () => {},
-      onOpenThread: () => {},
-      now: NOW,
-    });
-    await screen.render();
-    expect(screen.host.querySelectorAll("[data-usage-provider-section]")).toHaveLength(badDrivers.length);
+    const host = await mountScreen({ entries });
+    expect(host.querySelectorAll("[data-usage-provider-section]")).toHaveLength(badDrivers.length);
   });
 
   it("prevents Infinity and NaN overflow in 1e305 price overrides and huge token sums", async () => {
@@ -947,44 +759,28 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
 
     expect(priceSnapshot({ usedTokens: 1_000_000 }, hugeRate).costUsd).toBe(1e305);
 
-    const cards: Record<string, ThreadCard> = {
-      "t-huge-1": makeCard("t-huge-1", "codex", "gpt-6.1-sol", {
-        usedTokens: 1_000_000,
-        totalProcessedTokens: 1_000_000,
-        cost: { amount: 1e308, currency: "USD" },
-      }),
-      "t-huge-2": makeCard("t-huge-2", "codex", "gpt-6.1-sol", {
-        usedTokens: 1_000_000,
-        totalProcessedTokens: 1_000_000,
-        cost: { amount: 1e308, currency: "USD" },
-      }),
-    };
-    const breakdown = aggregateThreadTokenUsage(cards, [makeProvider("codex", "codex")], {});
+    const hugeCard = (id: string) => makeCard(id, "codex", "gpt-6.1-sol", {
+      usedTokens: 1_000_000,
+      totalProcessedTokens: 1_000_000,
+      cost: { amount: 1e308, currency: "USD" },
+    });
+    const cards = { "t-huge-1": hugeCard("t-huge-1"), "t-huge-2": hugeCard("t-huge-2") };
+    const breakdown = aggregateThreadTokenUsage(cards, [makeProvider("codex")], {});
     expect(breakdown.totalCostUsd).toBeNull();
     expect(breakdown.models[0]?.costUsd).toBeNull();
 
-    const screen = mountScreen({
-      entries: [makeProvider("codex", "codex")],
-      providersRefused: null,
+    const host = await mountScreen({
+      entries: [makeProvider("codex")],
       cards,
-      onRefreshProviders: async () => {},
-      onOpenThread: () => {},
-      now: NOW,
     });
-    await screen.render();
-    const tokensTabBtn = [...screen.host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
-      (b) => b.textContent?.trim() === "Tokens & cost",
-    );
-    await act(async () => {
-      tokensTabBtn?.click();
-    });
-    expect(screen.host.textContent).not.toContain("∞");
-    expect(screen.host.textContent).not.toContain("Infinity");
-    expect(screen.host.textContent).not.toContain("NaN");
+    await click(button(host, "Tokens & cost", '[data-slot="toggle"]'));
+    expect(host.textContent).not.toContain("∞");
+    expect(host.textContent).not.toContain("Infinity");
+    expect(host.textContent).not.toContain("NaN");
   });
 
   it("sorts equal-token threads deterministically when updatedAt timestamps are invalid", () => {
-    const entries = [makeProvider("codex", "codex")];
+    const entries = [makeProvider("codex")];
     const cards: Record<string, ThreadCard> = {
       "t-b": makeCard("t-b", "codex", "gpt-6.1-sol", { usedTokens: 10_000 }, { updatedAt: "not-a-date" }),
       "t-a": makeCard("t-a", "codex", "gpt-6.1-sol", { usedTokens: 10_000 }, { updatedAt: "" }),

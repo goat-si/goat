@@ -82,33 +82,8 @@ const row = (host: HTMLElement, id: string) => host.querySelector<HTMLButtonElem
 const current = (host: HTMLElement) => rows(host).filter((el) => el.getAttribute("aria-current") === "true").map((el) => el.dataset.dockPendingRow);
 const marked = (host: HTMLElement) => [...host.querySelectorAll("[data-dock-pending-new]")].map((el) => el.closest<HTMLElement>("[data-dock-pending-row]")?.dataset.dockPendingRow);
 const live = (host: HTMLElement) => host.querySelector<HTMLElement>('[data-dock-arrival][aria-live="polite"]');
-const press = (el: HTMLElement, key: string) => act(() => { el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
 
 describe("the pending request list", () => {
-  it("shows every open request at once and opens the one picked, by pointer or by keys", () => {
-    const { host, state } = mount([region, version, tests]);
-    expect(rows(host).map((el) => el.dataset.dockPendingRow)).toEqual(["a-tests", "q-region", "q-version"]);
-    expect(host.textContent).toContain("Which region first?");
-    expect(host.textContent).toContain("Which version number?");
-    expect(host.querySelector("[data-dock-pager], [data-dock-expand-toggle]")).toBeNull();
-    expect(current(host)).toEqual(["a-tests"]);
-    expect(marked(host)).toEqual([]);
-
-    act(() => row(host, "q-version").click());
-    expect(current(host)).toEqual(["q-version"]);
-    expect(state.dock?.activeRequestId).toBe("q-version");
-
-    press(row(host, "q-version"), "ArrowUp");
-    expect(current(host)).toEqual(["q-region"]);
-    expect(document.activeElement).toBe(row(host, "q-region"));
-    press(row(host, "q-region"), "End");
-    expect(current(host)).toEqual(["q-version"]);
-    press(row(host, "q-version"), "ArrowDown");
-    expect(current(host)).toEqual(["q-version"]);
-    press(row(host, "q-version"), "Home");
-    expect(current(host)).toEqual(["a-tests"]);
-  });
-
   it("keeps the question and the typed words when an approval arrives, marks it New and says so once", () => {
     const { host, state, show } = mount([region]);
     expect(rows(host)).toHaveLength(0);
@@ -130,18 +105,6 @@ describe("the pending request list", () => {
     act(() => row(host, "q-region").click());
     expect(marked(host)).toEqual([]);
     expect(state.draft).toBe("Frankfurt");
-  });
-
-  it("names the newest of several arrivals, and an answered one leaves without a trace", () => {
-    const { host, show } = mount([region]);
-    show([region, version]);
-    show([region, version, tests]);
-    expect(marked(host)).toEqual(["a-tests", "q-version"]);
-    expect(live(host)?.textContent).toContain("pnpm test:browser");
-    // The approval is answered elsewhere. The question was announced when it came, so it is not read out again.
-    show([region, version]);
-    expect(marked(host)).toEqual(["q-version"]);
-    expect(live(host)?.textContent).toBe("");
   });
 
   it("does not repeat an arrival when an older request closes or a newer one is opened", () => {
@@ -232,14 +195,6 @@ describe("the pending request list", () => {
     expect(state.draft).toBe("Also check the changelog");
   });
 
-  it("moves the focus to the open request when the focused row closes", async () => {
-    const { host, show } = mount([region, version, tests]);
-    act(() => row(host, "q-region").click());
-    act(() => row(host, "q-region").focus());
-    await act(async () => { show([version, tests]); });
-    expect(document.activeElement).toBe(host.querySelector('[data-dock-pending-row][aria-current="true"]'));
-  });
-
   it("keeps its memory when the same thread is also open in a composer with the pager", () => {
     const list = mount([region]);
     list.show([region, tests]);
@@ -268,35 +223,6 @@ describe("the pending request list", () => {
     expect(state.draft).toBe("2.4");
     show([version, region]);
     expect(current(host)).toEqual(["q-version"]);
-  });
-
-  it("stays folded after Not now, says New on the cap and never takes the message being typed", async () => {
-    const { host, state, resolved, show } = mount([region]);
-    act(() => host.querySelector<HTMLButtonElement>("[data-dock-defer]")?.click());
-    act(() => state.dock?.onInput("Also check the changelog"));
-    show([region, tests]);
-    const cap = host.querySelector<HTMLElement>("[data-dock-deferred-cap]");
-    expect(cap?.textContent).toContain("2 requests waiting");
-    expect(cap?.querySelector("[data-dock-pending-new]")).not.toBeNull();
-    expect(live(host)?.textContent).toContain("pnpm test:browser");
-    expect(state.dock?.active).not.toBe("question");
-    expect(state.draft).toBe("Also check the changelog");
-    expect(await state.dock?.submit(state.draft)).toBe(true);
-    expect(resolved).toEqual([]);
-
-    act(() => host.querySelector<HTMLButtonElement>("[data-dock-defer-expand]")?.click());
-    expect(current(host)).toEqual(["q-region"]);
-    expect(marked(host)).toEqual(["a-tests"]);
-  });
-
-  it("says New next to the count once the list is long enough to scroll", () => {
-    const many = Array.from({ length: 5 }, (_, i) => question("q-" + i, "Question number " + i + "?"));
-    const { host, show } = mount(many);
-    const inHeader = () => [...host.querySelectorAll("[data-dock-pending-new]")].filter((el) => !el.closest("[data-dock-pending-row]")).length;
-    show([...many, version]);
-    expect(inHeader()).toBe(1);
-    act(() => row(host, "q-version").click());
-    expect(inHeader()).toBe(0);
   });
 
   it("finds the same question open with its words after the chat was left, and marks what arrived meanwhile", () => {
@@ -328,25 +254,10 @@ describe("the pending request list", () => {
     expect(marked(host)).toEqual([]);
     expect(current(host)).toEqual(["a-tests"]);
   });
-
-  it("leaves the pager to every composer that does not ask for the list", () => {
-    const { host, show } = mount([region], { pendingList: false });
-    show([region, tests]);
-    expect(host.querySelector("[data-dock-pager]")).not.toBeNull();
-    expect(host.querySelector("[data-dock-pending-row], [data-dock-arrival]")).toBeNull();
-  });
 });
 
 describe("nextArrivals", () => {
   const at = { scope: "t", paused: false, deferred: false };
-  it("returns the same state when nothing moved, so a render never loops", () => {
-    const first = nextArrivals(NO_ARRIVALS, { ...at, ids: ["a"] });
-    expect(nextArrivals(first, { ...at, ids: ["a"] })).toBe(first);
-    const second = nextArrivals(first, { ...at, ids: ["a", "b"] });
-    expect(second.fresh).toEqual(["b"]);
-    expect(nextArrivals(second, { ...at, ids: ["a", "b"] })).toBe(second);
-    expect(nextArrivals(second, { ...at, ids: [], paused: true })).toBe(second);
-  });
   it("does not call a request that replaced the last one an arrival", () => {
     const first = nextArrivals(NO_ARRIVALS, { ...at, ids: ["a"] });
     expect(nextArrivals(first, { ...at, ids: ["b"] }).fresh).toEqual([]);

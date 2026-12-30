@@ -379,28 +379,53 @@ async fn connect_ws(port: u16) -> HostClient {
         .unwrap()
 }
 
+fn send_pairing(sub_id: &str, tx: &mpsc::UnboundedSender<HostFrame>) {
+    let _ = tx.send(HostFrame::PhonePairing {
+        sub_id: sub_id.to_owned(),
+        pairing_id: PAIRING_ID.into(),
+        invite_id: INVITE_ID.into(),
+        code: "482913".into(),
+        name: "Jun's iPhone".into(),
+        platform: "ios".into(),
+        expires_at: "2030-01-01T00:02:00Z".into(),
+    });
+}
+
+async fn reply_to_invite(reply: Option<String>) -> (MockHostState, MockTerminal, CliOutcome) {
+    let state = MockHostState::default();
+    *state.on_create_invite.lock().unwrap() = Some(Box::new(send_pairing));
+    let (port, _, handle) = start_mock_host(None, state.clone()).await;
+    let mut ws = connect_ws(port).await;
+    let mut term = MockTerminal::with_answers([reply]);
+
+    let outcome = run_phone_invite_wait(&mut ws, &mut term, None).await;
+    ws.close().await;
+    handle.abort();
+    (state, term, outcome)
+}
+
+fn queue_android_pairing(state: &MockHostState, code: &str, name: &str) {
+    state.waiting_qr.lock().unwrap().push((
+        PAIRING_ID.into(),
+        INVITE_ID.into(),
+        code.into(),
+        name.into(),
+        "android".into(),
+        "2030-01-01T00:02:00Z".into(),
+    ));
+}
+
+fn approve(code: Option<&str>) -> ConnectPhoneCommand {
+    ConnectPhoneCommand::Approve {
+        request_id: ADMIT_ID.into(),
+        verify_code: code.map(str::to_owned),
+    }
+}
+
 #[tokio::test]
 async fn qr_wait_approves_on_yes_and_exact_six_digit_code() {
     for user_reply in ["y\n", "482 913\n"] {
-        let state = MockHostState::default();
-        *state.on_create_invite.lock().unwrap() = Some(Box::new(|sub_id, tx| {
-            let _ = tx.send(HostFrame::PhonePairing {
-                sub_id: sub_id.to_owned(),
-                pairing_id: PAIRING_ID.into(),
-                invite_id: INVITE_ID.into(),
-                code: "482913".into(),
-                name: "Jun's iPhone".into(),
-                platform: "ios".into(),
-                expires_at: "2030-01-01T00:02:00Z".into(),
-            });
-        }));
-        let (port, _, handle) = start_mock_host(None, state.clone()).await;
-        let mut ws = connect_ws(port).await;
-        let mut term = MockTerminal::with_answers([Some(user_reply.to_owned())]);
-
-        let outcome = run_phone_invite_wait(&mut ws, &mut term, None).await;
-        ws.close().await;
-        handle.abort();
+        let (state, term, outcome) = reply_to_invite(Some(user_reply.to_owned())).await;
 
         let CliOutcome::Applied(val) = outcome else {
             panic!("expected Applied, got {outcome:?}");
@@ -426,25 +451,7 @@ async fn qr_wait_declines_on_no_empty_or_eof_and_rejects_mismatched_code() {
         (None, false),
         (Some("000000\n".to_owned()), true),
     ] {
-        let state = MockHostState::default();
-        *state.on_create_invite.lock().unwrap() = Some(Box::new(|sub_id, tx| {
-            let _ = tx.send(HostFrame::PhonePairing {
-                sub_id: sub_id.to_owned(),
-                pairing_id: PAIRING_ID.into(),
-                invite_id: INVITE_ID.into(),
-                code: "482913".into(),
-                name: "Jun's iPhone".into(),
-                platform: "ios".into(),
-                expires_at: "2030-01-01T00:02:00Z".into(),
-            });
-        }));
-        let (port, _, handle) = start_mock_host(None, state.clone()).await;
-        let mut ws = connect_ws(port).await;
-        let mut term = MockTerminal::with_answers([reply]);
-
-        let outcome = run_phone_invite_wait(&mut ws, &mut term, None).await;
-        ws.close().await;
-        handle.abort();
+        let (state, _, outcome) = reply_to_invite(reply).await;
 
         assert_eq!(
             state.ws_answers.lock().unwrap().as_slice(),
@@ -489,15 +496,7 @@ async fn qr_wait_handles_invite_ended_pairing_ended_and_timeout() {
     let (sub_tx, sub_rx) = oneshot::channel::<String>();
     let sub_tx = Arc::new(Mutex::new(Some(sub_tx)));
     *state2.on_create_invite.lock().unwrap() = Some(Box::new(move |sub_id, tx| {
-        let _ = tx.send(HostFrame::PhonePairing {
-            sub_id: sub_id.to_owned(),
-            pairing_id: PAIRING_ID.into(),
-            invite_id: INVITE_ID.into(),
-            code: "482913".into(),
-            name: "Jun's iPhone".into(),
-            platform: "ios".into(),
-            expires_at: "2030-01-01T00:02:00Z".into(),
-        });
+        send_pairing(sub_id, tx);
         if let Some(s) = sub_tx.lock().unwrap().take() {
             let _ = s.send(sub_id.to_owned());
         }
@@ -556,15 +555,7 @@ async fn execute_phone_invite_wait_and_approve_discover_verified_host_and_enforc
         ),
         "expected interactive_terminal_required, got {pending_non_tty:?}"
     );
-    let missing_code = execute_phone_command(
-        dir.path(),
-        &ConnectPhoneCommand::Approve {
-            request_id: ADMIT_ID.into(),
-            verify_code: None,
-        },
-        false,
-    )
-    .await;
+    let missing_code = execute_phone_command(dir.path(), &approve(None), false).await;
     assert!(
         matches!(
             missing_code,
@@ -572,15 +563,8 @@ async fn execute_phone_invite_wait_and_approve_discover_verified_host_and_enforc
         ),
         "expected interactive_terminal_required, got {missing_code:?}"
     );
-    let with_code_non_tty = execute_phone_command(
-        dir.path(),
-        &ConnectPhoneCommand::Approve {
-            request_id: ADMIT_ID.into(),
-            verify_code: Some("482913".into()),
-        },
-        false,
-    )
-    .await;
+    let with_code_non_tty =
+        execute_phone_command(dir.path(), &approve(Some("482913")), false).await;
     assert!(
         matches!(
             with_code_non_tty,
@@ -592,15 +576,7 @@ async fn execute_phone_invite_wait_and_approve_discover_verified_host_and_enforc
 
     // Interactive (`person_at_terminal == true`) `execute_phone_command` approve WITH matching
     // `--verify-code` succeeds end-to-end.
-    let ok = execute_phone_command(
-        dir.path(),
-        &ConnectPhoneCommand::Approve {
-            request_id: ADMIT_ID.into(),
-            verify_code: Some("482913".into()),
-        },
-        true,
-    )
-    .await;
+    let ok = execute_phone_command(dir.path(), &approve(Some("482913")), true).await;
     handle.abort();
 
     let CliOutcome::Applied(val) = ok else {
@@ -627,14 +603,7 @@ async fn phone_list_and_pending_combine_account_admits_and_qr_pairings() {
         connected: true,
     });
     state.admits.lock().unwrap().push(sample_admit());
-    state.waiting_qr.lock().unwrap().push((
-        PAIRING_ID.into(),
-        INVITE_ID.into(),
-        "918273".into(),
-        "Travel Android".into(),
-        "android".into(),
-        "2030-01-01T00:02:00Z".into(),
-    ));
+    queue_android_pairing(&state, "918273", "Travel Android");
     let (port, base_url, handle) = start_mock_host(None, state).await;
     let http = PhoneAdmitHttpClient::new(base_url, TEST_TOKEN.into()).unwrap();
     let mut ws = connect_ws(port).await;
@@ -755,14 +724,7 @@ async fn account_admit_approve_and_deny_verify_sas_code_and_reject_mismatch() {
 #[tokio::test]
 async fn qr_pairing_pending_approve_mismatch_and_deny_over_ws() {
     let state = MockHostState::default();
-    state.waiting_qr.lock().unwrap().push((
-        PAIRING_ID.into(),
-        INVITE_ID.into(),
-        "654321".into(),
-        "Lab Phone".into(),
-        "android".into(),
-        "2030-01-01T00:02:00Z".into(),
-    ));
+    queue_android_pairing(&state, "654321", "Lab Phone");
     let (port, base_url, handle) = start_mock_host(None, state.clone()).await;
     let http = PhoneAdmitHttpClient::new(base_url, TEST_TOKEN.into()).unwrap();
     let mut ws = connect_ws(port).await;
@@ -785,14 +747,7 @@ async fn qr_pairing_pending_approve_mismatch_and_deny_over_ws() {
     assert_eq!(ok_val["state"], "approved");
 
     // Re-add QR pairing and deny via AnswerPhonePairing { accept: false }.
-    state.waiting_qr.lock().unwrap().push((
-        PAIRING_ID.into(),
-        INVITE_ID.into(),
-        "654321".into(),
-        "Lab Phone".into(),
-        "android".into(),
-        "2030-01-01T00:02:00Z".into(),
-    ));
+    queue_android_pairing(&state, "654321", "Lab Phone");
     let denied = run_phone_deny(&http, &mut ws, PAIRING_ID).await;
     let CliOutcome::Applied(denied_val) = denied else {
         panic!("expected Applied, got {denied:?}");
@@ -918,15 +873,7 @@ async fn p0_non_interactive_pending_and_approve_refused_and_json_omits_sas_code(
     ws.close().await;
 
     // Non-interactive `connect phone approve --verify-code` MUST ALSO be refused.
-    let approve_refused = execute_phone_command(
-        dir.path(),
-        &ConnectPhoneCommand::Approve {
-            request_id: ADMIT_ID.into(),
-            verify_code: Some("482913".into()),
-        },
-        false,
-    )
-    .await;
+    let approve_refused = execute_phone_command(dir.path(), &approve(Some("482913")), false).await;
     handle.abort();
     assert!(
         matches!(

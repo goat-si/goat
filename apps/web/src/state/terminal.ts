@@ -50,12 +50,8 @@ export function installTerminalHost(client: HostClient) {
   };
 }
 
-/**
- * PERF-P1-04: how long a thread's terminal counts as running or typed into after its last live output or keystroke.
- * The drawer retention keeps such a thread's hidden drawer mounted (ChatView.logic.ts), so returning to it neither
- * replays the terminal's retained history into a new surface nor loses its scroll position. The host has no
- * foreground-process flag (asV1Summary), so recent output stands for a running command.
- */
+/** The host exposes no foreground process flag, so recent output or typing keeps the hidden
+ * drawer mounted to preserve scroll position and avoid replaying history. */
 export const TERMINAL_ACTIVITY_WINDOW_MS = 2 * 60_000;
 const lastActivityByThread = new Map<string, number>();
 const activityListeners = new Set<() => void>();
@@ -155,16 +151,11 @@ export function setTerminalsVisible(threadId: string, owner: string, terminalIds
   }
 }
 
-/** Every terminal of the thread is shown (or none): the shape the drawer used before P3-T's panel move. */
 export function setTerminalVisible(threadId: string, visible: boolean) {
   setTerminalsVisible(threadId, "thread", visible ? "all" : []);
 }
 
-/**
- * Keeps the terminal's host subscription and buffer alive while no viewport draws it (P3-T panel move): moving a
- * terminal between the drawer and a right-panel tab unmounts one viewport and mounts the other, and the watch must stay
- * on its cursor (no new subscribe_terminal, no reset) so output written during the move is kept.
- */
+/** Keep the subscription and cursor across drawer and panel remounts so output written during the move survives. */
 export function retainTerminalWatch(threadId: string, terminalId: string): () => void {
   return appAtomRegistry.mount(attachFamily(JSON.stringify([GOAT2_ENVIRONMENT_ID, threadId, terminalId])));
 }
@@ -187,7 +178,6 @@ export function terminalCommandValue(result: CommandResult) {
 type TerminalSnapshot = ReturnType<HostClient["terminalSnapshot"]>;
 const protocolFamily = Atom.family((_key: string) => Atom.make<TerminalSnapshot>(undefined));
 
-/** State for a watched terminal, shared by the drawer and workspace. */
 export function terminalProtocolAtom(threadId: string, terminalId: string) {
   return protocolFamily(JSON.stringify([threadId, terminalId]));
 }

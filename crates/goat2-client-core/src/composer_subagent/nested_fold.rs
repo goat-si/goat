@@ -41,12 +41,9 @@ impl<'a> LookupIndex<'a> {
         if let Some(idx) = self.resolve_same_machine(primary, raw_id, self_idx) {
             return Some(idx);
         }
-        if preferred_machine.is_some()
-            && let Some(idx) = self.resolve_same_machine(fallback_machine, raw_id, self_idx)
-        {
-            return Some(idx);
-        }
-        if let Some(Some(idx)) = self.unique_by_raw.get(raw_id)
+        // A launcher whose machine is named is on that machine or not here (web launchFold.ts).
+        if preferred_machine.is_none()
+            && let Some(Some(idx)) = self.unique_by_raw.get(raw_id)
             && *idx != self_idx
         {
             return Some(*idx);
@@ -55,11 +52,10 @@ impl<'a> LookupIndex<'a> {
             return None;
         }
         let primary_hidden = machine_raw_key(primary, raw_id);
-        let fallback_hidden = machine_raw_key(fallback_machine, raw_id);
         let start = if self.hidden_owners.contains_key(&primary_hidden) {
             Some(primary_hidden)
-        } else if preferred_machine.is_some() && self.hidden_owners.contains_key(&fallback_hidden) {
-            Some(fallback_hidden)
+        } else if preferred_machine.is_some() {
+            None
         } else {
             self.unique_hidden_by_raw.get(raw_id).cloned().flatten()
         }?;

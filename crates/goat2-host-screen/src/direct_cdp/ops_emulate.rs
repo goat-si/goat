@@ -4,6 +4,7 @@
 use super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
 use super::ops::Screening;
 use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};
+use super::scripts::PRINT_TEXT_FN;
 use super::tab::{DEFAULT_VIEWPORT, OpError, TabHandle};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
@@ -12,7 +13,6 @@ const VIEWPORT_MIN: u64 = 100;
 const VIEWPORT_MAX: u64 = 4096;
 const LATENCY_MAX_MS: u64 = 10_000;
 const TOUCH_POINTS: u64 = 5;
-const PRINT_TEXT_FN: &str = include_str!("js/print_text.js");
 /// Text checked before printing; a larger page is refused (it cannot be checked).
 const PRINT_TEXT_LIMIT: usize = 2 * 1024 * 1024;
 const PDF_MAX_BYTES: usize = 4 * 1024 * 1024;

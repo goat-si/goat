@@ -269,14 +269,14 @@ impl CuaAppEngine {
     ) -> Result<AppReply, AppError> {
         let freeze = Self::bound_key(ctx).and_then(|key| Self::freeze_key(inner, &key));
         let Some(freeze) = freeze.filter(|_| self.may_watch(inner, ctx, tool, args)) else {
-            return self.input(inner, ctx, tool, args, batch_info).await;
+            return on_heap(|| self.input(inner, ctx, tool, args, batch_info)).await;
         };
         let covered = self.fully_covered(inner, ctx, &freeze).await?;
         if covered == Some(false) {
             inner.silent_freeze.uncovered(&freeze);
         }
         if covered != Some(true) || inner.silent_freeze.is_latched(&freeze, Instant::now()) {
-            return self.input(inner, ctx, tool, args, batch_info).await;
+            return on_heap(|| self.input(inner, ctx, tool, args, batch_info)).await;
         }
         let before = self
             .frame_hash(inner, ctx, &freeze, Effect::NotSent)
@@ -290,7 +290,7 @@ impl CuaAppEngine {
                 connection_generation: generation,
             })
         });
-        let mut reply = self.input(inner, ctx, tool, args, batch_info).await?;
+        let mut reply = on_heap(|| self.input(inner, ctx, tool, args, batch_info)).await?;
         let Some(before) = before.filter(|_| reply.effect.may_have_landed()) else {
             return Ok(reply);
         };

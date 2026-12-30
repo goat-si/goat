@@ -1,11 +1,4 @@
 import { desktopText } from "../i18n/desktopText.ts";
-// Permission handlers of the one guest session "persist:goat2-browser": GOAT v1 @ 916b5ccc1b2
-// apps/desktop/src/preview/BrowserSession.ts:44-83 (ALLOWED_PREVIEW_PERMISSIONS, NEVER_EXTERNAL_PROTOCOLS,
-// externalProtocolPromptUrl), :123-138 (truncateForPrompt, permissionOrigin), :376-396 (confirmOpenExternal),
-// :657-847 (per-origin decisions, confirmOriginPermission, confirmMedia, setPermissionRequestHandler,
-// setPermissionCheckHandler) and BrowserSessionMedia.ts:1-55, adapted to plain TypeScript with an injected port.
-// GOAT 2 uses a non-modal per-origin permission dock bridge (createBrowserPermissionDockBridge) with 3-way
-// decisions ("allow-once" | "allow-origin" | "block") instead of modal dialogs.
 import { randomUUID } from "node:crypto";
 
 export type MediaDevice = "camera" | "microphone";
@@ -64,18 +57,11 @@ export const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
   "pointerLock",
   // Loopback requests already succeed in Electron 44; permission-aware widgets query first.
   "loopback-network",
-  // Deliberately NOT local-fonts: preview sessions run untrusted web content,
-  // and silently granting it would hand every page the user's installed-font
-  // fingerprint (and font file bytes via FontData.blob()).
-  // Deliberately NOT notifications: a page could post OS notifications branded
-  // as GOAT. GOAT's own come from the app window on the default session.
+  // Deliberately exclude `local-fonts` (fingerprinting / FontData.blob() leak) and
+  // `notifications` (untrusted pages could spoof GOAT OS notifications).
 ]);
 
-/**
- * Never granted while an agent controls the tab, whatever a person allowed for the origin in their own tabs, and never
- * asked: a page could take the screen, the pointer or the Escape key unattended, read or replace the person's clipboard,
- * learn their location, open a capture device or start another app.
- */
+/** Never granted or prompted while an agent controls the tab, regardless of saved user origin grants. */
 export const AGENT_DENIED_PERMISSIONS: ReadonlySet<string> = new Set([
   "fullscreen",
   "automatic-fullscreen",
@@ -88,10 +74,7 @@ export const AGENT_DENIED_PERMISSIONS: ReadonlySet<string> = new Set([
   "openExternal",
 ]);
 
-/**
- * Permissions a cross-origin subframe of a person's page may hold. Electron checks those with no contents, only the
- * embedding origin, so that origin decides whose tab it is.
- */
+/** Electron checks these subframe permissions without a WebContents, only an embedding origin. */
 const SUBFRAME_CHECKED_PERMISSIONS: ReadonlySet<string> = new Set([
   "clipboard-read",
   "clipboard-sanitized-write",
@@ -99,7 +82,6 @@ const SUBFRAME_CHECKED_PERMISSIONS: ReadonlySet<string> = new Set([
   "media",
 ]);
 
-/** Denied log lines remembered, so a page that keeps asking logs once per permission and origin. */
 const MAX_LOGGED_AGENT_DENIALS = 256;
 
 const NEVER_EXTERNAL_PROTOCOLS: ReadonlySet<string> = new Set([
@@ -446,18 +428,10 @@ export function createBrowserPermissionDockBridge(
 export interface BrowserPermissionsPort {
   readonly platform: NodeJS.Platform;
   readonly promptPermission: PromptPermission;
-  /** electron systemPreferences.getMediaAccessStatus. */
   readonly getMediaAccessStatus: (device: MediaDevice) => string;
-  /** electron systemPreferences.askForMediaAccess. */
   readonly askForMediaAccess: (device: MediaDevice) => Promise<boolean>;
-  /** v1 showed an info box over the guest's window when macOS blocked a device the page was allowed. */
   readonly showMediaBlocked: (requester: Electron.WebContents, message: string, detail: string) => Promise<void>;
-  /** Whether an agent, and no person, controls these guest contents now. Without it no agent rule applies. */
   readonly isAgentControlledWebContents?: (webContentsId: number) => boolean;
-  /**
-   * Whether an agent controls a tab showing this top-level origin (any tab when the origin is unknown). Decides a check
-   * that arrives without contents; without it such a check counts as an agent's.
-   */
   readonly isAgentControlledOrigin?: (origin: string | null) => boolean;
   readonly log?: (line: string) => void;
 }
@@ -504,11 +478,7 @@ export const installBrowserPermissions = (
     return true;
   };
 
-  /**
-   * macOS gates capture devices per app and lists an app under Privacy & Security
-   * only after it asks, so ask the OS once the user allowed the page.
-   * Returns the devices macOS blocks, so the recovery message names only those; empty means allowed.
-   */
+  /** Ask macOS for capture-device access once the page is allowed (macOS lists apps in Privacy & Security only after asking); returns blocked devices. */
   const ensureSystemMediaAccess = async (
     devices: ReadonlyArray<MediaDevice>,
   ): Promise<ReadonlyArray<MediaDevice>> => {

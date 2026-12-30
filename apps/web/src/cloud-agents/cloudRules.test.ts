@@ -3,7 +3,7 @@ import type { CloudAgentAccountAccess, CloudAgentCapabilities, CloudAgentProvide
 import { FakeCloudAgents } from "../host/fakeCloudAgents.ts";
 import { gateView, pageUrl } from "./cloudGate.ts";
 import { asksProvider, canCheck, cloudState, cloudSteps } from "./cloudLifecycle.ts";
-import { currentChoices, limitCents, NO_CHOICES, presetFacts, spawnInput } from "./cloudSpawn.ts";
+import { currentChoices, limitCents, NO_CHOICES, spawnInput } from "./cloudSpawn.ts";
 import { accountRows, accountStanding, canPickAccount, capabilitiesOf, connectRows, defaultCloudTarget, offersCloud, switchRows, type MachineOverview } from "./cloudTargets.ts";
 
 const overview = (providers: ReadonlyArray<CloudAgentProviderOverview>, machine: MachineOverview["machine"] = null): MachineOverview => ({ machine, providers });
@@ -184,10 +184,5 @@ describe("the start request", () => {
   it("reads an amount in dollars", () => {
     expect(["", " ", "5", "$2.50", "2,5", "0.01"].map(limitCents)).toEqual([null, null, 500, 250, 250, 1]);
     for (const text of ["0", "0.00", "-1", "1.234", "five", "1e3", "999999999"]) expect(limitCents(text)).toBe("invalid");
-  });
-
-  it("says what a machine has, GPU and disk included", () => {
-    const [preset] = capabilities.vmPresets;
-    expect(preset && presetFacts(preset, (gb) => gb + " GB disk")).toBe("8 vCPU · 64 GB · 400 GB disk · A10G");
   });
 });

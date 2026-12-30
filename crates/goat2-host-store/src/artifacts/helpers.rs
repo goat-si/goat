@@ -1,13 +1,6 @@
 use super::*;
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
+pub(crate) use goat2_host_kit::primitives::sha256_hex;
 
 pub(super) fn new_hex_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()

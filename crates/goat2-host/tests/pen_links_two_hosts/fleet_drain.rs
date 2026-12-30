@@ -34,12 +34,23 @@ impl Drop for HubC {
     }
 }
 
-/// B reports its own registry on `/mesh/host_status`, as the production server binds it.
-fn bind_remote_drain_registry(fx: &TwoHostFixture) {
-    fx.remote_access.bind_drain_registry(
-        drain_registry_for_host(&fx._remote),
-        REMOTE_DEVICE_ID.into(),
-    );
+async fn drain_fixture() -> TwoHostFixture {
+    let fx = setup_two_hosts().await;
+    fx.bind_remote_drain_registry();
+    fx
+}
+
+async fn drain_request(
+    fx: &TwoHostFixture,
+    id: &str,
+    action: MachineDrainAction,
+    if_fence: Option<String>,
+) -> goat2_host::mcp::remote_dispatch::PeerRpcResponse {
+    use goat2_host::mcp::remote_dispatch::{
+        PeerRpcBody, PeerRpcRequest, handle_peer_rpc_with_access,
+    };
+    let request = PeerRpcRequest::new(id, PeerRpcBody::MachineDrain { action, if_fence });
+    handle_peer_rpc_with_access(&fx._remote, &local_peer(), request, Some(&fx.remote_access)).await
 }
 
 /// A second hub linked to the fixture's remote peer B through its own Pen loopback.
@@ -97,13 +108,6 @@ async fn attach_hub_c(fx: &TwoHostFixture) -> HubC {
     }
 }
 
-fn ok(res: SurfaceResult) -> Value {
-    match res {
-        SurfaceResult::Ok { value, .. } => value,
-        other => panic!("expected ok, got {other:?}"),
-    }
-}
-
 /// `host.status` with placement on `hub`: B's entry and B's placement row.
 async fn remote_row_and_placement(hub: &Host) -> (Value, Value) {
     let value = ok(host_status::execute(
@@ -153,8 +157,7 @@ fn skipped_reasons(placement: &Value, host: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn hub_a_drains_peer_b_and_hub_c_excludes_it_then_uncordon_restores_every_hub() {
-    let fx = setup_two_hosts().await;
-    bind_remote_drain_registry(&fx);
+    let fx = drain_fixture().await;
     let hub_c = attach_hub_c(&fx).await;
 
     // Before: hub C places on B.
@@ -355,8 +358,7 @@ impl PeerDialer for StubPeerDialer {
 
 #[tokio::test]
 async fn older_or_unreachable_peer_keeps_hub_local_outbound_drain_and_uncordon_reverses_it() {
-    let fx = setup_two_hosts().await;
-    bind_remote_drain_registry(&fx);
+    let fx = drain_fixture().await;
 
     // Older B: nothing is sent; hub A excludes B for itself only.
     let asked = Arc::new(AtomicUsize::new(0));
@@ -394,9 +396,7 @@ async fn older_or_unreachable_peer_keeps_hub_local_outbound_drain_and_uncordon_r
     );
 
     // Unreachable B (real Pen dialer, link down): same fallback, named peer_unreachable.
-    fx.local.set_peer_dialer(Arc::new(PenPeerDialer::new(
-        fx.local.pen_links_slot().clone(),
-    )));
+    fx.use_pen_dialer();
     fx.remote_online.store(false, Ordering::SeqCst);
     let drained =
         ok(set_machine_drain(&fx.local, REMOTE_DEVICE_ID, MachineDrainAction::Drain).await);
@@ -419,8 +419,7 @@ async fn older_or_unreachable_peer_keeps_hub_local_outbound_drain_and_uncordon_r
 
 #[tokio::test]
 async fn a_lost_answer_is_an_unknown_outcome_that_keeps_only_the_safe_local_exclusion() {
-    let fx = setup_two_hosts().await;
-    bind_remote_drain_registry(&fx);
+    let fx = drain_fixture().await;
     let asked = Arc::new(AtomicUsize::new(0));
     fx.local.set_peer_dialer(Arc::new(StubPeerDialer {
         advertises_drain: true,
@@ -457,9 +456,7 @@ async fn a_lost_answer_is_an_unknown_outcome_that_keeps_only_the_safe_local_excl
     );
 
     // B answers again: the fleet-wide uncordon succeeds and drops this hub's own exclusion.
-    fx.local.set_peer_dialer(Arc::new(PenPeerDialer::new(
-        fx.local.pen_links_slot().clone(),
-    )));
+    fx.use_pen_dialer();
     let resumed =
         ok(set_machine_drain(&fx.local, REMOTE_DEVICE_ID, MachineDrainAction::Uncordon).await);
     assert_eq!(resumed["scope"], "fleet", "{resumed}");
@@ -473,21 +470,10 @@ async fn a_lost_answer_is_an_unknown_outcome_that_keeps_only_the_safe_local_excl
 
 #[tokio::test]
 async fn a_late_drain_request_never_undoes_a_later_change_on_the_target() {
-    let fx = setup_two_hosts().await;
-    bind_remote_drain_registry(&fx);
+    let fx = drain_fixture().await;
     let b = drain_registry_for_host(&fx._remote);
-    let hub_a = Peer {
-        node_id: LOCAL_PEN_NODE.to_owned(),
-        name: "Local Mac".to_owned(),
-    };
-    let late = |fence: Option<String>| {
-        goat2_host::mcp::remote_dispatch::PeerRpcRequest::new(
-            "late-cordon",
-            goat2_host::mcp::remote_dispatch::PeerRpcBody::MachineDrain {
-                action: MachineDrainAction::Cordon,
-                if_fence: fence,
-            },
-        )
+    let late = async |fence: Option<String>| {
+        drain_request(&fx, "late-cordon", MachineDrainAction::Cordon, fence).await
     };
 
     // A cordon request is made against B's fence of that moment, then delayed.
@@ -499,33 +485,15 @@ async fn a_late_drain_request_never_undoes_a_later_change_on_the_target() {
     assert_ne!(b.fence(), read_then);
 
     // The late cordon arrives: B refuses it and stays active.
-    let answer = goat2_host::mcp::remote_dispatch::handle_peer_rpc_with_access(
-        &fx._remote,
-        &hub_a,
-        late(Some(read_then)),
-        Some(&fx.remote_access),
-    )
-    .await;
+    let answer = late(Some(read_then)).await;
     assert!(!answer.ok, "{answer:?}");
     assert_eq!(answer.error.as_ref().unwrap().reason, "drain_changed");
     assert_eq!(b.state(REMOTE_DEVICE_ID), DrainState::Active);
 
     // A change without a fence is refused; one naming the current fence applies.
-    let answer = goat2_host::mcp::remote_dispatch::handle_peer_rpc_with_access(
-        &fx._remote,
-        &hub_a,
-        late(None),
-        Some(&fx.remote_access),
-    )
-    .await;
+    let answer = late(None).await;
     assert_eq!(answer.error.as_ref().unwrap().reason, "missing_fence");
-    let answer = goat2_host::mcp::remote_dispatch::handle_peer_rpc_with_access(
-        &fx._remote,
-        &hub_a,
-        late(Some(b.fence())),
-        Some(&fx.remote_access),
-    )
-    .await;
+    let answer = late(Some(b.fence())).await;
     assert!(answer.ok, "{answer:?}");
     assert_eq!(b.state(REMOTE_DEVICE_ID), DrainState::Cordoned);
     assert_eq!(answer.value.unwrap()["fence"], json!(b.fence()));
@@ -533,13 +501,8 @@ async fn a_late_drain_request_never_undoes_a_later_change_on_the_target() {
 
 #[tokio::test]
 async fn a_no_op_change_still_moves_the_fence_so_an_older_reversal_cannot_pass() {
-    let fx = setup_two_hosts().await;
-    bind_remote_drain_registry(&fx);
+    let fx = drain_fixture().await;
     let b = drain_registry_for_host(&fx._remote);
-    let hub_a = Peer {
-        node_id: LOCAL_PEN_NODE.to_owned(),
-        name: "Local Mac".to_owned(),
-    };
     // B is draining; an uncordon is made against B's fence now, then delayed.
     ok(set_machine_drain(&fx.local, REMOTE_DEVICE_ID, MachineDrainAction::Drain).await);
     let read_then = b.fence();
@@ -552,17 +515,11 @@ async fn a_no_op_change_still_moves_the_fence_so_an_older_reversal_cannot_pass()
         "an accepted no-op still advances the fence"
     );
     // The delayed uncordon arrives and is refused: B keeps draining.
-    let answer = goat2_host::mcp::remote_dispatch::handle_peer_rpc_with_access(
-        &fx._remote,
-        &hub_a,
-        goat2_host::mcp::remote_dispatch::PeerRpcRequest::new(
-            "late-uncordon",
-            goat2_host::mcp::remote_dispatch::PeerRpcBody::MachineDrain {
-                action: MachineDrainAction::Uncordon,
-                if_fence: Some(read_then),
-            },
-        ),
-        Some(&fx.remote_access),
+    let answer = drain_request(
+        &fx,
+        "late-uncordon",
+        MachineDrainAction::Uncordon,
+        Some(read_then),
     )
     .await;
     assert_eq!(
@@ -621,8 +578,7 @@ fn fenced_changes_racing_local_ones_never_both_pass_on_one_fence() {
 
 #[tokio::test]
 async fn a_full_peer_without_manage_settings_cannot_drain_this_machine() {
-    let fx = setup_two_hosts().await;
-    bind_remote_drain_registry(&fx);
+    let fx = drain_fixture().await;
     // B demotes hub A to a worker: A may still dispatch threads but not change B's drain state.
     fx.remote_access
         .set_member_role(LOCAL_PEN_NODE, goat2_host::ws::peer::PeerRole::Worker);

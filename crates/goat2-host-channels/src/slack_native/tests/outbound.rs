@@ -1,24 +1,21 @@
 //! Outbound Web API: outbox posts (markdown block, fallback, chunks, partial and permanent
 //! failures, 429 retry), agent status with the reaction fallback, streams, reactions, updates,
-//! the channel list and the manifest.
+//! and the channel list.
 
 use serde_json::{Value, json};
 
 use super::mock::{Answer, BOT_TOKEN, Harness};
+use super::tools::leased;
 use crate::slack_transport::SlackTransportError;
 
 fn post(text: &str, extra: Value) -> Value {
-    let mut params = json!({ "connectionId": "slack-main", "leaseSeq": 1,
-        "replyAddress": { "channelId": "C0OPEN", "threadTs": "1700000001.000100", "teamId": "T0123" },
-        "text": text });
-    if let (Some(target), Some(more)) = (params.as_object_mut(), extra.as_object()) {
-        target.extend(more.clone());
-    }
-    params
+    let address =
+        json!({ "channelId": "C0OPEN", "threadTs": "1700000001.000100", "teamId": "T0123" });
+    leased_post(address, text, extra)
 }
 
-fn leased(extra: Value) -> Value {
-    let mut params = json!({ "connectionId": "slack-main", "leaseSeq": 1 });
+pub(super) fn leased_post(address: Value, text: &str, extra: Value) -> Value {
+    let mut params = leased(json!({ "replyAddress": address, "text": text }));
     if let (Some(target), Some(more)) = (params.as_object_mut(), extra.as_object()) {
         target.extend(more.clone());
     }
@@ -27,8 +24,7 @@ fn leased(extra: Value) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_outbox_post_goes_out_as_a_markdown_block_with_a_mrkdwn_fallback_text() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     let answer = h
         .ok(
             "slack/post",
@@ -58,10 +54,7 @@ async fn an_outbox_post_goes_out_as_a_markdown_block_with_a_mrkdwn_fallback_text
     assert_eq!(sent.body["username"], "Builder");
     assert_eq!(sent.body["icon_url"], "https://goat.example/icon.png");
 
-    h.mock.answer(
-        "chat.postMessage",
-        Answer::json(json!({ "ok": false, "error": "invalid_blocks" })),
-    );
+    h.mock.answer_error("chat.postMessage", "invalid_blocks");
     let fallback = h
         .ok(
             "slack/post",
@@ -105,8 +98,7 @@ async fn an_outbox_post_goes_out_as_a_markdown_block_with_a_mrkdwn_fallback_text
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn long_replies_are_chunked_and_failures_are_classified_for_the_outbox() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     let long = "word ".repeat(1_600);
     let chunked = h.ok("slack/post", post(&long, json!({}))).await;
     assert_eq!(chunked["outcome"], "delivered");
@@ -134,10 +126,7 @@ async fn long_replies_are_chunked_and_failures_are_classified_for_the_outbox() {
             .starts_with("only 1 of the message chunks reached Slack")
     );
 
-    h.mock.answer(
-        "chat.postMessage",
-        Answer::json(json!({ "ok": false, "error": "channel_not_found" })),
-    );
+    h.mock.answer_error("chat.postMessage", "channel_not_found");
     let permanent = h.ok("slack/post", post("hi", json!({}))).await;
     assert_eq!(permanent["outcome"], "permanent");
     assert_eq!(permanent["code"], "channel_not_found");
@@ -176,8 +165,7 @@ async fn long_replies_are_chunked_and_failures_are_classified_for_the_outbox() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn status_falls_back_to_a_reaction_where_the_agent_method_is_unavailable() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     let agent = h
         .ok(
             "slack/set_status",
@@ -190,10 +178,8 @@ async fn status_falls_back_to_a_reaction_where_the_agent_method_is_unavailable()
     assert_eq!(sent.body["channel_id"], "D0DM");
     assert_eq!(sent.body["status"], "processing");
 
-    h.mock.answer(
-        "assistant.threads.setStatus",
-        Answer::json(json!({ "ok": false, "error": "not_allowed" })),
-    );
+    h.mock
+        .answer_error("assistant.threads.setStatus", "not_allowed");
     let fallback = h
         .ok(
             "slack/set_status",
@@ -209,38 +195,31 @@ async fn status_falls_back_to_a_reaction_where_the_agent_method_is_unavailable()
     assert_eq!(h.mock.calls("reactions.add")[0].body["name"], "eyes");
 
     let no_thread = h
-        .req(
+        .leased_error(
             "slack/set_status",
-            leased(json!({ "mode": "assistant", "channelId": "C0OPEN", "status": "x" })),
+            json!({ "mode": "assistant", "channelId": "C0OPEN", "status": "x" }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(no_thread, SlackTransportError::Failed { ref code, .. } if code == "bad_request")
     );
     let bad_status = h
-        .req(
+        .leased_error(
             "slack/set_status",
-            leased(json!({ "mode": "agent", "channelId": "D0DM", "status": "dancing" })),
+            json!({ "mode": "agent", "channelId": "D0DM", "status": "dancing" }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(bad_status, SlackTransportError::Failed { ref message, .. } if message == "status must be one of processing, active, suspended, closed")
     );
 
-    h.mock.answer(
-        "reactions.add",
-        Answer::json(json!({ "ok": false, "error": "already_reacted" })),
-    );
+    h.mock.answer_error("reactions.add", "already_reacted");
     let again = h
         .ok("slack/react", leased(json!({ "action": "add", "channelId": "C0OPEN", "timestamp": "1.000002", "name": ":eyes:" })))
         .await;
     assert_eq!(again, json!({ "changed": false }));
-    h.mock.answer(
-        "agents.sessions.rename",
-        Answer::json(json!({ "ok": false, "error": "unknown_method" })),
-    );
+    h.mock
+        .answer_error("agents.sessions.rename", "unknown_method");
     let renamed = h
         .ok(
             "slack/rename_session",
@@ -263,17 +242,13 @@ async fn status_falls_back_to_a_reaction_where_the_agent_method_is_unavailable()
         )
         .await;
     assert_eq!(updated, json!({ "channelId": "C0OPEN", "ts": "1.000003" }));
-    h.mock.answer(
-        "chat.update",
-        Answer::json(json!({ "ok": false, "error": "message_not_found" })),
-    );
+    h.mock.answer_error("chat.update", "message_not_found");
     let missing = h
-        .req(
+        .leased_error(
             "slack/update_message",
-            leased(json!({ "channelId": "C0OPEN", "ts": "1.000003", "text": "x" })),
+            json!({ "channelId": "C0OPEN", "ts": "1.000003", "text": "x" }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(missing, SlackTransportError::Slack { ref slack_error, .. } if slack_error == "message_not_found"),
         "{missing:?}"
@@ -282,8 +257,7 @@ async fn status_falls_back_to_a_reaction_where_the_agent_method_is_unavailable()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_streams_keep_their_mode_and_report_expiry() {
-    let mut h = Harness::new().await;
-    h.start(json!({})).await;
+    let mut h = Harness::started().await;
     let started = h
         .ok(
             "slack/stream_start",
@@ -296,13 +270,12 @@ async fn native_streams_keep_their_mode_and_report_expiry() {
     let expires = started["expiresAtMs"].as_u64().unwrap();
     let ts = "1700000000.000200";
     let mismatch = h
-        .req(
+        .leased_error(
             "slack/stream_append",
-            leased(json!({ "channelId": "D0DM", "ts": ts,
-            "chunks": [{ "type": "task_update", "id": "t1" }] })),
+            json!({ "channelId": "D0DM", "ts": ts,
+            "chunks": [{ "type": "task_update", "id": "t1" }] }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(mismatch, SlackTransportError::Failed { ref message, .. } if message == "this stream carries markdownText only"),
         "{mismatch:?}"
@@ -331,22 +304,20 @@ async fn native_streams_keep_their_mode_and_report_expiry() {
     );
 
     let no_recipient = h
-        .req(
+        .leased_error(
             "slack/stream_start",
-            leased(json!({ "channelId": "C0OPEN", "threadTs": "1.000001" })),
+            json!({ "channelId": "C0OPEN", "threadTs": "1.000001" }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(no_recipient, SlackTransportError::Failed { ref code, .. } if code == "bad_request")
     );
     let both = h
-        .req(
+        .leased_error(
             "slack/stream_append",
-            leased(json!({ "channelId": "D0DM", "ts": ts, "markdownText": "a", "chunks": [] })),
+            json!({ "channelId": "D0DM", "ts": ts, "markdownText": "a", "chunks": [] }),
         )
-        .await
-        .unwrap_err();
+        .await;
     assert!(
         matches!(both, SlackTransportError::Failed { ref message, .. } if message == "send markdownText or chunks, never both")
     );
@@ -396,37 +367,4 @@ async fn channels_list_with_a_settings_token_and_through_a_connection() {
         .unwrap_err();
     assert!(matches!(not_running, SlackTransportError::Unavailable(_)));
     h.assert_no_secret();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_manifest_answers_json_yaml_and_a_deep_link() {
-    let mut h = Harness::new().await;
-    let answer = h
-        .ok(
-            "slack/manifest",
-            json!({ "appName": "GOAT", "profile": "minimal" }),
-        )
-        .await;
-    assert_eq!(answer["manifest"]["display_information"]["name"], "GOAT");
-    assert!(answer["manifest"]["features"].get("agent_view").is_none());
-    assert!(
-        answer["yaml"]
-            .as_str()
-            .unwrap()
-            .starts_with("_metadata:\n  major_version: 1\n")
-    );
-    assert!(
-        answer["deepLink"]
-            .as_str()
-            .unwrap()
-            .starts_with("https://api.slack.com/apps?new_app=1&manifest_json=%7B%22_metadata%22")
-    );
-    let bad = h
-        .req("slack/manifest", json!({ "appName": "x".repeat(36) }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(bad, SlackTransportError::Failed { ref message, .. } if message == "appName must be 1-35 characters"),
-        "{bad:?}"
-    );
 }

@@ -4,7 +4,7 @@ import { desktopText } from "../i18n/desktopText.ts";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { compareSemverVersions, parseSemver } from "./semver.ts";
+import { compareSemverVersions, parseSemver } from "@goat2/client/semver";
 import { PARTIAL_DOWNLOAD_KEEP_MS, pruneUpdateCache, renameWithTransientRetry } from "./updateCache.ts";
 import { admitAdapterFeedSerial, type AdmitFeedSerialParams } from "./feedSerial.ts";
 import { detectCurrentOsVersion, isOsVersionCompatible } from "./minOs.ts";

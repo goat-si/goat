@@ -34,8 +34,9 @@
 
 
   var SENSITIVE_AUTOCOMPLETE = /\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name)\b/i;
-  var SENSITIVE_HINT = /(?:passw(?:or)?d|passwd|secret|otp|totp|2fa|mfa|verification[-_ ]?code|pin[-_ ]?code|cvv|cvc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|access[-_ ]?token|private[-_ ]?key|비밀\s*번호|패스워드|암호|인증\s*번호|보안\s*문자|보안\s*코드|주민\s*(?:등록\s*)?번호|카드\s*번호|유효\s*기간|간편\s*비밀\s*번호|결제\s*비밀\s*번호|계좌\s*번호|생년\s*월일)/i;
+  var SENSITIVE_HINT = /(?:passw(?:or)?d|passwd|secret|otp|totp|2fa|mfa|verification[-_ ]?code|pin[-_ ]?code|cvv|cvc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|access[-_ ]?token|private[-_ ]?key|비밀\s*번호|패스워드|암호|인증\s*번호|보안\s*문자|보안\s*코드|주민\s*(?:등록\s*)?번호|카드\s*번호|유효\s*기간|간편\s*비밀\s*번호|결제\s*비밀\s*번호|계좌\s*번호|생년\s*월일|passcode|passphrase|\bpass\b|token|one[-_ ]?time[-_ ]?(?:pass)?code|security[-_ ]?code|csc|보안\s*카드|패스\s*코드|비번|密码|验证码|身份证|银行卡|パスワード|暗証番号|パスコード)/i;
   var NON_SENSITIVE_INPUT_TYPES = { checkbox: true, radio: true, button: true, submit: true, reset: true, image: true, range: true, color: true, file: true };
+  var INPUT_KINDS = ["text", "password", "email", "number", "tel", "url", "search", "date", "checkbox", "radio", "range", "file"];
   var CARD_CANDIDATE_RE = /(?:^|[^0-9-])([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})(?![0-9]|-[0-9])/g;
   var CARD_ISSUER_RE = /^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[0-9]|9)/;
   var tracker = globalThis.__goat2_sensitive_tracker__ || null;
@@ -319,7 +320,8 @@
 
   function fieldInfo(el, style) {
     var tag = el.tagName.toUpperCase();
-    var isEditable = el.isContentEditable === true;
+    var roleField = el.isContentEditable !== true && el.getAttribute("role") === "textbox";
+    var isEditable = el.isContentEditable === true || roleField;
     if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !isEditable) {
       return null;
     }
@@ -336,13 +338,7 @@
     else if (tag === "TEXTAREA") kind = "textarea";
     else if (tag === "SELECT") kind = "select";
     else if (isEditable && tag !== "INPUT") kind = "contenteditable";
-    else if (
-      type === "text" || type === "password" || type === "email" || type === "number" ||
-      type === "tel" || type === "url" || type === "search" || type === "date" ||
-      type === "checkbox" || type === "radio" || type === "range" || type === "file"
-    ) {
-      kind = type;
-    }
+    else if (INPUT_KINDS.indexOf(type) >= 0) kind = type;
     var filled = false;
     var checked = undefined;
     var selected = undefined;
@@ -393,6 +389,8 @@
       }
     }
 
+    // Plain text drawn as a field is page text, unless what it is labelled with makes it a secret.
+    if (roleField && !sensitive && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") return null;
     var state = { kind: kind, filled: filled };
     if (el.required === true || el.getAttribute("aria-required") === "true") state.required = true;
     if (checked !== undefined) state.checked = checked;

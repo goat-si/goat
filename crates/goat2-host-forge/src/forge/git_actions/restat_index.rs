@@ -1,31 +1,17 @@
-//! Faster worktree stat for status reads (PERF-P1-07): a private, refreshed copy of a worktree's index.
+//! Unix-only status optimization (`GOAT2_STATUS_INDEX_COPY=1`). `GIT_OPTIONAL_LOCKS=0` avoids
+//! competing for index.lock but leaves stale stat data, forcing repeated hashing. On 21,259 macOS
+//! files, touching all files raised status from 57 ms to 1.5–1.65 s (devlog
+//! 2026-12-10-p4-e2-apfs-gitstatus-paging).
 //!
-//! The host runs every git with GIT_OPTIONAL_LOCKS=0, so a status read never writes the stat data
-//! it refreshed back to the index: that write takes index.lock, which an agent's own git may need at
-//! the same moment. Where the index's stat data is stale (a fresh checkout's racily clean entries,
-//! files a build touched or copied, an APFS clone), every read hashes those files again. On a
-//! 21,259-file checkout on macOS (devlog 2026-12-10-p4-e2-apfs-gitstatus-paging) one porcelain read
-//! took about 355 ms on a new worktree and 1.5-1.65 s after a touch of every file, and 57 ms once the
-//! stat data was fresh.
+//! After slow reads, run `update-index -q --refresh` on a private `GIT_INDEX_FILE`. Never lock or
+//! write the real index. Skip split indexes and retire the copy on any device, inode, size, mtime
+//! or ctime change. Each install has a unique file pinned until the last [IndexCopy] drops. Git
+//! treats a missing copy as empty (all files deleted), so check [IndexCopy::intact] and fall back
+//! to the real index if a cleaner removed it.
 //!
-//! After a slow read the host copies the index once into its own folder, refreshes the copy
-//! (update-index -q --refresh with GIT_INDEX_FILE naming the copy) and points later status reads
-//! at the copy for as long as the real index is still the file it copied (same device, inode, size,
-//! modification and change time). The real index is never locked or written. Any change to it (an
-//! agent's add, commit or checkout) retires the copy until the next slow read. A split index
-//! (sharedindex.* beside the index) is left alone. Unix only: elsewhere reads use the real index.
-//!
-//! Git reads a missing GIT_INDEX_FILE as an empty index and still succeeds (every tracked file
-//! "deleted"), so a copy file is never removed while a read holds it: each install has its own file
-//! name, [IndexCopy] pins it, and the file goes when the last pin does. A read also checks that its
-//! copy is still the file installed ([IndexCopy::intact]) and otherwise answers from the real index,
-//! for a temp-folder cleaner that removes files behind the host's back.
-//!
-//! Off unless GOAT2_STATUS_INDEX_COPY=1 (owner decision pending, devlog "Review round 2"): a
-//! refreshed copy trusts stat data the stale real index would have re-hashed, so an equal-size edit
-//! that restores the file's old mtime (and, with core.trustctime=false, any later such edit) reads
-//! clean through the copy while the real index reports it modified, as it would after any git that
-//! refreshes the real index. A copy is trusted for at most [MAX_AGE], which bounds that window.
+//! Off by default because refreshed stat data can hide equal-size edits restoring mtime,
+//! especially with `core.trustctime=false`. The stale index would rehash them. [MAX_AGE] bounds
+//! this risk.
 
 #[cfg(unix)]
 pub(super) use imp::*;
@@ -380,21 +366,5 @@ mod imp {
             return Err("copy not writable");
         }
         Ok((before, tmp, path))
-    }
-
-    #[cfg(test)]
-    pub(in crate::forge::git_actions) fn copy_path_for_tests(index: &Path) -> Option<PathBuf> {
-        copies()
-            .by_index
-            .get(index)
-            .map(|installed| installed.copy.path().to_owned())
-    }
-
-    /// Make the copy of index look older than [MAX_AGE].
-    #[cfg(test)]
-    pub(in crate::forge::git_actions) fn expire_copy_for_tests(index: &Path) {
-        if let Some(installed) = copies().by_index.get_mut(index) {
-            installed.at -= MAX_AGE;
-        }
     }
 }

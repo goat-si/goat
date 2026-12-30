@@ -1,9 +1,5 @@
-//! The Changes tab's `pr` scope (`DiffScope::Pr`, "the linked pull request's diff"): the commits of
-//! the thread's linked pull request, from the merge base of its base branch and its head branch to that
-//! head, as the forge shows a pull request's files. The links come from the host's forge state
-//! ([CheckpointService::set_linked_pull_requests]); refs are read from this clone only (no fetch), so a
-//! branch missing here, or a thread with no linked pull request, answers `unavailable` with a sentence
-//! saying which.
+//! Diff a linked PR's merge base against its head using local refs only.
+//! Missing links or refs make the scope unavailable.
 use std::path::Path;
 
 use goat2_contracts::{DiffList, DiffListState, ThreadId};
@@ -12,7 +8,6 @@ use super::branch_base;
 use super::diff::{CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, DiffFormat, diff_range, parse_raw_numstat};
 use super::git::{Git, GitError};
 
-/// A pull request linked to a thread, as the `pr` scope reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedPullRequestBranches {
     pub number: u32,
@@ -28,8 +23,7 @@ pub type LinkedPullRequests =
 
 pub(super) const NO_LINKED_PULL_REQUEST: &str = "This thread has no linked pull request.";
 
-/// Which linked pull request the scope shows: the one whose head is the folder's branch, else the
-/// newest open one, else the newest.
+/// Prefer a matching head, then the newest open PR, then the newest link.
 fn pick<'a>(
     linked: &'a [LinkedPullRequestBranches],
     branch: Option<&str>,
@@ -55,7 +49,6 @@ async fn valid_branch(cwd: &Path, name: &str) -> bool {
         )
 }
 
-/// The commit a full ref names, when it exists in this clone.
 async fn ref_commit(cwd: &Path, full_ref: &str) -> Option<String> {
     let out = Git::new(
         cwd,
@@ -90,7 +83,6 @@ fn unavailable(list: &mut DiffList, message: String) -> Result<(), GitError> {
     Ok(())
 }
 
-/// Fills `list` with the linked pull request's files (see the module doc).
 pub(super) async fn pr_list(
     cwd: &Path,
     linked: &[LinkedPullRequestBranches],
@@ -117,8 +109,7 @@ pub(super) async fn pr_list(
             .as_deref()
             .map(|r| (format!("{r}/{name}"), format!("refs/remotes/{r}/{name}")))
     };
-    // The base as the forge sees it (the remote's branch) before a local copy that may be behind;
-    // the head as this thread has it (its local branch) before the pushed one.
+    // Prefer the remote base for freshness and the local head for unpublished commits.
     let base_candidates = remote_ref(base)
         .into_iter()
         .chain([(base.to_owned(), format!("refs/heads/{base}"))])
@@ -158,9 +149,7 @@ pub(super) async fn pr_list(
             format!("Could not find a common commit between '{base_ref}' and '{head_ref}'."),
         );
     }
-    // An exact range: ordinary commits, never the checkpoint turn-start rewrite of `from`, which a
-    // merge whose second parent merged the merge base would trigger (review r1). The list overflows
-    // with an error (raw numstat), never a silent prefix.
+    // Use the exact range to avoid checkpoint parent rewriting. Reject truncated lists.
     let (diff, _) = diff_range(
         cwd,
         &merge_base,

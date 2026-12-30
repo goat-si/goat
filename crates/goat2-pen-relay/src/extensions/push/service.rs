@@ -1,36 +1,12 @@
-//! The push (doorbell) service (`pen/internal/relayserver/push.go`). Phones register an APNs or FCM token for
-//! (account id, device id); an account's host rings the doorbell with an opaque event id and a kind, and the relay sends
-//! the fixed generic copy for that kind to the account's devices. The relay never sees chat text.
+//! The first Ed25519 key owns each account/device pair (`pen/internal/relayserver/push.go`). Refresh and
+//! deletion require that key and increasing timestamps. Tombstones preserve timestamps after deletion.
+//! Account/event/device dedupe outlasts the replay window. Full tables return 503 and retain all live
+//! entries. Sync changes and dedupe records before acknowledgment (`push.go:22-33`). Without storage, reject
+//! pre-start notifications.
 //!
-//! Ownership: the first Ed25519 key that registers a pair owns it; only that key can refresh or delete it. Replay: every
-//! register and unregister timestamp must be newer than the last one accepted for that pair (kept in a tombstone after a
-//! delete), and notify requests are deduped per (account id, event id, device id) for longer than the clock-skew window
-//! that bounds a replay. Unexpired dedupe entries and tombstones are never evicted: when either table is full the relay
-//! refuses (503) instead. Without a store a notify signed before the service started is refused (the start fence, in
-//! [`crate::extensions::push::http`]); with a store every accepted register and unregister is fsynced to a journal,
-//! and every acknowledged notify's dedupe entries to a `.seen` file, before it is answered, so ownership, tombstones
-//! and dedupe survive a crash (`push.go:22-33`).
-//!
-//! # Entry points
-//!
-//! - `serve/` (`relaypush.go`) builds the service with [`PushService::new`] inside the tokio runtime, then calls
-//!   [`PushService::close`] once at shutdown.
-//! - P3-A's public router hands every `/v1/push/*` request to [`crate::extensions::push::http::serve_push`] with the
-//!   service (Go's `Server.Push`).
-//!
-//! # Concurrency
-//!
-//! Go's lock hierarchy (`push.go:225-228`) is kept as a strict order: `sources` is a leaf (the pre-auth source
-//! buckets); `journal` then `state` (journal appends and store compaction); `seen_io` then `state` (dedupe-file
-//! appends and compaction). File work runs under `journal` or `seen_io` only, never under `state`, so notify, stats
-//! and the rate limits never wait for a disk. Register, unregister, notify and prune block on `fsync`: the handlers and
-//! the delivery workers run them on tokio's blocking pool.
-//!
-//! # Time
-//!
-//! Go's `time.Time` arithmetic is kept as signed nanoseconds since the Unix epoch (`i128`) read from the injected
-//! [`Clock`] (Go's `PushConfig.Now`); the timers (coalescing flushes, the sweep ticker, the send timeout) run on
-//! tokio's clock, so tests drive them with `tokio::time::pause`.
+//! Keep `sources` a leaf and acquire `journal` or `seen_io` before `state` (`push.go:225-228`). Run blocking
+//! file work outside `state` on Tokio's blocking pool. [`Clock`] supplies signed Unix nanoseconds while Tokio
+//! drives timers.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -123,20 +99,16 @@ pub const MAX_PUSH_TARGETS: usize = DEFAULT_PUSH_MAX_DEVICES_PER_ACCOUNT;
 /// `pushBadgeMax`.
 pub const PUSH_BADGE_MAX: i64 = 1_000_000;
 
-/// Settings of a [`PushService`] (Go's `PushConfig`). A zero number or duration takes the default above; a rate or
-/// burst that is not positive (NaN included) takes its default.
+/// Zero numbers and durations use defaults, as do nonpositive or NaN rates and bursts.
 pub struct PushConfig {
-    /// [`PUSH_PLATFORM_IOS`] and [`PUSH_PLATFORM_ANDROID`] to a delivery adapter. A platform without one keeps its
-    /// registrations but delivers nothing (counted as `disabled`). Any other key is refused at start.
+    /// Only iOS and Android are valid. Missing adapters retain registrations but count sends as disabled.
     pub providers: HashMap<String, Arc<dyn PushProvider>>,
-    /// Keeps registrations across restarts: a 0600 JSON snapshot written atomically, plus `<path>.journal` (every
-    /// accepted change appended and fsynced before it is answered) and `<path>.seen` (notify dedupe entries). None
-    /// keeps them in memory only. `relay serve` refuses delivery without a store (`relaypush.go`).
+    /// Atomic 0600 snapshot plus synced `.journal` and `.seen` files. `None` is memory-only. `relay serve`
+    /// requires persistence for delivery (`relaypush.go`).
     pub store_path: Option<PathBuf>,
     pub max_devices_per_account: usize,
     pub max_devices: usize,
-    /// Merges bot_reply notifications to one device inside this window: the first rings at once, the latest of the
-    /// rest rings when the window ends. needs_you never waits.
+    /// Send the first bot_reply immediately and the latest remaining one at window end. Never delay needs_you.
     pub coalesce_window: Duration,
     pub needs_you_ttl: Duration,
     pub bot_reply_ttl: Duration,
@@ -336,8 +308,7 @@ fn bump(c: &AtomicU64) {
     c.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Locks `m`; a panic elsewhere while it was held does not wedge the service (the data it guards stays consistent
-/// at every unlock point).
+/// Recover poisoned locks because guarded state is consistent at every unlock.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -361,8 +332,7 @@ struct Shared {
     stop: watch::Sender<bool>,
     counters: Counters,
     next_id: AtomicU64,
-    /// Counts account erases, and whether the store's files may still hold an erased account's registrations. Both
-    /// change under `journal` (see `erase`).
+    /// Both erase count and pending disk cleanup change under `journal`.
     erasures: AtomicU64,
     erase_unsaved: AtomicBool,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -415,9 +385,8 @@ impl Shared {
     }
 }
 
-/// Push registrations and doorbell delivery (Go's `PushService`). Share it as `Arc<PushService>`; call
-/// [`PushService::close`] once at shutdown. Dropping it without closing stops its tasks without the final save, as a
-/// crash would (the journal already holds every acknowledged change).
+/// Share via `Arc` and call [`PushService::close`] at shutdown. Drop skips the final save but leaves
+/// acknowledged changes journaled when persistent.
 pub struct PushService {
     shared: Arc<Shared>,
     closing: tokio::sync::Mutex<bool>,
@@ -432,14 +401,9 @@ impl fmt::Debug for PushService {
 }
 
 impl PushService {
-    /// `NewPushService`: resolves Go's defaults, loads the store when it exists (snapshot, then journal replay, then
-    /// the dedupe file) and folds it into a fresh snapshot, which also proves the files are writable; then starts the
-    /// delivery workers and the background sweep on the current tokio runtime.
-    ///
-    /// Errors carry Go's text: a provider for an unknown platform, a store that exists but cannot be read whole, a
-    /// snapshot that is not JSON or of another version, a journal corrupt before its last line, or a store that
-    /// cannot be opened or rewritten (`relayserver: push store <path>: <cause>`). Calling it outside a tokio runtime
-    /// is refused too. The store work blocks on the disk, as Go's does; call it at start-up.
+    /// Call at startup inside Tokio. Blocks while replaying and compacting the store before spawning workers and
+    /// sweeper. Reject unknown platforms, unreadable or unwritable stores, invalid snapshot versions and journal
+    /// corruption before the final line.
     pub fn new(config: PushConfig) -> Result<Self, Error> {
         let mut unknown: Vec<&String> = config
             .providers
@@ -517,9 +481,8 @@ impl PushService {
         self.shared.stats()
     }
 
-    /// `Close`: stops delivery (pending coalesced notifications are dropped and in-flight sends cancelled), waits for
-    /// the workers and the background task, then writes the snapshot one last time, empties the journal and closes the
-    /// store's files. A second call waits for the first and returns without error.
+    /// Drop pending notifications, cancel sends, await tasks, save and close the store. Repeated calls wait for
+    /// completion and return success.
     pub async fn close(&self) -> io::Result<()> {
         let mut done = self.closing.lock().await;
         if *done {
@@ -551,8 +514,7 @@ impl PushService {
         self.shared.register(r)
     }
 
-    /// How many accounts were erased so far; read it before checking a register's entitlement
-    /// ([`Registration::erasures`]).
+    /// Read the erase count before verifying a registration's entitlement ([`Registration::erasures`]).
     pub(crate) fn erasures(&self) -> u64 {
         self.shared.erasures.load(Ordering::Acquire)
     }

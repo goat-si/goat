@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{MAX_MODEL_SWITCH_JSON_BYTES, ThreadControlError, check_json_size, trim_non_empty};
+use super::{MAX_MODEL_SWITCH_JSON_BYTES, ThreadControlError, parse_json, trim_non_empty};
 
 /// Context size below which GOAT does not suggest a compaction.
 pub const COMPACTION_SUGGESTION_MIN_TOKENS: u64 = 200_000;
@@ -143,11 +143,7 @@ fn parse_object(
     raw: &str,
     field: &str,
 ) -> Result<serde_json::Map<String, Value>, ThreadControlError> {
-    check_json_size(raw, MAX_MODEL_SWITCH_JSON_BYTES)?;
-    serde_json::from_str(raw).map_err(|err| ThreadControlError::InvalidJson {
-        field: field.to_owned(),
-        reason: err.to_string(),
-    })
+    parse_json(raw, field, MAX_MODEL_SWITCH_JSON_BYTES)
 }
 
 /// The idle compaction mode of a provider instance: its own choice, else the environment's, from

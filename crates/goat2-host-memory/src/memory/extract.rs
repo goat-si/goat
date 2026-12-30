@@ -1,13 +1,6 @@
-//! Auto post-session episodic extractor for GOAT 2 Memory v2.
-//!
-//! Receives structured [`TurnDigest`] inputs after completed runs and appends concise,
-//! provenance-tagged Markdown entries to per-device append-only shards:
-//! - Shared scope: `episodic/YYYY-MM-DD/<deviceId>.md`
-//! - Bot-isolated scope (`bot_id = Some(id)` and `exclude_shared_memory = true`):
-//!   `bots/<botId>/episodic/YYYY-MM-DD/<deviceId>.md`
-//!
-//! Raw tool outputs, stack traces, git diffs, HTML/JSON dumps, secrets, PII, and tombstoned
-//! content are strictly rejected. Most routine coding turns emit zero entries.
+//! Append provenance-tagged [`TurnDigest`] facts to `episodic/YYYY-MM-DD/<deviceId>.md` under
+//! shared memory or `bots/<botId>/` for isolated bots. Reject raw tool output, traces, diffs,
+//! HTML/JSON dumps, secrets, PII and tombstoned content. Routine turns usually add nothing.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -117,10 +110,8 @@ impl fmt::Display for EpisodicProvenance {
     }
 }
 
-/// Structured post-run turn digest passed into the episodic extractor.
-///
-/// Raw tool stdout/stderr and raw web payloads are intentionally absent from this struct so
-/// untrusted tool/web dumps cannot enter the episodic extraction pipeline.
+/// Post-run input excludes raw tool streams and web payloads to keep untrusted dumps out of
+/// episodic extraction.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnDigest {
     #[serde(default)]
@@ -370,9 +361,7 @@ impl EpisodicExtractor {
         self.memory_enabled.store(enabled, Ordering::Relaxed);
     }
 
-    /// Enqueues a [`TurnDigest`] without ever blocking the caller (e.g. `finish_run`).
-    ///
-    /// Returns `true` if queued, or `false` if the bounded queue is full or closed.
+    /// Queue without blocking. Return false if the queue is full or closed.
     pub fn enqueue(&self, digest: TurnDigest) -> bool {
         match self.tx.try_send(digest) {
             Ok(()) => true,
@@ -414,10 +403,8 @@ impl EpisodicExtractor {
     }
 }
 
-/// Scans `text` for credentials (via `goat2_memory::secrets::scan_for_secrets`) and sensitive PII
-/// (Korean RRN, Korean PCCC, passport numbers, and Luhn-valid payment card numbers).
-///
-/// Returns `Ok(())` when clean, or `Err(sorted_rule_ids)` when blocked. Never echoes matched values.
+/// Check credentials, Korean RRN/PCCC, passports and Luhn-valid payment cards. On refusal
+/// return sorted rule IDs without matched values.
 pub fn scan_for_secrets_and_pii(text: &str) -> Result<(), Vec<String>> {
     let mut matched = BTreeSet::new();
 
@@ -697,10 +684,6 @@ pub fn neutralize_episodic_text(text: &str) -> String {
     }
     out.trim_end().to_owned()
 }
-
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
 
 mod filters;
 pub mod llm;

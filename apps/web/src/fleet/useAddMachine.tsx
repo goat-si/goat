@@ -162,7 +162,6 @@ export function useAddMachine(options?: {
         fleet={options?.fleet}
         identity={identityInfo}
         onJoined={(result) => {
-          // The fleet grew: wake the newly joined peer (#5517 Bug 3), refresh identity, and tell the caller.
           if (result?.machine) void client.openMachine?.(result.machine);
           if (identity.state.status !== "unsupported") void identity.refresh();
           options?.onJoined?.();

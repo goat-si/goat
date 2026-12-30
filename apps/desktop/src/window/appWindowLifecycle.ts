@@ -1,7 +1,3 @@
-// The hooks every app window needs, the main window and each thread popout alike (#5630: popouts had none of them):
-// macOS trackpad scroll-end forwarding (the timeline's auto-follow), an update quit that no page's beforeunload may
-// hold, wheel and pinch zoom on the window it happened in (GOAT 1 DesktopWindow.ts zooms the originating window), and
-// on macOS the traffic lights kept centred in the zoomed top bar. No Electron runtime import, so it is tested with fakes.
 import type * as Electron from "electron";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
@@ -17,14 +13,9 @@ export interface AppWindowLifecycleDeps {
   readonly isAppUrl: (url: string | undefined) => boolean;
   /** An update is quitting the app: a page's beforeunload must not keep it open. */
   readonly isQuittingForUpdate: () => boolean;
-  /** A wheel or pinch zoom in this window. */
   readonly onZoom: (direction: MainWindowZoomDirection) => void;
   /** Centre the traffic lights when the app page loads (a popout; the main window does it in its own load handler). */
   readonly syncButtonsOnLoad: boolean;
-  /**
-   * Returns false while a window has active translucent native vibrancy so did-change-theme-color
-   * does not repaint an opaque backing over the vibrancy layer. Defaults to syncing.
-   */
   readonly shouldSyncBackgroundColor?: () => boolean;
 }
 
@@ -76,10 +67,8 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
     });
   }
   if (deps.platform === "darwin") {
-    // Full screen skips the sync (its traffic lights are hidden): a zoom made meanwhile shows when it ends (GOAT 1
-    // DesktopWindow.ts re-syncs on leave-full-screen; AppKit can also reset the buttons when full screen ends).
-    // The page hears every change (preload getWindowFullscreenState / onWindowFullscreenStateChange) and, while
-    // the traffic lights are hidden, gives their space back to its top-left controls; a reload asks again on load.
+    // AppKit can reset the buttons on leaving fullscreen. Reposition them at the current zoom.
+    // The page reclaims their space in fullscreen and needs the state again after reload.
     const sendFullscreen = (fullscreen: boolean) => {
       if (!win.isDestroyed()) contents.send(IPC_CHANNELS.WINDOW_FULLSCREEN, fullscreen);
     };
@@ -94,10 +83,7 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
   }
 }
 
-/**
- * Zooms `win` half a step (v1 DesktopWindow.zoomWindow). Chromium keeps one zoom level per origin, so every app window
- * on the app's page scales with it: on macOS each one's traffic lights follow its own top bar.
- */
+// Chromium shares zoom by origin, so every app window needs its buttons repositioned.
 export function zoomAppWindow(
   direction: MainWindowZoomDirection,
   win: Electron.BrowserWindow | undefined,
@@ -114,16 +100,12 @@ export function zoomAppWindow(
   for (const each of appWindows()) syncMacosWindowButtons(each);
 }
 
-/** A zoom direction a page sent, or null for anything else. */
 export function parseZoomDirection(value: unknown): MainWindowZoomDirection | null {
   return value === "in" || value === "out" || value === "reset" ? value : null;
 }
 
-/**
- * View > Zoom In, Zoom Out and Actual Size (and their accelerators, for a keydown no page took): the window's page answers
- * first, since focus may be in its right panel's Browser or Artifact tab, and sends ZOOM_WINDOW back when it is not
- * (panelZoomPreload.ts). A window whose page is loading, gone or not the app's zooms at once.
- */
+// Let the focused Browser or Artifact panel handle zoom first. panelZoomPreload.ts
+// sends ZOOM_WINDOW back if the page declines.
 export function requestAppZoom(
   direction: MainWindowZoomDirection,
   win: Electron.BrowserWindow | undefined,

@@ -272,7 +272,7 @@ internal fun PullRequestDiscussionScreenContent(
                 }
             }
 
-            items(items = state.comments, key = { it.id }) { comment ->
+            items(items = state.comments, key = { "comment:${it.id}" }) { comment ->
                 DiscussionCommentRow(
                     target = target,
                     comment = comment,

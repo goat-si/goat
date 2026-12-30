@@ -13,7 +13,7 @@ import { botRows, emptyState, type BotRowData, type HostState } from "../host/st
 import type { BotProfile } from "../host/wire.ts";
 import { pinnedBotIds } from "./botHomeModel.ts";
 import { DEFAULT_UI, type UiState } from "../ui-state/uiState.ts";
-import { BotSidebar } from "./BotSidebar.tsx";
+import { BotSidebar, type BotSidebarProps } from "./BotSidebar.tsx";
 import { click, flush, HARNESS_NOW, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
 import { makeBotCard } from "./botChatTestHarness.tsx";
 
@@ -59,16 +59,20 @@ describe("Bot Home lists conversations with bots", () => {
 });
 
 describe("Pin and Unpin, kept on the host", () => {
+  async function chooseScoutAction(button: HTMLElement, action: "Pin" | "Unpin") {
+    await click(button, "More actions for Scout");
+    const menu = await waitFor(() => q(document.body, '[role="menu"]'), "Scout management menu for " + action);
+    await flush(25);
+    await click(qa(menu, "button").find((b) => b.textContent?.trim() === action) ?? null, action);
+  }
+
   it("pins and unpins from the shared More menu using host-synced commands", async () => {
     const { container, client } = await mountBotHome();
     const pinButton = q(container, '[data-pin="scout"]')!;
     expect(pinButton.tagName).toBe("BUTTON");
     expect(pinButton.getAttribute("aria-label")).toBe("More actions for Scout");
     expect(pinButton.tabIndex).toBe(0);
-    await click(pinButton, "More actions for Scout");
-    const pinMenu = await waitFor(() => q(document.body, '[role="menu"]'), "Scout management menu");
-    await flush(25);
-    await click([...pinMenu.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Pin") ?? null, "Pin");
+    await chooseScoutAction(pinButton, "Pin");
     await waitFor(() => q(container, '[data-tile="scout"]'), "Scout on the shelf");
     expect(hostPins(client)).toEqual(["scout"]);
     expect(q(container, '[data-bot-row="scout"]')).toBeNull();
@@ -76,10 +80,7 @@ describe("Pin and Unpin, kept on the host", () => {
     const unpinButton = q(container, '[data-unpin="scout"]')!;
     expect(unpinButton.tagName).toBe("BUTTON");
     expect(unpinButton.getAttribute("aria-label")).toBe("More actions for Scout");
-    await click(unpinButton, "More actions for Scout");
-    const unpinMenu = await waitFor(() => q(document.body, '[role="menu"]'), "Scout pinned management menu");
-    await flush(25);
-    await click([...unpinMenu.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Unpin") ?? null, "Unpin");
+    await chooseScoutAction(unpinButton, "Unpin");
     await waitFor(() => q(container, '[data-bot-row="scout"]'), "Scout back in the list");
     expect(hostPins(client)).toEqual([]);
     // The main bot always leads: there is nothing to unpin.
@@ -113,27 +114,39 @@ function syntheticRows(count: number): BotRowData[] {
   }));
 }
 
-function renderSidebar(rows: BotRowData[], ui: UiState, callbacks?: { connection?: string; onNewBot?: () => void; onOpenPalette?: () => void; onOpenRoom?: (threadId: string) => void }) {
+type SidebarOptions = Partial<Pick<BotSidebarProps, "connection" | "onNewBot" | "onOpenPalette">>;
+
+function renderSidebar(rows: BotRowData[], options: SidebarOptions = {}) {
   const host = new FakeHost(demoWorld());
   const client = new HostClient(host, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  let state = ui;
-  const setUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => {
+  let state: UiState = DEFAULT_UI;
+  const setUi: BotSidebarProps["setUi"] = (patch) => {
     state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
     draw();
   };
   const draw = () => act(() => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => HARNESS_NOW }}>
-      <BotSidebar rows={rows} ui={state} setUi={setUi} connection={callbacks?.connection ?? "open"} onNewBot={callbacks?.onNewBot ?? (() => {})} onOpenPalette={callbacks?.onOpenPalette ?? (() => {})} owner={null} onOpenRoom={callbacks?.onOpenRoom ?? (() => {})} />
+      <BotSidebar rows={rows} ui={state} setUi={setUi} connection="open" owner={null}
+        onNewBot={() => {}} onOpenPalette={() => {}} onOpenRoom={() => {}} {...options} />
     </HostProvider>,
   ));
   draw();
-  return { container, get: () => state, close: () => { act(() => root.unmount()); client.close(); host.close(); container.remove(); } };
+  return {
+    container,
+    get: () => state,
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      client.close();
+      host.close();
+      container.remove();
+    },
+  };
 }
 
-function setSearchValue(input: HTMLInputElement, value: string) {
+function setInputValue(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
   setter?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -152,8 +165,8 @@ describe("the list", () => {
       ].map((card) => [card.id, card])),
     };
     const names = (next: HostState) => {
-      const view = renderSidebar(botRows(next), DEFAULT_UI);
-      try { return qa(view.container, "[data-bot-roster] .bh-row-name").map((el) => el.textContent); } finally { view.close(); }
+      using view = renderSidebar(botRows(next));
+      return qa(view.container, "[data-bot-roster] .bh-row-name").map((el) => el.textContent);
     };
     expect(names(state)).toEqual(["아이린", "셔플", "New bot", "New bot 2"]);
     const replied = { ...state, cards: { ...state.cards, "s-b": chat("b", "2026-12-24T13:40:00Z") } };
@@ -163,41 +176,33 @@ describe("the list", () => {
 
 describe("the shelf", () => {
   it("shows three bots, then the rest behind Show more", () => {
-    const view = renderSidebar(syntheticRows(5), DEFAULT_UI);
-    try {
-      const tiles = () => qa(view.container, "[data-pinned-grid] [data-tile]").map((el) => el.dataset.tile);
-      expect(tiles()).toEqual(["b0", "b1", "b2"]);
-      const toggle = q(view.container, "[data-pinned-toggle]")!;
-      expect(toggle.textContent).toBe("Show 2 more");
-      expect(toggle.getAttribute("aria-expanded")).toBe("false");
-      act(() => toggle.click());
-      expect(tiles()).toEqual(["b0", "b1", "b2", "b3", "b4"]);
-      expect(q(view.container, "[data-pinned-toggle]")!.textContent).toBe("Show less");
-    } finally {
-      view.close();
-    }
+    using view = renderSidebar(syntheticRows(5));
+    const tiles = () => qa(view.container, "[data-pinned-grid] [data-tile]").map((el) => el.dataset.tile);
+    expect(tiles()).toEqual(["b0", "b1", "b2"]);
+    const toggle = q(view.container, "[data-pinned-toggle]")!;
+    expect(toggle.textContent).toBe("Show 2 more");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle.click());
+    expect(tiles()).toEqual(["b0", "b1", "b2", "b3", "b4"]);
+    expect(q(view.container, "[data-pinned-toggle]")!.textContent).toBe("Show less");
   });
 
   it("says on Show more that a hidden bot needs the person", () => {
     const rows = syntheticRows(5).map((row) => (row.botId === "b4" ? { ...row, state: "needs-you" as const } : row));
-    const view = renderSidebar(rows, DEFAULT_UI);
-    try {
-      expect(q(view.container, "[data-pinned-toggle] [data-behind]")?.getAttribute("aria-label")).toBe("Needs you");
-      act(() => q(view.container, "[data-pinned-toggle]")!.click());
-      expect(q(view.container, "[data-behind]")).toBeNull();
-    } finally {
-      view.close();
-    }
+    using view = renderSidebar(rows);
+    expect(q(view.container, "[data-pinned-toggle] [data-behind]")?.getAttribute("aria-label")).toBe("Needs you");
+    act(() => q(view.container, "[data-pinned-toggle]")!.click());
+    expect(q(view.container, "[data-behind]")).toBeNull();
   });
 
   it("needs no Show more for three, and no shelf for a home with one bot", () => {
-    const three = renderSidebar(syntheticRows(3), DEFAULT_UI);
-    expect(q(three.container, "[data-pinned-toggle]")).toBeNull();
-    three.close();
-    const one = renderSidebar(syntheticRows(1), DEFAULT_UI);
+    {
+      using three = renderSidebar(syntheticRows(3));
+      expect(q(three.container, "[data-pinned-toggle]")).toBeNull();
+    }
+    using one = renderSidebar(syntheticRows(1));
     expect(q(one.container, "[data-tile]")).toBeNull();
     expect(q(one.container, '[data-bot-row="b0"]')).not.toBeNull();
-    one.close();
   });
 });
 
@@ -206,11 +211,7 @@ describe("new bot pin offer (A3)", () => {
     const { container, store, client } = await mountBotHome();
     await click(q(container, "[data-new-bot-button]"), "New bot");
     const name = await waitFor(() => q(document.body, 'input[aria-label="Name"]') as HTMLInputElement | null, "the New bot dialog");
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(name, "Helper");
-      name.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await act(async () => setInputValue(name, "Helper"));
     // Part 10 O5: with no saved default the catalog's first model is not a choice, so the person picks one.
     await waitFor(() => !q(document.body, "[data-new-bot-more]")?.textContent?.includes("No model available"), "the providers");
     const more = q(document.body, "button[data-new-bot-more]") as HTMLButtonElement;
@@ -309,14 +310,10 @@ describe("the owner line, App Connections and the way back", () => {
 
   it("shows just one offline notice for an empty roster and none while initially connecting", () => {
     for (const connection of ["connecting", "closed"]) {
-      const view = renderSidebar([], DEFAULT_UI, { connection });
-      try {
-        const sidebar = q(view.container, "[data-bot-sidebar]")!;
-        expect(qa(sidebar, '[role="status"]')).toHaveLength(1);
-        expect(qa(sidebar, "[data-bot-sidebar-offline]")).toHaveLength(connection === "closed" ? 1 : 0);
-      } finally {
-        view.close();
-      }
+      using view = renderSidebar([], { connection });
+      const sidebar = q(view.container, "[data-bot-sidebar]")!;
+      expect(qa(sidebar, '[role="status"]')).toHaveLength(1);
+      expect(qa(sidebar, "[data-bot-sidebar-offline]")).toHaveLength(connection === "closed" ? 1 : 0);
     }
   });
 
@@ -350,78 +347,74 @@ describe("New bot and search", () => {
 
   it("keeps New bot icon-only alongside search in the dock", () => {
     const onNewBot = vi.fn();
-    const view = renderSidebar(sampleRows, DEFAULT_UI, { onNewBot });
-    try {
-      const dock = q(view.container, "[data-bot-home-dock]")!;
-      const search = q(view.container, '[data-bot-home-dock] input[type="search"][data-bot-sidebar-search]') as HTMLInputElement;
-      expect(search).not.toBeNull();
-      expect(search.placeholder).toBe("Search");
-      expect(search.getAttribute("aria-label")).toBe("Search bots and chats");
-      expect(q(view.container, "[data-bot-sidebar-search-clear]")).toBeNull();
+    using view = renderSidebar(sampleRows, { onNewBot });
+    const dock = q(view.container, "[data-bot-home-dock]")!;
+    const search = q(view.container, '[data-bot-home-dock] input[type="search"][data-bot-sidebar-search]') as HTMLInputElement;
+    expect(search).not.toBeNull();
+    expect(search.placeholder).toBe("Search");
+    expect(search.getAttribute("aria-label")).toBe("Search bots and chats");
+    expect(q(view.container, "[data-bot-sidebar-search-clear]")).toBeNull();
 
-      const newBotBtn = q(dock, "button[data-new-bot-button]")!;
-      expect(newBotBtn.getAttribute("aria-label")).toBe("New bot");
-      expect(newBotBtn.hasAttribute("title")).toBe(false);
-      expect(newBotBtn.textContent).toBe("");
-      expect(newBotBtn.querySelector("svg")).not.toBeNull();
-      act(() => newBotBtn.click());
-      expect(onNewBot).toHaveBeenCalledTimes(1);
-    } finally {
-      view.close();
-    }
+    const newBotBtn = q(dock, "button[data-new-bot-button]")!;
+    expect(newBotBtn.getAttribute("aria-label")).toBe("New bot");
+    expect(newBotBtn.hasAttribute("title")).toBe(false);
+    expect(newBotBtn.textContent).toBe("");
+    expect(newBotBtn.querySelector("svg")).not.toBeNull();
+    act(() => newBotBtn.click());
+    expect(onNewBot).toHaveBeenCalledTimes(1);
   });
 
   it("filters bots live by name or line, clears on clear button or Escape, and opens palette on Cmd/Ctrl+K", () => {
     const onOpenPalette = vi.fn();
-    const view = renderSidebar(sampleRows, DEFAULT_UI, { onOpenPalette });
-    try {
-      const search = q(view.container, 'input[type="search"][data-bot-sidebar-search]') as HTMLInputElement;
+    using view = renderSidebar(sampleRows, { onOpenPalette });
+    const search = q(view.container, 'input[type="search"][data-bot-sidebar-search]') as HTMLInputElement;
+    const rowIds = () => qa(view.container, "[data-bot-row]").map((el) => el.dataset.botRow);
+    const press = (key: string, modifiers: KeyboardEventInit = {}) => act(() => {
+      search.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers }));
+    });
 
-      // Filter by roster bot name (case-insensitive)
-      act(() => setSearchValue(search, "SCOUT"));
-      expect(q(view.container, '[data-tile="main"]')).toBeNull();
-      expect(qa(view.container, "[data-bot-row]").map((el) => el.dataset.botRow)).toEqual(["scout"]);
-      expect(q(view.container, "[data-bot-sidebar-search-clear]")).not.toBeNull();
+    // Filter by roster bot name (case-insensitive)
+    act(() => setInputValue(search, "SCOUT"));
+    expect(q(view.container, '[data-tile="main"]')).toBeNull();
+    expect(rowIds()).toEqual(["scout"]);
+    expect(q(view.container, "[data-bot-sidebar-search-clear]")).not.toBeNull();
 
-      // Filter by status line (case-insensitive)
-      act(() => setSearchValue(search, "build LOGS"));
-      expect(qa(view.container, "[data-bot-row]").map((el) => el.dataset.botRow)).toEqual(["ci"]);
+    // Filter by status line (case-insensitive)
+    act(() => setInputValue(search, "build LOGS"));
+    expect(rowIds()).toEqual(["ci"]);
 
-      // A bot of the shelf is found in the list
-      act(() => setSearchValue(search, "goat"));
-      expect(q(view.container, "[data-tile]")).toBeNull();
-      expect(qa(view.container, "[data-bot-row]").map((el) => el.dataset.botRow)).toEqual(["main"]);
+    // A bot of the shelf is found in the list
+    act(() => setInputValue(search, "goat"));
+    expect(q(view.container, "[data-tile]")).toBeNull();
+    expect(rowIds()).toEqual(["main"]);
 
-      // Nothing found offers a way back to everything.
-      act(() => setSearchValue(search, "zzz"));
-      act(() => q(view.container, "[data-bot-search-empty-clear]")!.click());
-      expect(search.value).toBe("");
+    // Nothing found offers a way back to everything.
+    act(() => setInputValue(search, "zzz"));
+    act(() => q(view.container, "[data-bot-search-empty-clear]")!.click());
+    expect(search.value).toBe("");
 
-      // Enter opens the first match.
-      act(() => setSearchValue(search, "scout"));
-      act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-      expect(view.get()).toMatchObject({ mode: "bots", botId: "scout" });
+    // Enter opens the first match.
+    act(() => setInputValue(search, "scout"));
+    press("Enter");
+    expect(view.get()).toMatchObject({ mode: "bots", botId: "scout" });
 
-      // Clear via clear button restores all bots
-      act(() => q(view.container, "[data-bot-sidebar-search-clear]")!.click());
-      expect(search.value).toBe("");
-      expect(q(view.container, "[data-bot-sidebar-search-clear]")).toBeNull();
-      expect(q(view.container, '[data-tile="main"]')).not.toBeNull();
-      expect(qa(view.container, "[data-bot-row]").map((el) => el.dataset.botRow)).toEqual(["ci", "scout"]);
+    // Clear via clear button restores all bots
+    act(() => q(view.container, "[data-bot-sidebar-search-clear]")!.click());
+    expect(search.value).toBe("");
+    expect(q(view.container, "[data-bot-sidebar-search-clear]")).toBeNull();
+    expect(q(view.container, '[data-tile="main"]')).not.toBeNull();
+    expect(rowIds()).toEqual(["ci", "scout"]);
 
-      // Clear via Escape key
-      act(() => setSearchValue(search, "scout"));
-      expect(qa(view.container, "[data-bot-row]")).toHaveLength(1);
-      act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-      expect(search.value).toBe("");
-      expect(qa(view.container, "[data-bot-row]")).toHaveLength(2);
+    // Clear via Escape key
+    act(() => setInputValue(search, "scout"));
+    expect(qa(view.container, "[data-bot-row]")).toHaveLength(1);
+    press("Escape");
+    expect(search.value).toBe("");
+    expect(qa(view.container, "[data-bot-row]")).toHaveLength(2);
 
-      // Cmd+K / Ctrl+K opens command palette
-      act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true })); });
-      act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "K", ctrlKey: true, bubbles: true, cancelable: true })); });
-      expect(onOpenPalette).toHaveBeenCalledTimes(2);
-    } finally {
-      view.close();
-    }
+    // Cmd+K / Ctrl+K opens command palette
+    press("k", { metaKey: true });
+    press("K", { ctrlKey: true });
+    expect(onOpenPalette).toHaveBeenCalledTimes(2);
   });
 });

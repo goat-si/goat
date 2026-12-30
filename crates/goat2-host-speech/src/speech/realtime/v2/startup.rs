@@ -63,8 +63,7 @@ pub(super) async fn history(
     Ok(items)
 }
 
-/// Turns true when a call whose page talks to the vendor itself has to end. Also whether that page may
-/// quote chats of linked machines, which only a page on this machine (`tell`) hears.
+/// Signals when a direct call must end. Only local pages (`tell`) learn linked-chat permissions.
 pub(super) fn page_call(
     kind: Transport,
     port: Option<&Port>,

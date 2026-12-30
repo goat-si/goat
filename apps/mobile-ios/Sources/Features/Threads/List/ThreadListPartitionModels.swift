@@ -1,5 +1,17 @@
 import Foundation
 
+/// What orders the threads of the main list (web `SidebarOrganizePanel.tsx` `THREAD_SORT_OPTIONS`, under web's names).
+public enum ThreadListSort: String, Codable, CaseIterable, Sendable, Identifiable {
+    case lastActivity = "updated_at", created = "created_at"
+
+    public var id: String { rawValue }
+
+    /// An order that a later version saved reads as the default one, and leaves the other saved choices alone.
+    public init(from decoder: any Decoder) throws {
+        self = ThreadListSort(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .lastActivity
+    }
+}
+
 public enum ThreadListRowVariant: Sendable, Equatable {
     /// Priority, pinned, active and working rows.
     case card
@@ -21,6 +33,8 @@ public struct ThreadListRowModel: Sendable, Equatable, Identifiable {
     public let lift: LaunchLift?
     /// True when the line of a group follows this row.
     public let hasLaunchGroup: Bool
+    /// 0 needs the person, 1 works, 2 has news or is held. Nil outside Priority.
+    var priorityRank: Int?
 
     public var id: String { thread.id }
 
@@ -138,7 +152,8 @@ public struct ThreadListPartitionInput: Sendable {
     var jobRows = JobThreadRows()
     /// Lists the threads by project. Nil for the view with Priority and the Threads shelf.
     var projectView: ThreadProjectView?
-    var projectSectionsRule: ProjectSectionsRule?
+    /// Bot threads that the Bots fold still shows after their run. They have no row of their own until it lets them go.
+    var heldBotThreadIDs: Set<String> = []
     public var now: Date = Date()
 
     public init(threads: [ThreadSummary]) {
@@ -161,23 +176,30 @@ public struct ThreadListLayout: Sendable, Equatable {
     public let hasAnyThreads: Bool
     /// Folded unseen descendant thread IDs grouped under each parent row ID (for Priority mark-read/clear parity).
     public let foldedUnseenByParentID: [String: [String]]
-    /// The coordinators with unread threads under each Priority row, the row itself included.
-    var unreadGroupsByRowID: [String: [ThreadListUnreadGroup]] = [:]
-    /// Active bot coding threads shown in RN's collapsible `> Bots · N running` row above Priority.
+    /// Priority with the rows behind Show more. Mark all as read and Clear read threads cover these too.
+    var everyPriorityThreadID: [String] = []
+    /// Whether each of those rows is settled, which holds it next time. Nil when the list shows no Priority, as in a search.
+    var settledByPriorityID: [String: Bool]?
+    /// What Mark all as read and Clear read threads do.
+    var markAllReadPlan = ThreadsPriorityClearPlan(releaseIDs: [], markReadIDs: [])
+    var clearReadPlan = ThreadsPriorityClearPlan(releaseIDs: [], markReadIDs: [])
+    /// The core failed on these threads. The rows are the last good ones, or none.
+    var hasFailed = false
+    /// Active bot coding threads shown in RN's collapsible `> Bots · N running` row above Priority, without those only held there.
     public let runningBotThreads: [ThreadSummary]
     /// Nil when the threads are not listed by project.
     var projects: ThreadProjectsState?
     public init(
         items: [ThreadListItem],
-        priorityThreadIDs: [String],
-        workingCount: Int,
-        snoozedCount: Int,
-        settledCount: Int,
-        hiddenSettledCount: Int,
-        hiddenIdleCount: Int,
-        idleCount: Int,
+        priorityThreadIDs: [String] = [],
+        workingCount: Int = 0,
+        snoozedCount: Int = 0,
+        settledCount: Int = 0,
+        hiddenSettledCount: Int = 0,
+        hiddenIdleCount: Int = 0,
+        idleCount: Int = 0,
         hasAnyThreads: Bool,
-        foldedUnseenByParentID: [String: [String]],
+        foldedUnseenByParentID: [String: [String]] = [:],
         runningBotThreads: [ThreadSummary] = []
     ) {
         self.items = items

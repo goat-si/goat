@@ -5,7 +5,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UiStore, useUi, type UiState } from "../ui-state/uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 
 const machine = { nodeId: "air", name: "MacBook Air" };
 const card = (id: string, excerpt: string, remote = false) => ({ id, kind: "user", appliedSeq: 3, latestAnswerExcerpt: excerpt, ...(remote ? { machine } : {}) });
@@ -272,4 +272,23 @@ it("keeps read positions and requests a manual unread beyond a partial project w
   } finally {
     client.projectPages.partial = false;
   }
+});
+
+it("keeps every unsent read of a machine that is away, however many there are", () => {
+  vi.useFakeTimers();
+  const unsent = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [threadKey("r" + i, machine), { seq: 3, excerpt: "" }]));
+  let latest: UiState = {} as UiState;
+  function Probe() {
+    const [ui, setState] = useState<UiState>({ hostReadState: true, readBaselineDone: true, readPositions: unsent } as unknown as UiState);
+    latest = ui;
+    const setUi = useCallback((patch: Partial<UiState> | ((st: UiState) => Partial<UiState>)) => setState((st) => ({ ...st, ...(typeof patch === "function" ? patch(st) : patch) })), []);
+    useReadBaselines(ui, setUi as never);
+    return null;
+  }
+  feed.cards = { t1: card("t1", "local answer") }; feed.caughtUp = true; feed.fromCache = false; feed.replaying = [];
+  try {
+    act(() => { root = createRoot(document.createElement("div")); root.render(createElement(Probe)); });
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(Object.keys(latest.readPositions ?? {})).toHaveLength(300);
+  } finally { vi.useRealTimers(); }
 });

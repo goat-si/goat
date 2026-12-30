@@ -28,14 +28,14 @@ use crate::api::{
     Caller, McpHost, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSearchArgs,
     ThreadSendArgs, ThreadTurnDiffArgs, ThreadWaitArgs, WsHost,
 };
+use crate::core::Host;
 use crate::core::commands::{NewThread, create_thread, engine_config};
-use crate::core::{Host, HostOptions};
-use crate::engine::fake::{FakeEngine, FakeScript};
+pub(super) use crate::mcp::extra_dispatch::test_support::open_peer_host as open_host_with_engine;
+use crate::mcp::extra_dispatch::test_support::thread_spec;
 use crate::mcp::remote_dispatch::{
     OpenedPeerStream, PeerDialer, RemoteDialError, RemoteOriginBinding, RemoteWorkKind,
     handle_peer_rpc_with_access,
 };
-use crate::stall::StallRecorder;
 use crate::surface::HostMcp;
 use crate::ws::peer::Peer;
 
@@ -113,29 +113,6 @@ impl PeerDialer for TwoHostDialer {
     }
 }
 
-pub(super) async fn open_host_with_engine(dir: &Path, node: &str) -> (Host, Arc<FakeEngine>) {
-    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
-    let engine = Arc::new(FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..Default::default()
-    }));
-    let host = Host::open(
-        HostOptions::new(dir.to_path_buf(), 1, "t".into(), dir.display().to_string())
-            .with_peer_tools(Arc::new(crate::McpDispatch)),
-        Arc::new(store),
-        engine.clone(),
-        StallRecorder::open(dir).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.set_machine(MachineRef {
-        node_id: node.into(),
-        name: node.into(),
-    });
-    host.start(&[]).await.unwrap();
-    (host, engine)
-}
-
 async fn open_host(dir: &Path, node: &str) -> Host {
     open_host_with_engine(dir, node).await.0
 }
@@ -188,14 +165,8 @@ pub(super) fn create_remote_launched(
         Some(ThreadId::new(id)),
         NewThread {
             kind,
-            title: id.into(),
-            bot_id: None,
-            parent: None,
             launched_by: Some(remote_lineage()),
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine,
-            project_id: None,
+            ..thread_spec(id, engine)
         },
     )
     .unwrap();
@@ -235,17 +206,10 @@ pub(super) fn create_local_thread(host: &Host, id: &str, mode: RuntimeMode) -> T
     create_thread(
         host,
         Some(ThreadId::new(id)),
-        NewThread {
-            kind: ThreadKind::User,
-            title: id.into(),
-            bot_id: None,
-            parent: None,
-            launched_by: None,
-            bot_work_kind: None,
-            side_chat_of: None,
-            engine: engine_config(&model(), mode, host.options().default_cwd.clone()),
-            project_id: None,
-        },
+        thread_spec(
+            id,
+            engine_config(&model(), mode, host.options().default_cwd.clone()),
+        ),
     )
     .unwrap()
     .id
@@ -646,84 +610,51 @@ async fn unattended_tainted_downgraded_and_restricted_cases_stay_strictly_denied
         let remote_target = remote_target.clone();
         let local_target = local_target.clone();
         async move {
-            let r_local = win
-                .mcp()
-                .thread_read(
-                    &caller,
-                    serde_json::from_value::<ThreadReadArgs>(json!({ "threadId": local_target }))
-                        .unwrap(),
-                )
-                .await;
-            assert_eq!(
-                err_reason(&r_local),
-                Some("capability_denied"),
-                "{label}: local thread.read must be denied, got {r_local:?}"
-            );
-            let r_remote = win
-                .mcp()
-                .thread_read(
-                    &caller,
-                    serde_json::from_value::<ThreadReadArgs>(json!({
-                        "threadId": remote_target,
-                        "host": HUB_NODE,
-                    }))
-                    .unwrap(),
-                )
-                .await;
-            assert_eq!(
-                err_reason(&r_remote),
-                Some("capability_denied"),
-                "{label}: remote thread.read must be denied, got {r_remote:?}"
-            );
-            let s_remote = win
-                .mcp()
-                .thread_send(
-                    &caller,
-                    serde_json::from_value::<ThreadSendArgs>(json!({
-                        "threadId": remote_target,
-                        "host": HUB_NODE,
-                        "text": "should fail",
-                    }))
-                    .unwrap(),
-                )
-                .await;
-            assert!(
-                matches!(
-                    err_reason(&s_remote),
-                    Some(
-                        "cross_context_capability_denied"
-                            | "capability_denied"
-                            | "plan_mode_read_only"
-                            | "read_only_worker_parent_only"
-                            | "runtime_mode_escalation_denied"
-                    )
+            for (target, address) in [
+                ("local", json!({ "threadId": local_target })),
+                (
+                    "remote",
+                    json!({ "threadId": remote_target, "host": HUB_NODE }),
                 ),
-                "{label}: remote thread.send must fail with a policy denial, got {s_remote:?}"
-            );
-            let s_local = win
-                .mcp()
-                .thread_send(
-                    &caller,
-                    serde_json::from_value::<ThreadSendArgs>(json!({
-                        "threadId": local_target,
-                        "text": "should fail",
-                    }))
-                    .unwrap(),
-                )
-                .await;
-            assert!(
-                matches!(
-                    err_reason(&s_local),
-                    Some(
-                        "cross_context_capability_denied"
-                            | "capability_denied"
-                            | "plan_mode_read_only"
-                            | "read_only_worker_parent_only"
-                            | "runtime_mode_escalation_denied"
-                    )
+            ] {
+                let read = win
+                    .mcp()
+                    .thread_read(&caller, serde_json::from_value(address).unwrap())
+                    .await;
+                assert_eq!(
+                    err_reason(&read),
+                    Some("capability_denied"),
+                    "{label}: {target} thread.read must be denied, got {read:?}"
+                );
+            }
+            for (target, args) in [
+                (
+                    "remote",
+                    json!({ "threadId": remote_target, "host": HUB_NODE, "text": "should fail" }),
                 ),
-                "{label}: local thread.send must fail with a policy denial, got {s_local:?}"
-            );
+                (
+                    "local",
+                    json!({ "threadId": local_target, "text": "should fail" }),
+                ),
+            ] {
+                let send = win
+                    .mcp()
+                    .thread_send(&caller, serde_json::from_value(args).unwrap())
+                    .await;
+                assert!(
+                    matches!(
+                        err_reason(&send),
+                        Some(
+                            "cross_context_capability_denied"
+                                | "capability_denied"
+                                | "plan_mode_read_only"
+                                | "read_only_worker_parent_only"
+                                | "runtime_mode_escalation_denied"
+                        )
+                    ),
+                    "{label}: {target} thread.send must fail with a policy denial, got {send:?}"
+                );
+            }
         }
     };
 

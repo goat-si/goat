@@ -15,8 +15,7 @@ use std::path::PathBuf;
 
 use goat2_contracts::{
     CatalogFreshness, ProviderCreditsSnapshot, ProviderInstanceId, ProviderProbeResult,
-    ProviderUsageSnapshot, ProviderUsageWindow, ServerProviderAuth, ServerProviderAuthStatus,
-    ServerProviderState, UsageWindowKind,
+    ProviderUsageSnapshot, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState,
 };
 use goat2_engine_api::{ProbeOutcome, ProbeUsageUpdate};
 use goat2_secret_redaction::{redact_diagnostic, redact_exact_needles, replacement};
@@ -38,8 +37,6 @@ use crate::wire::find_model_config_option;
 /// Longer than the bridge waits for Remote Control and then for `aside usage` (goat2-aside-acp remote.rs
 /// 17 s, cli.rs 19 s), and 6 s under the host's bound on one check.
 const ASIDE_PROBE_TIMEOUT_MS: u64 = 38_000;
-const ASIDE_WEEKLY_WINDOW_MINS: u64 = 7 * 24 * 60;
-const MAX_PLAN_LABEL_CHARS: usize = 64;
 const MAX_CREDIT_BALANCE_CHARS: usize = 32;
 
 fn empty_probe(
@@ -105,38 +102,6 @@ fn usage_field<'a>(usage: &'a Value, names: &[&str]) -> Option<&'a Value> {
         .find_map(|name| usage.get(*name).filter(|v| !v.is_null()))
 }
 
-fn is_hidden_format_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{FEFF}'
-    )
-}
-
-fn aside_usage_plan_label(usage: &Value) -> Option<String> {
-    let raw = usage_field(usage, &["planName", "plan_name"])?.as_str()?;
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| !c.is_control() && !is_hidden_format_char(*c))
-        .take(MAX_PLAN_LABEL_CHARS)
-        .collect();
-    let name = cleaned.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let is_trial =
-        usage_field(usage, &["isTrial", "is_trial"]).and_then(Value::as_bool) == Some(true);
-    let named_trial = name.to_ascii_lowercase().contains("trial");
-    Some(if is_trial && !named_trial {
-        format!("{name} Trial")
-    } else {
-        name.to_owned()
-    })
-}
-
 fn aside_usage_credits(usage: &Value) -> Option<ProviderCreditsSnapshot> {
     let value = usage_field(usage, &["addOnCredits", "add_on_credits"])?;
     let shown = match value {
@@ -164,65 +129,25 @@ fn aside_usage_credits(usage: &Value) -> Option<ProviderCreditsSnapshot> {
 }
 
 /// Convert `aside-acp`'s `model._meta.usage` (`AsideUsageSummary`) into a GOAT 2 Usage Dashboard
-/// [`ProviderUsageSnapshot`]. Returns `None` when `usage` is absent or reports neither a weekly
-/// quota percentage nor spendable add-on credits.
+/// [`ProviderUsageSnapshot`]. Aside usually runs external provider connections rather than its
+/// built-in subscription, so built-in weekly subscription windows are omitted (owner, 2026-12-29);
+/// returns `None` unless spendable add-on credits are reported.
 pub fn aside_usage_meta_to_snapshot(
     instance_id: ProviderInstanceId,
     model_meta: Option<&Value>,
     checked_at: String,
 ) -> Option<ProviderUsageSnapshot> {
     let usage = model_meta?.get("usage").filter(|v| v.is_object())?;
-    let percent = |names: &[&str]| {
-        usage_field(usage, names)
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
-            .map(|v| v.clamp(0.0, 100.0))
-    };
-    let used_percent = percent(&["usedPercent", "used_percent"])
-        .or_else(|| percent(&["remainingPercent", "remaining_percent"]).map(|left| 100.0 - left));
-    let resets_at = usage_field(usage, &["resetsAt", "resets_at"])
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| goat2_usage::time::parse_rfc3339_ms(s).filter(|&ms| ms > 0))
-        .map(goat2_usage::time::rfc3339_ms);
-
-    let mut windows = Vec::new();
-    if let Some(used_percent) = used_percent {
-        let label = match aside_usage_plan_label(usage) {
-            Some(plan) => format!("{plan} · Weekly"),
-            None => "Weekly".to_owned(),
-        };
-        windows.push(ProviderUsageWindow {
-            id: "weekly".to_owned(),
-            kind: UsageWindowKind::Weekly,
-            label,
-            model_ids: None,
-            used_percent,
-            resets_at,
-            window_duration_mins: Some(ASIDE_WEEKLY_WINDOW_MINS),
-            exhausted: None,
-            observed_at: None,
-        });
-    }
-
-    let credits = aside_usage_credits(usage);
-    if windows.is_empty()
-        && !credits
-            .as_ref()
-            .is_some_and(ProviderCreditsSnapshot::spendable)
-    {
-        return None;
-    }
+    let credits = aside_usage_credits(usage).filter(ProviderCreditsSnapshot::spendable)?;
 
     Some(ProviderUsageSnapshot {
         provider_instance_id: instance_id,
         account_id: None,
         checked_at,
-        windows,
+        windows: Vec::new(),
         status: None,
         status_detail: None,
-        credits: credits.map(Box::new),
+        credits: Some(Box::new(credits)),
         reset_credits: None,
     })
 }

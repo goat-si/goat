@@ -50,8 +50,6 @@ export declare const V1Boundary: ComponentType<HTMLAttributes<HTMLDivElement>>;
 export declare const V1AppRootOverlay: ComponentType<{ readonly children?: ReactNode }>;
 /** Slice U1: App-root restart dialog, progress overlay, recovery banner, and post-update toast helper. */
 export declare const DesktopRestartCoordinator: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore }>;
-export declare const RestartActiveWorkDialog: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore }>;
-export declare const RestartProgressOverlay: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
 export declare const UpdateReadyBanner: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
 export declare const UpdateRecoveryBanner: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
 export declare function showUpdateAppliedToast(applied: import("./env.d.ts").AppliedDesktopUpdateInfo, onWhatsChanged?: () => void): void;
@@ -727,6 +725,8 @@ export declare const V1ThreadRightPanel: ComponentType<{
   /** The panel is the whole page (the Artifacts page, no chat column): it always fills the row, with no width cap, resize
    * handle or Maximize, and stays inline below 980px instead of becoming a sheet. */
   readonly fullPane?: boolean | undefined;
+  /** True when an outer host (Bot Chat's overlay sheet) already owns sheet presentation, keeping inline mode and its resize handle below 980px. */
+  readonly disableSheet?: boolean | undefined;
   /** False when this panel sits below a shared TopBar (Artifacts, BotHome) rather than at the window's top edge. */
   readonly ownsDesktopTitleBar?: boolean | undefined;
   /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat. */
@@ -833,8 +833,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   footer?: import("react").ReactNode;
   /** S5c-C2: a caption under bot replies (what each ran on, confirmed facts only), by assistant message id. */
   replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
-  /** Bot threads: what the lines a thread_reset dropped showed about delivered results (host/botNotifyDedup.ts). */
-  botResultSeed?: import("./host/botNotifyDedup.ts").BotResultWatermarkSeed | undefined;
+  /** Bot threads: what the lines a thread_reset dropped showed about delivered results. */
+  botResultSeed?: import("@goat2/client/bot-notify-dedup").BotResultWatermarkSeed | undefined;
   firstSeen?: import("./host/firstSeen.ts").FirstSeen | undefined;
   /** A live-html visual's follow-up button (goat-viz `followUp`): the surface sends its prompt as the next message. */
   onVisualFollowUp?: ((request: { readonly prompt: string; readonly title?: string | undefined }) => void) | undefined;

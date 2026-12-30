@@ -36,7 +36,6 @@ export interface InstallDesktopPasskeyIpcOptions<TEvent extends PasskeyIpcEvent 
 }
 
 export interface DesktopPasskeyIpcController {
-  /** Sends the current passkey bridge status and active prompt snapshot to a newly loaded renderer. */
   syncTarget(target: PasskeyBroadcastTarget): void;
   dispose(): Promise<void>;
 }

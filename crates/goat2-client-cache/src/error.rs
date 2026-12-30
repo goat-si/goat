@@ -1,8 +1,6 @@
 use rusqlite::ErrorCode;
 
-/// Why a cache call did not do its work. Lifecycle refusals (`Paused`, `Suspended`, `StaleGeneration`,
-/// `Interrupted`) are expected around app transitions; the caller drops or retries the work under the current
-/// generation.
+/// Drop work refused during a lifecycle transition or retry it under the current generation.
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
     /// The app is resigning active (`pause_writes`): optional writes and speculative reads are not admitted.

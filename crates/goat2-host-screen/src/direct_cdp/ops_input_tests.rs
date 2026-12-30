@@ -9,27 +9,36 @@ use std::sync::Arc;
 
 #[test]
 fn targets_parse_like_the_helper() {
-    assert_eq!(
-        parse_target(Some(
-            &json!({"kind": "ref", "elementRef": {"backendNodeId": 7}})
-        )),
-        Some(Target::Ref(7))
-    );
-    assert_eq!(
-        parse_target(Some(
-            &json!({"kind": "ref", "elementRef": {"backendNodeId": 0}})
-        )),
-        None
-    );
-    assert_eq!(
-        parse_target(Some(&json!({"kind": "point", "point": {"x": 1.5, "y": 2}}))),
-        Some(Target::Point(1.5, 2.0))
-    );
-    assert_eq!(
-        parse_target(Some(&json!({"kind": "selector", "selector": ""}))),
-        None
-    );
-    assert_eq!(parse_target(Some(&json!({"kind": "nope"}))), None);
+    for (raw, target) in [
+        (
+            json!({"kind": "ref", "elementRef": {"backendNodeId": 7}}),
+            Some(Target::Ref(7)),
+        ),
+        (
+            json!({"kind": "ref", "elementRef": {"backendNodeId": 0}}),
+            None,
+        ),
+        (
+            json!({"kind": "point", "point": {"x": 1.5, "y": 2}}),
+            Some(Target::Point(1.5, 2.0)),
+        ),
+        (json!({"kind": "selector", "selector": ""}), None),
+        (json!({"kind": "nope"}), None),
+        (
+            json!({"kind": "point", "point": {"x": 400, "y": 300, "coordinateSpace": "screenshot"}}),
+            Some(Target::ScreenshotPoint(400.0, 300.0)),
+        ),
+        (
+            json!({"kind": "point", "point": {"x": 400, "y": 300, "observationId": "obs-1", "regionId": "reg-1"}}),
+            Some(Target::ScreenshotPoint(400.0, 300.0)),
+        ),
+        (
+            json!({"kind": "point", "point": {"x": 400, "y": 300, "coordinateSpace": "css"}}),
+            Some(Target::Point(400.0, 300.0)),
+        ),
+    ] {
+        assert_eq!(parse_target(Some(&raw)), target, "{raw}");
+    }
     assert_eq!(
         parse_role_selector(r#"role=button[name="Go \"now\""]"#),
         Some(("button".to_owned(), Some("Go \"now\"".to_owned())))
@@ -42,46 +51,27 @@ fn targets_parse_like_the_helper() {
     assert_eq!(parse_role_selector("role=a b"), None);
 
     // B5 unified role selector: substring default, exact (`s`/`exact`), RegExp, and NFC normalization.
-    let (r1, m1) = parse_role_selector_spec(r#"role=button[name="submit order"]"#).unwrap();
-    assert_eq!(r1, "button");
-    assert!(matches_role_name(
-        m1.as_ref().unwrap(),
-        None,
-        "Submit Order #42"
-    ));
-
-    let (_, m_exact) = parse_role_selector_spec(r#"role=button[name="Submit Order" s]"#).unwrap();
-    assert!(!matches_role_name(
-        m_exact.as_ref().unwrap(),
-        None,
-        "Submit Order #42"
-    ));
-    assert!(matches_role_name(
-        m_exact.as_ref().unwrap(),
-        None,
-        "Submit   Order"
-    ));
-
-    let (_, m_re) = parse_role_selector_spec(r#"role=button[name=/order #\d+$/i]"#).unwrap();
-    let RoleNameMatcher::Regex { source, flags } = m_re.as_ref().unwrap() else {
-        panic!("expected regex matcher");
-    };
-    let compiled = compile_role_regex(source, flags).unwrap();
-    assert!(matches_role_name(
-        m_re.as_ref().unwrap(),
-        Some(&compiled),
-        "Submit Order #42"
-    ));
-    assert!(!matches_role_name(
-        m_re.as_ref().unwrap(),
-        Some(&compiled),
-        "Cancel"
-    ));
-
     let nfd_korean: String = "한글 저장".nfd().collect();
-    let (_, m_ko) =
-        parse_role_selector_spec(&format!("role=button[name={}]", json!(nfd_korean))).unwrap();
-    assert!(matches_role_name(m_ko.as_ref().unwrap(), None, "한글 저장"));
+    let korean = json!(nfd_korean).to_string();
+    for (name, candidate, matches) in [
+        (r#""submit order""#, "Submit Order #42", true),
+        (r#""Submit Order" s"#, "Submit Order #42", false),
+        (r#""Submit Order" s"#, "Submit   Order", true),
+        (r"/order #\d+$/i", "Submit Order #42", true),
+        (r"/order #\d+$/i", "Cancel", false),
+        (&korean, "한글 저장", true),
+    ] {
+        let spec = parse_role_selector_spec(&format!("role=button[name={name}]"));
+        let (role, matcher) = spec.unwrap();
+        assert_eq!(role, "button");
+        let matcher = matcher.unwrap();
+        let compiled = match &matcher {
+            RoleNameMatcher::Regex { source, flags } => compile_role_regex(source, flags),
+            _ => None,
+        };
+        let got = matches_role_name(&matcher, compiled.as_ref(), candidate);
+        assert_eq!(got, matches, "{name} {candidate}");
+    }
 
     // ops_wait::evaluate_condition supports RegExp role selectors too.
     let cond = crate::direct_cdp::ops_wait::Condition {
@@ -154,6 +144,23 @@ async fn page_text(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value
     page.unwrap().to_string()
 }
 
+async fn open_page(
+    port: &crate::direct_cdp::port::DirectCdpTabPort,
+    body: &'static str,
+) -> (Server, Value) {
+    let server = Server::start(html(body)).await;
+    let tab = open(port, &server.url("/")).await;
+    (server, tab)
+}
+
+async fn assert_refusal(
+    port: &crate::direct_cdp::port::DirectCdpTabPort,
+    request: Value,
+    expected: &str,
+) {
+    assert_eq!(refusal(send(port, request).await), expected);
+}
+
 fn selector(s: &str) -> Value {
     json!({"kind": "selector", "selector": s})
 }
@@ -161,159 +168,68 @@ fn selector(s: &str) -> Value {
 #[tokio::test]
 async fn input_ops_drive_a_real_page() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        ("text/html".to_owned(), Vec::new(), PAGE.to_owned())
-    }))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
-
-    let clicked = send(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": selector("#b"), "count": 2}),
-    )
-    .await;
+    let (_server, tab) = open_page(&port, PAGE).await;
+    let double = json!({"op": "click", "tabRef": tab, "target": selector("#b"), "count": 2});
+    let clicked = send(&port, double).await;
     assert!(
-        matches!(
-            clicked,
-            ScreenTabOutcome::Ok {
-                receipt: Some(_),
-                ..
-            }
-        ),
+        matches!(&clicked, ScreenTabOutcome::Ok { receipt, .. } if receipt.is_some()),
         "{clicked:?}"
     );
     assert!(page_text(&port, &tab).await.contains("clicked2"));
-
-    // A role selector resolves through the observation.
-    let by_role = send(&port, json!({"op": "click", "tabRef": tab, "target": selector(r#"role=button[name="Press me"]"#)})).await;
-    assert!(
-        matches!(by_role, ScreenTabOutcome::Ok { .. }),
-        "{by_role:?}"
-    );
-    assert!(page_text(&port, &tab).await.contains("clicked1"));
-
-    let typed = send(
-        &port,
-        json!({"op": "type_text", "tabRef": tab, "target": selector("#name"), "text": "hello"}),
-    )
-    .await;
-    assert!(matches!(typed, ScreenTabOutcome::Ok { .. }), "{typed:?}");
-    assert!(page_text(&port, &tab).await.contains("typed:hello"));
-
-    let set = send(
-        &port,
-        json!({"op": "set_value", "tabRef": tab, "target": selector("#name"), "text": "replaced"}),
-    )
-    .await;
-    assert!(matches!(set, ScreenTabOutcome::Ok { .. }), "{set:?}");
-    assert!(page_text(&port, &tab).await.contains("typed:replaced"));
-
-    let picked = send(
-        &port,
-        json!({"op": "select", "tabRef": tab, "target": selector("#pick"), "label": "Beta"}),
-    )
-    .await;
-    assert!(matches!(picked, ScreenTabOutcome::Ok { .. }), "{picked:?}");
-    assert!(page_text(&port, &tab).await.contains("picked:b"));
-
-    let key = send(
-        &port,
-        json!({"op": "press_key", "tabRef": tab, "key": "k", "modifiers": ["ctrl"]}),
-    )
-    .await;
-    assert!(matches!(key, ScreenTabOutcome::Ok { .. }), "{key:?}");
-    assert!(page_text(&port, &tab).await.contains("key:k+ctrl"));
-
-    let dragged = send(
-        &port,
-        json!({
-            "op": "drag", "tabRef": tab,
-            "from": {"kind": "point", "point": {"x": 320, "y": 30}},
-            "to": {"kind": "point", "point": {"x": 480, "y": 180}},
-            "steps": 5,
-        }),
-    )
-    .await;
-    assert!(
-        matches!(dragged, ScreenTabOutcome::Ok { .. }),
-        "{dragged:?}"
-    );
-    assert!(page_text(&port, &tab).await.contains("dragged:5"));
-
-    let scrolled = send(&port, json!({"op": "scroll", "tabRef": tab, "deltaY": 600})).await;
-    assert!(
-        matches!(scrolled, ScreenTabOutcome::Ok { .. }),
-        "{scrolled:?}"
-    );
+    for (op, shows) in [
+        // A role selector resolves through the observation.
+        (
+            json!({"op": "click", "target": selector(r#"role=button[name="Press me"]"#)}),
+            "clicked1",
+        ),
+        (
+            json!({"op": "type_text", "target": selector("#name"), "text": "hello"}),
+            "typed:hello",
+        ),
+        (
+            json!({"op": "set_value", "target": selector("#name"), "text": "replaced"}),
+            "typed:replaced",
+        ),
+        (
+            json!({"op": "select", "target": selector("#pick"), "label": "Beta"}),
+            "picked:b",
+        ),
+        (
+            json!({"op": "press_key", "key": "k", "modifiers": ["ctrl"]}),
+            "key:k+ctrl",
+        ),
+        (
+            json!({"op": "drag", "steps": 5,
+                "from": {"kind": "point", "point": {"x": 320, "y": 30}},
+                "to": {"kind": "point", "point": {"x": 480, "y": 180}}}),
+            "dragged:5",
+        ),
+    ] {
+        ok_parts(run_op(&port, &tab, op).await);
+        assert!(page_text(&port, &tab).await.contains(shows), "{shows}");
+    }
+    ok_parts(run_op(&port, &tab, json!({"op": "scroll", "deltaY": 600})).await);
     assert!(read_until(&port, &tab, "scrolled:").await);
 
     // Refusals happen before any effect.
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "click", "tabRef": tab, "target": selector("#missing")})
-            )
-            .await
+    for (op, reason) in [
+        (click_on("#missing"), "field_mismatch"),
+        (
+            json!({"op": "click", "target": selector("#b"), "count": 4}),
+            "params_not_allowed",
         ),
-        "field_mismatch"
-    );
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "click", "tabRef": tab, "target": selector("#b"), "count": 4})
-            )
-            .await
+        (
+            json!({"op": "press_key", "key": "NotAKey"}),
+            "params_not_allowed",
         ),
-        "params_not_allowed"
-    );
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "press_key", "tabRef": tab, "key": "NotAKey"})
-            )
-            .await
+        (
+            json!({"op": "select", "target": selector("#pick")}),
+            "params_not_allowed",
         ),
-        "params_not_allowed"
-    );
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "select", "tabRef": tab, "target": selector("#pick")})
-            )
-            .await
-        ),
-        "params_not_allowed"
-    );
+    ] {
+        assert_eq!(refusal(run_op(&port, &tab, op).await), reason);
+    }
     port.shutdown().await;
-}
-
-#[test]
-fn b6_screenshot_point_target_parsing() {
-    assert_eq!(
-        parse_target(Some(&json!({
-            "kind": "point",
-            "point": {"x": 400, "y": 300, "coordinateSpace": "screenshot"}
-        }))),
-        Some(Target::ScreenshotPoint(400.0, 300.0))
-    );
-    assert_eq!(
-        parse_target(Some(&json!({
-            "kind": "point",
-            "point": {"x": 400, "y": 300, "observationId": "obs-1", "regionId": "reg-1"}
-        }))),
-        Some(Target::ScreenshotPoint(400.0, 300.0))
-    );
-    assert_eq!(
-        parse_target(Some(&json!({
-            "kind": "point",
-            "point": {"x": 400, "y": 300, "coordinateSpace": "css"}
-        }))),
-        Some(Target::Point(400.0, 300.0))
-    );
 }
 
 const B6_PAGE: &str = r#"<html><body style="margin:0">
@@ -394,11 +310,7 @@ cRoot.innerHTML = '<button id="cbtn" aria-label="Closed Only Btn" style="width:1
 #[tokio::test]
 async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        ("text/html".to_owned(), Vec::new(), B6_PAGE.to_owned())
-    }))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
+    let (_server, tab) = open_page(&port, B6_PAGE).await;
 
     // 1. Lit nested Shadow DOM + <slot> + fallback + <canvas> role in observe() and read_page().
     let (_, obs_val) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
@@ -474,14 +386,14 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     std::fs::write(&f2, b"world").unwrap();
     let roots = vec![tmp.path().to_path_buf()];
 
-    let multi_after_click = match port
+    let upload = async |files: Value| match port
         .send(
             &thread(),
             request(json!({
                 "op": "upload",
                 "tabRef": tab,
                 "target": selector("#upload-trigger"),
-                "files": [f1.to_string_lossy(), f2.to_string_lossy()],
+                "files": files,
             })),
             soon(),
             &roots,
@@ -491,29 +403,14 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
         crate::screen::relay::TabSend::Answered(o) => o,
         other => panic!("not answered: {other:?}"),
     };
+    let multi_after_click = upload(json!([f1.to_string_lossy(), f2.to_string_lossy()])).await;
     assert!(
         matches!(multi_after_click, ScreenTabOutcome::Unknown { .. }),
         "post-click multi-file mismatch must settle unknown, got {multi_after_click:?}"
     );
     let _ = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
 
-    let single_ok = match port
-        .send(
-            &thread(),
-            request(json!({
-                "op": "upload",
-                "tabRef": tab,
-                "target": selector("#upload-trigger"),
-                "files": [f1.to_string_lossy()],
-            })),
-            soon(),
-            &roots,
-        )
-        .await
-    {
-        crate::screen::relay::TabSend::Answered(o) => o,
-        other => panic!("not answered: {other:?}"),
-    };
+    let single_ok = upload(json!([f1.to_string_lossy()])).await;
     assert!(
         matches!(single_ok, ScreenTabOutcome::Ok { .. }),
         "{single_ok:?}"
@@ -521,36 +418,24 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     assert!(read_until(&port, &tab, "files:report.txt").await);
 
     // 4. Disabled <select> / <option> / <optgroup> refused; multi-select `values` succeeds.
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "select", "tabRef": tab, "target": selector("#sel-disabled"), "value": "a"})
-            )
-            .await
-        ),
-        "field_mismatch"
-    );
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "select", "tabRef": tab, "target": selector("#sel-opts"), "value": "y"})
-            )
-            .await
-        ),
-        "field_mismatch"
-    );
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "select", "tabRef": tab, "target": selector("#sel-opts"), "value": "g"})
-            )
-            .await
-        ),
-        "field_mismatch"
-    );
+    assert_refusal(
+        &port,
+        json!({"op": "select", "tabRef": tab, "target": selector("#sel-disabled"), "value": "a"}),
+        "field_mismatch",
+    )
+    .await;
+    assert_refusal(
+        &port,
+        json!({"op": "select", "tabRef": tab, "target": selector("#sel-opts"), "value": "y"}),
+        "field_mismatch",
+    )
+    .await;
+    assert_refusal(
+        &port,
+        json!({"op": "select", "tabRef": tab, "target": selector("#sel-opts"), "value": "g"}),
+        "field_mismatch",
+    )
+    .await;
     let multi_sel = send(
         &port,
         json!({"op": "select", "tabRef": tab, "target": selector("#sel-opts"), "values": ["x", "z"]}),
@@ -650,11 +535,7 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
         }, 250);
       </script>
     </body>"#;
-    let server = Server::start(Arc::new(move |_| {
-        ("text/html".to_owned(), Vec::new(), html.to_owned())
-    }))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
+    let (_server, tab) = open_page(&port, html).await;
 
     // 1. observe({ interactiveOnly, fullPage: false, scope }) + unmatched scope refusal.
     let (_, obs_interactive) = ok_parts(
@@ -718,16 +599,12 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
             .any(|e| e["name"].as_str() == Some("OutBtn")),
         "scope #panel must exclude OutBtn: {scoped_els:?}"
     );
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "observe", "tabRef": tab, "scope": "#no-such-panel"})
-            )
-            .await
-        ),
-        "field_mismatch"
-    );
+    assert_refusal(
+        &port,
+        json!({"op": "observe", "tabRef": tab, "scope": "#no-such-panel"}),
+        "field_mismatch",
+    )
+    .await;
 
     // 2. read_page({ format: "markdown" | "text", offset, maxChars, scope }) + invalid format refusal.
     let (_, md_val) = ok_parts(
@@ -811,26 +688,18 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
     assert!(page_text(&port, &tab).await.contains("chk:true:clicks:1"));
 
     // Refuses non-checkable button and disabled checkbox when state differs.
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "click", "tabRef": tab, "target": selector("#btn-in"), "checked": true})
-            )
-            .await
-        ),
-        "field_mismatch"
-    );
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "click", "tabRef": tab, "target": selector("#chk-dis"), "checked": true})
-            )
-            .await
-        ),
-        "field_mismatch"
-    );
+    assert_refusal(
+        &port,
+        json!({"op": "click", "tabRef": tab, "target": selector("#btn-in"), "checked": true}),
+        "field_mismatch",
+    )
+    .await;
+    assert_refusal(
+        &port,
+        json!({"op": "click", "tabRef": tab, "target": selector("#chk-dis"), "checked": true}),
+        "field_mismatch",
+    )
+    .await;
 
     // 5. Monotonic dialog.seq across chained confirm -> prompt.
     let trigger = send(
@@ -905,38 +774,26 @@ async fn target_retries_pause_on_the_ladder_and_never_past_the_end() {
 #[tokio::test]
 async fn a_click_on_a_checkbox_or_radio_under_its_label_toggles_it() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(html(
+    let (_server, tab) = open_page(
+        &port,
         r#"<style>.row{position:relative;display:block;width:200px;height:40px;margin:10px}
         .row input{position:absolute;left:10px;top:10px;width:16px;height:16px;margin:0}
         .row .art{position:absolute;inset:0;background:#ccc}</style>
         <label class="row"><input type="checkbox" id="inside"><span class="art">Inside</span></label>
         <div class="row"><input type="radio" id="beside"><label class="art" for="beside">Beside</label></div>"#,
-    ))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
-    for id in ["inside", "beside"] {
-        let click = json!({"op": "click", "tabRef": tab, "checked": true, "timeoutMs": 2000,
-            "target": {"kind": "selector", "selector": format!("#{id}")}});
-        let clicked = send(&port, click).await;
-        assert!(
-            matches!(clicked, ScreenTabOutcome::Ok { .. }),
-            "{id}: {clicked:?}"
-        );
-        let on = json!({"op": "wait_for", "tabRef": tab, "timeoutMs": 2000,
-            "condition": {"target": {"kind": "selector", "selector": format!("#{id}")}, "checked": true}});
-        assert_eq!(
-            ok_parts(send(&port, on).await).1.unwrap()["met"],
-            true,
-            "{id}"
-        );
+    ).await;
+    for id in ["#inside", "#beside"] {
+        let click =
+            json!({"op": "click", "checked": true, "timeoutMs": 2000, "target": selector(id)});
+        ok_parts(run_op(&port, &tab, click).await);
+        let on = json!({"op": "wait_for", "timeoutMs": 2000,
+            "condition": {"target": selector(id), "checked": true}});
+        let (_, value) = ok_parts(run_op(&port, &tab, on).await);
+        assert_eq!(value.unwrap()["met"], true, "{id}");
     }
     port.shutdown().await;
 }
 // Browser wave 3: actionability, drag and drop, form and shadow parity.
-
-fn page(body: &'static str) -> Route {
-    html(body)
-}
 
 /// Serves "/" with every __CROSS__ replaced by the address of another origin, and /frame on both.
 async fn framed(
@@ -1030,18 +887,15 @@ fn click_on(id: &str) -> Value {
 #[tokio::test]
 async fn a_covered_or_clipped_target_is_refused_and_never_clicked() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(LAYERS)).await;
-    let tab = open(&port, &server.url("/")).await;
+    let (_server, tab) = open_page(&port, LAYERS).await;
     ok_parts(run_op(&port, &tab, click_on("#plain")).await);
     assert!(read_until(&port, &tab, "log: plain").await);
-    assert_eq!(
-        refusal(run_op(&port, &tab, click_on("#covered")).await),
-        "occluded"
-    );
-    assert_eq!(
-        refusal(run_op(&port, &tab, click_on("#clipped")).await),
-        "scrolled_not_in_viewport"
-    );
+    for (id, reason) in [
+        ("#covered", "occluded"),
+        ("#clipped", "scrolled_not_in_viewport"),
+    ] {
+        assert_eq!(refusal(run_op(&port, &tab, click_on(id)).await), reason);
+    }
     // The hit test walks into open shadow roots: a free button there takes the click, a covered one does not.
     let free = ref_to(&port, &tab, "Shadow free").await;
     ok_parts(run_op(&port, &tab, json!({"op": "click", "target": free})).await);
@@ -1063,26 +917,15 @@ async fn a_covered_or_clipped_target_is_refused_and_never_clicked() {
 #[tokio::test]
 async fn a_target_under_a_pinned_bar_is_scrolled_out_and_one_under_a_modal_is_not() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(LAYERS)).await;
-    let tab = open(&port, &server.url("/")).await;
+    let (_server, tab) = open_page(&port, LAYERS).await;
     let script = |expression: &str| json!({"op": "evaluate", "expression": expression});
     ok_parts(run_op(&port, &tab, script("window.scrollTo(0, 690)")).await);
     ok_parts(run_op(&port, &tab, click_on("#under-bar")).await);
     assert!(read_until(&port, &tab, "log: bar").await);
-    ok_parts(
-        run_op(
-            &port,
-            &tab,
-            script(
-                "window.scrollTo(0, 2500); document.getElementById('bar').style.height = '100%'",
-            ),
-        )
-        .await,
-    );
-    assert_eq!(
-        refusal(run_op(&port, &tab, click_on("#under-bar")).await),
-        "scrolled_occluded"
-    );
+    let modal = "window.scrollTo(0, 2500); document.getElementById('bar').style.height = '100%'";
+    ok_parts(run_op(&port, &tab, script(modal)).await);
+    let refused = refusal(run_op(&port, &tab, click_on("#under-bar")).await);
+    assert_eq!(refused, "scrolled_occluded");
     port.shutdown().await;
 }
 
@@ -1090,70 +933,82 @@ async fn a_target_under_a_pinned_bar_is_scrolled_out_and_one_under_a_modal_is_no
 #[tokio::test]
 async fn a_click_with_a_timeout_waits_for_the_covering_layer_to_leave() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(LAYERS)).await;
-    let tab = open(&port, &server.url("/")).await;
+    let (_server, tab) = open_page(&port, LAYERS).await;
     let stays = json!({"op": "click", "target": selector("#covered"), "timeoutMs": 200});
     assert_eq!(refusal(run_op(&port, &tab, stays).await), "occluded");
-    ok_parts(
-        run_op(
-            &port,
-            &tab,
-            // discipline-allow: test-fixed-sleep the page itself takes its layer away while the click waits
-            json!({"op": "evaluate", "expression": "setTimeout(() => document.getElementById('spinner').remove(), 400)"}),
-        )
-        .await,
-    );
+    // discipline-allow: test-fixed-sleep the page itself takes its layer away while the click waits
+    let leave = "setTimeout(() => document.getElementById('spinner').remove(), 400)";
+    ok_parts(run_op(&port, &tab, json!({"op": "evaluate", "expression": leave})).await);
     let leaves = json!({"op": "click", "target": selector("#late"), "timeoutMs": 5000});
     ok_parts(run_op(&port, &tab, leaves).await);
     assert!(read_until(&port, &tab, "log: late").await);
     port.shutdown().await;
 }
 
-/// A label passes a left click on to its checkbox, and only a left one.
+/// A label passes a left click on to its field, and a code editor to its own textarea. Neither does for a right click.
 #[tokio::test]
-async fn a_label_over_its_checkbox_takes_a_left_click_and_refuses_a_right_one() {
+async fn a_left_click_passes_through_a_label_or_an_editor_and_a_right_one_does_not() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(
+    let (_server, tab) = open_page(
+        &port,
         r#"<body style="margin:0"><label style="position:relative;display:block;width:200px;height:40px">
         <input type="checkbox" id="box" style="position:absolute;left:10px;top:10px;margin:0" onchange="out.textContent='box:'+this.checked">
-        <span style="position:absolute;inset:0;background:#ccc">Art</span></label><p id="out">-</p>"#,
-    ))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
-    let right = json!({"op": "click", "target": selector("#box"), "button": "right"});
-    assert_eq!(refusal(run_op(&port, &tab, right).await), "occluded");
-    ok_parts(run_op(&port, &tab, click_on("#box")).await);
-    assert!(read_until(&port, &tab, "box:true").await);
+        <span style="position:absolute;inset:0;background:#ccc">Art</span></label><div style="position:relative"><input id="name" onfocus="out.textContent='in name'">
+        <label for="name" style="position:absolute;inset:0;background:#ccc">Name</label></div><div class="ace_editor" style="position:relative;height:60px"><textarea id="keys"
+        onfocus="out.textContent='in keys'" style="position:absolute;z-index:-1"></textarea><div style="height:60px" onmousedown="event.preventDefault(); keys.focus()">code</div></div><p id="out">-</p>"#,
+    ).await;
+    for (id, shows) in [
+        ("#box", "box:true"),
+        ("#name", "in name"),
+        ("#keys", "in keys"),
+    ] {
+        let right = json!({"op": "click", "target": selector(id), "button": "right"});
+        assert_eq!(refusal(run_op(&port, &tab, right).await), "occluded");
+        ok_parts(run_op(&port, &tab, click_on(id)).await);
+        assert!(read_until(&port, &tab, shows).await, "{id}");
+    }
     port.shutdown().await;
 }
 
 const FRAME_HOLDER: &str = r#"<!doctype html><body style="margin:0">
 <iframe src="__CROSS__/frame" style="position:absolute;left:50px;top:50px;width:400px;height:200px"></iframe>
 <iframe src="/frame?name=same" style="position:absolute;left:500px;top:50px;width:400px;height:200px"></iframe>
-<div id="modal" hidden style="position:absolute;inset:0;background:rgba(0,0,0,.4)"></div></body>"#;
+<div id="modal" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.4)"></div></body>"#;
 const FRAME_BUTTON: &str = r#"<!doctype html><body style="margin:0"><button style="position:absolute;left:20px;top:20px;width:160px;height:40px"
  onclick="this.textContent=who+' clicked'"></button>
-<script>var who = location.search.includes('same') ? 'Same' : 'Cross'; document.querySelector('button').textContent = who + ' go';</script></body>"#;
+<div class="ace_editor" style="position:absolute;top:80px;width:200px;height:60px"><textarea id="keys" oninput="document.querySelector('button').textContent=who+' typed'" style="position:absolute;z-index:-1"></textarea>
+<div style="height:60px" onmousedown="event.preventDefault(); keys.focus()">code</div></div>
+<script>var who = location.search.includes('same') ? 'Same' : 'Cross'; document.querySelector('button').textContent = who + ' go'; keys.ariaLabel = who + ' code';</script></body>"#;
 
-/// A dialog of the page around a frame covers what is inside the frame, whichever process the frame runs in.
+/// A dialog of the page around a frame covers what is inside the frame, whichever process the frame runs in. Without
+/// the dialog, the input scrolls to a frame below the fold.
 #[tokio::test]
 async fn a_layer_of_the_parent_page_covers_targets_inside_its_frames() {
     let Some(port) = port_or_skip() else { return };
     for cross_host in [Some("localhost"), None] {
         let (_servers, address) = framed(cross_host, FRAME_HOLDER, FRAME_BUTTON).await;
         let tab = open(&port, &address).await;
-        for (label, after) in [("Same go", "Same clicked"), ("Cross go", "Cross clicked")] {
+        for (label, after) in [
+            ("Same go", "Same clicked"),
+            ("Same code", "Same typed"),
+            ("Cross go", "Cross clicked"),
+            ("Cross code", "Cross typed"),
+        ] {
             let target = ref_to(&port, &tab, label).await;
-            let show = |hidden: bool| json!({"op": "evaluate", "expression": format!("document.getElementById('modal').hidden = {hidden}")});
+            let show = |hidden: bool| json!({"op": "evaluate", "expression": format!("document.getElementById('modal').hidden = {hidden}; scrollTo(0, 0); for (const f of document.querySelectorAll('iframe')) f.style.top = {hidden} ? '1500px' : '50px'")});
             ok_parts(run_op(&port, &tab, show(false)).await);
-            let click = json!({"op": "click", "target": target});
+            let input = if after.ends_with("typed") {
+                json!({"op": "type_text", "target": target, "text": "X"})
+            } else {
+                json!({"op": "click", "target": target})
+            };
             assert_eq!(
-                refusal(run_op(&port, &tab, click.clone()).await),
+                refusal(run_op(&port, &tab, input.clone()).await),
                 "occluded",
                 "{label} {cross_host:?}"
             );
             ok_parts(run_op(&port, &tab, show(true)).await);
-            ok_parts(run_op(&port, &tab, click).await);
+            ok_parts(run_op(&port, &tab, input).await);
             ref_to(&port, &tab, after).await;
         }
     }
@@ -1183,8 +1038,7 @@ slot.addEventListener('drop', (e) => { e.preventDefault();
 #[tokio::test]
 async fn a_drag_of_an_html5_source_drops_its_text_on_the_target() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(DRAG_PAGE)).await;
-    let tab = open(&port, &server.url("/")).await;
+    let (_server, tab) = open_page(&port, DRAG_PAGE).await;
     let drag = |from: &str| json!({"op": "drag", "from": selector(from), "to": selector("#slot")});
     ok_parts(run_op(&port, &tab, drag("#card")).await);
     assert!(
@@ -1209,37 +1063,92 @@ const FORM_PAGE: &str = r#"<!doctype html><body style="margin:0">
 <input id="box" type="checkbox" value="keep"><input id="send" type="button" value="keep">
 <div class="CodeMirror"><textarea id="code" style="width:200px;height:60px"></textarea></div>
 <input id="mail" type="email" value="a@example.test"><input id="words" value="alpha beta">
+<input id="day" type="date" value="2026-12-27"><input id="clock" type="time" value="09:30"><input id="count" type="number" value="3">
 <p id="out">log:</p><script>
+for (const e of [day, clock, count]) e.addEventListener('input', () => out.textContent += ' ' + e.id + '=' + e.value);
 code.addEventListener('keydown', (e) => { if (e.key === 'Enter') out.textContent += ' editor-enter'; });
 box.addEventListener('input', () => out.textContent += ' box-input');
 </script></body>"#;
 
-/// set_value refuses controls without a text value and types into code editors, whose textarea is only an input
-/// catcher. select_text refuses inputs without a text selection instead of losing the outcome.
+/// set_value refuses controls without a text value, and a date, time or number its field would throw away. It types into
+/// code editors, whose textarea only catches keys. select_text refuses inputs without a text selection.
 #[tokio::test]
-async fn set_value_and_select_text_refuse_what_holds_no_text() {
+async fn set_value_and_select_text_refuse_what_the_field_cannot_hold() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(FORM_PAGE)).await;
-    let tab = open(&port, &server.url("/")).await;
-    for id in ["#box", "#send"] {
-        let set = json!({"op": "set_value", "target": selector(id), "text": "changed"});
-        assert_eq!(
-            refusal(run_op(&port, &tab, set).await),
-            "field_mismatch",
-            "{id}"
-        );
+    let (_server, tab) = open_page(&port, FORM_PAGE).await;
+    let set =
+        |id: &str, text: &str| json!({"op": "set_value", "target": selector(id), "text": text});
+    for (id, text) in [
+        ("#box", "changed"),
+        ("#send", "changed"),
+        ("#day", "12/27/2026"),
+        ("#day", "2026-02-30"),
+        ("#clock", "25:00"),
+        ("#count", "many"),
+    ] {
+        let refused = refusal(run_op(&port, &tab, set(id, text)).await);
+        assert_eq!(refused, "field_mismatch", "{id} {text}");
     }
+    for (id, text) in [("#day", "2027-01-02"), ("#clock", "10:15"), ("#day", "")] {
+        ok_parts(run_op(&port, &tab, set(id, text)).await);
+    }
+    // No refused value reached its field first.
+    assert!(read_until(&port, &tab, "log: day=2027-01-02 clock=10:15 day=").await);
     let typed = json!({"op": "set_value", "target": selector("#code"), "text": "one\ntwo"});
     ok_parts(run_op(&port, &tab, typed).await);
     assert!(read_until(&port, &tab, "editor-enter").await);
     assert!(!page_text(&port, &tab).await.contains("box-input"));
     let select =
         |id: &str, text: &str| json!({"op": "select_text", "target": selector(id), "text": text});
-    assert_eq!(
-        refusal(run_op(&port, &tab, select("#mail", "example")).await),
-        "field_mismatch"
-    );
+    let refused = refusal(run_op(&port, &tab, select("#mail", "example")).await);
+    assert_eq!(refused, "field_mismatch");
     ok_parts(run_op(&port, &tab, select("#words", "beta")).await);
+    port.shutdown().await;
+}
+
+const TYPING_PAGE: &str = r#"<!doctype html><body style="margin:0"><input id="covered"><div id="rich" contenteditable>rich</div>
+<div id="modal" style="position:absolute;left:0;top:0;width:100%;height:60px;background:#ccc"></div><input id="other" style="margin-top:80px">
+<input id="robbed" onfocus="other.focus()"><div id="robbedRich" contenteditable onfocus="other.focus()">rich</div>
+<div style="position:relative"><input id="named" style="width:200px"><label for="named" style="position:absolute;left:0;top:0;width:200px;height:20px">Name</label></div>
+<div class="CodeMirror" style="position:relative;height:60px;background:#eee" onmousedown="event.preventDefault(); requestAnimationFrame(() => clipped.focus())"><div style="overflow:hidden;position:relative;width:3px;height:0"><textarea id="clipped" style="position:absolute;width:30px;height:16px"></textarea></div></div>
+<div class="monaco-editor" style="position:relative;height:60px" onmousedown="event.preventDefault(); find.focus()"><textarea id="behind" style="position:absolute;left:9px;top:9px;z-index:-1"></textarea><input id="find" style="height:50px;width:300px"></div>
+<div class="monaco-editor" style="position:relative;height:60px"><textarea id="catcher" style="position:absolute;left:9px;top:9px;z-index:-1"></textarea>
+<div style="height:60px" onmousedown="event.preventDefault(); catcher.focus()">code</div></div><div id="open"></div><div id="shut"></div>
+<p id="out">log:</p><script>
+open_ = document.getElementById('open').attachShadow({mode: 'open'}); open_.innerHTML = '<input id="deep">';
+const root = shut.attachShadow({mode: 'closed'}); root.innerHTML = '<input id="shutIn" aria-label="Shut words">';
+modal.onmousedown = (e) => { e.preventDefault(); other.focus(); };
+for (const at of [document, root]) at.addEventListener('input', (e) => { const t = e.composedPath()[0]; if (t.id !== 'shut') out.textContent += ' ' + t.id + '=' + (t.value ?? t.textContent); });
+</script></body>"#;
+
+/// Typed text needs a click that reaches its target and a focus that stays there. Otherwise no key goes out, so
+/// nothing lands in the field that has the focus instead.
+#[tokio::test]
+async fn text_goes_only_where_its_click_lands_and_the_focus_stays() {
+    let Some(port) = port_or_skip() else { return };
+    let (_server, tab) = open_page(&port, TYPING_PAGE).await;
+    let shut = ref_to(&port, &tab, "Shut words").await;
+    for (op, target, reason) in [
+        ("type_text", selector("#covered"), Some("occluded")),
+        ("set_value", selector("#rich"), Some("occluded")),
+        ("type_text", selector("#robbed"), Some("focus_mismatch")),
+        ("set_value", selector("#robbedRich"), Some("focus_mismatch")),
+        ("type_text", selector("#behind"), Some("focus_mismatch")),
+        ("type_text", selector("#catcher"), None),
+        ("type_text", selector("#clipped"), None),
+        ("type_text", selector("#named"), None),
+        ("type_text", selector("#deep"), None),
+        ("type_text", shut, None),
+    ] {
+        let typed = json!({"op": op, "target": target, "text": "X"});
+        let outcome = run_op(&port, &tab, typed).await;
+        match reason {
+            Some(reason) => assert_eq!(refusal(outcome), reason, "{op} {target}"),
+            None => drop(ok_parts(outcome)),
+        }
+    }
+    let typed = "log: catcher=X clipped=X named=X deep=X shutIn=X";
+    assert!(read_until(&port, &tab, typed).await);
     port.shutdown().await;
 }
 
@@ -1256,27 +1165,16 @@ root.querySelector('[aria-label="Closed words"]').addEventListener('select', (e)
 #[tokio::test]
 async fn closed_shadow_controls_take_select_select_text_and_checked() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(CLOSED_PAGE)).await;
-    let tab = open(&port, &server.url("/")).await;
+    let (_server, tab) = open_page(&port, CLOSED_PAGE).await;
     let pick = ref_to(&port, &tab, "Closed pick").await;
     let boxed = ref_to(&port, &tab, "Closed box").await;
     let words = ref_to(&port, &tab, "Closed words").await;
-    ok_parts(
-        run_op(
-            &port,
-            &tab,
-            json!({"op": "select", "target": pick, "label": "Beta"}),
-        )
-        .await,
-    );
-    ok_parts(
-        run_op(
-            &port,
-            &tab,
-            json!({"op": "select_text", "target": words, "text": "beta"}),
-        )
-        .await,
-    );
+    for op in [
+        json!({"op": "select", "target": pick, "label": "Beta"}),
+        json!({"op": "select_text", "target": words, "text": "beta"}),
+    ] {
+        ok_parts(run_op(&port, &tab, op).await);
+    }
     let check = json!({"op": "click", "target": boxed, "checked": true});
     let (_, value) = ok_parts(run_op(&port, &tab, check.clone()).await);
     let value = value.unwrap();
@@ -1311,8 +1209,7 @@ never.addEventListener('click', (e) => { neverClicks++; e.preventDefault(); out.
 #[tokio::test]
 async fn a_checked_click_reads_its_state_back_and_retries_once() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(CHECKED_PAGE)).await;
-    let tab = open(&port, &server.url("/")).await;
+    let (_server, tab) = open_page(&port, CHECKED_PAGE).await;
     let set = |id: &str, checked: bool| json!({"op": "click", "target": selector(id), "checked": checked});
     for (id, checked, pressed) in [
         ("#plain", false, false),
@@ -1411,8 +1308,7 @@ list.scrollTop = 20;
 #[tokio::test]
 async fn ordinary_targets_still_take_clicks_and_drags_after_scrolling() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(WINDING_PAGE)).await;
-    let tab = open(&port, &server.url("/")).await;
+    let (_server, tab) = open_page(&port, WINDING_PAGE).await;
     for id in ["#wrapped", "#icon", "#row", "#far"] {
         let clicked = run_op(&port, &tab, click_on(id)).await;
         assert!(
@@ -1465,7 +1361,8 @@ async fn a_selector_does_not_reach_into_a_frame_an_observation_withholds() {
 #[tokio::test]
 async fn a_covered_button_of_a_closed_shadow_root_is_refused() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(
+    let (_server, tab) = open_page(
+        &port,
         r#"<!doctype html><body style="margin:0;height:3000px"><div id="host"></div><p id="out" style="position:fixed;bottom:0">log:</p><script>
 const root = document.getElementById('host').attachShadow({mode: 'closed'});
 root.innerHTML = '<button id="a" style="position:absolute;left:20px;top:20px;width:120px;height:40px">Shut inside</button>'
@@ -1474,9 +1371,7 @@ root.innerHTML = '<button id="a" style="position:absolute;left:20px;top:20px;wid
  + '<button id="c" style="position:absolute;left:20px;top:2000px;width:120px;height:40px">Shut far</button>';
 for (const id of ['a', 'b', 'c']) root.getElementById(id).onclick = () => out.textContent += ' ' + id;
 </script></body>"#,
-    ))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
+    ).await;
     for (label, reason) in [
         ("Shut inside", Some("occluded")),
         ("Shut free", None),
@@ -1524,12 +1419,11 @@ async fn a_checked_click_that_leaves_the_page_reads_nothing_from_the_next_one() 
 #[tokio::test]
 async fn a_target_without_an_area_is_not_called_covered() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(
+    let (_server, tab) = open_page(
+        &port,
         r#"<body style="margin:0"><a id="flat" style="position:absolute;left:20px;top:100px;width:100px;height:0"></a>
         <div style="position:absolute;left:0;top:50px;width:300px;height:100px;background:#ccc" onclick="this.textContent='sent'"></div>"#,
-    ))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
+    ).await;
     ok_parts(run_op(&port, &tab, click_on("#flat")).await);
     assert!(read_until(&port, &tab, "sent").await);
     port.shutdown().await;
@@ -1662,7 +1556,8 @@ async fn a_drag_inside_a_cross_origin_frame_drops_without_links() {
 #[tokio::test]
 async fn a_checked_retry_does_not_press_a_replacement_control() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(page(
+    let (_server, tab) = open_page(
+        &port,
         r#"<!doctype html><input id="choice" type="checkbox">
         <p id="out">initial</p><script>
         document.addEventListener('click', event => {
@@ -1674,9 +1569,8 @@ async fn a_checked_retry_does_not_press_a_replacement_control() {
           } else out.textContent = 'duplicate';
         });
         </script>"#,
-    ))
+    )
     .await;
-    let tab = open(&port, &server.url("/")).await;
     let request = json!({"op":"click","target":selector("#choice"),"checked":true});
     ok_parts(run_op(&port, &tab, request).await);
     let text = page_text(&port, &tab).await;

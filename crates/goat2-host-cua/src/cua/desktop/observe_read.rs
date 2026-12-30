@@ -1,7 +1,5 @@
-//! Port of v1 apps/server/src/screenCode/DesktopObserveRead.ts @ 916b5ccc1b2: desktop reads beyond
-//! one whole tree: the elements a driver read names, a query's filter and what it could not
-//! search, the pages of a read cut for budget, and the smaller walks a window too large for one
-//! answer gets. A v1 DesktopRow is an observations::DraftElement (its extras included).
+//! Queries, bounded walks and paging from v1 apps/server/src/screenCode/DesktopObserveRead.ts @
+//! 916b5ccc1b2. DesktopRow maps to observations::DraftElement including extras.
 
 use std::collections::{HashMap, HashSet};
 
@@ -55,8 +53,7 @@ pub struct DesktopPages {
     /// Frames the read could not place in its window.
     pub dropped: usize,
     pub screen: ScreenPlacement,
-    /// The window title the read these pages continue was taken under, so a page is admitted
-    /// on the same title as the rows it serves.
+    /// Admit pages against the same window title as the original read.
     pub window_title: Option<String>,
 }
 
@@ -80,9 +77,8 @@ fn frame_number(frame: &Value, key: &str) -> Option<f64> {
     frame.get(key).and_then(Value::as_f64)
 }
 
-/// Rows as the agent sees them: frames in window points from origin. A row keeps its frame only
-/// when its own parents reach a window at origin. A read that repeats a token or an index cannot
-/// say whose parents are whose, so it places none.
+/// Place frames only through parent chains reaching the window origin. Duplicate tokens or
+/// indexes invalidate all placements.
 pub fn place_in_window(
     rows: &[DesktopRow],
     entries: &[Entry],
@@ -181,8 +177,7 @@ pub fn screen_placement(rows: &[DesktopRow], bounds: Option<Rect>) -> ScreenPlac
     }
 }
 
-/// The driver's state and geometry for one element, in the observation's own names and screen
-/// points, applied onto a row.
+/// Attach driver state and screen geometry using observation field names.
 fn with_element_detail(mut row: DesktopRow, entry: &Entry) -> DesktopRow {
     let actions: Vec<String> = entry
         .get("actions")
@@ -255,8 +250,7 @@ fn with_element_detail(mut row: DesktopRow, entry: &Entry) -> DesktopRow {
 pub fn desktop_rows(elements: &[Entry], markdown: &str) -> Vec<DesktopRow> {
     let lines = parse_tree(markdown);
     let repeated = repeated_indexes(&lines);
-    // Text spanning lines can pose as tree lines, so then no name is taken from text. Otherwise an
-    // unnamed element takes text written under it, which only its own content can write.
+    // Multiline text can forge tree lines. Only infer names from child text when safe.
     let names: Vec<(usize, String)> = if spans_lines(markdown, &listed_of(elements)) {
         Vec::new()
     } else {
@@ -461,8 +455,7 @@ fn page_rows(pages: &DesktopPages, after: usize) -> Vec<DesktopRow> {
         .collect()
 }
 
-/// A page's draft: those rows under the lines above them, which stay as context. Frames stay
-/// only while the window is where the read measured it (basis is the host's current one).
+/// Include ancestor context and keep frames only while the window basis still matches.
 fn page_draft(
     pages: &DesktopPages,
     after: usize,
@@ -537,8 +530,7 @@ fn quote(text: &str) -> String {
     serde_json::Value::from(text).to_string()
 }
 
-/// A filtered read's tree text, rebuilt from the driver's element list: the filter can keep a line
-/// written inside another element's text and drop the real one, while each entry is one element.
+/// Rebuild from structured elements because filtering can leave forged lines alone.
 fn structured_tree(elements: &[Entry]) -> String {
     elements
         .iter()
@@ -562,8 +554,7 @@ fn structured_tree(elements: &[Entry]) -> String {
         .join("\n")
 }
 
-/// The read's tree text: a filtered read may keep a line another element's text wrote and drop
-/// the real one.
+/// Use structured elements for filtered reads and driver text otherwise.
 pub fn tree_of(state: &Entry, elements: &[Entry], filtered: bool) -> String {
     if filtered {
         structured_tree(elements)
@@ -576,8 +567,7 @@ pub fn tree_of(state: &Entry, elements: &[Entry], filtered: bool) -> String {
     }
 }
 
-/// Parses an `observe({ query })` argument, supporting both structured `{role, name, text, id}`
-/// objects and a string shorthand (`observe({ query: "Save" })`) cleanly (`DF-603`).
+/// Accept structured `{role, name, text, id}` queries or string shorthand.
 pub fn desktop_query_arg(value: Option<&Value>) -> Option<DesktopQuery> {
     if let Some(Value::String(s)) = value {
         let trimmed = js_trim(s);
@@ -595,8 +585,7 @@ pub fn shown_tree(markdown: &str, elements: Option<&[Entry]>) -> String {
     let checked = match elements {
         Some(elements) => {
             let mut listed = listed_of(elements);
-            // Descriptions and action names are also written into the raw tree and can inject
-            // lines, but are deliberately not used to verify a number.
+            // Descriptions and actions can inject lines and cannot verify numbers.
             if elements.iter().any(|entry| {
                 entry
                     .get("description")

@@ -361,13 +361,11 @@ impl MemoryService {
     /// Starts the 500ms-debounced status broadcaster and periodic GC background tasks.
     /// Idempotent: calling more than once is a no-op.
     pub fn start_background(self: &Arc<Self>) {
-        if self
-            .background_started
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return;
-        }
+        self.background.get_or_init(|| self.spawn_background());
+    }
+
+    fn spawn_background(self: &Arc<Self>) -> tokio::task::JoinSet<()> {
+        let mut workers = tokio::task::JoinSet::new();
         // Memory v3: one external folder index pass after host start.
         let weak_ext = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -379,7 +377,7 @@ impl MemoryService {
         // Debounced status publisher (500ms coalescing window).
         let weak = Arc::downgrade(self);
         let dirty = self.status_dirty.clone();
-        tokio::spawn(async move {
+        workers.spawn(async move {
             let debounce = Duration::from_millis(MEMORY_STATUS_DEBOUNCE_MS);
             loop {
                 dirty.notified().await;
@@ -395,7 +393,7 @@ impl MemoryService {
         // bursts into one incremental vector refresh so `semantic.staleFiles` clears automatically).
         let weak_vec = Arc::downgrade(self);
         let vec_dirty = self.vector_sync_dirty.clone();
-        tokio::spawn(async move {
+        workers.spawn(async move {
             loop {
                 vec_dirty.notified().await;
                 let debounce_ms = match weak_vec.upgrade() {
@@ -438,7 +436,7 @@ impl MemoryService {
         // `last_run + 60s` without EVER postponing an active deadline (zero starvation under load).
         let weak_gc = Arc::downgrade(self);
         let mut gc_status_rx = self.status_tx.subscribe();
-        tokio::spawn(async move {
+        workers.spawn(async move {
             let mut wait = PERIODIC_GC_INTERVAL;
             let mut last_run = tokio::time::Instant::now();
             let mut sleep_until = last_run + wait;
@@ -473,7 +471,7 @@ impl MemoryService {
         // Disk retention of the per-thread sidecars. Its own slow timer: the task above can run
         // every minute, and this one lists two folders.
         let weak_sidecars = Arc::downgrade(self);
-        tokio::spawn(async move {
+        workers.spawn(async move {
             let mut wait = SIDECAR_SWEEP_DELAY;
             loop {
                 tokio::time::sleep(wait).await;
@@ -489,7 +487,7 @@ impl MemoryService {
         // (without waiting for the 500ms debounce) and triggers a full refresh when a run ends.
         let weak_stage = Arc::downgrade(self);
         let mut stage_rx = self.dream.watch_stage();
-        tokio::spawn(async move {
+        workers.spawn(async move {
             while stage_rx.changed().await.is_ok() {
                 let stage = *stage_rx.borrow_and_update();
                 let Some(svc) = weak_stage.upgrade() else {
@@ -507,7 +505,7 @@ impl MemoryService {
         // Live Bekko semantic status subscriber: reflects download progress & warm/unloaded transitions.
         let weak_sem = Arc::downgrade(self);
         let mut sem_rx = self.model_manager.watch_status();
-        tokio::spawn(async move {
+        workers.spawn(async move {
             while sem_rx.changed().await.is_ok() {
                 let sem = sem_rx.borrow_and_update().clone();
                 let Some(svc) = weak_sem.upgrade() else {
@@ -526,29 +524,19 @@ impl MemoryService {
                 .start_idle_reaper(BEKKO_IDLE_REAPER_INTERVAL),
         );
 
-        // Bridge Bekko model status updates (download progress %, ReadyWarm, ReadyUnloaded,
-        // Error) into the debounced MemoryStatusSnapshot feed.
-        let weak_sem = Arc::downgrade(self);
-        let mut sem_rx = self.model_manager.watch_status();
-        tokio::spawn(async move {
-            while sem_rx.changed().await.is_ok() {
-                let Some(svc) = weak_sem.upgrade() else {
-                    return;
-                };
-                svc.mark_status_dirty();
-            }
-        });
-
-        // Startup prewarm / non-blocking auto-download for local semantic search.
+        // Startup lazy vector sync / non-blocking auto-download for local semantic search.
+        // Only spawns `--memory-embed-worker` if missing or stale chunks actually require
+        // embedding; an up-to-date idle host stays at 0 MiB worker RSS.
         if self.is_enabled() && self.is_semantic_enabled() {
             if self.model_manager.is_installed_on_disk() {
                 if !self.is_memory_pressure_active() {
-                    self.spawn_prewarm_and_sync_vectors();
+                    self.spawn_startup_vector_sync();
                 }
             } else if self.auto_download_on_startup.load(Ordering::SeqCst) {
                 let _ = self.spawn_background_download(false);
             }
         }
+        workers
     }
 }
 
@@ -580,6 +568,23 @@ pub(super) fn clamp_gc_deadline_on_activity(
 #[cfg(test)]
 mod adaptive_gc_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dropping_memory_releases_idle_notification_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open(dir.path().to_owned(), "test", false, false).unwrap();
+        let status = Arc::downgrade(&svc.status_dirty);
+        let vectors = Arc::downgrade(&svc.vector_sync_dirty);
+        svc.start_background();
+        drop(svc);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while status.strong_count() != 0 || vectors.strong_count() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("idle notification workers survived their service");
+    }
 
     #[test]
     fn adaptive_gc_delay_backs_off_to_cap_and_honors_wal_purge_and_inbox_cap() {

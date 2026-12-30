@@ -7,35 +7,12 @@
 //! - [tool_output]: v1 apps/server/src/orchestration-v2/Adapters/CodexToolOutput.ts:1-43 with
 //!   packages/shared/src/toolOutput.ts:375-461 (mcpToolResultOutput, imageBlockFromDataUrl).
 
+use goat2_engine_api::tool_media::{image_block, read_regular_capped_no_follow, sniff_image};
+use goat2_engine_api::tool_redaction::quote_diff_path;
 use serde_json::{Map, Value, json};
 
-// ---- file changes ----
-
-fn quote_path(path: &str) -> String {
-    let mut quoted = String::with_capacity(path.len());
-    let mut needs = false;
-    for c in path.chars() {
-        let code = c as u32;
-        let escaped = match c {
-            '"' | '\\' => format!("\\{c}"),
-            '\t' => "\\t".into(),
-            '\n' => "\\n".into(),
-            '\r' => "\\r".into(),
-            _ if code < 0x20 || code == 0x7f => format!("\\{code:03o}"),
-            _ => c.to_string(),
-        };
-        needs |= escaped.len() != c.len_utf8() || !escaped.starts_with(c);
-        quoted.push_str(&escaped);
-    }
-    if needs {
-        format!("\"{quoted}\"")
-    } else {
-        path.to_string()
-    }
-}
-
 fn header_path(prefix: &str, path: &str) -> String {
-    quote_path(&format!("{prefix}{path}"))
+    quote_diff_path(&format!("{prefix}{path}"))
 }
 
 /// Repo-relative inside the workspace (no ".." escape), else None.
@@ -123,8 +100,8 @@ fn update_section(path: &str, hunks: &str, old_path: &str, root: Option<&str>) -
             "similarity index {}%",
             if hunks.is_empty() { 100 } else { 50 }
         ));
-        lines.push(format!("rename from {}", quote_path(&previous)));
-        lines.push(format!("rename to {}", quote_path(&next)));
+        lines.push(format!("rename from {}", quote_diff_path(&previous)));
+        lines.push(format!("rename to {}", quote_diff_path(&next)));
     }
     if !hunks.is_empty() {
         lines.push(format!("--- {}", header_path("a/", &previous)));
@@ -344,37 +321,15 @@ pub fn file_change_line_counts(
     Some((additions, deletions))
 }
 
-// ---- tool output ----
-
 const IMAGE_TYPES: [&str; 4] = ["image/gif", "image/jpeg", "image/png", "image/webp"];
 const MAX_TOOL_OUTPUT_IMAGES: usize = 8;
 /// Largest local raster image read for `imageView` / `imageGeneration` items (matches v1
 /// `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`, `packages/contracts/src/chatAttachment.ts:15`).
 const MAX_VIEWED_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
-/// Magic-byte sniffing for the four safe raster image formats (never SVG/HTML/arbitrary files).
-fn sniff_raster_image_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png");
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some("image/jpeg");
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some("image/gif");
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    None
-}
-
-/// Safely open a regular non-symlink file without opening devices or blocking on FIFOs/named
-/// pipes, read up to [MAX_VIEWED_IMAGE_BYTES], magic-byte sniff it as a safe raster image, and
-/// return a standard `{"type": "image", "mimeType": ..., "data": ...}` block for the host to
-/// persist into `blobs/`.
+/// Read a bounded, signature-checked raster image into a host image block. Only open regular files
+/// without following symlinks or blocking on FIFOs.
 pub fn load_raster_image_block(path: &str, root: Option<&str>) -> Option<Value> {
-    use std::io::Read as _;
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return None;
@@ -389,53 +344,9 @@ pub fn load_raster_image_block(path: &str, root: Option<&str>) -> Option<Value> 
     if resolved.starts_with("/dev") {
         return None;
     }
-    // Inspect with lstat before calling open() so symlinks, devices, sockets, and FIFOs are
-    // rejected without ever opening them (matches v1 MediaFile.ts:93-150 and goat2-host
-    // html_render/mod.rs:440-465).
-    let pre = std::fs::symlink_metadata(&resolved).ok()?;
-    if pre.file_type().is_symlink()
-        || !pre.file_type().is_file()
-        || pre.len() == 0
-        || pre.len() > MAX_VIEWED_IMAGE_BYTES
-    {
-        return None;
-    }
-    #[cfg(unix)]
-    let file = {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
-            .open(&resolved)
-            .ok()?
-    };
-    #[cfg(not(unix))]
-    let file = std::fs::File::open(&resolved).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_VIEWED_IMAGE_BYTES {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if meta.dev() != pre.dev() || meta.ino() != pre.ino() {
-            return None;
-        }
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(MAX_VIEWED_IMAGE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_VIEWED_IMAGE_BYTES {
-        return None;
-    }
-    let mime = sniff_raster_image_mime(&bytes)?;
-    let encoded = crate::attachments::base64(&bytes);
-    Some(json!({
-        "type": "image",
-        "mimeType": mime,
-        "data": encoded,
-    }))
+    let bytes = read_regular_capped_no_follow(&resolved, MAX_VIEWED_IMAGE_BYTES).ok()?;
+    let mime = sniff_image(&bytes)?;
+    Some(image_block(mime, &bytes))
 }
 
 fn is_image_block(block: &Value) -> bool {

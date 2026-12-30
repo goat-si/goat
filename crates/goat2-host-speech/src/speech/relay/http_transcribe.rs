@@ -391,8 +391,7 @@ async fn transcribe_http_inner(
     }
 }
 
-/// Decodes on a blocking thread. The permit goes along, so a request that is gone still counts until its
-/// thread has stopped, which the dropped guard asks for at once.
+/// Cancellation signals the decoder, whose blocking thread holds the permit until it exits.
 async fn decode_compressed(
     service: &SpeechService,
     permit: OwnedSemaphorePermit,
@@ -439,7 +438,6 @@ async fn decode_compressed(
             format!("compressed audio exceeds maximum {MAX_COMPRESSED_AUDIO_BYTES} bytes"),
         )),
         Ok((_, Err(CompressedAudioError::Cancelled))) => Err(shutting_down()),
-        // A decoder that panicked on damaged input took nothing else down.
         Err(_) => Err(invalid("the audio could not be decoded")),
     }
 }

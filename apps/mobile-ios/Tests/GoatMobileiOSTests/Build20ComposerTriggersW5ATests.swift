@@ -1,3 +1,6 @@
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 import Foundation
 import SwiftUI
 import XCTest
@@ -6,7 +9,7 @@ import XCTest
 /// Build 20 Wave-5A (`iOS-20-W5A`) red-first regression & parity suite covering:
 /// - W5-P0-1: `$` Skills trigger, 30s TTL `rescanGlobalSkills` + provider + built-in skills, EN/KO copy
 /// - W5-P0-3: `@` full mention menu (all 4 categories + capabilities + `@app:` + `@skill:` + `@thread:` + `@file:`)
-/// - W5-P0-4: `ComposerContextSerializer` (`contextRecords` + `<goat_context version="1">`) on `send_input` & `create_side_chat` + chips
+/// - W5-P0-4: `ComposerContextWire` (`contextRecords` + `<goat_context version="1">`) on `send_input` & `create_side_chat` + chips
 /// - W5-P0-6: `/` full slash menu (`HostFrame::Providers` `slashCommands` + `/skill:<name>` + `providerOffersPlan` + `reservesFork`)
 /// - W5-P1-2: `prompt_suggestion` HostFrame + per-`sourceRunId` dismissal + 32pt chip gating + clipboard image paste
 final class Build20ComposerTriggersW5ATests: XCTestCase {
@@ -211,78 +214,11 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
             running: true,
             alwaysAllowed: false
         )
+        try requireSharedCore()
         let candidates = ComposerMentionSource.appCandidates([safari, oversized])
         XCTAssertEqual(candidates.count, 1, "App IDs exceeding 61 UTF-8 bytes must be excluded")
-        let expectedContextID = try XCTUnwrap(ComposerContextSerializer.appContextID(forAppID: "com.apple.Safari"))
+        let expectedContextID = try XCTUnwrap(composerAppContextId(appId: "com.apple.Safari"))
         XCTAssertEqual(candidates[0].action, .insert("[Safari](goat-context://v1/capability/\(expectedContextID))"))
-        XCTAssertEqual(ComposerContextSerializer.appID(fromContextID: expectedContextID), "com.apple.Safari")
-    }
-
-    // MARK: - W5-P0-4: `contextRecords` & `<goat_context version="1">` + Visible Chips
-
-    func testContextSerializerProducesCanonicalRecordsAndEnvelopeOutsideCodeFences() throws {
-        let safariCtxID = try XCTUnwrap(ComposerContextSerializer.appContextID(forAppID: "com.apple.Safari"))
-        let draft = """
-        Check [Computer](goat-context://v1/capability/capability_computer-use), \
-        [Browser](goat-context://v1/capability/capability_browser), \
-        [Phone](goat-context://v1/phone-capability/capability_phone), \
-        [Safari](goat-context://v1/capability/\(safariCtxID)), \
-        and [Fix Auth](goat-thread://v1/thr-abc).
-        ```
-        [Browser](goat-context://v1/capability/capability_browser)
-        [Ignored](goat-thread://v1/thr-ignored)
-        ```
-        Inline `[Phone](goat-context://v1/phone-capability/capability_phone)` stays literal.
-        """
-
-        let prepared = ComposerContextSerializer.prepareForSend(text: draft, currentEnvironmentID: "env-local")
-
-        // Structured Rust contextRecords carry app + thread (never capabilities, never fenced code).
-        XCTAssertEqual(prepared.contextRecords.count, 2)
-        let appRec = try XCTUnwrap(prepared.contextRecords.first { $0.kind == .app })
-        XCTAssertEqual(appRec.appBundleID, "com.apple.Safari")
-        XCTAssertEqual(appRec.name, "Safari")
-        let threadRec = try XCTUnwrap(prepared.contextRecords.first { $0.kind == .thread })
-        XCTAssertEqual(threadRec.threadID, "thr-abc")
-        XCTAssertEqual(threadRec.title, "Fix Auth")
-        XCTAssertNil(threadRec.machine, "Local thread record must omit machine field")
-
-        // Wire JSON matches crates/goat2-contracts/src/context.rs
-        let wire = prepared.wireContextRecords
-        XCTAssertEqual(wire.count, 2)
-        XCTAssertEqual(wire[0]["kind"] as? String, "app")
-        XCTAssertEqual(wire[0]["appBundleId"] as? String, "com.apple.Safari")
-        XCTAssertEqual(wire[1]["kind"] as? String, "thread")
-        XCTAssertEqual(wire[1]["threadId"] as? String, "thr-abc")
-        XCTAssertNil(wire[1]["machine"])
-
-        // Capability markers & `<goat_context version="1">` envelope
-        XCTAssertTrue(prepared.text.contains("[Capability: Computer; ref=capability_computer-use]"))
-        XCTAssertTrue(prepared.text.contains("[Capability: Browser; ref=capability_browser]"))
-        XCTAssertTrue(prepared.text.contains("[Capability: Phone; ref=capability_phone]"))
-        XCTAssertTrue(prepared.text.contains("[@Safari](app:com.apple.Safari)"))
-        XCTAssertTrue(prepared.text.contains("[Thread: Fix Auth](thread:thr-abc)"))
-        XCTAssertTrue(prepared.text.contains(#"<goat_context version="1">"#))
-        XCTAssertTrue(prepared.text.contains(#"<context kind="capability" id="capability_computer-use">"#))
-        XCTAssertTrue(prepared.text.contains(#"<context kind="capability" id="capability_browser">"#))
-        XCTAssertTrue(prepared.text.contains(#"<context kind="capability" id="capability_phone">"#))
-        XCTAssertTrue(prepared.text.contains("</goat_context>"))
-        // Fenced and inline code preserved verbatim
-        XCTAssertTrue(prepared.text.contains("[Ignored](goat-thread://v1/thr-ignored)"))
-        XCTAssertTrue(prepared.text.contains("Inline `[Phone](goat-context://v1/phone-capability/capability_phone)` stays literal."))
-    }
-
-    func testContextChipsExtractionAndRemovalUsesGoatContextChipIconKind() throws {
-        let safariCtxID = try XCTUnwrap(ComposerContextSerializer.appContextID(forAppID: "com.apple.Safari"))
-        let draft = "[Computer](goat-context://v1/capability/capability_computer-use) [Phone](goat-context://v1/phone-capability/capability_phone) [Safari](goat-context://v1/capability/\(safariCtxID)) [Auth](goat-thread://v1/thr-1) hello"
-        let chips = ComposerContextSerializer.extractChips(from: draft)
-        XCTAssertEqual(chips.map(\.iconKind), [.monitor, .smartphone, .monitor, .messagesSquare])
-        XCTAssertEqual(chips.map(\.label), ["Computer", "Phone", "Safari", "Auth"])
-
-        let afterRemoval = ComposerContextSerializer.removingChip(chips[1], from: draft)
-        XCTAssertFalse(afterRemoval.contains("capability_phone"))
-        XCTAssertTrue(afterRemoval.contains("capability_computer-use"))
-        XCTAssertTrue(afterRemoval.contains("hello"))
     }
 
     // MARK: - W5-P0-6: `/` Full Slash Menu (`HostFrame::Providers` + `/skill:` + gates)
@@ -410,22 +346,26 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         let frames = LiveGoatCoreClientFrames()
         frames.promptSuggestionStore = store
 
-        // Valid frame stores suggestion.
-        frames.handleInboundFrame(
-            environmentID: "env-1",
-            rawJSON: "",
-            preParsedRoot: [
-                "type": "prompt_suggestion",
-                "subId": "sub-1",
-                "threadId": "thr-1",
-                "suggestion": [
-                    "text": "Run the unit tests",
-                    "sourceRunId": "run-10",
-                    "generatedAt": "2026-12-21T19:00:00Z",
+        func deliver(_ suggestion: Any) {
+            frames.handleInboundFrame(
+                environmentID: "env-1",
+                rawJSON: "",
+                preParsedRoot: [
+                    "type": "prompt_suggestion",
+                    "subId": "sub-1",
+                    "threadId": "thr-1",
+                    "suggestion": suggestion,
                 ],
-            ],
-            machineNameLookup: { $0 }
-        )
+                machineNameLookup: { $0 }
+            )
+        }
+
+        // Valid frame stores suggestion.
+        deliver([
+            "text": "Run the unit tests",
+            "sourceRunId": "run-10",
+            "generatedAt": "2026-12-21T19:00:00Z",
+        ])
         let first = try XCTUnwrap(store.suggestion(environmentID: "env-1", threadID: "thr-1"))
         XCTAssertEqual(first.text, "Run the unit tests")
         XCTAssertEqual(first.sourceRunID, "run-10")
@@ -433,39 +373,19 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         // Dismiss for run-10 suppresses re-delivery of run-10.
         store.dismiss(environmentID: "env-1", threadID: "thr-1")
         XCTAssertNil(store.suggestion(environmentID: "env-1", threadID: "thr-1"))
-        frames.handleInboundFrame(
-            environmentID: "env-1",
-            rawJSON: "",
-            preParsedRoot: [
-                "type": "prompt_suggestion",
-                "subId": "sub-1",
-                "threadId": "thr-1",
-                "suggestion": [
-                    "text": "Run the unit tests",
-                    "sourceRunId": "run-10",
-                    "generatedAt": "2026-12-21T19:00:01Z",
-                ],
-            ],
-            machineNameLookup: { $0 }
-        )
+        deliver([
+            "text": "Run the unit tests",
+            "sourceRunId": "run-10",
+            "generatedAt": "2026-12-21T19:00:01Z",
+        ])
         XCTAssertNil(store.suggestion(environmentID: "env-1", threadID: "thr-1"))
 
         // New sourceRunId (run-11) appears cleanly.
-        frames.handleInboundFrame(
-            environmentID: "env-1",
-            rawJSON: "",
-            preParsedRoot: [
-                "type": "prompt_suggestion",
-                "subId": "sub-1",
-                "threadId": "thr-1",
-                "suggestion": [
-                    "text": String(repeating: "가", count: 160),
-                    "sourceRunId": "run-11",
-                    "generatedAt": "2026-12-21T19:01:00Z",
-                ],
-            ],
-            machineNameLookup: { $0 }
-        )
+        deliver([
+            "text": String(repeating: "가", count: 160),
+            "sourceRunId": "run-11",
+            "generatedAt": "2026-12-21T19:01:00Z",
+        ])
         XCTAssertEqual(store.suggestion(environmentID: "env-1", threadID: "thr-1")?.sourceRunID, "run-11")
 
         // Invalid (>160 UTF-16 or multiline) is rejected without overwriting valid state.
@@ -473,17 +393,7 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         XCTAssertNil(ThreadPromptSuggestion.parse(from: ["text": String(repeating: "x", count: 161), "sourceRunId": "r", "generatedAt": "t"]))
 
         // Null suggestion clears active suggestion.
-        frames.handleInboundFrame(
-            environmentID: "env-1",
-            rawJSON: "",
-            preParsedRoot: [
-                "type": "prompt_suggestion",
-                "subId": "sub-1",
-                "threadId": "thr-1",
-                "suggestion": NSNull(),
-            ],
-            machineNameLookup: { $0 }
-        )
+        deliver(NSNull())
         XCTAssertNil(store.suggestion(environmentID: "env-1", threadID: "thr-1"))
 
         // Chip gating matches RN ThreadPromptSuggestionChip.tsx:36
@@ -620,7 +530,8 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
             }
         }
 
-        let safariCtxID = try XCTUnwrap(ComposerContextSerializer.appContextID(forAppID: "com.apple.Safari"))
+        try requireSharedCore()
+        let safariCtxID = try XCTUnwrap(composerAppContextId(appId: "com.apple.Safari"))
         let draft = "Use [Phone](goat-context://v1/phone-capability/capability_phone) with [Safari](goat-context://v1/capability/\(safariCtxID)) and [Ref](goat-thread://v1/thr-ref-9)"
         let scopedThreadID = HostScopedThreadID.format(environmentID: envID, threadID: threadID)
 
@@ -705,30 +616,22 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         XCTAssertNil(store.suggestion(environmentID: "node-studio", threadID: "thr-42"))
 
         // P1-1: threadCandidates strips goat2-remote:<node>: for pure wire threadId & self-exclusion.
-        let remoteOther = ThreadSummary(
-            id: "env-hub::goat2-remote:node-studio:thr-99",
-            title: "Studio Build",
-            projectName: "goat",
-            machineName: "Mac Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            isArchived: false,
-            machineID: "env-hub"
-        )
-        let remoteSelf = ThreadSummary(
-            id: "env-hub::goat2-remote:node-studio:thr-42",
-            title: "Current Remote",
-            projectName: "goat",
-            machineName: "Mac Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            isArchived: false,
-            machineID: "env-hub"
-        )
+        func remoteThread(_ id: String, title: String) -> ThreadSummary {
+            ThreadSummary(
+                id: "env-hub::goat2-remote:node-studio:\(id)",
+                title: title,
+                projectName: "goat",
+                machineName: "Mac Studio",
+                previewText: "",
+                runState: .idle,
+                unreadCount: 0,
+                isPinned: false,
+                isArchived: false,
+                machineID: "env-hub"
+            )
+        }
+        let remoteOther = remoteThread("thr-99", title: "Studio Build")
+        let remoteSelf = remoteThread("thr-42", title: "Current Remote")
         let candidates = ComposerMentionSource.threadCandidates(
             [remoteOther, remoteSelf],
             excludingThreadID: "node-studio::thr-42"
@@ -736,41 +639,15 @@ final class Build20ComposerTriggersW5ATests: XCTestCase {
         XCTAssertEqual(candidates.count, 1)
         XCTAssertEqual(candidates[0].action, .insert("[Studio Build](goat-thread://v1/goat2-remote:node-studio:thr-99)"))
 
-        let preparedOnHub = ComposerContextSerializer.prepareForSend(
-            text: "See [Studio Build](goat-thread://v1/thr-99)",
-            currentEnvironmentID: "env-hub"
-        )
-        XCTAssertEqual(preparedOnHub.contextRecords.first?.threadID, "thr-99")
-        XCTAssertEqual(preparedOnHub.contextRecords.first?.machine?.nodeID, "node-studio")
+        try requireSharedCore()
+        let link = "See [Studio Build](goat-thread://v1/thr-99)"
+        let onHub = try XCTUnwrap(ComposerContextWire.prepare(link, target: "env-hub").contextRecords.first)
+        XCTAssertEqual(onHub["threadId"] as? String, "thr-99")
+        XCTAssertEqual((onHub["machine"] as? [String: String])?["nodeId"], "node-studio")
 
-        let preparedOnSameNode = ComposerContextSerializer.prepareForSend(
-            text: "See [Studio Build](goat-thread://v1/thr-99)",
-            currentEnvironmentID: "node-studio"
-        )
-        XCTAssertEqual(preparedOnSameNode.contextRecords.first?.threadID, "thr-99")
-        XCTAssertNil(preparedOnSameNode.contextRecords.first?.machine, "Same-machine thread mention must omit machine")
-    }
-
-    func testUnclosedCodeFenceAndStrayBacktickDoNotSwallowContextChipsAndScalarTruncationHolds() throws {
-        // P1-4: Stray backtick & unclosed fence must NOT drop later chips.
-        let strayDraft = "Fix `foo and [Phone](goat-context://v1/phone-capability/capability_phone)"
-        XCTAssertEqual(ComposerContextSerializer.extractChips(from: strayDraft).map(\.label), ["Phone"])
-        let strayPrepared = ComposerContextSerializer.prepareForSend(text: strayDraft)
-        XCTAssertTrue(strayPrepared.text.contains("[Capability: Phone; ref=capability_phone]"))
-        XCTAssertTrue(strayPrepared.text.contains(#"<goat_context version="1">"#))
-
-        let unclosedFenceDraft = "```swift\nlet x = 1\n[Browser](goat-context://v1/capability/capability_browser)"
-        XCTAssertEqual(ComposerContextSerializer.extractChips(from: unclosedFenceDraft).map(\.label), ["Browser"])
-        let unclosedPrepared = ComposerContextSerializer.prepareForSend(text: unclosedFenceDraft)
-        XCTAssertTrue(unclosedPrepared.text.contains("[Capability: Browser; ref=capability_browser]"))
-
-        // P2-3: Emoji ZWJ cluster truncation enforces Rust <=200 unicode scalar bound.
-        let zwjEmoji = "👨‍👩‍👧‍👦" // 7 Unicode scalars per Character
-        let longTitle = String(repeating: zwjEmoji, count: 60) // 60 Characters, 420 scalars
-        let emojiDraft = "[\(longTitle)](goat-thread://v1/thr-emoji)"
-        let emojiPrepared = ComposerContextSerializer.prepareForSend(text: emojiDraft, currentEnvironmentID: "env-1")
-        let title = try XCTUnwrap(emojiPrepared.contextRecords.first?.title)
-        XCTAssertLessThanOrEqual(title.unicodeScalars.count, ComposerContextSerializer.maxContextLabelChars)
+        let onSameNode = try XCTUnwrap(ComposerContextWire.prepare(link, target: "node-studio").contextRecords.first)
+        XCTAssertEqual(onSameNode["threadId"] as? String, "thr-99")
+        XCTAssertNil(onSameNode["machine"], "Same-machine thread mention must omit machine")
     }
 
     @MainActor

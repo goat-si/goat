@@ -48,11 +48,7 @@ function decodeInlineImageDataUrl(source: string): Blob | null {
   }
 }
 
-/**
- * Resolves the display list's images in a worker strictly from in-memory bytes:
- * `media:{n}` tokens via the engine session and inline `data:image/...` decoded directly in JS.
- * Never calls `fetch()`, never reads `blob:` or network URLs.
- */
+/** Resolve only session media tokens and inline image data in memory. Never fetch blob or network URLs. */
 export function createBitmapImageResolver(media: (token: string) => YrsMediaSource | null) {
   const cache = new Map<string, Decoded>();
   const placeholder = greyBox();

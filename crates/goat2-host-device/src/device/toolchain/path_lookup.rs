@@ -1,5 +1,3 @@
-//! Safe PATH / PATHEXT command lookup and Android SDK environment re-exports.
-
 use std::path::{Path, PathBuf};
 
 pub use super::super::android_env::{

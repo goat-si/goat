@@ -282,7 +282,7 @@ pub fn valid_login_url(s: &str) -> bool {
     u.scheme == "https" || (u.scheme == "http" && gourl::loopback(u.hostname()))
 }
 
-/// `ValidAddr`: a canonical "ip:port" or "[ipv6]:port" with no zone, port 1 to 65535, not an IPv4-mapped IPv6 address.
+/// `ValidAddr`: a canonical `ip:port` or `[ipv6]:port` with no zone, port 1 to 65535, not an IPv4-mapped IPv6 address.
 pub fn valid_addr(s: &str) -> bool {
     let Ok(sa) = s.parse::<std::net::SocketAddr>() else {
         return false;

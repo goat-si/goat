@@ -25,7 +25,6 @@ export const DeferredPersistentThreadTerminalDrawer = deferredSurface<ComponentP
   { failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> },
 );
 
-/** A right-panel terminal tab or a Space terminal pane. */
 export const DeferredPersistentThreadTerminalPanel = deferredSurface<PersistentThreadTerminalPanelProps>(
   () => loadTerminals().then((m) => m.PersistentThreadTerminalPanel),
   { failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> },

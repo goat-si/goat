@@ -35,7 +35,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -84,6 +87,7 @@ import si.goat.mobile.designsystem.theme.GoatThemePaletteId
 import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import si.goat.mobile.navigation.GoatWorkspaceApp
 import si.goat.mobile.navigation.phoneOrientation
+import si.goat.mobile.BuildConfig
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.features.demo.DemoModeHost
 import si.goat.mobile.features.demo.DemoModeSession
@@ -176,7 +180,10 @@ class MainActivity : FragmentActivity() {
         // RN opens the launch link once per process (App.tsx:231-257, getInitialURL), not again on recreation.
         if (!shell.launchLinkTaken) {
             shell.launchLinkTaken = true
-            if (!isRepeatedShare(intent, restored = savedInstanceState != null)) deliverLink(intent)
+            val restored = savedInstanceState != null
+            if (!isRepeatedShare(intent, restored = restored)) {
+                deliverLink(intent, skipOAuthCallback = isRepeatedOAuthCallback(intent, restored = restored))
+            }
         }
         setContent {
             if (demoClient == null) si.goat.mobile.core.push.RequestPairedPhonePermission(client)
@@ -347,23 +354,27 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         // A link or a share is about the real app. Only opening the app again keeps the demo.
         if (intent.action != Intent.ACTION_MAIN || intent.data != null || intent.extras != null) demoMode.exit()
-        deliverLink(intent)
+        deliverLink(intent, skipOAuthCallback = isRepeatedOAuthCallback(intent, restored = false))
     }
 
-    private fun deliverLink(intent: Intent?) {
+    private fun deliverLink(intent: Intent?, skipOAuthCallback: Boolean = false) {
         if (intent == null) return
         val action = intent.action
         if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
             val activeThreadRef = ((shell.navigation.stack.lastOrNull()?.route as? GoatRoute.Thread)
                 ?.target as? GoatThreadTarget.Existing)
                 ?.ref
-            ShareIntentIntake.routeShareIntent(
-                context = this,
-                intent = intent,
-                activeThreadRef = activeThreadRef,
-                threadKeyResolver = { envId, tid -> activeCoreClient.threadKey(envId, tid) },
-                draftStore = workspace.draftStore(activeCoreClient),
-            )
+            val client = activeCoreClient
+            val draftStore = workspace.draftStore(client)
+            lifecycleScope.launch {
+                ShareIntentIntake.routeShareIntentAsync(
+                    context = this@MainActivity,
+                    intent = intent,
+                    activeThreadRef = activeThreadRef,
+                    threadKeyResolver = { envId, tid -> client.threadKey(envId, tid) },
+                    draftStore = draftStore,
+                )
+            }
             return
         }
         // Any app can start this activity, also with extras of a class this app does not have. Those cannot be read at all.
@@ -385,11 +396,17 @@ class MainActivity : FragmentActivity() {
         val normalized = resolveIncomingDeepLinkUrl(rawUrl) ?: return
         if (ConnectorOAuthReturns.offer(normalized)) return
         if (MobileOAuthContract.isOAuthCallbackUrl(normalized)) {
+            if (skipOAuthCallback) return
             val oauthClient = activeCoreClient as? OAuthCallbackClient ?: return
-            lifecycleScope.launch { oauthClient.handleOAuthCallback(normalized) }
+            launchOAuthCallback(oauthClient, normalized)
             return
         }
         shell.navigation.deliverLink(normalized)
+    }
+
+    internal fun launchOAuthCallback(oauthClient: OAuthCallbackClient, callbackUrl: String): Job {
+        val scope = (application as? GoatNativeApplication)?.appScope ?: PROCESS_OAUTH_SCOPE
+        return scope.launch { oauthClient.handleOAuthCallback(callbackUrl) }
     }
 
     /** A live call's own computer names the thread, whichever machine the lists show. */
@@ -420,6 +437,19 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         private const val REQUEST_CODE_RECORD_AUDIO: Int = 0x60A7
+        private val PROCESS_OAUTH_SCOPE = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        /** Recents relaunches and activity recreations must never replay a stale OAuth callback intent. */
+        internal fun isRepeatedOAuthCallback(intent: Intent?, restored: Boolean): Boolean {
+            if (intent == null) return false
+            if (!restored && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) return false
+            val extras = intent.extras?.takeIf { runCatching { it.keySet() }.isSuccess }
+            val rawUrl = intent.dataString?.trim()
+                ?: GoatPushMessageHandler.extractDeepLinkFromPushExtras(extras)
+                ?: return false
+            val normalized = resolveIncomingDeepLinkUrl(rawUrl) ?: return false
+            return MobileOAuthContract.isOAuthCallbackUrl(normalized)
+        }
 
         /** An activity Android restores, or opens from Recents, still has the share it was started with. That share is on disk. */
         internal fun isRepeatedShare(intent: Intent?, restored: Boolean): Boolean {
@@ -493,13 +523,19 @@ class MainActivity : FragmentActivity() {
         }
 
         /** Normalizes native build schemes (`goat2-native-dev://`, `goat2-native-preview://`, `goat2-native://`) to RN schemes for [GoatDeepLink.parse]. */
-        internal fun normalizeNativeDeepLinkUrl(rawUri: String): String = when {
+        internal fun normalizeNativeDeepLinkUrl(
+            rawUri: String,
+            rnAppScheme: String = BuildConfig.RN_APP_SCHEME,
+        ): String = when {
             rawUri.startsWith("goat2-native-dev://", ignoreCase = true) ->
                 "goat2-dev://" + rawUri.substring("goat2-native-dev://".length)
             rawUri.startsWith("goat2-native-preview://", ignoreCase = true) ->
                 "goat2-preview://" + rawUri.substring("goat2-native-preview://".length)
-            rawUri.startsWith("goat2-native://", ignoreCase = true) ->
-                "goat2://" + rawUri.substring("goat2-native://".length)
+            rawUri.startsWith("goat2-native://", ignoreCase = true) -> {
+                val targetScheme = rnAppScheme.trim().lowercase()
+                    .takeIf { it in MobileOAuthContract.ALLOWED_OAUTH_SCHEMES } ?: "goat2"
+                "$targetScheme://" + rawUri.substring("goat2-native://".length)
+            }
             else -> rawUri
         }
     }

@@ -14,6 +14,13 @@ const MACHINES_AT_ONCE: usize = 8;
 /// How long one machine may take.
 const MACHINE_DEADLINE: Duration = Duration::from_secs(10);
 
+/// Caller context for projecting `provider.list`: either an active thread card or an outside client.
+struct ListCaller<'a> {
+    caller: &'a Caller,
+    card: Option<&'a ThreadCard>,
+    outside_mode: Option<&'a goat2_contracts::RuntimeMode>,
+}
+
 /// What one machine told about its providers.
 struct Reading {
     providers: Vec<ServerProviderEntry>,
@@ -51,19 +58,33 @@ impl McpSurface {
                 Ok(target) => target,
                 Err(res) => return res,
             };
-        let Some(card) = self.store().card(&caller.thread_id) else {
-            return err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                "calling thread not found",
-            );
+        let outside_client = outside_client_for_caller(caller);
+        let outside_mode = outside_client
+            .as_ref()
+            .and_then(|client| client.runtime_mode_ceiling());
+        let card = match outside_client {
+            Some(_) => None,
+            None => match self.store().card(&caller.thread_id) {
+                Some(card) => Some(card),
+                None => {
+                    return err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        "calling thread not found",
+                    );
+                }
+            },
+        };
+        let list_caller = ListCaller {
+            caller,
+            card: card.as_ref(),
+            outside_mode: outside_mode.as_ref(),
         };
         let compact = args.compact == Some(true);
         let answer = if all_hosts {
-            self.everywhere(caller, &card, &search, compact).await
+            self.everywhere(&list_caller, &search, compact).await
         } else {
-            self.one_machine(caller, &card, &search, remote_target)
-                .await
+            self.one_machine(&list_caller, &search, remote_target).await
         };
         match answer {
             SurfaceResult::Ok { value, .. } if compact => {
@@ -80,8 +101,7 @@ impl McpSurface {
 
     async fn one_machine(
         &self,
-        caller: &Caller,
-        card: &ThreadCard,
+        list_caller: &ListCaller<'_>,
         search: &str,
         remote_target: Option<MachineRef>,
     ) -> SurfaceResult {
@@ -95,29 +115,31 @@ impl McpSurface {
                 Err(res) => return res,
             },
         };
-        SurfaceResult::ok(self.project(caller, card, search, &reading, machine.as_ref(), false))
+        SurfaceResult::ok(self.project(list_caller, search, &reading, machine.as_ref(), false))
     }
 
     fn project(
         &self,
-        caller: &Caller,
-        card: &ThreadCard,
+        list_caller: &ListCaller<'_>,
         search: &str,
         reading: &Reading,
         machine: Option<&MachineRef>,
         counts_models_only: bool,
     ) -> Value {
+        let card = list_caller.card;
         build_mcp_provider_list(
             McpProviderListInput {
                 providers: &reading.providers,
                 local_providers: self.provider_registry(),
                 remote_machine: machine.map(|machine| json!(machine)),
                 redaction_values: self.provider_registry().redaction_values(),
-                parent_thread_id: card.id.as_str(),
-                inherited: &card.engine.model_selection,
-                runtime_mode: &card.engine.runtime_mode,
-                is_plan_mode: self.is_thread_in_plan_mode(&card.id),
-                caller_kind: caller.kind.clone(),
+                parent_thread_id: card.map(|card| card.id.as_str()),
+                inherited: card.map(|card| &card.engine.model_selection),
+                runtime_mode: card
+                    .map(|card| &card.engine.runtime_mode)
+                    .or(list_caller.outside_mode),
+                is_plan_mode: card.is_some_and(|card| self.is_thread_in_plan_mode(&card.id)),
+                caller_kind: list_caller.caller.kind.clone(),
                 search,
                 settings: reading.settings.as_ref(),
                 counts_models_only,
@@ -166,8 +188,7 @@ impl McpSurface {
     /// machines count their models, and name them when `name_models`.
     async fn everywhere(
         &self,
-        caller: &Caller,
-        card: &ThreadCard,
+        list_caller: &ListCaller<'_>,
         search: &str,
         name_models: bool,
     ) -> SurfaceResult {
@@ -222,7 +243,7 @@ impl McpSurface {
             settings: None,
         };
         let known = mine.as_ref().unwrap_or(&nothing);
-        let mut answer = self.project(caller, card, search, known, None, false);
+        let mut answer = self.project(list_caller, search, known, None, false);
         let listed = answer
             .as_object_mut()
             .and_then(|answer| answer.remove("providers"))
@@ -230,7 +251,8 @@ impl McpSurface {
         let mut rows = vec![machine_row(&own, mine.map(|_| listed))];
         rows.extend(peers.into_iter().map(|(machine, reading)| {
             let providers = reading.map(|reading| {
-                self.project(caller, card, search, &reading, Some(&machine), !name_models)["providers"]
+                self.project(list_caller, search, &reading, Some(&machine), !name_models)
+                    ["providers"]
                     .take()
             });
             machine_row(&machine, providers)

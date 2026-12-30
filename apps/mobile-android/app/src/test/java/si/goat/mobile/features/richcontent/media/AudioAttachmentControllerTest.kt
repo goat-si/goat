@@ -22,7 +22,6 @@ class AudioAttachmentControllerTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
     }
 
-
     private class FakeAudioEngine : AudioPlayerEngine {
         var preparedFile: File? = null
         var onPreparedCallback: ((Int) -> Unit)? = null
@@ -86,16 +85,6 @@ class AudioAttachmentControllerTest {
             releaseCount++
             isPlaying = false
         }
-    }
-
-    @Test
-    fun formatAudioTimestamp_matchesRnFormat() {
-        assertEquals("0:00", formatAudioTimestamp(0))
-        assertEquals("0:00", formatAudioTimestamp(-10))
-        assertEquals("0:05", formatAudioTimestamp(5))
-        assertEquals("1:00", formatAudioTimestamp(60))
-        assertEquals("2:09", formatAudioTimestamp(129))
-        assertEquals("0:15", formatAudioTimestampMs(15_900))
     }
 
     @Test

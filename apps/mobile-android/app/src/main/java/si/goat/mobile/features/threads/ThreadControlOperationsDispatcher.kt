@@ -1,10 +1,10 @@
 package si.goat.mobile.features.threads
 
+import si.goat.mobile.core.rpc.freshCid
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
-import java.util.UUID
 import java.util.WeakHashMap
 import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.core.auth.CoreActionResult
@@ -315,8 +315,6 @@ private class LiveViewRpcThreadControlAdapter(
         }
         return ResolvedRoute(cleanTarget, cleanTarget, null, false)
     }
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun CoreValueResult<String>.toActionResult(): CoreActionResult = when (this) {
         is CoreValueResult.Success -> CoreActionResult.Accepted

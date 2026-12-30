@@ -4,7 +4,7 @@ import type { MessagesTimelineRow } from "../components/chat/MessagesTimeline.lo
 import type { QuotedMessageView } from "@goat2/contracts";
 import { quoteExcerpt } from "@goat2/client/quoted-reply";
 import type { TimelineEntry } from "../session-logic.ts";
-import { userMessageIdForRequest } from "../host/botNotifyDedup.ts";
+import { userMessageIdForRequest } from "@goat2/client/bot-notify-dedup";
 import { prefersReducedMotion } from "../lib/reducedMotion.ts";
 
 const TINT_MS = 1600;

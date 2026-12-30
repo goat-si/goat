@@ -5,9 +5,7 @@ use serde_json::{Map, Value};
 use crate::protocol::PhoneError;
 use crate::sidecar::UdsResponse;
 
-/// Additive `alpha.18` sidecar diagnostic keys preserved across UDS response/error mapping.
-/// Both camelCase and snake_case variants are kept verbatim so conflicting attestation keys
-/// (`surfaceAttested` vs `surface_attested`) are never silently coalesced.
+/// Keep both alpha.18 key spellings so conflicting attestations remain detectable.
 const ADDITIVE_DIAGNOSTIC_KEYS: &[&str] = &[
     "driverDiagnostics",
     "driver_diagnostics",
@@ -42,10 +40,8 @@ fn is_raised_wins_key(key: &str) -> bool {
     )
 }
 
-/// Fail-closed merge for attestation keys: `false` or any malformed (non-bool) value always
-/// overrides `true` so conflicting envelope/result/detail layers can never silently resolve to
-/// `true`. For `flagSecureAllowedByHost` and `ddiNotMounted`, any non-false/non-null value overrides `false`/`null`
-/// so a curtain-skip signal can never be masked across layers.
+/// False or malformed attestation overrides true across layers. For `flagSecureAllowedByHost` and
+/// `ddiNotMounted`, anything except false or null takes precedence.
 fn merge_diagnostic_entry(
     dest: &mut Map<String, Value>,
     key: String,
@@ -61,7 +57,7 @@ fn merge_diagnostic_entry(
                 dest.insert(key, incoming);
             }
             Some(_) => {
-                // Existing value is already `false` or malformed, or both are `true`: keep it.
+                // Keep the stricter value when layers disagree.
             }
         }
         return;
@@ -108,9 +104,7 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-/// Parses one bounded NDJSON UDS response while preserving `alpha.18` additive diagnostic fields
-/// (`driverDiagnostics`, `curtainTrigger`, `clearCondition`, `surfaceAttested`, `lockStateSignals`)
-/// across receipt and error envelopes with 100% additive backward compatibility.
+/// Preserve alpha.18 diagnostics across bounded NDJSON receipt and error envelopes.
 pub(crate) fn parse_uds_response(line: &[u8]) -> Result<UdsResponse, PhoneError> {
     let raw: Value = serde_json::from_slice(line)
         .map_err(|e| PhoneError::Transport(format!("malformed UDS JSON response: {e}")))?;

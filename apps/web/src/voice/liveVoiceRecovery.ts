@@ -44,7 +44,6 @@ export function liveVoiceRecoveryActions(cause: LiveVoiceErrorCause): readonly L
   return ACTIONS[cause];
 }
 
-/** A start that failed for a known reason. */
 export class LiveVoiceStartError extends Error {
   override readonly name = "LiveVoiceStartError";
   readonly liveCause: LiveVoiceErrorCause;
@@ -70,7 +69,6 @@ export function causeFromHttpStatus(status: number): LiveVoiceErrorCause {
   return "start_failed";
 }
 
-/** Maps what the browser and the start path throw: getUserMedia names, fetch failures and coded start errors. */
 export function failureFromStartError(err: unknown): LiveVoiceFailure {
   if (err instanceof LiveVoiceStartError) return { cause: err.liveCause, detail: err.message || null };
   const name = typeof err === "object" && err !== null && "name" in err ? String((err as { name: unknown }).name) : "";
@@ -142,10 +140,8 @@ export interface LiveReconnectInput {
   readonly attempts: number;
 }
 
-/**
- * The client reconnects by itself only after an unexpected socket loss, once per call, with the same target.
- * Earlier requests are never replayed: the new session starts clean and keeps only what is on screen.
- */
+/** Reconnect once per call after unexpected socket loss,
+ * keeping the same target and visible state without replaying requests. */
 export function mayAutoReconnect(input: LiveReconnectInput): boolean {
   return !input.terminal && input.callActive && input.attempts < LIVE_MAX_AUTO_RECONNECTS;
 }

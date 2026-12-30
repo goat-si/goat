@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::Session;
-use super::fake::{Fake, input, instant, params, settings, tick};
+use super::fake::{Fake, Gate, input, instant, params, settings, tick};
+use super::recovery_tests::instant_session;
 use super::session_tests::{answer, answered, me, open, status, turn_id};
 use super::settle::walk_notices;
 use super::state::{NOTICE_GRACE, NoticeSearch};
@@ -20,6 +21,24 @@ use crate::seam::Backend;
 use crate::sink::EventSink;
 use crate::v2::runtime::{Launcher, Options, Startup, connect_with};
 use crate::v2::test_support::RecordingSink;
+
+pub(super) async fn offer_wake(fake: &Fake, sink: &RecordingSink) {
+    fake.emit("session.execution.started", json!({"sessionID": me()}));
+    assert!(
+        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
+            .await
+    );
+}
+
+async fn hold_child_wake(fake: &Fake, sink: &RecordingSink) -> Gate {
+    let gate = fake.hold("prompt");
+    fake.emit(
+        "session.created",
+        json!({"sessionID": "child", "parentID": me()}),
+    );
+    offer_wake(fake, sink).await;
+    gate
+}
 
 pub(super) fn rejected(fake: &Fake) {
     fake.with(|st| {
@@ -174,11 +193,7 @@ async fn autonomous_execution_is_offered_and_replayed_as_a_continuation() {
 async fn shutdown_withdraws_a_pending_continuation() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    offer_wake(&fake, &sink).await;
     let (key, _) = offers(&sink)[0].clone();
     session.shutdown().await;
     assert_eq!(
@@ -199,11 +214,7 @@ async fn shutdown_withdraws_a_pending_continuation() {
 async fn native_root_deletion_withdraws_its_pending_continuation() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    offer_wake(&fake, &sink).await;
     let (key, text) = offers(&sink)[0].clone();
     fake.emit("session.deleted", json!({"sessionID": me()}));
     assert!(sink.wait_until(|s| s.failures().len() == 1).await);
@@ -332,11 +343,7 @@ async fn an_earlier_detached_child_does_not_fail_a_later_parent_turn() {
 async fn a_wake_terminal_during_prompt_admission_cannot_finish_the_new_user_turn() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    offer_wake(&fake, &sink).await;
     let gate = fake.hold("prompt");
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
@@ -362,11 +369,7 @@ async fn a_user_input_delivered_into_the_running_wake_completes_with_that_execut
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    offer_wake(&fake, &sink).await;
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
     let prompt = fake.calls_of("session.prompt")[0]["id"].clone();
@@ -521,16 +524,7 @@ async fn a_rejected_takeover_restores_a_wake_that_ended_during_admission() {
 async fn a_child_request_after_a_rejected_takeover_remains_answerable() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let gate = fake.hold("prompt");
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    let gate = hold_child_wake(&fake, &sink).await;
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -561,16 +555,7 @@ async fn a_child_request_after_a_rejected_takeover_remains_answerable() {
 async fn a_request_cancelled_during_rejected_admission_is_not_left_open() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let gate = fake.hold("prompt");
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    let gate = hold_child_wake(&fake, &sink).await;
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -606,16 +591,7 @@ async fn a_request_cancelled_during_rejected_admission_is_not_left_open() {
 async fn a_live_cancellation_cannot_overtake_a_recovered_request() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let gate = fake.hold("prompt");
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    let gate = hold_child_wake(&fake, &sink).await;
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -650,17 +626,12 @@ async fn a_live_cancellation_cannot_overtake_a_recovered_request() {
 #[tokio::test]
 async fn a_reconnect_snapshot_invalidates_request_recovery_queued_by_a_rejected_takeover() {
     let fake = Fake::new().await;
-    let sink = RecordingSink::new();
-    let session = fake.start(params(), sink.clone(), instant()).await.unwrap();
+    let (sink, session) = instant_session(&fake).await;
     fake.emit(
         "session.created",
         json!({"sessionID": "child", "parentID": me()}),
     );
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    offer_wake(&fake, &sink).await;
     // A rejected takeover queues its held request events for a later task; a reconnect before
     // that task runs bumps the stream generation (in the TS the reconnect's microtasks ran before
     // the setImmediate). Queue and reconnect under one lock so the drain sees the stale entry.
@@ -762,16 +733,7 @@ async fn a_missing_native_session_form_closes_the_request_while_other_errors_rem
 async fn a_new_turn_cannot_misattribute_requests_while_rejection_recovery_drains() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    let gate = fake.hold("prompt");
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    let gate = hold_child_wake(&fake, &sink).await;
     let first = spawn_turn(&session, "first");
     gate.reached().await;
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -823,11 +785,7 @@ async fn cancelled_external_input_after_a_restored_terminal_does_not_exhaust_inv
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    offer_wake(&fake, &sink).await;
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -861,11 +819,7 @@ async fn external_input_during_a_rejected_takeover_is_replayed_by_the_next_wake(
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
     let gate = fake.hold("prompt");
-    fake.emit("session.execution.started", json!({"sessionID": me()}));
-    assert!(
-        sink.wait_until(|s| !s.of("continuation_requested").is_empty())
-            .await
-    );
+    offer_wake(&fake, &sink).await;
     let starting = spawn_turn(&session, "i");
     gate.reached().await;
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
@@ -1241,22 +1195,26 @@ async fn a_background_shell_keeps_the_server_until_its_notice() {
     session.shutdown().await;
 }
 
-/// A child's shell dies with the server as well, and a deleted shell sends no notice.
-#[tokio::test]
-async fn a_subagents_background_shell_counts_and_a_deleted_one_does_not() {
-    let fake = Fake::new().await;
-    let (_sink, session) = open(&fake).await;
+fn start_child_shell(fake: &Fake) {
     fake.emit(
         "session.created",
         json!({"sessionID": "child", "parentID": me()}),
     );
     succeed(
-        &fake,
+        fake,
         "child",
         "c1",
         "moved",
         json!({"status": "running", "shellID": "sh_1"}),
     );
+}
+
+/// A child's shell dies with the server as well, and a deleted shell sends no notice.
+#[tokio::test]
+async fn a_subagents_background_shell_counts_and_a_deleted_one_does_not() {
+    let fake = Fake::new().await;
+    let (_sink, session) = open(&fake).await;
+    start_child_shell(&fake);
     succeed(
         &fake,
         "stranger",
@@ -1287,17 +1245,7 @@ async fn a_subagents_background_shell_counts_and_a_deleted_one_does_not() {
 async fn a_notice_missed_during_a_reconnect_is_found_in_the_history() {
     let fake = Fake::new().await;
     let (_sink, session) = open(&fake).await;
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
-    succeed(
-        &fake,
-        "child",
-        "c1",
-        "moved",
-        json!({"status": "running", "shellID": "sh_1"}),
-    );
+    start_child_shell(&fake);
     eventually(|| session.has_pending_background_work()).await;
     tick().await;
     assert_eq!(fake.count("message.list"), 0, "the live stream is enough");
@@ -1431,17 +1379,7 @@ async fn an_ended_shell_without_a_notice_is_given_up_after_a_whole_search() {
 async fn an_exited_shell_waits_for_its_notice() {
     let fake = Fake::new().await;
     let (_sink, session) = open(&fake).await;
-    fake.emit(
-        "session.created",
-        json!({"sessionID": "child", "parentID": me()}),
-    );
-    succeed(
-        &fake,
-        "child",
-        "c1",
-        "moved",
-        json!({"status": "running", "shellID": "sh_1"}),
-    );
+    start_child_shell(&fake);
     eventually(|| session.has_pending_background_work()).await;
     fake.break_stream();
     eventually(|| fake.count("reconnect") == 1).await;

@@ -2,17 +2,50 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub(crate) const OBSERVE_FN: &str = include_str!("js/observe.js");
-pub(crate) const QUERY_SELECTOR_FN: &str = include_str!("js/query_selector.js");
-pub(crate) const CENTER_BY_ID_FN: &str = include_str!("js/center_by_id.js");
-pub(crate) const SELECT_OPTION_BY_ID_FN: &str = include_str!("js/select_option_by_id.js");
-pub(crate) const SELECT_TEXT_BY_ID_FN: &str = include_str!("js/select_text_by_id.js");
-pub(crate) const SET_VALUE_BY_ID_FN: &str = include_str!("js/set_value_by_id.js");
-pub(crate) const COLLECT_REDACTION_FN: &str = include_str!("js/collect_redaction.js");
-pub(crate) const MATCH_VALUE_BY_ID_FN: &str = include_str!("js/match_value_by_id.js");
-pub(crate) const PAGE_WAIT_FN: &str = include_str!("js/page_wait.js");
-pub(crate) const DOM_SETTLE_FN: &str = include_str!("js/dom_settle.js");
-pub(crate) const PAGE_WITNESS_FN: &str = include_str!("js/page_witness.js");
+pub(crate) const OBSERVE_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/observe.js");
+pub(crate) const QUERY_SELECTOR_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/query_selector.js");
+pub(crate) const CENTER_BY_ID_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/center_by_id.js");
+pub(crate) const SELECT_OPTION_BY_ID_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/select_option_by_id.js");
+pub(crate) const SELECT_TEXT_BY_ID_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/select_text_by_id.js");
+pub(crate) const SET_VALUE_BY_ID_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/set_value_by_id.js");
+pub(crate) const COLLECT_REDACTION_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/collect_redaction.js");
+pub(crate) const MATCH_VALUE_BY_ID_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/match_value_by_id.js");
+pub(crate) const PAGE_WAIT_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/page_wait.js");
+pub(crate) const DOM_SETTLE_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/dom_settle.js");
+pub(crate) const PAGE_WITNESS_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/page_witness.js");
+pub(crate) const CLEAR_SESSION_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/clear_session_storage.js");
+pub(crate) const FILL_FIELDS_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/fill_fields.js");
+pub(crate) const HISTORY_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/sensitive_history.js");
+pub(crate) const HISTORY_READ_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/sensitive_history_read.js");
+pub(crate) const PRINT_TEXT_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/print_text.js");
+pub(crate) const SITE_PROBE_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/site_probe.js");
+pub(crate) const TAB_FETCH_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/tab_fetch.js");
+/// Checks the target is an enabled file input that takes this many files and answers the element.
+pub(crate) const FILE_INPUT_BY_ID_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/file_input_by_id.js");
+/// Every DOM-wide sensitive value (dynamicSecrets.ts DOM_COLLECT_SENSITIVE_VALUES_SCRIPT): password,
+/// one-time-code and card fields and secret-labelled inputs, wherever they are on the page (offscreen,
+/// hidden by layout, in open shadow roots), so redaction never depends on what is in view.
+pub(crate) const SENSITIVE_VALUES_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/sensitive_values.js");
 pub(crate) const WITNESS_QUIET_MS: u64 = 200;
 pub(crate) const MAX_PAGE_WAIT_MS: u64 = 120_000;
 pub(crate) const ACTION_SETTLE_MS: u64 = 50;

@@ -4,4 +4,15 @@
     <string name="side_chats_count">Chats laterales: %1$d</string>
     <string name="side_chats_new">Nuevo chat lateral</string>
     <string name="side_chats_new_answer">Nueva respuesta</string>
+
+    <string name="b27_bots">Bots</string>
+    <string name="b27_bot_target_sending_to">Se enviará a %1$s</string>
+    <string name="b27_bot_target_clear">Dejar de enviar a %1$s</string>
+    <string name="b27_bot_target_command_refused">Abre el chat de %1$s para usar este comando</string>
+    <string name="b27_cross_thread_sent_to">Enviado a %1$s</string>
+    <string name="b27_cross_thread_needs_you">Te necesita</string>
+    <string name="b27_cross_thread_updates">%1$d novedades</string>
+    <string name="b27_cross_thread_attachments">Adjuntos: %1$d</string>
+
+    <string name="b28_bot_address_ambiguous">Hay varios bots llamados %1$s. Escribe @ y elige uno de la lista</string>
 </resources>

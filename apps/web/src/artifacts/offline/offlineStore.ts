@@ -111,7 +111,6 @@ export async function takeCopy(key: string, nowMs: number): Promise<{ readonly e
       if (expired(entry, nowMs)) { entries.delete(key); texts.delete(key); return; }
       const request = texts.get(key) as IDBRequest<Uint8Array<ArrayBuffer> | undefined>;
       request.onsuccess = () => {
-        // A copy without its text is no copy.
         if (!(request.result instanceof Uint8Array)) { entries.delete(key); return; }
         entries.put({ ...entry, use: nextUse(all) });
         done({ entry, text: request.result });

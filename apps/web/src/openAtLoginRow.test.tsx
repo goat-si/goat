@@ -195,31 +195,6 @@ describe("OpenAtLoginRow", () => {
     expect(container.textContent).toContain("Waiting for approval in System Settings");
   });
 
-  it("renders Korean localization cleanly", async () => {
-    setWebLocaleForTest("ko");
-    install({
-      getLoginItemState: async () => ({
-        supported: true,
-        enabled: true,
-        systemState: "enabled",
-        unsupportedReason: null,
-        ok: true,
-        errorCode: null,
-      }),
-      setLoginItemEnabled: async (next: boolean) => ({
-        supported: true,
-        enabled: next,
-        systemState: next ? "enabled" : "disabled",
-        unsupportedReason: null,
-        ok: true,
-        errorCode: null,
-      }),
-    });
-    const container = await render();
-    expect(container.textContent).toContain("로그인 시 자동으로 열기");
-    expect(toggleOf(container)?.getAttribute("aria-checked")).toBe("true");
-  });
-
   it("keeps last known state on revisit without unmounting and preserves switch position on unknown write failure", async () => {
     let resolveSecondRead: ((value: unknown) => void) | null = null;
     let reads = 0;

@@ -58,6 +58,9 @@ extension RemoteBrowserViewModel {
 
     private func applyAgentActivity(_ next: RemoteBrowserAgentActivity) {
         let resumedThere = agentActivity.emergencyStopped == true && next.emergencyStopped == false
+        if next.stepRunning != agentActivity.stepRunning {
+            invalidateKnownURL(for: activeTabId)
+        }
         agentActivity = next
         guard resumedThere, browserStoppedNotice != nil else { return }
         browserStoppedNotice = nil

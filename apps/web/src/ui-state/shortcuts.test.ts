@@ -15,6 +15,8 @@ import {
 import { DEFAULT_UI, type UiState } from "./uiState.ts";
 import {
   dispatchDailyShortcut,
+  dispatchForwardedCommand,
+  type DailyShortcutDispatchDeps,
   liveDailyShortcutLookup,
   requestToggleModelPicker,
   subscribeModelPickerToggle,
@@ -107,36 +109,19 @@ describe("daily keyboard shortcuts", () => {
   });
 
   it("resolves Cmd+K / Ctrl+K globally for Command Palette without touching Cmd+F or macOS Ctrl+K", () => {
-    // macOS Cmd+K works everywhere: normal focus, composer, inputs, terminal, and while overlay is open (toggle).
-    expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, code: "KeyK" }), macCtx())).toEqual({
-      type: "open_command_palette",
-    });
-    expect(
-      resolveDailyShortcut(
-        keyEvent("k", { metaKey: true }),
-        macCtx({ inEditable: true, inContentEditable: true, inNonComposerInput: false }),
-      ),
-    ).toEqual({ type: "open_command_palette" });
-    expect(
-      resolveDailyShortcut(
-        keyEvent("k", { metaKey: true }),
-        macCtx({ inEditable: true, inNonComposerInput: true }),
-      ),
-    ).toEqual({ type: "open_command_palette" });
-    expect(
-      resolveDailyShortcut(keyEvent("k", { metaKey: true }), macCtx({ inTerminal: true })),
-    ).toEqual({ type: "open_command_palette" });
-    expect(
-      resolveDailyShortcut(keyEvent("k", { metaKey: true }), macCtx({ hasOverlay: true })),
-    ).toBeNull();
-
-    // Windows / Linux use Ctrl+K.
-    expect(
-      resolveDailyShortcut(keyEvent("k", { ctrlKey: true }), macCtx({ platform: "Linux x86_64" })),
-    ).toEqual({ type: "open_command_palette" });
-    expect(
-      resolveDailyShortcut(keyEvent("k", { ctrlKey: true }), macCtx({ platform: "Win32" })),
-    ).toEqual({ type: "open_command_palette" });
+    const palette = { type: "open_command_palette" };
+    expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, code: "KeyK" }), macCtx())).toEqual(palette);
+    for (const focus of [
+      { inEditable: true, inContentEditable: true, inNonComposerInput: false },
+      { inEditable: true, inNonComposerInput: true },
+      { inTerminal: true },
+    ]) {
+      expect(resolveDailyShortcut(keyEvent("k", { metaKey: true }), macCtx(focus))).toEqual(palette);
+    }
+    expect(resolveDailyShortcut(keyEvent("k", { metaKey: true }), macCtx({ hasOverlay: true }))).toBeNull();
+    for (const platform of ["Linux x86_64", "Win32"]) {
+      expect(resolveDailyShortcut(keyEvent("k", { ctrlKey: true }), macCtx({ platform }))).toEqual(palette);
+    }
 
     // macOS Ctrl+K stays free for readline kill-to-end-of-line; Shift/Alt+Cmd+K do not match.
     expect(resolveDailyShortcut(keyEvent("k", { ctrlKey: true }), macCtx({ inEditable: true }))).toBeNull();
@@ -324,12 +309,7 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
   ): DispatchableKeyboardEvent & { readonly prevented: () => boolean } => {
     let prevented = false;
     return {
-      key,
-      metaKey: false,
-      ctrlKey: false,
-      altKey: false,
-      shiftKey: false,
-      ...patch,
+      ...keyEvent(key, patch),
       preventDefault() {
         prevented = true;
       },
@@ -337,37 +317,45 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     };
   };
 
-  beforeEach(() => {
+  function clearBindings() {
     localStorage.clear();
     setStoredCustomKeybindings([]);
     document.body.innerHTML = "";
-  });
+  }
 
-  afterEach(() => {
-    localStorage.clear();
-    setStoredCustomKeybindings([]);
-    document.body.innerHTML = "";
-  });
+  beforeEach(clearBindings);
+  afterEach(clearBindings);
+
+  function dispatchDeps(ui: UiState, setUi: DailyShortcutDispatchDeps["setUi"], cards: Record<string, ThreadCard> = {}) {
+    return {
+      state: { ui, rows: [], main: null, bot: null, cards, projects: [] },
+      client: { command: vi.fn(async () => ({ ok: true as const, value: undefined })) } as never,
+      setUi,
+      toggleSidebar: vi.fn(),
+      lookup: liveDailyShortcutLookup,
+      doc: document,
+      platform: "MacIntel",
+      confirmDialogActive: false,
+    };
+  }
+
+  const chords = [
+    ["M", "KeyM", true, "toggle_model_picker"],
+    ["{", "BracketLeft", true, "previous_thread"],
+    ["}", "BracketRight", true, "next_thread"],
+    ["P", "KeyP", true, "toggle_pin_thread"],
+    ["S", "KeyS", true, "toggle_settle_thread"],
+    ["C", "KeyC", true, "copy_thread_reference"],
+    ["o", "KeyO", false, "open_favorite_editor"],
+  ] as const;
 
   it("resolves all 7 newly wired GOAT 1 default chords on macOS and Linux/Windows (with and without lookup)", () => {
     for (const lookup of [undefined, liveDailyShortcutLookup]) {
-      expect(resolveDailyShortcut(keyEvent("M", { metaKey: true, shiftKey: true, code: "KeyM" }), macCtx(), lookup)).toEqual({ type: "toggle_model_picker" });
-      expect(resolveDailyShortcut(keyEvent("{", { metaKey: true, shiftKey: true, code: "BracketLeft" }), macCtx(), lookup)).toEqual({ type: "previous_thread" });
-      expect(resolveDailyShortcut(keyEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" }), macCtx(), lookup)).toEqual({ type: "next_thread" });
-      expect(resolveDailyShortcut(keyEvent("P", { metaKey: true, shiftKey: true, code: "KeyP" }), macCtx(), lookup)).toEqual({ type: "toggle_pin_thread" });
-      expect(resolveDailyShortcut(keyEvent("S", { metaKey: true, shiftKey: true, code: "KeyS" }), macCtx(), lookup)).toEqual({ type: "toggle_settle_thread" });
-      expect(resolveDailyShortcut(keyEvent("C", { metaKey: true, shiftKey: true, code: "KeyC" }), macCtx(), lookup)).toEqual({ type: "copy_thread_reference" });
-      expect(resolveDailyShortcut(keyEvent("o", { metaKey: true, code: "KeyO" }), macCtx(), lookup)).toEqual({ type: "open_favorite_editor" });
-
-      // Linux / Windows use Ctrl as Mod.
       const linux = macCtx({ platform: "Linux x86_64" });
-      expect(resolveDailyShortcut(keyEvent("M", { ctrlKey: true, shiftKey: true, code: "KeyM" }), linux, lookup)).toEqual({ type: "toggle_model_picker" });
-      expect(resolveDailyShortcut(keyEvent("{", { ctrlKey: true, shiftKey: true, code: "BracketLeft" }), linux, lookup)).toEqual({ type: "previous_thread" });
-      expect(resolveDailyShortcut(keyEvent("}", { ctrlKey: true, shiftKey: true, code: "BracketRight" }), linux, lookup)).toEqual({ type: "next_thread" });
-      expect(resolveDailyShortcut(keyEvent("P", { ctrlKey: true, shiftKey: true, code: "KeyP" }), linux, lookup)).toEqual({ type: "toggle_pin_thread" });
-      expect(resolveDailyShortcut(keyEvent("S", { ctrlKey: true, shiftKey: true, code: "KeyS" }), linux, lookup)).toEqual({ type: "toggle_settle_thread" });
-      expect(resolveDailyShortcut(keyEvent("C", { ctrlKey: true, shiftKey: true, code: "KeyC" }), linux, lookup)).toEqual({ type: "copy_thread_reference" });
-      expect(resolveDailyShortcut(keyEvent("o", { ctrlKey: true, code: "KeyO" }), linux, lookup)).toEqual({ type: "open_favorite_editor" });
+      for (const [key, code, shiftKey, type] of chords) {
+        expect(resolveDailyShortcut(keyEvent(key, { metaKey: true, shiftKey, code }), macCtx(), lookup)).toEqual({ type });
+        expect(resolveDailyShortcut(keyEvent(key, { ctrlKey: true, shiftKey, code }), linux, lookup)).toEqual({ type });
+      }
     }
   });
 
@@ -379,13 +367,10 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
 
     // Modal/overlay blocks all 7 when a non-model overlay is open.
     const overlayCtx = macCtx({ hasOverlay: true, hasOtherOverlay: true });
-    expect(resolveDailyShortcut(keyEvent("M", { metaKey: true, shiftKey: true, code: "KeyM" }), overlayCtx, liveDailyShortcutLookup)).toBeNull();
-    expect(resolveDailyShortcut(keyEvent("{", { metaKey: true, shiftKey: true, code: "BracketLeft" }), overlayCtx, liveDailyShortcutLookup)).toBeNull();
-    expect(resolveDailyShortcut(keyEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" }), overlayCtx, liveDailyShortcutLookup)).toBeNull();
-    expect(resolveDailyShortcut(keyEvent("P", { metaKey: true, shiftKey: true, code: "KeyP" }), overlayCtx, liveDailyShortcutLookup)).toBeNull();
-    expect(resolveDailyShortcut(keyEvent("S", { metaKey: true, shiftKey: true, code: "KeyS" }), overlayCtx, liveDailyShortcutLookup)).toBeNull();
-    expect(resolveDailyShortcut(keyEvent("C", { metaKey: true, shiftKey: true, code: "KeyC" }), overlayCtx, liveDailyShortcutLookup)).toBeNull();
-    expect(resolveDailyShortcut(keyEvent("o", { metaKey: true, code: "KeyO" }), overlayCtx, liveDailyShortcutLookup)).toBeNull();
+    for (const [key, code, shiftKey] of chords) {
+      const event = keyEvent(key, { metaKey: true, shiftKey, code });
+      expect(resolveDailyShortcut(event, overlayCtx, liveDailyShortcutLookup)).toBeNull();
+    }
 
     // When ONLY the ModelPicker dialog is open, Cmd+Shift+M still toggles it closed while other thread chords stay blocked.
     const modelPanel = document.createElement("div");
@@ -658,25 +643,10 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     const t1 = makeCard("t1");
     const t2 = makeCard("t2");
     const uiPatches: Array<Partial<UiState>> = [];
-    const deps = {
-      state: {
-        ui: { ...DEFAULT_UI, mode: "threads" as const, threadId: "t1", threadsFoldOpen: true },
-        rows: [],
-        main: null,
-        bot: null,
-        cards: { t1, t2 },
-        projects: [],
-      },
-      client: { command: vi.fn(async () => ({ ok: true as const, value: undefined })) } as never,
-      setUi: (patch: Partial<UiState> | ((prev: UiState) => Partial<UiState>)) => {
-        uiPatches.push(typeof patch === "function" ? patch({ ...DEFAULT_UI, mode: "threads", threadId: "t1" }) : patch);
-      },
-      toggleSidebar: vi.fn(),
-      lookup: liveDailyShortcutLookup,
-      doc: document,
-      platform: "MacIntel",
-      confirmDialogActive: false,
-    };
+    const ui: UiState = { ...DEFAULT_UI, mode: "threads", threadId: "t1" };
+    const deps = dispatchDeps({ ...ui, threadsFoldOpen: true }, (patch) => {
+      uiPatches.push(typeof patch === "function" ? patch(ui) : patch);
+    }, { t1, t2 });
 
     // Next from t1 jumps straight to t2 (skipping custom-sentinel and shelf:snoozed).
     const nextEvt = dispatchableEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" });
@@ -753,107 +723,44 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     document.body.innerHTML = "";
     const toggleBotRightPanel = vi.fn();
     const closeRightPanelOverlay = vi.fn();
+    const botDeps = dispatchDeps({ ...DEFAULT_UI, mode: "bots", panelOpen: false, panelThreadId: null }, vi.fn());
     const botOverlayDeps = {
-      state: {
-        ui: { ...DEFAULT_UI, mode: "bots" as const, panelOpen: false, panelThreadId: null },
-        rows: [],
-        main: null,
-        bot: null,
-        cards: {},
-        projects: [],
-        rightPanelOpen: true,
-        rightPanelOverlayOpen: true,
-      },
-      client: { command: vi.fn(async () => ({ ok: true as const, value: undefined })) } as never,
-      setUi: vi.fn(),
-      toggleSidebar: vi.fn(),
+      ...botDeps,
+      state: { ...botDeps.state, rightPanelOpen: true, rightPanelOverlayOpen: true },
       toggleBotRightPanel,
       closeRightPanelOverlay,
-      lookup: liveDailyShortcutLookup,
-      doc: document,
-      platform: "MacIntel",
-      confirmDialogActive: false,
     };
     expect(dispatchDailyShortcut(dispatchableEvent("\\", { metaKey: true, code: "Backslash" }), botOverlayDeps)).toBe(true);
     expect(toggleBotRightPanel).toHaveBeenCalledTimes(1);
     expect(dispatchDailyShortcut(dispatchableEvent("w", { metaKey: true, code: "KeyW" }), botOverlayDeps)).toBe(true);
     expect(closeRightPanelOverlay).toHaveBeenCalledTimes(1);
+
+    expect(dispatchForwardedCommand("rightPanel.toggle", botOverlayDeps)).toBe(true);
+    expect(toggleBotRightPanel).toHaveBeenCalledTimes(2);
+    expect(dispatchForwardedCommand("rightPanel.close", botOverlayDeps)).toBe(true);
+    expect(closeRightPanelOverlay).toHaveBeenCalledTimes(2);
   });
 
   it("resolves and dispatches Cmd+, (macOS) and Ctrl+, (Linux/Windows) to open Settings with guards", () => {
     const macContext = macCtx({ platform: "MacIntel" });
     const linuxContext = macCtx({ platform: "Linux x86_64" });
 
-    // Both lookup-backed and fallback resolution support Cmd+, / Ctrl+,.
-    expect(resolveDailyShortcut(keyEvent(",", { metaKey: true, code: "Comma" }), macContext)).toEqual({
-      type: "open_settings",
-    });
-    expect(
-      resolveDailyShortcut(
-        keyEvent(",", { metaKey: true, code: "Comma" }),
-        macContext,
-        liveDailyShortcutLookup,
-      ),
-    ).toEqual({ type: "open_settings" });
-    expect(
-      resolveDailyShortcut(
-        keyEvent(",", { ctrlKey: true, code: "Comma" }),
-        linuxContext,
-        liveDailyShortcutLookup,
-      ),
-    ).toEqual({ type: "open_settings" });
+    const macComma = keyEvent(",", { metaKey: true, code: "Comma" });
+    const linuxComma = keyEvent(",", { ctrlKey: true, code: "Comma" });
+    const settings = { type: "open_settings" };
+    expect(resolveDailyShortcut(macComma, macContext)).toEqual(settings);
+    expect(resolveDailyShortcut(macComma, macContext, liveDailyShortcutLookup)).toEqual(settings);
+    expect(resolveDailyShortcut(linuxComma, linuxContext, liveDailyShortcutLookup)).toEqual(settings);
+    for (const guard of [{ hasOverlay: true }, { inTerminal: true }, { inKeybindingCapture: true }]) {
+      expect(resolveDailyShortcut(macComma, macCtx(guard), liveDailyShortcutLookup)).toBeNull();
+    }
+    expect(resolveDailyShortcut({ ...linuxComma, isComposing: true }, linuxContext, liveDailyShortcutLookup))
+      .toEqual(settings);
 
-    // Guarded in overlay, terminal, keybinding capture, and IME composition.
-    expect(
-      resolveDailyShortcut(
-        keyEvent(",", { metaKey: true, code: "Comma" }),
-        macCtx({ hasOverlay: true }),
-        liveDailyShortcutLookup,
-      ),
-    ).toBeNull();
-    expect(
-      resolveDailyShortcut(
-        keyEvent(",", { metaKey: true, code: "Comma" }),
-        macCtx({ inTerminal: true }),
-        liveDailyShortcutLookup,
-      ),
-    ).toBeNull();
-    expect(
-      resolveDailyShortcut(
-        keyEvent(",", { metaKey: true, code: "Comma" }),
-        macCtx({ inKeybindingCapture: true }),
-        liveDailyShortcutLookup,
-      ),
-    ).toBeNull();
-    expect(
-      resolveDailyShortcut(
-        keyEvent(",", { ctrlKey: true, code: "Comma", isComposing: true }),
-        macCtx({ platform: "Linux x86_64" }),
-        liveDailyShortcutLookup,
-      ),
-    ).toEqual({ type: "open_settings" });
-
-    // Dispatch opens /settings/general by default and preserves last settingsPath when present.
     const patches: Array<Partial<UiState>> = [];
-    const depsBase = {
-      state: {
-        ui: { ...DEFAULT_UI, mode: "threads" as const },
-        rows: [],
-        main: null,
-        bot: null,
-        cards: {},
-        projects: [],
-      },
-      client: { command: vi.fn(async () => ({ ok: true as const, value: undefined })) } as never,
-      setUi: (patch: Partial<UiState> | ((prev: UiState) => Partial<UiState>)) => {
-        patches.push(typeof patch === "function" ? patch(DEFAULT_UI) : patch);
-      },
-      toggleSidebar: vi.fn(),
-      lookup: liveDailyShortcutLookup,
-      doc: document,
-      platform: "MacIntel",
-      confirmDialogActive: false,
-    };
+    const depsBase = dispatchDeps({ ...DEFAULT_UI, mode: "threads" }, (patch) => {
+      patches.push(typeof patch === "function" ? patch(DEFAULT_UI) : patch);
+    });
 
     const macEvt = dispatchableEvent(",", { metaKey: true, code: "Comma" });
     expect(dispatchDailyShortcut(macEvt, depsBase)).toBe(true);
@@ -894,29 +801,17 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     const commands: unknown[] = [];
     const patches: Array<Partial<UiState>> = [];
     const confirmFn = vi.fn(async () => false);
+    const ui: UiState = { ...DEFAULT_UI, mode: "threads", threadId: "t1", threadsFoldOpen: true };
     const deps = {
-      state: {
-        ui: { ...DEFAULT_UI, mode: "threads" as const, threadId: "t1", threadsFoldOpen: true },
-        rows: [],
-        main: null,
-        bot: null,
-        cards,
-        projects: [],
-      },
+      ...dispatchDeps(ui, (patch) => {
+        patches.push(typeof patch === "function" ? patch(DEFAULT_UI) : patch);
+      }, cards),
       client: {
         command: vi.fn(async (cmd: unknown) => {
           commands.push(cmd);
           return { ok: true as const, value: undefined };
         }),
       } as never,
-      setUi: (patch: Partial<UiState> | ((prev: UiState) => Partial<UiState>)) => {
-        patches.push(typeof patch === "function" ? patch(DEFAULT_UI) : patch);
-      },
-      toggleSidebar: vi.fn(),
-      lookup: liveDailyShortcutLookup,
-      doc: document,
-      platform: "MacIntel",
-      confirmDialogActive: false,
       getThreadConfirmations: () => ({
         confirmThreadUnpin: true,
         confirmThreadArchive: false,

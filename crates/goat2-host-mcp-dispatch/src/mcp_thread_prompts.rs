@@ -530,6 +530,7 @@ fn sign_in_request(id: &RequestId, need: &SignInNeed) -> Option<RequestOpened> {
             }),
             title: HandoffTitle::parse(&title).ok()?,
             location: HandoffLocation::parse("GOAT Settings > Skills & MCP").ok()?,
+            need: None,
         }),
         ..opened(id, RequestKind::Handoff, &title, &why)
     })

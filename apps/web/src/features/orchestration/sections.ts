@@ -1,8 +1,5 @@
-// Sidebar sections backed by thread groups (P15-6, issue #5498): which groups show inside a project and which of its
-// threads they hold, the collapse state remembered on this device, and the member a row's card names.
 import type { ThreadGroup } from "@goat2/contracts-rs";
 
-/** What a section needs of a sidebar card. */
 export interface SectionCard {
   readonly id: string;
   readonly machine?: { readonly nodeId: string } | null | undefined;
@@ -21,11 +18,8 @@ export function groupHoldsCard(group: ThreadGroup, card: SectionCard): boolean {
   return group.members.some((m) => m.threadId === card.id && m.machineId === machineId);
 }
 
-/**
- * The sections of one project: every group made for it (`projectId`) or holding one of its threads, in the groups'
- * order, each with the threads of the project it holds. A thread shows in its first section only; `sectioned` names
- * the threads the sections took, which the project's own list leaves out.
- */
+/** Keep project groups even when empty.
+ * Each thread appears only in its first matching group and drops out of the project list. */
 export function projectSections<T>(
   groups: readonly ThreadGroup[],
   threads: readonly T[],
@@ -77,11 +71,7 @@ function writeCollapsedGroups(collapsed: ReadonlySet<string>): void {
   }
 }
 
-/**
- * One click on a section's header: folds it when `shown` (the folds this sidebar shows) has it open, else opens it.
- * The other folds come from storage, read fresh so another project's sections (or the same group shown under two
- * projects) keep theirs, or from `shown` when storage cannot be read. Returns the folds to show and remembers them.
- */
+/** Toggle what the sidebar shows but reread other folds from storage to preserve changes in other projects. */
 export function toggleCollapsedGroup(shown: ReadonlySet<string>, groupId: string): ReadonlySet<string> {
   const next = new Set(readStoredCollapsedGroups() ?? shown);
   if (shown.has(groupId)) next.delete(groupId);
@@ -90,7 +80,6 @@ export function toggleCollapsedGroup(shown: ReadonlySet<string>, groupId: string
   return next;
 }
 
-/** The group's members, without a thread's member (the remove side of 'Move to section'). */
 export function memberRefOf(card: SectionCard): { readonly threadId: string; readonly machineId?: string } {
   return card.machine ? { threadId: card.id, machineId: card.machine.nodeId } : { threadId: card.id };
 }

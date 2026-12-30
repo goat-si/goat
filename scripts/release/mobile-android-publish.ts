@@ -9,6 +9,7 @@ import NodeProcess from "node:process";
 import { promisify } from "node:util";
 import {
   getMobileReleaseConfig,
+  parsePackageIdentity,
   validateAndroidTag,
   validateShaPin,
   validateSourceNightlyTag,
@@ -156,12 +157,12 @@ function validateFfiPayloadPaths(platform: "ios" | "android", files: readonly st
     }
     if (!files.some((path) => path.endsWith("goat_client_core.kt"))) refuse("FFI payload is missing the generated Kotlin bindings.");
   } else {
-    if (files.some((path) => !path.startsWith("GoatClientCoreFFI.xcframework/") && path !== "GoatClientCore/GoatClientCore.swift")) refuse("FFI payload contains a noncanonical iOS artifact path.");
+    if (files.some((path) => !path.startsWith("GoatClientCoreFFI.xcframework/") && path !== "GoatClientCore.swift")) refuse("FFI payload contains a noncanonical iOS artifact path.");
     for (const slice of requiredFfiAbis(platform)) {
       if (!files.some((path) => path.includes(`GoatClientCoreFFI.xcframework/${slice}/`))) refuse(`FFI payload is missing the iOS ${slice} slice.`);
     }
     if (!files.some((path) => path.includes("GoatClientCoreFFI.xcframework/"))) refuse("FFI payload is missing the iOS XCFramework.");
-    if (!files.some((path) => path.endsWith("GoatClientCore.swift"))) refuse("FFI payload is missing the generated Swift bindings.");
+    if (!files.some((path) => path === "GoatClientCore.swift")) refuse("FFI payload is missing the generated Swift bindings.");
   }
 }
 
@@ -547,18 +548,15 @@ function googlePlayTrackClient(applicationId: string, accessToken: string): Play
 async function inspectAndroidArtifactWithSdk(path: string): Promise<AndroidArtifactInspection> {
   const extension = path.endsWith(".apk") ? "apk" : path.endsWith(".aab") ? "aab" : "";
   if (extension === "") refuse(`Unsupported Android artifact ${basename(path)}.`);
-  const manifestOutput = extension === "apk"
-    ? (await execFile("apkanalyzer", ["manifest", "print", path])).stdout
-    : (await execFile("bundletool", ["dump", "manifest", `--bundle=${path}`])).stdout;
-  const packageMatch = /package(?:\s+name)?[=: ]+['"]?([A-Za-z0-9_.]+)['"]?/u.exec(manifestOutput);
-  const versionMatch = /versionCode[=: ]+['"]?(\d+)['"]?/u.exec(manifestOutput);
-  if (!packageMatch?.[1] || !versionMatch?.[1]) refuse(`Could not inspect application ID and versionCode for ${basename(path)}.`);
+  const [tool, args] = extension === "apk" ? ["aapt2", ["dump", "badging", path]] as const : ["bundletool", ["dump", "manifest", `--bundle=${path}`]] as const;
+  const identity = parsePackageIdentity((await execFile(tool, args, { maxBuffer: 64 * 1024 * 1024 })).stdout);
+  if (identity === null) refuse(`Could not inspect application ID and versionCode for ${basename(path)}.`);
   const certificateOutput = extension === "apk"
     ? (await execFile("apksigner", ["verify", "--print-certs", path])).stdout
     : (await execFile("keytool", ["-printcert", "-jarfile", path])).stdout;
   const certificateMatch = /SHA-?256(?: digest|:)[^0-9A-Fa-f]*([0-9A-Fa-f: ]{64,})/u.exec(certificateOutput);
   if (!certificateMatch?.[1]) refuse(`Could not inspect the signing certificate for ${basename(path)}.`);
-  return { applicationId: packageMatch[1], versionCode: Number(versionMatch[1]), certificateSha256: certificateMatch[1] };
+  return { ...identity, certificateSha256: certificateMatch[1] };
 }
 
 function main(argv: readonly string[]): Promise<void> {

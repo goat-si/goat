@@ -7,29 +7,11 @@ use goat2_phone::Goat2PhoneAdapter;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::screen::child::CellRequest;
 use crate::screen::collab::HumanInputKind;
 use crate::screen::supervisor::{CellResult, Supervisor};
 
 async fn run(supervisor: &Supervisor, cell_id: &str, code: &str) -> CellResult {
-    let request = CellRequest {
-        run_id: "run-1",
-        turn_id: "turn-1",
-        cell_id,
-        code,
-        reset: false,
-        limits: json!({}),
-        wall_ms: 30_000,
-        mode: crate::screen::goat_port::CellMode::Screen,
-        code_ctx: None,
-        binding_hints: crate::screen::ScreenBindingHints::empty(),
-        upload_roots: &[],
-        brain_deadline: None,
-    };
-    supervisor
-        .run(supervisor.admit("t-collab").unwrap(), request)
-        .await
-        .unwrap()
+    super::tests::run_cell(supervisor, "t-collab", "turn-1", cell_id, code, json!({})).await
 }
 
 const TAP_CELL: &str = r#"

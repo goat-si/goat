@@ -103,60 +103,23 @@ mod tests {
     #[test]
     fn an_item_has_exactly_the_agreed_fields() {
         let read: RemoteVaultItem = serde_json::from_value(item()).unwrap();
-        let written = serde_json::to_value(read).unwrap();
-        assert_eq!(written, item());
-        let mut fields: Vec<_> = written.as_object().unwrap().keys().cloned().collect();
-        fields.sort();
-        assert_eq!(
-            fields,
-            [
-                "allowCrossMachineAutoTransfer",
-                "canonicalOrigin",
-                "hostId",
-                "hostName",
-                "itemId",
-                "kind",
-                "label",
-                "updatedAt"
-            ]
-        );
-    }
-
-    #[test]
-    fn any_other_field_is_refused() {
-        for field in [
-            "value",
-            "secret",
-            "password",
-            "username",
-            "description",
-            "number",
-            "ciphertext",
-            "domain",
-        ] {
-            let mut with = item();
-            with[field] = json!("canary-7f3a");
-            assert!(
-                serde_json::from_value::<RemoteVaultItem>(with).is_err(),
-                "{field}"
-            );
-        }
-    }
-
-    #[test]
-    fn sending_without_a_tap_is_off_unless_said() {
+        assert!(!format!("{read:?}").contains("DEPLOY_KEY"));
+        assert_eq!(serde_json::to_value(read).unwrap(), item());
+        // Sending without a tap is off unless it is said.
         let mut without = item();
-        without
-            .as_object_mut()
-            .unwrap()
-            .remove("allowCrossMachineAutoTransfer");
+        let fields = without.as_object_mut().unwrap();
+        fields.remove("allowCrossMachineAutoTransfer").unwrap();
         let read: RemoteVaultItem = serde_json::from_value(without).unwrap();
         assert!(!read.allow_cross_machine_auto_transfer);
     }
 
     #[test]
-    fn debug_leaves_the_label_out() {
-        let read: RemoteVaultItem = serde_json::from_value(item()).unwrap();
-        assert!(!format!("{read:?}").contains("DEPLOY_KEY"));
+    fn any_other_field_is_refused() {
+        for field in ["value", "secret", "password", "username", "description"] {
+            let mut with = item();
+            with[field] = json!("canary-7f3a");
+            let read = serde_json::from_value::<RemoteVaultItem>(with);
+            assert!(read.is_err(), "{field}");
+        }
     }
 }

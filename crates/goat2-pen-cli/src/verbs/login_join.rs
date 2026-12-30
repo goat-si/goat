@@ -1,7 +1,4 @@
-//! `login`'s join of the account's mesh: `join`, `joinLoop`, `waitApproval`, `syncFrom`, `syncAsMember`, `install`
-//! (`pen/internal/cli/login.go:333-545`), over a [`JoinCtx`] built from this home's identity, with no daemon.
-//!
-//! Owner: lane P2-G (account).
+//! Join the account mesh directly with this home's identity.
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -28,8 +25,7 @@ impl LoginRun<'_> {
         )
     }
 
-    /// The reach of the join's dials: the configured relays, the entitlement of `relayContext`, the login's cancel and
-    /// `deadline`.
+    /// Use the configured relays, login entitlement, cancellation signal and dial deadline.
     fn reach(&self, deadline: Option<Instant>) -> JoinReach {
         JoinReach::new(
             self.relays.clone(),
@@ -104,8 +100,7 @@ impl LoginRun<'_> {
         let mesh_id = s.mesh_id.clone();
         let v = s.compute_view();
         self.install(s)?;
-        // A slow approval can outlive the assertion: this node is a member, but the registry takes only a live
-        // assertion, so the next goat2-pen login registers it. Clocks may differ by the contract's 60 s.
+        // Approval can outlast the assertion even with 60 s skew. Keep membership and register on the next login.
         let mut expired = now_ms() >= self.exp_ms().saturating_add(SKEW_SECS * 1000);
         if !expired {
             match self.register(&mesh_id).await {
@@ -135,8 +130,7 @@ impl LoginRun<'_> {
         Ok(())
     }
 
-    /// `joinLoop`: the account join, retried every 5 s while no member is online; a locked mesh's approval is awaited
-    /// up to 30 minutes.
+    /// Retry offline members every 5 s and wait up to 30 minutes for approval.
     async fn join_loop(&mut self, offer: &OfferedMesh) -> Result<RecordSet, Failure> {
         let members = offer.members.clone().unwrap_or_default();
         let mut said = false;
@@ -161,8 +155,7 @@ impl LoginRun<'_> {
                     }
                 }
                 Err(JoinFail::Refused { reason, .. }) if reason == "already a member" => {
-                    // A member approved this machine and an earlier login ended before it synced: the join is done,
-                    // and what is left is the member list (issue #4252).
+                    // A previous login may have received approval but missed the member list. Only sync remains.
                     let _ = writeln!(
                         self.out,
                         "this machine is already a member of mesh {}; fetching the member list",
@@ -193,7 +186,6 @@ impl LoginRun<'_> {
         }
     }
 
-    /// `waitApproval`.
     async fn wait_approval(
         &mut self,
         out: &AccountOutcome,
@@ -235,8 +227,7 @@ impl LoginRun<'_> {
         self.join_ctx().sync_approved(&reach, m, mesh_id).await
     }
 
-    /// `syncAsMember`: the mesh as a member: from `by`, then every other offered machine, again every 5 s for up to
-    /// 30 minutes while none serves it.
+    /// Try the approving member first, then the others. Retry every 5 s for up to 30 minutes.
     async fn sync_as_member(
         &mut self,
         by: &OfferedMember,

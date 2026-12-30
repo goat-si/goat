@@ -1,7 +1,8 @@
 // What the person chose on the Artifacts page. It outlives the page, so coming back shows the same view of the library;
 // the layout and the order also outlive the window.
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
-import type { ArtifactLibrarySort } from "../../host/artifacts.ts";
+import type { ArtifactLibrarySort } from "@goat2/client";
 import type { LibraryChoice } from "./libraryModel.ts";
 
 export type LibraryLayout = "grid" | "list";
@@ -54,7 +55,6 @@ function stopSearchTimer(): void {
   timer = null;
 }
 
-/** Text typed in the search field; composing: an input method is still building it. */
 export function typeLibrarySearch(typed: string, composing: boolean): void {
   stopSearchTimer();
   setLibraryState({ typed });
@@ -69,10 +69,7 @@ export function clearLibraryFilters(): void {
   setLibraryState({ ...EVERYTHING, view: readLibraryState().view });
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+const subscribe = subscribeToSet(listeners);
 
 export function useLibraryState(): LibraryState {
   return useSyncExternalStore(subscribe, readLibraryState, readLibraryState);

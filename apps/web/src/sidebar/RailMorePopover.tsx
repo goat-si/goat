@@ -97,7 +97,6 @@ export function RailMorePopover({
   const [query, setQuery] = useState("");
   const t = useWebT();
   const ref = useRef<HTMLDivElement>(null);
-  // Measured once, on the first render (the useState initializer's timing), and kept in a ref.
   const initialGeometryRef = useRef<PopoverGeometry | null>(null);
   const initialGeometry = useRenderPhase(() => {
     if (initialGeometryRef.current === null) initialGeometryRef.current = computePopoverGeometry(anchorRef?.current ?? null);

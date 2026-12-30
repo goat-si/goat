@@ -1,20 +1,11 @@
-//! Which thread uses an app now, and the host-wide pause when a person uses the screen.
+//! App leases follow v1 apps/server/src/cua/ComputerUseAppLeases.ts @ 25cd07b7ba5 (ADR-0023 D17).
+//! Mutations reserve the app by PID or key. Conflicting app and desktop mutations fail with
+//! `app_busy` before dispatch. Reads need no lease. Release on Stop, turn end, Stop all or
+//! APP_LEASE_IDLE_MS since the last mutation. The dispatcher serializes per-thread calls.
 //!
-//! App leases port v1 apps/server/src/cua/ComputerUseAppLeases.ts @ 25cd07b7ba5 (ADR-0023 D17):
-//! a thread's admitted mutating call on an app's window leases that app to the thread; another
-//! thread's mutating call on it, or a desktop call that could reach it, is refused `app_busy`
-//! (nothing sent) while the lease lasts; reads need no lease. Leases meet on the pid the call
-//! acted on or on the app's key, and lapse APP_LEASE_IDLE_MS after the holder's last mutating
-//! use; Stop, turn end and Stop all release them. Not ported yet: v1's per-call tickets (a call
-//! of another control still out in the app holds it too, H2/H3 in
-//! ComputerUseCallReservations.appTicket): the screen port's calls are serialized per thread by
-//! the dispatcher, and the ticket bookkeeping lands with the port wiring.
-//!
-//! The pause follows GOAT 2's PRD (browser.md: "Paused, you used the screen · Resume"): a
-//! person's keyboard or pointer event, told apart from the agents' own input by
-//! [AgentInputLog], pauses every app input on this host until a person resumes. v1 at this
-//! commit judged such events but did not pause admitted work (ComputerUseLeases.ts humanInput);
-//! the difference is deliberate and written in docs/parity/computer-use-approvals.md.
+//! `ScreenPause` distinguishes human input from agent spans. Human input yields the driven window.
+//! An explicit host pause blocks app input until a person resumes
+//! (docs/parity/computer-use-approvals.md).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -291,14 +282,10 @@ fn positive(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_u64).filter(|v| *v > 0)
 }
 
-/// What a cua-driver call needs, from its tool and arguments: a port of v1 callResource
-/// (ComputerUseCallReservations.ts:83-101). Reads need nothing; launch, bring-to-front,
-/// foreground delivery, real pointer moves, any tool not listed here, and unscoped or cross-target batches
-/// take the desktop; `run_steps` with a valid `app_scope` (`{ pid, window_id }`) and a non-empty
-/// list of strictly in-scope `READS`/`WINDOW_MUTATIONS` steps leases only that app; a window
-/// input needs its app only when it names an exact positive pid and window_id, otherwise it takes
-/// the desktop; a malformed target or `app_scope` is invalid. `app` is the host-resolved app key
-/// for the pid (never read from untrusted caller arguments).
+/// Classify calls as in v1 ComputerUseCallReservations.ts:83-101. Reads need no lease. Launch,
+/// foreground delivery, real pointer moves, unknown tools and unscoped batches reserve the
+/// desktop. Narrow only for validated scopes or exact window targets. Reject malformed targets and
+/// scopes. Resolve `app` from the PID on the host, never from caller arguments.
 pub fn need_for(tool: &str, args: &Value, app: Option<&str>) -> AppNeed {
     let desktop = requires_foreground(tool, args);
     if tool == "run_steps" {
@@ -422,8 +409,8 @@ pub fn need_for(tool: &str, args: &Value, app: Option<&str>) -> AppNeed {
             window_id,
             app: app.map(str::to_owned),
         },
-        // macOS windowless `invoke_menu` (C2, goat-cu #356) omits `window_id` and targets the
-        // app's `AXMenuBar` by `pid` without taking a desktop-wide foreground lease.
+        // Windowless macOS `invoke_menu` targets the PID's `AXMenuBar` without a foreground lease
+        // (goat-cu #356).
         (Some(pid), None) if tool == "invoke_menu" && exact.get("window_id").is_none() => {
             AppNeed::App {
                 pid,
@@ -641,13 +628,9 @@ pub enum HumanInput {
     Refused,
 }
 
-/// The host-wide pause, fed by the agents' input calls and the observed input events.
-///
-/// The pause judges only with its own spans (the [AgentInputLog] forgets calls open longer than
-/// OPEN_MS and then has no tail for them): a live owner's open call covers its kinds from
-/// BEFORE_MS before it began until it ends, however long; a closed call covers BEFORE_MS before
-/// it began to AFTER_MS after it ended, whatever happened to its owner, and is kept KEEP_MS past
-/// that tail. All time arithmetic saturates, so no timestamp a report carries can overflow.
+/// Unlike [AgentInputLog], pause spans never expire live calls at OPEN_MS. Start coverage
+/// BEFORE_MS early, extend closed calls by AFTER_MS regardless of owner and retain them another
+/// KEEP_MS. Saturate arithmetic on reported timestamps.
 #[derive(Debug, Default)]
 pub struct ScreenPause {
     log: AgentInputLog,
@@ -730,11 +713,9 @@ impl ScreenPause {
         }
     }
 
-    /// Judges observed events in time order (v1 humanInput): an event later
-    /// than `now`, more than REPORT_SKEW_MS old, not newer than KEEP_MS (v1 remembers), or not
-    /// after the last resume is not judged. An event a covering span of its kind contains is the
-    /// agents'; the first event none contains is a person's. That does not hard-pause the host
-    /// (the engine yields the driven window). `kind` None = unknown kind (a person's).
+    /// In time order, skip future, pre-resume and resume-time events, ages over REPORT_SKEW_MS or
+    /// at least KEEP_MS. The first uncovered or unknown kind is human input. Yield the driven
+    /// window without hard-pausing the host.
     pub fn human_input(&mut self, now: i64, events: &[(i64, Option<InputKind>)]) -> HumanInput {
         let events: Vec<(i64, &[InputKind])> = events
             .iter()

@@ -97,6 +97,31 @@ const PROJECT_GOAT: Project = {
   deletedAt: null,
 };
 
+function page(items: PullRequestSummary[], overrides: Partial<PullRequestListResult> = {}): PullRequestListResult {
+  return {
+    scopeId: "test:scope",
+    host: "github.com",
+    repository: "goat-si/goat",
+    items,
+    truncated: false,
+    continues: false,
+    ...overrides,
+  };
+}
+
+function firstPage(scopeHash: string, scopeId = "test:scope") {
+  return page([PR_ALPHA], {
+    scopeId,
+    truncated: true,
+    continues: true,
+    nextCursor: { updatedBefore: "2026-12-03T12:00:00Z", delivered: 1, scopeHash },
+  });
+}
+
+function authError(message: string) {
+  return Object.assign(new Error(message), { code: "unauthenticated", reason: "unauthenticated" });
+}
+
 function memoryStorage() {
   let entries: OutboxEntry[] = [];
   return {
@@ -124,16 +149,7 @@ function makeFakeForgePort(options: {
       throw new Error("not used");
     },
     getThreadPullRequest: async () => ({ pullRequest: null }),
-    listPullRequests:
-      options.listPullRequests ??
-      (async (): Promise<PullRequestListResult> => ({
-        scopeId: "test:scope",
-        host: "github.com",
-        repository: "goat-si/goat",
-        items: [PR_ALPHA, PR_BETA],
-        truncated: false,
-        continues: false,
-      })),
+    listPullRequests: options.listPullRequests ?? (async () => page([PR_ALPHA, PR_BETA])),
     getPullRequest:
       options.getPullRequest ??
       (async ({ pullRequest }) => {
@@ -214,53 +230,77 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountApp(initialMode: "bots" | "threads" = "bots") {
+async function mountApp(initialMode: "bots" | "threads" | "pulls") {
   const world = demoWorld();
+  const directEntry = initialMode === "pulls";
   world.projects = [PROJECT_GOAT];
   world.forgePullRequests = {
     host: "github.com",
     repository: "goat-si/goat",
-    items: [PR_ALPHA, PR_BETA],
+    items: directEntry ? [PR_ALPHA] : [PR_ALPHA, PR_BETA],
   };
-  const threadCard = blankCard("t-keep", "thread", "Existing thread", "2026-12-03T10:00:00Z", {
-    botId: null,
-    parent: null,
-    model: "m",
-    cwd: "/workspace/goat",
-  });
-  world.threads["t-keep"] = { card: threadCard, lines: [] };
+  if (directEntry) {
+    world.projects.push({
+      ...PROJECT_GOAT, id: "proj-other", title: "other", workspaceRoot: "/workspace/other", scripts: [],
+    });
+  } else {
+    const card = blankCard("t-keep", "thread", "Existing thread", "2026-12-03T10:00:00Z", {
+      botId: null,
+      parent: null,
+      model: "m",
+      cwd: "/workspace/goat",
+    });
+    world.threads["t-keep"] = { card, lines: [] };
+  }
 
   const host = new FakeHost(world);
   activeHost = host;
   const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
   activeClient = client;
 
-  const store = new UiStore(
-    {
-      mode: initialMode,
-      botId: "main",
-      threadId: "t-keep",
-      sidebarOpen: true,
-    },
-    null,
-  );
-
+  const store = new UiStore({ mode: initialMode, botId: "main", threadId: "t-keep", sidebarOpen: true }, null);
   await act(async () => {
     root!.render(
-      <HostProvider
-        value={{
-          client,
-          desktop: false,
-          build: null,
-          now: () => new Date("2026-12-03T12:05:00Z"),
-        }}
-      >
+      <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-03T12:05:00Z") }}>
         <App ui={store} scene={null} />
       </HostProvider>,
     );
   });
-  await flush(50);
-  return { store, client, host };
+  if (!directEntry) await flush(50);
+  return { store, host };
+}
+
+function railButton(destination: string) {
+  return container!.querySelector<HTMLElement>(`[data-rail-dest="${destination}"] [role="button"]`);
+}
+
+async function clickRail(destination: string) {
+  const button = railButton(destination);
+  expect(button).not.toBeNull();
+  await act(async () => button!.click());
+}
+
+async function clickControl(label: string, selector = "button") {
+  const control = [...container!.querySelectorAll<HTMLButtonElement>(selector)].find((el) =>
+    el.textContent?.includes(label),
+  );
+  expect(control).not.toBeUndefined();
+  await act(async () => control!.click());
+}
+
+async function selectRow(row: HTMLButtonElement, number: number) {
+  await act(async () => row.click());
+  await waitFor(
+    () => container!.querySelector("[data-pulls-detail-pane]")?.textContent?.includes(`goat-si/goat#${number}`),
+    `the #${number} detail pane`,
+  );
+  expect(row.getAttribute("aria-current")).toBe("true");
+}
+
+async function escape() {
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
 }
 
 describe("Pulls rail route and full-screen main area", () => {
@@ -280,14 +320,7 @@ describe("Pulls rail route and full-screen main area", () => {
     expect(container!.querySelector("[data-pulls-main]")).toBeNull();
 
     // Click the Pulls button on the left rail.
-    const pullsButton = container!.querySelector<HTMLElement>(
-      '[data-rail-dest="pullRequests"] [role="button"]',
-    );
-    expect(pullsButton).not.toBeNull();
-
-    await act(async () => {
-      pullsButton!.click();
-    });
+    await clickRail("pullRequests");
     await waitFor(
       () => container!.querySelector('[data-pulls-row="github.com/goat-si/goat#411"]'),
       "the Pulls screen with its PR rows",
@@ -300,9 +333,7 @@ describe("Pulls rail route and full-screen main area", () => {
     expect(container!.querySelector("[data-pulls-main]")).not.toBeNull();
     expect(container!.querySelector("[data-pulls-screen]")).not.toBeNull();
     expect(container!.querySelector('[data-right-panel="pull-requests"]')).toBeNull();
-    const activePullsButton = container!.querySelector<HTMLElement>(
-      '[data-rail-dest="pullRequests"] [role="button"]',
-    );
+    const activePullsButton = railButton("pullRequests");
     expect(activePullsButton?.getAttribute("data-active")).toBe("true");
     expect(activePullsButton?.getAttribute("aria-current")).toBe("page");
 
@@ -320,15 +351,7 @@ describe("Pulls rail route and full-screen main area", () => {
     expect(container!.textContent).toContain("Fix flaky merge check");
 
     // Clicking a PR row opens the inline PR detail pane on the right (GOAT 1 PullRequestsPage behavior).
-    await act(async () => {
-      alphaRow!.click();
-    });
-    await waitFor(
-      () => container!.querySelector("[data-pulls-detail-pane]")?.textContent?.includes("goat-si/goat#410"),
-      "the #410 detail pane",
-    );
-
-    expect(alphaRow!.getAttribute("aria-current")).toBe("true");
+    await selectRow(alphaRow!, 410);
     const detailPane = container!.querySelector("[data-pulls-detail-pane]");
     expect(detailPane).not.toBeNull();
     expect(detailPane!.textContent).toContain("goat-si/goat#410");
@@ -337,19 +360,10 @@ describe("Pulls rail route and full-screen main area", () => {
     );
 
     // Clicking a second PR row switches the inline detail pane to that PR.
-    await act(async () => {
-      betaRow!.click();
-    });
-    await waitFor(
-      () => container!.querySelector("[data-pulls-detail-pane]")?.textContent?.includes("goat-si/goat#411"),
-      "the #411 detail pane",
-    );
-    expect(betaRow!.getAttribute("aria-current")).toBe("true");
+    await selectRow(betaRow!, 411);
 
     // First Escape closes the detail pane (stays on Pulls).
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
+    await escape();
     await waitFor(() => container!.querySelector("[data-pulls-detail-pane]") === null, "the detail pane to close");
     expect(store.get().mode).toBe("pulls");
 
@@ -364,21 +378,11 @@ describe("Pulls rail route and full-screen main area", () => {
     expect(container!.querySelector("[data-pulls-main]")).toBeNull();
 
     // Enter Pulls again and exit by clicking another rail button (Inbox).
-    await act(async () => {
-      container!
-        .querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!
-        .click();
-    });
+    await clickRail("pullRequests");
     await waitFor(() => container!.querySelector("[data-pulls-main]"), "the Pulls screen again");
     expect(store.get().mode).toBe("pulls");
 
-    const inboxButton = container!.querySelector<HTMLElement>(
-      '[data-rail-dest="decisions"] [role="button"]',
-    );
-    expect(inboxButton).not.toBeNull();
-    await act(async () => {
-      inboxButton!.click();
-    });
+    await clickRail("decisions");
     await waitFor(() => store.get().mode === "inbox", "the Inbox route");
     await waitFor(() => container!.querySelector("[data-pulls-main]") === null, "the Pulls screen to unmount");
   }, MULTI_STEP_TIMEOUT_MS);
@@ -391,13 +395,7 @@ describe("Pulls rail route and full-screen main area", () => {
     expect(store.get().threadId).toBe("t-keep");
     expect(container!.querySelector('[data-right-panel="pull-requests"]')).toBeNull();
 
-    const pullsButton = container!.querySelector<HTMLElement>(
-      '[data-rail-dest="pullRequests"] [role="button"]',
-    );
-    expect(pullsButton).not.toBeNull();
-    await act(async () => {
-      pullsButton!.click();
-    });
+    await clickRail("pullRequests");
     await waitFor(() => container!.querySelector("[data-pulls-main]"), "the Pulls screen");
 
     expect(store.get().mode).toBe("pulls");
@@ -406,9 +404,7 @@ describe("Pulls rail route and full-screen main area", () => {
     expect(container!.querySelector('[data-right-panel="pull-requests"]')).toBeNull();
 
     // Unclaimed Escape leaves Pulls via history.back() and restores Threads mode.
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
+    await escape();
     await waitFor(() => store.get().mode === "threads", "Escape to restore Threads");
 
     expect(store.get().threadId).toBe("t-keep");
@@ -421,29 +417,7 @@ describe("Pulls rail route and full-screen main area", () => {
       enabled: true,
       listPullRequests: async (input) => {
         calls.push({ state: input.state, involvement: input.involvement, hasCursor: Boolean(input.cursor) });
-        if (input.cursor) {
-          return {
-            scopeId: "test:scope",
-            host: "github.com",
-            repository: "goat-si/goat",
-            items: [PR_BETA],
-            truncated: false,
-            continues: false,
-          };
-        }
-        return {
-          scopeId: "test:scope",
-          host: "github.com",
-          repository: "goat-si/goat",
-          items: [PR_ALPHA],
-          truncated: true,
-          continues: true,
-          nextCursor: {
-            updatedBefore: "2026-12-03T12:00:00Z",
-            delivered: 1,
-            scopeHash: "abc123",
-          },
-        };
+        return input.cursor ? page([PR_BETA]) : firstPage("abc123");
       },
     });
     installForgePort(pagedPort);
@@ -461,13 +435,7 @@ describe("Pulls rail route and full-screen main area", () => {
     expect(container!.querySelector('[data-pulls-row="github.com/goat-si/goat#411"]')).toBeNull();
 
     // Click Load more pull requests.
-    const loadMoreBtn = [...container!.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
-      btn.textContent?.includes("Load more pull requests"),
-    );
-    expect(loadMoreBtn).not.toBeUndefined();
-    await act(async () => {
-      loadMoreBtn!.click();
-    });
+    await clickControl("Load more pull requests");
     await waitFor(
       () => container!.querySelector('[data-pulls-row="github.com/goat-si/goat#411"]'),
       "the second page row #411",
@@ -475,13 +443,7 @@ describe("Pulls rail route and full-screen main area", () => {
     expect(calls.some((call) => call.hasCursor)).toBe(true);
 
     // Switch involvement to Authored.
-    const authoredTab = [...container!.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) =>
-      tab.textContent?.includes("Authored"),
-    );
-    expect(authoredTab).not.toBeUndefined();
-    await act(async () => {
-      authoredTab!.click();
-    });
+    await clickControl("Authored", '[role="tab"]');
     await waitFor(() => calls.some((call) => call.involvement === "authored"), "an Authored list request");
 
     // Honest no-projects state when workspace has zero projects.
@@ -496,20 +458,8 @@ describe("Pulls rail route and full-screen main area", () => {
       makeFakeForgePort({
         enabled: true,
         listPullRequests: async () => {
-          if (failNext) {
-            throw Object.assign(new Error("GitHub token expired"), {
-              code: "unauthenticated",
-              reason: "unauthenticated",
-            });
-          }
-          return {
-            scopeId: "test:scope",
-            host: "github.com",
-            repository: "goat-si/goat",
-            items: [PR_ALPHA],
-            truncated: false,
-            continues: false,
-          };
+          if (failNext) throw authError("GitHub token expired");
+          return page([PR_ALPHA]);
         },
       }),
     );
@@ -520,13 +470,7 @@ describe("Pulls rail route and full-screen main area", () => {
     expect(container!.textContent).toContain("GitHub token expired");
 
     failNext = false;
-    const retryBtn = [...container!.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
-      btn.textContent?.includes("Retry"),
-    );
-    expect(retryBtn).not.toBeUndefined();
-    await act(async () => {
-      retryBtn!.click();
-    });
+    await clickControl("Retry");
     await waitFor(
       () => container!.querySelector('[data-pulls-row="github.com/goat-si/goat#410"]'),
       "Retry to load row #410",
@@ -542,89 +486,26 @@ describe("Pulls rail route and full-screen main area", () => {
 
   it("clears loadingMore when scope changes mid-flight, shows truncated-without-cursor hint, merges partial load-more errors, and exits cleanly via Escape on first history entry", async () => {
     let resolveStaleLoadMore: ((res: PullRequestListResult) => void) | null = null;
-    const PROJECT_OTHER: Project = {
-      id: "proj-other",
-      title: "other",
-      workspaceRoot: "/workspace/other",
-      defaultModelSelection: null,
-      scripts: [],
-      createdAt: "2026-12-01T00:00:00Z",
-      updatedAt: "2026-12-01T00:00:00Z",
-      deletedAt: null,
-    };
-
     installForgePort(
       makeFakeForgePort({
         enabled: true,
         listPullRequests: async (input) => {
-          if (input.cwd === "/workspace/other") {
-            throw Object.assign(new Error("Other repo auth failed"), {
-              code: "unauthenticated",
-              reason: "unauthenticated",
-            });
-          }
+          if (input.cwd === "/workspace/other") throw authError("Other repo auth failed");
           if (input.cursor && input.involvement === "all") {
             return new Promise<PullRequestListResult>((resolve) => {
               resolveStaleLoadMore = resolve;
             });
           }
           if (input.involvement === "authored") {
-            return {
-              scopeId: "test:authored",
-              host: "github.com",
-              repository: "goat-si/goat",
-              items: [PR_ALPHA],
-              truncated: true,
-              continues: false,
-            };
+            return page([PR_ALPHA], { scopeId: "test:authored", truncated: true });
           }
-          return {
-            scopeId: "test:all",
-            host: "github.com",
-            repository: "goat-si/goat",
-            items: [PR_ALPHA],
-            truncated: true,
-            continues: true,
-            nextCursor: {
-              updatedBefore: "2026-12-03T12:00:00Z",
-              delivered: 1,
-              scopeHash: "abc",
-            },
-          };
+          return firstPage("abc", "test:all");
         },
       }),
     );
 
-    const world = demoWorld();
-    world.projects = [PROJECT_GOAT, PROJECT_OTHER];
-    world.forgePullRequests = {
-      host: "github.com",
-      repository: "goat-si/goat",
-      items: [PR_ALPHA],
-    };
-    const host = new FakeHost(world);
-    activeHost = host;
-    const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
-    activeClient = client;
     // Start directly on Pulls as the very first in-app history entry (index 0).
-    const store = new UiStore(
-      { mode: "pulls", botId: "main", threadId: "t-keep", sidebarOpen: true },
-      null,
-    );
-    await act(async () => {
-      root!.render(
-        <HostProvider
-          value={{
-            client,
-            desktop: false,
-            build: null,
-            now: () => new Date("2026-12-03T12:05:00Z"),
-          }}
-        >
-          <App ui={store} scene={null} />
-        </HostProvider>,
-      );
-    });
+    const { store } = await mountApp("pulls");
     // Partial error banner shows the failed unrelated project.
     await waitFor(
       () => container!.querySelector("[data-pulls-partial-error]")?.textContent?.includes("Other repo auth failed"),
@@ -632,35 +513,17 @@ describe("Pulls rail route and full-screen main area", () => {
     );
 
     // Start Load more (hangs in-flight).
-    const loadMoreBtn = [...container!.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
-      btn.textContent?.includes("Load more pull requests"),
-    );
-    expect(loadMoreBtn).not.toBeUndefined();
-    await act(async () => {
-      loadMoreBtn!.click();
-    });
+    await clickControl("Load more pull requests");
     await waitFor(() => container!.textContent?.includes("Loading more"), "Load more to be in flight");
 
     // Change involvement mid-flight before Load more settles.
-    const authoredTab = [...container!.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) =>
-      tab.textContent?.includes("Authored"),
-    );
-    await act(async () => {
-      authoredTab!.click();
-    });
+    await clickControl("Authored", '[role="tab"]');
     // The Authored page is truncated without a cursor, so its hint marks that the new scope has loaded.
     await waitFor(() => container!.querySelector("[data-pulls-truncated-notice]"), "the Authored page to load");
 
     // Resolve the stale Load more promise; loadingMore must remain cleared and truncated-without-cursor hint must show.
     await act(async () => {
-      resolveStaleLoadMore?.({
-        scopeId: "test:all",
-        host: "github.com",
-        repository: "goat-si/goat",
-        items: [PR_BETA],
-        truncated: false,
-        continues: false,
-      });
+      resolveStaleLoadMore?.(page([PR_BETA], { scopeId: "test:all" }));
     });
     await flush(40);
     expect(container!.textContent).not.toContain("Loading more");
@@ -670,9 +533,7 @@ describe("Pulls rail route and full-screen main area", () => {
 
     // Escape at history index 0 does not call window.history.back() out of the app; it falls back to onExit -> threads.
     const backSpy = vi.spyOn(window.history, "back");
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
+    await escape();
     await waitFor(() => store.get().mode === "threads", "Escape to fall back to Threads");
     expect(backSpy).not.toHaveBeenCalled();
   }, MULTI_STEP_TIMEOUT_MS);

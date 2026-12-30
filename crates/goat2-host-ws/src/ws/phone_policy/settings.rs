@@ -1,5 +1,3 @@
-//! Paired-phone policy for settings, appearance, Codex hooks, and proactive actions.
-
 use super::*;
 
 pub(super) fn update_appearance_policy(frame: &ClientFrame) -> PhoneFramePolicy {
@@ -155,13 +153,10 @@ pub(super) fn update_settings_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         return PhoneFramePolicy::LocalUiOnly;
     };
 
-    // A phone may change, on this machine only, what reaches it (notifications), its own
-    // composer's prompt suggestions, whether agents run behind the Vault fence (SV-6B), the
-    // default execution machine and the person's memory and Dreaming choices (#5921:
-    // memory on/off, retention, L1 approval, automatic Dreaming and which providers may
-    // receive memory for Dreaming, so consent can be revoked from the phone) and the models
-    // the person starred in the model picker (#6330). The Dreaming model, sync and semantic
-    // index, and every other host setting stay on a local UI.
+    // A phone may change, on this machine only, its notifications, prompt suggestions, starred models (#6330), the
+    // Vault fence (SV-6B), the default execution machine and the memory and Dreaming choices of #5921: on/off,
+    // retention, L1 approval, automatic Dreaming and the providers that may receive memory, so consent can be
+    // revoked from the phone. The Dreaming model, sync, semantic index and every other setting stay on a local UI.
     let has_phone_patch = goat_bot_alerts.is_some()
         || notifications.is_some()
         || proactive_bot.is_some()

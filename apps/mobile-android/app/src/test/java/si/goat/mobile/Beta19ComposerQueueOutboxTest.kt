@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.net.Uri
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +26,6 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ChatApprovalBinding
@@ -38,6 +38,14 @@ import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.ThreadUiState
 import si.goat.mobile.features.threads.detail.composerChipIndicators
+import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.INSERT_NEW_LINE
+import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.SEND_MESSAGE
+import si.goat.mobile.features.threads.detail.ComposerConnectionNotice
+import si.goat.mobile.features.threads.detail.ComposerConnectionPhase
+import si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision
+import si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.Newline
+import si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.Send
+import si.goat.mobile.features.threads.detail.ComposerReturnKeyModifiers
 import si.goat.mobile.features.threads.detail.ComposerPlaceholder
 import si.goat.mobile.features.threads.detail.composerPlaceholder
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
@@ -69,16 +77,6 @@ class Beta19ComposerQueueOutboxTest {
             .idleFor(java.time.Duration.ofMillis(16))
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     private fun attachHubClient(
         bridge: FakeNativeClientBridge,
@@ -133,6 +131,21 @@ class Beta19ComposerQueueOutboxTest {
                 .toString(),
         )
         return client to socketId
+    }
+
+    private fun providerOptions(
+        driver: String, slug: String, name: String, effortId: String, vararg efforts: Pair<String, String>,
+    ): JSONObject {
+        val options = JSONArray(efforts.map { (id, label) -> JSONObject().put("id", id).put("label", label) })
+        val descriptors = JSONArray()
+            .put(JSONObject().put("id", effortId).put("role", "reasoning").put("type", "select").put("options", options))
+            .put(JSONObject().put("id", "fastMode").put("type", "boolean"))
+            .put(JSONObject().put("id", "persistenceMode").put("type", "boolean"))
+        val model = JSONObject().put("slug", slug).put("name", name)
+            .put("capabilities", JSONObject().put("optionDescriptors", descriptors))
+        val provider = JSONObject().put("instanceId", driver).put("driver", driver)
+            .put("probe", JSONObject().put("models", JSONArray().put(model)))
+        return JSONObject().put("providers", JSONArray().put(provider))
     }
 
     // ---- S1-P0-7: Composer runtimeMode picker canonical modes, wire emission, and parsing ----
@@ -195,57 +208,9 @@ class Beta19ComposerQueueOutboxTest {
         assertEquals("persistent", LiveGoatCoreClientUsageAndCatalog.mapEffortToWire("Persistent"))
 
         val catalog = LiveGoatCoreClientUsageAndCatalog { 1_000L }
-        catalog.handleProvidersFrame(
-            HUB_ENV,
-            JSONObject().put(
-                "providers",
-                JSONArray().put(
-                    JSONObject()
-                        .put("instanceId", "codex")
-                        .put("driver", "codex")
-                        .put(
-                            "probe",
-                            JSONObject().put(
-                                "models",
-                                JSONArray().put(
-                                    JSONObject()
-                                        .put("slug", "gpt-5.4")
-                                        .put("name", "GPT-5.4")
-                                        .put(
-                                            "capabilities",
-                                            JSONObject().put(
-                                                "optionDescriptors",
-                                                JSONArray()
-                                                    .put(
-                                                        JSONObject()
-                                                            .put("id", "reasoningEffort")
-                                                            .put("role", "reasoning")
-                                                            .put("type", "select")
-                                                            .put(
-                                                                "options",
-                                                                JSONArray()
-                                                                    .put(JSONObject().put("id", "high").put("label", "High"))
-                                                                    .put(JSONObject().put("id", "xhigh").put("label", "Extra High")),
-                                                            ),
-                                                    )
-                                                    .put(
-                                                        JSONObject()
-                                                            .put("id", "fastMode")
-                                                            .put("type", "boolean"),
-                                                    )
-                                                    .put(
-                                                        JSONObject()
-                                                            .put("id", "persistenceMode")
-                                                            .put("type", "boolean"),
-                                                    ),
-                                            ),
-                                        ),
-                                ),
-                            ),
-                        ),
-                ),
-            ),
-        )
+        catalog.handleProvidersFrame(HUB_ENV, providerOptions(
+            "codex", "gpt-5.4", "GPT-5.4", "reasoningEffort", "high" to "High", "xhigh" to "Extra High",
+        ))
         val flows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
         val models = LiveThreadModels(catalog, flows)
         models.card(
@@ -673,44 +638,8 @@ class Beta19ComposerQueueOutboxTest {
         bridge.emitInboundFrame(
             HUB_ENV,
             socketId,
-            JSONObject().put(
-                "type",
-                "providers",
-            ).put(
-                "providers",
-                JSONArray().put(
-                    JSONObject()
-                        .put("instanceId", "antigravity")
-                        .put("driver", "antigravity")
-                        .put(
-                            "probe",
-                            JSONObject().put(
-                                "models",
-                                JSONArray().put(
-                                    JSONObject()
-                                        .put("slug", "gemini-4")
-                                        .put("name", "Gemini 4")
-                                        .put(
-                                            "capabilities",
-                                            JSONObject().put(
-                                                "optionDescriptors",
-                                                JSONArray()
-                                                    .put(
-                                                        JSONObject()
-                                                            .put("id", "thought_level")
-                                                            .put("role", "reasoning")
-                                                            .put("type", "select")
-                                                            .put("options", JSONArray().put(JSONObject().put("id", "xhigh").put("label", "Extra High"))),
-                                                    )
-                                                    .put(JSONObject().put("id", "fastMode").put("type", "boolean"))
-                                                    .put(JSONObject().put("id", "persistenceMode").put("type", "boolean")),
-                                            ),
-                                        ),
-                                ),
-                            ),
-                        ),
-                ),
-            ).toString(),
+            providerOptions("antigravity", "gemini-4", "Gemini 4", "thought_level", "xhigh" to "Extra High")
+                .put("type", "providers").toString(),
         )
         bridge.emitInboundFrame(
             HUB_ENV,
@@ -832,8 +761,9 @@ class Beta19ComposerQueueOutboxTest {
     fun s2_p1_14_composerCopyLocalizesInKorean() {
         Locale.setDefault(Locale.KOREAN)
         // The three sentences of the empty field are string resources: Beta29LocalizationTest reads them in every language.
-        assertEquals(ComposerPlaceholder.ASK_ANYTHING, composerPlaceholder(ThreadUiState(hasSnapshot = true)))
-        assertEquals(ComposerPlaceholder.CONNECT_HOST, composerPlaceholder(ThreadUiState(hasSnapshot = false)))
+        for ((hasSnapshot, expected) in listOf(true to ComposerPlaceholder.ASK_ANYTHING, false to ComposerPlaceholder.CONNECT_HOST)) {
+            assertEquals(expected, composerPlaceholder(ThreadUiState(hasSnapshot = hasSnapshot)))
+        }
         assertEquals(ComposerPlaceholder.DECLINE_WITH_FEEDBACK, composerPlaceholder(ThreadUiState(hasSnapshot = true), hasPendingApproval = true))
     }
 
@@ -906,85 +836,36 @@ class Beta19ComposerQueueOutboxTest {
         assertTrue(si.goat.mobile.features.threads.detail.ThreadFeedEndFollow.shouldShowJumpToBottom(1, 0, 144))
 
         // 2. ComposerConnectionNotice with 5s reconnect grace + EN/KO formatting.
-        assertEquals(
-            null,
-            si.goat.mobile.features.threads.detail.ComposerConnectionNotice.resolve(
-                phase = si.goat.mobile.features.threads.detail.ComposerConnectionPhase.CONNECTED,
-                machineLabel = "Mac Studio",
-                snapshotCapturedAtMs = 10_000L,
-                nowMs = 70_000L,
-            ),
-        )
-        assertEquals(
-            null,
-            si.goat.mobile.features.threads.detail.ComposerConnectionNotice.resolve(
-                phase = si.goat.mobile.features.threads.detail.ComposerConnectionPhase.RECONNECTING,
-                machineLabel = "Mac Studio",
-                snapshotCapturedAtMs = 10_000L,
-                nowMs = 14_000L,
-                liveReconnectStartedAtMs = 10_000L,
-            ),
-        )
-        val afterGrace = si.goat.mobile.features.threads.detail.ComposerConnectionNotice.resolve(
-            phase = si.goat.mobile.features.threads.detail.ComposerConnectionPhase.RECONNECTING,
-            machineLabel = "Mac Studio",
-            snapshotCapturedAtMs = 10_000L,
-            nowMs = 75_000L,
-            liveReconnectStartedAtMs = 10_000L,
-            isKorean = false,
+        for ((phase, now, start) in listOf(
+            Triple(ComposerConnectionPhase.CONNECTED, 70_000L, null),
+            Triple(ComposerConnectionPhase.RECONNECTING, 14_000L, 10_000L),
+        )) {
+            assertEquals(null, ComposerConnectionNotice.resolve(phase, "Mac Studio", 10_000L, now, liveReconnectStartedAtMs = start))
+        }
+        val afterGrace = ComposerConnectionNotice.resolve(
+            ComposerConnectionPhase.RECONNECTING, "Mac Studio", 10_000L, 75_000L, liveReconnectStartedAtMs = 10_000L, isKorean = false,
         )
         assertNotNull(afterGrace)
         assertTrue(afterGrace!!.showsSpinner)
         assertTrue(afterGrace.rowText.contains("Reconnecting to Mac Studio"))
 
-        val offlineKo = si.goat.mobile.features.threads.detail.ComposerConnectionNotice.resolve(
-            phase = si.goat.mobile.features.threads.detail.ComposerConnectionPhase.OFFLINE,
-            machineLabel = "Mac Studio",
-            snapshotCapturedAtMs = 10_000L,
-            nowMs = 190_000L,
-            isKorean = true,
-        )
+        val offlineKo = ComposerConnectionNotice.resolve(ComposerConnectionPhase.OFFLINE, "Mac Studio", 10_000L, 190_000L, isKorean = true)
         assertNotNull(offlineKo)
         assertTrue(offlineKo!!.isOffline)
         assertTrue(offlineKo.rowText.contains("Mac Studio 오프라인"))
         assertTrue(offlineKo.rowText.contains("3분 전"))
 
-        // 3. Hardware Enter behavior matching SettingsReturnKeyBehavior.
-        assertEquals(
-            si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.Send(alternate = false),
-            si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.decide(
-                si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.SEND_MESSAGE,
-                si.goat.mobile.features.threads.detail.ComposerReturnKeyModifiers(),
-            ),
-        )
-        assertEquals(
-            si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.Newline,
-            si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.decide(
-                si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.SEND_MESSAGE,
-                si.goat.mobile.features.threads.detail.ComposerReturnKeyModifiers(shift = true),
-            ),
-        )
-        assertEquals(
-            si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.Send(alternate = true),
-            si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.decide(
-                si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.SEND_MESSAGE,
-                si.goat.mobile.features.threads.detail.ComposerReturnKeyModifiers(commandOrCtrl = true),
-            ),
-        )
-        assertEquals(
-            si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.Newline,
-            si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.decide(
-                si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.INSERT_NEW_LINE,
-                si.goat.mobile.features.threads.detail.ComposerReturnKeyModifiers(),
-            ),
-        )
-        assertEquals(
-            si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.Send(alternate = false),
-            si.goat.mobile.features.threads.detail.ComposerReturnKeyDecision.decide(
-                si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior.INSERT_NEW_LINE,
-                si.goat.mobile.features.threads.detail.ComposerReturnKeyModifiers(commandOrCtrl = true),
-            ),
-        )
+        val plain = ComposerReturnKeyModifiers()
+        val command = ComposerReturnKeyModifiers(commandOrCtrl = true)
+        for ((behavior, modifiers, expected) in listOf(
+            Triple(SEND_MESSAGE, plain, Send(alternate = false)),
+            Triple(SEND_MESSAGE, ComposerReturnKeyModifiers(shift = true), Newline),
+            Triple(SEND_MESSAGE, command, Send(alternate = true)),
+            Triple(INSERT_NEW_LINE, plain, Newline),
+            Triple(INSERT_NEW_LINE, command, Send(alternate = false)),
+        )) {
+            assertEquals("$behavior $modifiers", expected, ComposerReturnKeyDecision.decide(behavior, modifiers))
+        }
     }
 
     // ---- Urgent Build 19 Soak QA P0 (Board seq 920): Offline/uncached Working & Settled threads ----

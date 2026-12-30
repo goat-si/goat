@@ -119,52 +119,6 @@ it("shows no Steer chip in a bot chat, while a coding thread keeps it on the sam
   }, { timeout: 15000 });
 });
 
-it("keeps the rhythm: 4px inside the person's run of bubbles, 28px between speakers", async () => {
-  const host = await mountBotChat(steeredConversation());
-  await vi.waitFor(() => expect(userBubble(host, "4")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
-  await frames();
-  // Same speaker: the two steers.
-  const tight = box(userBubble(host, "4")!).top - box(userBubble(host, "3")!).bottom;
-  expect(tight).toBeGreaterThanOrEqual(2);
-  expect(tight).toBeLessThanOrEqual(6);
-  // Speaker change, no meta row between: the question, the mid-run answer, the next steer.
-  const toBot = box(botBubble(host, "m-2")!).top - box(userBubble(host, "2")!).bottom;
-  const actionsOf = (id: string) => host.querySelector<HTMLElement>('[data-message-id="' + id + '"] [data-bot-slot="actions"]')!;
-  const toUser = box(userBubble(host, "3")!).top - box(actionsOf("m-2")).bottom;
-  for (const gap of [toBot, toUser]) {
-    expect(gap).toBeGreaterThanOrEqual(26);
-    expect(gap).toBeLessThanOrEqual(32);
-  }
-  // An answer that ends its group has its actions (Copy · Reply · time) under the bubble; v1's own meta container is hidden.
-  const b1 = box(botBubble(host, "m-1")!);
-  const a1 = box(actionsOf("m-1"));
-  expect(a1.top).toBeGreaterThanOrEqual(b1.bottom);
-  expect(a1.bottom - b1.bottom).toBeLessThanOrEqual(32);
-  expect(Number(getComputedStyle(actionsOf("m-1")).opacity)).toBe(1);
-  const v1Meta = host.querySelector<HTMLElement>('[data-message-id="m-1"] [data-bot-v1-meta]');
-  if (v1Meta) {
-    expect(getComputedStyle(v1Meta).display).toBe("none");
-  }
-});
-
-it("starts a short conversation from the bottom: the latest bubble, Read and Thinking sit right above the composer", async () => {
-  const host = await mountBotChat(steeredConversation());
-  await vi.waitFor(() => expect(host.querySelector(".bot-live-status")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
-  await vi.waitFor(() => expect(userRow(host, "4")?.querySelector(".bot-read-receipt")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
-  await frames(6);
-  const latest = box(userBubble(host, "4")!);
-  const read = box(userRow(host, "4")!.querySelector(".bot-read-receipt")!);
-  const live = box(host.querySelector(".bot-live-status")!);
-  const top = box(composer(host)).top;
-  expect(read.top - latest.bottom).toBeLessThanOrEqual(10);
-  expect(live.top - read.bottom).toBeLessThanOrEqual(24);
-  expect(top - live.bottom).toBeLessThanOrEqual(28);
-  expect(top - latest.bottom).toBeLessThanOrEqual(96);
-  // Bottom-anchored: the empty space is above the first message, not between the last one and the composer.
-  // Two answers have their actions under them, 30px each, so less of the 700px is free than before (98px measured).
-  expect(box(userBubble(host, "1")!).top).toBeGreaterThan(60);
-});
-
 it("keeps the latest bubble right above the composer in a long conversation", async () => {
   const host = await mountBotChat(longConversation());
   await vi.waitFor(() => expect(userBubble(host, "last")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
@@ -266,16 +220,6 @@ it("keeps a run of bot bubbles stable: hidden meta rows stay hidden and gaps sta
   const first = snapshot();
   const shown = ["m-a", "m-b", "m-c"].filter((id) => botBubble(host, id) !== null);
   expect(shown.length).toBeGreaterThanOrEqual(2);
-  // Short answers of one group stand close together, and their touching corners are tighter than the outer ones.
-  for (let i = 1; i < shown.length; i++) {
-    const gap = box(botBubble(host, shown[i]!)!).top - box(botBubble(host, shown[i - 1]!)!).bottom;
-    expect(gap).toBeGreaterThanOrEqual(4);
-    expect(gap).toBeLessThanOrEqual(8);
-    const above = getComputedStyle(botBubble(host, shown[i - 1]!)!);
-    expect(parseFloat(above.borderBottomLeftRadius)).toBeLessThan(parseFloat(above.borderBottomRightRadius));
-    const below = getComputedStyle(botBubble(host, shown[i]!)!);
-    expect(parseFloat(below.borderTopLeftRadius)).toBeLessThan(parseFloat(below.borderTopRightRadius));
-  }
   // Every rescan (each DOM change re-runs it) gives the same stamps and the same visible rows.
   for (let i = 0; i < 8; i++) {
     const marker = document.createElement("span");

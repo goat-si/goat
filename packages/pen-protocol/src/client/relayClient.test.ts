@@ -279,6 +279,7 @@ describe("relay client socket (CONTRACT Relay, design 10.1)", () => {
     clock.advance(29_999);
     expect(socket.textSent()).toEqual([]);
     clock.advance(1);
+    socket.receive("pong");
     clock.advance(30_000);
     expect(socket.textSent()).toEqual(["ping", "ping"]);
     link.close(1000);
@@ -443,5 +444,41 @@ describe("relay client socket (CONTRACT Relay, design 10.1)", () => {
       expect.objectContaining({ code: "message-too-large" }),
     );
     expect(socket.binarySent()).toHaveLength(0);
+  });
+
+  it("closes 4408 after 60 s of silence without pong or inbound binary traffic, and resets on pong or binary", async () => {
+    // Silent half-open socket closes 4408 at 60 s and wakes pending waiters.
+    const silent = await opened();
+    const waiting = silent.link.receive();
+    silent.clock.advance(59_999);
+    expect(silent.socket.closedWith).toBeUndefined();
+    silent.clock.advance(1);
+    expect(silent.socket.closedWith).toBe(4408);
+    expect(await silent.link.closed).toBe(4408);
+    await expect(waiting).rejects.toMatchObject({ code: "relay-closed", closeCode: 4408 });
+    expect(silent.clock.pending()).toBe(0);
+
+    // Inbound pong at 30 s resets the 60 s silence window until 90 s.
+    const ponged = await opened();
+    ponged.clock.advance(30_000);
+    ponged.socket.receive("pong");
+    ponged.clock.advance(59_999);
+    expect(ponged.socket.closedWith).toBeUndefined();
+    ponged.clock.advance(1);
+    expect(ponged.socket.closedWith).toBe(4408);
+    expect(await ponged.link.closed).toBe(4408);
+    expect(ponged.clock.pending()).toBe(0);
+
+    // Inbound binary traffic at 40 s resets the 60 s silence window until 100 s.
+    const active = await opened();
+    active.link.attach(() => undefined);
+    active.clock.advance(40_000);
+    active.socket.receive(Uint8Array.of(1, 2, 3));
+    active.clock.advance(59_999);
+    expect(active.socket.closedWith).toBeUndefined();
+    active.clock.advance(1);
+    expect(active.socket.closedWith).toBe(4408);
+    expect(await active.link.closed).toBe(4408);
+    expect(active.clock.pending()).toBe(0);
   });
 });

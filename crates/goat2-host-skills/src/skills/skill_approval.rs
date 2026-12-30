@@ -1,22 +1,7 @@
-//! Fail-closed approval gate for agent changes to skill files (`[P0 H4-#7]`, Part 6-02 §2.2).
-//!
-//! - [classify_skill_path] / [classify_skill_path_on_disk] decide whether a path is a skill file:
-//!   `SKILL.md` anywhere, anything in a `scripts`, `references` or `assets` folder below a
-//!   `skills` folder, and (for delete and rename) the `skills` folder and each skill folder.
-//!   Matching ignores ASCII and Unicode simple case, splits on `/` and `\`, and treats a path it
-//!   cannot read safely (`..`, NTFS streams, control characters, trailing dots or spaces, 8.3
-//!   short names) as protected.
-//! - [auto_allow_permitted] is false for every protected path, whatever a session or global
-//!   auto-allow rule says: "Always allow" is never offered for a skill file.
-//! - [SkillApprovalGate::propose] reads the file on disk, computes `base_content_sha256` and the
-//!   unified hunks itself and keeps the proposed bytes server-side, so the card shows exactly what
-//!   an approval writes. [SkillApprovalGate::reply] is a first-reply-wins compare-and-swap keyed by
-//!   `(proposal_id, decision_token, base_content_sha256)`: the first valid reply resolves the
-//!   proposal, later replies get the tombstone, and an approval whose file changed on disk since
-//!   the proposal aborts without touching it.
-//!
-//! The gate keeps only the SHA-256 of each decision token and compares it in constant time. Its
-//! methods do blocking file I/O; async callers run them on a blocking thread.
+//! Protected or ambiguous paths always require explicit approval.
+//! The gate computes the base hash and diff, retains the proposed bytes and aborts on disk drift.
+//! Only the first valid reply wins. Later authenticated replies receive the tombstone.
+//! Compare SHA-256 token hashes in constant time. Async callers must offload blocking file I/O.
 
 mod diff;
 pub(super) mod fs_ops;
@@ -32,39 +17,32 @@ use goat2_contracts::{
     SkillApprovalReply, SkillApprovalResolutionStatus, SkillApprovalScope, SkillApprovalTombstone,
     SkillModificationProposal, SkillMutationOperation,
 };
-use rand::RngCore;
-use sha2::{Digest, Sha256};
+use goat2_host_kit::primitives::sha256_bytes;
 
 use self::fs_ops::FsError;
 
-/// Largest skill file the gate reads, hashes or writes. Larger files fail closed (never a
-/// truncated hash).
+/// Reject oversized files without hashing partial content.
 pub const MAX_SKILL_APPROVAL_FILE_BYTES: usize = 1024 * 1024;
-/// Most proposals waiting for a reply at once.
 pub const MAX_PENDING_SKILL_PROPOSALS: usize = 256;
 /// Most resolved tombstones kept for late replies (oldest dropped first).
 pub const MAX_SKILL_APPROVAL_TOMBSTONES: usize = 1024;
 
 const RESOURCE_DIRS: [&str; 3] = ["scripts", "references", "assets"];
 
-/// What a path means to the skill approval policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillPathClass {
     /// A `SKILL.md` file (any case) anywhere in the path.
     SkillDefinition,
     /// A `scripts`, `references` or `assets` folder below a `skills` folder, or anything in it.
     SkillResource,
-    /// A `skills` folder, one skill folder inside it, or a folder holding either (delete and
-    /// rename only).
+    /// Skill folders and their ancestors count for delete and rename only.
     SkillFolder,
     /// A path the classifier cannot read safely. Treated as protected.
     Unclassifiable,
-    /// Not a skill file.
     Unprotected,
 }
 
 impl SkillPathClass {
-    /// Whether a change to this path needs a skill approval card.
     pub fn is_protected(self) -> bool {
         !matches!(self, Self::Unprotected)
     }
@@ -96,9 +74,7 @@ pub fn classify_skill_path(path: &str, operation: SkillMutationOperation) -> Ski
     SkillPathClass::Unprotected
 }
 
-/// Classifies `path` by its text and by what it points at on disk: a symlink alias of a skill
-/// file (`notes.md -> skills/x/SKILL.md`, dangling or not) and a folder holding skills (for
-/// delete and rename) are protected too. Anything the check cannot read is protected.
+/// Protect aliases including dangling links, scan folders on delete or rename, and fail closed.
 pub fn classify_skill_path_on_disk(
     path: &Path,
     operation: SkillMutationOperation,
@@ -138,8 +114,7 @@ fn path_has_skills_ancestor(path: &Path) -> Option<bool> {
     Some(components.iter().any(|c| fold_case(c) == "skills"))
 }
 
-/// Whether an auto-allow rule (`policy_allows`) may approve this change without a card. Always
-/// false for a skill path: no session or global rule can bypass the skill approval card.
+/// No session or global rule can auto-approve protected paths.
 pub fn auto_allow_permitted(
     path: &Path,
     operation: SkillMutationOperation,
@@ -155,8 +130,7 @@ fn moves_or_removes(operation: SkillMutationOperation) -> bool {
     )
 }
 
-/// ASCII plus Unicode simple case folding, so `SKILL.md`, `skill.MD`, `S\u{212A}ILL.md` (Kelvin
-/// sign) and `\u{17F}KILL.md` (long s) all fold to `skill.md` as case-insensitive file systems see them.
+/// Fold both ways to catch Unicode aliases such as the Kelvin sign and long s.
 fn fold_case(component: &str) -> String {
     component
         .chars()
@@ -195,8 +169,7 @@ fn is_drive(component: &str) -> bool {
     bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-/// A component every supported file system reads literally: no `..`, no NTFS stream (`:`), no
-/// control character, no trailing dot or space (Windows drops them) and no 8.3 short name.
+/// Reject traversal, NTFS streams, controls, Windows-trimmed suffixes and short aliases.
 fn component_is_clean(component: &str) -> bool {
     if component == ".." || component.ends_with(['.', ' ']) {
         return false;
@@ -235,7 +208,6 @@ impl SkillApprovalRoots {
     }
 }
 
-/// A change an agent asks to make to a skill file.
 #[derive(Debug, Clone)]
 pub struct SkillMutationRequest {
     pub scope: SkillApprovalScope,
@@ -298,7 +270,6 @@ struct GateState {
     resolved_order: VecDeque<String>,
 }
 
-/// First-reply-wins approval gate for skill file changes.
 pub struct SkillApprovalGate {
     roots: SkillApprovalRoots,
     state: Mutex<GateState>,
@@ -318,8 +289,7 @@ impl SkillApprovalGate {
         }
     }
 
-    /// Reads the current file, binds the proposed bytes and returns the card. The returned
-    /// `decision_token` is shown once; the gate keeps only its hash.
+    /// Bind the proposed bytes and return the token once. Store only its hash.
     pub fn propose(
         &self,
         request: SkillMutationRequest,
@@ -411,7 +381,7 @@ impl SkillApprovalGate {
         state.pending.insert(
             proposal_id,
             Pending {
-                token_hash: sha256(decision_token.as_bytes()),
+                token_hash: sha256_bytes(decision_token.as_bytes()),
                 scope: request.scope,
                 operation: op,
                 target,
@@ -423,8 +393,7 @@ impl SkillApprovalGate {
         Ok(proposal)
     }
 
-    /// Resolves a proposal. The first reply with the right token and base wins; a wrong token or
-    /// base leaves the proposal waiting. `resolved_at` is the caller's ISO 8601 timestamp.
+    /// A wrong token or base leaves the proposal pending. Supply `resolved_at` in ISO 8601.
     pub fn reply(
         &self,
         reply: &SkillApprovalReply,
@@ -433,9 +402,8 @@ impl SkillApprovalGate {
         reply
             .validate()
             .map_err(SkillApprovalError::InvalidRequest)?;
-        let token_hash = sha256(reply.decision_token.as_bytes());
-        // One lock for check, apply and record: concurrent replies (and applies to the same
-        // path) run one after another, so exactly one reply can win.
+        let token_hash = sha256_bytes(reply.decision_token.as_bytes());
+        // Serialize validation, application and recording under one lock, even across proposals.
         let mut state = self.lock();
         if let Some(resolved) = state.resolved.get(&reply.proposal_id) {
             if !constant_time_eq(&resolved.token_hash, &token_hash) {
@@ -524,7 +492,6 @@ impl SkillApprovalGate {
         Ok(outcome)
     }
 
-    /// Number of proposals still waiting for a reply.
     pub fn pending_count(&self) -> usize {
         self.lock().pending.len()
     }
@@ -597,8 +564,7 @@ fn canonical_root(root: &Path) -> Result<PathBuf, SkillApprovalError> {
     Ok(canonical)
 }
 
-/// Validates a scope-relative path strictly: no absolute path, drive, empty component, `.`,
-/// `..` or any component [component_is_clean] refuses.
+/// Require clean nonempty relative components with no drive, dot or parent segments.
 fn relative_components(path: &str) -> Result<Vec<String>, SkillApprovalError> {
     let unsafe_path = || SkillApprovalError::UnsafePath(path.escape_debug().to_string());
     if path.is_empty() || path.starts_with(['/', '\\']) {
@@ -631,28 +597,13 @@ fn fs_error(err: FsError, path: &str) -> SkillApprovalError {
     }
 }
 
-fn sha256(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
-}
-
 /// Full 64-character lowercase SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    to_hex(&sha256(bytes))
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+    goat2_host_kit::primitives::sha256_hex(bytes)
 }
 
 pub(super) fn random_hex<const N: usize>() -> String {
-    let mut bytes = [0u8; N];
-    rand::rng().fill_bytes(&mut bytes);
-    to_hex(&bytes)
+    goat2_host_kit::primitives::random_hex(N)
 }
 
 fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {

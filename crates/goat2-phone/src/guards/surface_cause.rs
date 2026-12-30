@@ -1,8 +1,5 @@
-//! Why a frame was refused as `surface_metadata_invalid`.
-//!
-//! The sidecar only says that it could not attest a frame. What else the frame reports narrows the
-//! cause down. A cause explains a refusal and never allows a frame. Its texts are fixed: they carry
-//! no app name and no text from the screen.
+//! Explain `surface_metadata_invalid` without admitting the frame. Fixed messages never expose app
+//! names or screen text.
 
 use serde_json::Value;
 
@@ -70,12 +67,10 @@ const CAUSES: &[SurfaceCause] = &[
     },
 ];
 
-/// The known cause with this token.
 pub fn surface_cause(token: &str) -> Option<SurfaceCause> {
     CAUSES.iter().copied().find(|cause| cause.token == token)
 }
 
-/// A surface field by its name.
 pub fn surface_field(name: &str) -> Option<&'static str> {
     known_surface_field(name)
 }
@@ -134,8 +129,7 @@ fn cause_token(detail: &Value) -> &'static str {
     let cut_short = is_true("truncated")
         || banner("ax_tree_truncated")
         || matches!(trigger, Some("ax_tree_truncated" | "ax_tree_too_large"));
-    // The iOS Simulator driver names SpringBoard beside the app in front when it could not finish
-    // looking there for a system dialog.
+    // SpringBoard beside the app may mean an unfinished Simulator dialog scan.
     let shell_beside_app = !foreground.eq_ignore_ascii_case(SYSTEM_SHELL)
         && obj
             .get("allBundles")

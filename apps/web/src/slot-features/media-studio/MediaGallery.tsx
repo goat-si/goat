@@ -1,5 +1,3 @@
-// Media Studio gallery: every library item edge to edge in balanced, aspect-preserving columns. Actions show on hover or
-// focus only; generations in flight lead the grid as skeletons in their requested shape (MediaPendingTile.tsx).
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { observeResize } from "../../uiHelpersEntry.ts";
 import { useStableCallback } from "../../lib/useLatest.ts";
@@ -50,7 +48,6 @@ const MIN_COLUMN = 232;
 const MAX_COLUMNS = 6;
 const MAX_STAGGER_INDEX = 8;
 const STAGGER_STEP_MS = 28;
-/** Room kept between the last gallery row and the floating prompt dock. */
 const DOCK_GAP = 12;
 
 
@@ -61,7 +58,6 @@ const SKELETON_COLS = [["4 / 5", "1 / 1"], ["3 / 2", "1 / 1"], ["16 / 9", "2 / 3
 const seenTileIds = new Set<string>();
 const decodedMediaSrcs = new Set<string>();
 
-// Running and failed cards load apart from the gallery (MediaPendingTile.tsx): they appear only after Generate.
 const pendingTile = onDemand(() =>
   import("./MediaPendingTile.tsx").then(
     (m) => m.MediaPendingTile,
@@ -235,7 +231,6 @@ function MediaTile({
   const tileRef = useStableCallback((node: HTMLDivElement | null) => {
     if (node) {
       rememberBounded(seenTileIds, item.id);
-      // A result that just arrived scrolls into view above the prompt dock (scroll-margin-bottom), if it is not there.
       if (isNew && shouldEnter && typeof node.scrollIntoView === "function") {
         requestAnimationFrame(() => node.scrollIntoView({ block: "nearest" }));
       }
@@ -349,7 +344,6 @@ function MediaTile({
   );
 }
 
-/** A job's card while MediaPendingTile.tsx loads: the same box and loading surface, no text yet. */
 function PendingPlaceholder({ job }: { readonly job: MediaPendingJob }) {
   const t = useWebT();
   const aspect = String(mediaAspect(job.aspectRatio));

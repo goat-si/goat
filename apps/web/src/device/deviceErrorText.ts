@@ -11,7 +11,6 @@ export function deviceErrorText(message: string, t: ReturnType<typeof useWebT> =
   return key === undefined ? message : t(key);
 }
 
-/** A failed device command as text for a toast or an error line. */
 export function formatDeviceError(cause: Cause.Cause<unknown>): string {
   return deviceErrorText(formatEnvironmentQueryError(cause));
 }

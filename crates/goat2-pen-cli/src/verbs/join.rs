@@ -1,11 +1,5 @@
-//! `join <token> [--name N] [--no-service]`: join the mesh an invite token names, then list the members. A running daemon
-//! joins; with none this verb joins by itself, saves the mesh and the token's relays, and starts the node in the
-//! background as `up` does ([up::start]).
-//!
-//! One order differs from Go: a start that would be refused (a Go daemon on the node, or another program's service with
-//! --no-service) is refused before anything is written and before the invite, which admits one machine once, is used.
-//!
-//! Owner: lane P2-B (membership). Ports: `pen/internal/cli/join.go`.
+//! Check startup eligibility before writing state or consuming a single-use invite.
+//! Without a daemon, save the mesh and relays locally and start the node.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +23,6 @@ use super::revoke::{CallError, call};
 use super::up;
 use crate::pq_flag::quote;
 
-/// How long a join without a daemon may take (Go's context of `RunJoin`).
 const JOIN_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 pub(super) fn run(inv: &Invocation<'_>) -> i32 {
@@ -71,7 +64,6 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             Failed::Start(code) => code,
         };
     }
-    // the members as a fresh ls prints them (Go prints its own ls answer)
     super::ls::run(&Invocation {
         channel: inv.channel,
         verb: "ls",
@@ -82,7 +74,6 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
 
 enum Failed {
     Join(String),
-    /// The start printed why and ended with this code.
     Start(i32),
 }
 
@@ -100,8 +91,7 @@ fn join(
     no_service: bool,
 ) -> Result<(), Failed> {
     up::may_start(home, no_service)?;
-    // Starting a node here again: the left marker goes in the state-lock hold that makes the identity, so a resumed
-    // goat2-pen leave cannot delete the new node's files.
+    // Clear the marker and create the identity in one lock hold to exclude a resumed leave.
     let (id, _) = home
         .ensure_identity_clearing(LEFT_MARKER)
         .map_err(|e| e.to_string())?;
@@ -127,7 +117,6 @@ fn join(
     }
 }
 
-/// `joinOffline`: joins without a running daemon and saves the mesh and the token's relays.
 fn join_offline(
     inv: &Invocation<'_>,
     home: &Home,

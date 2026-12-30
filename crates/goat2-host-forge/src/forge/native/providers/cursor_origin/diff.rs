@@ -1,5 +1,6 @@
 //! Cursor Origin diff pagination and patch rendering.
 
+use super::super::shared::patch_paths::quote_git_patch_path as quote;
 use super::super::v1_bridge::{Call, ClientPool, DiffInput, Failure, FailureReason, V1Result};
 use super::{model, paths, reads, transport};
 use crate::forge::native::ForgeMethod;
@@ -88,37 +89,6 @@ pub(super) async fn rest<T: serde::de::DeserializeOwned>(
         token = following;
     }
     Ok((items, token.is_some()))
-}
-
-/// `originPullRequests.ts:387`: render Git-style quoted paths.
-fn quote(path: &str) -> String {
-    let mut body = String::new();
-    let mut quoted = false;
-    for ch in path.chars() {
-        let escape = match ch {
-            '"' => Some("\\\""),
-            '\\' => Some("\\\\"),
-            '\u{7}' => Some("\\a"),
-            '\u{8}' => Some("\\b"),
-            '\t' => Some("\\t"),
-            '\n' => Some("\\n"),
-            '\u{b}' => Some("\\v"),
-            '\u{c}' => Some("\\f"),
-            '\r' => Some("\\r"),
-            _ => None,
-        };
-        if let Some(escape) = escape {
-            body.push_str(escape);
-            quoted = true;
-        } else if ch < ' ' || ch == '\u{7f}' {
-            use std::fmt::Write;
-            let _ = write!(body, "\\{:03o}", ch as u32);
-            quoted = true;
-        } else {
-            body.push(ch);
-        }
-    }
-    if quoted { format!("\"{body}\"") } else { body }
 }
 
 /// `originPullRequests.ts:387`: compose unified patch headers and hunks.

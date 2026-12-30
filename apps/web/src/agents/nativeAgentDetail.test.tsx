@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry } from "./model.ts";
@@ -141,6 +141,45 @@ function makeNativeAgent(overrides: Partial<AgentEntry> = {}): AgentEntry {
   };
 }
 
+function transcriptRoot(client?: HostClient) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  cleanup = () => {
+    act(() => root.unmount());
+    client?.close();
+    container.remove();
+  };
+  return { container, root };
+}
+
+function mountDetail(
+  initialAgent: AgentEntry,
+  loadDetail: LoadAgentDetail,
+  actions: Pick<ComponentProps<typeof AgentDetail>, "onStop" | "sendMessage"> = {},
+  client?: HostClient,
+) {
+  const { container, root } = transcriptRoot(client);
+  const render = (agent: AgentEntry) => {
+    const detail = (
+      <AgentDetail
+        agent={agent}
+        visible
+        loadDetail={loadDetail}
+        onBack={vi.fn()}
+        onOpenThread={vi.fn()}
+        {...actions}
+      />
+    );
+    const view = client
+      ? <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{detail}</HostProvider>
+      : detail;
+    act(() => root.render(view));
+  };
+  render(initialAgent);
+  return { container, render };
+}
+
 describe("AgentDetail native refresh without loading flicker", () => {
   it("shows a retry when an already loaded remote detail loses its stream", async () => {
     let update: ((data: AgentDetailData) => void) | undefined;
@@ -148,14 +187,7 @@ describe("AgentDetail native refresh without loading flicker", () => {
       update = onUpdate;
       return { kind: "available", activity: "Live", finalResponse: null };
     });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => { act(() => root.unmount()); container.remove(); };
-    act(() => root.render(createElement(AgentDetail, {
-      agent: makeNativeAgent({ origin: "app_owned", childThreadId: "child" }),
-      visible: true, loadDetail, onBack: vi.fn(), onOpenThread: vi.fn(),
-    })));
+    const { container } = mountDetail(makeNativeAgent({ origin: "app_owned", childThreadId: "child" }), loadDetail);
     await vi.waitFor(() => expect(container.querySelector('[data-testid="mock-transcript"]')).not.toBeNull());
     act(() => update?.({ kind: "error", message: "Peer A is offline or unreachable" }));
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Peer A is offline or unreachable");
@@ -183,44 +215,14 @@ describe("AgentDetail native refresh without loading flicker", () => {
       });
     });
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
-
-    const agent1 = makeNativeAgent();
-    act(() => {
-      root.render(
-        createElement(AgentDetail, {
-          agent: agent1,
-          visible: true,
-          loadDetail,
-          onBack: vi.fn(),
-          onOpenThread: vi.fn(),
-        }),
-      );
-    });
+    const { container, render } = mountDetail(makeNativeAgent(), loadDetail);
 
     await vi.waitFor(() => {
       expect(container.querySelector('[data-testid="mock-transcript"]')?.textContent).toContain("Searching files");
     });
 
     // Re-render same native agent with newer updatedAt while still running: must NOT flash "Loading activity…".
-    const agent2 = makeNativeAgent({ updatedAt: Date.parse("2026-12-01T10:00:05Z") });
-    act(() => {
-      root.render(
-        createElement(AgentDetail, {
-          agent: agent2,
-          visible: true,
-          loadDetail,
-          onBack: vi.fn(),
-          onOpenThread: vi.fn(),
-        }),
-      );
-    });
+    render(makeNativeAgent({ updatedAt: Date.parse("2026-12-01T10:00:05Z") }));
 
     await vi.waitFor(() => expect(loadDetail).toHaveBeenCalledTimes(2));
     expect(container.textContent).not.toContain("Loading activity…");
@@ -346,33 +348,8 @@ describe("AgentDetail native refresh without loading flicker", () => {
       activity: "Waiting for approval",
       finalResponse: null,
     }));
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-    };
-    act(() => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, now: () => new Date(), desktop: false, build: null },
-          children: createElement(AgentDetail, {
-            agent: makeNativeAgent({
-              origin: "app_owned",
-              childThreadId: childKey!,
-              canOpenDetail: true,
-            }),
-            visible: true,
-            loadDetail,
-            onBack: vi.fn(),
-            onOpenThread: vi.fn(),
-            sendMessage: vi.fn(async () => {}),
-          }),
-        }),
-      );
-    });
+    const agent = makeNativeAgent({ origin: "app_owned", childThreadId: childKey!, canOpenDetail: true });
+    const { container } = mountDetail(agent, loadDetail, { sendMessage: vi.fn(async () => {}) }, client);
     await vi.waitFor(() => {
       expect(container.querySelector("[data-child-inline-dock]")).not.toBeNull();
     });
@@ -388,25 +365,7 @@ describe("AgentDetail native refresh without loading flicker", () => {
       durationMs: 3200,
       subagentActivity: { truncated: false, steps: [{ kind: "model", text: "Scanning repo" }] },
     }));
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
-    act(() => {
-      root.render(
-        createElement(AgentDetail, {
-          agent: makeNativeAgent({ model: null, canStop: true }),
-          visible: true,
-          loadDetail,
-          onBack: vi.fn(),
-          onOpenThread: vi.fn(),
-          onStop,
-        }),
-      );
-    });
+    const { container } = mountDetail(makeNativeAgent({ model: null, canStop: true }), loadDetail, { onStop });
     await vi.waitFor(() => {
       expect(container.querySelector('[data-testid="mock-provider-row"]')?.getAttribute("data-model-label")).toBe("gpt-5.4");
     });
@@ -421,13 +380,7 @@ describe("AgentTranscript synthetic timeline isolation for provider_native subag
   it("uses a non-colliding synthetic threadId and stopped=true for completed provider_native subagents instead of parentThreadId", async () => {
     timelineSpy.mockClear();
     const actualTranscript = await vi.importActual<typeof import("./AgentTranscript.tsx")>("./AgentTranscript.tsx");
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, root } = transcriptRoot();
 
     const doneNative = makeNativeAgent({
       parentThreadId: "t-coordinator",

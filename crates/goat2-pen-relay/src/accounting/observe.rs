@@ -1,9 +1,5 @@
-//! `/entitlement/observe`: cumulative counts of sockets that came without an entitlement, admitted (on a relay that
-//! takes entitlements but does not require them) or refused (on one that requires them). The traffic log's relay line
-//! carries the same snapshot.
-//!
-//! Ports: `pen/internal/relayserver/observe.go` (`reasonEntitlementRequired` is
-//! [`crate::policy::admission::REASON_ENTITLEMENT_REQUIRED`]).
+//! `/entitlement/observe` and the traffic log share cumulative counts of admitted and refused sockets missing
+//! entitlements (`pen/internal/relayserver/observe.go`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -48,8 +44,7 @@ pub struct EntitlementCounters {
 }
 
 impl EntitlementCounters {
-    /// `countEntitlement`: one more socket of `role`. The core also starts the traffic log here, as Go's
-    /// `countEntitlement` does (`trafficStart`).
+    /// `countEntitlement` also triggers traffic logging in the core.
     pub fn count(&self, role: Role, admitted: bool) {
         let i = match role {
             Role::Node => 0,

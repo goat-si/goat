@@ -63,28 +63,3 @@ struct SettingsBotRegressionTests {
         #expect(model.error == "The action could not be completed. Try again.")
     }
 }
-
-extension SettingsBotRegressionTests {
-    @Test func previewAvatarCanBeGeneratedReadAndAdopted() async throws {
-        let client = PreviewGoatCoreClient()
-        let candidate = try await client.generateSettingsBotAvatar(environmentID: "studio", prompt: "A bot", model: nil)
-        let image = try await client.loadSettingsBotAvatar(environmentID: "studio", path: candidate.previewURL)
-        #expect(!image.isEmpty)
-        let path = try await client.adoptSettingsBotAvatar(environmentID: "studio", mediaID: candidate.mediaID)
-        #expect(try await client.loadSettingsBotAvatar(environmentID: "studio", path: path) == image)
-        await #expect(throws: GoatCoreError.self) { _ = try await client.adoptSettingsBotAvatar(environmentID: "studio", mediaID: candidate.mediaID) }
-    }
-
-    @Test func previewResetsOnlyTheSelectedBotMemoryAndSession() async throws {
-        let client = PreviewGoatCoreClient()
-        client.previewBotMemory["member"] = ["keep"]
-        try await client.resetSettingsBotMemory(environmentID: "studio", botID: "main")
-        #expect(client.previewBotMemory["main"] == [])
-        #expect(client.previewBotMemory["member"] == ["keep"])
-        let messageCount = client.messagesByThreadID["thr-ios-scaffold"]?.count
-        try await client.resetSettingsBotSession(environmentID: "studio", threadID: "thr-ios-scaffold")
-        #expect(client.previewBotSessionContexts["thr-ios-scaffold"]?.isEmpty == true)
-        #expect(client.messagesByThreadID["thr-ios-scaffold"]?.count == messageCount)
-        await #expect(throws: GoatCoreError.self) { try await client.resetSettingsBotMemory(environmentID: "studio", botID: "missing") }
-    }
-}

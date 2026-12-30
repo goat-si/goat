@@ -1,4 +1,3 @@
-// Per-device notification delivery mode, sound presets, thread alert scope, and host-backed bot alerts.
 import { agentAlertScopeOf, DEFAULT_HOST_NOTIFICATION_SETTINGS, type AgentAlertScope } from "@goat2/client";
 import type { HostNotificationSettings } from "@goat2/contracts-rs";
 import type { BotAlerts, ThreadAlerts } from "./cards.ts";
@@ -88,7 +87,6 @@ export interface PrefsStorage {
   setItem(key: string, value: string): void;
 }
 
-/** The host client calls these prefs need (HostClient structurally). */
 export interface PrefsHost {
   watchSettings(cb: (settings: HostSettings | null) => void): () => void;
   command(
@@ -143,17 +141,14 @@ function readStored(storage: PrefsStorage | null): Stored {
 export interface NotificationPrefsSnapshot {
   readonly threadAlerts: ThreadAlerts;
   readonly botAlerts: BotAlerts;
-  /** The host keeps the bot alerts choice (it serves settings). */
   readonly botAlertsOnHost: boolean;
   readonly hostNotifications: HostNotificationSettings;
   readonly hostNotificationsOnHost: boolean;
   readonly mode: NotificationDeliveryMode;
-  /** True when this device stored an explicit delivery-mode choice rather than only using the default. */
   readonly modeIsExplicit: boolean;
   readonly soundPresets: NotificationSoundPresets;
 }
 
-/** External delivery-mode source (e.g., client settings) kept in sync with NotificationPrefs.mode(). */
 export interface NotificationModeSource {
   readonly get: () => NotificationDeliveryMode;
   readonly set?: (mode: NotificationDeliveryMode) => void;
@@ -185,7 +180,6 @@ export class NotificationPrefs {
   threadAlerts = (): ThreadAlerts => this.snapshot.threadAlerts;
   botAlerts = (): BotAlerts => this.snapshot.botAlerts;
   hostNotifications = (): HostNotificationSettings => this.snapshot.hostNotifications;
-  /** "Only my agents" (host setting agentScope), for whoever alerts from this window. */
   agentAlertScope = (): AgentAlertScope => agentAlertScopeOf(this.snapshot.hostNotifications);
   mode = (): NotificationDeliveryMode => this.snapshot.mode;
   soundPresets = (): NotificationSoundPresets => this.snapshot.soundPresets;
@@ -250,7 +244,6 @@ export class NotificationPrefs {
     this.changed();
   }
 
-  /** Follows the host's settings feed while attached; returns the detach. */
   attach(host: PrefsHost): () => void {
     const stop = host.watchSettings((settings) => {
       const value = settings?.goatBotAlerts;
@@ -266,7 +259,6 @@ export class NotificationPrefs {
     };
   }
 
-  /** Saves host-owned cross-surface notification settings (quiet hours, turn completion, away/hold). */
   async setHostNotifications(host: PrefsHost, value: HostNotificationSettings): Promise<string | null> {
     if (this.hostNotif === null && this.host === null) {
       this.hostNotif = value;

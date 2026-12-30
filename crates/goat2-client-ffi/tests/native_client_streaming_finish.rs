@@ -32,6 +32,50 @@ fn attach(handle: &NativeClientHandle, env_id: &str, socket_id: &str, now_ms: u6
         .attachment_epoch
 }
 
+struct Stream<'a> {
+    handle: &'a NativeClientHandle,
+    env: &'a str,
+    socket: &'a str,
+    epoch: u64,
+}
+
+impl<'a> Stream<'a> {
+    fn open(handle: &'a NativeClientHandle, env: &'a str, socket: &'a str, now_ms: u64) -> Self {
+        let epoch = attach(handle, env, socket, now_ms);
+        Self {
+            handle,
+            env,
+            socket,
+            epoch,
+        }
+    }
+
+    fn focus(&self, thread: &str, now_ms: u64) {
+        self.handle
+            .set_active_surface(
+                FfiClientSurface::Thread {
+                    environment_id: self.env.into(),
+                    thread_id: thread.into(),
+                },
+                now_ms,
+            )
+            .expect("focus thread");
+    }
+
+    #[track_caller]
+    fn ingest(&self, frame: String, now_ms: u64) {
+        self.handle
+            .ingest_raw_frame(
+                self.env.into(),
+                self.socket.into(),
+                self.epoch,
+                frame,
+                now_ms,
+            )
+            .expect("ingest frame");
+    }
+}
+
 fn thread_event_frame(thread_id: &str, line: serde_json::Value) -> String {
     json!({
         "type": "thread_event",
@@ -105,40 +149,18 @@ fn run_started_text_append_item_completed_and_run_finished_clear_active_markdown
     let handle = make_test_handle(&dir);
     let env_id = "env-mac";
     let sock = "sock-1";
-    let epoch = attach(&handle, env_id, sock, 1_000);
-
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.into(),
-                thread_id: "thr-1".into(),
-            },
-            1_010,
-        )
-        .expect("focus thr-1");
+    let stream = Stream::open(&handle, env_id, sock, 1_000);
+    stream.focus("thr-1", 1_010);
     let _ = handle.drain_changes(0).expect("drain setup");
 
     // 1. run.started arrives.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-1", run_started_line(1, "run-1")),
-            1_020,
-        )
-        .expect("ingest run.started");
+    stream.ingest(
+        thread_event_frame("thr-1", run_started_line(1, "run-1")),
+        1_020,
+    );
 
     // 2. First text_append (NO isFinal wire field) + flush after 48ms coalescing window.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-1", "item-a1", 0, "Hello "),
-            1_030,
-        )
-        .expect("ingest chunk 1");
+    stream.ingest(text_append_wire("thr-1", "item-a1", 0, "Hello "), 1_030);
     handle.flush_coalesced(1_100).expect("flush chunk 1");
 
     // Active markdown MUST be live and unfinished while streaming.
@@ -149,29 +171,16 @@ fn run_started_text_append_item_completed_and_run_finished_clear_active_markdown
     assert!(!live_snap.finished, "must still be streaming before finish");
 
     // 3. Second text_append arrives inside 48ms OPT-7 coalescing window (NOT flushed manually yet).
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-1", "item-a1", 6, "world!"),
-            1_110,
-        )
-        .expect("ingest chunk 2");
+    stream.ingest(text_append_wire("thr-1", "item-a1", 6, "world!"), 1_110);
 
     // 4. item.completed (assistant_message) arrives at t=1_120 (within 48ms of chunk 2!).
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame(
-                "thr-1",
-                item_completed_line(2, "run-1", "item-a1", "assistant_message", "Hello world!"),
-            ),
-            1_120,
-        )
-        .expect("ingest item.completed");
+    stream.ingest(
+        thread_event_frame(
+            "thr-1",
+            item_completed_line(2, "run-1", "item-a1", "assistant_message", "Hello world!"),
+        ),
+        1_120,
+    );
 
     // active_markdown MUST be cleared immediately on assistant item.completed!
     assert!(
@@ -204,15 +213,10 @@ fn run_started_text_append_item_completed_and_run_finished_clear_active_markdown
     );
 
     // 5. run.finished arrives -> thread status transitions to Ready and shell card flushes!
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-1", run_finished_line(3, "run-1", "completed")),
-            1_130,
-        )
-        .expect("ingest run.finished");
+    stream.ingest(
+        thread_event_frame("thr-1", run_finished_line(3, "run-1", "completed")),
+        1_130,
+    );
 
     assert!(
         handle
@@ -284,37 +288,18 @@ fn run_finished_without_item_completed_flushes_and_clears_active_markdown() {
     let handle = make_test_handle(&dir);
     let env_id = "env-mac";
     let sock = "sock-1";
-    let epoch = attach(&handle, env_id, sock, 2_000);
-
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.into(),
-                thread_id: "thr-int".into(),
-            },
-            2_010,
-        )
-        .expect("focus");
+    let stream = Stream::open(&handle, env_id, sock, 2_000);
+    stream.focus("thr-int", 2_010);
     let _ = handle.drain_changes(0).expect("drain setup");
 
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-int", run_started_line(1, "run-int")),
-            2_020,
-        )
-        .expect("run.started");
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-int", "a-int", 0, "Partial answer before stop"),
-            2_030,
-        )
-        .expect("text_append");
+    stream.ingest(
+        thread_event_frame("thr-int", run_started_line(1, "run-int")),
+        2_020,
+    );
+    stream.ingest(
+        text_append_wire("thr-int", "a-int", 0, "Partial answer before stop"),
+        2_030,
+    );
     handle.flush_coalesced(2_100).expect("flush");
     let _ = handle.drain_changes(0).expect("drain partial");
 
@@ -327,15 +312,10 @@ fn run_finished_without_item_completed_flushes_and_clears_active_markdown() {
     );
 
     // Interrupted run ends with run.finished ONLY (no item.completed).
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-int", run_finished_line(2, "run-int", "interrupted")),
-            2_110,
-        )
-        .expect("run.finished");
+    stream.ingest(
+        thread_event_frame("thr-int", run_finished_line(2, "run-int", "interrupted")),
+        2_110,
+    );
 
     assert!(
         handle
@@ -365,62 +345,33 @@ fn non_assistant_item_completed_and_older_run_finished_do_not_clear_active_strea
     let handle = make_test_handle(&dir);
     let env_id = "env-mac";
     let sock = "sock-1";
-    let epoch = attach(&handle, env_id, sock, 3_000);
-
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.into(),
-                thread_id: "thr-guard".into(),
-            },
-            3_010,
-        )
-        .expect("focus");
+    let stream = Stream::open(&handle, env_id, sock, 3_000);
+    stream.focus("thr-guard", 3_010);
     let _ = handle.drain_changes(0).expect("drain");
 
     // Start run-1, then run-2 supersedes it.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-guard", run_started_line(1, "run-1")),
-            3_020,
-        )
-        .expect("run-1 start");
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-guard", run_started_line(2, "run-2")),
-            3_030,
-        )
-        .expect("run-2 start");
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-guard", "item-a2", 0, "Streaming run 2"),
-            3_040,
-        )
-        .expect("chunk");
+    stream.ingest(
+        thread_event_frame("thr-guard", run_started_line(1, "run-1")),
+        3_020,
+    );
+    stream.ingest(
+        thread_event_frame("thr-guard", run_started_line(2, "run-2")),
+        3_030,
+    );
+    stream.ingest(
+        text_append_wire("thr-guard", "item-a2", 0, "Streaming run 2"),
+        3_040,
+    );
     handle.flush_coalesced(3_100).expect("flush");
 
     // Non-assistant item.completed (different item_id) must NOT kill assistant stream.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame(
-                "thr-guard",
-                item_completed_line(3, "run-2", "cmd-1", "command_execution", "ok"),
-            ),
-            3_110,
-        )
-        .expect("cmd completed");
+    stream.ingest(
+        thread_event_frame(
+            "thr-guard",
+            item_completed_line(3, "run-2", "cmd-1", "command_execution", "ok"),
+        ),
+        3_110,
+    );
     assert!(
         handle
             .active_markdown_snapshot()
@@ -430,15 +381,10 @@ fn non_assistant_item_completed_and_older_run_finished_do_not_clear_active_strea
     );
 
     // Late run.finished from older run-1 must NOT kill run-2!
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-guard", run_finished_line(4, "run-1", "completed")),
-            3_120,
-        )
-        .expect("late run-1 finished");
+    stream.ingest(
+        thread_event_frame("thr-guard", run_finished_line(4, "run-1", "completed")),
+        3_120,
+    );
     assert!(
         handle
             .active_markdown_snapshot()
@@ -448,15 +394,10 @@ fn non_assistant_item_completed_and_older_run_finished_do_not_clear_active_strea
     );
 
     // Current run-2 finishes -> MUST clear.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-guard", run_finished_line(5, "run-2", "completed")),
-            3_130,
-        )
-        .expect("run-2 finished");
+    stream.ingest(
+        thread_event_frame("thr-guard", run_finished_line(5, "run-2", "completed")),
+        3_130,
+    );
     assert!(
         handle
             .active_markdown_snapshot()
@@ -595,17 +536,8 @@ fn thread_reset_thread_status_socket_close_and_replace_clean_streaming_state() {
     let handle = make_test_handle(&dir);
     let env_id = "env-edge";
     let sock = "sock-edge";
-    let epoch = attach(&handle, env_id, sock, 6_000);
-
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.into(),
-                thread_id: "thr-edge".into(),
-            },
-            6_010,
-        )
-        .expect("focus");
+    let stream = Stream::open(&handle, env_id, sock, 6_000);
+    stream.focus("thr-edge", 6_010);
 
     // 1. Non-assistant streamKind (`command_output`) must not pollute active_markdown, while
     //    assistant `replace: true` replaces active_markdown text cleanly.
@@ -619,9 +551,7 @@ fn thread_reset_thread_status_socket_close_and_replace_clean_streaming_state() {
         "text": "$ cargo test\n"
     })
     .to_string();
-    handle
-        .ingest_raw_frame(env_id.into(), sock.into(), epoch, cmd_chunk, 6_020)
-        .expect("cmd chunk");
+    stream.ingest(cmd_chunk, 6_020);
     handle.flush_coalesced(6_100).expect("flush cmd");
     assert!(
         handle
@@ -632,15 +562,7 @@ fn thread_reset_thread_status_socket_close_and_replace_clean_streaming_state() {
     );
 
     // Stream assistant text, then supersede with replace: true.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-edge", "a1", 0, "Old prefix"),
-            6_110,
-        )
-        .expect("assistant chunk");
+    stream.ingest(text_append_wire("thr-edge", "a1", 0, "Old prefix"), 6_110);
     handle.flush_coalesced(6_200).expect("flush assistant");
     let replace_frame = json!({
         "type": "text_append",
@@ -652,9 +574,7 @@ fn thread_reset_thread_status_socket_close_and_replace_clean_streaming_state() {
         "replace": true
     })
     .to_string();
-    handle
-        .ingest_raw_frame(env_id.into(), sock.into(), epoch, replace_frame, 6_210)
-        .expect("replace chunk");
+    stream.ingest(replace_frame, 6_210);
     let rep_snap = handle
         .active_markdown_snapshot()
         .expect("snap after replace")
@@ -670,9 +590,7 @@ fn thread_reset_thread_status_socket_close_and_replace_clean_streaming_state() {
         "epoch": "ep-2"
     })
     .to_string();
-    handle
-        .ingest_raw_frame(env_id.into(), sock.into(), epoch, reset, 6_220)
-        .expect("thread_reset");
+    stream.ingest(reset, 6_220);
     assert!(
         handle
             .active_markdown_snapshot()
@@ -682,15 +600,10 @@ fn thread_reset_thread_status_socket_close_and_replace_clean_streaming_state() {
     );
 
     // 3. thread_status with isRunning: false clears active_markdown.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-edge", "a2", 0, "Before status stop"),
-            6_230,
-        )
-        .expect("chunk a2");
+    stream.ingest(
+        text_append_wire("thr-edge", "a2", 0, "Before status stop"),
+        6_230,
+    );
     handle.flush_coalesced(6_300).expect("flush a2");
     assert!(
         handle
@@ -705,9 +618,7 @@ fn thread_reset_thread_status_socket_close_and_replace_clean_streaming_state() {
         "needsYou": false
     })
     .to_string();
-    handle
-        .ingest_raw_frame(env_id.into(), sock.into(), epoch, status_done, 6_310)
-        .expect("thread_status stop");
+    stream.ingest(status_done, 6_310);
     assert!(
         handle
             .active_markdown_snapshot()
@@ -717,15 +628,10 @@ fn thread_reset_thread_status_socket_close_and_replace_clean_streaming_state() {
     );
 
     // 4. Active socket close clears active_markdown for that environment.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-edge", "a3", 0, "Before disconnect"),
-            6_320,
-        )
-        .expect("chunk a3");
+    stream.ingest(
+        text_append_wire("thr-edge", "a3", 0, "Before disconnect"),
+        6_320,
+    );
     handle.flush_coalesced(6_400).expect("flush a3");
     assert!(
         handle
@@ -737,7 +643,7 @@ fn thread_reset_thread_status_socket_close_and_replace_clean_streaming_state() {
         .on_socket_closed(
             env_id.into(),
             sock.into(),
-            epoch,
+            stream.epoch,
             Some(1006),
             "network lost".into(),
             6_410,
@@ -785,29 +691,12 @@ fn replace_true_preserves_other_buffered_item_and_handles_empty_replace() {
     let handle = make_test_handle(&dir);
     let env_id = "env-rep";
     let sock = "sock-rep";
-    let epoch = attach(&handle, env_id, sock, 7_000);
-
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.into(),
-                thread_id: "thr-rep".into(),
-            },
-            7_010,
-        )
-        .expect("focus");
+    let stream = Stream::open(&handle, env_id, sock, 7_000);
+    stream.focus("thr-rep", 7_010);
     let _ = handle.drain_changes(0).expect("drain");
 
     // Buffer item-a1 (assistant) inside the 48ms OPT-7 coalescing window.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-rep", "item-a1", 0, "Keep me"),
-            7_020,
-        )
-        .expect("chunk a1");
+    stream.ingest(text_append_wire("thr-rep", "item-a1", 0, "Keep me"), 7_020);
 
     // Different item (cmd-1) arrives with replace: true -> MUST flush item-a1 first, NOT drop it!
     let cmd_replace = json!({
@@ -821,9 +710,7 @@ fn replace_true_preserves_other_buffered_item_and_handles_empty_replace() {
         "replace": true
     })
     .to_string();
-    handle
-        .ingest_raw_frame(env_id.into(), sock.into(), epoch, cmd_replace, 7_025)
-        .expect("cmd replace");
+    stream.ingest(cmd_replace, 7_025);
 
     let batch = handle.drain_changes(0).expect("drain");
     let deltas: Vec<_> = batch
@@ -856,9 +743,7 @@ fn replace_true_preserves_other_buffered_item_and_handles_empty_replace() {
         "replace": true
     })
     .to_string();
-    handle
-        .ingest_raw_frame(env_id.into(), sock.into(), epoch, empty_replace, 7_030)
-        .expect("empty replace");
+    stream.ingest(empty_replace, 7_030);
 
     let snap = handle
         .active_markdown_snapshot()
@@ -876,38 +761,19 @@ fn finish_run_with_buffered_command_output_also_finalizes_active_assistant_slot(
     let handle = make_test_handle(&dir);
     let env_id = "env-mix";
     let sock = "sock-mix";
-    let epoch = attach(&handle, env_id, sock, 8_000);
-
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.into(),
-                thread_id: "thr-mix".into(),
-            },
-            8_010,
-        )
-        .expect("focus");
+    let stream = Stream::open(&handle, env_id, sock, 8_000);
+    stream.focus("thr-mix", 8_010);
     let _ = handle.drain_changes(0).expect("drain");
 
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-mix", run_started_line(1, "run-mix")),
-            8_020,
-        )
-        .expect("run.started");
+    stream.ingest(
+        thread_event_frame("thr-mix", run_started_line(1, "run-mix")),
+        8_020,
+    );
     // Stream assistant text and flush it into active_markdown.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-mix", "item-a1", 0, "Working on it..."),
-            8_030,
-        )
-        .expect("assistant chunk");
+    stream.ingest(
+        text_append_wire("thr-mix", "item-a1", 0, "Working on it..."),
+        8_030,
+    );
     handle.flush_coalesced(8_100).expect("flush assistant");
     let _ = handle.drain_changes(0).expect("drain assistant");
 
@@ -922,20 +788,13 @@ fn finish_run_with_buffered_command_output_also_finalizes_active_assistant_slot(
         "text": "$ echo ok\n"
     })
     .to_string();
-    handle
-        .ingest_raw_frame(env_id.into(), sock.into(), epoch, cmd_chunk, 8_110)
-        .expect("cmd chunk");
+    stream.ingest(cmd_chunk, 8_110);
 
     // run.finished arrives while cmd-1 is buffered AND item-a1 is unfinished in active_markdown.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-mix", run_finished_line(2, "run-mix", "completed")),
-            8_120,
-        )
-        .expect("run.finished");
+    stream.ingest(
+        thread_event_frame("thr-mix", run_finished_line(2, "run-mix", "completed")),
+        8_120,
+    );
 
     assert!(
         handle.active_markdown_snapshot().expect("snap").is_none(),
@@ -971,35 +830,16 @@ fn metadata_only_thread_status_and_reconnect_after_socket_close_behave_cleanly()
     let handle = make_test_handle(&dir);
     let env_id = "env-rec";
     let sock1 = "sock-rec-1";
-    let epoch1 = attach(&handle, env_id, sock1, 9_000);
-
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.into(),
-                thread_id: "thr-rec".into(),
-            },
-            9_010,
-        )
-        .expect("focus");
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock1.into(),
-            epoch1,
-            thread_event_frame("thr-rec", run_started_line(5, "run-old")),
-            9_020,
-        )
-        .expect("run.started");
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock1.into(),
-            epoch1,
-            text_append_wire("thr-rec", "a-old", 0, "Still streaming"),
-            9_030,
-        )
-        .expect("chunk");
+    let stream = Stream::open(&handle, env_id, sock1, 9_000);
+    stream.focus("thr-rec", 9_010);
+    stream.ingest(
+        thread_event_frame("thr-rec", run_started_line(5, "run-old")),
+        9_020,
+    );
+    stream.ingest(
+        text_append_wire("thr-rec", "a-old", 0, "Still streaming"),
+        9_030,
+    );
     handle.flush_coalesced(9_100).expect("flush");
 
     // Metadata-only activity_upsert without isRunning must NOT kill active_markdown!
@@ -1009,9 +849,7 @@ fn metadata_only_thread_status_and_reconnect_after_socket_close_behave_cleanly()
         "title": "Updated Title"
     })
     .to_string();
-    handle
-        .ingest_raw_frame(env_id.into(), sock1.into(), epoch1, title_only, 9_110)
-        .expect("title only");
+    stream.ingest(title_only, 9_110);
     assert!(
         handle
             .active_markdown_snapshot()
@@ -1025,7 +863,7 @@ fn metadata_only_thread_status_and_reconnect_after_socket_close_behave_cleanly()
         .on_socket_closed(
             env_id.into(),
             sock1.into(),
-            epoch1,
+            stream.epoch,
             Some(1006),
             "dropped".into(),
             9_120,
@@ -1035,25 +873,15 @@ fn metadata_only_thread_status_and_reconnect_after_socket_close_behave_cleanly()
 
     // Reconnect on new socket with fresh run starting at seq 1 -> must NOT be rejected by old seq 5!
     let sock2 = "sock-rec-2";
-    let epoch2 = attach(&handle, env_id, sock2, 9_200);
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock2.into(),
-            epoch2,
-            thread_event_frame("thr-rec", run_started_line(1, "run-new")),
-            9_210,
-        )
-        .expect("new run.started");
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock2.into(),
-            epoch2,
-            text_append_wire("thr-rec", "a-new", 0, "Fresh after reconnect"),
-            9_220,
-        )
-        .expect("new chunk");
+    let reconnected = Stream::open(&handle, env_id, sock2, 9_200);
+    reconnected.ingest(
+        thread_event_frame("thr-rec", run_started_line(1, "run-new")),
+        9_210,
+    );
+    reconnected.ingest(
+        text_append_wire("thr-rec", "a-new", 0, "Fresh after reconnect"),
+        9_220,
+    );
     handle.flush_coalesced(9_300).expect("flush new");
     assert!(
         handle
@@ -1061,15 +889,10 @@ fn metadata_only_thread_status_and_reconnect_after_socket_close_behave_cleanly()
             .expect("snap new")
             .is_some_and(|s| !s.finished)
     );
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock2.into(),
-            epoch2,
-            thread_event_frame("thr-rec", run_finished_line(2, "run-new", "completed")),
-            9_310,
-        )
-        .expect("new run.finished");
+    reconnected.ingest(
+        thread_event_frame("thr-rec", run_finished_line(2, "run-new", "completed")),
+        9_310,
+    );
     assert!(
         handle
             .active_markdown_snapshot()
@@ -1086,17 +909,9 @@ fn concurrent_flush_coalesced_and_run_finished_never_resurrect_active_markdown()
     let handle = make_test_handle(&dir);
     let env_id = "env-race";
     let sock = "sock-race";
-    let epoch = attach(&handle, env_id, sock, 10_000);
-
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.into(),
-                thread_id: "thr-race".into(),
-            },
-            10_010,
-        )
-        .expect("focus");
+    let stream = Stream::open(&handle, env_id, sock, 10_000);
+    stream.focus("thr-race", 10_010);
+    let epoch = stream.epoch;
 
     for round in 0..40u64 {
         let base_t = 20_000 + round * 1_000;
@@ -1105,24 +920,14 @@ fn concurrent_flush_coalesced_and_run_finished_never_resurrect_active_markdown()
         let seq_start = round * 2 + 1;
         let seq_fin = round * 2 + 2;
 
-        handle
-            .ingest_raw_frame(
-                env_id.into(),
-                sock.into(),
-                epoch,
-                thread_event_frame("thr-race", run_started_line(seq_start, &run_id)),
-                base_t,
-            )
-            .expect("run.started");
-        handle
-            .ingest_raw_frame(
-                env_id.into(),
-                sock.into(),
-                epoch,
-                text_append_wire("thr-race", &item_id, 0, "Racing tokens"),
-                base_t + 5,
-            )
-            .expect("text_append");
+        stream.ingest(
+            thread_event_frame("thr-race", run_started_line(seq_start, &run_id)),
+            base_t,
+        );
+        stream.ingest(
+            text_append_wire("thr-race", &item_id, 0, "Racing tokens"),
+            base_t + 5,
+        );
 
         let barrier = Arc::new(Barrier::new(2));
         let h_flush = Arc::clone(&handle);
@@ -1161,41 +966,22 @@ fn item_scoped_finish_item_preserves_sibling_buffered_and_live_streams() {
     let handle = make_test_handle(&dir);
     let env_id = "env-item-scope";
     let sock = "sock-item-scope";
-    let epoch = attach(&handle, env_id, sock, 30_000);
-
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.into(),
-                thread_id: "thr-scope".into(),
-            },
-            30_010,
-        )
-        .expect("focus");
+    let stream = Stream::open(&handle, env_id, sock, 30_000);
+    stream.focus("thr-scope", 30_010);
     let _ = handle.drain_changes(0).expect("drain");
 
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame("thr-scope", run_started_line(1, "run-scope")),
-            30_020,
-        )
-        .expect("run.started");
+    stream.ingest(
+        thread_event_frame("thr-scope", run_started_line(1, "run-scope")),
+        30_020,
+    );
 
     // Case A: Assistant item-a1 is live in active_markdown while cmd-1 (command_output) is
     // buffered in OPT-7. Assistant item.completed for item-a1 must clear active_markdown WITHOUT
     // dropping buffered cmd-1 or leaking cmd-1 into active_markdown!
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-scope", "item-a1", 0, "Assistant part"),
-            30_030,
-        )
-        .expect("chunk a1");
+    stream.ingest(
+        text_append_wire("thr-scope", "item-a1", 0, "Assistant part"),
+        30_030,
+    );
     handle.flush_coalesced(30_100).expect("flush a1");
     let _ = handle.drain_changes(0).expect("drain a1");
 
@@ -1209,28 +995,21 @@ fn item_scoped_finish_item_preserves_sibling_buffered_and_live_streams() {
         "text": "$ cargo test\n"
     })
     .to_string();
-    handle
-        .ingest_raw_frame(env_id.into(), sock.into(), epoch, cmd1_chunk, 30_110)
-        .expect("cmd1 chunk");
+    stream.ingest(cmd1_chunk, 30_110);
 
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame(
-                "thr-scope",
-                item_completed_line(
-                    2,
-                    "run-scope",
-                    "item-a1",
-                    "assistant_message",
-                    "Assistant part",
-                ),
+    stream.ingest(
+        thread_event_frame(
+            "thr-scope",
+            item_completed_line(
+                2,
+                "run-scope",
+                "item-a1",
+                "assistant_message",
+                "Assistant part",
             ),
-            30_120,
-        )
-        .expect("a1 completed");
+        ),
+        30_120,
+    );
     assert!(
         handle.active_markdown_snapshot().expect("snap").is_none(),
         "assistant item.completed must clear active_markdown"
@@ -1259,15 +1038,10 @@ fn item_scoped_finish_item_preserves_sibling_buffered_and_live_streams() {
     // Case B: Assistant item-a2 streams "Part 1 " into active_markdown, then cmd-2 buffers and
     // completes (command_execution). Next chunk "Part 2" for item-a2 MUST append to "Part 1 "
     // instead of wiping active_markdown!
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-scope", "item-a2", 0, "Part 1 "),
-            30_210,
-        )
-        .expect("a2 part 1");
+    stream.ingest(
+        text_append_wire("thr-scope", "item-a2", 0, "Part 1 "),
+        30_210,
+    );
     handle.flush_coalesced(30_300).expect("flush a2 part 1");
     let _ = handle.drain_changes(0).expect("drain");
 
@@ -1281,32 +1055,20 @@ fn item_scoped_finish_item_preserves_sibling_buffered_and_live_streams() {
         "text": "cmd2 out"
     })
     .to_string();
-    handle
-        .ingest_raw_frame(env_id.into(), sock.into(), epoch, cmd2_chunk, 30_310)
-        .expect("cmd2 chunk");
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            thread_event_frame(
-                "thr-scope",
-                item_completed_line(3, "run-scope", "cmd-2", "command_execution", "cmd2 out"),
-            ),
-            30_315,
-        )
-        .expect("cmd2 completed");
+    stream.ingest(cmd2_chunk, 30_310);
+    stream.ingest(
+        thread_event_frame(
+            "thr-scope",
+            item_completed_line(3, "run-scope", "cmd-2", "command_execution", "cmd2 out"),
+        ),
+        30_315,
+    );
 
     // Append Part 2 to item-a2 and flush.
-    handle
-        .ingest_raw_frame(
-            env_id.into(),
-            sock.into(),
-            epoch,
-            text_append_wire("thr-scope", "item-a2", 7, "Part 2"),
-            30_320,
-        )
-        .expect("a2 part 2");
+    stream.ingest(
+        text_append_wire("thr-scope", "item-a2", 7, "Part 2"),
+        30_320,
+    );
     handle.flush_coalesced(30_400).expect("flush a2 part 2");
 
     let snap = handle
@@ -1328,17 +1090,9 @@ fn concurrent_flush_coalesced_and_item_completed_never_reorder_stale_delta_after
     let handle = make_test_handle(&dir);
     let env_id = "env-item-race";
     let sock = "sock-item-race";
-    let epoch = attach(&handle, env_id, sock, 40_000);
-
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.into(),
-                thread_id: "thr-item-race".into(),
-            },
-            40_010,
-        )
-        .expect("focus");
+    let stream = Stream::open(&handle, env_id, sock, 40_000);
+    stream.focus("thr-item-race", 40_010);
+    let epoch = stream.epoch;
 
     for round in 0..40u64 {
         let base_t = 50_000 + round * 1_000;
@@ -1347,41 +1101,26 @@ fn concurrent_flush_coalesced_and_item_completed_never_reorder_stale_delta_after
         let seq_start = round * 3 + 1;
         let seq_item = round * 3 + 2;
 
-        handle
-            .ingest_raw_frame(
-                env_id.into(),
-                sock.into(),
-                epoch,
-                thread_event_frame("thr-item-race", run_started_line(seq_start, &run_id)),
-                base_t,
-            )
-            .expect("run.started");
-        handle
-            .ingest_raw_frame(
-                env_id.into(),
-                sock.into(),
-                epoch,
-                text_append_wire("thr-item-race", &item_id, 0, "# Heading\n\n"),
-                base_t + 5,
-            )
-            .expect("text_append chunk 1");
+        stream.ingest(
+            thread_event_frame("thr-item-race", run_started_line(seq_start, &run_id)),
+            base_t,
+        );
+        stream.ingest(
+            text_append_wire("thr-item-race", &item_id, 0, "# Heading\n\n"),
+            base_t + 5,
+        );
         handle
             .flush_coalesced(base_t + 60)
             .expect("flush chunk 1 into active_markdown");
-        handle
-            .ingest_raw_frame(
-                env_id.into(),
-                sock.into(),
-                epoch,
-                text_append_wire(
-                    "thr-item-race",
-                    &item_id,
-                    11,
-                    "Paragraph with **markdown** and `code` tokens",
-                ),
-                base_t + 65,
-            )
-            .expect("text_append chunk 2");
+        stream.ingest(
+            text_append_wire(
+                "thr-item-race",
+                &item_id,
+                11,
+                "Paragraph with **markdown** and `code` tokens",
+            ),
+            base_t + 65,
+        );
         let _ = handle.drain_changes(0).expect("drain pre-race");
 
         let barrier = Arc::new(Barrier::new(2));

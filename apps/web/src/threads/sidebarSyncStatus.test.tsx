@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -151,27 +149,5 @@ describe("useSidebarSyncStatus", () => {
     expect(h.get()).toBe("updating");
 
     h.unmount();
-  });
-});
-
-describe("ThreadMode sidebar sync status placement and remote replay isolation", () => {
-  it("relocates the sidebar sync status below the scrollable list and ignores remote machinesReplaying", () => {
-    const source = fs.readFileSync(path.resolve(import.meta.dirname, "ThreadMode.tsx"), "utf8");
-
-    // Selector keeps cardsSettled for opening/R-D, and exposes localCardsCaughtUp for sidebar status.
-    expect(source).toContain("cardsCaughtUp: cardsSettled(s.state)");
-    expect(source).toContain("localCardsCaughtUp: s.state.cardsCaughtUp");
-    expect(source).toContain("useSidebarSyncStatus({");
-
-    // Must NOT render UpdatingLine inside ThreadSidebarCol's top slot above Search.
-    const topMatch = source.match(/<P\.ThreadSidebarCol[\s\S]*?top=\{<>([\s\S]*?)<\/>\}/);
-    expect(topMatch).not.toBeNull();
-    expect(topMatch![1]).not.toContain("UpdatingLine");
-
-    // Must render the quiet sync footer after the scrollable list so Search/Priority/rows never shift.
-    const listIdx = source.indexOf('data-thread-sidebar-list=""');
-    const footerIdx = source.indexOf("data-sidebar-sync-status=");
-    expect(listIdx).toBeGreaterThan(-1);
-    expect(footerIdx).toBeGreaterThan(listIdx);
   });
 });

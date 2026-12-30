@@ -1,4 +1,3 @@
-// Surgical IPC handlers and event forwarders for browser element picker & page annotation (S2-15).
 import * as Channels from "./channels.ts";
 import type { PreviewManager } from "./Manager.ts";
 import type {

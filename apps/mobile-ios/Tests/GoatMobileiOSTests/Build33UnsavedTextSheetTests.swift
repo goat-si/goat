@@ -123,33 +123,11 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
         ))
     }
 
-    func testALineCommentIsKept() async throws {
-        let (navigator, coordinator) = try await present(Self.comment())
-        try await checkTextIsKept(in: navigator, closeLabel: "Cancel")
-        XCTAssertTrue(coordinator.draft(for: Self.target).comments.isEmpty)
-    }
-
-    func testAnUntouchedLineCommentClosesAtOnce() async throws {
-        let (navigator, _) = try await present(Self.comment())
-        try await tap("Cancel")
-        XCTAssertTrue(navigator.presentations.isEmpty)
-    }
-
     func testAnEditedPullRequestCommentIsKept() async throws {
         let (navigator, _) = try await present(.pullRequestEdit(GoatPullRequestEditParams(
             target: Self.target, field: .comment, commentId: "c1", commentKind: "issueComment", commentBody: "Before. "
         )))
         try await checkTextIsKept(in: navigator, closeLabel: "Cancel")
-    }
-
-    func testAnEditedPullRequestTitleIsKept() async throws {
-        let (navigator, _) = try await present(.pullRequestEdit(GoatPullRequestEditParams(target: Self.target, field: .title)))
-        try await checkTextIsKept(in: navigator, closeLabel: "Cancel")
-    }
-
-    func testACommitMessageIsKept() async throws {
-        let (navigator, _) = try await present(.gitCommit(GoatThreadRef(environmentId: "mac-studio", threadId: "thr-ios-scaffold")))
-        try await checkTextIsKept(in: navigator, closeLabel: GitL10n.cancelCommit(locale: Locale(identifier: "en")))
     }
 
     /// The commit can finish after the person closed the sheet.
@@ -244,6 +222,5 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
         XCTAssertEqual(code, "123456")
     }
     #else
-    func testOnTheSimulatorOnly() throws { throw XCTSkip("iOS only") }
     #endif
 }

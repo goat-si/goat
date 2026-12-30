@@ -1,20 +1,8 @@
-//! Restricted fail-closed workflow parser: strict JSON and a small block YAML subset.
-//! Unsupported YAML constructs are refused rather than guessed.
+//! Accept strict JSON and a limited block YAML subset. Refuse unsupported syntax.
+use super::super::super::super::shared::uri::encode_component as encode;
 use super::super::super::transport::{RestReply, raw_failure};
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-
-fn encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
 fn valid_branch(s: &str) -> bool {
     !s.is_empty()
         && s.encode_utf16().count() <= 255

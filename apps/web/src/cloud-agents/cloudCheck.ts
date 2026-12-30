@@ -10,7 +10,6 @@ import { hasLocalWork } from "./cloudHandoff.ts";
 import { loadCloudAccounts } from "./cloudOverviews.ts";
 import { cloudTargetKey, type CloudTarget } from "./cloudTargets.ts";
 
-/** The folder a start or a handoff is about. */
 export interface CloudCheckout {
   readonly cwd: string;
   readonly machine: MachineRef | null;
@@ -36,7 +35,6 @@ export interface CloudCheck {
   readonly gate: GateView | null;
   readonly visibility: CloudAgentRepoVisibility | null;
   readonly alternatives: ReadonlyArray<CloudAgentAlternative>;
-  /** The repository and branch a start would name. */
   readonly repo: CloudAgentRepoTarget | null;
   readonly status: GitStatusResult | null;
   readonly message: string | null;

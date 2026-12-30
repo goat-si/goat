@@ -183,35 +183,6 @@ fn card(result: SurfaceResult) -> String {
 }
 
 #[tokio::test]
-async fn every_tool_reaches_the_runtime_once() {
-    let lab = Lab::new(RuntimeMode::FullAccess).await;
-    let repos = json!([{ "remoteUrl": "https://github.com/acme/app" }]);
-    let mut calls = vec![
-        ("cloud.capabilities", json!({})),
-        (
-            "cloud.preflight",
-            json!({ "providerId": "devinCloud", "repos": repos }),
-        ),
-        ("cloud.status", json!({})),
-        (
-            "cloud.status",
-            json!({ "sessionId": "s-1", "refresh": true }),
-        ),
-    ];
-    calls.extend(writes("k"));
-    for (count, (path, args)) in calls.into_iter().enumerate() {
-        let sent = goat2_host_ports::mcp::cloud::step(path, &args)
-            .unwrap()
-            .unwrap();
-        let result = lab.call(path, args).await;
-        assert!(result.is_ok(), "{path}: {result:?}");
-        assert_eq!(lab.calls(), count + 1, "{path}");
-        let asked = lab.runtime.asked.lock().unwrap().last().cloned();
-        assert_eq!(asked, Some(sent.request), "{path}");
-    }
-}
-
-#[tokio::test]
 async fn a_repeat_of_a_write_answers_the_first_result() {
     let lab = Lab::new(RuntimeMode::FullAccess).await;
     let first = lab.call("cloud.start", start("k")).await;

@@ -1,12 +1,7 @@
-//! The app a Linux bind names for a window whose driver row names no program (#5789).
-//!
-//! The pinned Linux driver lists processes without a bundle id or executable (`goat-cu` AppInfo has no
-//! executable field), and its capability manifest admits a Linux app only as an `executable` path (the rule
-//! `desktop_apps/xdg.rs` follows for the @ picker). A bound window's app is therefore the program its process runs,
-//! `/proc/<pid>/exe`; a `pid N` or name placeholder in the manifest is refused on every read. The identity fails
-//! closed: this host and the processes above it (the GOAT desktop that started it) are excluded, a protected program
-//! is excluded by any name the driver reports for it, a process the window list did not pin to one start is
-//! refused, and a program GOAT cannot read is refused.
+//! Linux AppInfo lacks executable identity. The manifest requires the bound process's
+//! `/proc/<pid>/exe` path, as in desktop_apps/xdg.rs. Refuse unreadable paths and unpinned
+//! process starts. Exclude the host and its ancestors and check every reported alias for
+//! protected programs.
 
 use std::path::Path;
 

@@ -62,10 +62,8 @@ interface PdfLoadState {
 }
 
 export function usePdfDocument(url: string): PdfDocumentState {
-  // A generation distinguishes separate visits to the same URL. Without it,
-  // A -> B -> A can briefly revive A's old proxy after B's cleanup destroyed
-  // it. Adjusting keyed state during render makes the new visit loading before
-  // children can observe the stale resource.
+  // Give each visit a generation so A → B → A cannot expose A's destroyed proxy.
+  // Reset during render before children can read stale state.
   const [storedLoad, setStoredLoad] = useState<PdfLoadState>(() => ({
     url,
     generation: 0,
@@ -110,9 +108,7 @@ function destroySessionDocument(session: PdfLoadSession): void {
   }
 }
 
-// Module-level so the try/catch stays outside the compiled hook body — React
-// Compiler does not yet support try/catch and would otherwise skip optimizing
-// the whole hook.
+// Keep try/catch outside the hook so React Compiler can optimize it.
 async function loadPdfIntoState(
   url: string,
   session: PdfLoadSession,

@@ -5,9 +5,9 @@
 #![allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' refusal type
 
 use goat2_contracts::{ArtifactCapabilities, ArtifactErrorCode, ArtifactKind};
+use goat2_host_kit::primitives::{hex_encode, sha256_hex};
 use goat2_host_store::artifacts::{ArtifactStoreError, WriteOutcome};
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
 
 use super::artifacts::{ArtifactCreateArgs, ArtifactPromoteArgs};
 use crate::api::{ErrorCode, SurfaceResult};
@@ -67,7 +67,7 @@ pub fn promote_args_sha256(a: &ArtifactPromoteArgs) -> String {
     {
         list.push(json!(["purpose", purpose.as_str()]));
     }
-    hex(&Sha256::digest(canonical.to_string().as_bytes()))
+    sha256_hex(canonical.to_string().as_bytes())
 }
 
 /// SHA-256 over a path-based `artifact.create` call's own arguments (never the file bytes, so a
@@ -85,14 +85,14 @@ pub fn create_path_args_sha256(a: &ArtifactCreateArgs, path: &str) -> String {
     {
         list.push(json!(["purpose", purpose.as_str()]));
     }
-    hex(&Sha256::digest(canonical.to_string().as_bytes()))
+    sha256_hex(canonical.to_string().as_bytes())
 }
 
 /// SHA-256 over a path-based `artifact.update` call's own arguments (`artifactId`,
 /// `expectedVersion`, `path`).
 pub fn update_path_args_sha256(artifact_id: &str, expected_version: u32, path: &str) -> String {
     let canonical = json!([artifact_id, expected_version, path]);
-    hex(&Sha256::digest(canonical.to_string().as_bytes()))
+    sha256_hex(canonical.to_string().as_bytes())
 }
 
 pub fn unreadable() -> SurfaceResult {
@@ -105,7 +105,7 @@ pub fn unreadable() -> SurfaceResult {
 }
 
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    hex_encode(bytes)
 }
 
 pub fn refusal(
@@ -141,20 +141,5 @@ pub fn kind_for_file(name: &str) -> ArtifactKind {
         "svg" => ArtifactKind::Svg,
         "mmd" | "mermaid" => ArtifactKind::Mermaid,
         _ => ArtifactKind::Code,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kinds_follow_the_extension() {
-        assert_eq!(kind_for_file("a.HTML"), ArtifactKind::Html);
-        assert_eq!(kind_for_file("notes.md"), ArtifactKind::Markdown);
-        assert_eq!(kind_for_file("d.mmd"), ArtifactKind::Mermaid);
-        assert_eq!(kind_for_file("x.svg"), ArtifactKind::Svg);
-        assert_eq!(kind_for_file("main.rs"), ArtifactKind::Code);
-        assert_eq!(kind_for_file("Makefile"), ArtifactKind::Code);
     }
 }

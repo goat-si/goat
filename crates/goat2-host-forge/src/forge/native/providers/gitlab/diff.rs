@@ -1,4 +1,5 @@
 //! GitLab diff pages (v1 `GitLabPullRequestCli.ts` `diffPage` and `getMergeRequestDiff`).
+use super::super::shared::patch_paths::quote_git_patch_path as quote;
 use super::{Call, DiffParams, api::GlError, reads};
 use crate::forge::ForgeError;
 use serde_json::Value;
@@ -212,56 +213,6 @@ fn file_patch(entry: &Value) -> Option<(String, (String, String), bool)> {
         (old.to_owned(), new.to_owned())
     };
     Some((patch, pair, hunks.is_empty() && (large || collapsed)))
-}
-fn quote(path: &str) -> String {
-    let mut out = String::new();
-    let mut quoted = false;
-    for ch in path.chars() {
-        match ch {
-            '"' => {
-                out.push_str("\\\"");
-                quoted = true;
-            }
-            '\\' => {
-                out.push_str("\\\\");
-                quoted = true;
-            }
-            '\u{7}' => {
-                out.push_str("\\a");
-                quoted = true;
-            }
-            '\u{8}' => {
-                out.push_str("\\b");
-                quoted = true;
-            }
-            '\t' => {
-                out.push_str("\\t");
-                quoted = true;
-            }
-            '\n' => {
-                out.push_str("\\n");
-                quoted = true;
-            }
-            '\u{b}' => {
-                out.push_str("\\v");
-                quoted = true;
-            }
-            '\u{c}' => {
-                out.push_str("\\f");
-                quoted = true;
-            }
-            '\r' => {
-                out.push_str("\\r");
-                quoted = true;
-            }
-            c if c < ' ' || c == '\u{7f}' => {
-                out.push_str(&format!("\\{:03o}", c as u32));
-                quoted = true;
-            }
-            c => out.push(c),
-        }
-    }
-    if quoted { format!("\"{out}\"") } else { out }
 }
 
 #[cfg(test)]

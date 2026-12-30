@@ -41,10 +41,7 @@ function builtInRows(t: ReturnType<typeof useWebT>): ReadonlyArray<readonly [str
   ];
 }
 
-/**
- * Lists the Files panel and file view shortcuts with their current keys, so a rebind
- * in Settings shows up here. Built-in tree keys are listed but are not rebindable.
- */
+/** Show current bindings alongside the tree's fixed shortcuts. */
 export function FileShortcutsHelp() {
   const t = useWebT();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);

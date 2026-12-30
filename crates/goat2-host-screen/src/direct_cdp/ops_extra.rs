@@ -3,6 +3,7 @@
 use super::dynamic_secrets::DynamicSecrets;
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::redact::{lower_limits, redact_url};
+use super::scripts::CLEAR_SESSION_FN;
 use super::tab::{
     PendingDialog, TabEntry, TabHandle, redact_dialog_location_field, sanitize_dialog_location,
 };
@@ -18,7 +19,6 @@ const STORAGE_KINDS: [&str; 6] = [
     "cache_storage",
     "service_workers",
 ];
-const CLEAR_SESSION: &str = include_str!("js/clear_session_storage.js");
 
 /// Whether storage on this page's origin stays untouched: an identity-provider sign-in or payment
 /// host, or a parent domain of one (the rule set routes use). Clearing it would sign the person out.
@@ -100,7 +100,7 @@ async fn clear_storage(handle: &TabHandle, request: &Map<String, Value>) -> Valu
         return lost_channel();
     }
     if kinds.contains(&"session_storage") {
-        match handle.call_world(CLEAR_SESSION, &[json!(origin)]).await {
+        match handle.call_world(CLEAR_SESSION_FN, &[json!(origin)]).await {
             Ok(Value::Bool(true)) => {}
             _ => return lost_channel(),
         }
@@ -142,6 +142,18 @@ fn dialog_response_value(
     // Preserve backward-compatible `sent: true` expected by `screen/tabs.rs` when `value` is non-null.
     val.insert("sent".into(), json!(true));
     Some(Value::Object(val))
+}
+
+/// Waits until the tab shows a dialog.
+async fn next_dialog(handle: &TabHandle) {
+    while let Some(changed) = handle.with_tab(|tab| tab.changed.clone()) {
+        let mut notified = std::pin::pin!(changed.notified());
+        notified.as_mut().enable();
+        if handle.with_tab(|tab| tab.dialog.is_some()) != Some(false) {
+            return;
+        }
+        notified.await;
+    }
 }
 
 async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
@@ -193,7 +205,11 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         .flatten();
     let same_origin = pending.origin.is_some() && pending.origin == main_origin;
     let known = if pending.origin.is_some() || pending.url.is_some() {
-        super::ops::known_secrets(handle).await
+        // A page that asks its next question stands still and cannot be read: the location is left out then.
+        tokio::select! {
+            known = super::ops::known_secrets(handle) => known,
+            () = next_dialog(handle) => None,
+        }
     } else {
         None
     };

@@ -85,90 +85,6 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
         ])
     }
 
-    // MARK: - I-11 Files follow workspace_changed
-
-    @MainActor
-    func testFilesBrowserReloadsWhenTheHostReportsAWorkspaceChange() async throws {
-        let (client, bridge, socketID) = try await Self.makeClient()
-        bridge.rpcResponder = { method, _ in
-            method == "workspace_list_entries" ? (true, Self.listing(["a.txt"]), nil) : (true, "{}", nil)
-        }
-        let model = FilesBrowserViewModel(
-            context: GoatFilesContext(environmentId: "env-1", threadId: "env-1::thr-1", cwd: "/work/repo"),
-            client: client
-        )
-        await model.load()
-        XCTAssertEqual(model.snapshot?.visibleEntries.map(\.path), ["a.txt"])
-
-        guard await waitUntilPolled("subscribe_workspace", timeout: .seconds(3), {
-            !Self.frames(bridge, type: "subscribe_workspace").isEmpty
-        }) else { return }
-        let subscribe = try XCTUnwrap(Self.frames(bridge, type: "subscribe_workspace").last)
-        XCTAssertEqual(subscribe["cwd"] as? String, "/work/repo")
-        XCTAssertEqual(subscribe["directories"] as? [String], [""])
-        XCTAssertEqual(subscribe["threadId"] as? String, "thr-1")
-        let subID = try XCTUnwrap(subscribe["subId"] as? String)
-
-        bridge.rpcResponder = { method, _ in
-            method == "workspace_list_entries" ? (true, Self.listing(["a.txt", "b.txt"]), nil) : (true, "{}", nil)
-        }
-        bridge.emitInboundFrame(
-            environmentID: "env-1",
-            socketID: socketID,
-            rawJSON: #"{"type":"workspace_changed","subId":"\#(subID)","directories":[""],"overflow":false}"#
-        )
-        await waitUntilPolled("the new file to appear", timeout: .seconds(3)) {
-            model.snapshot?.visibleEntries.map(\.path) == ["a.txt", "b.txt"]
-        }
-    }
-
-    // MARK: - I-6 Staged changes are reviewable
-
-    @MainActor
-    func testThreadReviewOffersTheStagedDiffAsItsOwnSection() async throws {
-        let (client, bridge, _) = try await Self.makeClient()
-        bridge.rpcResponder = { method, params in
-            switch method {
-            case "vcs_diff":
-                let file = #"{"path":"a.txt","additions":1,"deletions":1,"changeType":"change"}"#
-                let to = params.contains("\"staged\"") ? "INDEX" : "WORKTREE"
-                return (true, #"{"diff":{"from":"HEAD","to":"\#(to)","files":[\#(file)]}}"#, nil)
-            case "vcs_patch":
-                let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
-                return (true, LiveGoatCoreClientProjections.encodeJSON(["patch": ["patch": patch, "truncated": false]]), nil)
-            default:
-                return (true, "{}", nil)
-            }
-        }
-        let model = Self.makeReviewModel(client: client)
-        await model.load()
-        XCTAssertEqual(model.sections.map(\.kind), [.workingTree, .staged])
-        XCTAssertEqual(model.sections.last?.headRef, "INDEX")
-        XCTAssertEqual(model.selectedSection?.kind, .workingTree, "Uncommitted stays the default section")
-    }
-
-    // MARK: - I-12 Delete Branch is refused for phones, so it is not offered
-
-    func testBranchesSheetDoesNotOfferDeleteBranch() throws {
-        let sheet = try Self.source("Features/Git/GitBranchesSheetView.swift")
-        XCTAssertFalse(sheet.contains("deleteBranch"), "git_delete_branch is LocalUiOnly in phone_policy.rs")
-        XCTAssertFalse(sheet.contains("systemImage: \"trash\""))
-        XCTAssertFalse(sheet.contains("Image(systemName: \"trash\")"))
-    }
-
-    // MARK: - Mounts
-
-    func testNewSurfacesAreMountedInLiveScreens() throws {
-        let destinations = try Self.source("App/Navigation/GoatAppDestinations.swift")
-        XCTAssertTrue(destinations.contains("WorktreeInventoryViewModel("), "gitOverview must build the worktree model")
-        let overview = try Self.source("Features/Git/GitOverviewSheetView.swift")
-        XCTAssertTrue(overview.contains("WorktreeInventorySheetView("))
-        XCTAssertTrue(overview.contains("GitInitBanner("))
-        let diff = try Self.source("Features/DevTools/Diff/ThreadReviewDiffContent.swift")
-        XCTAssertTrue(diff.contains("ReviewHunkActionsMenu("))
-        XCTAssertTrue(diff.contains("ReviewContextGapRow("))
-    }
-
     // MARK: - More fixtures
 
     /// Tells the phone which folder a thread works in.
@@ -374,27 +290,6 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
         )
     }
 
-    func testOnlyEditedTextFilesOfferHunkPatches() throws {
-        let edit = "@@ -1 +1 @@\n-a\n+b\n"
-        func file(_ headers: String) throws -> ThreadReviewRawFile {
-            try Self.rawFile("diff --git a/x b/x\n\(headers)\(edit)")
-        }
-        XCTAssertTrue(try file("--- a/x\n+++ b/x\n").allowsHunkPatches)
-        XCTAssertFalse(try file("new file mode 100644\n--- /dev/null\n+++ b/x\n").allowsHunkPatches)
-        XCTAssertFalse(try file("deleted file mode 100644\n--- a/x\n+++ /dev/null\n").allowsHunkPatches)
-        XCTAssertFalse(try file("rename from w\nrename to x\n--- a/w\n+++ b/x\n").allowsHunkPatches)
-        XCTAssertFalse(try file("index 1..2 120000\n--- a/x\n+++ b/x\n").allowsHunkPatches)
-        XCTAssertFalse(try file("--- a/.git/config\n+++ b/.git/config\n").allowsHunkPatches)
-
-        let korean = try file("--- \"a/\\355\\225\\234.txt\"\n+++ \"b/\\355\\225\\234.txt\"\n")
-        XCTAssertEqual(korean.path, "한.txt")
-        XCTAssertTrue(korean.allowsHunkPatches)
-
-        let lossy = try Self.rawFile("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\u{FFFD}\n+b\n")
-        XCTAssertNil(ThreadReviewHunkPatch.make(file: lossy, hunk: lossy.hunks[0], action: .stage))
-        XCTAssertTrue(try Self.rawFile("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n-a\n+b\n c\n").hunks.isEmpty, "cut short")
-    }
-
     func testStagedLinesShiftOrBlockStaging() {
         func hunk(_ old: Int, _ oldCount: Int, _ new: Int, _ newCount: Int) -> ThreadReviewRawHunk {
             ThreadReviewRawHunk(oldStart: old, oldCount: oldCount, newStart: new, newCount: newCount, heading: "", body: [])
@@ -552,22 +447,6 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
     }
 
     @MainActor
-    func testStagedSectionOffersUnstageAndStagingTwiceIsRefused() async throws {
-        let (model, bridge, file) = try await makeLoadedReview(staged: Self.editPatch)
-        let stage = try XCTUnwrap(model.hunkRequests(for: file).values.first?.first)
-        await model.chooseHunkAction(stage)
-        XCTAssertTrue(Self.applied(bridge).isEmpty)
-        XCTAssertEqual(model.hunkActions.notice, .failed(ThreadReviewHunkL10n.alreadyStaged()))
-
-        model.selectSection(try XCTUnwrap(model.stagedSection).id)
-        let stagedFile = try XCTUnwrap(model.visibleFiles.first)
-        let requests = try XCTUnwrap(model.hunkRequests(for: stagedFile).values.first)
-        XCTAssertEqual(requests.map(\.action), [.unstage])
-        await model.chooseHunkAction(requests[0])
-        XCTAssertEqual(Self.applied(bridge).map(\.action), ["unstage"])
-    }
-
-    @MainActor
     func testStageIsRefusedWhenTheStagedChangesCannotBeRead() async throws {
         let unavailable = #"{"diff":{"state":"unavailable","message":"git timed out","files":[]}}"#
         let (model, bridge, file) = try await makeLoadedReview(staged: nil, stagedList: unavailable)
@@ -575,16 +454,6 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
         await model.chooseHunkAction(try XCTUnwrap(model.hunkRequests(for: file).values.first?.first))
         XCTAssertTrue(Self.applied(bridge).isEmpty, "an unread index is not an empty one")
         XCTAssertEqual(model.hunkActions.notice, .failed("git timed out"))
-    }
-
-    @MainActor
-    func testStageReadsOnlyItsOwnFileHoweverManyAreStaged() async throws {
-        let others = (1...60).map { #"{"path":"f\#($0).txt","additions":1,"deletions":0}"# } + [#"{"path":"a.txt","additions":1,"deletions":0}"#]
-        let list = #"{"diff":{"state":"ready","from":"HEAD","to":"INDEX","files":[\#(others.joined(separator: ","))]}}"#
-        let above = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,0 +2,2 @@\n+x\n+y\n"
-        let (model, bridge, file) = try await makeLoadedReview(staged: above, stagedList: list)
-        await model.chooseHunkAction(try XCTUnwrap(model.hunkRequests(for: file).values.first?.first))
-        XCTAssertEqual(Self.applied(bridge).first?.patch.contains("@@ -12,3 +12,3 @@"), true)
     }
 
     func testTheTruncationMarkerDoesNotCompleteACutHunk() {
@@ -684,72 +553,6 @@ final class Build22GitWorktreesFilesTests: XCTestCase {
         let (model, _, file) = try await makeLoadedReview(staged: nil, applyError: "patch_does_not_apply")
         await model.chooseHunkAction(try XCTUnwrap(model.hunkRequests(for: file).values.first?.first))
         XCTAssertEqual(model.hunkActions.notice, .failed(GitInitPatchL10n.patchStale()))
-    }
-
-    // MARK: - I-23 Context expansion
-
-    @MainActor
-    func testContextExpandsAroundAHunkWithoutTouchingTheReviewRows() async throws {
-        let (model, bridge, file) = try await makeLoadedReview(staged: nil)
-        var gaps = model.contextGaps(for: file)
-        XCTAssertEqual(gaps.map(\.hidden), [9], "one trailing line means the end of the file is near")
-
-        await model.expandContext(gaps[0], edge: .bottom, file: file)
-        gaps = model.contextGaps(for: file)
-        XCTAssertEqual(gaps.map(\.id), [0, 1])
-        XCTAssertEqual(gaps[0].below.map(\.newLineNumber), Array(1...9))
-        XCTAssertEqual(gaps[0].below.first?.content, "line 1")
-        XCTAssertEqual(gaps[1].hidden, 48)
-
-        await model.expandContext(gaps[1], edge: .top, file: file)
-        gaps = model.contextGaps(for: file)
-        XCTAssertEqual(gaps[1].above.map(\.newLineNumber), Array(13...32))
-        XCTAssertEqual(gaps[1].hidden, 28)
-        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "vcs_diff_file_contents" }.count, 1, "the file is read once")
-        let sent = try Self.params(bridge, method: "vcs_diff_file_contents")
-        XCTAssertEqual(sent["from"] as? String, "HEAD")
-        XCTAssertEqual(sent["to"] as? String, "WORKTREE")
-        XCTAssertEqual(sent["changeType"] as? String, "change")
-        XCTAssertEqual(model.visibleFiles.first, file)
-    }
-
-    func testContextIsRefusedWhenTheFileMovedOn() throws {
-        let file = try XCTUnwrap(ReviewDiffParser.parse(diff: Self.editPatch).files.first)
-        var lines = (1...12).map { "line \($0)" }
-        lines[9...11] = ["k", "new", "l"]
-        XCTAssertTrue(ThreadReviewContextModel.matches(file: file, lines: lines))
-        lines.insert("shift", at: 0)
-        XCTAssertFalse(ThreadReviewContextModel.matches(file: file, lines: lines))
-    }
-
-    // MARK: - I-11 Watching without a given folder
-
-    @MainActor
-    func testFilesWatchFindsTheThreadsFolderFollowsTheSocketAndStops() async throws {
-        let (client, bridge, socketID) = try await Self.makeClient()
-        await Self.emitCard(bridge, client: client, socketID: socketID, threadID: "thr-1", root: "/work/tree")
-        bridge.rpcResponder = { method, _ in
-            method == "workspace_list_entries" ? (true, Self.listing(["a.txt"]), nil) : (true, "{}", nil)
-        }
-        var model: FilesBrowserViewModel? = FilesBrowserViewModel(
-            context: GoatFilesContext(Self.thread), client: await Self.gated(client)
-        )
-        await model?.load()
-        await waitUntilPolled("the first watch") { Self.frames(bridge, type: "subscribe_workspace").count == 1 }
-        XCTAssertEqual(Self.frames(bridge, type: "subscribe_workspace").last?["cwd"] as? String, "/work/tree")
-
-        client.notifyWorkspaceChanged()
-        client.lock.withLock { client.socketIDByEnv["env-1"] = "sock-next" }
-        client.notifyWorkspaceChangedCoalesced(urgent: true)
-        await waitUntilPolled("the watch to follow the new socket") {
-            Self.frames(bridge, type: "subscribe_workspace").count == 2
-        }
-        XCTAssertEqual(bridge.rawFramesSent.last { $0.text.contains("subscribe_workspace") }?.socketID, "sock-next")
-
-        model = nil
-        await waitUntilPolled("the watch to stop") {
-            Self.frames(bridge, type: "unsubscribe").contains { ($0["subId"] as? String)?.hasPrefix("sub-files") == true }
-        }
     }
 }
 

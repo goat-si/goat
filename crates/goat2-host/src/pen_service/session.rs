@@ -1,6 +1,3 @@
-//! Single-session Pen service loop: listener registration, peer/phone/pairing routing,
-//! snapshot watch recovery, and member access synchronization.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;

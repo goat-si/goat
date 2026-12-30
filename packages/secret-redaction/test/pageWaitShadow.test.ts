@@ -1,11 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { pageWaitExpression } from "../src/index.ts";
 
-// The direct-CDP backend (external Chrome) runs its own copy of the wait; both must behave the same.
-const DIRECT_CDP_PAGE_WAIT = readFileSync(new URL("../../../crates/goat2-host-screen/src/direct_cdp/js/page_wait.js", import.meta.url), "utf8").trim().replace(/;$/, "");
+const PAGE_WAIT = readFileSync(new URL("../../browser-core/src/page-scripts/page_wait.js", import.meta.url), "utf8").trim();
 
-// A small composed-tree DOM, enough for the in-page wait: light-DOM traversal (TreeWalker, querySelectorAll, innerText)
+// A small composed-tree DOM, enough for the in-page wait: light-DOM traversal (querySelectorAll, innerText)
 // stops at shadow roots as in Chromium; an open root is reachable through its host's shadowRoot.
 type FakeNode = FakeElement | FakeText | FakeShadow;
 class FakeText {
@@ -119,37 +117,23 @@ const slotted = <T extends Child>(node: T, slot: FakeElement): T => {
   return node;
 };
 
-type Copy = "desktop" | "direct_cdp";
-function runWait(body: FakeElement, text: string, copy: Copy = "desktop") {
+function runWait(body: FakeElement, text: string) {
   const document = {
     body,
     documentElement: body,
     visibilityState: "hidden",
     querySelectorAll: (selector: string) => body.querySelectorAll(selector),
-    createTreeWalker: (root: FakeElement) => {
-      const texts: FakeText[] = [];
-      const walk = (node: FakeElement | FakeShadow) => {
-        for (const child of node.childNodes) {
-          if (child instanceof FakeText) texts.push(child);
-          else if (child instanceof FakeElement) walk(child);
-        }
-      };
-      walk(root);
-      let i = 0;
-      return { nextNode: () => texts[i++] ?? null };
-    },
   };
   const getComputedStyle = () => ({ display: "block", visibility: "visible", getPropertyValue: () => "" });
   class MutationObserver {
     observe() {}
     disconnect() {}
   }
-  const expression = copy === "desktop" ? pageWaitExpression({ text, timeoutMs: 0 }) : `(${DIRECT_CDP_PAGE_WAIT})(${JSON.stringify({ text, timeoutMs: 0 })})`;
-  const run = new Function("document", "NodeFilter", "getComputedStyle", "MutationObserver", `return ${expression};`);
-  return run(document, { SHOW_TEXT: 4 }, getComputedStyle, MutationObserver) as Promise<{ met: boolean; reason?: string }>;
+  const run = new Function("document", "getComputedStyle", "MutationObserver", `return ${PAGE_WAIT}(${JSON.stringify({ text, timeoutMs: 0 })});`);
+  return run(document, getComputedStyle, MutationObserver) as Promise<{ met: boolean; reason?: string }>;
 }
 
-describe.each(["desktop", "direct_cdp"] as const)("in-page text wait reads open shadow roots (%s)", (copy) => {
+describe("in-page text wait reads open shadow roots", () => {
   const page = () => {
     const slot = el("SLOT", {}, []);
     return el("BODY", {}, [
@@ -164,17 +148,17 @@ describe.each(["desktop", "direct_cdp"] as const)("in-page text wait reads open 
 
   it("finds text in nested open shadow roots and slotted light children", async () => {
     for (const text of ["Top", "Outer shadow", "Deep shadow text", "slotted light", "Deep action"]) {
-      expect(await runWait(page(), text, copy), text).toMatchObject({ met: true });
+      expect(await runWait(page(), text), text).toMatchObject({ met: true });
     }
   });
 
   it("does not count unslotted light children of a shadow host or absent text", async () => {
-    expect(await runWait(page(), "unslotted light", copy)).toMatchObject({ met: false, reason: "text_not_found" });
-    expect(await runWait(page(), "Nope", copy)).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(page(), "unslotted light")).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(page(), "Nope")).toMatchObject({ met: false, reason: "text_not_found" });
   });
 
   it("still finds plain light-DOM text on a page without shadow roots", async () => {
-    expect(await runWait(el("BODY", {}, [el("P", {}, ["Saved"])]), "Saved", copy)).toMatchObject({ met: true });
+    expect(await runWait(el("BODY", {}, [el("P", {}, ["Saved"])]), "Saved")).toMatchObject({ met: true });
   });
 
   // Composed (visual) order: a slotted light child renders where its slot sits among the shadow siblings.
@@ -183,8 +167,8 @@ describe.each(["desktop", "direct_cdp"] as const)("in-page text wait reads open 
     const body = el("BODY", {}, [
       el("PRICE-ROW", {}, [slotted(el("SPAN", {}, ["42 USD"]), slot)], [el("DIV", {}, ["Total:"]), slot, el("DIV", {}, ["incl. tax"])]),
     ]);
-    expect(await runWait(body, "Total: 42 USD incl. tax", copy)).toMatchObject({ met: true });
-    expect(await runWait(body, "Total: incl. tax 42 USD", copy)).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(body, "Total: 42 USD incl. tax")).toMatchObject({ met: true });
+    expect(await runWait(body, "Total: incl. tax 42 USD")).toMatchObject({ met: false, reason: "text_not_found" });
   });
 
   it("orders named slots by their place in the shadow tree, not by light-DOM order", async () => {
@@ -197,7 +181,7 @@ describe.each(["desktop", "direct_cdp"] as const)("in-page text wait reads open 
         second,
       ]),
     ]);
-    expect(await runWait(body, "Name: Ada Lovelace", copy)).toMatchObject({ met: true });
+    expect(await runWait(body, "Name: Ada Lovelace")).toMatchObject({ met: true });
   });
 
   it("renders an empty slot's fallback and never a filled slot's fallback", async () => {
@@ -207,9 +191,9 @@ describe.each(["desktop", "direct_cdp"] as const)("in-page text wait reads open 
       el("CART-BOX", {}, [], [el("DIV", {}, ["Cart:"]), empty]),
       el("USER-BOX", {}, [slotted(el("SPAN", { slot: "who" }, ["Grace"]), filled)], [el("DIV", {}, ["User:"]), filled]),
     ]);
-    expect(await runWait(body, "Cart: No items", copy)).toMatchObject({ met: true });
-    expect(await runWait(body, "User: Grace", copy)).toMatchObject({ met: true });
-    expect(await runWait(body, "Anonymous", copy)).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(body, "Cart: No items")).toMatchObject({ met: true });
+    expect(await runWait(body, "User: Grace")).toMatchObject({ met: true });
+    expect(await runWait(body, "Anonymous")).toMatchObject({ met: false, reason: "text_not_found" });
   });
 
   it("follows a slot forwarded into a nested shadow tree (flattened assignment)", async () => {
@@ -217,7 +201,7 @@ describe.each(["desktop", "direct_cdp"] as const)("in-page text wait reads open 
     const outerSlot = el("SLOT", {}, []);
     const inner = el("INNER-FRAME", {}, [slotted(outerSlot, innerSlot)], [el("DIV", {}, ["Begin"]), innerSlot, el("DIV", {}, ["Finish"])]);
     const body = el("BODY", {}, [el("OUTER-FRAME", {}, [slotted(el("SPAN", {}, ["middle"]), outerSlot)], [inner])]);
-    expect(await runWait(body, "Begin middle Finish", copy)).toMatchObject({ met: true });
+    expect(await runWait(body, "Begin middle Finish")).toMatchObject({ met: true });
   });
   it("never counts light text slotted into a credential region of a shadow tree", async () => {
     const slot = el("SLOT", {}, []);
@@ -226,7 +210,7 @@ describe.each(["desktop", "direct_cdp"] as const)("in-page text wait reads open 
         el("DIV", { role: "textbox", "aria-label": "password" }, [slot]),
       ]),
     ]);
-    expect(await runWait(body, "hunter2-light", copy)).toMatchObject({ met: false, reason: "text_not_found" });
-    expect(await runWait(body, "hunter2-direct", copy)).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(body, "hunter2-light")).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(body, "hunter2-direct")).toMatchObject({ met: false, reason: "text_not_found" });
   });
 });

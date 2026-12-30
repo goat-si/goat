@@ -4,10 +4,7 @@ import { observeResize } from "../lib/observeResize.ts";
 import { agentCardFits, layoutAgentScreen } from "./agentCardsPlacement.ts";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 
-/**
- * Where the stack stands now. A tab's webview is placed over its card by measurement, so a move of the stack that
- * resizes nothing must still reach the card (GOAT 1 PreviewSessionStack.tsx layoutVersion:127-134 @916b5ccc1b2).
- */
+/** Remeasure the webview over its card even when moving the stack changes no dimensions. */
 export const AgentStackLayoutContext = createContext("");
 
 const DEFAULT_CHAT_CONTENT_WIDTH_PX = 700;

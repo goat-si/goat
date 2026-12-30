@@ -17,6 +17,8 @@ export {
   classifyChildCompletionWake,
   combineWakeOutcomes,
   driverNamedByInstance,
+  driverNamedByModel,
+  resolveFallbackProviderDriver,
   formatCoalescedWakeSummary,
   isNewerSubagentRecord,
   isTerminalSubagentStatus,

@@ -167,6 +167,7 @@ pub fn opened_request(request_id: RequestId, wait: &Wanted, now_ms: i64) -> Opti
             target: HandoffTarget::Known(HandoffTargetKnown::Phone { device_id }),
             title,
             location,
+            need: None,
         }),
         code_cell_approval: None,
     })

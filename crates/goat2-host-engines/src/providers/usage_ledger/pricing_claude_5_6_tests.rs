@@ -2,12 +2,7 @@
 
 use super::*;
 
-fn assert_approx(actual: f64, expected: f64) {
-    assert!(
-        (actual - expected).abs() < 1e-9,
-        "expected {expected}, got {actual}"
-    );
-}
+use super::tests::assert_approx;
 
 /// (input, output, reasoning, cache read, 5 minute write, 1 hour write) per million tokens.
 fn rates(model: &str) -> [f64; 6] {
@@ -69,9 +64,12 @@ fn newer_opus_and_sonnet_releases_inherit_the_5_6_rates() {
 }
 
 #[test]
-fn the_5_5_rates_are_unchanged() {
-    assert_rates("claude-opus-5-5", [5.0, 25.0, 25.0, 0.50, 6.25, 10.0]);
-    assert_rates("claude-sonnet-5-5", [3.0, 15.0, 15.0, 0.30, 3.75, 6.0]);
+fn the_5_5_and_older_claude_rates_match_live_tiers() {
+    assert_rates("claude-opus-5-5", OPUS_5_6);
+    assert_rates("claude-sonnet-5-5", SONNET_5_6);
+    assert_rates("claude-opus-5", [5.0, 25.0, 25.0, 0.50, 6.25, 10.0]);
+    assert_rates("claude-opus-4-8", [5.0, 25.0, 25.0, 0.50, 6.25, 10.0]);
+    assert_rates("claude-sonnet-4-6", [3.0, 15.0, 15.0, 0.30, 3.75, 6.0]);
 }
 
 #[test]

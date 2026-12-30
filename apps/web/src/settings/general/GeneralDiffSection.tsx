@@ -1,4 +1,3 @@
-// Client-local Diff section for Settings › General.
 import {
   DEFAULT_GENERAL_CLIENT_SETTINGS,
   updateGeneralClientSettings,

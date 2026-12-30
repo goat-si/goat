@@ -1,7 +1,5 @@
 import { asTrimmedString } from "@goat2/client/runtime/shared/toolActivityLabels";
-import type { ToolLifecycleItemType } from "@goat2/contracts";
 import { asRecord, dynamicToolSurface, isJavaScriptReplTool } from "@goat2/client/runtime/shared/toolSurface";
-
 
 export function claudeSkillInvocation(
   toolName: string | null | undefined,
@@ -33,17 +31,3 @@ export function dynamicToolTitle(
   const skill = claudeSkillInvocation(toolName, input);
   return skill === undefined ? undefined : `Skill: ${skill.name}`;
 }
-
-export interface ToolActivityPresentationInput {
-  readonly itemType?: ToolLifecycleItemType | null | undefined;
-  readonly title?: string | null | undefined;
-  readonly detail?: string | null | undefined;
-  readonly data?: unknown;
-  readonly fallbackSummary?: string | null | undefined;
-}
-
-export interface ToolActivityPresentation {
-  readonly summary: string;
-  readonly detail?: string | undefined;
-}
-

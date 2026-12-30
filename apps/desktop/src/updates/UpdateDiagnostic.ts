@@ -16,3 +16,9 @@ export class UpdateDiagnostic extends Error {
     return desktopText(this.textId, typeof this.textVars === "function" ? this.textVars() : this.textVars);
   }
 }
+
+export class UpdateCheckTimeout extends UpdateDiagnostic {
+  constructor() {
+    super("updateServerTimeout");
+  }
+}

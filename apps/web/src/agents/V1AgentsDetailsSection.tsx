@@ -1,8 +1,5 @@
-// GOAT 2 adaptation of v1 ThreadRelationshipsControl.tsx:108-274, 420-520, 624-708, 760-994
-// and ThreadRelationshipIcon.tsx:11-107. Renders Lineage · N running, parent/launchedBy links,
-// live running agents (clicking opens focused in right panel), split-action Previous agents
-// (left opens right panel, right count + chevron toggles inline list with pagination), and
-// a folded Launched row with running/needs-you status and paginated inline expansion.
+// Adapted from v1 ThreadRelationshipsControl.tsx:108-274, 420-520, 624-708, 760-994
+// and ThreadRelationshipIcon.tsx:11-107.
 import { useHeldLaunches } from "../sidebar/heldLaunches.ts";
 import { useId, useState } from "react";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
@@ -46,9 +43,7 @@ import { cn } from "../lib/utils";
 
 const THREAD_LINEAGE_INITIAL_COUNT = 6;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
-// Owner 2026-12-04 (docs/parity/failed-marks.md): failed rows sink to the bottom and the "N failed" counts name only
-// failures the person has not read. GOAT 1 orders lineage newest first with no status rank (threadRelationships.ts:230-255)
-// and keeps running agents in their own list above Previous agents (ThreadRelationshipsControl.tsx:478-505).
+// Failures stay at the bottom even after reading clears their count (docs/parity/failed-marks.md).
 function previousAgentRank(agent: AgentEntry): number {
   if (agent.needsYou) return 0;
   return agent.lifecycle === "failed" ? 2 : 1;
@@ -73,7 +68,6 @@ function compareActiveAgents(a: AgentEntry, b: AgentEntry): number {
   return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 
-/** Defensive shape for ThreadCard.launchedBy (added by a sibling lane without requiring a contract bump here). */
 interface CardLaunchedBy {
   readonly threadId: string;
   readonly title?: string | null | undefined;
@@ -160,10 +154,6 @@ function lineageStatusLabel(status: string, t: Translate): string {
   return t(key);
 }
 
-/**
- * The corner dot on a lineage row (PHIL-02, PHIL-03, INV-08): needs-you keeps its signal, running and queued work
- * is neutral ink, a failure is danger, and a finished or idle row is clean (no dot).
- */
 function lineageStatusDotClass(status: string): string | null {
   if (status === "waiting") return "bg-info";
   if (status === "running" || status === "queued") return "bg-(--fg-muted)";
@@ -199,7 +189,6 @@ function StatusBadgedIcon({
     </span>
   );
   if (status === null || !hasDot) return badge;
-  // The status dot names itself on hover (owner 2026-12-04: every colored mark says what it is).
   return (
     <Tooltip>
       <TooltipTrigger delay={80} render={badge} />
@@ -230,7 +219,6 @@ function launchedRowPriority(status: string): number {
   if (status === "waiting") return 0;
   if (status === "running") return 1;
   if (status === "queued") return 2;
-  // Failed launched threads sink to the bottom (owner 2026-12-04).
   if (status === "failed") return 4;
   return 3;
 }
@@ -689,8 +677,7 @@ export function V1AgentsDetailsSection({
 
   const runningCount = activeAgents.filter((entry) => entry.lifecycle === "running").length;
   const previousCount = previousAgents.length;
-  // A failure the person has read no longer shouts: an agent with its own thread follows that thread's read state, one
-  // without (a native subagent) follows this thread's.
+  // Native subagents have no thread of their own, so their failures follow this thread's read state.
   const failureUnread = (entry: AgentEntry) => {
     const own = (entry.viewThreadId ? cards[entry.viewThreadId] : undefined) ?? (entry.childThreadId !== null ? cards[entry.childThreadId] : undefined);
     return (own ?? card).unread === true;

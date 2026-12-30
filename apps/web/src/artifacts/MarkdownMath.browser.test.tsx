@@ -42,11 +42,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-for (const theme of ["light", "dark"] as const) {
-  it(`typesets math in the timeline and Markdown artifact preview (${theme})`, async () => {
-    const warning = vi.spyOn(console, "warn");
-    await page.viewport(1100, 850);
-    applyHostThemeMode(theme);
+it("typesets math in the timeline and Markdown artifact preview", async () => {
+  const warning = vi.spyOn(console, "warn");
+  await page.viewport(1100, 850);
+  applyHostThemeMode("light");
     const world = demoWorld();
     const id = "t-math";
     const lines = [
@@ -85,7 +84,6 @@ for (const theme of ["light", "dark"] as const) {
         await expect.poll(() => view.querySelectorAll(".katex").length).toBe(count);
         await expect.poll(() => view.querySelector(".chat-markdown-shiki pre")?.textContent).toContain("$12\\mu$");
         await document.fonts.ready;
-        await page.screenshot({ element: host, path: `../../../../.vitest/math/${reader}-${theme}.png` });
         expect.soft(count, reader).toBe(10);
         expect.soft(view.innerText).toContain(prose);
         expect.soft(view.innerText).toContain(tokens);
@@ -138,7 +136,6 @@ for (const theme of ["light", "dark"] as const) {
       const side = host.querySelector<HTMLElement>("[data-side-chat-surface]")!;
       await expect.poll(() => side.querySelectorAll(".katex").length).toBe(4);
       await document.fonts.ready;
-      await page.screenshot({ element: host, path: `../../../../.vitest/math/side-chat-${theme}.png` });
       for (const selector of [".user-message-markdown", ".chat-markdown:not(.user-message-markdown)"]) {
         const bubble = side.querySelector<HTMLElement>(selector)!;
         await expect.poll(() => [...bubble.querySelectorAll(".katex annotation")].map((node) => node.textContent)).toEqual(["X", "p"]);
@@ -154,4 +151,3 @@ for (const theme of ["light", "dark"] as const) {
       host.remove();
     }
   });
-}

@@ -283,3 +283,78 @@ async fn display_setting_upgrades_active_hold_but_never_holds_when_idle() {
     task.await.unwrap();
     wait_for_reap(pid2).await;
 }
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn exited_does_not_poll_on_timer_while_child_is_alive() {
+    let mut hold = spawn("sh", &["-c".into(), "exec sleep 300".into()]).unwrap();
+    let pid = hold.child.id().unwrap() as i32;
+
+    let probes = std::sync::atomic::AtomicUsize::new(0);
+    let timed_out = tokio::time::timeout(
+        Duration::from_secs(5),
+        exited_counted(&mut hold, Some(&probes)),
+    )
+    .await;
+    let count = probes.load(std::sync::atomic::Ordering::Relaxed);
+
+    assert!(timed_out.is_err(), "live inhibitor must not report exited");
+    assert!(
+        (1..10).contains(&count),
+        "exited() must not poll at 10 Hz over 5s (50 polls); expected 1 initial waitid probe (+ at most sporadic unrelated SIGCHLD), got {count}"
+    );
+
+    stop(hold).await;
+    wait_for_reap(pid).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exited_wakes_on_sigchld_and_reaps_child_and_process_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("grandchild.pid");
+    let ready_arg = ready.to_string_lossy().into_owned();
+    let mut hold = spawn(
+        "sh",
+        &[
+            "-c".into(),
+            "sleep 300 & echo $! > \"$1\"; exec sleep 300".into(),
+            "keep-awake-test".into(),
+            ready_arg,
+        ],
+    )
+    .unwrap();
+    let pid = hold.child.id().unwrap() as i32;
+
+    // Wait for the grandchild to start before arming the exit check.
+    let grandchild_pid = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&ready)
+                && let Ok(gpid) = text.trim().parse::<i32>()
+                && gpid > 0
+            {
+                break gpid;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("grandchild started");
+
+    // Kill only the leader (not the process group); exited() must wake via SIGCHLD,
+    // observe without prematurely releasing PID, and reap both leader and grandchild.
+    let wait_task = tokio::spawn(async move {
+        let status = exited(&mut hold).await;
+        (hold, status)
+    });
+    tokio::task::yield_now().await;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+
+    let (_hold, status) = tokio::time::timeout(Duration::from_secs(5), wait_task)
+        .await
+        .expect("exited() must wake promptly on SIGCHLD")
+        .unwrap();
+    assert!(status.is_ok(), "reaped status expected: {status:?}");
+    wait_for_reap(pid).await;
+    wait_for_reap(grandchild_pid).await;
+}

@@ -8,12 +8,12 @@ use std::time::Duration;
 use goat2_contracts::{
     ServerProviderSkill, ServerProviderSlashCommand, ServerProviderSlashCommandInput, SkillSource,
 };
+use goat2_engine_api::WorkspaceTrust;
 use serde_json::Value;
 use tokio::time::Instant;
 
 use super::launch::MuseLaunch;
 use super::run::{RunError, run};
-use crate::workspace_trust::WorkspaceTrust;
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;

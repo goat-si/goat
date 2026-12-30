@@ -1,7 +1,5 @@
-//! The skill folders of plugins that harnesses have installed and switched on.
-//!
-//! Only declarative files are read (JSON, TOML): no plugin code or hook runs, nothing outside a
-//! plugin's own real folder is listed, and a missing or malformed file means no plugin.
+//! Discover enabled plugins from declarations only. Never run hooks or list outside a plugin's real
+//! folder. Skip missing or malformed configurations.
 
 use std::cmp::Ordering;
 use std::fs;
@@ -22,7 +20,6 @@ pub(super) mod manifest;
 mod tests;
 mod worktree;
 
-/// Whose plugin it is.
 #[derive(Clone, Copy)]
 struct Owner {
     source: SkillSource,
@@ -45,8 +42,7 @@ impl Owner {
     }
 }
 
-/// The skill folders of the plugins one harness has for the person. cwd picks Claude Code's installs
-/// for one project, levels are the workspace folders that may hold a marketplace of their own.
+/// Use `cwd` for project-specific Claude installs and `levels` for workspace marketplaces.
 pub(super) fn plugin_roots(
     harness_id: &str,
     places: &Places,
@@ -72,8 +68,7 @@ pub(super) fn plugin_roots(
     }
 }
 
-/// The skill folders of the plugins a workspace carries itself. The caller leaves out untrusted
-/// workspaces.
+/// The caller must exclude untrusted workspaces.
 pub(super) fn workspace_plugin_roots(
     levels: &[PathBuf],
     home: Option<&Path>,
@@ -95,8 +90,7 @@ pub(super) fn workspace_plugin_roots(
     roots
 }
 
-/// The skill folders of the plugin at dir, each confined to the plugin's real folder. None when the
-/// plugin switches itself off, has a manifest that cannot be read, or lies in an untrusted workspace.
+/// Confine skills to the real plugin directory. Skip disabled, unreadable or untrusted plugins.
 fn roots_of(dir: &Path, name: Option<&str>, owner: Owner) -> Vec<DiscoveredSkillRoot> {
     let untrusted = |p: &Path| goat2_host_kit::workspace_policy::for_path(p).untrusted_project;
     let Ok(real) = fs::canonicalize(dir) else {
@@ -149,8 +143,7 @@ fn cached_plugin(cache: &Path, marketplace: &str, plugin: &str) -> Option<PathBu
     Some(versions.join(names.first()?))
 }
 
-/// Strictly validates a plugin or marketplace identifier component (`[A-Za-z0-9._-]`, rejecting
-/// empty strings, `.`, `..`, embedded `..`, path separators, NUL, or control characters).
+/// Accept nonempty ASCII letters, digits and `._-`, excluding `.` and any `..` substring.
 pub fn is_valid_plugin_component(component: &str) -> bool {
     !component.is_empty()
         && component != "."
@@ -161,7 +154,6 @@ pub fn is_valid_plugin_component(component: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Splits a `"<plugin>@<marketplace>"` key and validates both components strictly.
 fn parse_plugin_key(key: &str) -> Option<(&str, &str)> {
     let (plugin, marketplace) = key.split_once('@')?;
     if is_valid_plugin_component(plugin) && is_valid_plugin_component(marketplace) {
@@ -171,12 +163,8 @@ fn parse_plugin_key(key: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// Deterministic natural version comparator (ascending; callers reverse for latest-first).
-///
-/// Splits versions on `.`, `+`, and `-`, comparing numeric segments numerically and string
-/// segments lexicographically. Treats missing trailing segments (`End`) as strictly between
-/// string pre-release segments and numeric segments (`Str(_) < End < Num(_)`), yielding a
-/// mathematically transitive total order with raw-string tie-breaking.
+/// Compare segments split on dots, pluses and hyphens, ordering text below missing segments and
+/// numbers above them. Break ties by raw string.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     #[derive(Eq, PartialEq)]
     enum Seg<'a> {

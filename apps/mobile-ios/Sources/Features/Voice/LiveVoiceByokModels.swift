@@ -49,7 +49,7 @@ public enum LiveVoiceByokProvider: String, Codable, Sendable, Equatable, Hashabl
 
     public var defaultVoiceFallback: String {
         switch self {
-        case .elevenlabs: return "21m00Tcm4TlvDq8ikWAM"
+        case .elevenlabs: return ""
         case .openai: return "marin"
         case .gemini: return "Aoede"
         case .xai: return "ara"
@@ -180,8 +180,8 @@ public struct LiveVoiceProviderStatus: Sendable, Equatable, Identifiable {
         self.supportsRealtime = supportsRealtime
         self.supportsStt = supportsStt
         self.supportsTts = supportsTts
-        self.defaultVoice = defaultVoice
-        self.voices = voices
+        self.defaultVoice = provider == .elevenlabs ? "" : defaultVoice
+        self.voices = provider == .elevenlabs ? [] : voices
         self.reason = reason
     }
 }

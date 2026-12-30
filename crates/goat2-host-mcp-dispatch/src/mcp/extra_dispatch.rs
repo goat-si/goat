@@ -3,6 +3,7 @@
 //! additional core paths (`decision.request`, `task.read`, `task.cancel`,
 //! `thread.search`, `thread.unwatch`).
 
+use crate::mcp::refusal;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -151,11 +152,9 @@ fn handle_host_boxed<'a>(
                 super::provider_lifecycle::handle_host(host, caller, &owned, args)
                     .await
                     .unwrap_or_else(|| {
-                        SurfaceResult::err(
-                            ErrorCode::Unavailable,
+                        refusal::unavailable(
                             "not_supported",
                             format!("{owned} is not supported on this host"),
-                            false,
                         )
                     })
             }))
@@ -166,11 +165,9 @@ fn handle_host_boxed<'a>(
                 super::pen_pairing::handle_host(host, caller, &owned, args)
                     .await
                     .unwrap_or_else(|| {
-                        SurfaceResult::err(
-                            ErrorCode::Unavailable,
+                        refusal::unavailable(
                             "not_supported",
                             format!("{owned} is not supported on this host"),
-                            false,
                         )
                     })
             }))
@@ -302,24 +299,15 @@ fn owned_thread_ids(host: &Host, caller: &Caller) -> Vec<ThreadId> {
 fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
     match err {
         ForgeHostError::InvalidRequest(msg) => invalid_params(msg),
-        ForgeHostError::Precondition(msg) => SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "precondition_failed",
-            msg,
-            false,
-        ),
+        ForgeHostError::Precondition(msg) => refusal::precondition("precondition_failed", msg),
         ForgeHostError::RetryablePrecondition(msg) => SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "precondition_failed",
             msg,
             true,
         ),
-        ForgeHostError::NotFound(msg) => {
-            SurfaceResult::err(ErrorCode::NotFound, "pull_request_not_found", msg, false)
-        }
-        ForgeHostError::NotAllowed(msg) => {
-            SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", msg, false)
-        }
+        ForgeHostError::NotFound(msg) => refusal::not_found("pull_request_not_found", msg),
+        ForgeHostError::NotAllowed(msg) => refusal::denied("not_allowed", msg),
         ForgeHostError::Unavailable(msg) | ForgeHostError::Disabled(msg) => {
             SurfaceResult::err(ErrorCode::Unavailable, "forge_unavailable", msg, true)
         }
@@ -335,12 +323,9 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
         ForgeHostError::Timeout(msg) => {
             SurfaceResult::err(ErrorCode::Timeout, "forge_timeout", msg, true)
         }
-        ForgeHostError::Partial { message, .. } => SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "partial_checkout",
-            message,
-            false,
-        ),
+        ForgeHostError::Partial { message, .. } => {
+            refusal::precondition("partial_checkout", message)
+        }
         ForgeHostError::PartialRerunUnknown { accepted_runs } => SurfaceResult::err(
             ErrorCode::UnknownOutcome,
             "unknown_outcome",
@@ -349,9 +334,7 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
             ),
             false,
         ),
-        ForgeHostError::Failed(msg) => {
-            SurfaceResult::err(ErrorCode::Internal, "forge_failed", msg, false)
-        }
+        ForgeHostError::Failed(msg) => refusal::internal("forge_failed", msg),
     }
 }
 

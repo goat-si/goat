@@ -1,6 +1,7 @@
 {
   "$comment": "What a tab's wait_for and verify_state answer, for both browsers: ops_wait_contract_tests.rs (Core CDP) and ScreenTabWaitContract.test.ts (Desktop) run every case on real Chrome.",
   "pages": {
+    "/roots": "<!doctype html><html><head><title>Roots</title></head><body><p class=\"spinner\" hidden>Old</p><x-card id=\"host\"></x-card><iframe srcdoc=\"<button id='framed'>Framed</button><input id='typed'>\"></iframe><iframe style=\"display:none\" srcdoc=\"<button id='unseen'>Unseen</button>\"></iframe><iframe style=\"visibility:hidden\" srcdoc=\"<button id='veiled'>Veiled</button>\"></iframe><input id=\"own\"><script>host.attachShadow({ mode: 'open' }).innerHTML = '<p class=\\\"spinner\\\">Loading</p><button id=\\\"deep\\\">Deep</button>'; onload = () => { frames[0].document.getElementById('typed').focus(); own.focus(); }</script></body></html>",
     "/form": "<!doctype html><html><head><title>Only In Title</title></head><body><p>Visible text</p><div style=\"position:absolute;top:5000px\">Far below</div><div style=\"position:absolute;left:-9999px\">Off to the left</div><div style=\"display:none\">Not rendered</div><input id=\"city\" aria-label=\"City\" value=\"Seoul\"><input id=\"pw\" type=\"password\" value=\"hunter2pass\"><input id=\"key\" name=\"api_key\" value=\"plain-looking-value\"><select id=\"size\" aria-label=\"Size\"><option value=\"s\">Small</option><option value=\"m\" selected>Medium</option></select><textarea id=\"note\">two words</textarea><button id=\"save\" disabled>Save</button></body></html>",
     "/busy": "<!doctype html><html><head><title>Busy</title></head><body><p>Busy page</p><script>fetch('/slow')</script></body></html>",
     "/quiet": "<!doctype html><html><head><title>Quiet</title></head><body><p>Quiet page</p></body></html>",
@@ -12,6 +13,16 @@
   "slowPath": "/slow",
   "slowMs": 6000,
   "cases": [
+    { "name": "hidden while an open shadow root shows it", "page": "/roots", "fresh": true, "condition": { "loadState": "load", "target": { "kind": "selector", "selector": "#deep" }, "state": "hidden" }, "met": false, "reason": "still_visible" },
+    { "name": "detached while an open shadow root holds it", "page": "/roots", "fresh": true, "condition": { "loadState": "load", "target": { "kind": "selector", "selector": "#deep" }, "state": "detached" }, "met": false, "reason": "still_attached" },
+    { "name": "visible in an open shadow root", "page": "/roots", "fresh": true, "condition": { "loadState": "load", "target": { "kind": "selector", "selector": "#deep" }, "state": "visible" }, "met": true },
+    { "name": "hidden while a frame of the page shows it", "page": "/roots", "fresh": true, "condition": { "loadState": "load", "target": { "kind": "selector", "selector": "#framed" }, "state": "hidden" }, "met": false, "reason": "still_visible" },
+    { "name": "detached while a frame of the page holds it", "page": "/roots", "fresh": true, "condition": { "loadState": "load", "target": { "kind": "selector", "selector": "#framed" }, "state": "detached" }, "met": false, "reason": "still_attached" },
+    { "name": "hidden in a frame that is not rendered", "page": "/roots", "fresh": true, "condition": { "loadState": "load", "target": { "kind": "selector", "selector": "#unseen" }, "state": "hidden" }, "met": true, "waitOnly": true },
+    { "name": "hidden in a frame that is not visible", "page": "/roots", "fresh": true, "condition": { "loadState": "load", "target": { "kind": "selector", "selector": "#veiled" }, "state": "hidden" }, "met": true, "waitOnly": true },
+    { "name": "hidden in the page while a shadow root shows another match", "page": "/roots", "fresh": true, "condition": { "loadState": "load", "target": { "kind": "selector", "selector": ".spinner" }, "state": "hidden" }, "met": false, "reason": "still_visible", "waitOnly": true },
+    { "name": "focused in a frame that lost the focus", "page": "/roots", "fresh": true, "condition": { "loadState": "load", "target": { "kind": "selector", "selector": "#typed" }, "state": "focused" }, "met": false, "reason": "state_mismatch", "waitOnly": true },
+    { "name": "detached and nowhere on the page", "page": "/roots", "fresh": true, "condition": { "loadState": "load", "target": { "kind": "selector", "selector": "#nowhere" }, "state": "detached" }, "met": true },
     { "name": "the visible end of a very long text", "page": "/ended", "fresh": true, "condition": { "text": "Build finished" }, "met": true },
     { "name": "a common word above and in the viewport", "page": "/ended", "fresh": true, "condition": { "text": "three four" }, "met": true },
     { "name": "text that scrolls into view during the wait", "page": "/scrolls", "fresh": true, "waitOnly": true, "timeoutMs": 8000, "condition": { "text": "Build finished" }, "met": true },

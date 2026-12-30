@@ -2,9 +2,7 @@
 
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Scoped in-memory secret vault & provider
-// ---------------------------------------------------------------------------
+// An empty bundle list denies all access. An empty field list permits any field.
 
 /// Strict scope policy enforced before any secret bytes are resolved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

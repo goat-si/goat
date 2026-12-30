@@ -2,16 +2,14 @@
 
 use super::*;
 
-/// Closes a shown guide however the wait ends, also when the call's future is dropped (Stop,
-/// the cell's deadline: H3b review P2-2): the close then runs on its own task.
+/// Close the guide on a separate task even if Stop or a deadline drops the wait.
 pub(super) struct ShownGuide {
     pub(super) guide: Arc<dyn PermissionGuide>,
     pub(super) id: Option<String>,
 }
 
 impl ShownGuide {
-    /// Keep `id` as the shown guide; the previous one is closed on its own task, so a drop
-    /// in the middle can never leave it open (H3b light check P3-1).
+    /// Close the previous guide independently so cancellation cannot strand it.
     pub(super) fn replace(&mut self, id: Option<String>) {
         let old = std::mem::replace(&mut self.id, id);
         drop(ShownGuide {
@@ -45,6 +43,7 @@ pub(super) struct SecureWatch {
 }
 
 impl SecureWatch {
+    #[cfg(any(target_os = "macos", test))]
     pub(super) const POLL: Duration = Duration::from_millis(5);
 
     #[cfg(test)]
@@ -52,6 +51,27 @@ impl SecureWatch {
         Self::start_latched(probe, None)
     }
 
+    /// Passive latch without a 200 Hz background thread, used on platforms where OS-level
+    /// `secure_input_active()` is always `false` and driver-reported secure input is tracked
+    /// atomically via `rises` + start/finish probes.
+    #[cfg_attr(any(target_os = "macos", test), allow(dead_code))]
+    pub(super) fn start_latched_passive(
+        initial_active: bool,
+        rises: Option<Arc<std::sync::atomic::AtomicU64>>,
+    ) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let rises = rises.map(|counter| {
+            let at = counter.load(Ordering::SeqCst);
+            (counter, at)
+        });
+        Self {
+            stop: std::sync::Arc::new(AtomicBool::new(true)),
+            seen: std::sync::Arc::new(AtomicBool::new(initial_active)),
+            rises,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
     pub(super) fn start_latched(
         probe: impl Fn() -> bool + Send + Sync + 'static,
         rises: Option<Arc<std::sync::atomic::AtomicU64>>,
@@ -375,5 +395,29 @@ impl Drop for OverlayActingGuard {
                 kill.send_overlay_command(self.resting_command.clone());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod passive_watch_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn passive_secure_watch_catches_initial_rises_and_finish_without_spawning_thread() {
+        let rises = Arc::new(AtomicU64::new(0));
+        let quiet = SecureWatch::start_latched_passive(false, Some(rises.clone()));
+        assert!(!quiet.finish(|| false));
+
+        let rises = Arc::new(AtomicU64::new(0));
+        let latched = SecureWatch::start_latched_passive(false, Some(rises.clone()));
+        rises.fetch_add(1, Ordering::SeqCst);
+        assert!(latched.finish(|| false));
+
+        let initial = SecureWatch::start_latched_passive(true, None);
+        assert!(initial.finish(|| false));
+
+        let end_probe = SecureWatch::start_latched_passive(false, None);
+        assert!(end_probe.finish(|| true));
     }
 }

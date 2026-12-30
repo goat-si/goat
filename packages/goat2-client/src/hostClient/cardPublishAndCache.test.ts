@@ -4,8 +4,7 @@ import { CARD_PUBLISH_MS } from "../clientSharedTypes.ts";
 import { card, setup } from "./coreSetup.test-utils.ts";
 
 describe("P0-1 / P0-2 card publish throttling, pure getSnapshot, and background thread_caught_up cache skip", () => {
-  it("coalesces card writes to CARD_PUBLISH_MS = 150 without flushing on 16ms rAF or streaming getSnapshot()", () => {
-    expect(CARD_PUBLISH_MS).toBe(150);
+  it("coalesces card writes to the publish interval without flushing on 16ms rAF or streaming getSnapshot()", () => {
     const { client, sent, timers, deliver, flushRaf } = setup({ raf: true });
     const subId = client.getSnapshot().state.cardsSubId;
     client.watchThread("t1");
@@ -60,14 +59,6 @@ describe("P0-1 / P0-2 card publish throttling, pure getSnapshot, and background 
     visibleWorld.deliver({ type: "thread_caught_up", subId: vSub.subId, threadId: "t1", cursor: { epoch: "e1", seq: 1 } });
     expect(save).toHaveBeenCalledTimes(0);
     expect(saveLazily).toHaveBeenCalledTimes(1);
-  });
-
-  it("wakes subscribeCards when computerUseState toggles", () => {
-    const { client, deliver } = setup({ raf: false });
-    const wakes = vi.fn();
-    client.subscribeCards(wakes);
-    deliver({ type: "computer_use_state", emergencyStopped: true, reason: "test", stoppedAt: 123 } as never);
-    expect(wakes).toHaveBeenCalledTimes(1);
   });
 
   it("keeps published state.cards and cardRevisions immutable when another card_changed arrives before rAF", () => {

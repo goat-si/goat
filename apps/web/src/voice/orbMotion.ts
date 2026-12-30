@@ -23,10 +23,7 @@ export const ORB_SPRING_REST: SpringConfig = { stiffness: 140, damping: 24 };
 const MAX_STEP_MS = 64;
 const SUBSTEP_MS = 8;
 
-/**
- * Advances a spring by dtMs towards target with semi-implicit Euler in fixed substeps. A long gap (a background tab,
- * a stalled frame) is clamped, so the orb never jumps when frames resume.
- */
+/** Clamp long gaps and use fixed integration steps so the orb never jumps when a background tab resumes. */
 export function stepSpring(state: SpringState, target: number, dtMs: number, config: SpringConfig): SpringState {
   let remaining = Math.max(0, Math.min(MAX_STEP_MS, Number.isFinite(dtMs) ? dtMs : 0));
   let { value, velocity } = state;
@@ -60,11 +57,7 @@ export interface OrbPoseInput {
 
 const clamp01 = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
 
-/**
- * Where each state pulls the orb. The person speaking opens a halo around a nearly still disc (the orb listens);
- * GOAT speaking moves the disc itself (the orb talks); a barge-in contracts it; waiting states sit slightly smaller
- * under their ring; everything else rests. Never color: shape and motion only.
- */
+/** Distinguish call states through shape and motion without relying on color. */
 export function orbPoseTarget(state: string, levels: OrbPoseInput, reducedMotion = false): OrbPose {
   switch (state) {
     case "user_speaking": {
@@ -88,10 +81,7 @@ export function orbPoseTarget(state: string, levels: OrbPoseInput, reducedMotion
   }
 }
 
-/**
- * Four harmonic vertical scale factors (0.24..1.0) for the inner acoustic bars during assistant_speaking,
- * driven by the damped orb pose and an optional smooth phase (0 under reduced motion).
- */
+/** Keep phase at zero for reduced motion. */
 export function orbHarmonicBars(pose: OrbPose, phase = 0, reducedMotion = false): readonly [number, number, number, number] {
   const energy = clamp01((pose.inner - 0.25) / 0.35 + (pose.scale - 0.92) / 0.22);
   const base = 0.28 + 0.56 * energy;

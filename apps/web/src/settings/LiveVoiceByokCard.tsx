@@ -2,7 +2,7 @@
 // Follows DESIGN.md Recessed Precision (INV-01..10, PHIL-01..07):
 // - Uncontrolled password refs scrubbed on unmount/submit/Escape (zero raw keys in React state)
 // - Neutral monochrome controls, masked status pills only, semantic tokens only.
-import { useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import type {
   LiveVoiceByokProvider,
   LiveVoiceHearingProvider,
@@ -65,13 +65,6 @@ const PROVIDER_ACTIONS_ROW: CSSProperties = {
   flexWrap: "wrap",
 };
 
-const KEY_FORM_ROW: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  flexWrap: "wrap",
-};
-
 const ERROR_TEXT: CSSProperties = {
   ...text(12, "var(--signal-danger, var(--goat2-danger))"),
 };
@@ -97,10 +90,35 @@ function isSpeakingProvider(value: string): value is LiveVoiceSpeakingProvider {
   );
 }
 
-/** Whether LiveVoiceByokCard renders anything: not offline, and it has a config or is reading the first one. */
 export function isLiveVoiceByokCardVisible(state: LiveVoiceByokStoreState): boolean {
   if (state.phase === "loaded" || state.phase === "loading") return true;
   return state.phase === "error" && state.previous !== null;
+}
+
+function AccountVoice({ saved, voices, busy, save }: {
+  saved: string;
+  voices: readonly LiveVoiceVoiceOption[];
+  busy: boolean;
+  save: (id: string) => void;
+}) {
+  const webT = useWebT();
+  const list = useId();
+  const [draft, setDraft] = useState(saved);
+  const label = webT("settings.voice.byok.voiceAriaLabel", { provider: "ElevenLabs" });
+  return (
+    <form {...useImeSafeFormProps()} style={PROVIDER_ACTIONS_ROW}
+      onSubmit={(event) => { event.preventDefault(); save(draft.trim()); }}>
+      <input aria-label={label} list={list} data-voice-byok-voice="elevenlabs" disabled={busy}
+        placeholder={label} autoComplete="off" spellCheck={false} style={INPUT_STYLE}
+        value={draft} onChange={(event) => setDraft(event.target.value)} />
+      <datalist id={list}>
+        {voices.map((v) => <option key={v.id} value={v.id} label={v.name} />)}
+      </datalist>
+      {draft.trim() !== saved && (
+        <button type="submit" disabled={busy} style={SECONDARY_BUTTON}>{webT("providers.action.save")}</button>
+      )}
+    </form>
+  );
 }
 
 function ProviderKeyRow({
@@ -119,12 +137,12 @@ function ProviderKeyRow({
   readonly entry: LiveVoiceProviderStatus;
   readonly first: boolean;
   readonly selectedVoice: string;
-  readonly extraVoices: readonly LiveVoiceVoiceOption[] | undefined;
+  readonly extraVoices: readonly LiveVoiceVoiceOption[];
   readonly busy: boolean;
   readonly confirmingRemove: boolean;
   readonly onConfirmingRemoveChange: (open: boolean) => void;
   readonly onVoiceChange: (provider: LiveVoiceByokProvider, voiceId: string) => void;
-  readonly onRefreshVoices: (provider: LiveVoiceByokProvider) => void;
+  readonly onRefreshVoices: () => void;
   readonly onSaveKey: (provider: LiveVoiceByokProvider, apiKey: string) => Promise<void>;
   readonly onRemoveKey: (provider: LiveVoiceByokProvider) => Promise<void>;
 }) {
@@ -172,9 +190,8 @@ function ProviderKeyRow({
     }
   };
 
-  const voices = extraVoices && extraVoices.length > 0 ? extraVoices : entry.voices;
-  const activeVoice =
-    voices.some((v) => v.id === selectedVoice) ? selectedVoice : entry.defaultVoice;
+  const account = entry.provider === "elevenlabs";
+  const activeVoice = account || entry.voices.some((v) => v.id === selectedVoice) ? selectedVoice : entry.defaultVoice;
 
   const statusTone = entry.ready ? "ready" : "muted";
   const statusLabel =
@@ -209,20 +226,17 @@ function ProviderKeyRow({
         </div>
 
         <div style={PROVIDER_ACTIONS_ROW}>
-          <select
-            aria-label={webT("settings.voice.byok.voiceAriaLabel", { provider: entry.label })}
-            data-voice-byok-voice={entry.provider}
-            disabled={busy}
-            value={activeVoice}
-            onChange={(event) => onVoiceChange(entry.provider, event.target.value)}
-            style={{ ...SELECT_STYLE, minWidth: 136 }}
-          >
-            {voices.map((voice) => (
-              <option key={voice.id} value={voice.id}>
-                {voice.name}
-              </option>
-            ))}
-          </select>
+          {account ? (
+            <AccountVoice key={activeVoice} saved={activeVoice} voices={extraVoices} busy={busy}
+              save={(id) => onVoiceChange(entry.provider, id)} />
+          ) : (
+            <select aria-label={webT("settings.voice.byok.voiceAriaLabel", { provider: entry.label })}
+              data-voice-byok-voice={entry.provider} disabled={busy} value={activeVoice}
+              onChange={(event) => onVoiceChange(entry.provider, event.target.value)}
+              style={{ ...SELECT_STYLE, minWidth: 136 }}>
+              {entry.voices.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+            </select>
+          )}
 
           {entry.ready ? (
             <button
@@ -234,11 +248,10 @@ function ProviderKeyRow({
                 void speakModularLiveTts(webT("settings.voice.byok.testPhrase"), {
                   provider: entry.provider,
                   voice: activeVoice,
+                  onVoiceUnavailable: setRowError,
                   ignoreCallMute: true,
                 }).then((played) => {
-                  if (!played) {
-                    setRowError(webT("settings.voice.byok.testFailed"));
-                  }
+                  if (!played) setRowError((message) => message ?? webT("settings.voice.byok.testFailed"));
                 });
               }}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
@@ -247,12 +260,12 @@ function ProviderKeyRow({
             </button>
           ) : null}
 
-          {entry.provider === "elevenlabs" && entry.ready ? (
+          {account && entry.ready ? (
             <button
               type="button"
               data-voice-byok-refresh-voices={entry.provider}
               disabled={busy}
-              onClick={() => onRefreshVoices(entry.provider)}
+              onClick={onRefreshVoices}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
               {webT("settings.voice.byok.refreshVoices")}
@@ -328,7 +341,7 @@ function ProviderKeyRow({
           onSubmit={(event: FormEvent<HTMLFormElement>) => {
             void handleSubmit(event);
           }}
-          style={KEY_FORM_ROW}
+          style={PROVIDER_ACTIONS_ROW}
         >
           <input
             ref={inputRef}
@@ -373,7 +386,6 @@ function ProviderKeyRow({
   );
 }
 
-/** The provider rows' tray, which holds the one provider whose key removal is being confirmed. */
 function SingleConfirm({
   children,
 }: {
@@ -391,9 +403,7 @@ export function LiveVoiceByokCard() {
   const state = useLiveVoiceByokConfig();
   const [busy, setBusy] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
-  const [liveVoices, setLiveVoices] = useState<
-    Partial<Record<LiveVoiceByokProvider, readonly LiveVoiceVoiceOption[]>>
-  >({});
+  const [liveVoices, setLiveVoices] = useState<readonly LiveVoiceVoiceOption[]>([]);
 
   const config =
     state.phase === "loaded"
@@ -427,43 +437,26 @@ export function LiveVoiceByokCard() {
     }
   };
 
-  const handleSaveKey = async (provider: LiveVoiceByokProvider, apiKey: string) => {
+  const changeKey = async (provider: LiveVoiceByokProvider, apiKey?: string) => {
     setBusy(true);
     setCardError(null);
-    try {
-      await saveLiveVoiceProviderKey(provider, apiKey);
-      setBusy(false);
-    } catch (err: unknown) {
-      setBusy(false);
-      throw err;
-    }
+    const update = apiKey === undefined
+      ? removeLiveVoiceProviderKey(provider)
+      : saveLiveVoiceProviderKey(provider, apiKey);
+    await update.finally(() => setBusy(false));
+    if (provider === "elevenlabs") setLiveVoices([]);
   };
 
-  const handleRemoveKey = async (provider: LiveVoiceByokProvider) => {
+  const handleRefreshVoices = async () => {
     setBusy(true);
     setCardError(null);
     try {
-      await removeLiveVoiceProviderKey(provider);
-      setBusy(false);
+      setLiveVoices([]);
+      setLiveVoices(await fetchLiveVoiceProviderVoices("elevenlabs"));
     } catch (err: unknown) {
-      setBusy(false);
-      throw err;
+      setCardError(err instanceof Error ? err.message : webT("composerView.voiceBadStatus"));
     }
-  };
-
-  const handleRefreshVoices = async (provider: LiveVoiceByokProvider) => {
-    setBusy(true);
-    setCardError(null);
-    try {
-      const fetched = await fetchLiveVoiceProviderVoices(provider);
-      if (fetched.length > 0) {
-        setLiveVoices((prev) => ({ ...prev, [provider]: fetched }));
-      }
-      setBusy(false);
-    } catch (err: unknown) {
-      setBusy(false);
-      setCardError(err instanceof Error ? err.message : webT("settings.voice.byok.saveFailed"));
-    }
+    setBusy(false);
   };
 
   return (
@@ -570,8 +563,8 @@ export function LiveVoiceByokCard() {
                 key={entry.provider}
                 entry={entry}
                 first={idx === 0}
-                selectedVoice={settings.voices[entry.provider] ?? entry.defaultVoice}
-                extraVoices={liveVoices[entry.provider]}
+                selectedVoice={settings.voices[entry.provider] ?? ""}
+                extraVoices={liveVoices}
                 busy={busy}
                 confirmingRemove={confirmingRemove === entry.provider}
                 onConfirmingRemoveChange={(open) => setConfirmingRemove(open ? entry.provider : null)}
@@ -581,11 +574,9 @@ export function LiveVoiceByokCard() {
                     voices: { ...settings.voices, [provider]: voiceId },
                   });
                 }}
-                onRefreshVoices={(provider) => {
-                  void handleRefreshVoices(provider);
-                }}
-                onSaveKey={handleSaveKey}
-                onRemoveKey={handleRemoveKey}
+                onRefreshVoices={handleRefreshVoices}
+                onSaveKey={changeKey}
+                onRemoveKey={changeKey}
               />
             ))}
           </SingleConfirm>

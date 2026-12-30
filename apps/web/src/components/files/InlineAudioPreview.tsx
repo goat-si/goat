@@ -1,8 +1,4 @@
-// Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/files/InlineAudioPreview.tsx @916b5ccc1b2.
-// Renders a sandboxed HTML5 <audio controls preload="metadata"> preview card with strict URL scheme
-// sanitization (allowing only blob:, data:audio/*, http:, https:, or relative / host asset paths)
-// and clean loading/unavailable fallback UI.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Apply the audio URL allowlist to both direct sources and resolved host assets.
 import { useWebT } from "../../i18n/index";
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { useState } from "react";

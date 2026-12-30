@@ -1,8 +1,5 @@
-//! `HostDiagnostics`: the host's health and diagnostics service bundling structured logs, stray
-//! process monitoring and the storage consent guard, and its snapshot. Moved out of goat2-host's
-//! `diagnostics/mod.rs` (PART_HOT Wave 2 W2-boot); its snapshot stamps the version through
-//! goat2-host-kit's build info. goat2-host re-exports it at `goat2_host::diagnostics` and keeps
-//! the test that needs a whole `Host`.
+//! Host health snapshots combine logs, stray processes and storage consent with the version
+//! from goat2-host-kit. Re-exported through `goat2_host::diagnostics`.
 
 use std::io;
 use std::path::PathBuf;
@@ -22,8 +19,7 @@ use crate::util::now_rfc3339;
 
 const STALL_SUMMARY_WINDOW: Duration = Duration::from_secs(5 * 60);
 
-/// The Pen program this host runs and what is wrong with this machine's Pen node, as the host's Pen supervisor reports it.
-/// Shown in every snapshot while a problem lasts.
+/// The Pen supervisor's program and current problem, included until resolved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PenProblem {
@@ -34,9 +30,8 @@ pub struct PenProblem {
     pub problem: String,
 }
 
-/// The data folder is on a volume the thread store cannot trust (Windows: not a local NTFS or
-/// ReFS drive, see goat2-thread-store `data_dir_volume_problem`): thread writes there are refused.
-/// Computed once at host start and shown in every snapshot.
+/// The thread store refuses writes on this volume. Checked once at startup and reported in
+/// every snapshot. Windows requires local NTFS or ReFS (see `data_dir_volume_problem`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataDirVolumeProblem {
@@ -55,9 +50,8 @@ pub struct StallSummary {
     pub log_path: String,
 }
 
-/// P0-01.8 (GOAT 1 #3973): live engine sessions whose GOAT memory withdrawal (after memory was
-/// turned off or a thread's memory ceiling changed) is still in flight, or failed or timed out
-/// (that session was stopped; counted until its thread's next session replaces it).
+/// Memory withdrawals after disabling memory or changing a ceiling (P0-01.8, GOAT 1 #3973).
+/// Failure or timeout stops the session and counts until its thread starts a new session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryWithdrawalCounts {
@@ -77,8 +71,7 @@ pub struct HostDiagnosticsOptions {
     pub log_category: Option<String>,
     pub rescan_strays: bool,
     pub rescan_storage: bool,
-    /// The person asked for a rescan: `wsl.exe` may be started to read the distributions' state.
-    /// Never set for an agent's request.
+    /// Only a person may request a WSL rescan that starts `wsl.exe`.
     #[serde(default)]
     pub probe_wsl: bool,
 }
@@ -121,14 +114,12 @@ pub struct HostDiagnosticsSnapshot {
     pub storage: Option<StorageUsageReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir_volume: Option<DataDirVolumeProblem>,
-    /// What the automatic storage cleanup and the compaction of idle threads last did, by area, with
-    /// a `warning` where they make no progress.
+    /// Latest cleanup and idle compaction by area, with warnings for stalled progress.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub storage_reclaim: crate::reclaim::ReclaimReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pen: Option<PenProblem>,
-    /// Workspace folders whose disk checks do not answer (the host's bounded folder probes), with
-    /// the host's hint (on macOS: the privacy prompt or Full Disk Access); empty when none.
+    /// Timed-out workspace probes with hints such as macOS Full Disk Access.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders_not_responding: Vec<goat2_contracts::HostFolderNotResponding>,
     /// Filled by the host after [HostDiagnostics::collect_snapshot] (it owns the sessions).
@@ -136,15 +127,13 @@ pub struct HostDiagnosticsSnapshot {
     pub memory_withdrawals: Option<MemoryWithdrawalCounts>,
     pub host_log: HostLogStats,
     pub recent_logs: Vec<HostLogEntry>,
-    /// Per-server MCP telemetry (PERF-P0-09). The host fills it; [HostDiagnostics::collect_snapshot]
-    /// leaves it None.
+    /// Host adds per-server MCP data after [HostDiagnostics::collect_snapshot] (PERF-P0-09).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<crate::McpTelemetrySnapshot>,
     /// Per-agent memory limits (PERF-P1-07).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_memory_limit: Option<AgentMemoryLimitReport>,
-    /// Each forge credential's quota and pauses as the forge helper last reported them. The host
-    /// fills it; [HostDiagnostics::collect_snapshot] leaves it empty.
+    /// Host adds the helper's latest quotas and pauses after [HostDiagnostics::collect_snapshot].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forge_quota: Vec<ForgeQuotaDiagnostics>,
     /// Classes seen in the recent host log. Empty when no line matched.
@@ -156,8 +145,7 @@ pub struct HostDiagnosticsSnapshot {
     /// Report-only 30-day hygiene summary (scratch caches, stale worktrees, devices). Set on storage rescan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_hygiene: Option<crate::storage_hygiene::StorageHygieneReport>,
-    /// Windows: this account's WSL distributions. Read from the registry, which starts nothing, so
-    /// their state is unknown; a rescan the person asks for reads it from `wsl.exe`.
+    /// Windows registry entries lack state. Only a user rescan queries `wsl.exe`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wsl_distros: Vec<goat2_host_kit::wsl::WslDistro>,
 }
@@ -181,8 +169,7 @@ pub struct ForgeQuotaDiagnostics {
     pub pauses: Vec<ForgeQuotaPause>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refusals: Vec<ForgeQuotaRefusal>,
-    /// GitHub only: what the forge helper counted this credential spending (RL-C1). Absent for
-    /// other forges; `status: "unavailable"` when the helper is stopped or too old to say.
+    /// GitHub only (RL-C1). Spend is `unavailable` if the helper is stopped or too old.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend: Option<ForgeSpendDiagnostics>,
 }
@@ -274,8 +261,7 @@ pub struct ForgeQuotaRefusal {
     pub until: String,
 }
 
-/// Per-agent memory limits (PERF-P1-07): whether agent sessions run in memory-limited scopes on
-/// this host, with what limits, and why not when they do not.
+/// Per-agent scope limits and reasons for running without them (PERF-P1-07).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentMemoryLimitReport {
@@ -377,8 +363,7 @@ impl HostDiagnostics {
         }
     }
 
-    /// Record that the data folder is on a volume the thread store cannot trust: one host log
-    /// error the first time, and the problem in every later snapshot. Later calls change nothing.
+    /// Log the first unsafe volume once and include it in every subsequent snapshot.
     pub fn report_data_dir_volume(&self, problem: DataDirVolumeProblem) {
         let message = format!(
             "thread writes are refused (data folder on {}): {}",
@@ -398,10 +383,8 @@ impl HostDiagnostics {
         &self.inner.host_log
     }
 
-    /// Check per-agent memory limits (PERF-P1-07) on the blocking pool, so the first agent start
-    /// does not wait for it, and log the answer once: info when agents are limited or the limit is
-    /// turned off, a warning with the reason when this Linux machine cannot do it. Nothing is
-    /// logged off Linux. Needs a tokio runtime; without one the first agent start checks instead.
+    /// Probe per-agent limits (PERF-P1-07) on Tokio's blocking pool. Without Tokio, the first
+    /// agent start checks instead. Linux logs enabled or disabled at info and warns if unavailable.
     pub fn check_agent_memory_limit(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -431,8 +414,7 @@ impl HostDiagnostics {
         });
     }
 
-    /// Record the Pen node's problem (None: none). The host log gets one warning per new problem, never one per check;
-    /// every snapshot shows the latest.
+    /// Warn once per new Pen problem. Snapshots show the latest until cleared with `None`.
     pub fn report_pen(&self, problem: Option<PenProblem>) {
         let mut slot = self.inner.pen.lock().unwrap_or_else(|e| e.into_inner());
         if *slot == problem {
@@ -471,8 +453,7 @@ impl HostDiagnostics {
         self.inner.started_at.elapsed().as_secs()
     }
 
-    /// Run stray process detection and cleanup on Tokio's blocking pool, recording structured
-    /// audit entries in `host.jsonl`.
+    /// Run cleanup on Tokio's blocking pool and record the audit in `host.jsonl`.
     pub async fn run_stray_cleanup(&self, dry_run: bool) -> StrayCleanupResult {
         let monitor = self.inner.strays.clone();
         let host_log = self.inner.host_log.clone();
@@ -489,8 +470,7 @@ impl HostDiagnostics {
             })
     }
 
-    /// Collect a complete host diagnostics snapshot, offloading any requested disk/process rescans
-    /// onto Tokio's blocking pool so the async runtime is never blocked.
+    /// Collect a snapshot with requested disk and process rescans on Tokio's blocking pool.
     pub async fn collect_snapshot(
         &self,
         opts: HostDiagnosticsOptions,
@@ -605,8 +585,7 @@ impl HostDiagnostics {
     }
 }
 
-/// The WSL distributions: from the registry, or with their state when the person asked for a rescan
-/// (the registry's list again when `wsl.exe` does not answer).
+/// Use the registry unless a requested `wsl.exe` rescan succeeds.
 async fn wsl_distros(probe: bool) -> Vec<goat2_host_kit::wsl::WslDistro> {
     use goat2_host_kit::wsl;
     if probe && let Ok(distros) = wsl::refresh_wsl_distros(wsl::MAX_WSL_PROBE_TIMEOUT).await {

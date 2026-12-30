@@ -1,54 +1,19 @@
-//! The Pool's brain (W2-Pool-2, S1c-2): which machine's main bot may answer the person now.
+//! Only the logged-in non-worker holding [`PoolBrainLease`] may reply or dispatch, after
+//! [`crate::ControlNode::check_brain_fence`] confirms its fence through a quorum.
+//! Renewal keeps a live fence. Every grant after expiry issues a new one, even to
+//! the same machine. All voters must support format 3.
 //!
-//! The Pool's main bot lives on one machine (W2-Pool-1, [`super::PoolMain`]), but a machine sleeps.
-//! The brain is a lease in the record, [`PoolBrainLease`], held by one logged-in (non-worker)
-//! machine at a time; only its holder's main bot may reply or dispatch, and only after
-//! [`crate::ControlNode::check_brain_fence`] confirmed its fence through a quorum.
+//! The primary defaults to the main bot's machine. A hand-back request stops
+//! renewals from extending the stand-in's lease. Its fence lasts until expiry,
+//! then the next grant is reserved for the primary for one TTL.
 //!
-//! - [`Command::PoolBrainAcquire`] is a compare-and-set: it grants the lease when none is held or
-//!   the held one has expired (a new `lease_seq`, one above the last, and a new `fence`, the
-//!   entry's token), renews it for its live holder (same `lease_seq` and `fence`), and answers the
-//!   live holder to anyone else. A grant after a lapse is a new lease even for the same machine,
-//!   so a fence a check once found expired never becomes live again.
-//! - A worker or headless machine (`pool/worker/<machine>` in desired state, [`pool_worker_key`])
-//!   is never a candidate: its acquire and a primary set naming it are refused.
-//! - [`Command::PoolPrimarySet`] names the primary computer (the machine that should hold the brain
-//!   while awake) or `None` for Auto: the machine of the Pool's main bot, where its conversation
-//!   lives ([`ControlState::pool_primary`]). When the primary asks while another machine holds a
-//!   live lease, the lease records `hand_back_to`; its holder's renewals stop extending it, so it
-//!   lapses within one ttl and the primary takes it. In-flight work of the stand-in keeps its fence
-//!   until then, and for one ttl after it lapsed the next grant is reserved for the primary.
-//! - [`Command::PoolBrainCheck`] answers whether `fence` is still the live lease of `machine`
-//!   with at least `margin_ms` left, at the entry's time. Committed, so no later failover can
-//!   revive what it found expired, and the margin covers the time between the answer and the
-//!   reply it allows (nobody else can be granted the lease before it runs out).
+//! Reject acquires and checks with clock skew beyond [`MAX_BRAIN_SKEW_MS`]. A new leader gives
+//! leases live at the last committed stamp a full TTL. The holder counts remaining
+//! time minus the margin from before it requested confirmation.
 //!
-//! Time. Leases run on the record's clock (the leaders' stamps), so the margin holds only while
-//! that clock runs at real-time pace. Two rules enforce it instead of assuming it:
-//! - Every acquire and check carries the requester's own clock (`wall_ms`); one that differs from
-//!   the record's by more than [`MAX_BRAIN_SKEW_MS`] is refused (no grant, never live). A leader
-//!   whose clock jumped ahead therefore grants nothing and confirms nothing to a machine with a
-//!   right clock, and a machine with a wrong clock neither takes the brain nor answers with it.
-//! - A new leader extends a brain lease that was live at the last committed stamp by a full ttl
-//!   of its own clock (`brain_term_grace`), whatever its clock says, so a failover never ends it
-//!   early. (A takeover may come up to one ttl later than with the other leases' grace.)
-//! - Taking the brain over from another machine is two-phase: the first acquire after the lease
-//!   lapsed only records [`PendingTakeover`]; the grant comes on a later acquire of the same
-//!   machine that says it has waited (`waited_ms`) a full ttl on its monotonic clock since the
-//!   record's answer showed its pending takeover. A monotonic clock does not jump forward (it
-//!   stops while the machine sleeps, which only lengthens the wait), so no wall-clock jump, the
-//!   leader's own included and however many, shortens the wait. The old holder's last live
-//!   confirmation committed before that answer (a check committed after it reads the lease on a
-//!   clock already past its end) and lasts less than one ttl from before it was sent, so it has
-//!   ended before the grant. The old holder taking its own lapsed lease back, or a first grant,
-//!   needs no wait.
-//!
-//! The holder turns a live answer into a local deadline ([`crate::node::BrainFence`]
-//! `checked_at_ms`): the time the lease had left minus the margin, counted from before it asked.
-//!
-//! These commands are entry format 3 ([`POOL_BRAIN_ENTRY_VERSION`]): a W2-Pool-1 build applies
-//! format 2 and would skip them, so they are written only while every voter has recorded format 3
-//! (the same gate as format 2, `ControlNode::propose_from`).
+//! A different machine must observe [`PendingTakeover`] and wait a full monotonic
+//! TTL before acquiring again. The previous holder's last live check committed
+//! before that observation, so even a wall-clock jump cannot overlap the grants.
 
 use serde::{Deserialize, Serialize};
 

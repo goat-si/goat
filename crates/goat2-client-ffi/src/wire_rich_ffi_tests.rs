@@ -362,7 +362,7 @@ fn rich_validate_genui_card_accepts_valid_and_rejects_invalid_or_streaming() {
 }
 
 #[test]
-fn rich_build_live_html_document_supports_android_and_ios_isolated_modes_and_errors() {
+fn rich_live_html_exports_keep_the_nonce_out_of_pages_and_answer_errors() {
     let android_opts = json!({
         "schemaVersion": 1,
         "mode": "live-html",
@@ -371,7 +371,7 @@ fn rich_build_live_html_document_supports_android_and_ios_isolated_modes_and_err
             "fontScale": 1.1,
             "tokens": { "--color-foreground": "#ffffff" }
         },
-        "bridgeNonce": "nonce-android-1",
+        "bridgeNonce": "nonce-1",
         "fullscreen": false,
         "compact": true,
         "isFinal": true
@@ -384,51 +384,51 @@ fn rich_build_live_html_document_supports_android_and_ios_isolated_modes_and_err
     let html = android_out["data"]["html"].as_str().expect("html string");
     assert!(html.contains("Hello"));
     assert!(!html.contains("<iframe"));
-    assert!(html.contains("nonce-android-1"));
-    assert!(android_out["data"]["isolatedBridgeScript"].is_null());
+    assert!(!html.contains("nonce-1"));
 
-    // iOS isolated content-world mode keeps the secret nonce OUT of the page HTML.
-    let ios_opts = json!({
-        "mode": "live-html",
-        "bridgeNonce": "nonce-ios-secret",
-        "includeIsolatedBridgeScript": true
-    });
-    let ios_out = parse_env(&rich_build_live_html_document_json(
-        "<p>Safe</p>".to_owned(),
-        ios_opts.to_string(),
-    ));
-    assert_eq!(ios_out["ok"], true);
-    let ios_html = ios_out["data"]["html"].as_str().expect("ios html");
-    assert!(!ios_html.contains("nonce-ios-secret"));
-    let isolated_script = ios_out["data"]["isolatedBridgeScript"]
-        .as_str()
-        .expect("isolated bridge script");
-    assert!(isolated_script.contains("nonce-ios-secret"));
-
-    // SVG mode stays script-free even if includeIsolatedBridgeScript and bridgeNonce are set.
-    let svg_opts = json!({
-        "mode": "svg",
-        "bridgeNonce": "nonce-svg-ignored",
-        "includeIsolatedBridgeScript": true
-    });
-    let svg_out = parse_env(&rich_build_live_html_document_json(
-        "<svg><circle r=\"4\"/></svg>".to_owned(),
-        svg_opts.to_string(),
-    ));
-    assert_eq!(svg_out["ok"], true);
-    assert!(svg_out["data"]["isolatedBridgeScript"].is_null());
-    assert!(
-        svg_out["data"]["csp"]
-            .as_str()
-            .expect("csp")
-            .contains("script-src 'none'")
+    let script = |fragment: &str, options: Value| {
+        parse_env(&rich_build_live_html_script_json(
+            fragment.to_owned(),
+            options.to_string(),
+        ))
+    };
+    let bridge = script(
+        "",
+        json!({"kind": "isolated-bridge", "bridgeNonce": "nonce-1"}),
     );
     assert!(
-        !svg_out["data"]["html"]
+        bridge["data"]["script"]
             .as_str()
-            .expect("svg html")
-            .contains("nonce-svg-ignored")
+            .expect("bridge")
+            .contains("nonce-1")
     );
+    // The options as the apps send them.
+    for options in [
+        json!({"schemaVersion": 1, "kind": "lockdown"}),
+        json!({"kind": "isolated-bridge", "bridgeNonce": "n", "relayAppMessages": true}),
+        json!({"kind": "early-errors", "bridgeNonce": "n"}),
+        json!({"kind": "theme", "theme": {"mode": "light", "tokens": {"--card": "#fff"}}}),
+        json!({"kind": "visibility", "visible": false}),
+        json!({"kind": "patch", "mode": "svg", "isFinal": true}),
+        json!({"kind": "shell-patch", "surface": "host-render", "isFinal": true, "seq": 3}),
+    ] {
+        let out = script("<p>x</p>", options);
+        assert_eq!(out["ok"], true, "{}", out["error"]);
+        assert!(!out["data"]["script"].as_str().expect("script").is_empty());
+    }
+    let refused = script(
+        &"x".repeat(262_145),
+        json!({"kind": "shell-patch", "isFinal": false, "seq": 1}),
+    );
+    assert_eq!(refused["error"]["code"], "too_large");
+    for bad in [
+        json!({"kind": "unknown"}),
+        json!({"kind": "patch", "mode": "svg"}),
+        json!({"kind": "isolated-bridge"}),
+        json!({"schemaVersion": 2, "kind": "lockdown"}),
+    ] {
+        assert_eq!(script("", bad)["ok"], false);
+    }
 
     let bad_opts = parse_env(&rich_build_live_html_document_json(
         "<p>x</p>".to_owned(),
@@ -492,6 +492,24 @@ fn rich_navigation_decision_and_parse_chart_round_trip() {
     assert_eq!(chart_ok["ok"], true);
     assert_eq!(chart_ok["data"]["repaired"], false);
     assert_eq!(chart_ok["data"]["spec"]["chartType"], "bar");
+
+    let kpi = parse_env(&rich_parse_chart_json(
+        r#"{"kind":"kpi","format":"percent","items":[{"label":"Hits","value":94.5}]}"#.to_owned(),
+        false,
+    ));
+    assert_eq!(kpi["data"]["spec"]["chartType"], "kpi");
+    assert_eq!(
+        kpi["data"]["spec"]["kpiItems"],
+        json!([{"label": "Hits", "value": 94.5, "format": "percent", "trend": "neutral"}])
+    );
+    let table = parse_env(&rich_parse_chart_json(
+        r#"{"kind":"table","columns":["Suite"],"rows":[["Feed"],[true]]}"#.to_owned(),
+        false,
+    ));
+    assert_eq!(
+        table["data"]["spec"]["table"],
+        json!({"columns": ["Suite"], "rows": [["Feed"], [true]]})
+    );
 
     let chart_streaming = parse_env(&rich_parse_chart_json(
         r#"{"type":"line","labels":["Mon","Tue"],"series":[{"name":"QPS","values":[10,20"#
@@ -572,28 +590,6 @@ fn over_limit_html_returns_too_large_and_never_a_cut_document() {
     }
 }
 
-#[test]
-fn artifact_document_css_is_full_bleed_and_scrolls_with_the_page() {
-    for fullscreen in [false, true] {
-        let out = live_html_env(
-            "<main>x</main>",
-            json!({"surface": "artifact-document", "fullscreen": fullscreen}),
-        );
-        let html = out["data"]["html"].as_str().expect("html");
-        assert!(!html.contains("overflow-y:hidden"));
-        assert!(!html.contains("overflow-x:hidden"));
-        assert!(!html.contains("padding:16px"));
-        assert!(!html.contains("goat-fullscreen"));
-        assert!(html.contains("body{margin:0;padding:0}"));
-        assert!(html.contains("overflow-y:visible"));
-    }
-    // Inline cards keep their own layout.
-    let inline = live_html_env("<main>x</main>", json!({}));
-    let inline = inline["data"]["html"].as_str().expect("html");
-    assert!(inline.contains("#goat-viz-root{width:100%;min-width:0;overflow-y:hidden}"));
-}
-
-/// The iOS app loads the page as it is only when these hold (`LiveHtmlDocumentBuilder.corePage`).
 #[test]
 fn artifact_document_head_meets_the_native_loading_contract() {
     let page = "<!doctype html><html><head><script>author()</script></head><body>x</body></html>";

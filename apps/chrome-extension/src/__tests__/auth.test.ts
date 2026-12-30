@@ -174,13 +174,13 @@ describe("auth: HMAC-SHA256 transcript parity with Rust chrome_bridge/auth.rs", 
     expect(first.profileLabel).toBe(`Profile ${first.instanceId.slice(0, 6)}`);
     expect(first.pairKey).toBeNull();
 
-    const persisted = await store.persistBootstrapPairKeyOnce(TEST_KEY_B64);
+    const persisted = await store.persistBootstrapPairKeyOnce(TEST_KEY_B64, first.instanceId);
     expect(persisted).toBe(TEST_KEY_B64);
     expect(decodePairKeyBytes(persisted)).toEqual(TEST_KEY_BYTES);
 
     // Subsequent bootstrap attempt does NOT overwrite existing valid pairKey
     const otherKey = base64UrlEncode(new Uint8Array(32).fill(9));
-    const second = await store.persistBootstrapPairKeyOnce(otherKey);
+    const second = await store.persistBootstrapPairKeyOnce(otherKey, first.instanceId);
     expect(second).toBe(TEST_KEY_B64);
 
     // Profile label sanitization strips control chars and falls back when empty

@@ -55,10 +55,8 @@ function storeOrDefault(store: McpOAuthStore | undefined, machine: MachineRef | 
 
 const COPIED_MS = 2_000;
 
-/**
- * Copies one text and says how it went. "copied" passes after two seconds; "failed" stays until the next try, so a
- * refused or missing clipboard is not missed. Both belong to the text they were about: another text starts clean.
- */
+/** Keep clipboard failures visible until retry.
+ * Success expires after two seconds, and both apply only to the copied text. */
 export function useCopyStatus(text: string | null): {
   readonly copied: boolean;
   readonly failed: boolean;

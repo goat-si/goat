@@ -1,5 +1,3 @@
-// Interactive Approval & Question cards for Inbox: reuses CodeCellApprovalContext, ComputerUse docks,
-// SecretRequestCard, HandoffCard, DockSigninDrawer, and v1 question draft/progress logic.
 import { useEffect, useState } from "react";
 import {
   ThreadId,

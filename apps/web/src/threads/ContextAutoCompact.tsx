@@ -26,7 +26,6 @@ export interface AutoCompactChange {
 }
 export const NO_AUTO_COMPACT_CHANGE: AutoCompactChange = { busy: false, error: null, saved: false, picked: null };
 
-/** The provider list of the machine that runs the chat, live while it is mounted. */
 export function ContextProviderScope({ machine, children }: { readonly machine: MachineRef | null | undefined; readonly children: ReactNode }) {
   return machine ? <RemoteProvidersScope machine={machine}>{children}</RemoteProvidersScope> : children;
 }

@@ -11,9 +11,7 @@ use crate::protocol::{
     PhoneError, redact_secure_element_values,
 };
 
-/// Lightweight sidecar-backed physical iOS helper returned by
-/// [`crate::Goat2PhoneAdapter::physical_ios_driver`] for API compatibility with
-/// `goat2-host-device`'s `NativeRustIosBackend`.
+/// Physical iOS handle compatible with `goat2-host-device`'s `NativeRustIosBackend`.
 #[derive(Debug, Clone)]
 pub struct PhysicalIosSidecarHandle {
     transport: Arc<SidecarTransport>,
@@ -24,13 +22,9 @@ impl PhysicalIosSidecarHandle {
         Self { transport }
     }
 
-    /// Requests an observation capture (including optional PNG screenshot) from the sidecar.
-    ///
-    /// The daemon reads `includeImage` and returns the PNG as `screenshotBase64` in the receipt
-    /// detail. Secure element values are always redacted. The PNG is released only from a
-    /// confirmed receipt that explicitly reports `locked: false`, `secureScreenDetected: false`
-    /// and `privacyCurtainActive: false` and lists no secure element (the daemon's own rule);
-    /// anything missing or contradictory drops it.
+    /// Request a PNG via `includeImage`. Always redact secure values. Release `screenshotBase64`
+    /// only on confirmation with explicit false lock, secure-screen and curtain flags, no secure
+    /// elements and complete, consistent evidence.
     pub async fn observe_capture(
         &self,
         device_id: &str,
@@ -61,8 +55,7 @@ impl PhysicalIosSidecarHandle {
     }
 }
 
-/// Builds an [`ObserveCapture`] from a daemon `observe` receipt (see
-/// [`PhysicalIosSidecarHandle::observe_capture`] for the fail-closed rules).
+/// Decode under [`PhysicalIosSidecarHandle::observe_capture`] disclosure rules.
 pub(crate) fn observe_capture_from_receipt(
     receipt: CommandReceipt,
     include_screenshot: bool,
@@ -82,9 +75,8 @@ pub(crate) fn observe_capture_from_receipt(
         |detail: &Value, key: &str| detail.get(key).and_then(Value::as_bool) == Some(false);
     let explicitly_clear =
         flag_false(&detail, "secureScreenDetected") && flag_false(&detail, "privacyCurtainActive");
-    // Judge the raw element list and password/mask metadata before redaction rewrites anything:
-    // direct capture does not run host pixel redaction, so any secure element, password signal,
-    // masked region, or malformed metadata withholds pixels fail-closed.
+    // Direct capture lacks pixel redaction. Check raw elements, passwords and masks before
+    // scrubbing and withhold pixels on any finding or malformed metadata.
     let elements_malformed = detail
         .get("elementsMalformed")
         .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));

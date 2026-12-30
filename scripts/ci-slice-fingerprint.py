@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Content-addressed SHA-256 input fingerprinter for GOAT 2 opt-in PR CI slices.
+"""Content-addressed SHA-256 input fingerprinter for GOAT 2 PR CI slices.
 
 Computes deterministic, rebase-proof and merge-proof input fingerprints from git
 blob/tree hashes (`git ls-tree -r -z <ref>` + `git cat-file --batch`) so
-opt-in PR slices (`pr-rust-test:*`, `pr-rust-clippy`, `pr-macos`, `pr-web:*`,
-`pr-web-browser:*`) can safely skip spawning runners when an identical input set
+PR slices can safely skip spawning runners when an identical input set
 already passed on the same PR.
 
 Pure Python 3 stdlib (zero Rust/Node/pnpm startup), read-only against the git
@@ -15,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import functools
 import hashlib
 import importlib.util
 import json
@@ -30,8 +30,14 @@ SCHEMA_VERSION = "v1"
 FINGERPRINT_HEX_LEN = 40
 
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
+WIRE_BUDGET = "scripts/metrics/wire/budgets.json"
+FAST_RUST_JOBS = {
+    "fast-rust": "fast-rust", "fast-rust-more": "fast-rust-more",
+    "fast-windows-rust": "fast-windows", "fast-windows-rust-more": "fast-windows-more",
+}
 
-RUNNER_HELPER_PATHS: tuple[str, ...] = (
+COMMON_SLICE_PATHS: tuple[str, ...] = (
+    "scripts/ratchets.json",
     ".github/actions/prepare-runner-env/action.yml",
     "scripts/ci-runner-env.sh",
     "scripts/ci-lidge-target-cache.sh",
@@ -48,7 +54,11 @@ TRUST_SCRIPT_PATHS: tuple[str, ...] = (
 # reverted in a later commit. Used both in forward fingerprints and in
 # ci-slice-reuse.py's tamper-then-revert check.
 GUARDED_TRUST_PREFIXES: tuple[str, ...] = (
-    ".github/workflows/ci.yml",
+    CI_WORKFLOW_PATH,
+    ".github/workflows/wire-budget.yml",
+    ".github/actions/setup-cargo-xwin/",
+    "scripts/ci-fast-check.sh",
+    "scripts/ci-rustc-wrapper.sh",
     "scripts/ci-select-rust-crates.py",
     "scripts/ci-select-web-tests.py",
     "scripts/ci-slice-fingerprint.py",
@@ -185,6 +195,7 @@ CRATE_EXTERNAL_INPUTS: dict[str, tuple[str, ...]] = {
     ),
     "goat2-host-screen": (
         "crates/goat2-screen-cell/src/",
+        "packages/browser-core/src/page-scripts/",
         "packages/secret-redaction/",
         "apps/desktop/src/preview/sensitiveOriginHosts.ts",
         "packages/contracts/src/screenCode.ts",
@@ -197,7 +208,7 @@ CRATE_EXTERNAL_INPUTS: dict[str, tuple[str, ...]] = {
     ),
     "goat2-host-speech": ("crates/goat2-client-core/tests/",),
     "goat2-host-worktree": ("packages/contracts-rs/test/worktreeAgentRules.fixture.json",),
-    "goat2-host-ws": ("scripts/metrics/wire/budgets.json",),
+    "goat2-host-ws": (WIRE_BUDGET,),
     "goat2-memory": ("crates/goat2-host/Cargo.toml",),
     "goat2-mesh": ("pen/conformance-vectors/", "pen/protocol/"),
     "goat2-mobile-transport": ("pen/conformance-vectors/", "pen/protocol/"),
@@ -234,6 +245,7 @@ WORKSPACE_CLIPPY_EXTRA_PREFIXES: tuple[str, ...] = (
     "packages/contracts-rs/",
     "packages/bot-face/rig/",
     "packages/bot-face/fixtures/",
+    "packages/browser-core/src/page-scripts/",
     "packages/secret-redaction/",
     "packages/contracts/src/model.ts",
     "packages/shared/src/artifactLinks.vectors.json",
@@ -290,14 +302,14 @@ WEB_EXTRA_PREFIXES: tuple[str, ...] = (
     "crates/goat2-host-mcp-catalog/src/registry.json",
     "crates/goat2-host-ports/src/core/engine_start.rs",
     ".github/workflows/web-app-deploy.yml",
-    "apps/desktop/src/",
+    "apps/desktop/src/i18n/",
     "assets/goat2/",
     "scripts/lib/",
 )
 
-# Frozen baseline files compared against base ref (`origin/goat2` / `HEAD^1`)
-# by `pnpm check:ratchets` inside `pr-web:build-desktop`.
+# Retain conservative base bindings for desktop proofs from before the standalone policy gate.
 RATCHET_BASE_REF_FILES: tuple[str, ...] = (
+    "scripts/ratchets.json",
     "scripts/frontend-layers.json",
     "scripts/frontend-layer-allowlist.json",
     "scripts/lifted-v1-package-files.json",
@@ -305,7 +317,7 @@ RATCHET_BASE_REF_FILES: tuple[str, ...] = (
     "scripts/regex-linear-baseline.json",
 )
 
-# Repo-wide prefixes inspected by `pnpm check:ratchets` + `@goat2/desktop` tests in `build-desktop`.
+# Repo-wide prefixes covered by desktop build proofs.
 BUILD_DESKTOP_RATCHET_PREFIXES: tuple[str, ...] = (
     "apps/",
     "packages/",
@@ -320,7 +332,7 @@ BUILD_DESKTOP_RATCHET_PREFIXES: tuple[str, ...] = (
 )
 
 RUST_INCLUDE_RE = re.compile(r"""(?:include_str!|include_bytes!)\(\s*"([^"\n]+)"\s*\)""")
-WEB_REL_ESCAPE_RE = re.compile(r"""['"](\.\./\.\./[^'"\n?#]+)['"]""")
+WEB_REL_ESCAPE_RE = re.compile(r"""['"`](\.\.?/[^'"`\n?#]+|apps/desktop/src/[^'"`\n?#]+)['"`?#]""")
 SLICE_PROOF_STEP_PREFIX = "Slice proof ["
 
 _SELECTOR_CACHE: dict[str, Any] = {}
@@ -352,6 +364,14 @@ class GitTreeIndex:
         self.sorted_paths: tuple[str, ...] = tuple(sorted(self.entries))
         self._blob_cache: dict[str, bytes] = {}
         self._workspace_cache: dict[str, Any] | None = None
+
+    @functools.cached_property
+    def workspace_rust_inputs(self) -> set[str]:
+        external = {p for paths in CRATE_EXTERNAL_INPUTS.values() for p in paths}
+        paths = self.matching_paths([
+            "crates/", *RUST_GLOBAL_PATHS, *RUST_GLOBAL_PREFIXES, *WORKSPACE_CLIPPY_EXTRA_PREFIXES, *external,
+        ])
+        return set(paths) | scan_rust_includes(self, ["crates"])
 
     def _rev_parse(self, ref: str) -> str:
         proc = subprocess.run(
@@ -786,30 +806,35 @@ def scan_rust_includes(tree: GitTreeIndex, crate_dirs: list[str]) -> set[str]:
 
 
 def scan_web_relative_escapes(tree: GitTreeIndex) -> set[str]:
-    """Scan `apps/web/` TS/JS files for `../../...` relative paths that escape `apps/web/`."""
-    exts = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
-    web_files = [
-        p
-        for p in tree.sorted_paths
-        if p.startswith("apps/web/") and p.endswith(exts) and not p.startswith(("apps/web/dist/", "apps/web/.vitest/"))
-    ]
-    blobs = tree.read_blobs(web_files)
+    """Include desktop modules reached by web, including re-exports and relative fixture reads."""
+    exts = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+    pending = [p for p in tree.sorted_paths if p.endswith(exts) and
+               p.startswith(("apps/web/", "packages/", "apps/desktop/src/i18n/"))]
     escaped: set[str] = set()
-    for wpath, raw in blobs.items():
-        text = raw.decode("utf-8", "replace")
-        parent = posixpath.dirname(wpath)
-        for match in WEB_REL_ESCAPE_RE.finditer(text):
-            norm = posixpath.normpath(posixpath.join(parent, match.group(1)))
-            if norm.startswith("..") or norm.startswith("apps/web/"):
-                continue
-            if tree.has_path(norm):
-                escaped.add(norm)
-            else:
-                for ext in (".ts", ".tsx", ".js", ".jsx", ".json", "/index.ts", "/index.tsx"):
-                    cand = norm + ext
-                    if tree.has_path(cand):
-                        escaped.add(cand)
-                        break
+    followed = set(pending)
+    while pending:
+        blobs = tree.read_blobs(pending)
+        pending = []
+        for path, raw in blobs.items():
+            for rel in WEB_REL_ESCAPE_RE.findall(raw.decode("utf-8", "replace")):
+                # Repository paths in fixtures are file data, not module imports.
+                if rel.startswith("apps/desktop/"):
+                    if tree.has_path(rel):
+                        escaped.add(rel)
+                    continue
+                norm = posixpath.normpath(posixpath.join(posixpath.dirname(path), rel))
+                if norm.startswith(("..", "apps/web/", "packages/")):
+                    continue
+                candidates = [norm + ext for ext in ("", *exts, ".json", "/index.ts", "/index.tsx", "/index.js")]
+                if norm.endswith((".js", ".jsx")):
+                    candidates.extend(norm.rsplit(".", 1)[0] + ext for ext in (".ts", ".tsx"))
+                for candidate in candidates:
+                    if not tree.has_path(candidate):
+                        continue
+                    escaped.add(candidate)
+                    if candidate.startswith("apps/desktop/") and candidate.endswith(exts) and candidate not in followed:
+                        followed.add(candidate)
+                        pending.append(candidate)
     return escaped
 
 
@@ -843,6 +868,16 @@ def workspace_package_json_paths(tree: GitTreeIndex) -> list[str]:
     ]
 
 
+def fast_rust_plan(changed: list[str], scope: str, parts: list[str], ci_meta: bool) -> list[str]:
+    selector = _load_sibling_module("ci-select-rust-crates.py")
+    valid_parts = (selector.needed_check_parts([], scope), selector.needed_check_parts([selector.CONTRACTS_CRATE], scope))
+    if scope not in selector.CHECK_TARGET_SCOPES or parts not in valid_parts:
+        raise ValueError("invalid Fast Rust target scope or parts")
+    paths = [p for p in changed if not selector.RUST_FREE_RE.match(p)]
+    return [f"scope={scope}", f"parts={parts}", f"ci_meta={ci_meta}", f"empty_diff={not changed}",
+            *[f"changed={p}" for p in paths]]
+
+
 def collect_slice_inputs(
     tree: GitTreeIndex,
     slice_key: str,
@@ -851,12 +886,14 @@ def collect_slice_inputs(
     base_tree: GitTreeIndex | None = None,
     rust_commands: list[str] | None = None,
     rust_full: bool = False,
+    fast_plan: list[str] | None = None,
     web_files: list[str] | None = None,
     web_browser_mode: str = "changed",
 ) -> tuple[str, set[str], list[str], dict[str, tuple[str, str]]]:
     """Return (job_id, input_paths, metadata_records, extra_base_blobs) for a slice.
 
     `slice_key` formats:
+      - Fast Rust job keys or `wire-budget` (forward only)
       - `pr-rust-test:<shard>`
       - `pr-rust-clippy`
       - `pr-macos`
@@ -870,7 +907,7 @@ def collect_slice_inputs(
     meta_records: list[str] = []
     extra_base_blobs: dict[str, tuple[str, str]] = {}
 
-    for p in RUNNER_HELPER_PATHS:
+    for p in COMMON_SLICE_PATHS:
         if tree.has_path(p):
             input_paths.add(p)
     if mode == "forward":
@@ -928,6 +965,29 @@ def collect_slice_inputs(
         for cmd in rust_commands:
             meta_records.append(f"cmd={cmd}")
 
+    elif slice_key in FAST_RUST_JOBS or slice_key == "wire-budget":
+        if mode != "forward" or base_tree is None:
+            raise ValueError(f"{slice_key} requires a forward proof and base tree")
+        job_id = FAST_RUST_JOBS.get(slice_key, slice_key)
+        input_paths.update(tree.workspace_rust_inputs)
+        if slice_key == "wire-budget":
+            input_paths.update(tree.matching_paths([".github/workflows/wire-budget.yml", "scripts/metrics/wire/", "package.json"]))
+            extra_base_blobs[WIRE_BUDGET] = base_tree.entries.get(WIRE_BUDGET, ("000000", "missing"))
+        else:
+            if not fast_plan:
+                raise ValueError(f"{slice_key} requires a Fast Rust plan")
+            meta_records.extend([f"rust_full={rust_full}", *fast_plan])
+            input_paths.update(tree.matching_paths(["scripts/ci-fast-check.sh", "scripts/ci-rustc-wrapper.sh",
+                                                    "rustfmt.toml", ".rustfmt.toml"]))
+            if job_id.startswith("fast-windows"):
+                input_paths.update(tree.matching_paths([".github/actions/setup-cargo-xwin/"]))
+                # ci-fast-check.sh decides whether to lint from both sides of the platform cfg diff.
+                extra_base_blobs.update((p, base_tree.entries[p]) for p in base_tree.matching_paths(["crates/"]))
+            else:
+                input_paths.update(tree.matching_paths([CI_WORKFLOW_PATH, ".github/workflows/native-android.yml",
+                    "scripts/ci-rust-tests.test.py", "scripts/ci-fast-check.test.py",
+                    "scripts/ci-select-rust-crates.test.py", "scripts/ci-warm-dependencies.sh"]))
+
     elif slice_key == "pr-rust-clippy":
         job_id = "pr-rust-clippy"
         input_paths.update(tree.matching_paths(["crates/", *RUST_GLOBAL_PATHS, *RUST_GLOBAL_PREFIXES]))
@@ -949,7 +1009,6 @@ def collect_slice_inputs(
         input_paths.update(tree.matching_paths([*PNPM_GLOBAL_PATHS, *PNPM_GLOBAL_PREFIXES]))
         input_paths.update(workspace_package_json_paths(tree))
         if shard == "build-desktop":
-            # build-desktop runs `pnpm check:ratchets` (repo-wide) + web/desktop typecheck, desktop test, web build.
             input_paths.update(tree.matching_paths(BUILD_DESKTOP_RATCHET_PREFIXES))
             if base_tree is None:
                 raise ValueError("pr-web:build-desktop requires base_tree to bind check:ratchets frozen baselines")
@@ -973,7 +1032,7 @@ def collect_slice_inputs(
             raise ValueError(f"invalid web_browser_mode: {web_browser_mode!r}")
         input_paths.update(tree.matching_paths([*PNPM_GLOBAL_PATHS, *PNPM_GLOBAL_PREFIXES]))
         input_paths.update(workspace_package_json_paths(tree))
-        input_paths.update(tree.matching_paths(["apps/web/", "packages/", *WEB_EXTRA_PREFIXES]))
+        input_paths.update(tree.matching_paths(["apps/web/", "packages/", "apps/desktop/src/", *WEB_EXTRA_PREFIXES]))
         input_paths.update(scan_web_relative_escapes(tree))
         input_paths = {p for p in input_paths if not p.startswith(("apps/web/dist/", "apps/web/.vitest/", "apps/web/e2e/"))}
         meta_records.append(f"browser_mode={web_browser_mode}")
@@ -1001,6 +1060,7 @@ def compute_slice_fingerprint(
     base_tree: GitTreeIndex | None = None,
     rust_commands: list[str] | None = None,
     rust_full: bool = False,
+    fast_plan: list[str] | None = None,
     web_files: list[str] | None = None,
     web_browser_mode: str = "changed",
 ) -> dict[str, Any]:
@@ -1016,6 +1076,7 @@ def compute_slice_fingerprint(
         base_tree=base_tree,
         rust_commands=rust_commands,
         rust_full=rust_full,
+        fast_plan=fast_plan,
         web_files=web_files,
         web_browser_mode=web_browser_mode,
     )
@@ -1078,6 +1139,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--runner-class", default="hosted", help="Runner class discriminant")
     parser.add_argument("--mode", choices=("forward", "retro"), default="forward")
     parser.add_argument("--rust-full", action="store_true")
+    parser.add_argument("--rust-target-scope", choices=("lib-bins", "all-targets"), default="all-targets")
+    parser.add_argument("--rust-parts", type=json.loads, help="JSON array produced by the Fast Rust selector")
+    parser.add_argument("--rust-ci-meta", action="store_true")
     parser.add_argument("--web-browser-mode", choices=("changed", "full"), default="changed")
     parser.add_argument("--changed-file", action="append", default=[])
     parser.add_argument("--git-diff", action="store_true", help="Read changed paths from git diff base-ref..ref")
@@ -1087,7 +1151,11 @@ def main(argv: list[str]) -> int:
     repo_root = pathlib.Path(args.repo_root).resolve()
     tree = GitTreeIndex(repo_root, args.ref)
     base_tree: GitTreeIndex | None = None
-    if args.slice == "pr-web:build-desktop" or args.git_diff:
+    if args.slice in FAST_RUST_JOBS:
+        if args.rust_target_scope == "all-targets" and not args.rust_parts:
+            parser.error("--rust-parts is required for all-targets Fast Rust checks")
+        args.git_diff = True
+    if args.slice in ("pr-web:build-desktop", "wire-budget") or args.git_diff:
         base_tree = GitTreeIndex(repo_root, args.base_ref)
 
     changed: list[str] = list(args.changed_file)
@@ -1132,6 +1200,8 @@ def main(argv: list[str]) -> int:
         base_tree=base_tree,
         rust_commands=rust_commands,
         rust_full=args.rust_full,
+        fast_plan=fast_rust_plan(changed, args.rust_target_scope, args.rust_parts or [], args.rust_ci_meta)
+        if args.slice in FAST_RUST_JOBS else None,
         web_files=web_files,
         web_browser_mode=args.web_browser_mode,
     )

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -97,6 +97,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function mountShell(client: HostClient | null, content: ReactElement, stopWatch?: () => void) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  cleanup = () => {
+    stopWatch?.();
+    act(() => root.unmount());
+    client?.close();
+    container.remove();
+    cleanup = null;
+  };
+  act(() => {
+    root.render(client ? (
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        {content}
+      </HostProvider>
+    ) : content);
+  });
+  return { container, root };
+}
+
+type CardsRow = Extract<MessagesTimelineRow, { kind: "thread-cards" }>;
+
+function mountCards(cards: ThreadCard[], row: CardsRow) {
+  const { client } = createManualHost(cards);
+  const onOpenThread = vi.fn();
+  const ctx = { activeThreadEnvironmentId: GOAT2_ENVIRONMENT_ID, onOpenThread } as unknown as TimelineRowSharedState;
+  const { container } = mountShell(client, (
+    <TimelineRowCtx.Provider value={ctx}>
+      <TurnThreadCardsRow row={row} />
+    </TimelineRowCtx.Provider>
+  ));
+  return { container, onOpenThread };
+}
+
 describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", () => {
   it("renders TurnThreadCardsRow with the launched child title, status badge, excerpt/fallback, and clickable button", () => {
     const doneChild = makeCard("t-probe-a", "Probe A: inherited launch check", {
@@ -107,44 +142,15 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
       status: "running",
       latestAnswerExcerpt: "",
     });
-    const { client } = createManualHost([doneChild, runningChild]);
-    const onOpenThread = vi.fn();
-    const ctx = {
-      activeThreadEnvironmentId: GOAT2_ENVIRONMENT_ID,
-      onOpenThread,
-    } as unknown as TimelineRowSharedState;
-    const row: Extract<MessagesTimelineRow, { kind: "thread-cards" }> = {
+    const row = {
       kind: "thread-cards",
       id: "cards-turn-1",
       targets: [
         { threadId: doneChild.id, title: null, host: null, nodeId: null, via: "launch" },
         { threadId: runningChild.id, title: null, host: null, nodeId: null, via: "launch" },
       ],
-    } as unknown as Extract<MessagesTimelineRow, { kind: "thread-cards" }>;
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-      cleanup = null;
-    };
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider,
-          { value: { client, now: () => new Date(), desktop: false, build: null } } as unknown as Parameters<typeof HostProvider>[0],
-          createElement(
-            TimelineRowCtx.Provider,
-            { value: ctx },
-            createElement(TurnThreadCardsRow, { row }),
-          ),
-        ),
-      );
-    });
+    } as unknown as CardsRow;
+    const { container, onOpenThread } = mountCards([doneChild, runningChild], row);
 
     expect(container.textContent).not.toContain("Another thread");
     expect(container.textContent).not.toContain("Not available in this app");
@@ -265,26 +271,7 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
       return createElement("div", null, latestTitle ?? "none");
     }
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      stopWatch();
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-      cleanup = null;
-    };
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider,
-          { value: { client, now: () => new Date(), desktop: false, build: null } } as unknown as Parameters<typeof HostProvider>[0],
-          createElement(Probe),
-        ),
-      );
-    });
+    mountShell(client, <Probe />, stopWatch);
     expect(renderCount).toBe(1);
     expect(latestTitle).toBe("Initial title");
     expect(latestStatus).toBe("running");
@@ -321,78 +308,38 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
     expect(client.getSnapshot().state.threads[initial.id]?.streaming["item-1"]).toBe("streaming token chunk");
     expect(renderCount).toBe(1);
 
-    // 2. Quiet field change: title changes -> re-renders.
-    await act(async () => {
-      const published = nextPublish(client);
-      emit({
-        type: "card_changed",
-        subId: cardsSubId,
-        card: {
-          ...initial,
-          title: "Updated title",
-          updatedAt: "2026-12-01T12:00:10.000Z",
-          appliedSeq: 13,
-          cardSeq: 13,
-        },
+    function publish(cardSeq: number, changes: Partial<ThreadCard>) {
+      return act(async () => {
+        const published = nextPublish(client);
+        emit({ type: "card_changed", subId: cardsSubId, card: { ...initial, ...changes, cardSeq } });
+        await published;
       });
-      await published;
-    });
+    }
+
+    // 2. Quiet field change: title changes -> re-renders.
+    const title = "Updated title";
+    await publish(13, { title, updatedAt: "2026-12-01T12:00:10.000Z", appliedSeq: 13 });
     expect(renderCount).toBe(2);
     expect(latestTitle).toBe("Updated title");
 
     // 3. Quiet field change: status + latestAnswerExcerpt changes -> re-renders.
-    await act(async () => {
-      const published = nextPublish(client);
-      emit({
-        type: "card_changed",
-        subId: cardsSubId,
-        card: {
-          ...initial,
-          title: "Updated title",
-          status: "idle",
-          latestAnswerExcerpt: "All checks green.",
-          updatedAt: "2026-12-01T12:00:15.000Z",
-          appliedSeq: 14,
-          cardSeq: 14,
-        },
-      });
-      await published;
-    });
+    const done = { title, status: "idle", latestAnswerExcerpt: "All checks green." } as const;
+    await publish(14, { ...done, updatedAt: "2026-12-01T12:00:15.000Z", appliedSeq: 14 });
     expect(renderCount).toBe(3);
     expect(latestStatus).toBe("completed");
     expect(latestExcerpt).toBe("All checks green.");
 
     // The field arriving with the same value is still a card transition.
-    await act(async () => {
-      const published = nextPublish(client);
-      emit({ type: "card_changed", subId: cardsSubId, card: {
-        ...initial, title: "Updated title", status: "idle", latestAnswerExcerpt: "All checks green.",
-        effectiveCwd: initial.engine.cwd, cardSeq: 15,
-      } });
-      await published;
-    });
+    await publish(15, { ...done, effectiveCwd: initial.engine.cwd });
     expect(renderCount).toBe(4);
 
     // An effective cwd can change without any change to the project cwd.
-    await act(async () => {
-      const published = nextPublish(client);
-      emit({ type: "card_changed", subId: cardsSubId, card: {
-        ...initial, title: "Updated title", status: "idle", latestAnswerExcerpt: "All checks green.",
-        effectiveCwd: "/worktrees/t-quiet", cardSeq: 16,
-      } });
-      await published;
-    });
+    const moved = { ...done, effectiveCwd: "/worktrees/t-quiet" };
+    await publish(16, moved);
     expect(renderCount).toBe(5);
 
     // Running children starting on the idle thread hold it (GOAT 1 parks it at runtime idle): a quiet change.
-    await act(async () => {
-      const published = nextPublish(client);
-      emit({ type: "card_changed", subId: cardsSubId, card: {
-        ...initial, title: "Updated title", status: "idle", latestAnswerExcerpt: "All checks green.",
-        effectiveCwd: "/worktrees/t-quiet", children: { running: 2, total: 2 }, cardSeq: 17,
-      } });
-      await published;
-    });
+    await publish(17, { ...moved, children: { running: 2, total: 2 } });
     expect(renderCount).toBe(6);
     expect(latestStatus).toBe("idle");
   });
@@ -405,18 +352,7 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
       return createElement("div", null, seen === null ? "null" : "present");
     }
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-      cleanup = null;
-    };
-
-    act(() => {
-      root.render(createElement(Standalone));
-    });
+    const { container } = mountShell(null, <Standalone />);
     expect(seen).toBeNull();
     expect(container.textContent).toBe("null");
   });
@@ -428,25 +364,7 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
     });
     const { client } = createManualHost([card]);
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-      cleanup = null;
-    };
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider,
-          { value: { client, now: () => new Date(), desktop: false, build: null } } as unknown as Parameters<typeof HostProvider>[0],
-          createElement("div", null, "mounted"),
-        ),
-      );
-    });
+    const { root } = mountShell(client, <div>mounted</div>);
 
     const known = readThreadShell(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card.id)));
     expect(known).not.toBeNull();
@@ -489,6 +407,19 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
       },
     });
     const at = (s: number) => new Date(Date.parse("2026-12-01T12:00:00.000Z") + s * 1000).toISOString();
+    const launched = (seq: number, id: string, targetThreadId: string, targetModel: string) =>
+      line(seq, at(seq), {
+        type: "item.completed",
+        runId: "r1",
+        engineLocator: null,
+        item: item("t-parent", "r1", id, at(seq), {
+          type: "thread_created",
+          targetThreadId,
+          targetRunId: null,
+          targetProviderInstanceId: "codex",
+          targetModel,
+        }),
+      });
     const lines: LogLine[] = [
       line(1, at(1), {
         type: "input.accepted",
@@ -499,30 +430,8 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
         clientRequestId: "cr-1",
       }),
       line(2, at(2), { type: "run.started", runId: "r1", inputIds: ["in-1"], generation: 1, engineRef: null }),
-      line(3, at(3), {
-        type: "item.completed",
-        runId: "r1",
-        engineLocator: null,
-        item: item("t-parent", "r1", "tc-local", at(3), {
-          type: "thread_created",
-          targetThreadId: launchedCard.id,
-          targetRunId: null,
-          targetProviderInstanceId: "codex",
-          targetModel: "gpt-6",
-        } as never),
-      }),
-      line(4, at(4), {
-        type: "item.completed",
-        runId: "r1",
-        engineLocator: null,
-        item: item("t-parent", "r1", "tc-remote", at(4), {
-          type: "thread_created",
-          targetThreadId: remoteLaunchedCard.id,
-          targetRunId: null,
-          targetProviderInstanceId: "codex",
-          targetModel: "",
-        } as never),
-      }),
+      launched(3, "tc-local", launchedCard.id, "gpt-6"),
+      launched(4, "tc-remote", remoteLaunchedCard.id, ""),
       line(5, at(5), {
         type: "item.completed",
         runId: "r1",
@@ -551,41 +460,12 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
       expandedRunIds: new Set(),
     });
     const cardsRow = rows.find(
-      (r): r is Extract<MessagesTimelineRow, { kind: "thread-cards" }> => r.kind === "thread-cards",
+      (r): r is CardsRow => r.kind === "thread-cards",
     );
     expect(cardsRow).toBeDefined();
     expect(cardsRow?.targets.map((t) => t.threadId)).toEqual([launchedCard.id, remoteLaunchedCard.id]);
 
-    const { client } = createManualHost([launchedCard, remoteLaunchedCard]);
-    const onOpenThread = vi.fn();
-    const ctx = {
-      activeThreadEnvironmentId: GOAT2_ENVIRONMENT_ID,
-      onOpenThread,
-    } as unknown as TimelineRowSharedState;
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-      cleanup = null;
-    };
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider,
-          { value: { client, now: () => new Date(), desktop: false, build: null } } as unknown as Parameters<typeof HostProvider>[0],
-          createElement(
-            TimelineRowCtx.Provider,
-            { value: ctx },
-            createElement(TurnThreadCardsRow, { row: cardsRow! }),
-          ),
-        ),
-      );
-    });
+    const { container, onOpenThread } = mountCards([launchedCard, remoteLaunchedCard], cardsRow!);
 
     expect(container.textContent).not.toContain("Not available in this app");
     const buttons = [...container.querySelectorAll<HTMLButtonElement>("button")];
@@ -622,25 +502,7 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
       return createElement("div", null, seenMatch ?? "none");
     }
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-      cleanup = null;
-    };
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider,
-          { value: { client, now: () => new Date(), desktop: false, build: null } } as unknown as Parameters<typeof HostProvider>[0],
-          createElement(Probe),
-        ),
-      );
-    });
+    mountShell(client, <Probe />);
 
     expect(seenMatch).toBe("peer-b:Remote Thread");
     expect(seenMismatch).toBeNull();

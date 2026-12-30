@@ -1,8 +1,13 @@
 package si.goat.mobile.app
 
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -168,6 +173,8 @@ class GoatAndroidLifecycleDriver(
         GoatBackgroundSyncScheduler.schedulePeriodicSync(context)
     },
     private val backgroundSyncCooldownMs: Long = GoatBackgroundSyncScheduler.MIN_RESCHEDULE_COOLDOWN_MS,
+    private val powerSaveModeProvider: (Context) -> Boolean = GoatBackgroundSyncScheduler::isDevicePowerSaveMode,
+    private val onPowerSaveModeChanged: ((Boolean) -> Unit)? = null,
 ) : DefaultLifecycleObserver, ComponentCallbacks2 {
 
     private data class RegisteredLifecycle(
@@ -198,10 +205,18 @@ class GoatAndroidLifecycleDriver(
     private var lastBridgeResignedAtEpoch: Pair<NativeClientBridge, Long>? = null
     private var attachedContext: Context? = null
     private var attachedOwner: LifecycleOwner? = null
+    private var powerSaveReceiver: BroadcastReceiver? = null
+    @Volatile private var powerSaveMode: Boolean = false
     private var lastBackgroundSyncScheduledAtMs: Long = Long.MIN_VALUE
 
     val currentState: ProcessAppState
         get() = synchronized(lock) { state }
+
+    val isForeground: Boolean
+        get() = synchronized(lock) { state != ProcessAppState.BACKGROUND }
+
+    val isPowerSaveMode: Boolean
+        get() = powerSaveMode
 
     val lifecycleParticipantCount: Int
         get() = synchronized(lock) { lifecycleParticipants.size }
@@ -220,27 +235,72 @@ class GoatAndroidLifecycleDriver(
         lifecycleOwner: LifecycleOwner = ProcessLifecycleOwner.get(),
     ) {
         val appContext = context.applicationContext
+        val initialPowerSave = runCatching { powerSaveModeProvider(appContext) }.getOrDefault(false)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) return
+                handlePowerSaveModeBroadcast(appContext)
+            }
+        }
         val shouldSchedule = synchronized(lock) {
             if (attachedOwner != null) return
             attachedContext = appContext
             attachedOwner = lifecycleOwner
+            powerSaveMode = initialPowerSave
+            powerSaveReceiver = receiver
             enqueueBackgroundSyncIfDueLocked(appContext, force = true)
         }
         lifecycleOwner.lifecycle.addObserver(this)
         appContext.registerComponentCallbacks(this)
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+        // Re-read after receiver registration so a toggle during attach is never missed.
+        handlePowerSaveModeBroadcast(appContext)
         scheduleDrainIfNeeded(shouldSchedule)
     }
 
     fun detach() {
-        val (context, owner) = synchronized(lock) {
-            val pair = attachedContext to attachedOwner
+        val (context, owner, receiver) = synchronized(lock) {
+            val triple = Triple(attachedContext, attachedOwner, powerSaveReceiver)
             attachedContext = null
             attachedOwner = null
+            powerSaveReceiver = null
+            powerSaveMode = false
             lastBackgroundSyncScheduledAtMs = Long.MIN_VALUE
-            pair
+            triple
         }
         owner?.lifecycle?.removeObserver(this)
         context?.unregisterComponentCallbacks(this)
+        if (context != null && receiver != null) {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    internal fun handlePowerSaveModeBroadcast(context: Context) {
+        val next = runCatching { powerSaveModeProvider(context) }.getOrDefault(false)
+        val shouldSchedule = synchronized(lock) {
+            if (attachedContext == null) return@synchronized false
+            val changed = powerSaveMode != next
+            powerSaveMode = next
+            if (!changed) return@synchronized false
+            lastBackgroundSyncScheduledAtMs = clockMs()
+            enqueueOnLock {
+                val stillAttached = synchronized(lock) { attachedContext === context }
+                if (stillAttached) {
+                    guarded("powerSaveModeChanged") {
+                        onPowerSaveModeChanged?.invoke(next)
+                        backgroundSyncScheduler(context)
+                    }
+                }
+            }
+        }
+        scheduleDrainIfNeeded(shouldSchedule)
     }
 
     /**

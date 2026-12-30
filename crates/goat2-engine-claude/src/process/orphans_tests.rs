@@ -251,6 +251,11 @@ fn a_forgotten_record_starts_no_more_commands() {
     let registry = ProcessRegistry::install(scratch.dir.join("claude-processes")).unwrap();
     let marker = crate::util::uuid();
     let prefix = registry.register(&marker).unwrap();
+    // A second launch with the same marker is refused and leaves the first one's record alone.
+    assert!(registry.register(&marker).is_err());
+    let private = goat2_engine_api::private_fs::is_private;
+    assert!(private(prefix.parent().unwrap()).unwrap() && private(&prefix).unwrap());
+    assert!(private(&prefix.with_file_name("owner")).unwrap());
     registry.forget(&marker);
     let flag = scratch.dir.join("ran");
     let (status, _) = output(claude_runs(

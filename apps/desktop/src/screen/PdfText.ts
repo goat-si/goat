@@ -1,18 +1,8 @@
-// Bounded, dependency-free PDF text extraction for tab.read() and tab.fetch() on PDF documents (Node's zlib only).
-//
-// Reads the page tree (catalog -> pages, inherited resources), each page's content streams and the Form XObjects
-// they draw, and decodes shown strings with each font's ToUnicode CMap (CID / Identity-H fonts as Chrome, Word and
-// most generators write them), else the simple font's encoding (WinAnsi plus /Differences). Object streams,
-// FlateDecode, ASCIIHexDecode and ASCII85Decode are read; encrypted documents are reported, never decrypted.
-// Every dimension is capped (input bytes, objects, pages, inflated bytes, operators, nesting, output characters),
-// and a document past a cap answers what was read with truncated: true. The Rust copy is
-// crates/goat2-host-screen/src/direct_cdp/pdf_text.rs; both read the same fixtures. The object layer is PdfTextParse.ts.
+// Bounded, dependency-free PDF text extraction (zlib only); Rust parity in direct_cdp/pdf_text.rs.
 import { Budget, Lexer, PDF_TEXT_LIMITS, PdfDoc, WS, isDict, isName, latin1, nameOf, parseValue, type PdfDict, type PdfStream, type PdfValue } from "./PdfTextParse.ts";
 
 export { PDF_TEXT_LIMITS };
 
-/** text: readable text came out; encrypted: the document is encrypted; no_text: pages without any text (scanned
- * or image-only); unreadable: text whose characters cannot be mapped to Unicode, or no readable structure. */
 export type PdfTextStatus = "text" | "encrypted" | "no_text" | "unreadable";
 
 export interface PdfTextResult {
@@ -22,16 +12,10 @@ export interface PdfTextResult {
   readonly truncated: boolean;
 }
 
-// ---- Fonts ----
-
 interface FontDecoder {
-  /** Splits shown bytes into codes and maps each to text; codes without a mapping are counted. advance: the run's
-   * width in text space per unit of font size, from the font's widths (null when the font gives none). */
   decode(bytes: Uint8Array, room: number): { readonly text: string; readonly unmapped: number; readonly advance: number | null };
 }
 
-/** Glyph widths per code in text space per unit font size: simple fonts' /Widths (Type3 scaled by its FontMatrix),
- * composite fonts' CID /W and /DW (Identity encodings, where the code is the CID). */
 function makeWidths(doc: PdfDoc, font: PdfDict | null, composite: boolean): ((code: number) => number) | null {
   if (!font) return null;
   if (composite) {
@@ -42,8 +26,7 @@ function makeWidths(doc: PdfDoc, font: PdfDict | null, composite: boolean): ((co
     const dw = typeof dwRaw === "number" ? dwRaw : 1000;
     const widths = new Map<number, number>();
     const w = doc.resolve(cid.get("W"));
-    // CIDs are bounded integers and every width written is work against the document's mapping budget, so a range
-    // like [1e20 1e20 500] or many overlapping ranges cannot spin.
+    // Bound CIDs and charge every width entry against maxCmapEntries to prevent DoS ranges.
     const isCid = (v: PdfValue | undefined): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 0xffffffff;
     const charge = (): boolean => {
       doc.budget.cmapEntries += 1;
@@ -53,8 +36,7 @@ function makeWidths(doc: PdfDoc, font: PdfDict | null, composite: boolean): ((co
     };
     if (Array.isArray(w)) {
       scan: for (let i = 0; i < w.length; ) {
-        // Every entry is work before its payload is read, so empty lists and reversed ranges in a /W array shared by
-        // many fonts cannot multiply the walk.
+        // Charge per entry before reading payload so shared /W arrays cannot multiply work.
         if (!charge()) break;
         const first = doc.resolve(w[i]);
         const second = doc.resolve(w[i + 1]);
@@ -151,7 +133,6 @@ interface ToUnicode {
   readonly map: Map<string, string>;
 }
 
-/** Codespace ranges per code length, merged and sorted, so finding a code's length is a binary search. */
 function codespaceIndex(ranges: ToUnicode["ranges"]): Array<{ readonly len: number; readonly spans: Array<[number, number]> }> {
   const byLen = new Map<number, Array<[number, number]>>();
   for (const r of ranges) {
@@ -186,14 +167,11 @@ function inSpans(spans: ReadonlyArray<readonly [number, number]>, code: number):
   return false;
 }
 
-/** A ToUnicode CMap: codespace ranges (the code lengths) and its bfchar / bfrange mappings. */
 function parseToUnicode(data: Uint8Array, budget: Budget): ToUnicode {
   const lx = new Lexer(data);
   const ranges: Array<{ len: number; lo: number; hi: number }> = [];
   const map = new Map<string, string>();
-  // Every write counts against the document's budget, overwrites included, so repeated ranges cannot spin.
-  // A destination longer than any real mapping is skipped (its code stays unmapped), and all mapped text together
-  // is capped, so a short CMap cannot hold gigabytes.
+  // Charge every CMap write (including overwrites) and cap total mapped chars to bound memory.
   const set = (key: string, value: string): boolean => {
     budget.cmapEntries += 1;
     if (budget.cmapEntries > PDF_TEXT_LIMITS.maxCmapEntries) {
@@ -226,7 +204,6 @@ function parseToUnicode(data: Uint8Array, budget: Budget): ToUnicode {
       continue;
     }
     if (t.t === "[") {
-      // Array elements count against the mapping budget as they are built.
       lx.room = PDF_TEXT_LIMITS.maxCmapEntries - budget.cmapEntries;
       const arr = parseValue(lx, 1, t);
       budget.cmapEntries = PDF_TEXT_LIMITS.maxCmapEntries - lx.room;
@@ -239,7 +216,6 @@ function parseToUnicode(data: Uint8Array, budget: Budget): ToUnicode {
     else continue;
     if (mode === "space" && operands.length === 2) {
       const [lo, hi] = operands;
-      // A codespace range counts against the mapping budget like a mapping.
       budget.cmapEntries += 1;
       if (budget.cmapEntries > PDF_TEXT_LIMITS.maxCmapEntries) budget.truncated = true;
       else if (lo instanceof Uint8Array && hi instanceof Uint8Array && lo.length > 0 && lo.length <= 4) ranges.push({ len: lo.length, lo: bytesToInt(lo), hi: bytesToInt(hi) });
@@ -290,12 +266,10 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
         let unmapped = 0;
         let advance = 0;
         for (let i = 0; i < bytes.length; ) {
-          // The output stops at the room the sink has left: nothing past it is ever built.
           if (textLength >= room) {
             doc.budget.truncated = true;
             break;
           }
-          // Each glyph is work: past the operator budget the rest of the string is not decoded.
           doc.budget.operators += 1;
           if (doc.budget.operators > PDF_TEXT_LIMITS.maxOperators) {
             doc.budget.truncated = true;
@@ -329,7 +303,6 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
     const diffs = doc.resolve(encoding.get("Differences"));
     if (Array.isArray(diffs)) {
       let code = 0;
-      // A Differences array shared by many fonts is work per font: every entry is charged to the mapping budget.
       for (const item of diffs) {
         doc.budget.cmapEntries += 1;
         if (doc.budget.cmapEntries > PDF_TEXT_LIMITS.maxCmapEntries) {
@@ -351,7 +324,6 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
       let textLength = 0;
       let advance = 0;
       for (const b of bytes) {
-        // A glyph name can map one byte to many units: the length produced so far is checked before each glyph.
         if (textLength >= room) {
           doc.budget.truncated = true;
           break;
@@ -367,22 +339,16 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
   };
 }
 
-// ---- Content streams ----
-
 const LATIN1_FONT: FontDecoder = { decode: (bytes, room) => ({ text: latin1(bytes.subarray(0, Math.max(0, room))), unmapped: 0, advance: null }) };
 
-/** Collects shown text in reading order. Lines come from the text position (a new baseline starts a line); within
- * a line a gap wider than a fraction of the font size, measured from where the previous run ended, is a space. */
 class TextSink {
   readonly parts: string[] = [];
-  /** Font decoders of this document, by font object. */
   readonly fonts = new Map<PdfDict, FontDecoder>();
   chars = 0;
   shows = 0;
   unmapped = 0;
   mapped = 0;
   full = false;
-  // Text state: the line start and current point (text space, the matrix's translation), its scale, font size.
   x = 0;
   y = 0;
   lineX = 0;
@@ -415,7 +381,6 @@ class TextSink {
     this.pendingLine = true;
     this.x = this.lineX;
   }
-  /** A TJ adjustment, in thousandths of the font size (negative moves right). */
   adjust(thousandths: number, knownWidths: boolean): void {
     this.x -= (thousandths / 1000) * this.fontSize * this.scaleX;
     if (!knownWidths && thousandths < -200) this.pendingSpace = true;
@@ -471,7 +436,6 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
   const fontFor = (name: string): FontDecoder => {
     const fontDict = doc.dict(resources?.get("Font"));
     if (!fontDict) return LATIN1_FONT;
-    // One decoder per font object per document: a CMap is parsed once however many pages or forms use it.
     const fontObj = doc.dict(fontDict.get(name));
     if (!fontObj) return makeFont(doc, undefined);
     let dec = sink.fonts.get(fontObj);
@@ -483,7 +447,7 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
   };
   const show = (s: PdfValue | undefined): void => {
     if (s instanceof Uint8Array) {
-      // One unit more than the sink has left, so a cut run still fills it and marks it full.
+      // Request 1 extra unit so a truncated run still fills and marks sink.full.
       const out = font.decode(s, PDF_TEXT_LIMITS.maxTextChars - sink.chars + 1);
       knownWidths = out.advance !== null;
       sink.show(out.text, out.unmapped, out.advance);
@@ -503,7 +467,6 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
     const t = lx.next();
     if (t.t === "eof") return;
     if (t.t !== "kw") {
-      // Operand values (the items of a TJ array included) count against the operator budget as they are built.
       lx.room = PDF_TEXT_LIMITS.maxOperators - doc.budget.operators;
       const v = parseValue(lx, 1, t);
       doc.budget.operators = PDF_TEXT_LIMITS.maxOperators - lx.room;
@@ -521,7 +484,6 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
     }
     switch (t.v) {
       case "BI": {
-        // An inline image: skip its binary data up to the EI that ends it.
         const id = findWord(data, lx.pos, 0x49, 0x44);
         const end = id < 0 ? -1 : findWord(data, id + 3, 0x45, 0x49);
         if (end < 0) {
@@ -589,7 +551,6 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
   }
 }
 
-/** The next two-letter operator (ID, EI) standing alone between whitespace, from `from`; -1 when none. */
 function findWord(data: Uint8Array, from: number, a: number, b: number): number {
   for (let i = Math.max(0, from); i + 1 < data.length; i += 1) {
     if (data[i] !== a || data[i + 1] !== b) continue;
@@ -622,7 +583,6 @@ function tidy(text: string): string {
     .trim();
 }
 
-/** Reads each page's content (its parts joined: a content array is one stream split in parts) with its resources. */
 function readPages(doc: PdfDoc, pages: ReturnType<PdfDoc["pages"]>, sink: TextSink, used: Set<PdfStream>): void {
   for (const page of pages) {
     sink.page();
@@ -630,13 +590,12 @@ function readPages(doc: PdfDoc, pages: ReturnType<PdfDoc["pages"]>, sink: TextSi
     const list = Array.isArray(contents) ? contents : [page.dict.get("Contents")];
     const chunks: Uint8Array[] = [];
     for (const item of list) {
-      // Every reference is work, followed or not, so many pages sharing one large content array cannot multiply it.
+      // Charge every reference so shared content arrays cannot multiply work.
       if (!doc.spend(1)) break;
       const stream = doc.streamOf(item);
       if (stream) used.add(stream);
       const data = stream ? doc.decode(stream) : null;
       if (data) chunks.push(data, Uint8Array.of(10));
-      // Past a budget nothing more is read: the remaining references are not even looked at.
       if (doc.budget.truncated) break;
     }
     runContent(doc, Buffer.concat(chunks), page.resources, sink, 0);
@@ -645,11 +604,8 @@ function readPages(doc: PdfDoc, pages: ReturnType<PdfDoc["pages"]>, sink: TextSi
 }
 
 /**
- * Every string a PDF shows, for secret checks before printed bytes leave (tab.pdf()): the page tree's text decoded
- * with its fonts, plus every content-like stream no page uses (read as Latin-1), with no readability filter. Reading
- * a PDF answers extractPdfText; this scan is deliberately wider so nothing a viewer could show escapes the check.
- * complete is false when any part could not be read (a cap, a stream that would not decode, encryption, a parse
- * error): the caller then withholds the bytes, since what was not read was not checked.
+ * Extracts all text (including unused content streams, unfiltered) for secret scanning before PDF bytes leave.
+ * Returns complete: false on any cap, decode failure, encryption, or unmapped glyphs so callers fail closed.
  */
 export function scanPdfText(input: Uint8Array): { readonly text: string; readonly complete: boolean } {
   const bytes = input.length > PDF_TEXT_LIMITS.maxInputBytes ? input.subarray(0, PDF_TEXT_LIMITS.maxInputBytes) : input;
@@ -669,15 +625,12 @@ export function scanPdfText(input: Uint8Array): { readonly text: string; readonl
     }
     if (doc.encrypted()) complete = false;
   } catch {
-    // What was read so far is still checked, and the scan is incomplete.
     complete = false;
   }
-  // Glyphs without a Unicode map could spell anything: they make the scan incomplete too.
   if (budget.truncated || budget.incomplete || sink.full || sink.unmapped > 0) complete = false;
   return { text: tidy(sink.parts.join("")), complete };
 }
 
-/** Extracts the text of a PDF. Never throws; bounded in time and memory by PDF_TEXT_LIMITS. */
 export function extractPdfText(input: Uint8Array, options?: { readonly inputTruncated?: boolean }): PdfTextResult {
   const budget = new Budget();
   let bytes = input;
@@ -713,7 +666,6 @@ export function extractPdfText(input: Uint8Array, options?: { readonly inputTrun
   return { status: "unreadable", text: "", pages: pageCount, truncated };
 }
 
-/** The one-line note an agent reads with a PDF's text, or in its place; null when the whole text came out. */
 export function pdfTextNote(result: PdfTextResult): string | null {
   switch (result.status) {
     case "text":

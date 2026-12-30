@@ -1,9 +1,4 @@
-// Seam (P3-W tab frame, P3-B slice 1): replaces v1 apps/web/src/components/preview/PreviewFaviconIcon.tsx @916b5ccc1b2.
-// FaviconImage is copied verbatim from v1 PreviewFaviconIcon.tsx:9-41 (pure: tries each source, then the fallback).
-// PreviewFaviconIcon (the address bar's suggestion icon) keeps v1's markup and BrowserMockup fallback (:43-58); v1 looks
-// the icon up in browserFaviconStore (favicons captured per project/host, synced over its server). GOAT 2 keeps captured
-// favicons in the thread's Browser tab registry (seam/previewStateStore.ts), so the icon is the one captured for a tab
-// of this thread on the same origin. docs/PROVENANCE.md bridge table.
+// Reuse captured favicons only from tabs in this thread with the same page origin.
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { type ReactNode, useState } from "react";
 

@@ -332,3 +332,36 @@ async fn legacy_plan_update_propagates_plan_read_error_without_writing() {
         "failed legacy plan_read must not proceed to plan_update"
     );
 }
+
+#[tokio::test]
+async fn ticker_stops_when_last_board_watch_drops_and_restarts_on_next_watch() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let hub = BoardHub::new(rt);
+    assert!(
+        !hub.ticker_running(),
+        "idle hub must not spawn a board ticker before any board is watched"
+    );
+    let board = BoardId::for_owner(&ThreadId::new("thr_ticker_idle"));
+    let watched = hub.watch(&board);
+    assert!(hub.ticker_running(), "watching a board starts the ticker");
+    drop(watched);
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while hub.ticker_running() && tokio::time::Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep bounded poll waiting for 1s board ticker idle exit
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        !hub.ticker_running(),
+        "ticker must exit cleanly when no boards are watched"
+    );
+    assert_eq!(hub.watched_count(), 0);
+
+    let watched_again = hub.watch(&board);
+    assert!(
+        hub.ticker_running(),
+        "next watch must re-arm the ticker after idle exit"
+    );
+    drop(watched_again);
+}

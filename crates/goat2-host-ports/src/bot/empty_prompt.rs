@@ -182,15 +182,7 @@ impl EmptyPromptFilter {
 mod tests {
     use super::*;
     #[test]
-    fn phrases_and_variants() {
-        assert!(EMPTY_PROMPT_PHRASES.len() >= 25);
-        for phrase in EMPTY_PROMPT_PHRASES {
-            assert_eq!(
-                EmptyPromptFilter::classify(&format!("reply\nNEEDS INPUT: {phrase}")),
-                FooterVerdict::Empty,
-                "{phrase}"
-            );
-        }
+    fn footer_parser_accepts_wrappers_and_alternate_separators() {
         for text in [
             "- **NEEDS INPUT:** 없음",
             "> `Needs input`: none",

@@ -134,8 +134,13 @@ impl AutoRefreshTracker {
 
         let elapsed = now_ms.saturating_sub(meta.last_probe_ms);
 
-        // 2. Transient error / warning / unauthenticated recovery with bounded backoff.
+        // 2. Transient error / warning / unauthenticated recovery with strictly bounded retry count
+        // (1m, 2m, 5m, 15m -> stop indefinite polling until binary drift or manual refresh/sign-in).
         if probe.status != ServerProviderState::Ready {
+            let max_attempts = ERROR_BACKOFF_MS.len() as u32;
+            if meta.consecutive_failures > max_attempts {
+                return None;
+            }
             let idx = (meta.consecutive_failures.saturating_sub(1) as usize)
                 .min(ERROR_BACKOFF_MS.len() - 1);
             if elapsed >= ERROR_BACKOFF_MS[idx] {
@@ -148,15 +153,28 @@ impl AutoRefreshTracker {
             return None;
         }
 
-        // 3. Provisional catalog while Ready (<=1 model or CuratedFallback).
+        // 3. Provisional catalog while Ready (<=1 model or CuratedFallback): bounded 30s..5m
+        // retries, then graduate to the 60m steady cadence so persistent single-model/fallback
+        // providers do not loop every 5m indefinitely.
         if is_provisional_ready(probe) {
-            let idx = (meta.provisional_attempts.saturating_sub(1) as usize)
-                .min(PROVISIONAL_BACKOFF_MS.len() - 1);
-            if elapsed >= PROVISIONAL_BACKOFF_MS[idx] {
+            let max_attempts = PROVISIONAL_BACKOFF_MS.len() as u32;
+            if meta.provisional_attempts <= max_attempts {
+                let idx = (meta.provisional_attempts.saturating_sub(1) as usize)
+                    .min(PROVISIONAL_BACKOFF_MS.len() - 1);
+                if elapsed >= PROVISIONAL_BACKOFF_MS[idx] {
+                    return Some(RefreshDecision {
+                        refresh_models: !heavy,
+                        skip_heavy_spawn: heavy,
+                        reason: RefreshReason::ProvisionalTtl,
+                    });
+                }
+                return None;
+            }
+            if elapsed >= HEAVY_STEADY_TTL_MS {
                 return Some(RefreshDecision {
                     refresh_models: !heavy,
                     skip_heavy_spawn: heavy,
-                    reason: RefreshReason::ProvisionalTtl,
+                    reason: RefreshReason::SteadyTtl,
                 });
             }
             return None;
@@ -909,6 +927,66 @@ mod tests {
                 .copied(),
             Some(1),
             "installing or removing codex must never bump antigravity generation or trigger its probe"
+        );
+    }
+
+    #[test]
+    fn failing_unauthenticated_and_provisional_backoffs_are_strictly_bounded() {
+        let mut tracker = AutoRefreshTracker::default();
+        let inst = ProviderInstance::default_slot("claudeAgent");
+        let err = probe_with(ServerProviderState::Error, &[], None, None);
+        let mut now = 0u64;
+        for delay in [60_000u64, 120_000, 300_000, STEADY_TTL_MS] {
+            tracker.record_probe("claudeAgent", &err, now);
+            assert_eq!(
+                tracker.evaluate_instance(&inst, &err, None, now + delay - 1),
+                None
+            );
+            assert_eq!(
+                tracker
+                    .evaluate_instance(&inst, &err, None, now + delay)
+                    .map(|d| d.reason),
+                Some(RefreshReason::ErrorRecovery)
+            );
+            now += delay;
+        }
+        // Exhausting the bounded error ladder stops indefinite 15m polling (even 24h later).
+        tracker.record_probe("claudeAgent", &err, now);
+        assert_eq!(
+            tracker.evaluate_instance(&inst, &err, None, now + 24 * 60 * 60 * 1_000),
+            None,
+            "permanently failing/unauthenticated provider must stop background retries"
+        );
+
+        // Provisional Ready provider graduates out of the 5m provisional loop after 4 retries.
+        let prov = probe_with(
+            ServerProviderState::Ready,
+            &["default"],
+            Some(CatalogFreshness::CuratedFallback),
+            None,
+        );
+        let mut pnow = 0u64;
+        for delay in [PROVISIONAL_TTL_MS, 60_000, 120_000, 300_000] {
+            tracker.record_probe("claudeAgent", &prov, pnow);
+            assert_eq!(
+                tracker
+                    .evaluate_instance(&inst, &prov, None, pnow + delay)
+                    .map(|d| d.reason),
+                Some(RefreshReason::ProvisionalTtl)
+            );
+            pnow += delay;
+        }
+        tracker.record_probe("claudeAgent", &prov, pnow);
+        assert_eq!(
+            tracker.evaluate_instance(&inst, &prov, None, pnow + 300_000),
+            None,
+            "provisional catalog must not loop every 5m indefinitely"
+        );
+        assert_eq!(
+            tracker
+                .evaluate_instance(&inst, &prov, None, pnow + HEAVY_STEADY_TTL_MS)
+                .map(|d| d.reason),
+            Some(RefreshReason::SteadyTtl)
         );
     }
 }

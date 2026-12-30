@@ -1,7 +1,7 @@
 package si.goat.mobile.features.git
 
+import si.goat.mobile.core.rpc.freshCid
 import java.net.URLDecoder
-import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -27,8 +27,6 @@ internal class LiveGitHostCalls(
         val remoteNodeId: String?,
         val rawThreadId: String,
     )
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun isAbsoluteWorkspacePath(path: String?): Boolean {
         val p = path?.trim().orEmpty()

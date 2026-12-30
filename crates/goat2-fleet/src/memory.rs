@@ -1,22 +1,11 @@
-//! How much memory a machine has to spare, and whether it is short of it
-//! (docs/lanes/goat2_fleet_macos_memory_pressure.md).
-//!
-//! macOS fills memory on purpose: file cache, compressed memory and swap are how it works, so free
-//! pages say nothing about trouble. Its own answer is the kernel's memory pressure level
-//! (`kern.memorystatus_vm_pressure_level`: 1 normal, 2 warn, 4 critical), and a Mac that is really
-//! short of memory reads swapped pages back in. Available memory is counted the way Activity
-//! Monitor counts Memory Used: App Memory (anonymous pages less purgeable ones) + Wired +
-//! Compressed, so cached files count as available.
-//!
-//! Linux keeps MemAvailable (the kernel's own estimate) and adds PSI (`/proc/pressure/memory`), the
-//! share of time work stalls on memory.
+//! On macOS, count file cache as available and use kernel pressure and swap-ins to detect
+//! shortages. Linux reports `MemAvailable` and the time tasks stall on memory.
 
 use std::time::Duration;
 
 pub use crate::linux_pressure::CpuPsi;
 
-/// macOS's own memory pressure level (`kern.memorystatus_vm_pressure_level`, XNU
-/// bsd/kern/kern_memorystatus_notify.c: NOTE_MEMORYSTATUS_PRESSURE_NORMAL 1, _WARN 2, _CRITICAL 4).
+/// Kernel pressure from `kern.memorystatus_vm_pressure_level` (1 normal, 2 warning, 4 critical).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum KernelPressure {
     Normal,
@@ -44,8 +33,7 @@ impl KernelPressure {
     }
 }
 
-/// One macOS VM reading in pages: the host_statistics64(HOST_VM_INFO64) fields as vm_stat prints
-/// them (system_cmds vm_stat.c:127-153).
+/// Mach VM page counts as reported by `vm_stat`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MacVm {
     pub page_size: u64,
@@ -54,12 +42,10 @@ pub struct MacVm {
     pub active: u64,
     pub inactive: u64,
     pub speculative: u64,
-    /// wire_count.
     pub wired: u64,
     pub purgeable: u64,
     /// external_page_count: file cache.
     pub file_backed: u64,
-    /// internal_page_count.
     pub anonymous: u64,
     /// compressor_page_count: the RAM the compressor occupies (not the pages it stores).
     pub compressor: u64,
@@ -70,8 +56,7 @@ pub struct MacVm {
 }
 
 impl MacVm {
-    /// Parse vm_stat's one-shot output. None unless the page size and every field used here are
-    /// present.
+    /// Require the page size and all counters used here from one `vm_stat` snapshot.
     pub fn from_vm_stat(text: &str) -> Option<Self> {
         let page_size = text
             .split("page size of ")
@@ -112,15 +97,12 @@ impl MacVm {
         pages.saturating_mul(self.page_size)
     }
 
-    /// What a new program can have without pushing anything out to swap: everything but Memory
-    /// Used, so cached files and free pages count.
+    /// Available memory includes free pages and cached files.
     pub fn available_bytes(&self, total: u64) -> u64 {
         total.saturating_sub(self.used_bytes().min(total))
     }
 
-    /// The reading GOAT 1 and GOAT 2 used before (v1 HostResources.ts:68-77 @916b5ccc1b2): free +
-    /// inactive + speculative pages. It counts idle app memory as free and active file cache as
-    /// used; kept to compare the two.
+    /// Legacy comparison only. Free, inactive and speculative pages can include idle app memory.
     pub fn free_inactive_bytes(&self) -> u64 {
         (self.free + self.inactive + self.speculative).saturating_mul(self.page_size)
     }
@@ -131,9 +113,7 @@ impl MacVm {
     }
 }
 
-/// Swap traffic between two readings `elapsed` apart: bytes per second written to and read back
-/// from swap. None when no time passed or a counter went backwards. (Mach's pageouts count the
-/// pager's page-outs, file pages included, not swap.)
+/// Swap bytes per second. Reject counter resets and zero elapsed time. Mach pageouts include files.
 pub fn swap_rate(before: &MacVm, after: &MacVm, elapsed: Duration) -> Option<f64> {
     let secs = elapsed.as_secs_f64();
     if secs <= 0.0 || after.page_size == 0 {
@@ -146,9 +126,7 @@ pub fn swap_rate(before: &MacVm, after: &MacVm, elapsed: Duration) -> Option<f64
     Some(pages as f64 * after.page_size as f64 / secs)
 }
 
-/// Linux memory pressure stall information (/proc/pressure/memory, kernel
-/// Documentation/accounting/psi.rst): the share of recent time, in percent, in which some or all
-/// non-idle tasks waited on memory.
+/// Percentage of time some or all non-idle tasks stalled on memory.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Psi {
     pub some_avg10: f64,
@@ -187,9 +165,7 @@ pub fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
     Some((info.available_bytes, info.total_bytes))
 }
 
-/// One snapshot of a recorded Mac (the lane's fixtures: `### <name> <unix seconds>`, then
-/// `sysctl kern.memorystatus_vm_pressure_level kern.memorystatus_level hw.memsize vm.swapusage`,
-/// then `vm_stat`).
+/// One recorded macOS sample with a timestamp, sysctl values and `vm_stat` counters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MacRecord {
     pub name: String,
@@ -227,7 +203,6 @@ pub fn mac_recording(text: &str) -> Vec<MacRecord> {
 /// One Windows memory reading (GlobalMemoryStatusEx and QueryMemoryResourceNotification).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WinMem {
-    /// ullTotalPhys.
     pub total: u64,
     /// ullAvailPhys: standby + free + zeroed pages, Task Manager's Available.
     pub available: u64,
@@ -247,9 +222,7 @@ impl WinMem {
     }
 }
 
-/// One snapshot of a recorded Windows PC (the lane's `winmem.ps1`: `### <name> <unix seconds>`, then
-/// `Key: value` lines from GlobalMemoryStatusEx, GetPerformanceInfo, the memory resource
-/// notifications and the Memory performance counters).
+/// One timestamped `winmem.ps1` sample of Windows memory and paging counters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WinRecord {
     pub name: String,
@@ -294,20 +267,16 @@ pub fn win_recording(text: &str) -> Vec<WinRecord> {
         .collect()
 }
 
-/// One level of a Linux cgroup v2 hierarchy that has a memory limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CgroupLevel {
-    /// memory.max.
     pub max: u64,
-    /// memory.current.
     pub current: u64,
     /// memory.stat inactive_file: file cache the kernel reclaims first.
     pub inactive_file: u64,
 }
 
 impl CgroupLevel {
-    /// From a level's memory.max, memory.current and memory.stat. None when memory.max is `max`
-    /// (no limit at this level) or a file does not parse.
+    /// Skip unlimited or unparseable cgroup levels.
     pub fn parse(max: &str, current: &str, stat: &str) -> Option<Self> {
         let inactive_file = stat
             .lines()
@@ -321,33 +290,25 @@ impl CgroupLevel {
         })
     }
 
-    /// What this level still leaves: its limit less what it holds beyond the inactive file cache
-    /// (GOAT 1 HostResources.ts:184-200; Docker stats, cAdvisor's working set and the kubelet
-    /// count usage the same way).
+    /// Subtract usage excluding reclaimable inactive file cache from the limit.
     pub fn available(&self) -> u64 {
         self.max
             .saturating_sub(self.current.saturating_sub(self.inactive_file))
     }
 }
 
-/// Available and total memory inside the limited cgroups this process runs under: the tightest
-/// level wins, and neither ever exceeds the machine's own (MemAvailable, MemTotal).
+/// Cap available and total bytes independently at the tightest cgroup and host values.
 pub fn cgroup_memory(levels: &[CgroupLevel], available: u64, total: u64) -> (u64, u64) {
     levels.iter().fold((available, total), |(a, t), level| {
         (a.min(level.available()), t.min(level.max))
     })
 }
 
-/// Every cgroup v2 level that has a memory limit, from `own` (the path in /proc/self/cgroup's
-/// `0::<path>` line) up to and including the mount `root`, with its folder (GOAT 1 read only its
-/// own level, HostResources.ts:97-103,184-200 @916b5ccc1b2). The root counts: inside a container
-/// with its own cgroup namespace the path is `/` and the container's limit sits at the mount root
-/// (the host's real root has no memory.max, so nothing is read there). Unreadable levels are
-/// skipped.
+/// Include the mount root because a container's entire cgroup namespace can be rooted at `/`.
+/// Skip unreadable levels on the way up from the process's own cgroup.
 pub fn cgroup_levels(root: &std::path::Path, own: &str) -> Vec<(CgroupLevel, std::path::PathBuf)> {
     let mut dir = root.join(own.trim().trim_start_matches('/'));
     let mut levels = Vec::new();
-    // A cgroup path is short; the bound only guards against a strange path.
     for _ in 0..64 {
         if !dir.starts_with(root) {
             break;
@@ -367,8 +328,7 @@ pub fn cgroup_levels(root: &std::path::Path, own: &str) -> Vec<(CgroupLevel, std
     levels
 }
 
-/// Resolve a cgroup v2 mount and membership, including non-root mount roots.
-/// Reject traversal and malformed mount escapes instead of escaping the mount.
+/// Resolve non-root mounts and reject traversal or malformed escapes.
 #[cfg(target_os = "linux")]
 pub fn resolve_cgroup_mount(mountinfo: &str, own: &str) -> Option<(std::path::PathBuf, String)> {
     use std::path::{Component, Path, PathBuf};
@@ -431,8 +391,7 @@ pub fn resolve_cgroup_mount(mountinfo: &str, own: &str) -> Option<(std::path::Pa
         .map(|(_, mount, relative)| (mount, relative))
 }
 
-/// The leaf and any ancestors with a finite memory.high or memory.max. Discovery does not
-/// depend on memory.current or memory.stat, which may be unavailable independently.
+/// Include the leaf and constrained ancestors even when usage or statistics are unreadable.
 #[cfg(target_os = "linux")]
 pub fn cgroup_pressure_dirs(root: &std::path::Path, own: &str) -> Vec<std::path::PathBuf> {
     use std::path::{Component, Path};
@@ -477,7 +436,6 @@ fn current_cgroup_mount() -> Option<(std::path::PathBuf, String)> {
     resolve_cgroup_mount(&std::fs::read_to_string("/proc/self/mountinfo").ok()?, &own)
 }
 
-/// Limited capacity levels visible through this process's current cgroup v2 mount.
 #[cfg(target_os = "linux")]
 pub fn current_cgroup_levels() -> Vec<(CgroupLevel, std::path::PathBuf)> {
     current_cgroup_mount()
@@ -501,7 +459,6 @@ pub fn current_cgroup_memory_sources() -> (
         .unwrap_or_default()
 }
 
-/// Cgroups whose PSI and events are relevant to this process.
 #[cfg(target_os = "linux")]
 pub fn current_cgroup_pressure_dirs() -> Vec<std::path::PathBuf> {
     current_cgroup_mount()

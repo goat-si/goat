@@ -1,35 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import { HostClient } from "./client.ts";
+import { connectClient, ScriptedTransport } from "./__tests__/clientFixtures.ts";
 import { defaultFakeHostSettings } from "./fakeHost.ts";
-import { memoryStorage } from "./outbox.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
-import type { ClientFrame, HostFrame } from "./wire.ts";
 
 describe("settings watcher isolation", () => {
   it("reports a throwing watcher once and still delivers updates and refusals to later watchers", () => {
-    class Scripted implements Transport {
-      state: ConnectionState = "connecting";
-      sent: ClientFrame[] = [];
-      private frameCbs = new Set<(frame: HostFrame) => void>();
-      private stateCbs = new Set<(state: ConnectionState) => void>();
-      send(frame: ClientFrame) { this.sent.push(frame); }
-      onFrame(cb: (frame: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-      onState(cb: (state: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-      open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-      close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
-      emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-    }
-    const transport = new Scripted();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    transport.open();
+    const { transport, client } = connectClient(new ScriptedTransport());
     const error = new Error("watcher failed");
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const stopFirst = client.watchSettings(() => { throw error; });
       const seen: unknown[] = [];
       const stopSecond = client.watchSettings((settings) => seen.push(settings));
-      const sub = transport.sent.find((frame) => frame.type === "subscribe_settings");
-      if (!sub || sub.type !== "subscribe_settings") throw new Error("missing settings subscription");
+      const sub = transport.firstFrame("subscribe_settings");
       const settings = defaultFakeHostSettings();
       transport.emit({ type: "settings", subId: sub.subId, settings });
       expect(seen.at(-1)).toEqual(settings);

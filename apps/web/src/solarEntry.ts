@@ -1,4 +1,3 @@
-// solarEntry.ts: the solar icons GOAT 2 code may import (solarEntry.types.ts), taken from the lifted icon barrel unchanged.
 import * as Solar from "./components/solar/index.tsx";
 import type * as Api from "./solarEntry.types.ts";
 

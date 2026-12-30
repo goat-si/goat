@@ -1,8 +1,8 @@
 //! Output persistence and library metadata.
 use super::*;
-use crate::inputs::sha256_hex;
 use crate::save_path::{validate_output_path, write_output};
 use goat2_contracts::{CompactMediaGenRef, MediaLibraryItem, MediaLibraryOrigin};
+use goat2_host_kit::primitives::{now_ms, sha256_hex};
 use std::collections::BTreeMap;
 
 /// Generation options recorded on the result and the library item.
@@ -231,12 +231,7 @@ impl MediaGenService {
             extra: BTreeMap::new(),
         };
 
-        let created_at_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            .try_into()
-            .unwrap_or(u64::MAX);
+        let created_at_ms = now_ms();
         let timestamp = format_utc_timestamp(created_at_ms);
         let item = MediaLibraryItem {
             id: library_id.clone(),
@@ -276,12 +271,10 @@ impl MediaGenService {
         };
         let library_item_id = match library.and_then(|lib| lib.record(item, source_path)) {
             Ok(item) => Some(item.id),
-            // A studio output lives only in the library: without its record nobody can see it, so
-            // the request fails (the caller may retry). A chat output still has its thread copy.
+            // Only Studio depends entirely on the library. Chat retains a thread copy.
             Err(err) if ctx.thread_id.is_none() => {
                 tracing::warn!(error = %err, "Failed to record studio media in library");
-                // `record` errs only while the item is not in the index, so the file written for it
-                // above is reachable from nowhere: remove it. A retry stores the kept output again.
+                // A failed record leaves an unindexed file. Retries reuse the retained output.
                 if let Err(remove) = std::fs::remove_file(&input_path) {
                     tracing::warn!(error = %remove, "Failed to remove unrecorded studio media");
                 }

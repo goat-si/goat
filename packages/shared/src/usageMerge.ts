@@ -16,7 +16,7 @@ export interface EnvironmentUsage {
   readonly summary: UsageSummary;
 }
 
-export interface ProviderTotals {
+interface ProviderTotals {
   readonly provider: UsageProviderKind;
   readonly costUsd: number;
   readonly totalTokens: number;
@@ -26,7 +26,7 @@ export interface ProviderTotals {
   readonly tokenShare: number;
 }
 
-export interface ModelTotals {
+interface ModelTotals {
   readonly model: string;
   readonly provider: UsageProviderKind;
   readonly costUsd: number;
@@ -39,11 +39,6 @@ export interface ModelTotals {
   readonly tokenShare: number;
 }
 
-/** When every record lacks rates, costUsd is unknown and must not be displayed as a dollar figure. */
-export function isModelCostUnknown(model: ModelTotals): boolean {
-  return model.records > 0 && model.unpricedRecords >= model.records;
-}
-
 export interface DailyTotals {
   readonly day: string;
   readonly costUsd: number;
@@ -51,7 +46,7 @@ export interface DailyTotals {
   readonly byProvider: ReadonlyMap<UsageProviderKind, { costUsd: number; totalTokens: number }>;
 }
 
-export interface HourlyTotals {
+interface HourlyTotals {
   readonly day: string;
   readonly hourStart: string;
   readonly costUsd: number;
@@ -59,7 +54,7 @@ export interface HourlyTotals {
   readonly byProvider: ReadonlyMap<UsageProviderKind, { costUsd: number; totalTokens: number }>;
 }
 
-export interface CostQuality {
+interface CostQuality {
   readonly providerReportedShare: number;
   readonly modelPricedShare: number;
   readonly unpricedShare: number;
@@ -74,7 +69,7 @@ export interface CategoryCost {
   readonly unsplit: number;
 }
 
-export interface SpeedCost {
+interface SpeedCost {
   readonly standard: number;
   readonly fast: number;
   readonly ultrafast: number;
@@ -87,7 +82,7 @@ export interface UsageContractMismatch {
   readonly contractVersion: number;
 }
 
-export interface MergedUsage {
+interface MergedUsage {
   readonly costUsd: number;
   readonly uncachedInputTokens: number;
   readonly cachedInputTokens: number;

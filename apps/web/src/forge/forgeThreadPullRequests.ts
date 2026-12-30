@@ -1,5 +1,3 @@
-// Pure pull request identity and thread-status helpers shared by the ForgePort and its consumers
-// (moved out of forgePort.ts, which re-exports them, to keep that file under the code-size budget).
 import type {
   PullRequestDetail,
   PullRequestRef,
@@ -16,12 +14,8 @@ export function summaryToRef(summary: PullRequestSummary): PullRequestRef {
   return { host: summary.host, repository: summary.repository, number: summary.number };
 }
 
-/**
- * A thread card's linked pull requests as a thread status, newest link first, with the newest open one as primary
- * (the host's primary rule). Current hosts already send the card newest first; an older host sends link order, so the
- * list is sorted by `linkedAt` when every entry has one and kept as sent otherwise. Links made in the same second tie
- * (`linkedAt` has whole seconds) and keep the host's order: the sort is stable.
- */
+// Older hosts can send links in insertion order. Sort newest first for primary selection only
+// when all timestamps are valid, preserving host order for links made in the same second.
 export function threadCardPullRequestStatus(
   cardPullRequests: ReadonlyArray<ThreadCardPullRequest> | undefined,
 ): Pick<ThreadPullRequestStatus, "pullRequest" | "pullRequests"> {
@@ -43,10 +37,7 @@ export function threadCardPullRequestStatus(
   };
 }
 
-/**
- * Merges `status.pullRequests` and `status.pullRequest` (deduplicated by `pullRequestKey`),
- * placing the PR matching `currentBranch` first when present, otherwise keeping `status.pullRequest` first.
- */
+/** The current branch takes precedence over the host's primary PR when both are linked. */
 export function resolveThreadPullRequests(
   status: ThreadPullRequestStatus,
   currentBranch?: string | null,

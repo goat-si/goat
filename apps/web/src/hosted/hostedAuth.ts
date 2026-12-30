@@ -4,6 +4,7 @@
 // entitlement + same-account `login.Assertion` + host list at `https://auth.trygoat.ai/v1/web/session/exchange`.
 // Zero localStorage or query-string secret persistence; sessionStorage holds only a one-shot, tab-scoped
 // "sign-in started" expiry marker (no code, key or token) that binds the `#web_auth` return to this tab.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { fromBase64Url, toBase64Url } from "@goat2/pen-protocol/client/bytes";
 import type { KeyPair } from "@goat2/pen-protocol/client/crypto";
@@ -25,11 +26,8 @@ import { webT } from "../i18n/index.ts";
 export const DEFAULT_HOSTED_AUTH_ORIGIN = "https://auth.trygoat.ai";
 export const DEFAULT_HOSTED_RELAY_ORIGIN = "https://158-180-76-7.sslip.io";
 const WEB_AUTH_CODE_RE = /^[A-Za-z0-9_-]{16,128}$/;
-/**
- * Tab-scoped, one-shot marker written when this tab starts hosted sign-in. A `#web_auth` return is exchanged only
- * when the marker is present and fresh, so a crafted link carrying someone else's code cannot sign this browser into
- * that account (login CSRF). It holds only an expiry time, never a code or key; sessionStorage is per tab and origin.
- */
+// Require a fresh, single-use expiry in this tab's sessionStorage to prevent login CSRF
+// via a link carrying another account's code. Never store codes or keys here.
 const HOSTED_SIGN_IN_STATE_KEY = "goat2.hostedAuth.signInStarted";
 const HOSTED_SIGN_IN_STATE_TTL_MS = 10 * 60_000;
 
@@ -150,10 +148,7 @@ function consumeHostedSignInState(): boolean {
   }
 }
 
-/**
- * Extracts `#web_auth=<webCode>` strictly from the URL fragment (never query string)
- * and immediately scrubs the fragment via `history.replaceState` before returning.
- */
+/** Accept web_auth only in the fragment and scrub it before returning. */
 export function extractAndScrubWebAuthFragment(
   loc: Pick<Location, "hash" | "pathname" | "search"> | undefined = typeof window !== "undefined"
     ? window.location
@@ -175,12 +170,8 @@ export function extractAndScrubWebAuthFragment(
   return code;
 }
 
-/**
- * The return origin as the URL parser serializes it, when the two differ only in letter case
- * ("https://NIGHTLY.app.trygoat.ai" -> "https://nightly.app.trygoat.ai", #5587): DNS names ignore case, the auth
- * service's allowlist does not. Anything else (a path, userinfo, a default port, IDN, a value that does not parse) goes
- * unchanged, so the service keeps judging it; nothing is rewritten into an allowed origin.
- */
+// DNS ignores case but the auth allowlist is case-sensitive. Only normalize ASCII case.
+// Leave paths, userinfo, ports, IDNs and malformed values unchanged for the service to validate.
 export function canonicalReturnOrigin(returnOrigin: string): string {
   // Printable ASCII only: toLowerCase also folds Unicode (the Kelvin sign becomes "k"), which is more than case.
   if (!/^[\x21-\x7e]+$/.test(returnOrigin)) return returnOrigin;
@@ -313,7 +304,6 @@ export async function exchangeHostedWebAuthCode(opts: {
   });
 }
 
-// ---------- Reactive External Store (memory-only, zero component useEffects) ----------
 
 const INITIAL_HOSTED_AUTH_STATE: HostedAuthSnapshot = {
   status: "idle",
@@ -619,16 +609,10 @@ export function getHostedAuthSnapshot(): HostedAuthSnapshot {
   return authState;
 }
 
-export function subscribeHostedAuth(listener: () => void): () => void {
-  authListeners.add(listener);
-  return () => {
-    authListeners.delete(listener);
-  };
-}
+export const subscribeHostedAuth = subscribeToSet(authListeners);
 
 const HOSTED_AUTH_STORE: SnapshotSource<HostedAuthSnapshot> = { subscribe: subscribeHostedAuth, getSnapshot: getHostedAuthSnapshot };
 
-/** The part of the hosted auth snapshot a component reads (lib/selectedSnapshot.ts). */
 export function useHostedAuthStore<T>(selector: (snapshot: HostedAuthSnapshot) => T): T {
   return useSelectedSnapshot(HOSTED_AUTH_STORE, selector);
 }

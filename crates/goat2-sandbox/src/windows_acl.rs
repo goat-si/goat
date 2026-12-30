@@ -1,12 +1,8 @@
-//! File permissions for the container of a Windows launch.
-//!
-//! An AppContainer reaches a file only when the file's ACL names the container, one of its capabilities or all
-//! containers. Every pair of path and access has a capability of its own, with a name made from the path and the
-//! file's identity. It is granted once and stays there. Only a launch whose policy names the path carries the
-//! capability, so the entry opens nothing for anybody else.
-//!
-//! Windows ignores deny entries for containers and capabilities. What must stay as it is therefore gets a
-//! protected ACL in which no container may write. The entries of the user are kept as they are.
+//! AppContainer access requires an ACL grant to the container, a capability or all containers. Each
+//! path, file identity and access mode gets a persistent capability granted only to launches naming
+//! that path.
+//! Windows ignores container and capability deny entries. Use a protected ACL to remove container
+//! write access while preserving user entries.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -53,8 +49,7 @@ const WRITE: u32 = 0x0013_01BF;
 const DELETE: u32 = 0x0001_0000;
 const READ_CONTROL: u32 = 0x0002_0000;
 const INHERIT: u32 = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
-/// The types of entries that are understood here: allow and deny, and the same two with a condition. All have a mask
-/// and a SID behind their header. No other type is usual on files.
+/// Plain and conditional allow/deny entries share the header, mask and SID layout.
 const ALLOW: u8 = 0;
 const DENY: u8 = 1;
 const ALLOW_IF: u8 = 9;
@@ -123,8 +118,7 @@ impl Sid {
         }
     }
 
-    /// The capability for one use of one folder or file. A renamed folder keeps its identity and gets another
-    /// path, and a new one in its place gets another identity, so neither answers to the old name.
+    /// Bind access to path and file identity so neither renames nor replacements reuse it.
     fn for_path(usage: &str, path: &Path) -> Result<Self, SandboxError> {
         use std::fmt::Write as _;
         let mut hash = Sha256::new();
@@ -335,9 +329,8 @@ impl FileAcl {
         Ok(LocalAcl(list))
     }
 
-    /// The list as "keep" leaves it, and "added" behind it. "keep" sees every entry that allows containers
-    /// something and answers what it may go on to do. Every entry becomes the file's own, because the list no
-    /// longer follows the folder above.
+    /// Filter container grants with `keep` and append `added`. Make inherited entries explicit
+    /// because this ACL stops inheriting.
     fn rebuilt(
         &self,
         path: &Path,
@@ -560,8 +553,7 @@ impl Drop for Lock {
     }
 }
 
-/// What has to stay as it is in the writable folders of "policy". Folders that are missing are created empty, as on
-/// Linux, so that there is something to protect.
+/// Create missing protected directories so ACLs can cover them, as on Linux.
 fn protect_missing(policy: &SandboxPolicy) -> Result<WorkspaceProtection, SandboxError> {
     let protection = resolve_container_protection(policy)?;
     for entry in &protection.read_only {
@@ -603,9 +595,8 @@ fn protect_missing(policy: &SandboxPolicy) -> Result<WorkspaceProtection, Sandbo
     }
 }
 
-/// Give the container of one launch the files of "policy", and answer the capabilities it has to carry.
-/// "readable" tells whether a container without any capability can read a path already, and "changeable" whether it
-/// can change, move or replace one.
+/// Grant policy paths and return the required capabilities. Probe read and modification rights,
+/// including moves and replacements, without capabilities.
 pub(crate) fn apply(
     policy: &SandboxPolicy,
     readable: impl Fn(&Path) -> bool,

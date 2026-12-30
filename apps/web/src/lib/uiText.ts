@@ -1,6 +1,4 @@
-// Interface words for the app's basic modules (components/ui, lib, hooks). They sit below the catalogs (i18n/) in the layer
-// order of scripts/frontend-layers.json and may not import them, so i18n/index.ts plugs itself in here when it loads,
-// which is before the first render. Everything above uses webT and useWebT directly.
+// Base UI modules cannot import catalogs. i18n/index.ts registers translations here before first render.
 import { useSyncExternalStore } from "react";
 
 /** i18n/index.ts fills in the catalog's keys, so a wrong key is a type error here too. */

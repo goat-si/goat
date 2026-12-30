@@ -21,7 +21,6 @@ export function RemoteRunContextRow(props: {
   readonly workspaceRoot: string;
   /** GOAT 2: a quiet trailing action beside the folder icon (Remove worktree), shown on row hover or focus. */
   readonly action?: ReactNode;
-  /** GOAT 2: a compact line under the row (the action's error). */
   readonly notice?: ReactNode;
 }) {
   const t = useWebT();

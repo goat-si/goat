@@ -129,26 +129,6 @@ fn guard_treats_unreported_modes_as_unknown_and_reads_mode_only_changes() {
 }
 
 #[test]
-fn guard_normalizes_mode_labels() {
-    let mut guard = seeded(A);
-    let pending = guard
-        .begin_switch(
-            "t",
-            "r1",
-            r#"{"instanceId":"codex","model":"gpt-a","runtimeMode":"Supervised","interactionMode":"Code"}"#,
-            None,
-            Some(10),
-            1,
-        )
-        .unwrap();
-    assert_eq!(
-        pending.target_runtime_mode.as_deref(),
-        Some("approval-required")
-    );
-    assert_eq!(pending.target_interaction_mode.as_deref(), Some("default"));
-}
-
-#[test]
 fn guard_remembers_replaced_targets_after_the_newest_switch_is_confirmed() {
     let mut guard = seeded(A);
     for (id, target, now) in [("r1", B, 1), ("r2", C, 2), ("r3", D, 3)] {

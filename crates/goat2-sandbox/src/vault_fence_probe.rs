@@ -1,8 +1,5 @@
-//! What the launcher needs to ask once whether this machine can put up the Vault fence, whatever GOAT's own folders look
-//! like.
-//!
-//! The folders to hide are made for this, in the system's folder for temporary files. The answer is then about the
-//! machine, and a host may keep it. The one path of the installation in it is the launcher's own folder.
+//! Probe temporary folders apart from GOAT data so the host can cache the machine result. Only
+//! the launcher directory comes from the installation.
 
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -10,10 +7,8 @@ use std::path::{Path, PathBuf};
 
 use super::{FenceDataDir, FenceRefusal, VAULT_FENCE_POLICY_VERSION, VaultFencePolicy};
 
-/// Folders for one probe and the policy that hides them. They are removed when this is dropped.
-///
-/// The launcher puts up the fence itself, in a child of its own. This crate starts no process for it, because a host with
-/// several threads may only do so under its spawn lock.
+/// Probe folders and policy, cleaned up on drop. The launcher spawns its own child because a
+/// multithreaded host must hold its spawn lock.
 pub struct MachineProbe {
     folder: ProbeFolder,
     policy: VaultFencePolicy,

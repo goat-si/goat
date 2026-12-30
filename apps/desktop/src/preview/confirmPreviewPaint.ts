@@ -1,6 +1,3 @@
-// GOAT v1 apps/desktop/src/preview/confirmPreviewPaint.ts:1-37 @ 916b5ccc1b2, adapted to a plain promise: the
-// same commands, world name, two-rAF probe and 1 s deadline; after the deadline no further command is issued
-// (v1's abort signal) and the answer is false.
 import type { PreviewPort } from "./previewPort.ts";
 
 const PAINT_TIMEOUT_MS = 1_000;

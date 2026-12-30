@@ -1,31 +1,11 @@
-use std::sync::Arc;
-
 use goat2_contracts::{
     BotChatTabAction, BotId, ClientFrame, ModelSelection, ProviderInstanceId, ThreadId, ThreadKind,
 };
 
 use crate::api::{CommandReply, WsHost};
+use crate::bot::guards::tests::open_host;
 use crate::bot::registry;
-use crate::core::{Host, HostOptions};
-use crate::stall::StallRecorder;
-
-async fn open_host(dir: &std::path::Path) -> Host {
-    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
-    let host = Host::open(
-        {
-            let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
-            opts.bot_runtime = Some(crate::BotService::FACTORY);
-            opts
-        },
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-        StallRecorder::open(dir).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    host
-}
+use crate::core::Host;
 
 async fn run(host: &Host, frame: ClientFrame) -> CommandReply {
     Box::pin(host.command(frame)).await
@@ -374,20 +354,11 @@ async fn an_archived_bot_refuses_its_tabs_and_delete_removes_them() {
     host.shutdown().await;
 }
 
-#[tokio::test]
-async fn each_tab_keeps_its_own_brief_record() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = open_host(dir.path()).await;
-    let bot = member(&host).await;
-    let t1 = tab(&host, "o1", &bot.bot_id, open(None))
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    let record = crate::bot::brief::SessionRecord {
+fn tab_record(identity: &str, started_at: &str) -> crate::bot::brief::SessionRecord {
+    crate::bot::brief::SessionRecord {
         default_work_machine_id: None,
         engine_ref: None,
-        identity: "tab".into(),
+        identity: identity.into(),
         rules: None,
         standing_notes: String::new(),
         exclude_shared_memory: false,
@@ -398,9 +369,22 @@ async fn each_tab_keeps_its_own_brief_record() {
         bot_memory_revision: None,
         delivered_notes: None,
         usage_at_brief: None,
-        started_at: "2026-12-08T00:00:00Z".into(),
+        started_at: started_at.into(),
         notes_section: None,
-    };
+    }
+}
+
+#[tokio::test]
+async fn each_tab_keeps_its_own_brief_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path()).await;
+    let bot = member(&host).await;
+    let t1 = tab(&host, "o1", &bot.bot_id, open(None))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let record = tab_record("tab", "2026-12-08T00:00:00Z");
     let view = registry::bot_of_thread(&host, &t1).unwrap();
     crate::bot::brief::write_record(&host, &view, &record).unwrap();
     let primary = host.bot(&bot.bot_id).unwrap();
@@ -466,12 +450,17 @@ async fn archive_holds_each_tab_queue_and_restore_releases_only_its_own_holds() 
     host.shutdown().await;
 }
 
-#[tokio::test]
-async fn a_full_bot_with_all_open_tabs_refuses_and_deleting_one_frees_room() {
+const CAP: usize = 3;
+
+async fn full_tabs() -> (
+    tempfile::TempDir,
+    Host,
+    goat2_contracts::BotProfile,
+    Vec<ThreadId>,
+) {
     let dir = tempfile::tempdir().unwrap();
     let host = open_host(dir.path()).await;
     let bot = member(&host).await;
-    const CAP: usize = 3;
     let mut ids = Vec::new();
     for i in 0..CAP {
         let current = host.bot(&bot.bot_id).unwrap();
@@ -480,6 +469,12 @@ async fn a_full_bot_with_all_open_tabs_refuses_and_deleting_one_frees_room() {
             .unwrap();
         ids.push(id);
     }
+    (dir, host, bot, ids)
+}
+
+#[tokio::test]
+async fn a_full_bot_with_all_open_tabs_refuses_and_deleting_one_frees_room() {
+    let (_dir, host, bot, ids) = full_tabs().await;
     // All CAP tabs are open: refuse without dropping any living tab.
     let current = host.bot(&bot.bot_id).unwrap();
     let refused = super::open_with_max(&host, &current, None, None, CAP)
@@ -510,18 +505,7 @@ async fn a_full_bot_with_all_open_tabs_refuses_and_deleting_one_frees_room() {
 
 #[tokio::test]
 async fn at_cap_open_evicts_oldest_idle_closed_tab_cleanly_and_skips_protected_tabs() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = open_host(dir.path()).await;
-    let bot = member(&host).await;
-    const CAP: usize = 3;
-    let mut ids = Vec::new();
-    for i in 0..CAP {
-        let current = host.bot(&bot.bot_id).unwrap();
-        let (id, _) = super::open_with_max(&host, &current, Some(format!("Tab {i}")), None, CAP)
-            .await
-            .unwrap();
-        ids.push(id);
-    }
+    let (_dir, host, bot, ids) = full_tabs().await;
     // Close ids[1] first (oldest closed), then ids[0] (newer closed); keep ids[2] open.
     // Assign deterministic timestamps so ordering does not depend on wall-clock granularity.
     registry::update_bot(&host, &bot.bot_id, |b| {
@@ -530,23 +514,7 @@ async fn at_cap_open_evicts_oldest_idle_closed_tab_cleanly_and_skips_protected_t
     })
     .unwrap();
     // Write a session brief record for ids[1] so we prove eviction cleans it too.
-    let record = crate::bot::brief::SessionRecord {
-        default_work_machine_id: None,
-        engine_ref: None,
-        identity: "evict-me".into(),
-        rules: None,
-        standing_notes: String::new(),
-        exclude_shared_memory: false,
-        final_confirm: false,
-        capabilities: None,
-        capabilities_explicit: None,
-        tools: None,
-        bot_memory_revision: None,
-        delivered_notes: None,
-        usage_at_brief: None,
-        started_at: "2026-12-20T00:00:00Z".into(),
-        notes_section: None,
-    };
+    let record = tab_record("evict-me", "2026-12-20T00:00:00Z");
     let view_oldest = registry::bot_of_thread(&host, &ids[1]).unwrap();
     crate::bot::brief::write_record(&host, &view_oldest, &record).unwrap();
 
@@ -690,18 +658,7 @@ async fn bot_can_open_more_than_32_chat_tabs_and_persist_them() {
 async fn is_safe_to_evict_protects_open_requests_remote_children_and_unloaded_waits() {
     use goat2_contracts::{ChildRegistration, LogEvent, RequestOpened, ThreadChanged};
 
-    let dir = tempfile::tempdir().unwrap();
-    let host = open_host(dir.path()).await;
-    let bot = member(&host).await;
-    const CAP: usize = 3;
-    let mut ids = Vec::new();
-    for i in 0..CAP {
-        let current = host.bot(&bot.bot_id).unwrap();
-        let (id, _) = super::open_with_max(&host, &current, Some(format!("Tab {i}")), None, CAP)
-            .await
-            .unwrap();
-        ids.push(id);
-    }
+    let (_dir, host, bot, ids) = full_tabs().await;
     // Close all 3 tabs in deterministic order: ids[0] oldest, ids[1] middle, ids[2] newest.
     registry::update_bot(&host, &bot.bot_id, |b| {
         b.chat_tabs[0].closed_at = Some("2026-12-20T01:00:00.000Z".into());
@@ -773,18 +730,7 @@ async fn is_safe_to_evict_protects_open_requests_remote_children_and_unloaded_wa
 
 #[tokio::test]
 async fn eviction_orders_mixed_rfc3339_closed_at_chronologically() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = open_host(dir.path()).await;
-    let bot = member(&host).await;
-    const CAP: usize = 3;
-    let mut ids = Vec::new();
-    for i in 0..CAP {
-        let current = host.bot(&bot.bot_id).unwrap();
-        let (id, _) = super::open_with_max(&host, &current, Some(format!("Tab {i}")), None, CAP)
-            .await
-            .unwrap();
-        ids.push(id);
-    }
+    let (_dir, host, bot, ids) = full_tabs().await;
     // Chronological order:
     //   ids[0]: 2026-12-20T09:00:00+09:00 == 00:00:00Z (OLDEST, though ASCII-largest!)
     //   ids[2]: 2026-12-20T01:00:00Z      == 01:00:00Z (middle)
@@ -814,18 +760,7 @@ async fn eviction_orders_mixed_rfc3339_closed_at_chronologically() {
 
 #[tokio::test]
 async fn restoring_soft_deleted_evicted_tab_reattaches_without_orphaning_and_respects_cap() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = open_host(dir.path()).await;
-    let bot = member(&host).await;
-    const CAP: usize = 3;
-    let mut ids = Vec::new();
-    for i in 0..CAP {
-        let current = host.bot(&bot.bot_id).unwrap();
-        let (id, _) = super::open_with_max(&host, &current, Some(format!("Tab {i}")), None, CAP)
-            .await
-            .unwrap();
-        ids.push(id);
-    }
+    let (_dir, host, bot, ids) = full_tabs().await;
     tab(
         &host,
         "close-0",

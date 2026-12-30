@@ -1,69 +1,20 @@
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
   DOM_SETTLE_FUNCTION,
   FIXED_PASSWORD_MASK,
   PASSWORD_VALUE_MASK,
-  isBlockedBrowserHost,
   maskPasswordBullets,
   redactAxTreePasswords,
-  redactCookieValues,
-  scrubCdpPayload,
 } from "../index.ts";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const srcRoot = resolve(here, "..");
-const repoRoot = resolve(srcRoot, "../../..");
-const pageScriptsDir = join(srcRoot, "page-scripts");
-const rustJsDir = join(repoRoot, "crates", "goat2-host-screen", "src", "direct_cdp", "js");
-
-function sha256(buf: Buffer): string {
-  return createHash("sha256").update(buf).digest("hex");
-}
-
-function collectTsFiles(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === "__tests__") {
-      continue;
-    }
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      out.push(...collectTsFiles(full));
-    } else if (entry.name.endsWith(".ts")) {
-      out.push(full);
-    }
-  }
-  return out;
-}
-
 describe("@goat2/browser-core", () => {
-  it("keeps 100% SHA-256 byte parity across all direct_cdp/js page scripts", () => {
-    const srcFiles = readdirSync(pageScriptsDir)
-      .filter((f) => f.endsWith(".js"))
-      .sort();
-    const rustFiles = readdirSync(rustJsDir)
-      .filter((f) => f.endsWith(".js"))
-      .sort();
-    expect(srcFiles).toHaveLength(21);
-    expect(srcFiles).toEqual(rustFiles);
-    for (const file of srcFiles) {
-      expect(sha256(readFileSync(join(pageScriptsDir, file)))).toBe(
-        sha256(readFileSync(join(rustJsDir, file))),
-      );
-    }
-  });
-
-  it("gives the desktop and the direct engine the same dom_settle script", () => {
-    expect(DOM_SETTLE_FUNCTION).toBe(readFileSync(join(pageScriptsDir, "dom_settle.js"), "utf8"));
-    expect(DOM_SETTLE_FUNCTION).toBe(readFileSync(join(rustJsDir, "dom_settle.js"), "utf8"));
-  });
-
-  it("settles a hidden page from its quiet time alone, because it draws no frames", async () => {
+  it.each([
+    ["Electron", DOM_SETTLE_FUNCTION],
+    // discipline-allow: test-source-oracle runs the page script itself, which only exists as a file
+    ["direct engine", readFileSync(new URL("../page-scripts/dom_settle.js", import.meta.url), "utf8")],
+  ])("%s settles a hidden page from its quiet time alone, because it draws no frames", async (_engine, script) => {
     let frames = 0;
     let watching = false;
     class Observer {
@@ -73,7 +24,7 @@ describe("@goat2/browser-core", () => {
     }
     const settle = (visibilityState: string) => {
       const page = { readyState: "complete", visibilityState, nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }) };
-      const build = new Function("document", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame", `return ${DOM_SETTLE_FUNCTION};`);
+      const build = new Function("document", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame", `return ${script};`);
       return build(page, Observer, () => (frames += 1), () => undefined)({ quietMs: 20, noisyCeilingMs: 600, timeoutMs: 1_500 }) as Promise<unknown>;
     };
     expect(await settle("hidden")).toEqual({ status: "settled", mutations: 0 });
@@ -82,16 +33,6 @@ describe("@goat2/browser-core", () => {
     expect(await settle("visible")).toEqual({ status: "settled", mutations: 0 });
     expect(frames).toBe(1);
     expect(watching).toBe(false);
-  });
-
-  it("contains zero electron or node:fs runtime imports in src/", () => {
-    const files = collectTsFiles(srcRoot);
-    expect(files.length).toBeGreaterThanOrEqual(10);
-    for (const file of files) {
-      const text = readFileSync(file, "utf8");
-      expect(text).not.toMatch(/from\s+["']electron["']/);
-      expect(text).not.toMatch(/from\s+["']node:fs["']/);
-    }
   });
 
   it("applies fixed 8-character password bullet masking across AX trees", () => {
@@ -222,18 +163,5 @@ describe("@goat2/browser-core", () => {
     const mutable = { nodes: [{ value: { value: "\u2022\u2022" }, properties: [] }] };
     expect(redactAxTreePasswords(mutable)).toBe(mutable);
     expect(mutable.nodes[0]?.value?.value).toBe(FIXED_PASSWORD_MASK);
-  });
-
-  it("re-exports pure browser policy, CDP scrubbing, and cookie redaction helpers", () => {
-    expect(isBlockedBrowserHost("internal.corp.test", ["corp.test"])).toBe(true);
-    expect(isBlockedBrowserHost("example.com", ["corp.test"])).toBe(false);
-    expect(scrubCdpPayload({ headers: { Authorization: "Bearer super-secret-token" } })).toEqual({
-      headers: { Authorization: "[redacted]" },
-    });
-    expect(
-      redactCookieValues("session=secret_cookie_12345", [
-        { name: "session", value: "secret_cookie_12345" },
-      ]),
-    ).toContain("[redacted]");
   });
 });

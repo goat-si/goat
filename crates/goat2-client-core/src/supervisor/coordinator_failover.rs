@@ -104,6 +104,13 @@ impl ConnectionSupervisor {
     ) -> HubFailoverState {
         self.observe_time(now_ms);
         self.hub_failover_enabled = true;
+        // An app in the background lets its connections go. Counted as down, the hub would lose its role to another
+        // computer as soon as the app opens: the grace would long be over.
+        let health = if health == HubHealth::Down && self.governor.is_background_restricted() {
+            HubHealth::Paused
+        } else {
+            health
+        };
         self.run_hub_failover_step(|hf| hf.report_health(environment_id, health, now_ms));
         self.hub_failover.state().clone()
     }

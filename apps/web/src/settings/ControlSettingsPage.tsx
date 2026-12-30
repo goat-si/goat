@@ -1,7 +1,4 @@
-// Unified Settings -> Control 3-Tab Hub (Computer Use | Browser | Phone & Devices).
-// Wraps the existing lazy ComputerUseSettingsMain, BrowserSettingsMain, and DevicesSettingsMain
-// pages without editing them, preserving #5907's enableComputerScreenCapture toggle, Wave 90-B's
-// extension status, ?scopeMachine= preservation, and all 15 canonical Settings IA routes.
+// Keep each tab’s route and scopeMachine parameter so links reopen on the selected machine.
 import type { ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";

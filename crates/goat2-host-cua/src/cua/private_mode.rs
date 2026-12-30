@@ -3,10 +3,8 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 pub const PRIVATE_MODE_ENV: &str = "GOAT2_CUA_PRIVATE_MODE";
-/// Forward-compatible allowlisted driver environment variables for DisplayMaskPolicy.
-/// Host-side capture masking (`evaluate_capture_privacy`, `scrub_secure_elements_in_tree`,
-/// `extract_secure_redact_rects`) enforces privacy regardless of whether the pinned driver
-/// binary reads these env vars.
+/// Host masking and secure-element redaction remain mandatory even when the driver ignores these
+/// DisplayMaskPolicy settings.
 pub const DRIVER_ALLOWED_PIDS_ENV: &str = "CUA_DRIVER_ALLOWED_PIDS";
 pub const DRIVER_EXCLUDED_BUNDLES_ENV: &str = "CUA_DRIVER_EXCLUDED_BUNDLES";
 pub const DRIVER_SECRET_FILL_HOST_KEY_ENV: &str = "CUA_DRIVER_SECRET_FILL_HOST_KEY";
@@ -395,10 +393,8 @@ pub fn map_redact_rects_to_pixels(
     Ok(mapped)
 }
 
-/// Decodes a PNG or Baseline JPEG screenshot, paints opaque black over every mapped `RedactRect`
-/// (expanded by `safety_margin_px` and clamped to image bounds), and re-encodes in the same format.
-/// Fails closed with a typed `ImageRedactionError` whenever `rects` is non-empty and decoding,
-/// dimension validation, coordinate conversion, or re-encoding fails.
+/// Black out mapped rectangles with clamped margins in PNG or Baseline JPEG, preserving format.
+/// With nonempty `rects`, codec, dimensions and coordinate failures return `ImageRedactionError`.
 pub fn redact_image_bytes(
     bytes: &[u8],
     mime_type: &str,
@@ -520,36 +516,31 @@ pub fn has_focused_secure_element(state: &Map<String, Value>) -> bool {
         .any(|elem| secure(elem) && elem.get("focused").and_then(Value::as_bool) == Some(true))
 }
 
-/// True when any secure element in `state["elements"]` lacks valid non-empty bounds (so partial
-/// pixel masking cannot guarantee coverage and must fail closed).
+/// The password fields a read lists, each with its place on the screen, None without a usable one.
+pub fn secure_elements(
+    state: &Map<String, Value>,
+) -> impl Iterator<Item = (&Map<String, Value>, Option<RedactRect>)> {
+    let elements = state.get("elements").and_then(Value::as_array);
+    let elements = elements.into_iter().flatten().filter_map(Value::as_object);
+    elements.filter(|element| secure(element)).map(|element| {
+        let place = element.get("frame").or_else(|| element.get("bounds"));
+        let place = place.and_then(Value::as_object).and_then(|b| {
+            let num = |key: &str| b.get(key).and_then(Value::as_f64);
+            Some(RedactRect {
+                x: num("x")?,
+                y: num("y")?,
+                width: num("width").or_else(|| num("w"))?,
+                height: num("height").or_else(|| num("h"))?,
+            })
+        });
+        (element, place.filter(|place| !place.is_empty()))
+    })
+}
+
+/// True when a password field has no usable place, so partial masking cannot cover it and must fail
+/// closed.
 pub fn has_unbounded_secure_element(state: &Map<String, Value>) -> bool {
-    state
-        .get("elements")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .any(|elem| {
-            if !secure(elem) {
-                return false;
-            }
-            let valid = elem
-                .get("frame")
-                .or_else(|| elem.get("bounds"))
-                .and_then(Value::as_object)
-                .and_then(|b| {
-                    let num = |key: &str| b.get(key).and_then(Value::as_f64);
-                    let r = RedactRect {
-                        x: num("x")?,
-                        y: num("y")?,
-                        width: num("width").or_else(|| num("w"))?,
-                        height: num("height").or_else(|| num("h"))?,
-                    };
-                    (!r.is_empty()).then_some(r)
-                })
-                .is_some();
-            !valid
-        })
+    secure_elements(state).any(|(_, place)| place.is_none())
 }
 
 pub fn extract_existing_redact_rects(state: &Map<String, Value>) -> Vec<RedactRect> {
@@ -573,29 +564,8 @@ pub fn extract_existing_redact_rects(state: &Map<String, Value>) -> Vec<RedactRe
 }
 
 pub fn extract_secure_redact_rects(state: &Map<String, Value>) -> Vec<RedactRect> {
-    state
-        .get("elements")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            let element = v.as_object()?;
-            if !secure(element) {
-                return None;
-            }
-            let b = element
-                .get("frame")
-                .or_else(|| element.get("bounds"))?
-                .as_object()?;
-            let num = |key: &str| b.get(key).and_then(Value::as_f64);
-            let r = RedactRect {
-                x: num("x")?,
-                y: num("y")?,
-                width: num("width").or_else(|| num("w"))?,
-                height: num("height").or_else(|| num("h"))?,
-            };
-            (!r.is_empty()).then_some(r)
-        })
+    secure_elements(state)
+        .filter_map(|(_, place)| place)
         .collect()
 }
 pub fn scrub_secure_elements_in_tree(state: &mut Map<String, Value>) -> usize {
@@ -623,10 +593,7 @@ pub fn scrub_secure_elements_in_tree(state: &mut Map<String, Value>) -> usize {
     count
 }
 
-// ---------------------------------------------------------------------------
-// Pure-Rust PNG (RFC 2083 + RFC 1950/1951) and Baseline JPEG (ITU-T T.81)
-// pixel redaction codecs (zero external crate dependencies, fail-closed).
-// ---------------------------------------------------------------------------
+// Fail-closed Rust codecs for PNG (RFC 2083, 1950, 1951) and Baseline JPEG (ITU-T T.81).
 
 mod jpeg_decode;
 mod jpeg_encode;

@@ -1,6 +1,4 @@
-// Lazy English catalog group "settings" (P14-4b, ../coreCatalog.ts): the Settings pages' own strings (pages, search index,
-// passkeys, setup checklist). The few the first frame shows too are in common.json, which the entry has. Importing this module registers them for t(); catalogGroups.test.ts proves
-// every module that names one of these keys loads only after it.
+// Strings shared with the first frame stay in common.json.
 import { registerWebStrings } from "../index.ts";
 import ns_settings from "../translations/en/settings.json";
 import ns_settings_appearance from "../translations/en/settings.appearance.json";

@@ -2,30 +2,10 @@
 //! and the bot chat's runtime mode picker (`change_thread` on its own thread), and moves only the
 //! approval policy: capabilities, tools and memory isolation stay what the profile says.
 
-use std::sync::Arc;
-
 use goat2_contracts::{BotProfile, ClientFrame, ModelSelection, ProviderInstanceId, RuntimeMode};
 
-use crate::core::{Host, HostOptions};
-use crate::stall::StallRecorder;
-
-async fn open_test_host(dir: &std::path::Path) -> Host {
-    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
-    let host = Host::open(
-        {
-            let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
-            opts.bot_runtime = Some(crate::BotService::FACTORY);
-            opts
-        },
-        Arc::new(store),
-        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
-        StallRecorder::open(dir).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    host
-}
+use crate::bot::guards::tests::open_host as open_test_host;
+use crate::core::Host;
 
 async fn run(host: &Host, frame: ClientFrame) -> crate::api::CommandReply {
     use crate::api::WsHost;

@@ -10,6 +10,14 @@ import { resolveThreadWorkingStartedAt } from "@goat2/client/runtime/state/model
 
 const cards = () => Object.fromEntries(Object.values(demoWorld().threads).map((t) => [t.card.id, t.card as unknown as Goat2SidebarCard]));
 
+function shellWith(card: Goat2SidebarCard, others: Record<string, Goat2SidebarCard> = {}) {
+  return cardShell(card, { ...others, [card.id]: card })!;
+}
+
+function launch(threadId: string, threadTitle: string, environmentId: string | null, environmentLabel: string | null) {
+  return { kind: "launch", threadId, environmentId, environmentLabel, threadTitle, via: "thread_launch" };
+}
+
 describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
   it("decodes every demo card with v1's schema", () => {
     const all = cards();
@@ -28,9 +36,10 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const parent = Object.values(all).find((c) => c.kind === "user")!;
 
     // 1. Local task.create worker subagent (user-owned): relationshipToParent = "subagent", no launchedBy, never folds.
-    const workerChild: Goat2SidebarCard = { ...parent, id: "x-worker-child", kind: "worker", botId: null, parent: { threadId: parent.id }, pinnedAt: undefined };
-    const workerCards = { ...all, [workerChild.id]: workerChild };
-    const workerShell = cardShell(workerChild, workerCards)!;
+    const worker = (id: string, threadId: string, botId: string | null): Goat2SidebarCard =>
+      ({ ...parent, id, kind: "worker", botId, parent: { threadId }, pinnedAt: undefined });
+    const workerChild = worker("x-worker-child", parent.id, null);
+    const workerShell = shellWith(workerChild, all);
     expect(workerShell.lineage.parentThreadId).toBe(parent.id);
     expect(workerShell.lineage.relationshipToParent).toBe("subagent");
     expect(workerShell.lineage.rootThreadId).toBe(parent.id);
@@ -43,40 +52,30 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const workerWithLauncher: Goat2SidebarCard = {
       ...workerChild,
       id: "x-worker-with-launcher",
-      launchedBy: { kind: "launch", threadId: parent.id, environmentId: null, environmentLabel: null, threadTitle: parent.title, via: "delegate_task" },
+      launchedBy: { ...launch(parent.id, parent.title, null, null), via: "delegate_task" },
     };
-    const workerWithLauncherShell = cardShell(workerWithLauncher, { ...all, [workerWithLauncher.id]: workerWithLauncher })!;
+    const workerWithLauncherShell = shellWith(workerWithLauncher, all);
     expect(workerWithLauncherShell.lineage.relationshipToParent).toBe("subagent");
     expect(workerWithLauncherShell.source.launchedBy).toBeUndefined();
     expect(foldsUnderLauncherRow(workerWithLauncherShell)).toBe(false);
 
     // 2. Bot-owned worker subagent: also relationshipToParent = "subagent", no launchedBy, never folds.
     const botParent = Object.values(all).find((c) => c.kind === "bot")!;
-    const botChild: Goat2SidebarCard = { ...parent, id: "x-bot-worker-child", kind: "worker", botId: "reviewer", parent: { threadId: botParent.id }, pinnedAt: undefined };
-    const botChildShell = cardShell(botChild, { ...all, [botChild.id]: botChild })!;
+    const botChild = worker("x-bot-worker-child", botParent.id, "reviewer");
+    const botChildShell = shellWith(botChild, all);
     expect(botChildShell.lineage.relationshipToParent).toBe("subagent");
     expect(botChildShell.source.launchedBy).toBeUndefined();
     expect(foldsUnderLauncherRow(botChildShell)).toBe(false);
 
     // 3. thread.launch child (kind: "user", parent: null, launchedBy set): folds under launcher & tracks live launcher rename.
-    const launchedChild: Goat2SidebarCard = {
-      ...parent,
-      id: "x-launched-child",
-      kind: "user",
+    const topLevel = (id: string, kind: string): Goat2SidebarCard =>
+      ({ ...parent, id, kind, parent: null, pinnedAt: undefined });
+    const launchedChild = {
+      ...topLevel("x-launched-child", "user"),
       botId: null,
-      parent: null,
-      pinnedAt: undefined,
-      launchedBy: {
-        kind: "launch",
-        threadId: parent.id,
-        environmentId: null,
-        environmentLabel: null,
-        threadTitle: "Stale launch title",
-        via: "thread_launch",
-      },
+      launchedBy: launch(parent.id, "Stale launch title", null, null),
     };
-    const launchedCards = { ...all, [launchedChild.id]: launchedChild };
-    const launchedShell = cardShell(launchedChild, launchedCards)!;
+    const launchedShell = shellWith(launchedChild, all);
     expect(launchedShell.lineage.parentThreadId).toBeNull();
     expect(launchedShell.lineage.relationshipToParent).toBeNull();
     expect(launchedShell.lineage.rootThreadId).toBe(launchedChild.id);
@@ -94,28 +93,17 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
 
     // Renaming the local launcher invalidates shellCache and updates launchedBy.threadTitle.
     const renamedParent = { ...parent, title: parent.title + " (renamed)" };
-    const updatedLaunchedShell = cardShell(launchedChild, { ...all, [parent.id]: renamedParent, [launchedChild.id]: launchedChild })!;
+    const updatedLaunchedShell = shellWith(launchedChild, { ...all, [parent.id]: renamedParent });
     expect(updatedLaunchedShell).not.toBe(launchedShell);
     expect(updatedLaunchedShell.source.launchedBy?.threadTitle).toBe(renamedParent.title);
 
     // 4. Remote task.create child (kind: "worker", parent: null, launchedBy with environmentId + delegate_task): folds under launcher.
-    const remoteChild: Goat2SidebarCard = {
-      ...parent,
-      id: "x-remote-task-child",
-      kind: "worker",
+    const remoteChild = {
+      ...topLevel("x-remote-task-child", "worker"),
       botId: null,
-      parent: null,
-      pinnedAt: undefined,
-      launchedBy: {
-        kind: "launch",
-        threadId: "remote-parent-1",
-        environmentId: "peer-1",
-        environmentLabel: "Build Mac",
-        threadTitle: "Remote orchestrator",
-        via: "delegate_task",
-      },
+      launchedBy: { ...launch("remote-parent-1", "Remote orchestrator", "peer-1", "Build Mac"), via: "delegate_task" },
     };
-    const remoteShell = cardShell(remoteChild, { ...all, [remoteChild.id]: remoteChild })!;
+    const remoteShell = shellWith(remoteChild, all);
     expect(remoteShell.lineage.parentThreadId).toBeNull();
     expect(remoteShell.lineage.relationshipToParent).toBeNull();
     expect(remoteShell.lineage.rootThreadId).toBe(remoteChild.id);
@@ -132,23 +120,15 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     expect(foldsUnderLauncherRow(remoteShell)).toBe(true);
 
     // 5. Unknown future via/workKind on launchedBy never breaks v1 schema decode.
-    const futureLauncherChild: Goat2SidebarCard = {
-      ...parent,
-      id: "x-future-launcher",
-      kind: "user",
-      parent: null,
-      pinnedAt: undefined,
+    const futureLauncherChild = {
+      ...topLevel("x-future-launcher", "user"),
       launchedBy: {
-        kind: "launch",
-        threadId: parent.id,
-        environmentId: null,
-        environmentLabel: null,
-        threadTitle: parent.title,
+        ...launch(parent.id, parent.title, null, null),
         via: "future_surface_v9",
         workKind: "future_work_kind",
       },
     };
-    const futureShell = cardShell(futureLauncherChild, { ...all, [futureLauncherChild.id]: futureLauncherChild })!;
+    const futureShell = shellWith(futureLauncherChild, all);
     expect(futureShell).not.toBeNull();
     expect(futureShell.source.launchedBy?.kind).toBe("launch");
     expect(futureShell.source.launchedBy?.via).toBeUndefined();
@@ -172,23 +152,23 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const all = cards();
     const base = Object.values(all)[0]!;
     const stale = { ...base, id: "x-fenced", status: "needs_you", needsYou: { kind: "approval", summary: "run" }, fenced: { at: base.updatedAt, reason: "log_write_failed" } };
-    const shell = cardShell(stale, { ...all, [stale.id]: stale })!;
+    const shell = shellWith(stale, all);
     expect(resolveThreadListStatus(shell)).toBe("failed");
   });
   it("shows a thread whose workspace preparation failed as failed, not live, while its input waits (P5-W S7)", () => {
     const all = cards();
     const base = Object.values(all)[0]!;
     const waiting = { ...base, id: "x-prep", status: "queued", needsYou: null, workspace: { preparation: "failed" } };
-    expect(resolveThreadListStatus(cardShell(waiting, { ...all, [waiting.id]: waiting })!)).toBe("failed");
+    expect(resolveThreadListStatus(shellWith(waiting, all))).toBe("failed");
     // Preparing (the worktree is still being made) is the queued input it is.
     const preparing = { ...waiting, id: "x-preparing", workspace: { preparation: "preparing" } };
-    expect(resolveThreadListStatus(cardShell(preparing, { ...all, [preparing.id]: preparing })!)).not.toBe("failed");
+    expect(resolveThreadListStatus(shellWith(preparing, all))).not.toBe("failed");
   });
   it("marks a side chat, so v1's isSideChatThread keeps it out of the thread list (P3-T wp5b)", () => {
     const all = cards();
     const main = Object.values(all)[0]!;
     const side = { ...main, id: "x-side", sideChatOf: main.id, pinnedAt: undefined };
-    expect(isSideChatThread(cardShell(side, { ...all, [side.id]: side })!)).toBe(true);
+    expect(isSideChatThread(shellWith(side, all))).toBe(true);
     expect(isSideChatThread(cardShell(main, all)!)).toBe(false);
   });
   it("reuses a thread's shell for a new card object with the same content (a cards_reset), and decodes changed content (mesh-30)", () => {
@@ -228,14 +208,14 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
       snoozedUntil: wakeAt,
       autoSettleDisabledAt: settledAt,
     };
-    const shell = cardShell(settled, { ...all, [settled.id]: settled })!;
+    const shell = shellWith(settled, all);
     expect(shell.settledOverride).toBe("settled");
     expect(shell.settledAt).toBe(settledAt);
     expect(shell.snoozedUntil).toBe(wakeAt);
     expect(shell.autoSettleDisabledAt).toBe(settledAt);
 
     const active = { ...base, id: "x-active", settledOverride: "active", snoozedUntil: null };
-    const activeShell = cardShell(active, { ...all, [active.id]: active })!;
+    const activeShell = shellWith(active, all);
     expect(activeShell.settledOverride).toBe("active");
     expect(activeShell.snoozedUntil).toBeNull();
   });
@@ -277,7 +257,7 @@ describe("cardShell machine environment mapping, cache invalidation, and cross-m
     const base = Object.values(all).find((c) => c.kind === "user")!;
     const localCard: Goat2SidebarCard = { ...base, id: "x-env-flip", machine: undefined };
     expect(cardEnvironmentId(localCard)).toBe(GOAT2_ENVIRONMENT_ID);
-    const localShell = cardShell(localCard, { ...all, [localCard.id]: localCard })!;
+    const localShell = shellWith(localCard, all);
     expect(localShell.environmentId).toBe(GOAT2_ENVIRONMENT_ID);
 
     // Same wire content, new object with machine set -> byId MUST invalidate and produce peer-b environmentId.
@@ -286,7 +266,7 @@ describe("cardShell machine environment mapping, cache invalidation, and cross-m
       machine: { nodeId: "peer-b", name: "Mac Studio" },
     };
     expect(cardEnvironmentId(remoteCardB)).toBe("peer-b");
-    const remoteShellB = cardShell(remoteCardB, { ...all, [remoteCardB.id]: remoteCardB })!;
+    const remoteShellB = shellWith(remoteCardB, all);
     expect(remoteShellB).not.toBe(localShell);
     expect(remoteShellB.environmentId).toBe("peer-b");
 
@@ -295,7 +275,7 @@ describe("cardShell machine environment mapping, cache invalidation, and cross-m
       ...localCard,
       machine: { nodeId: "peer-c", name: "Mac Mini" },
     };
-    const remoteShellC = cardShell(remoteCardC, { ...all, [remoteCardC.id]: remoteCardC })!;
+    const remoteShellC = shellWith(remoteCardC, all);
     expect(remoteShellC).not.toBe(remoteShellB);
     expect(remoteShellC.environmentId).toBe("peer-c");
   });
@@ -304,45 +284,25 @@ describe("cardShell machine environment mapping, cache invalidation, and cross-m
     const all = cards();
     const base = Object.values(all).find((c) => c.kind === "user")!;
 
+    function user(id: string, title: string, machine: Goat2SidebarCard["machine"]): Goat2SidebarCard {
+      return { ...base, id, kind: "user", title, parent: null, machine, pinnedAt: undefined };
+    }
+    const studio = () => ({ nodeId: "peer-b", name: "Mac Studio" });
     // 1. Local launcher (machine == null) -> remote launched child on peer-b (launchedBy.environmentId = this host's node-a).
-    const localLauncher: Goat2SidebarCard = {
-      ...base,
-      id: "x-local-launcher",
-      kind: "user",
-      title: "Local Coordinator",
-      parent: null,
-      machine: undefined,
-      pinnedAt: undefined,
-    };
-    const remoteLaunchedByLocal: Goat2SidebarCard = {
-      ...base,
-      id: "x-remote-from-local",
-      kind: "user",
-      title: "Remote Worker",
-      parent: null,
-      machine: { nodeId: "peer-b", name: "Mac Studio" },
-      pinnedAt: undefined,
-      launchedBy: {
-        kind: "launch",
-        threadId: localLauncher.id,
-        environmentId: "node-a",
-        environmentLabel: "Laptop",
-        threadTitle: "Stale Local Title",
-        via: "thread_launch",
-      },
+    const localLauncher = user("x-local-launcher", "Local Coordinator", undefined);
+    const remoteLaunchedByLocal = {
+      ...user("x-remote-from-local", "Remote Worker", studio()),
+      launchedBy: launch(localLauncher.id, "Stale Local Title", "node-a", "Laptop"),
     };
 
     // Before local launcher arrives in cards: preserves raw "node-a" and stored threadTitle.
-    const beforeLauncher = cardShell(remoteLaunchedByLocal, { [remoteLaunchedByLocal.id]: remoteLaunchedByLocal })!;
+    const beforeLauncher = shellWith(remoteLaunchedByLocal);
     expect(beforeLauncher.environmentId).toBe("peer-b");
     expect(beforeLauncher.source.launchedBy?.environmentId).toBe("node-a");
     expect(beforeLauncher.source.launchedBy?.threadTitle).toBe("Stale Local Title");
 
     // Once local launcher arrives (same remote card object!): shellCache invalidates and maps environmentId -> GOAT2_ENVIRONMENT_ID.
-    const afterLauncher = cardShell(remoteLaunchedByLocal, {
-      [localLauncher.id]: localLauncher,
-      [remoteLaunchedByLocal.id]: remoteLaunchedByLocal,
-    })!;
+    const afterLauncher = shellWith(remoteLaunchedByLocal, { [localLauncher.id]: localLauncher });
     expect(afterLauncher).not.toBe(beforeLauncher);
     expect(afterLauncher.environmentId).toBe("peer-b");
     expect(afterLauncher.source.launchedBy?.environmentId).toBe(GOAT2_ENVIRONMENT_ID);
@@ -350,70 +310,27 @@ describe("cardShell machine environment mapping, cache invalidation, and cross-m
 
     // Renaming local launcher updates remote child's shell too.
     const renamedLocal = { ...localLauncher, title: "Local Coordinator v2" };
-    const afterRename = cardShell(remoteLaunchedByLocal, {
-      [renamedLocal.id]: renamedLocal,
-      [remoteLaunchedByLocal.id]: remoteLaunchedByLocal,
-    })!;
+    const afterRename = shellWith(remoteLaunchedByLocal, { [renamedLocal.id]: renamedLocal });
     expect(afterRename).not.toBe(afterLauncher);
     expect(afterRename.source.launchedBy?.threadTitle).toBe("Local Coordinator v2");
 
     // 2. Remote peer-b -> Remote peer-b (launchedBy.environmentId = null).
-    const remoteLauncherB: Goat2SidebarCard = {
-      ...base,
-      id: "x-remote-launcher-b",
-      kind: "user",
-      title: "Studio Orchestrator",
-      parent: null,
-      machine: { nodeId: "peer-b", name: "Mac Studio" },
-      pinnedAt: undefined,
+    const remoteLauncherB = user("x-remote-launcher-b", "Studio Orchestrator", studio());
+    const remoteChildSameHost = {
+      ...user("x-remote-child-b", "Studio Child", studio()),
+      launchedBy: launch(remoteLauncherB.id, "Stale Studio Title", null, null),
     };
-    const remoteChildSameHost: Goat2SidebarCard = {
-      ...base,
-      id: "x-remote-child-b",
-      kind: "user",
-      title: "Studio Child",
-      parent: null,
-      machine: { nodeId: "peer-b", name: "Mac Studio" },
-      pinnedAt: undefined,
-      launchedBy: {
-        kind: "launch",
-        threadId: remoteLauncherB.id,
-        environmentId: null,
-        environmentLabel: null,
-        threadTitle: "Stale Studio Title",
-        via: "thread_launch",
-      },
-    };
-    const sameRemoteShell = cardShell(remoteChildSameHost, {
-      [remoteLauncherB.id]: remoteLauncherB,
-      [remoteChildSameHost.id]: remoteChildSameHost,
-    })!;
+    const sameRemoteShell = shellWith(remoteChildSameHost, { [remoteLauncherB.id]: remoteLauncherB });
     expect(sameRemoteShell.environmentId).toBe("peer-b");
     expect(sameRemoteShell.source.launchedBy?.environmentId).toBeNull();
     expect(sameRemoteShell.source.launchedBy?.threadTitle).toBe("Studio Orchestrator");
 
     // 3. Remote peer-b -> Remote peer-c (launchedBy.environmentId = "peer-b").
-    const remoteChildC: Goat2SidebarCard = {
-      ...base,
-      id: "x-remote-child-c",
-      kind: "user",
-      title: "Mini Child",
-      parent: null,
-      machine: { nodeId: "peer-c", name: "Mac Mini" },
-      pinnedAt: undefined,
-      launchedBy: {
-        kind: "launch",
-        threadId: remoteLauncherB.id,
-        environmentId: "peer-b",
-        environmentLabel: "Mac Studio",
-        threadTitle: "Stale Studio Title",
-        via: "thread_launch",
-      },
+    const remoteChildC = {
+      ...user("x-remote-child-c", "Mini Child", { nodeId: "peer-c", name: "Mac Mini" }),
+      launchedBy: launch(remoteLauncherB.id, "Stale Studio Title", "peer-b", "Mac Studio"),
     };
-    const crossRemoteShell = cardShell(remoteChildC, {
-      [remoteLauncherB.id]: remoteLauncherB,
-      [remoteChildC.id]: remoteChildC,
-    })!;
+    const crossRemoteShell = shellWith(remoteChildC, { [remoteLauncherB.id]: remoteLauncherB });
     expect(crossRemoteShell.environmentId).toBe("peer-c");
     expect(crossRemoteShell.source.launchedBy?.environmentId).toBe("peer-b");
     expect(crossRemoteShell.source.launchedBy?.threadTitle).toBe("Studio Orchestrator");
@@ -423,74 +340,35 @@ describe("cardShell machine environment mapping, cache invalidation, and cross-m
     const all = cards();
     const base = Object.values(all).find((c) => c.kind === "user")!;
 
-    const forkedWithRun: Goat2SidebarCard = {
-      ...base,
-      id: "x-fork-run",
-      parent: null,
-      forkedFrom: { threadId: base.id, epoch: "e1", seq: 42, runId: "run-99" },
-    };
-    const withRunShell = cardShell(forkedWithRun, { ...all, [forkedWithRun.id]: forkedWithRun })!;
-    expect(withRunShell.forkedFrom).toEqual({
-      type: "run",
-      threadId: base.id,
-      runId: "run-99",
-    });
+    const fork = (id: string, forkedFrom: NonNullable<Goat2SidebarCard["forkedFrom"]>) =>
+      shellWith({ ...base, id, parent: null, forkedFrom }, all).forkedFrom;
 
-    const forkedWithoutRun: Goat2SidebarCard = {
-      ...base,
-      id: "x-fork-seq",
-      parent: null,
-      forkedFrom: { threadId: base.id, seq: 17, runId: null },
-    };
-    const withoutRunShell = cardShell(forkedWithoutRun, { ...all, [forkedWithoutRun.id]: forkedWithoutRun })!;
-    expect(withoutRunShell.forkedFrom).toEqual({
-      type: "run",
-      threadId: base.id,
-      runId: "fork-seq:17",
-    });
-
-    const blankFork: Goat2SidebarCard = {
-      ...base,
-      id: "x-fork-blank",
-      parent: null,
-      forkedFrom: { threadId: "   ", seq: 1, runId: null },
-    };
-    expect(cardShell(blankFork, { ...all, [blankFork.id]: blankFork })!.forkedFrom).toBeNull();
+    expect(fork("x-fork-run", { threadId: base.id, epoch: "e1", seq: 42, runId: "run-99" }))
+      .toEqual({ type: "run", threadId: base.id, runId: "run-99" });
+    expect(fork("x-fork-seq", { threadId: base.id, seq: 17, runId: null }))
+      .toEqual({ type: "run", threadId: base.id, runId: "fork-seq:17" });
+    expect(fork("x-fork-blank", { threadId: "   ", seq: 1, runId: null })).toBeNull();
   });
 
   it("maps worktreePath for worktree workspaces and keeps local checkouts null", () => {
     const all = cards();
     const base = Object.values(all).find((c) => c.kind === "user")!;
 
-    const managedWorktree: Goat2SidebarCard = {
-      ...base,
-      id: "x-wt-managed",
-      workspace: {
-        mode: "worktree",
-        managed: true,
-        root: "/repo",
-        worktreePath: "/Users/dev/.goat2/worktrees/goat2/goat2_hot_w0a-123",
-        branch: "goat2_hot_w0a",
-        preparation: null,
-      },
-    };
-    const wtShell = cardShell(managedWorktree, { ...all, [managedWorktree.id]: managedWorktree })!;
+    const checkout = (id: string, workspace: NonNullable<Goat2SidebarCard["workspace"]>) =>
+      shellWith({ ...base, id, workspace }, all);
+
+    const wtShell = checkout("x-wt-managed", {
+      mode: "worktree", managed: true, root: "/repo", preparation: null,
+      worktreePath: "/Users/dev/.goat2/worktrees/goat2/goat2_hot_w0a-123",
+      branch: "goat2_hot_w0a",
+    });
     expect(wtShell.worktreePath).toBe("/Users/dev/.goat2/worktrees/goat2/goat2_hot_w0a-123");
     expect(wtShell.branch).toBe("goat2_hot_w0a");
 
-    const localCheckout: Goat2SidebarCard = {
-      ...base,
-      id: "x-wt-local",
-      workspace: {
-        mode: "local",
-        managed: false,
-        root: "/repo",
-        worktreePath: "/stale/path",
-        branch: "main",
-        preparation: null,
-      },
-    };
-    const localShell = cardShell(localCheckout, { ...all, [localCheckout.id]: localCheckout })!;
+    const localShell = checkout("x-wt-local", {
+      mode: "local", managed: false, root: "/repo", preparation: null,
+      worktreePath: "/stale/path", branch: "main",
+    });
     expect(localShell.worktreePath).toBeNull();
     expect(localShell.branch).toBe("main");
   });

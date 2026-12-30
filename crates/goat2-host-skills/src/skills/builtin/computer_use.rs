@@ -1,5 +1,4 @@
-//! Host OS profile and the OS-tailored `computer-use` guide and app reference (split out of
-//! `builtin.rs`, no behavior change).
+//! Host-specific computer use guides and app references.
 
 use super::{COMPUTER_USE_APPS_REFERENCE_MD, computer_use_skill_core};
 
@@ -21,10 +20,7 @@ impl HostOsProfile {
         Self::LinuxWayland,
     ];
 
-    /// Detects the Linux display server from environment variables (`XDG_SESSION_TYPE` /
-    /// `WAYLAND_DISPLAY`). Explicit `XDG_SESSION_TYPE=wayland` or `x11` takes precedence over a
-    /// stale `WAYLAND_DISPLAY`; otherwise a non-empty `WAYLAND_DISPLAY` selects Wayland,
-    /// defaulting to X11.
+    /// Explicit X11 or Wayland wins over `WAYLAND_DISPLAY`. Otherwise use it to detect Wayland.
     pub fn detect_linux(wayland_display: Option<&str>, xdg_session_type: Option<&str>) -> Self {
         let session = xdg_session_type.map(|v| v.trim().to_ascii_lowercase());
         match session.as_deref() {
@@ -40,7 +36,6 @@ impl HostOsProfile {
         }
     }
 
-    /// Returns the active host OS and display-server profile.
     pub fn current() -> Self {
         #[cfg(target_os = "macos")]
         {
@@ -77,8 +72,7 @@ impl HostOsProfile {
     }
 }
 
-/// Filters `COMPUTER_USE_APPS_REFERENCE_MD` to the given host OS profile so macOS-only
-/// Finder/TextEdit/Preview/AX notes are never materialized on Windows or Linux.
+/// Omit macOS app and accessibility notes on other platforms.
 pub fn computer_use_apps_reference_for_os(profile: HostOsProfile) -> String {
     let active = profile.os_marker();
     let mut out = String::with_capacity(COMPUTER_USE_APPS_REFERENCE_MD.len());
@@ -120,8 +114,6 @@ pub fn computer_use_apps_reference_for_os(profile: HostOsProfile) -> String {
     out
 }
 
-/// Platform-specific host notes for `computer-use/SKILL.md` (restores GOAT 1 macOS, Windows, and
-/// Linux X11/Wayland platform guidance via OS-conditional injection).
 pub fn computer_use_platform_notes_for_os(profile: HostOsProfile) -> &'static str {
     match profile {
         HostOsProfile::MacOs => {
@@ -177,8 +169,7 @@ pub fn computer_use_platform_notes_for_os(profile: HostOsProfile) -> &'static st
     }
 }
 
-/// Full `computer-use/SKILL.md` tailored to `profile` (zero macOS-only clutter on Win/Linux,
-/// never recommends excluded apps such as System Settings).
+/// Tailor the guide to the display server and omit excluded apps.
 pub fn computer_use_skill_md_for_os(profile: HostOsProfile) -> String {
     let core = computer_use_skill_core(profile);
     let platform_notes = computer_use_platform_notes_for_os(profile);
@@ -258,9 +249,7 @@ See references/workflows.md for large windows, sheets, handles, batching, and cu
     )
 }
 
-/// Exact return shapes and option rules of the desktop calls, each checked against the cell's
-/// prelude (`crates/goat2-screen-cell/src/prelude.js`) and the host (live field retro 20261211.1,
-/// slice S2: agents spent first cells guessing these keys).
+/// Keep desktop call shapes in sync with the screen cell prelude and host.
 pub const COMPUTER_USE_EXACT_SHAPES: &str = "## Exact shapes and option rules\n\
 - `const d = await screen.discover()` returns `{ apps, windows, tabs, unavailable }`. `d.windows[i]` is the driver's window row in snake_case: `{ window_id, pid, app_name, title, bounds, is_on_screen, z_index, layer?, minimized?, on_current_space? }` (plus `inUse` and `holderThreadId` when another thread holds it). It has no `bundle_id`: join it to `d.apps[i]` (`{ pid, name, bundle_id, running, active, ... }`) by `pid`. `d.apps[i]` has no `windows` array (a long list may carry `window_count` instead). Bind with `screen.app({ bundleId: a.bundle_id, windowId: w.window_id })`.\n\
 - `app.observe()` takes at most one of `after`, `query`, `depth` and `within`: two or more throw `invalid_argument` with nothing sent, and left uncaught the cell fails as `script_error`. `within` reads part of the latest read of the same target, so call `observe()` or `observe({ depth })` first in that cell (`stale_reference` otherwise).\n\
@@ -273,8 +262,7 @@ pub const COMPUTER_USE_EXACT_SHAPES: &str = "## Exact shapes and option rules\n\
 - A Close, Done, OK or Cancel button that closes its own window, and typed text a control reshapes (a rename field, a tag token field), come back `confirmed` once GOAT's own read shows the window gone or the driver reports the edit committed (`committed: \"committed\"`); a tree that merely shows the value proves nothing. Without that proof they stay `unknown_outcome` and the cell's later inputs come back `not_run` until a full `observe()` or `observe({ depth })` of the window (a query or a page does not count).\n\
 - A refusal's `detail` names the rule that fired when the host knows it, as `save_panel_restricted` does with `dotfile_or_traversal`, `unreadable_panel_folder` or `executable_extension` (references/playbooks/xpc-sheets-dialogs.md).";
 
-/// How to find a click target cheaply, for labels the accessibility tree leaves out (macOS only:
-/// the helper reads the window's text there).
+/// macOS can locate labels missing from the accessibility tree by reading window text.
 pub const COMPUTER_USE_GROUNDING_LADDER_MACOS: &str = "## Fast Grounding Ladder (macOS)\n\
 Find a click target with the cheapest step that shows it:\n\
 1. `await app.observe()` (or `app.observe({ query: { text } })`). An element ref is the surest target.\n\
@@ -291,15 +279,14 @@ else return hit;   // read total, matches[].line, timedOut, warming\n\
 - Pixels do not say whether a control is enabled: verify after the click with `observe()`, `waitFor()` or another findText. After an input or a move, search again instead of reusing an old target.\n\
 - Private windows, focused password fields and excluded apps are refused. `stale_reference` asks for a fresh `app.observe()` first, without a query: password fields are painted over from that read. A `RefusedResult` with `find_text_unsupported` means this Mac cannot do it: use a screenshot.\n\n";
 
-/// Finder recipes from the live field retro 20261211.1 (macOS only).
+/// Finder recipes for macOS.
 pub const COMPUTER_USE_FINDER_RECIPES_MACOS: &str = "## Finder recipes (macOS)\n\
 - List View rows take no press (`element_not_actionable`), so select with keys: `await app.menu([\"Edit\", \"Select All\"])`, then `await app.press(\"Down\")` or `\"Up\"` for one row and `\"shift+Down\"` or `\"shift+Up\"` to extend; the read marks selected rows `[selected]`.\n\
 - Rename in Get Info, one awaited step at a time and never grouped: `await app.selectText(nameField, \"old\")`, `await app.type(\"new\", nameField)`, then a single `await app.press(\"Return\", nameField)`; observe the new name.\n\
 - Add Tags: in the tags popover type the tag with its newline, `await app.type(\"Work\\n\", tagsField)`, confirm once with `await app.press(\"Return\")`, then observe the tag.\n\
 - Copy or move several files in one cell: select them, `await app.press(\"cmd+c\")` (or Edit > Copy N Items), bind the destination window in the same cell, then `await app.press(\"cmd+v\")` to copy or `await app.press(\"alt+cmd+v\")` to move; with strict input guards a paste runs only in the cell that made the copy.\n\n";
 
-/// Full `computer-use/SKILL.md` written to `<dataDir>/builtin-skills/computer-use/SKILL.md`
-/// for the current host OS and display server.
+/// Installed guide for the current OS and display server.
 pub fn computer_use_skill_md() -> String {
     computer_use_skill_md_for_os(HostOsProfile::current())
 }

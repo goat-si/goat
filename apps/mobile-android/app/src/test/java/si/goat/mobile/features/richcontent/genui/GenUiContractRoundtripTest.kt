@@ -35,6 +35,9 @@ class GenUiContractRoundtripTest {
         return file.readText(Charsets.UTF_8)
     }
 
+    private fun decode(fields: String): GenUiCardSpec =
+        decodeGenUiCard(parseStrictGenUiJson("""{"version":1,"cardId":"c",$fields}""") as GenUiJsonValue.Obj)
+
     @Test
     fun roundtripsGoldenGenUiCardSpecFixture() {
         val raw = readFixture("genui_card_spec")
@@ -50,12 +53,7 @@ class GenUiContractRoundtripTest {
     @Test
     fun roundtripsGoldenGenUiNodeFixture() {
         val raw = readFixture("genui_node")
-        val parsed = parseGenUiNode(
-            raw = parseStrictGenUiJson(raw),
-            depth = 1,
-            counter = NodeCounter(),
-            intents = emptyMap(),
-        )
+        val parsed = decode(""""root":$raw""").root
         val encoded = GenUiTestJsonWriter.writeNode(parsed)
         assertJsonStructurallyEqual("genui_node/basic.json", parseStrictGenUiJson(raw), parseStrictGenUiJson(encoded))
     }
@@ -63,7 +61,7 @@ class GenUiContractRoundtripTest {
     @Test
     fun roundtripsGoldenGenUiStateBindingFixture() {
         val raw = readFixture("genui_state_binding")
-        val parsed = parseBinding(parseStrictGenUiJson(raw))
+        val parsed = decode(""""root":{"type":"divider","id":"d"},"bindings":[$raw]""").bindings.single()
         val encoded = GenUiTestJsonWriter.writeBinding(parsed)
         assertJsonStructurallyEqual(
             "genui_state_binding/basic.json",
@@ -75,7 +73,7 @@ class GenUiContractRoundtripTest {
     @Test
     fun roundtripsGoldenGenUiIntentFixture() {
         val raw = readFixture("genui_intent")
-        val parsed = parseIntent(parseStrictGenUiJson(raw))
+        val parsed = decode(""""root":{"type":"divider","id":"d"},"intents":{"i":$raw}""").intents.getValue("i")
         val encoded = GenUiTestJsonWriter.writeIntent(parsed)
         assertJsonStructurallyEqual(
             "genui_intent/basic.json",
@@ -87,8 +85,8 @@ class GenUiContractRoundtripTest {
     @Test
     fun roundtripsAll22Nodes5BindingsAnd8IntentsCard() {
         val card = sampleAllFeaturesCard()
-        assertEquals(GENUI_STATE_BINDING_COUNT, card.bindings.size)
-        assertEquals(GENUI_INTENT_KIND_COUNT, card.intents.size)
+        assertEquals(5, card.bindings.size)
+        assertEquals(8, card.intents.size)
         val encoded = GenUiTestJsonWriter.writeCard(card)
         val decoded = parseGenUiCard(encoded)
         assertTrue("Expected Ok for all-features card, got $decoded", decoded is GenUiParseResult.Ok)
@@ -111,7 +109,7 @@ class GenUiContractRoundtripTest {
     }
 
     private fun sampleAllFeaturesCard(): GenUiCardSpec = GenUiCardSpec(
-        version = GENUI_PROTOCOL_VERSION,
+        version = 1,
         cardId = "card-full-22",
         title = "Release Readiness",
         subtitle = "Interactive declarative card",

@@ -331,4 +331,109 @@
     <string name="bot_profile_choose_image">Choose image</string>
     <string name="bot_profile_image_unavailable">Image unavailable</string>
     <string name="bot_profile_use_face">Use animated face</string>
+
+    <string name="b21_a14_close_tab">Close tab</string>
+    <string name="b21_a14_close_tab_failed">Could not close the browser tab</string>
+    <string name="b21_a14_external_content">External content</string>
+
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">Line wrap</string>
+    <string name="b23_share_waiting_title">Shared content is waiting</string>
+    <string name="b23_share_waiting_detail">It opens in a new task after you leave this one.</string>
+    <string name="b23_share_add_here">Add here</string>
+    <string name="b23_share_discard">Discard</string>
+    <string name="b23_share_files_lost">Some shared files could not be kept.</string>
+    <string name="b23_share_no_room">This task has no room for more attachments.</string>
+    <string name="b23_link_no_machine_title">No computer is connected</string>
+    <string name="b23_link_no_machine_detail">This link opens as soon as one of your computers connects.</string>
+
+    <!-- Lane A8 of Beta .24: a call the computer only offers over WebRTC, and Notes without a notes service. -->
+    <string name="b24_voice_needs_webrtc">This computer’s live voice uses ChatGPT sign-in or an OpenAI key. Those calls need WebRTC, which this app doesn’t support yet. To call from this phone, set up Gemini, Grok or local speech on the computer.</string>
+    <string name="b24_notes_unavailable_title">Notes isn’t available</string>
+    <string name="b24_notes_unavailable_message">None of your computers offers Notes. Notes you saved on this phone are kept.</string>
+
+    <string name="b26_terminal_close_row_a11y">Close terminal %1$s</string>
+    <string name="b26_terminal_close_title">Close the terminal “%1$s”?</string>
+    <string name="b26_terminal_close_body">The running process stops and its history is cleared.</string>
+    <string name="b26_terminal_close_exited">Close all exited terminals (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">Close all exited terminals (%1$d)?</string>
+    <string name="b26_terminal_close_exited_body">Their history is cleared.</string>
+    <string name="b26_terminal_close_exited_body_machines">Their history on %1$s is cleared.</string>
+    <string name="b26_terminal_close_not_allowed">This phone may only look at terminals on %1$s. Allow terminal control there to close them.</string>
+    <string name="b26_terminal_close_not_allowed_here">This phone may only look at terminals on this computer. Allow terminal control there to close them.</string>
+    <string name="b26_terminal_close_failed">%1$s could not be closed. %2$s</string>
+    <string name="b26_terminal_close_some_failed">Terminals that could not be closed: %1$d</string>
+    <string name="b26_terminal_link_refused">GOAT does not open pairing or approval links from a terminal.</string>
+    <string name="b26_that_computer">its computer</string>
+    <string name="b26_live_no_tabs">No open tabs</string>
+    <string name="b26_live_no_window">No open window</string>
+    <string name="b26_live_no_window_detail">When the agent opens one, it shows here.</string>
+    <string name="b26_live_finished">The agent has finished.</string>
+    <string name="b26_live_controls_browser">Controlling the browser</string>
+    <string name="b26_live_controls_desktop">Controlling the screen</string>
+    <string name="b26_live_controls_phone">Controlling a device</string>
+    <string name="b26_live_unreachable">The computer cannot be reached right now.</string>
+    <string name="b26_device_remove_from_thread">Remove from thread</string>
+    <string name="b26_device_remove_unsupported">This computer’s GOAT cannot remove a device from a thread yet. Update it, or remove the device there.</string>
+    <string name="b26_device_remove_failed">The device could not be removed from this thread.</string>
+    <string name="b26_task_app_event">App event</string>
+    <string name="b26_task_unknown_trigger">A trigger this app does not know</string>
+    <string name="b26_task_read_only">Set up on the computer. Here you can only pause and resume it.</string>
+    <string name="b26_task_bot">Bot</string>
+    <string name="b26_task_no_bot">No bot</string>
+    <string name="b26_task_bot_footer">Give the task to a bot, and it answers in its own chat.</string>
+    <string name="b26_live_no_history">No computer use in this thread yet.</string>
+    <string name="b26_device_input_needs_stream">Touches and buttons do not reach this device right now.</string>
+    <string name="b26_device_no_picture">No picture from the device yet.</string>
+    <string name="b26_device_unsupported">This computer’s GOAT cannot do that for a phone yet. Update it, or use the device there.</string>
+    <string name="b26_device_list_failed">The devices could not be loaded.</string>
+
+    <string name="b34_file_loading">Downloading…</string>
+    <string name="b34_file_failed">Could not download. Try again.</string>
+    <string name="b34_file_gone">This file is no longer on the computer.</string>
+    <string name="b34_file_save">Save to phone</string>
+    <string name="b34_file_save_named">Save or share %1$s</string>
+    <string name="b34_file_retry_named">Try %1$s again</string>
+
+    <string name="b33_l6_discard_title">Discard changes?</string>
+    <string name="b33_l6_discard_message">What you typed here is not saved and will be lost.</string>
+    <string name="b33_l6_discard_keep">Keep editing</string>
+    <string name="b33_l6_discard">Discard</string>
+
+    <!-- The folder browser of a new thread (NewTaskFolderBrowserSheet.kt). -->
+    <string name="b33_l7_folder_title">Folders on %1$s</string>
+    <string name="b33_l7_folder_search">Folder name or path</string>
+    <string name="b33_l7_folder_path">Full folder path</string>
+    <string name="b33_l7_folder_start">Start here · %1$s</string>
+    <string name="b33_l7_folder_home">Home folder</string>
+    <string name="b33_l7_folder_parent">Parent folder</string>
+    <string name="b33_l7_folder_new">New folder</string>
+    <string name="b33_l7_folder_new_message">The new folder is made in %1$s.</string>
+    <string name="b33_l7_folder_name">Folder name</string>
+    <string name="b33_l7_folder_empty">No folders to show in %1$s</string>
+    <string name="b33_l7_folder_no_match">No folder matches “%1$s”</string>
+    <string name="b33_l7_folder_truncated">Not all folders are listed. Type a name to find the others.</string>
+    <string name="b33_l7_folder_not_listed">This phone cannot list or check the folders on %1$s. Enter the full path of a folder that exists there.</string>
+    <string name="b33_l7_folder_retry">Try again</string>
+    <string name="b33_l7_folder_missing">“%1$s” does not exist on %2$s.</string>
+    <string name="b33_l7_folder_unreadable">“%1$s” could not be opened on %2$s.</string>
+    <string name="b33_l7_folder_no_answer">%1$s did not answer. Check its connection and try again.</string>
+    <string name="b33_l7_folder_full_path">Enter the full path, starting with / or a drive letter such as C:\\.</string>
+    <string name="b33_l7_folder_bad_name">This name cannot be used for a folder.</string>
+    <string name="b33_l7_folder_name_taken">“%1$s” already exists here.</string>
+    <string name="b33_l7_folder_not_created">“%1$s” could not be created.</string>
+    <!-- What a start answers when its folder cannot be used (LiveNewTaskStartFolder.kt), and below it the same lines in this language. -->
+    <string-array name="b33_l7_start_source" translatable="false">
+        <item>The folder {0} does not exist on this computer. Choose another folder.</item>
+        <item>The folder {0} could not be opened on this computer. Choose another folder.</item>
+        <item>GOAT cannot look up {0} on a computer reached through another one. Choose the folder by its full path.</item>
+    </string-array>
+    <string-array name="b33_l7_start_text">
+        <item>The folder {0} does not exist on this computer. Choose another folder.</item>
+        <item>The folder {0} could not be opened on this computer. Choose another folder.</item>
+        <item>GOAT cannot look up {0} on a computer reached through another one. Choose the folder by its full path.</item>
+    </string-array>
+
+    <string name="w11f_mount_in_goat_browser">in GOAT browser</string>
+    <string name="w11f_mount_open_live_view">Open live view</string>
 </resources>

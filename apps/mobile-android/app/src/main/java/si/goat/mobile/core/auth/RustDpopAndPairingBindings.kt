@@ -194,6 +194,10 @@ class RustPenPairingServiceAdapter(private val bridge: NativeClientBridge) {
         bridge.pollDeviceToken(noiseKeyB64, loginUrl, deviceCode)
     fun requestAccountPhoneAdmit(dial: PenPairingDialRequest, assertionJson: String, deviceName: String, platform: String = "android"): String =
         bridge.requestAccountPhoneAdmit(dial, assertionJson, deviceName, platform)
+    fun fetchAccountRoomKey(dial: PenPairingDialRequest): String =
+        bridge.fetchAccountRoomKey(dial)
+    fun pairReadFirstFrame(dial: PenPairingDialRequest, wsPath: String = "/ws", timeoutMs: Long = 10_000L): String =
+        bridge.pairReadFirstFrame(dial, wsPath, timeoutMs)
 
     companion object {
         fun openStandaloneService(penChannel: PenChannel): RustPenPairingServiceHandle? =

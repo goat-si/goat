@@ -420,6 +420,7 @@
       "rustPath": "crates/goat2-client-core/src/composer_subagent/turn_thread_cards.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/cross-thread.json",
       "goldenSections": [
+        "turnThreadSameMachine",
         "turnThreadTargets"
       ],
       "intentionalDiffs": [
@@ -763,6 +764,11 @@
       "rustPath": "crates/goat2-client-core/src/domains/project_sections/mod.rs",
       "counterpart": "apps/web/src/sidebar/projectBuckets.ts",
       "reason": "The projects of the thread list are app code on the web (projectBucketsOf, sidebarProjectGroupsOf); goat2-client has no copy. Both run project-sections.json, the web in apps/web/src/sidebar/projectSectionsGolden.test.ts. Rust also knows the projects of linked machines, and files a thread of theirs by its project id first."
+    },
+    {
+      "rustPath": "crates/goat2-client-core/src/domains/thread_reads/queue.rs",
+      "counterpart": "apps/web/src/threads/remoteReadSync.ts",
+      "reason": "Reads that wait for their computer are app code on the web (RemoteReadSync, isThreadUnread); goat2-client has no copy. Both run thread-reads.json, the web in apps/web/src/threads/threadReadsGolden.test.ts. The phones also keep reads for a paired computer that is away, and have no retry timer."
     }
   ]
 }

@@ -32,11 +32,28 @@ function verticalScrollersUnder(root: Element): HTMLElement[] {
   });
 }
 
-function mountThreadSidebar(world: ReturnType<typeof demoWorld>, height = 420) {
+function onlyScroller(listBoundary: HTMLElement) {
+  const scrollers = verticalScrollersUnder(listBoundary);
+  expect(scrollers).toHaveLength(1);
+  const scroller = scrollers[0]!;
+  expect(scroller).not.toBe(listBoundary);
+  return scroller;
+}
+
+function expectThinScrollbar(scroller: HTMLElement) {
+  expect(getComputedStyle(scroller).scrollbarColor).toBe("auto");
+  expect(scroller.offsetWidth - scroller.clientWidth).toBeLessThanOrEqual(6);
+}
+
+function scrollCard(id: string, title: string, updatedAt: string) {
+  return blankCard(id, "user", title, updatedAt, { botId: null, parent: null, model: "test", cwd: "/demo" });
+}
+
+async function mountThreadSidebar(world: ReturnType<typeof demoWorld>, readySelector: string) {
   const fake = new FakeHost(world);
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "integration" });
   const host = document.createElement("div");
-  host.style.cssText = `width:1200px;height:${height}px;position:relative;`;
+  host.style.cssText = "width:1200px;height:420px;position:relative;";
   document.body.append(host);
   const away = document.createElement("button");
   away.type = "button";
@@ -65,7 +82,10 @@ function mountThreadSidebar(world: ReturnType<typeof demoWorld>, height = 420) {
       />
     </HostProvider>,
   );
-  return { host, away };
+  await vi.waitFor(() => {
+    expect(host.querySelector(readySelector)).not.toBeNull();
+  });
+  return { host, away, listBoundary: host.querySelector<HTMLElement>("[data-thread-sidebar-list]")! };
 }
 
 it("expanding a thread launch group uses one thin v1 scroller and never leaves scrollbar hover stuck at rest", async () => {
@@ -79,12 +99,7 @@ it("expanding a thread launch group uses one thin v1 scroller and never leaves s
   parent.card = { ...parent.card, updatedAt: baseTime, status: "running", activeRunId: "run-parent", pinnedAt: null as unknown as string };
   for (let i = 1; i <= 12; i++) {
     const id = `t-launch-${i}`;
-    const card = blankCard(id, "user", `Launched worker thread ${i}`, baseTime, {
-      botId: null,
-      parent: null,
-      model: "test",
-      cwd: "/demo",
-    });
+    const card = scrollCard(id, `Launched worker thread ${i}`, baseTime);
     world.threads[id] = {
       card: {
         ...card,
@@ -103,22 +118,13 @@ it("expanding a thread launch group uses one thin v1 scroller and never leaves s
     };
   }
 
-  const { host, away } = mountThreadSidebar(world, 420);
-
-  await vi.waitFor(() => {
-    expect(host.querySelector("[data-launch-group] > button")).not.toBeNull();
-  });
-
-  const listBoundary = host.querySelector<HTMLElement>("[data-thread-sidebar-list]")!;
+  const { host, away, listBoundary } = await mountThreadSidebar(world, "[data-launch-group] > button");
   const toggle = host.querySelector<HTMLButtonElement>("[data-launch-group] > button")!;
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(toggle.textContent).toContain("12 threads");
 
   // Single scroll container inside [data-thread-sidebar-list] (not the [data-v1] boundary itself).
-  const scrollersBefore = verticalScrollersUnder(listBoundary);
-  expect(scrollersBefore).toHaveLength(1);
-  const scroller = scrollersBefore[0]!;
-  expect(scroller).not.toBe(listBoundary);
+  const scroller = onlyScroller(listBoundary);
   expect(getComputedStyle(listBoundary).overflowY).toBe("hidden");
 
   // Click to expand the 12-thread group (and "+7 more") so the sidebar overflows.
@@ -135,8 +141,7 @@ it("expanding a thread launch group uses one thin v1 scroller and never leaves s
   // Still exactly one vertical scroll container (no nested double scrollbars).
   expect(verticalScrollersUnder(listBoundary)).toEqual([scroller]);
   // Uses v1's 6px ::-webkit-scrollbar (scrollbar-color: auto keeps webkit rules active, gutter <= 6px, never classic 15px).
-  expect(getComputedStyle(scroller).scrollbarColor).toBe("auto");
-  expect(scroller.offsetWidth - scroller.clientWidth).toBeLessThanOrEqual(6);
+  expectThinScrollbar(scroller);
   expect(scroller.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
 
   // Leaving the sidebar clears hover immediately (scrollbar thumb returns to transparent at rest).
@@ -167,33 +172,18 @@ it("virtualized sidebar uses only LegendList as its vertical scroll container wi
   for (let i = 0; i < count; i++) {
     const id = `t-virt-${i}`;
     const updatedAt = new Date(baseMs - i * 1000).toISOString();
-    const card = blankCard(id, "user", `Virtualized thread ${i}`, updatedAt, {
-      botId: null,
-      parent: null,
-      model: "test",
-      cwd: "/demo",
-    });
+    const card = scrollCard(id, `Virtualized thread ${i}`, updatedAt);
     world.threads[id] = {
       card: { ...card, status: "running", activeRunId: `run-${i}` },
       lines: [],
     };
   }
 
-  const { host, away } = mountThreadSidebar(world, 420);
-
-  await vi.waitFor(() => {
-    expect(host.querySelector('[data-goat2-thread-list-virtualized="true"]')).not.toBeNull();
-  });
-
-  const listBoundary = host.querySelector<HTMLElement>("[data-thread-sidebar-list]")!;
+  const { away, listBoundary } = await mountThreadSidebar(world, '[data-goat2-thread-list-virtualized="true"]');
   expect(getComputedStyle(listBoundary).overflowY).toBe("hidden");
 
-  const scrollers = verticalScrollersUnder(listBoundary);
-  expect(scrollers).toHaveLength(1);
-  const scroller = scrollers[0]!;
-  expect(scroller).not.toBe(listBoundary);
-  expect(getComputedStyle(scroller).scrollbarColor).toBe("auto");
-  expect(scroller.offsetWidth - scroller.clientWidth).toBeLessThanOrEqual(6);
+  const scroller = onlyScroller(listBoundary);
+  expectThinScrollbar(scroller);
 
   await userEvent.hover(scroller);
   await expect.poll(() => scroller.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);

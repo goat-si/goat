@@ -1,4 +1,3 @@
-// The bound on what checkpointRollback.ts keeps per thread.
 
 /** Threads whose checkpoint list, refresh counter and dismissed Undo strip are kept; one on screen is kept past it. */
 export const MAX_CHECKPOINT_THREADS = 32;
@@ -43,7 +42,6 @@ export function resetDroppedEpochs(): void {
   droppedEpoch = 0;
 }
 
-/** The refresh counters with threadId's one higher. */
 export function withNextEpoch(epochs: Readonly<Record<string, number>>, threadId: string): Record<string, number> {
   const next = withNewestThread(epochs, threadId, (epochs[threadId] ?? droppedEpoch) + 1);
   for (const [id, epoch] of Object.entries(epochs)) if (!(id in next)) droppedEpoch = Math.max(droppedEpoch, epoch);

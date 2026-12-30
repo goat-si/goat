@@ -9,10 +9,15 @@ use goat2_host_testkit as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadKind};
 use goat2_host::api::WsHost;
-use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use fake_config::fake_config;
+use start_thread::start_thread;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_detach_while_a_sigterm_shutdown_is_under_way_is_refused() {
@@ -21,51 +26,17 @@ async fn a_detach_while_a_sigterm_shutdown_is_under_way_is_refused() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let cfg = fake_config(dir.path());
     let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
         .await
         .unwrap();
     let port = running.ready.port;
     let thread = running
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r1".into(),
-            client_request_id: "c1".into(),
-            kind: ThreadKind::User,
-            title: Some("held".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread(
+            "c1",
+            serde_json::json!({"title": "held", "text": "go"}),
+        ))
         .await
         .unwrap()
         .thread_id

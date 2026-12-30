@@ -18,11 +18,11 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost } from '../host/fakeHost'
-import { MESH_CARDS, meshChurn, withMeshLoad } from '../host/demoMeshLoad'
-import { wireFrames } from '../host/demoPerfSubagents'
+import { MESH_CARDS, meshChurn, withMeshLoad } from '../test/demoMeshLoad'
+import { wireFrames } from '../test/demoPerfSubagents'
 import { UiStore } from '../ui-state/uiState'
-import { longTaskRecorder, startProfile } from './mainThreadProbe'
-import { delta, quiet, rendererMetrics, until } from './ownerLoadProbe'
+import { longTaskRecorder, startProfile } from '../test/mainThreadProbe'
+import { delta, quiet, rendererMetrics, until } from '../test/ownerLoadProbe'
 
 vi.setConfig({ testTimeout: 240_000 })
 const env = import.meta.env as Record<string, string | undefined>

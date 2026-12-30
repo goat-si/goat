@@ -57,7 +57,7 @@ pub(super) fn expected_checksum_from_sums(archive: &Path, sums: &str) -> Result<
 }
 
 pub(super) fn validate_sha256_hex(hash: &str) -> Result<String, String> {
-    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !goat2_host_kit::primitives::is_sha256_hex(hash) {
         return Err("invalid SHA256".into());
     }
     Ok(hash.to_ascii_lowercase())

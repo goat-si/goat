@@ -186,7 +186,7 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
             on={sharesActiveThread}
             label={tr("providers.aside.shareThread")}
             disabled={busy}
-            onChange={(on) => void patch("aside-share-thread", { config: { shareActiveThreadMcp: on ? "true" : null } })}
+            onChange={(on) => void patch("aside-share-thread", { config: { shareActiveThreadMcp: on ? "true" : "false" } })}
           />
         )}
       >

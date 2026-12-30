@@ -1,5 +1,3 @@
-//! Multiplexed tunnel socket state, relay probing, frame dispatch, and idle/stale teardown.
-
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, Weak};

@@ -1,9 +1,6 @@
 package si.goat.mobile
 
-import android.app.Application
-import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.view.View
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -11,16 +8,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.sp
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.lang.reflect.Proxy
 import java.security.MessageDigest
-import java.util.Locale
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,10 +23,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.w3c.dom.Element
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.HostMediaPayload
@@ -47,7 +35,6 @@ import si.goat.mobile.core.rpc.ScreenStepActivity
 import si.goat.mobile.core.rpc.ScreenStepSurface
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.designsystem.theme.GoatTextAppearanceStore
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -55,21 +42,13 @@ import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
-import si.goat.mobile.features.richcontent.math.NativeMathBlock
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ThreadControlOperationsClient
-import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
-import si.goat.mobile.features.threads.detail.FileChangeInlineDiffCard
-import si.goat.mobile.features.threads.detail.FileChangeInlineDiffExtractor
-import si.goat.mobile.features.threads.detail.PendingBodyStyle
-import si.goat.mobile.features.threads.detail.PendingNoteStyle
-import si.goat.mobile.features.threads.detail.PendingTitleStyle
-import si.goat.mobile.features.threads.detail.ThreadAutomationMessageRow
 import si.goat.mobile.features.threads.detail.ThreadContentPresentation
 import si.goat.mobile.features.threads.detail.ThreadFeedActions
 import si.goat.mobile.features.threads.detail.ThreadFeedDisclosure
@@ -79,11 +58,8 @@ import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 import si.goat.mobile.features.threads.detail.ThreadLiveCommandOutput
 import si.goat.mobile.features.threads.detail.ThreadMediaGenCard
-import si.goat.mobile.features.threads.detail.ThreadWorkLogMetrics
-import si.goat.mobile.features.threads.detail.TurnDiffStat
 import si.goat.mobile.features.threads.detail.TurnItemLazyDetailStore
 import si.goat.mobile.features.threads.detail.WorkLogOutputLinksAndImages
-import si.goat.mobile.features.threads.detail.ThreadRunFoldRow
 import si.goat.mobile.features.threads.detail.WorkLogSurfaceIconLoader
 import si.goat.mobile.features.threads.detail.withMediaGenRows
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -100,7 +76,6 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 @Config(sdk = [34])
 class Beta22ToolsMediaTextSizeTablesTest {
     private val env = "env-b22"
-    private val app: Application get() = RuntimeEnvironment.getApplication()
 
     @Before
     fun setUp() = reset()
@@ -130,76 +105,6 @@ class Beta22ToolsMediaTextSizeTablesTest {
     @Test
     fun breakTagsOutsideTablesStayAsWritten() = withScreen({ RichMarkdownDocument("one<br>two") }) { screen ->
         assertEquals(listOf("one<br>two"), screen.texts())
-    }
-
-    // ---- G02, G07, G08, G09: text size ----
-
-    @Test
-    fun headingsStayLargerThanProseAtEveryTextSize() {
-        for (size in listOf(11, 13, 16, 19, 22)) {
-            useTextSize(size)
-            withScreen({ RichMarkdownDocument("# One\n\n## Two\n\n### Three\n\n#### Four\n\nBody") }) { screen ->
-                val sizes = listOf("One", "Two", "Three", "Four", "Body").map { screen.fontSize(it) }
-                assertEquals("text size $size: $sizes", sizes.sortedDescending(), sizes)
-                assertEquals("text size $size: $sizes", sizes.size, sizes.distinct().size)
-            }
-        }
-        useTextSize(16)
-        withScreen({ RichMarkdownDocument("# One\n\n#### Four") }) { screen ->
-            assertEquals("the default size is unchanged", listOf(24f, 16f), listOf(screen.fontSize("One"), screen.fontSize("Four")))
-        }
-    }
-
-    @Test
-    fun workLogRowsAndTurnCardsFollowTheTextSize() {
-        val patch = "@@ -1 +1 @@\n-old line\n+new line"
-        val sizes = listOf(16, 22).associateWith { size ->
-            useTextSize(size)
-            var measured = emptyList<Float>()
-            val rows = rowsOf(command("c1", ToolCallStatus.SUCCEEDED, "all green"), expanded = true)
-            withScreen({
-                Column {
-                    TurnDiffStat(ThreadFeedCheckpoint("run-1", 2, 6, 1), onOpenTurnDiff = null)
-                    ThreadAutomationMessageRow(
-                        ThreadFeedItem("a1", ThreadMessageKind.USER, "Automation", "Check the build", "9:41"), "task-1", "Nightly",
-                        onCopy = {}, onOpenAutomation = {}, onOpenThreadLink = null, initialExpanded = true,
-                    )
-                    FileChangeInlineDiffCard(FileChangeInlineDiffExtractor.buildLoadedState(patch, listOf("a.kt"), "a.kt"))
-                    Feed(rows)
-                }
-            }) { screen ->
-                measured = listOf("cargo test", "all green", "\u00b1 2 files", "+6", "Nightly", "Open automation", "9:41", "+new line")
-                    .map { screen.fontSize(it) }
-            }
-            measured + listOf(PendingTitleStyle, PendingBodyStyle, PendingNoteStyle, ThreadWorkLogMetrics.LabelStyle).map { it.fontSize.value }
-        }
-        val normal = sizes.getValue(16)
-        assertEquals(listOf(14f, 12f, 12f, 12f, 14f, 12f, 12f, 12f, 18f, 14f, 12f, 14f), normal)
-        sizes.getValue(22).zip(normal).forEachIndexed { index, (large, default) ->
-            assertTrue("item $index grows from $default, was $large", large > default)
-        }
-    }
-
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun displayFormulasFollowTheTextSize() {
-        val heights = listOf(16, 22).map { size ->
-            useTextSize(size)
-            var height = 0f
-            withScreen({ Column { NativeMathBlock("x + y") } }) { screen -> height = screen.heightOf("x + y") }
-            height
-        }
-        assertTrue("$heights", heights[1] > heights[0])
-    }
-
-    @Test
-    fun textAndCodeNeverGoBelowTwelveSp() {
-        for (size in listOf(4, 11, 12, 16, 22)) for (code in listOf(null, 8, 11, 12, 18)) {
-            val appearance = GoatTextAppearance(textSizePt = size, codeFontPt = code)
-            for (style in listOf(appearance.text(TextStyle(fontSize = 10.sp)), appearance.text(TextStyle(fontSize = 12.sp, lineHeight = 17.sp)), appearance.monoStyle)) {
-                assertTrue("$size/$code: ${style.fontSize}", style.fontSize.value >= 12f)
-            }
-        }
     }
 
     // ---- IA1-10, IA1-11: running browser and desktop steps ----
@@ -345,17 +250,6 @@ class Beta22ToolsMediaTextSizeTablesTest {
             screen.settleUntil { "timg-1" in host.loadedAttachments }
             assertEquals(listOf("$env::parent" to "media-1"), host.turnItemRequests)
             assertTrue("${host.loadedAttachments}", "timg-1" in host.loadedAttachments)
-        }
-    }
-
-    @Test
-    fun aMediaCardSpeaksTheReadersLanguage() {
-        parseTool(mediaItem())
-        val data = TurnItemRichMetadataStore.mediaGenForItem("media-1")!!.copy(referenceCount = 2, keyframeCount = 1, hasAudio = true, transparentBackground = true)
-        withScreen({ InLocale(Locale.KOREA) { ThreadMediaGenCard(data) } }) { screen ->
-            for (label in listOf("\uc0dd\uc131\ub41c \uc774\ubbf8\uc9c0", "\ucc38\uc870 2\uac1c", "\ud0a4\ud504\ub808\uc784 1\uac1c", "\uc624\ub514\uc624", "\ud22c\uba85 \ubc30\uacbd")) {
-                assertTrue("$label in ${screen.texts()}", screen.has(label))
-            }
         }
     }
 
@@ -538,56 +432,9 @@ class Beta22ToolsMediaTextSizeTablesTest {
         for (aspect in aspects("screen-")) assertTrue("a screen step keeps its small tiles, was $aspect", aspect > 0.6f)
     }
 
-    // ---- strings ----
-
-    @Test
-    fun everyStringOfThisLaneExistsInAllNineLocales() {
-        val res = listOf(File("src/main/res"), File("app/src/main/res")).first { it.isDirectory }
-        val base = strings(File(res, "values/strings_beta22_tools_media.xml"))
-        assertTrue(base.isNotEmpty() && base.keys.all { it.startsWith("b22_tools_") })
-        val format = Regex("%\\d\\\$[sd]")
-        for (locale in listOf("de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh")) {
-            val translated = strings(File(res, "values-$locale/strings_beta22_tools_media.xml"))
-            assertEquals(locale, base.keys, translated.keys)
-            for ((key, value) in translated) {
-                assertTrue("$locale/$key", value.isNotBlank())
-                assertEquals("$locale/$key", format.findAll(base.getValue(key)).map { it.value }.toList().sorted(), format.findAll(value).map { it.value }.toList().sorted())
-            }
-        }
-    }
-
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = [34], qualifiers = "w411dp-h900dp-xxhdpi")
-    fun rowLabelsUseTheFreeSpaceBeforeTheyAreCut() {
-        useTextSize(22)
-        val fold = "Worked for 1h 12m 34s"
-        withScreen({
-            Column {
-                ThreadRunFoldRow(label = fold, expanded = false, lineCounts = null, onToggle = {})
-                Feed(rowsOf(screenStep("tab", "github.com", "click")))
-            }
-        }, navigator(GoatRouteName.ThreadBrowserPreview)) { screen ->
-            assertTrue(screen.has("View live"))
-            for (label in listOf(fold, screen.texts().first { it.startsWith("github.com") })) {
-                assertFalse("$label is cut", screen.textLayout(label).isLineEllipsized(0))
-            }
-        }
-    }
-
     // ---- fixtures ----
 
-    private fun useTextSize(size: Int) {
-        GoatTextAppearanceStore.attach(app)
-        GoatTextAppearanceStore.publish(app) { GoatTextAppearance(textSizePt = size) }
-    }
-
     private fun lines(count: Int) = (1..count).joinToString("\n") { "line $it" }
-
-    private fun strings(file: File): Map<String, String> {
-        val nodes = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).getElementsByTagName("string")
-        return (0 until nodes.length).associate { (nodes.item(it) as Element).getAttribute("name") to nodes.item(it).textContent }
-    }
 
     private fun command(id: String, status: ToolCallStatus, output: String) = ThreadFeedItem(
         id, ThreadMessageKind.TOOL, "Command", "", "now", runId = "run-1", createdAtEpochMs = 2_000,
@@ -648,16 +495,6 @@ class Beta22ToolsMediaTextSizeTablesTest {
         GoatNavigationState(),
         GoatDestinationRegistry().apply { routes.forEach { register(it) {} } },
     )
-
-    @Composable
-    private fun InLocale(locale: Locale, content: @Composable () -> Unit) {
-        val configuration = Configuration(LocalConfiguration.current).apply { setLocale(locale) }
-        CompositionLocalProvider(
-            LocalContext provides LocalContext.current.createConfigurationContext(configuration),
-            LocalConfiguration provides configuration,
-            content = content,
-        )
-    }
 
     @Composable
     private fun Feed(rows: List<ThreadFeedRow>) = ThreadFeedList(

@@ -210,8 +210,8 @@ pub trait ScopedForgeBackend: Send + Sync + 'static {
     {
         Err(Box::new(ForgeError::Unavailable))
     }
-    /// `quota.spend` (RL-C1): the admitted credential's GitHub spend as the running helper counted
-    /// it. Never starts a helper; an older helper answers it as an unknown method.
+    /// Read the admitted credential's GitHub spend without starting a helper. Older backends may
+    /// reject the method.
     fn dispatch_quota_spend(
         &self,
         _identity: &CredentialIdentity,
@@ -573,30 +573,23 @@ impl ForgeService {
         ))
     }
     fn open(&self, request: RequestKey, scope: SurfaceScope) -> SurfaceId {
-        let id = SurfaceId(
-            NEXT_SURFACE_ID
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                .expect("surface ID space exhausted"),
-        );
         let (closed, _) = watch::channel(false);
-        self.state
-            .lock()
-            .expect("forge state poisoned")
-            .surfaces
-            .insert(
-                id,
-                Surface {
-                    request,
-                    scope,
-                    closed,
-                },
-            );
+        let mut state = lock_state(&self.state);
+        let id = next_surface_id(&state.surfaces);
+        state.surfaces.insert(
+            id,
+            Surface {
+                request,
+                scope,
+                closed,
+            },
+        );
         id
     }
     /// Closing a lease cancels only its waiters; a shared call survives while another lease waits.
     pub fn close_surface(&self, id: SurfaceId) -> bool {
         let cancelled = {
-            let mut state = self.state.lock().expect("forge state poisoned");
+            let mut state = lock_state(&self.state);
             let Some(surface) = state.surfaces.remove(&id) else {
                 return false;
             };
@@ -815,7 +808,7 @@ impl ForgeService {
         scope: SurfaceScope,
     ) -> Result<FreshLease, ForgeError> {
         let admission = {
-            let mut state = self.state.lock().expect("forge state poisoned");
+            let mut state = lock_state(&self.state);
             if state.fresh_flights >= MAX_FLIGHTS {
                 return Err(ForgeError::Busy);
             }
@@ -868,19 +861,42 @@ fn request_matches_origin(host: &str, origin: &str) -> bool {
         && authority.username().is_empty()
         && authority.password().is_none()
 }
+pub(crate) fn json_contains_secret(value: &serde_json::Value, secret: &str) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
+    match value {
+        serde_json::Value::String(s) => s.contains(secret),
+        serde_json::Value::Array(items) => items.iter().any(|v| json_contains_secret(v, secret)),
+        serde_json::Value::Object(items) => items
+            .iter()
+            .any(|(key, v)| key.contains(secret) || json_contains_secret(v, secret)),
+        _ => false,
+    }
+}
 fn contains_value<T: serde::Serialize>(summary: &T, value: &SecretValue) -> bool {
-    fn walk(value: &serde_json::Value, secret: &str) -> bool {
-        match value {
-            serde_json::Value::String(s) => s.contains(secret),
-            serde_json::Value::Array(items) => items.iter().any(|v| walk(v, secret)),
-            serde_json::Value::Object(items) => items.values().any(|v| walk(v, secret)),
-            _ => false,
+    serde_json::to_value(summary)
+        .map_or(true, |result| json_contains_secret(&result, value.expose()))
+}
+fn lock_state(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
+    state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+fn next_surface_id(surfaces: &HashMap<SurfaceId, Surface>) -> SurfaceId {
+    loop {
+        let raw = NEXT_SURFACE_ID.fetch_add(1, Ordering::Relaxed);
+        if raw == 0 {
+            continue;
+        }
+        let id = SurfaceId(raw);
+        if !surfaces.contains_key(&id) {
+            return id;
         }
     }
-    serde_json::to_value(summary).map_or(true, |result| walk(&result, value.expose()))
 }
 fn invalidate_matching(state: &Arc<Mutex<State>>, matches: impl Fn(&ReadKey) -> bool) {
-    let mut state = state.lock().expect("forge state poisoned");
+    let mut state = lock_state(state);
     invalidate_locked(&mut state, matches);
 }
 fn invalidate_locked(state: &mut State, matches: impl Fn(&ReadKey) -> bool) {
@@ -926,18 +942,11 @@ struct FreshAdmission {
 }
 impl Drop for FreshAdmission {
     fn drop(&mut self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = lock_state(&self.state);
         state.fresh_flights = state.fresh_flights.saturating_sub(1);
     }
 }
 
-#[cfg(test)]
-mod linked_refresh_tests;
-#[cfg(test)]
-mod spend_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -948,3 +957,32 @@ mod tombstone_tests;
 pub(crate) fn test_home() -> std::path::PathBuf {
     goat2_engine_api::home::host_home().expect("HOME or USERPROFILE is set")
 }
+
+#[cfg(test)]
+mod secret_echo_tests {
+    use super::*;
+
+    #[test]
+    fn contains_value_rejects_secret_in_json_object_key() {
+        let secret = SecretValue::new("secret-canary");
+        assert!(contains_value(
+            &serde_json::json!({"nested": {"prefix-secret-canary-suffix": 1}}),
+            &secret
+        ));
+        assert!(contains_value(
+            &serde_json::json!({"nested": ["secret-canary"]}),
+            &secret
+        ));
+        assert!(!contains_value(
+            &serde_json::json!({"nested": {"clean": "value"}}),
+            &secret
+        ));
+        assert!(!contains_value(
+            &serde_json::json!({"any": "value"}),
+            &SecretValue::new("")
+        ));
+    }
+}
+
+#[cfg(test)]
+mod linked_refresh_tests;

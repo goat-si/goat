@@ -2,297 +2,26 @@
 //! sign-out, ACP registry) over authenticated Pen 2 peer RPC (`/mesh/rpc`,
 //! `PeerRpcBody::UiProviderFlow`, `ui_remote_panels.provider_flows/1`).
 
-// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
-use goat2_host_testkit as _;
-use std::collections::{BTreeSet, HashSet};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, HostFrame, HostSettings, MachineRef, MeshHello, TurnItem};
-use goat2_host::api::{
-    BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
-};
-use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
-use goat2_host::mcp::remote_dispatch::{
-    OpenedPeerStream, PeerDialer, PeerRpcRequest, PeerRpcResponse, RemoteDialError,
-};
-use goat2_host::providers::ProviderList;
-use goat2_host::stall::StallRecorder;
-use goat2_host::store::{LaneAStore, ThreadStore};
-use goat2_host::ws::peer::{
-    MESH_CAP_REMOTE_DISPATCH, Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers,
-};
+use goat2_contracts::{ClientFrame, HostFrame, MachineRef, MeshHello};
+use goat2_host::api::WsHost;
+use goat2_host::core::Host;
+use goat2_host::mcp::remote_dispatch::{OpenedPeerStream, PeerDialer, RemoteDialError};
+use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, peer_io};
 use goat2_host::ws::phone::{PhoneFramePolicy, phone_frame_policy};
-use goat2_host::ws::{WsOptions, router};
+use goat2_host::ws::router;
+use goat2_host_testkit as _;
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc, watch};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
 
-type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
-
-struct BoundHost {
-    host: Host,
-    binding: Mutex<Option<String>>,
-}
-
-#[async_trait]
-impl WsHost for BoundHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_attention(&self.host)
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_host_status(&self.host)
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        WsHost::watch_project_clones(&self.host)
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        WsHost::watch_projects(&self.host)
-    }
-
-    fn ui_token(&self) -> String {
-        self.host.ui_token()
-    }
-    fn store(&self) -> Arc<dyn ThreadStore> {
-        self.host.store().clone()
-    }
-    fn bots(&self) -> Vec<BotProfile> {
-        self.host.bots()
-    }
-    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-        self.host.watch_cards()
-    }
-    fn watch_thread(
-        &self,
-        id: &goat2_contracts::ThreadId,
-    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-        self.host.watch_thread(id)
-    }
-    fn live_streams(&self, id: &goat2_contracts::ThreadId, streams: &[u64]) -> HashSet<u64> {
-        WsHost::live_streams(&self.host, id, streams)
-    }
-    fn running_items(&self, id: &goat2_contracts::ThreadId) -> Vec<Arc<TurnItem>> {
-        self.host.running_items(id)
-    }
-    fn item_is_running(&self, id: &goat2_contracts::ThreadId, item: &Arc<TurnItem>) -> bool {
-        self.host.item_is_running(id, item)
-    }
-    async fn command(&self, command: Command) -> CommandReply {
-        self.host.command(command).await
-    }
-    fn this_machine(&self) -> Option<MachineRef> {
-        self.host.this_machine()
-    }
-    fn peer_device_id(&self, node: &str) -> Option<String> {
-        if node == "node-a" {
-            self.binding.lock().unwrap().clone()
-        } else {
-            None
-        }
-    }
-    fn watch_settings(&self) -> watch::Receiver<HostSettings> {
-        WsHost::watch_settings(&self.host)
-    }
-    fn watch_providers(&self) -> watch::Receiver<ProviderList> {
-        WsHost::watch_providers(&self.host)
-    }
-    fn current_providers(&self) -> ProviderList {
-        WsHost::current_providers(&self.host)
-    }
-    fn provider_handoff(&self) -> bool {
-        WsHost::provider_handoff(&self.host)
-    }
-    async fn handle_peer_rpc(&self, peer: &Peer, request: PeerRpcRequest) -> PeerRpcResponse {
-        WsHost::handle_peer_rpc(&self.host, peer, request).await
-    }
-    async fn handle_peer_rpc_with_access(
-        &self,
-        peer: &Peer,
-        request: PeerRpcRequest,
-        access: &Arc<PeerAccess>,
-    ) -> PeerRpcResponse {
-        WsHost::handle_peer_rpc_with_access(&self.host, peer, request, access).await
-    }
-}
-
-struct LoopbackDialer {
-    streams: mpsc::Sender<(PeerIo, Peer)>,
-    expected_device: Mutex<Option<String>>,
-    online: std::sync::atomic::AtomicBool,
-}
-
-#[async_trait]
-impl PeerDialer for LoopbackDialer {
-    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
-        if device_id == "device-b" && self.online.load(std::sync::atomic::Ordering::SeqCst) {
-            Some("node-b".to_owned())
-        } else {
-            None
-        }
-    }
-
-    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        if (host != "device-b" && host != "node-b")
-            || !self.online.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
-        }
-        let (client, server) = tokio::io::duplex(1 << 16);
-        self.streams
-            .send((
-                peer_io(Vec::new(), server),
-                Peer {
-                    node_id: "node-a".into(),
-                    name: "Mac A".into(),
-                },
-            ))
-            .await
-            .map_err(|_| RemoteDialError::Unreachable("peer closed".into()))?;
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: "node-b".into(),
-            peer_name: "Mac B".into(),
-            expect_device: self.expected_device.lock().unwrap().clone(),
-        })
-    }
-}
-
-struct TestHost {
-    host: Host,
-    fake: FakeEngine,
-    _dir: tempfile::TempDir,
-}
-
-async fn open_test_host(device: &str, name: &str) -> TestHost {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
-        .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
-    opts.memory_sample = Duration::from_secs(3600);
-    let store = LaneAStore::open(&path).unwrap().0;
-    let fake = FakeEngine::new(FakeScript::default());
-    fake.set_probe(Ok(serde_json::from_value(json!({
-        "installed": true,
-        "version": "1.0.0",
-        "status": "ready",
-        "auth": { "status": "authenticated", "type": "chatgpt" },
-        "models": [],
-        "checkedAt": "2026-12-04T00:00:00Z"
-    }))
-    .unwrap()));
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(&path).unwrap(),
-    )
-    .unwrap();
-    host.set_machine(serde_json::from_value(json!({"nodeId": device, "name": name})).unwrap());
-    host.start(&[]).await.unwrap();
-    TestHost {
-        host,
-        fake,
-        _dir: dir,
-    }
-}
-
-struct Mesh {
-    a: TestHost,
-    b: TestHost,
-    access: Arc<PeerAccess>,
-    peer_server: tokio::task::JoinHandle<()>,
-    ui_server: tokio::task::JoinHandle<()>,
-    url: String,
-}
-
-impl Mesh {
-    async fn new() -> Self {
-        let a = open_test_host("device-a", "Mac A").await;
-        let b = open_test_host("device-b", "Mac B").await;
-        let bound = Arc::new(BoundHost {
-            host: b.host.clone(),
-            binding: Mutex::new(Some("device-a".into())),
-        });
-        let access = PeerAccess::new("node-b");
-        access.set_members(
-            ["node-a".to_string(), "node-b".to_string()]
-                .into_iter()
-                .collect::<BTreeSet<_>>(),
-        );
-        let (streams, rx) = mpsc::channel(64);
-        let peer_server = tokio::spawn(serve_peers(
-            rx,
-            peer_router(bound.clone(), access.clone(), WsOptions::default()),
-        ));
-        let dialer = Arc::new(LoopbackDialer {
-            streams,
-            expected_device: Mutex::new(Some("device-b".into())),
-            online: std::sync::atomic::AtomicBool::new(true),
-        });
-        a.host.set_peer_dialer(dialer.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-        let app = router(Arc::new(a.host.clone()));
-        let ui_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self {
-            a,
-            b,
-            access,
-            peer_server,
-            ui_server,
-            url,
-        }
-    }
-
-    async fn connect(&self) -> UiSocket {
-        tokio_tungstenite::connect_async(format!("{}?token=ui-token", self.url))
-            .await
-            .unwrap()
-            .0
-    }
-
-    async fn close(self) {
-        self.a.host.shutdown().await;
-        self.b.host.shutdown().await;
-        self.peer_server.abort();
-        self.ui_server.abort();
-    }
-}
-
-fn remote_machine() -> Value {
-    json!({"nodeId": "device-b", "name": "Mac B"})
-}
-
-async fn send_json(ws: &mut UiSocket, frame: Value) {
-    ws.send(Message::Text(frame.to_string().into()))
-        .await
-        .unwrap();
-}
-
-async fn read_until(ws: &mut UiSocket, pred: impl Fn(&Value) -> bool) -> Value {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(Ok(Message::Text(text))) = ws.next().await {
-            let value: Value = serde_json::from_str(&text).unwrap();
-            if pred(&value) {
-                return value;
-            }
-        }
-        panic!("socket closed before matching frame");
-    })
-    .await
-    .expect("timed out waiting for frame")
-}
+#[path = "support/remote_pair.rs"]
+pub mod remote_pair;
+use remote_pair::{
+    Mesh, Suite, UiSocket, command_result, open_test_host, read_until, remote_machine, send_json,
+};
 
 const SECRET: &str = "sk-remote-flow-SECRET-9c1e4b";
 
@@ -383,7 +112,7 @@ fn files_containing(dir: &std::path::Path, needle: &str, out: &mut Vec<std::path
 /// sending machine, so B's own window with the same key is not answered from A's dedupe.
 #[tokio::test]
 async fn remote_sign_in_runs_on_the_owner_and_the_credential_lands_only_there() {
-    let mesh = Mesh::new().await;
+    let mesh = Mesh::new(Suite::Providers).await;
     for t in [&mesh.a, &mesh.b] {
         t.fake
             .set_provider_setup(Some((sign_in_methods(), device_code_start("codex"))), None);
@@ -401,10 +130,7 @@ async fn remote_sign_in_runs_on_the_owner_and_the_credential_lands_only_there() 
         }),
     )
     .await;
-    let started = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "start-1"
-    })
-    .await;
+    let started = command_result(&mut ws, "start-1").await;
     assert_eq!(started["ok"], true, "{started}");
     let state = &started["value"]["authState"];
     assert_eq!(state["phase"], "waiting", "{started}");
@@ -458,10 +184,7 @@ async fn remote_sign_in_runs_on_the_owner_and_the_credential_lands_only_there() 
         }),
     )
     .await;
-    let answered = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "respond-1"
-    })
-    .await;
+    let answered = command_result(&mut ws, "respond-1").await;
     assert_eq!(answered["ok"], true, "{answered}");
     assert!(
         !answered.to_string().contains(SECRET),
@@ -480,7 +203,7 @@ async fn remote_sign_in_runs_on_the_owner_and_the_credential_lands_only_there() 
         "never answered on Mac A"
     );
     let mut on_a = Vec::new();
-    files_containing(mesh.a._dir.path(), SECRET, &mut on_a);
+    files_containing(mesh.a.dir.path(), SECRET, &mut on_a);
     assert!(
         on_a.is_empty(),
         "the key is never written on Mac A: {on_a:?}"
@@ -496,10 +219,7 @@ async fn remote_sign_in_runs_on_the_owner_and_the_credential_lands_only_there() 
         }),
     )
     .await;
-    let logout = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "logout-1"
-    })
-    .await;
+    let logout = command_result(&mut ws, "logout-1").await;
     assert_eq!(logout["error"]["reason"], "not_available", "{logout}");
     assert_eq!(mesh.b.fake.logouts(), 1);
     assert_eq!(mesh.a.fake.logouts(), 0);
@@ -511,7 +231,7 @@ async fn remote_sign_in_runs_on_the_owner_and_the_credential_lands_only_there() 
 /// install progress and then B reports the provider installed and ready to sign in.
 #[tokio::test]
 async fn remote_install_runs_on_the_owner_and_it_reports_ready() {
-    let mesh = Mesh::new().await;
+    let mesh = Mesh::new(Suite::Providers).await;
     mesh.b
         .fake
         .set_provider_setup(None, Some(install_state("downloading")));
@@ -548,10 +268,7 @@ async fn remote_install_runs_on_the_owner_and_it_reports_ready() {
         }),
     )
     .await;
-    let started = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "install-1"
-    })
-    .await;
+    let started = command_result(&mut ws, "install-1").await;
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(started["value"]["installState"]["phase"], "downloading");
     assert!(
@@ -587,7 +304,7 @@ async fn remote_install_runs_on_the_owner_and_it_reports_ready() {
 /// `ManageSettings` gate (remote_settings.rs tests).
 #[tokio::test]
 async fn a_peer_without_control_threads_is_refused_and_nothing_runs() {
-    let mesh = Mesh::new().await;
+    let mesh = Mesh::new(Suite::Providers).await;
     mesh.b
         .fake
         .set_provider_setup(Some((sign_in_methods(), device_code_start("codex"))), None);
@@ -678,7 +395,7 @@ impl PeerDialer for SettingsOnlyPeerDialer {
 
 #[tokio::test]
 async fn an_older_owner_is_refused_before_anything_is_sent() {
-    let a = open_test_host("device-a", "Mac A").await;
+    let a = open_test_host("device-a", "Mac A", Suite::Providers).await;
     let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     a.host.set_peer_dialer(Arc::new(SettingsOnlyPeerDialer {
         requests: requests.clone(),
@@ -699,10 +416,7 @@ async fn an_older_owner_is_refused_before_anything_is_sent() {
         }),
     )
     .await;
-    let res = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "old-1"
-    })
-    .await;
+    let res = command_result(&mut ws, "old-1").await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
     assert_eq!(
@@ -724,7 +438,7 @@ async fn an_older_owner_is_refused_before_anything_is_sent() {
 /// without being routed (defense in depth, as for settings); phones keep it desktop-only.
 #[tokio::test]
 async fn a_direct_host_command_naming_another_machine_is_refused() {
-    let mesh = Mesh::new().await;
+    let mesh = Mesh::new(Suite::Providers).await;
     mesh.a
         .fake
         .set_provider_setup(Some((sign_in_methods(), device_code_start("codex"))), None);
@@ -744,7 +458,7 @@ async fn a_direct_host_command_naming_another_machine_is_refused() {
 /// B (`UiProviderFlow`): its answer and its refusals come back, and nothing runs on Mac A.
 #[tokio::test]
 async fn remote_update_complete_and_uninstall_run_on_the_owner() {
-    let mesh = Mesh::new().await;
+    let mesh = Mesh::new(Suite::Providers).await;
     mesh.b
         .fake
         .set_provider_setup(Some((sign_in_methods(), device_code_start("codex"))), None);
@@ -760,10 +474,7 @@ async fn remote_update_complete_and_uninstall_run_on_the_owner() {
             "instanceId": "codex", "machine": remote_machine()}),
     )
     .await;
-    let update = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "upd-1"
-    })
-    .await;
+    let update = command_result(&mut ws, "upd-1").await;
     assert_eq!(update["ok"], false, "{update}");
     assert_eq!(
         update["error"]["message"],
@@ -776,10 +487,7 @@ async fn remote_update_complete_and_uninstall_run_on_the_owner() {
             "instanceId": "codex", "machine": remote_machine()}),
     )
     .await;
-    let started = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "start-1"
-    })
-    .await;
+    let started = command_result(&mut ws, "start-1").await;
     let flow = started["value"]["authState"]["flowId"]
         .as_str()
         .unwrap()
@@ -791,10 +499,7 @@ async fn remote_update_complete_and_uninstall_run_on_the_owner() {
             "callbackUrl": "http://localhost:1455/auth/callback?code=CODE-remote-3a&state=s1"}),
     )
     .await;
-    let done = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "done-1"
-    })
-    .await;
+    let done = command_result(&mut ws, "done-1").await;
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(done["value"]["authState"]["phase"], "verifying");
     assert_eq!(mesh.b.fake.auth_completions(), vec![flow]);
@@ -810,10 +515,7 @@ async fn remote_update_complete_and_uninstall_run_on_the_owner() {
             "clientRequestId": "k-un", "agentId": "example-agent", "machine": remote_machine()}),
     )
     .await;
-    let uninstall = read_until(&mut ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "un-1"
-    })
-    .await;
+    let uninstall = command_result(&mut ws, "un-1").await;
     assert_eq!(uninstall["ok"], false, "{uninstall}");
 
     mesh.close().await;
@@ -865,7 +567,7 @@ async fn raw_http_request(port: u16, request: &str) -> String {
 /// 5. Closing the owner UI WebSocket immediately tears down any armed loopback listener.
 #[tokio::test]
 async fn remote_automatic_loopback_relay_e2e_enforces_ownership_ssrf_and_teardown() {
-    let mesh = Mesh::new().await;
+    let mesh = Mesh::new(Suite::Providers).await;
     let port = free_loopback_port();
     mesh.b.fake.set_provider_setup(
         Some((
@@ -898,10 +600,7 @@ async fn remote_automatic_loopback_relay_e2e_enforces_ownership_ssrf_and_teardow
         }),
     )
     .await;
-    let started = read_until(&mut owner_ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "relay-start-1"
-    })
-    .await;
+    let started = command_result(&mut owner_ws, "relay-start-1").await;
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(started["value"]["authFlowCreated"], true, "{started}");
     assert_eq!(
@@ -918,10 +617,7 @@ async fn remote_automatic_loopback_relay_e2e_enforces_ownership_ssrf_and_teardow
         }),
     )
     .await;
-    let joined = read_until(&mut passive_ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "relay-start-2"
-    })
-    .await;
+    let joined = command_result(&mut passive_ws, "relay-start-2").await;
     assert_eq!(joined["ok"], true, "{joined}");
     assert_eq!(joined["value"]["authFlowCreated"], false, "{joined}");
 
@@ -988,10 +684,7 @@ async fn remote_automatic_loopback_relay_e2e_enforces_ownership_ssrf_and_teardow
         }),
     )
     .await;
-    let _ = read_until(&mut owner_ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "c-1"
-    })
-    .await;
+    let _ = command_result(&mut owner_ws, "c-1").await;
 
     let port2 = free_loopback_port();
     let mut start2 = browser_loopback_start("codex", port2, "nonce-e2e-2");
@@ -1007,10 +700,7 @@ async fn remote_automatic_loopback_relay_e2e_enforces_ownership_ssrf_and_teardow
         }),
     )
     .await;
-    let started2 = read_until(&mut owner_ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == "relay-start-3"
-    })
-    .await;
+    let started2 = command_result(&mut owner_ws, "relay-start-3").await;
     assert_eq!(started2["value"]["authState"]["loopbackRelay"], "active");
     // Drop the owner WebSocket -> UiConnGuard::drop tears down the relay listener.
     drop(owner_ws);
@@ -1043,10 +733,7 @@ async fn remote_automatic_loopback_relay_e2e_enforces_ownership_ssrf_and_teardow
         }),
     )
     .await;
-    let _ = read_until(&mut owner_ws3, |v| {
-        v["type"] == "command_result" && v["reqId"] == "c-2"
-    })
-    .await;
+    let _ = command_result(&mut owner_ws3, "c-2").await;
     send_json(
         &mut owner_ws3,
         json!({
@@ -1055,10 +742,7 @@ async fn remote_automatic_loopback_relay_e2e_enforces_ownership_ssrf_and_teardow
         }),
     )
     .await;
-    let started3 = read_until(&mut owner_ws3, |v| {
-        v["type"] == "command_result" && v["reqId"] == "relay-start-4"
-    })
-    .await;
+    let started3 = command_result(&mut owner_ws3, "relay-start-4").await;
     assert_eq!(started3["value"]["authState"]["loopbackRelay"], "portBusy");
     drop(busy_guard);
     mesh.close().await;

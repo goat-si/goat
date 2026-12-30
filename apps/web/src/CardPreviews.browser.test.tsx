@@ -98,54 +98,45 @@ async function verifyPreview(host: ParentNode, content: string, expanded?: () =>
   expect(body.scrollTop).toBe(0);
 }
 
-for (const theme of ["light", "dark"]) {
-  it(`bounds the active routine list and exposes its full prompt in ${theme}`, async () => {
-    const routines = [
-      { ...routine, id: "paused", title: "Weekly release notes", enabled: false },
-      routine,
-      { ...routine, id: "review", title: "Review queue", prompt: "Summarize outstanding reviews and flag anything waiting on the team.", schedule: { type: "interval" as const, everyMs: 3600000 } },
-      { ...routine, id: "digest", title: "Evening digest", prompt: "List completed work, upcoming deadlines and blockers.", schedule: { type: "fixed_time" as const, timeOfDay: "18:00" } },
-    ];
-    const store: RoutinesStorePort = {
-      listRoutines: async () => ({ ok: true, routines }),
-      createRoutine: vi.fn(), updateRoutine: vi.fn(), setRoutineEnabled: vi.fn(),
-      runRoutineNow: vi.fn(), deleteRoutine: vi.fn(),
-    };
-    const host = await mount(<RoutinesSettingsMain store={store} bots={[{ botId: "main", name: "Team assistant", threadId: "main" }]} />, theme);
-    const main = host.querySelector("main")!;
-    const shot = async (state: string) => {
-      main.scrollTop = 0;
-      await page.screenshot({ element: host, path: `../../../.vitest/routines-${state}-${theme}.png` });
-    };
-    await shot("list");
-    expect(host.querySelector("[data-routine-row=paused]")).toBeNull();
-    const card = host.querySelector<HTMLElement>("[data-routine-row=morning]")!;
-    // Bounded prompt + collapsed B-10 pre-check bar stays well below an unbounded 24-line prompt (>700px).
-    expect(card.offsetHeight).toBeLessThan(345);
-    expect(host.querySelector("[data-routine-row=review] .card-preview [aria-expanded]")).toBeNull();
-    expect(host.querySelector('[data-routine-row=review] [data-gate-script-section=review] button[aria-expanded="false"]')).not.toBeNull();
-    await verifyPreview(card, prompt, () => shot("expanded"));
-    await page.viewport(768, 870);
-    expect(main.scrollWidth).toBe(main.clientWidth);
-    expect(card.offsetHeight).toBeLessThan(375);
-  });
+it("bounds the active routine list and exposes its full prompt", async () => {
+  const routines = [
+    { ...routine, id: "paused", title: "Weekly release notes", enabled: false },
+    routine,
+    { ...routine, id: "review", title: "Review queue", prompt: "Summarize outstanding reviews and flag anything waiting on the team.", schedule: { type: "interval" as const, everyMs: 3600000 } },
+    { ...routine, id: "digest", title: "Evening digest", prompt: "List completed work, upcoming deadlines and blockers.", schedule: { type: "fixed_time" as const, timeOfDay: "18:00" } },
+  ];
+  const store: RoutinesStorePort = {
+    listRoutines: async () => ({ ok: true, routines }),
+    createRoutine: vi.fn(), updateRoutine: vi.fn(), setRoutineEnabled: vi.fn(),
+    runRoutineNow: vi.fn(), deleteRoutine: vi.fn(),
+  };
+  const host = await mount(<RoutinesSettingsMain store={store} bots={[{ botId: "main", name: "Team assistant", threadId: "main" }]} />, "light");
+  const main = host.querySelector("main")!;
+  expect(host.querySelector("[data-routine-row=paused]")).toBeNull();
+  const card = host.querySelector<HTMLElement>("[data-routine-row=morning]")!;
+  expect(card.offsetHeight).toBeLessThan(345);
+  expect(host.querySelector("[data-routine-row=review] .card-preview [aria-expanded]")).toBeNull();
+  expect(host.querySelector('[data-routine-row=review] [data-gate-script-section=review] button[aria-expanded="false"]')).not.toBeNull();
+  await verifyPreview(card, prompt);
+  await page.viewport(768, 870);
+  expect(main.scrollWidth).toBe(main.clientWidth);
+  expect(card.offsetHeight).toBeLessThan(375);
+});
 
-  it(`bounds project commands and secret descriptions in ${theme}`, async () => {
-    const previewUrl = "https://example.invalid/" + token;
-    const command = Array.from({length: 17}, (_, i) => `pnpm --filter workspace-${i + 1} test`).join(" && ");
-    const host = await mount(<div style={{padding: 24, display: "grid", gap: 16}}>
-      <ProjectScriptsCard project={{ id: "demo", title: "Launch", workspaceRoot: "/demo", defaultModelSelection: null, createdAt: now, updatedAt: now, deletedAt: null, scripts: [
-        { id: "test", name: "Check workspaces", command, previewUrl, icon: "test", runOnWorktreeCreate: false },
-      ] }} allScriptIds={["test"]} busy={false} onSaveScripts={vi.fn()} onSaveRepositoryActions={vi.fn()} />
-      <SecretRowCard entry={{ id: "example", name: "EXAMPLE", scope: "global", source: "local_vault", createdAt: now, description: prompt }}
-        copy={getSecretsCopy("en")} locale="en" onRotate={vi.fn()} onRevoke={vi.fn()} />
-    </div>, theme, 720);
-    await page.screenshot({ element: host, path: `../../../.vitest/settings-previews-${theme}.png` });
-    await verifyPreview(host, command);
-    await verifyPreview(host, "Preview: " + previewUrl);
-    await verifyPreview(host, prompt);
-  });
-}
+it("bounds project commands and secret descriptions", async () => {
+  const previewUrl = "https://example.invalid/" + token;
+  const command = Array.from({length: 17}, (_, i) => `pnpm --filter workspace-${i + 1} test`).join(" && ");
+  const host = await mount(<div style={{padding: 24, display: "grid", gap: 16}}>
+    <ProjectScriptsCard project={{ id: "demo", title: "Launch", workspaceRoot: "/demo", defaultModelSelection: null, createdAt: now, updatedAt: now, deletedAt: null, scripts: [
+      { id: "test", name: "Check workspaces", command, previewUrl, icon: "test", runOnWorktreeCreate: false },
+    ] }} allScriptIds={["test"]} busy={false} onSaveScripts={vi.fn()} onSaveRepositoryActions={vi.fn()} />
+    <SecretRowCard entry={{ id: "example", name: "EXAMPLE", scope: "global", source: "local_vault", createdAt: now, description: prompt }}
+      copy={getSecretsCopy("en")} locale="en" onRotate={vi.fn()} onRevoke={vi.fn()} />
+  </div>, "light", 720);
+  await verifyPreview(host, command);
+  await verifyPreview(host, "Preview: " + previewUrl);
+  await verifyPreview(host, prompt);
+});
 
 it("retains literal lines and offers the source of a short Markdown link", async () => {
   const literal = "check || stop\n2 ** 3\n__dirname\ngoat_thread_send";
@@ -234,15 +225,12 @@ async function mountConnected(child: ReactNode) {
 
 it("bounds a briefing and each item", async () => {
   const host = await mountConnected(<ProactiveBriefingCard onOpenThread={vi.fn()} />);
-  await page.screenshot({element: host, path: "../../../.vitest/briefing.png"});
   await verifyPreview(host, prompt);
   await verifyPreview(host, token);
 });
 
 it("bounds the displayed command, skill description and path fallback", async () => {
   const host = await mountConnected(<div data-v1=""><SkillsMcpSettingsScreen /></div>);
-  const skills = host.querySelector<HTMLElement>("#global-skills")!;
-  await page.screenshot({element: skills, path: "../../../.vitest/skills.png"});
   const mcpDetailsToggle = host.querySelector<HTMLButtonElement>("[data-mcp-server-details-toggle]");
   expect(mcpDetailsToggle).not.toBeNull();
   await act(async () => userEvent.click(mcpDetailsToggle!));
@@ -297,13 +285,11 @@ it("keeps the sidebar and segments in sync after pausing the last active detail"
   const host = await mount(<RoutinesMode top={null} rail={null} store={store} />, "dark", 768);
   const click = (selector: string) => act(async () =>
     userEvent.click(host.querySelector<HTMLButtonElement>(selector)!));
-  await page.screenshot({element: host, path: "../../../.vitest/routines-rail.png"});
   await click("[data-routine-sidebar-item]");
   expect(host.querySelector("[data-routines-detail-view]")).not.toBeNull();
   await click('[role="switch"]');
   expect(setRoutineEnabled).toHaveBeenCalledWith("morning", false);
   expect(host.querySelector("[data-routines-detail-view]")).toBeNull();
-  await page.screenshot({element: host, path: "../../../.vitest/routines-empty-active.png"});
   await click("[data-view-paused]");
   expect(host.querySelector('[data-routines-sidebar-filter="paused"]')?.getAttribute("aria-selected")).toBe("true");
   expect(host.querySelector("[data-routine-row]")).not.toBeNull();

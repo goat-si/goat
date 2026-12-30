@@ -33,6 +33,7 @@ export interface TabLifecycleChromeApi {
     props: { readonly active?: boolean },
   ) => Promise<chrome.tabs.Tab | null | undefined>;
   readonly removeTab: (tabId: number) => Promise<void>;
+  readonly discardTab?: (tabId: number) => Promise<chrome.tabs.Tab | undefined>;
   readonly groupTabs: (options: chrome.tabs.GroupOptions) => Promise<number>;
   readonly ungroupTab: (tabId: number) => Promise<void>;
   readonly updateTabGroup: (
@@ -395,7 +396,7 @@ export class TabLifecycleManager {
    */
   async closeTab(
     externalTabId: number,
-    options: { readonly allowUserOwned?: boolean } = {},
+    options: { readonly allowUserOwned?: boolean; readonly unusedByPerson?: boolean } = {},
   ): Promise<void> {
     this.assertCanCloseTab(externalTabId, options);
 
@@ -411,8 +412,11 @@ export class TabLifecycleManager {
         this.expectedGroupByTabId.delete(externalTabId);
         await this.api.ungroupTab(externalTabId).catch(() => {});
       }
-      await this.api.removeTab(externalTabId);
     });
+    // Unloading skips "leave this page?". A page a person may have used keeps asking, without holding up other tabs.
+    const skipsQuestion = this.isAgentOwned(externalTabId) && options.unusedByPerson === true;
+    const unloaded = skipsQuestion ? await this.api.discardTab?.(externalTabId).catch(() => undefined) : undefined;
+    await this.api.removeTab(unloaded?.id ?? externalTabId);
 
     this.cleanupTrackedTab(externalTabId);
   }

@@ -1,6 +1,9 @@
 //! Regression tests for multi-provider bot deferred switching (`held_inputs` & `RequestKind::Resend`)
 //! and `Command::CreateBot` provider/model/options validation.
 
+#[path = "support/send_input.rs"]
+mod send_input;
+
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
@@ -9,8 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    AgentSurfaceErrorCode, BotFace, ClientFrame, InputMode, ModelSelection, ProviderInstanceId,
-    ProviderOptionSelection, ProviderOptionSelectionValue, RequestKind, RequestOutcome,
+    AgentSurfaceErrorCode, BotFace, BotId, ClientFrame, Fold, InputMode, ModelSelection,
+    ProviderInstanceId, ProviderOptionSelection, ProviderOptionSelectionValue, RequestId,
+    RequestKind, RequestOutcome, ThreadId,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
@@ -18,122 +22,83 @@ use goat2_host::engine::TurnStartResult;
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
-use serde_json::json;
+use serde_json::{Value, json};
+
+fn manual_engine() -> FakeEngine {
+    FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    })
+}
+
+fn reasoning(id: &str, label: &str) -> Value {
+    json!({
+        "type": "select",
+        "id": id,
+        "label": label,
+        "role": "reasoning",
+        "options": [
+            { "id": "low", "label": "Low" },
+            { "id": "medium", "label": "Medium", "isDefault": true },
+            { "id": "high", "label": "High" }
+        ]
+    })
+}
+
+fn set_model(engine: &FakeEngine, slug: &str, name: &str, descriptors: &[Value]) {
+    engine.set_probe(Ok(serde_json::from_value(json!({
+        "installed": true,
+        "version": "1.0",
+        "status": "ready",
+        "auth": { "status": "authenticated" },
+        "models": [{
+            "slug": slug,
+            "name": name,
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": { "optionDescriptors": descriptors }
+        }],
+        "checkedAt": "2026-12-01T00:00:00Z"
+    }))
+    .unwrap()));
+}
 
 async fn setup_multi_provider_host(
     dir: &std::path::Path,
 ) -> (Host, FakeEngine, FakeEngine, FakeEngine) {
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let claude = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let antigravity = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
+    let codex = manual_engine();
+    let claude = manual_engine();
+    let antigravity = manual_engine();
 
-    codex.set_probe(Ok(serde_json::from_value(json!({
-        "installed": true,
-        "version": "1.0",
-        "status": "ready",
-        "auth": { "status": "authenticated" },
-        "models": [{
-            "slug": "gpt-6-astra",
-            "name": "GPT 6 Astra",
-            "isCustom": false,
-            "isDefault": true,
-            "capabilities": {
-                "optionDescriptors": [
-                    {
-                        "type": "select",
-                        "id": "reasoningEffort",
-                        "label": "Reasoning Effort",
-                        "role": "reasoning",
-                        "options": [
-                            { "id": "low", "label": "Low" },
-                            { "id": "medium", "label": "Medium", "isDefault": true },
-                            { "id": "high", "label": "High" }
-                        ]
-                    },
-                    {
-                        "type": "select",
-                        "id": "serviceTier",
-                        "label": "Service Tier",
-                        "options": [
-                            { "id": "default", "label": "Default" },
-                            { "id": "priority", "label": "Priority" }
-                        ]
-                    }
+    set_model(
+        &codex,
+        "gpt-6-astra",
+        "GPT 6 Astra",
+        &[
+            reasoning("reasoningEffort", "Reasoning Effort"),
+            json!({
+                "type": "select",
+                "id": "serviceTier",
+                "label": "Service Tier",
+                "options": [
+                    { "id": "default", "label": "Default" },
+                    { "id": "priority", "label": "Priority" }
                 ]
-            }
-        }],
-        "checkedAt": "2026-12-01T00:00:00Z"
-    }))
-    .unwrap()));
-
-    claude.set_probe(Ok(serde_json::from_value(json!({
-        "installed": true,
-        "version": "1.0",
-        "status": "ready",
-        "auth": { "status": "authenticated" },
-        "models": [{
-            "slug": "claude-sonnet-4-6",
-            "name": "Claude Sonnet 4.6",
-            "isCustom": false,
-            "isDefault": true,
-            "capabilities": {
-                "optionDescriptors": [
-                    {
-                        "type": "select",
-                        "id": "effort",
-                        "label": "Effort",
-                        "role": "reasoning",
-                        "options": [
-                            { "id": "low", "label": "Low" },
-                            { "id": "medium", "label": "Medium", "isDefault": true },
-                            { "id": "high", "label": "High" }
-                        ]
-                    }
-                ]
-            }
-        }],
-        "checkedAt": "2026-12-01T00:00:00Z"
-    }))
-    .unwrap()));
-
-    antigravity.set_probe(Ok(serde_json::from_value(json!({
-        "installed": true,
-        "version": "1.0",
-        "status": "ready",
-        "auth": { "status": "authenticated" },
-        "models": [{
-            "slug": "ag-pro-2",
-            "name": "AG Pro 2",
-            "isCustom": false,
-            "isDefault": true,
-            "capabilities": {
-                "optionDescriptors": [
-                    {
-                        "type": "select",
-                        "id": "thought_level",
-                        "label": "Thought Level",
-                        "role": "reasoning",
-                        "options": [
-                            { "id": "low", "label": "Low" },
-                            { "id": "medium", "label": "Medium", "isDefault": true },
-                            { "id": "high", "label": "High" }
-                        ]
-                    }
-                ]
-            }
-        }],
-        "checkedAt": "2026-12-01T00:00:00Z"
-    }))
-    .unwrap()));
+            }),
+        ],
+    );
+    set_model(
+        &claude,
+        "claude-sonnet-4-6",
+        "Claude Sonnet 4.6",
+        &[reasoning("effort", "Effort")],
+    );
+    set_model(
+        &antigravity,
+        "ag-pro-2",
+        "AG Pro 2",
+        &[reasoning("thought_level", "Thought Level")],
+    );
 
     let (store, _) = LaneAStore::open(dir).unwrap();
     let host = Host::open_with_factories(
@@ -171,62 +136,64 @@ async fn setup_multi_provider_host(
     (host, codex, claude, antigravity)
 }
 
+fn selection(instance: &str, model: &str) -> ModelSelection {
+    ModelSelection {
+        instance_id: ProviderInstanceId::new(instance),
+        model: model.into(),
+        options: None,
+    }
+}
+
+fn create_bot(
+    key: &str,
+    name: &str,
+    purpose: &str,
+    color: &str,
+    model_selection: ModelSelection,
+) -> ClientFrame {
+    ClientFrame::CreateBot {
+        runtime_mode: None,
+        machine: None,
+        req_id: key.into(),
+        client_request_id: key.into(),
+        name: name.into(),
+        purpose: purpose.into(),
+        face: BotFace {
+            shape: "circle".into(),
+            color: color.into(),
+            goat: false,
+            image_url: None,
+            image_crop: None,
+        },
+        model_selection,
+        approved_fallbacks: None,
+        final_confirm: None,
+    }
+}
+
+async fn assert_invalid_bot(host: &Host, key: &str, name: &str, instance: &str, model: &str) {
+    let frame = create_bot(key, name, "test", "blue", selection(instance, model));
+    let error = host.command(frame).await.unwrap_err();
+    assert_eq!(error.code, AgentSurfaceErrorCode::InvalidRequest);
+}
+
 #[tokio::test]
 async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
     let dir = tempfile::tempdir().unwrap();
     let (host, _codex, _claude, _antigravity) = setup_multi_provider_host(dir.path()).await;
 
-    let face = BotFace {
-        shape: "circle".into(),
-        color: "blue".into(),
-        goat: false,
-        image_url: None,
-        image_crop: None,
-    };
-
     // 1. Unknown provider instance is rejected with InvalidRequest.
-    let unknown = host
-        .command(ClientFrame::CreateBot {
-            runtime_mode: None,
-            machine: None,
-            req_id: "cb-unknown".into(),
-            client_request_id: "cb-unknown".into(),
-            name: "Unknown Bot".into(),
-            purpose: "test".into(),
-            face: face.clone(),
-            model_selection: ModelSelection {
-                instance_id: ProviderInstanceId::new("nonexistent"),
-                model: "foo".into(),
-                options: None,
-            },
-            approved_fallbacks: None,
-            final_confirm: None,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(unknown.code, AgentSurfaceErrorCode::InvalidRequest);
+    assert_invalid_bot(&host, "cb-unknown", "Unknown Bot", "nonexistent", "foo").await;
 
     // 2. Wrong-provider model (claude model on codex) is rejected with InvalidRequest.
-    let wrong_model = host
-        .command(ClientFrame::CreateBot {
-            runtime_mode: None,
-            machine: None,
-            req_id: "cb-wrong-model".into(),
-            client_request_id: "cb-wrong-model".into(),
-            name: "Mismatch Bot".into(),
-            purpose: "test".into(),
-            face: face.clone(),
-            model_selection: ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "claude-sonnet-4-6".into(),
-                options: None,
-            },
-            approved_fallbacks: None,
-            final_confirm: None,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(wrong_model.code, AgentSurfaceErrorCode::InvalidRequest);
+    assert_invalid_bot(
+        &host,
+        "cb-wrong-model",
+        "Mismatch Bot",
+        "codex",
+        "claude-sonnet-4-6",
+    )
+    .await;
 
     // 3. Disabled provider is rejected with InvalidRequest.
     host.command(ClientFrame::SetProviderInstance {
@@ -245,39 +212,24 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
     .await
     .unwrap();
 
-    let disabled = host
-        .command(ClientFrame::CreateBot {
-            runtime_mode: None,
-            machine: None,
-            req_id: "cb-disabled".into(),
-            client_request_id: "cb-disabled".into(),
-            name: "Disabled Bot".into(),
-            purpose: "test".into(),
-            face: face.clone(),
-            model_selection: ModelSelection {
-                instance_id: ProviderInstanceId::new("claudeAgent"),
-                model: "claude-sonnet-4-6".into(),
-                options: None,
-            },
-            approved_fallbacks: None,
-            final_confirm: None,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(disabled.code, AgentSurfaceErrorCode::InvalidRequest);
+    assert_invalid_bot(
+        &host,
+        "cb-disabled",
+        "Disabled Bot",
+        "claudeAgent",
+        "claude-sonnet-4-6",
+    )
+    .await;
 
     // 4. Valid Antigravity bot with stale Codex options (`serviceTier`) + reasoning option
     // (`reasoningEffort: "high"`) sanitizes stale option and remaps reasoning to `thought_level`!
     let created = host
-        .command(ClientFrame::CreateBot {
-            runtime_mode: None,
-            machine: None,
-            req_id: "cb-ag-ok".into(),
-            client_request_id: "cb-ag-ok".into(),
-            name: "AG Bot".into(),
-            purpose: "research".into(),
-            face,
-            model_selection: ModelSelection {
+        .command(create_bot(
+            "cb-ag-ok",
+            "AG Bot",
+            "research",
+            "blue",
+            ModelSelection {
                 instance_id: ProviderInstanceId::new("antigravity"),
                 model: "ag-pro-2".into(),
                 options: Some(vec![
@@ -291,9 +243,7 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
                     },
                 ]),
             },
-            approved_fallbacks: None,
-            final_confirm: None,
-        })
+        ))
         .await
         .unwrap();
     let bot_id = created.bot_id.expect("bot_id");
@@ -302,6 +252,10 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
         .into_iter()
         .find(|b| b.bot_id == bot_id)
         .expect("bot profile");
+    let expected_options = Some(vec![ProviderOptionSelection {
+        id: "thought_level".into(),
+        value: ProviderOptionSelectionValue::Text("high".into()),
+    }]);
     assert_eq!(
         host.store()
             .card(&bot_tid)
@@ -309,25 +263,104 @@ async fn create_bot_validates_provider_enabled_model_and_sanitizes_options() {
             .engine
             .model_selection
             .options,
-        Some(vec![ProviderOptionSelection {
-            id: "thought_level".into(),
-            value: ProviderOptionSelectionValue::Text("high".into()),
-        }])
+        expected_options
     );
     assert_eq!(
         bot.default_model_selection.instance_id.as_str(),
         "antigravity"
     );
     assert_eq!(bot.default_model_selection.model, "ag-pro-2");
-    assert_eq!(
-        bot.default_model_selection.options,
-        Some(vec![ProviderOptionSelection {
-            id: "thought_level".into(),
-            value: ProviderOptionSelectionValue::Text("high".into()),
-        }])
-    );
+    assert_eq!(bot.default_model_selection.options, expected_options);
 
     host.shutdown().await;
+}
+
+async fn send(host: &Host, tid: &ThreadId, key: &str, text: &str) {
+    host.command(send_input::send_input(
+        tid,
+        key,
+        key,
+        text,
+        InputMode::Followup,
+    ))
+    .await
+    .unwrap();
+}
+
+fn switch_provider(bot_id: &BotId, key: &str, instance: &str, model: &str) -> ClientFrame {
+    ClientFrame::UpdateBot {
+        default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
+        runtime_mode: None,
+        machine: None,
+        tools: None,
+        connectors: None,
+        req_id: key.into(),
+        client_request_id: key.into(),
+        bot_id: bot_id.clone(),
+        name: None,
+        purpose: None,
+        face: None,
+        default_model_selection: Some(selection(instance, model)),
+        instructions: None,
+        exclude_shared_memory: None,
+        final_confirm: None,
+        capabilities: None,
+        approved_fallbacks: None,
+        expected_pool_owner: None,
+    }
+}
+
+fn unknown_start(engine: &FakeEngine, tid: &ThreadId, reason: &str) {
+    engine.push_turn_result(
+        tid,
+        TurnStartResult::Unknown {
+            reason: reason.into(),
+        },
+    );
+}
+
+fn open_resend(fold: &Fold) -> Option<RequestId> {
+    fold.open_requests
+        .iter()
+        .find(|r| r.kind == RequestKind::Resend)
+        .map(|req| req.request_id.clone())
+}
+
+async fn resolve(
+    host: &Host,
+    tid: &ThreadId,
+    key: &str,
+    request_id: RequestId,
+    outcome: RequestOutcome,
+) {
+    host.command(ClientFrame::ResolveRequest {
+        machine: None,
+        req_id: key.into(),
+        client_request_id: key.into(),
+        thread_id: tid.clone(),
+        request_id,
+        outcome,
+        option_id: None,
+        text: None,
+        answers: None,
+    })
+    .await
+    .unwrap();
+}
+
+async fn wait_for<T>(interval_ms: u64, failure: &str, ready: impl Fn() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(result) = ready() {
+            return result;
+        }
+        // discipline-allow: test-wall-clock bounds the wait for host state
+        assert!(Instant::now() < deadline, "{failure}");
+        // discipline-allow: test-fixed-sleep bounded polling of in-process host and fake engine state
+        tokio::time::sleep(Duration::from_millis(interval_ms)).await;
+    }
 }
 
 #[tokio::test]
@@ -337,302 +370,105 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
 
     // Create a member bot starting on codex.
     let created = host
-        .command(ClientFrame::CreateBot {
-            runtime_mode: None,
-            machine: None,
-            req_id: "cb-defer".into(),
-            client_request_id: "cb-defer".into(),
-            name: "Defer Bot".into(),
-            purpose: "test defer".into(),
-            face: BotFace {
-                shape: "circle".into(),
-                color: "green".into(),
-                goat: false,
-                image_url: None,
-                image_crop: None,
-            },
-            model_selection: ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-6-astra".into(),
-                options: None,
-            },
-            approved_fallbacks: None,
-            final_confirm: None,
-        })
+        .command(create_bot(
+            "cb-defer",
+            "Defer Bot",
+            "test defer",
+            "green",
+            selection("codex", "gpt-6-astra"),
+        ))
         .await
         .unwrap();
     let bot_id = created.bot_id.expect("bot_id");
     let tid = created.thread_id.expect("thread_id");
 
     // Start and complete one turn so the bot thread is started (`counters.runs >= 1`, `engine_ref` set).
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "turn-1".into(),
-        client_request_id: "turn-1".into(),
-        thread_id: tid.clone(),
-        text: "hello".into(),
-        mode: goat2_contracts::InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
-    let start_deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if codex.active_turn(&tid).is_some() {
-            break;
-        }
-        assert!(Instant::now() < start_deadline, "bot turn 1 never started");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    send(&host, &tid, "turn-1", "hello").await;
+    wait_for(10, "bot turn 1 never started", || codex.active_turn(&tid)).await;
     assert!(codex.finish_turn(&tid, "hello back"));
-    let idle_deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if host.store().card(&tid).unwrap().active_run_id.is_none() {
-            break;
-        }
-        assert!(Instant::now() < idle_deadline, "bot turn 1 never finished");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let card = || host.store().card(&tid).unwrap();
+    wait_for(10, "bot turn 1 never finished", || {
+        card().active_run_id.is_none().then_some(())
+    })
+    .await;
+    let provider = || card().engine.provider_instance_id;
 
     // --- Case 1: held_inputs + open RequestKind::Resend (from real TurnStartResult::Unknown) ---
-    codex.push_turn_result(
-        &tid,
-        TurnStartResult::Unknown {
-            reason: "connection dropped".into(),
+    unknown_start(&codex, &tid, "connection dropped");
+    send(&host, &tid, "turn-2-unknown", "uncertain message").await;
+    let resend_req_id = wait_for(
+        15,
+        "held_inputs + RequestKind::Resend never appeared",
+        || {
+            let fold = host.store().fold(&tid)?;
+            if fold.held_inputs.is_empty() {
+                return None;
+            }
+            open_resend(&fold)
         },
-    );
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "turn-2-unknown".into(),
-        client_request_id: "turn-2-unknown".into(),
-        thread_id: tid.clone(),
-        text: "uncertain message".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
-
-    let resend_deadline = Instant::now() + Duration::from_secs(10);
-    let resend_req_id = loop {
-        if let Some(fold) = host.store().fold(&tid)
-            && !fold.held_inputs.is_empty()
-            && let Some(req) = fold
-                .open_requests
-                .iter()
-                .find(|r| r.kind == RequestKind::Resend)
-        {
-            break req.request_id.clone();
-        }
-        assert!(
-            Instant::now() < resend_deadline,
-            "held_inputs + RequestKind::Resend never appeared"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    };
+    )
+    .await;
 
     // Updating the bot's provider calls `Msg::SwitchProvider { defer_if_busy: true }` -> MUST
     // return Ok(()) and defer (NOT fail with InvalidRequest)!
-    host.command(ClientFrame::UpdateBot {
-        default_work_machine_id: None,
-        fast_routing: None,
-        cache_policy: None,
-        runtime_mode: None,
-        machine: None,
-        tools: None,
-        connectors: None,
-        req_id: "upd-bot-defer-1".into(),
-        client_request_id: "upd-bot-defer-1".into(),
-        bot_id: bot_id.clone(),
-        name: None,
-        purpose: None,
-        face: None,
-        default_model_selection: Some(ModelSelection {
-            instance_id: ProviderInstanceId::new("claudeAgent"),
-            model: "claude-sonnet-4-6".into(),
-            options: None,
-        }),
-        instructions: None,
-        exclude_shared_memory: None,
-        final_confirm: None,
-        capabilities: None,
-        approved_fallbacks: None,
-        expected_pool_owner: None,
-    })
+    host.command(switch_provider(
+        &bot_id,
+        "upd-bot-defer-1",
+        "claudeAgent",
+        "claude-sonnet-4-6",
+    ))
     .await
     .expect("update_bot with held_inputs must defer, not fail with InvalidRequest");
 
     // Still on codex until the Resend request is resolved.
-    assert_eq!(
-        host.store()
-            .card(&tid)
-            .unwrap()
-            .engine
-            .provider_instance_id
-            .as_str(),
-        "codex"
-    );
+    assert_eq!(provider().as_str(), "codex");
 
     // Dropping the resend request clears both held_inputs & Resend and triggers the deferred switch!
-    host.command(ClientFrame::ResolveRequest {
-        machine: None,
-        req_id: "drop-resend-1".into(),
-        client_request_id: "drop-resend-1".into(),
-        thread_id: tid.clone(),
-        request_id: resend_req_id,
-        outcome: RequestOutcome::Dropped,
-        option_id: None,
-        text: None,
-        answers: None,
-    })
-    .await
-    .unwrap();
-
-    let switch_deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if host
-            .store()
-            .card(&tid)
-            .unwrap()
-            .engine
-            .provider_instance_id
-            .as_str()
-            == "claudeAgent"
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < switch_deadline,
-            "deferred switch to claudeAgent did not apply after dropping held_inputs"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
+    resolve(
+        &host,
+        &tid,
+        "drop-resend-1",
+        resend_req_id,
+        RequestOutcome::Dropped,
+    )
+    .await;
+    wait_for(
+        15,
+        "deferred switch to claudeAgent did not apply after dropping held_inputs",
+        || (provider().as_str() == "claudeAgent").then_some(()),
+    )
+    .await;
 
     // --- Case 2: defer on held_inputs + RequestKind::Resend, then resolve with RequestOutcome::Resend ---
     // The deferred switch to antigravity must commit BEFORE the resent input starts on antigravity!
-    claude.push_turn_result(
-        &tid,
-        TurnStartResult::Unknown {
-            reason: "claude transport timeout".into(),
-        },
-    );
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "turn-3-unknown".into(),
-        client_request_id: "turn-3-unknown".into(),
-        thread_id: tid.clone(),
-        text: "please retry on antigravity".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
+    unknown_start(&claude, &tid, "claude transport timeout");
+    send(&host, &tid, "turn-3-unknown", "please retry on antigravity").await;
+    let resend2_id = wait_for(15, "second RequestKind::Resend never appeared", || {
+        open_resend(&host.store().fold(&tid)?)
     })
-    .await
-    .unwrap();
+    .await;
 
-    let resend2_deadline = Instant::now() + Duration::from_secs(10);
-    let resend2_id = loop {
-        if let Some(fold) = host.store().fold(&tid)
-            && let Some(req) = fold
-                .open_requests
-                .iter()
-                .find(|r| r.kind == RequestKind::Resend)
-        {
-            break req.request_id.clone();
-        }
-        assert!(
-            Instant::now() < resend2_deadline,
-            "second RequestKind::Resend never appeared"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    };
-
-    host.command(ClientFrame::UpdateBot {
-        default_work_machine_id: None,
-        fast_routing: None,
-        cache_policy: None,
-        runtime_mode: None,
-        machine: None,
-        tools: None,
-        connectors: None,
-        req_id: "upd-bot-defer-2".into(),
-        client_request_id: "upd-bot-defer-2".into(),
-        bot_id: bot_id.clone(),
-        name: None,
-        purpose: None,
-        face: None,
-        default_model_selection: Some(ModelSelection {
-            instance_id: ProviderInstanceId::new("antigravity"),
-            model: "ag-pro-2".into(),
-            options: None,
-        }),
-        instructions: None,
-        exclude_shared_memory: None,
-        final_confirm: None,
-        capabilities: None,
-        approved_fallbacks: None,
-        expected_pool_owner: None,
-    })
+    host.command(switch_provider(
+        &bot_id,
+        "upd-bot-defer-2",
+        "antigravity",
+        "ag-pro-2",
+    ))
     .await
     .expect("update_bot with open Resend must defer, not fail with InvalidRequest");
 
-    assert_eq!(
-        host.store()
-            .card(&tid)
-            .unwrap()
-            .engine
-            .provider_instance_id
-            .as_str(),
-        "claudeAgent"
-    );
+    assert_eq!(provider().as_str(), "claudeAgent");
 
-    host.command(ClientFrame::ResolveRequest {
-        machine: None,
-        req_id: "resend-2".into(),
-        client_request_id: "resend-2".into(),
-        thread_id: tid.clone(),
-        request_id: resend2_id,
-        outcome: RequestOutcome::Resend,
-        option_id: None,
-        text: None,
-        answers: None,
-    })
-    .await
-    .unwrap();
-
-    let switch_deadline2 = Instant::now() + Duration::from_secs(10);
-    loop {
-        if host
-            .store()
-            .card(&tid)
-            .unwrap()
-            .engine
-            .provider_instance_id
-            .as_str()
-            == "antigravity"
-            && antigravity.active_turn(&tid).is_some()
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < switch_deadline2,
-            "deferred switch to antigravity did not apply and start resent turn"
-        );
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
+    resolve(&host, &tid, "resend-2", resend2_id, RequestOutcome::Resend).await;
+    wait_for(
+        15,
+        "deferred switch to antigravity did not apply and start resent turn",
+        || {
+            (provider().as_str() == "antigravity" && antigravity.active_turn(&tid).is_some())
+                .then_some(())
+        },
+    )
+    .await;
     assert!(antigravity.finish_turn(&tid, "handled on antigravity"));
 
     host.shutdown().await;

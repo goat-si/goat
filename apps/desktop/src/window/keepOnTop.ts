@@ -1,8 +1,5 @@
-// "Keep on Top" for a thread window, so a conversation can float beside the app the person works in. Off for every new window,
-// for the one window the person chose, and never saved. macOS has it in the Window menu; Windows and Linux hide the menu bar,
-// so there it is in the thread window's own context menu (window/threadPopouts.ts). Wayland gives an app no way to do this.
+// Keep on Top is per window and never saved. Wayland does not support it.
 
-/** The Window menu item's id (window/DesktopApplicationMenu.ts). */
 export const KEEP_ON_TOP_MENU_ID = "keep-on-top";
 
 export interface KeepOnTopState {

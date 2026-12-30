@@ -31,10 +31,19 @@ LobeHub Icons — https://github.com/lobehub/lobe-icons
   (from @lobehub/icons-static-svg 1.107.0). MIT License, Copyright (c) 2023 LobeHub.
   Full license text: LICENSES/LobeHub-Icons-MIT.txt.
 
+Nabitab — https://github.com/teach97/nabitab
+  Any browser code listed as derived from Nabitab in docs/PROVENANCE.md. Only Nabitab's own MIT-licensed code may be
+  used. The parts it carries under other licenses (React Bits under MIT + Commons Clause, VS Code Codicons, fonts)
+  are excluded from GOAT 2.
+  MIT License, Copyright (c) 2026 teach97.
+  Full license text: LICENSES/Nabitab-MIT.txt.
+
 Pen (packages/pen-protocol, pen/) contains material derived from the projects below.
 
-Ovis — https://github.com/devswha/ovis
-  Relay operating notes (one Durable Object per host, observability off). MIT License, Copyright the Ovis authors.
+Ovis — https://github.com/ovis-sh/ovis (formerly https://github.com/devswha/ovis, which redirects there)
+  Relay operating notes (one Durable Object per host, observability off), and any browser code listed as derived
+  from Ovis in docs/PROVENANCE.md. MIT License, Copyright (c) 2026 devswha.
+  Full license text: LICENSES/Ovis-MIT.txt.
 
 herdr-core — https://github.com/herdrdev/herdr-core
   The machine-name rule and the byte-pipe contract of `hc machine add --via`. Apache License 2.0,
@@ -51,10 +60,8 @@ openraft — https://github.com/databendlabs/openraft
   Copyright the openraft authors.
 
 Cua — https://github.com/trycua/cua
-  The vendored protocol contract crate (vendor/cua-driver-contract/), cursor motion modules in
-  packages/agent-cursor/src/motion/, and the bundled cua-driver computer-use driver
+  The vendored protocol contract crate (vendor/cua-driver-contract/) and the bundled cua-driver computer-use driver
   (https://github.com/goat-si/goat-cu, a fork of trycua/cua) include MIT-licensed code derived
   from Cua.
   MIT License, Copyright (c) 2025 Cua AI, Inc.
-  Full license text: LICENSES/Cua-MIT.txt, vendor/cua-driver-contract/LICENSE.md, and
-  packages/agent-cursor/src/motion/LICENSE.
+  Full license text: LICENSES/Cua-MIT.txt and vendor/cua-driver-contract/LICENSE.md.

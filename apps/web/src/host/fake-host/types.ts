@@ -18,6 +18,18 @@ export function isArtifactFrame(frame: FakeCommandFrame): frame is ArtifactComma
   return frame.type.startsWith("artifact_");
 }
 
+const VAULT_FRAMES = ["update_secret_metadata", "reveal_secret_field", "vault_totp_code", "hold_composer_secret", "list_vault_audit", "lock_vault", "unlock_vault", "scrub_thread_secret"] as const;
+
+export type VaultCommandFrame = Extract<FakeCommandFrame, { type: (typeof VAULT_FRAMES)[number] }>;
+
+type SecretFrame = VaultCommandFrame | Extract<FakeCommandFrame, { type: "provider_auth_respond" | "answer_secret_request" | "answer_secret_envelope" }>;
+const SECRET_FRAMES: ReadonlyArray<string> = [...VAULT_FRAMES, "provider_auth_respond", "answer_secret_request", "answer_secret_envelope"];
+
+/** The demo host refuses these before its dedupe cache. */
+export function isSecretFrame(frame: FakeCommandFrame): frame is SecretFrame {
+  return SECRET_FRAMES.includes(frame.type);
+}
+
 export function isClientSettingsFrame(frame: FakeCommandFrame): frame is Extract<FakeCommandFrame, { type: "client_settings_get" | "client_settings_update" }> {
   const type = (frame as { type: string }).type;
   return type === "client_settings_get" || type === "client_settings_update";
@@ -62,7 +74,7 @@ export interface FakeWorld {
     baseBranches?: Record<number, string[]>;
     labels?: Record<number, ReadonlyArray<import("@goat2/contracts-rs").PullRequestLabelCandidate>>;
     assignees?: Record<number, import("@goat2/contracts-rs").PullRequestAssigneeCandidate[]>;
-    milestones?: Record<number, import("../forgePrActionTypes.ts").MilestoneCandidates>;
+    milestones?: Record<number, import("@goat2/contracts-rs").PullRequestMilestoneCandidateList>;
     timelines?: Record<number, import("@goat2/contracts-rs").PullRequestActivity>;
     viewedFiles?: Record<number, import("@goat2/contracts-rs").PullRequestViewedFiles>;
     diffs?: Record<number, import("@goat2/contracts-rs").PullRequestDiffResult>;
@@ -135,4 +147,4 @@ export const TUI_HOLDS = "This session is open in the terminal. Close it or send
 export const FAKE_TUI_PROGRAMS = { codex: "/opt/homebrew/bin/codex", claudeAgent: "/opt/homebrew/bin/claude" } as const;
 
 /** The frames FakeHost.run answers: every command except those send() answers before the dedupe cache. */
-export type RunFrame = Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "compact_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" | "read_appearance" | "update_appearance" | "codex_hooks" } | ArtifactCommandFrame>;
+export type RunFrame = Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "compact_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" | "read_appearance" | "update_appearance" | "codex_hooks" } | ArtifactCommandFrame | VaultCommandFrame>;

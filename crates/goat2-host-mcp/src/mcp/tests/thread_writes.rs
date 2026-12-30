@@ -2,14 +2,7 @@
 async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
-    let invoke_fork = |args: Value| {
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"thread.fork", "args":args}),
-        )
-    };
+    let invoke_fork = |args| invoke(&url, "good", "thread.fork", args);
     let args = json!({"threadId":"child", "sourcePoint":{"type":"latest_stable"}, "clientRequestId":"key"});
     let before = host.routes.lock().unwrap().len();
     assert_eq!(
@@ -52,13 +45,9 @@ async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
     assert_eq!(denied["error"]["reason"], "not_your_child");
     assert_eq!(host.routes.lock().unwrap().len(), before + 1);
     host.deny_organize.store(false, Ordering::SeqCst);
-    for path in ["thread.merge_back"] {
-        let invoke =
-            |args: Value| call(&url, "good", "goat_call", json!({"path":path, "args":args}));
-        let mut args = json!({"sourceThreadId":"child", "sourcePoint":{"type":"latest_stable"}, "clientRequestId":"key"});
-        if path == "thread.merge_back" {
-            args["targetThreadId"] = json!("good");
-        }
+    {
+        let invoke = |args| invoke(&url, "good", "thread.merge_back", args);
+        let mut args = json!({"sourceThreadId":"child", "sourcePoint":{"type":"latest_stable"}, "clientRequestId":"key", "targetThreadId":"good"});
         let before = host.routes.lock().unwrap().len();
         let mut missing = args.clone();
         missing.as_object_mut().unwrap().remove("clientRequestId");
@@ -96,14 +85,7 @@ async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
 async fn interrupt_validates_authorizes_and_replays_before_dispatch() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
-    let invoke = |args: Value| {
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"thread.interrupt", "args":args}),
-        )
-    };
+    let invoke = |args| invoke(&url, "good", "thread.interrupt", args);
     let args = json!({"threadId":"child", "runId":"run-1", "clientRequestId":"key"});
     assert_eq!(
         invoke(json!({"threadId":"child", "runId":"run-1"})).await["error"]["reason"],
@@ -167,14 +149,7 @@ async fn queued_run_start_retries_replay_the_first_outcome() {
 async fn queued_start_requires_key_and_authorizes_before_replay() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
-    let invoke = |args: Value| {
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"queued_run.start", "args":args}),
-        )
-    };
+    let invoke = |args| invoke(&url, "good", "queued_run.start", args);
     for key in [None, Some(""), Some("   ")] {
         let mut args = json!({"threadId":"child", "queuedRunId":"input"});
         if let Some(key) = key {
@@ -231,14 +206,7 @@ fn screen_images_become_base64_image_blocks_outside_the_json() {
 async fn worktree_cleanup_validates_and_replays() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
-    let invoke = |args: Value| {
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"worktree.cleanup", "args":args}),
-        )
-    };
+    let invoke = |args| invoke(&url, "good", "worktree.cleanup", args);
     for bad in [
         json!({}),
         json!({"clientRequestId":""}),
@@ -300,14 +268,7 @@ async fn worktree_paths_that_are_not_absolute_are_refused() {
 async fn worktree_remove_validates_authorizes_and_replays() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
-    let invoke = |args: Value| {
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"worktree.remove", "args":args}),
-        )
-    };
+    let invoke = |args| invoke(&url, "good", "worktree.remove", args);
     for bad in [
         json!({"path":abs_path("/a")}),
         json!({"clientRequestId":"", "path":abs_path("/a")}),
@@ -345,13 +306,7 @@ async fn worktree_list_bad_args_never_reach_host() {
         json!({"limit":201}),
     ] {
         let before = host.routes.lock().unwrap().len();
-        let result = call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"worktree.list", "args":args}),
-        )
-        .await;
+        let result = invoke(&url, "good", "worktree.list", args).await;
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
         assert_eq!(host.routes.lock().unwrap().len(), before);
     }
@@ -362,8 +317,7 @@ async fn worktree_list_bad_args_never_reach_host() {
 #[tokio::test]
 async fn a_delivery_key_holds_for_one_run() {
     let (url, host) = serve().await;
-    let deliver =
-        json!({"path":"attachment.deliver","args":{"paths":["/none/report.docx"],"clientRequestId":"k"}});
+    let deliver = json!({"path":"attachment.deliver","args":{"paths":["/none/report.docx"],"clientRequestId":"k"}});
     for (later, calls) in [(false, 1), (false, 1), (true, 2)] {
         host.later_run.store(later, Ordering::SeqCst);
         let result = call(&url, "parent", "goat_call", deliver.clone()).await;
@@ -407,19 +361,19 @@ async fn attachment_calls_check_keys_and_targets_before_the_host() {
             json!({"attachments":sent,"clientRequestId":"k","message":"x".repeat(120_001)}),
         ),
         ("attachment.deliver", json!({"paths":["/a"]})),
-        ("attachment.deliver", json!({"paths":[],"clientRequestId":"k"})),
-        ("attachment.deliver", json!({"paths":[" "],"clientRequestId":"k"})),
+        (
+            "attachment.deliver",
+            json!({"paths":[],"clientRequestId":"k"}),
+        ),
+        (
+            "attachment.deliver",
+            json!({"paths":[" "],"clientRequestId":"k"}),
+        ),
         ("attachment.discard", json!({})),
         ("attachment.discard", json!({"attachmentId":" "})),
         ("attachment.pending_list", json!({"unknown":true})),
     ] {
-        let result = call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path":path,"args":args}),
-        )
-        .await;
+        let result = invoke(&url, "parent", path, args).await;
         assert_eq!(
             result["error"]["reason"], "invalid_params",
             "{path}: {result}"
@@ -446,14 +400,17 @@ async fn attachment_calls_check_keys_and_targets_before_the_host() {
         "{conflict}"
     );
     // Another target under the successful own-thread send's key conflicts with its arguments.
-    let reused = call(
+    let reused = invoke(
         &url,
         "parent",
-        "goat_call",
-        json!({"path":"thread.send_attachments","args":{"threadId":"child","attachments":sent,"clientRequestId":"k"}}),
+        "thread.send_attachments",
+        json!({"threadId":"child","attachments":sent,"clientRequestId":"k"}),
     )
     .await;
-    assert_eq!(reused["error"]["reason"], "idempotency_mismatch", "{reused}");
+    assert_eq!(
+        reused["error"]["reason"], "idempotency_mismatch",
+        "{reused}"
+    );
     let fresh = json!({"path":"thread.send_attachments","args":{"threadId":"child","attachments":sent,"clientRequestId":"unused"}});
     let fresh = call(&url, "parent", "goat_call", fresh).await;
     assert_eq!(fresh["status"], "ok", "{fresh}");

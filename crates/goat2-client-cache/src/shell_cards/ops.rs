@@ -50,7 +50,6 @@ fn map_upsert_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ShellCardUpsert> 
     })
 }
 
-/// Fetches a single shell card by `(environment_id, thread_id)`.
 pub fn get_card(
     conn: &Connection,
     environment_id: &str,
@@ -70,9 +69,7 @@ pub fn get_card(
     Ok(row)
 }
 
-/// Upserts a batch of shell cards using `ON CONFLICT DO UPDATE` (preserving `rowid` for FTS5 triggers)
-/// with a SQLite `WHERE` change-guard so identical unchanged cards execute 0 row writes and 0 triggers.
-/// Returns the count of rows actually inserted or modified.
+/// Count only changed or inserted rows. Preserve FTS5 rowids and skip triggers on identical cards.
 pub fn upsert_cards(conn: &Connection, cards: &[ShellCardUpsert]) -> Result<u64, CacheError> {
     if cards.is_empty() {
         return Ok(0);
@@ -131,7 +128,6 @@ pub fn upsert_cards(conn: &Connection, cards: &[ShellCardUpsert]) -> Result<u64,
     Ok(upserted)
 }
 
-/// Deletes a single shell card by `(environment_id, thread_id)`.
 pub fn delete_card(
     conn: &Connection,
     environment_id: &str,
@@ -193,8 +189,7 @@ pub fn apply_delta(
     })
 }
 
-/// Atomically syncs an environment's cards (optionally scoped to one `kind`), upserting incoming
-/// cards and pruning any previously persisted cards for that environment missing from `cards`.
+/// Atomically replace an environment's cards (optionally one kind), pruning missing rows.
 pub fn sync_environment_atomic(
     conn: &Connection,
     environment_id: &str,
@@ -273,7 +268,6 @@ pub fn sync_environment_atomic(
     })
 }
 
-/// Simple `M1-0` `ShellCardQuery` projection returning `Vec<ShellCardRecord>`.
 pub fn query_cards(
     conn: &Connection,
     query: &ShellCardQuery,

@@ -153,13 +153,13 @@ final class LiveBoardEventBroker: @unchecked Sendable {
                     snapshotByEnvBoardKey[key] = updatedSnap
                     updates.append(.snapshotReplaced(updatedSnap))
                 }
-            case .summary(let ownerThreadID, let newTitle, let hw):
+            case .summary(let ownerThreadID, let hw):
                 if let ownerThreadID, !ownerThreadID.isEmpty {
                     let logicalEnvID = boardRouteByBoardID[boardID]?.logicalEnvironmentID ?? effectiveEnvID
                     boardIDByThreadKey["\(logicalEnvID)::\(ownerThreadID)"] = boardID
                 }
                 if let snap = current {
-                    let updatedSnap = snap.with(title: newTitle ?? snap.title, highWaterSeq: max(snap.highWaterSeq, hw))
+                    let updatedSnap = snap.with(highWaterSeq: max(snap.highWaterSeq, hw))
                     snapshotByEnvBoardKey[key] = updatedSnap
                     updates.append(.snapshotReplaced(updatedSnap))
                 }

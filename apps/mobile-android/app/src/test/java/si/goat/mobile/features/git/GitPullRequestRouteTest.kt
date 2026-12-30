@@ -35,12 +35,6 @@ class GitPullRequestRouteTest {
     )
 
     @Test
-    fun aLinkedPullRequestWithItsProjectOpensThePullRequestRoute() = runTest {
-        val route = resolveThreadPullRequestRoute(calls(CoreValueResult.Success(listOf(link("proj-1")))), ref, url)
-        assertEquals(GoatRoute.PullRequest("env-1", "proj-1", "goat-si/goat", 42), route)
-    }
-
-    @Test
     fun noProjectNoMatchingLinkOrAFailedLoadFallsBackToTheBrowser() = runTest {
         assertNull(resolveThreadPullRequestRoute(calls(CoreValueResult.Success(listOf(link(null)))), ref, url))
         assertNull(

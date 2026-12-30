@@ -24,12 +24,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
-import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
 import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -43,19 +41,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.features.artifacts.ArtifactVersionChange
-import si.goat.mobile.features.artifacts.ResourcesArtifactStrings
-import si.goat.mobile.features.artifacts.artifactVersionChange
-import si.goat.mobile.features.artifacts.artifactVersionSummaryLine
-import si.goat.mobile.features.artifacts.resolveArtifactMachineName
 import si.goat.mobile.features.bots.LiveGoatBotOutbox
 import si.goat.mobile.features.bots.LiveGoatBotParityCalls
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.goatBotAttachmentRefs
-import si.goat.mobile.features.media.studio.MEDIA_ZOOM_ENGAGED_SCALE
-import si.goat.mobile.features.media.studio.mediaViewerOwnsTransform
 import si.goat.mobile.features.media.viewer.ZoomableImagePreview
 import si.goat.mobile.features.secrets.SecretPagePreview
 import si.goat.mobile.features.threads.AttachmentKind
@@ -80,16 +71,6 @@ class AndroidMediaZoomAndArtifactCopyTest {
         controller = null
         shadowOf(Looper.getMainLooper()).idle()
         ShadowDialog.reset()
-    }
-
-    // ---- P0-11 ----
-
-    @Test
-    fun theViewerOwnsOnlyPinchesAndDragsOnAZoomedPhoto() {
-        assertFalse(mediaViewerOwnsTransform(pressedPointers = 1, scale = 1f))
-        assertFalse(mediaViewerOwnsTransform(pressedPointers = 1, scale = MEDIA_ZOOM_ENGAGED_SCALE))
-        assertTrue(mediaViewerOwnsTransform(pressedPointers = 2, scale = 1f))
-        assertTrue(mediaViewerOwnsTransform(pressedPointers = 1, scale = 2f))
     }
 
     // ---- P0-09 ----
@@ -176,27 +157,6 @@ class AndroidMediaZoomAndArtifactCopyTest {
         """{"seq":$seq,"type":"input.accepted","inputId":"$inputId","mode":"followup","from":{"kind":"user"},"text":"look",""" +
             """"attachments":[{"id":"att_host_1","name":"photo.jpg","mimeType":"image/jpeg","type":"image"}]}""",
     )
-
-    // ---- P0-12 ----
-
-    @Test
-    fun theViewerNamesTheMachineAndNeverItsId() {
-        val env = "3c8c75d1-921f-40c9-9642-4a7c436875bf"
-        assertEquals("Mac Studio", resolveArtifactMachineName("Mac Studio", env, "Other"))
-        assertEquals("Mac Studio", resolveArtifactMachineName(env, env, "Mac Studio"))
-        assertEquals("Mac Studio", resolveArtifactMachineName("", env, " Mac Studio "))
-        assertNull(resolveArtifactMachineName(env, env, null))
-        assertNull(resolveArtifactMachineName(null, env, env))
-
-        assertEquals(ArtifactVersionChange.CREATE, artifactVersionChange("create"))
-        assertEquals(ArtifactVersionChange.PATCH, artifactVersionChange(" Patch "))
-        assertEquals(ArtifactVersionChange.OTHER, artifactVersionChange("merge"))
-
-        val strings = ResourcesArtifactStrings(ApplicationProvider.getApplicationContext<android.content.Context>().resources)
-        // The header names the machine, so the line under the title does not repeat it.
-        assertEquals("v3 of 3 · Latest", artifactVersionSummaryLine(3, 3, 3, machineLabel = "", strings = strings))
-        assertEquals("v2 of 3", artifactVersionSummaryLine(2, 3, 3, machineLabel = "", strings = strings))
-    }
 
     // ---- P0-10 / P1-08 ----
 

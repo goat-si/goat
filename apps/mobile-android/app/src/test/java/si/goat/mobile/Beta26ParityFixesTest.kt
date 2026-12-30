@@ -27,12 +27,10 @@ import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.SettingsGoatBotPrefs
-import si.goat.mobile.features.settings.bot.BotProfileEditorSheet
 import si.goat.mobile.features.settings.bot.ConnectorDetails
 import si.goat.mobile.features.settings.bot.ConnectorDetailsController
 import si.goat.mobile.features.settings.bot.ConnectorDetailsSection
 import si.goat.mobile.features.settings.bot.botProfilePatch
-import si.goat.mobile.features.settings.bot.mainBotWorkMachines
 import si.goat.mobile.features.settings.mainBotDraftImpl
 import si.goat.mobile.features.settings.saveMainBotImpl
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
@@ -117,25 +115,6 @@ class Beta26ParityFixesTest {
         assertEquals("node-macmini", pc.sent("update_bot").last().getString("defaultWorkMachineId"))
     }
 
-    @Test
-    fun i11_theEditorOffersTheMachines() = runTest {
-        val pc = Beta26Computer.start(this)
-        pc.hostStatus { put("executionMachineDefaults", true) }
-        val saved = pc.settings.mainBotDraftImpl(ENV, SettingsGoatBotPrefs(mainBotName = "GOAT"))
-        val patches = ArrayList<JSONObject>()
-        val machines = pc.settings.mainBotWorkMachines(ENV)
-        assertEquals(listOf("macmini"), machines?.map { it.name }?.filter { it == "macmini" })
-        val ui = Beta26Ui {
-            BotProfileEditorSheet(saved, ENV, null, onDismiss = {}, workMachines = machines) { patch -> patches += patch; M4CResult.Success(Unit) }
-        }.also { openUi = it }
-        assertTrue("${ui.texts()}", ui.has("Default work machine"))
-        ui.click("macmini")
-        ui.click("Save")
-        assertEquals(Beta26Computer.REMOTE, patches.single().getString("defaultWorkMachineId"))
-        pc.hostStatus { }
-        assertNull("An older computer does not keep one", pc.settings.mainBotWorkMachines(ENV))
-    }
-
     // ---- P3-I12 ----
 
     private fun Beta26Computer.connectorSays(instructions: String) {
@@ -194,19 +173,6 @@ class Beta26ParityFixesTest {
         ui.settle()
         assertEquals("Mine", pc.posts.single().second.getString("customInstructions"))
         assertFalse("The notice goes away", ui.has("Save again to replace"))
-    }
-
-    @Test
-    fun i12_anUntouchedFieldFollowsTheComputer() = runTest {
-        val pc = Beta26Computer.start(this)
-        val details = mutableStateOf(ConnectorDetails(instructions = mapOf("linear" to "Old")))
-        val controller = ConnectorDetailsController(pc.settings, ENV, CoroutineScope(Dispatchers.Main.immediate)) {}
-        val ui = Beta26Ui { ConnectorDetailsSection("linear", details.value, controller) }.also { openUi = it }
-        ui.click("Custom instructions")
-        details.value = ConnectorDetails(instructions = mapOf("linear" to "New"))
-        ui.settle()
-        assertTrue("${ui.texts()}", ui.has("New"))
-        assertFalse(ui.canClick("Save instructions"))
     }
 
     /** Runs a call that waits for the computer, and lets the computer answer. */

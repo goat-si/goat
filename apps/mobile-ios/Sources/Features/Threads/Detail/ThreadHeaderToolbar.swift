@@ -33,6 +33,8 @@ struct ThreadHeaderToolbar: ToolbarContent {
     /// passes the same value to the title, so both are planned from one width.
     let usableWidth: CGFloat
     let onAction: (ThreadChromeAction) -> Void
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(
         items: [ThreadHeaderItem],
@@ -91,6 +93,8 @@ struct ThreadHeaderToolbar: ToolbarContent {
             return ThreadHeaderLogic.terminalSymbol(liveCount: liveCount)
         case .terminalMenu:
             return "terminal"
+        case .sideChatFinish:
+            return "checkmark"
         case .threadActions:
             return "ellipsis"
         }
@@ -129,13 +133,28 @@ struct ThreadHeaderToolbar: ToolbarContent {
         let trailingItems = Self.visualTrailingItems(from: items)
         if Self.usesUnifiedCompactTrailingItem(usesSplitView: usesSplitView, itemCount: trailingItems.count) {
             ToolbarItem(placement: Self.placement) {
-                // Folded before iOS measures the item: a bar that found it too wide keeps its own unnamed "More" button.
-                let fold = ThreadHeaderCompactBudget.fold(visualItems: trailingItems, usableWidth: usableWidth)
+                let isSideChatBar = trailingItems.contains(.sideChatFinish)
+                let showLabeledFinish = ThreadSideChatHeaderBudget.showsLabeledFinish(
+                    usableWidth: usableWidth, isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+                )
+                let fold = isSideChatBar
+                    ? ThreadHeaderCompactBudget.Fold(visible: trailingItems, overflow: [])
+                    : ThreadHeaderCompactBudget.fold(visualItems: trailingItems, usableWidth: usableWidth)
                 HStack(spacing: ThreadHeaderCompactBudget.slotSpacing) {
                     ForEach(fold.visible) { item in
-                        // A Menu takes 38 pt for a 34 pt label, so each slot sets the width the budget counts.
-                        compactItemView(item, overflow: fold.overflow)
-                            .frame(width: ThreadHeaderCompactBudget.slotWidth)
+                        if item == .sideChatFinish {
+                            let copy = ThreadSideChatCopy(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                            ThreadSideChatFinishButton(
+                                showLabel: showLabeledFinish,
+                                tint: tint,
+                                label: copy.finishShort,
+                                accessibilityLabelText: copy.finishAccessibility
+                            ) { onAction(.archiveSideChat) }
+                        } else {
+                            // A Menu takes 38 pt for a 34 pt label, so each slot sets the width the budget counts.
+                            compactItemView(item, overflow: fold.overflow)
+                                .frame(width: ThreadHeaderCompactBudget.slotWidth)
+                        }
                     }
                 }
                 .padding(.horizontal, ThreadHeaderCompactBudget.clusterPadding)
@@ -192,6 +211,14 @@ struct ThreadHeaderToolbar: ToolbarContent {
             .buttonStyle(.plain)
             .disabled(disabled)
             .accessibilityLabel(GoatL10n.sourceText("Open terminal"))
+            .accessibilityIdentifier(item.id)
+        case .sideChatFinish:
+            let copy = ThreadSideChatCopy(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+            Button { onAction(.archiveSideChat) } label: {
+                compactIcon(Self.symbol(for: item), disabled: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(copy.finishAccessibility)
             .accessibilityIdentifier(item.id)
         case .threadActions:
             Menu {
@@ -259,6 +286,15 @@ struct ThreadHeaderToolbar: ToolbarContent {
             }
             .disabled(disabled)
             .accessibilityLabel(GoatL10n.sourceText("Open terminal"))
+            .accessibilityIdentifier(item.id)
+        case .sideChatFinish:
+            let copy = ThreadSideChatCopy(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+            Button {
+                onAction(.archiveSideChat)
+            } label: {
+                Label(copy.finishShort, systemImage: "checkmark")
+            }
+            .accessibilityLabel(copy.finishAccessibility)
             .accessibilityIdentifier(item.id)
         case .threadActions:
             Menu {
@@ -430,6 +466,8 @@ enum ThreadHeaderCompactBudget {
             case .terminalMenu(let disabled):
                 return ThreadMenuEntry(id: "overflow-terminal", title: GoatL10n.sourceText("Terminal"), symbol: "terminal",
                                        disabled: disabled, children: terminalEntries, action: .none)
+            case .sideChatFinish:
+                return nil
             case .threadActions:
                 return nil
             }
@@ -446,7 +484,7 @@ struct ThreadCompactTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text(title).font(.headline.bold())
+                Text(title).font(.headline.weight(.semibold))
                 if autoReviewActive {
                     ThreadAutoReviewBadgeView(active: true)
                 }

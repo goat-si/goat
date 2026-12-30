@@ -1,7 +1,4 @@
-// Isolated local file preview protocol (goat2-local-preview://<48-hex-token>/...).
-// Serves approved local files (such as HTML and PDF previews) inside the preview webview
-// session without ever granting file:// access, with per-grant realpath confinement and
-// strict per-type CSP headers.
+// Local previews grant access by token without exposing file:// to the guest.
 import { randomBytes } from "node:crypto";
 import { rawFs } from "../updates/rawFs.ts";
 const fsReadFile = rawFs.readFile.bind(rawFs);
@@ -11,7 +8,6 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { LOCAL_PREVIEW_SCHEME, LOCAL_PREVIEW_TOKEN_PATTERN } from "./localPreviewScheme.ts";
 
-// The scheme and its privileges live in localPreviewScheme.ts: main.ts registers them before ready from the boot chunk.
 export { LOCAL_PREVIEW_CUSTOM_SCHEME, LOCAL_PREVIEW_SCHEME, LOCAL_PREVIEW_TOKEN_PATTERN } from "./localPreviewScheme.ts";
 
 export type LocalPreviewPathErrorCode =

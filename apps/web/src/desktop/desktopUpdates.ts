@@ -22,7 +22,6 @@ export interface DesktopUpdateStatusSummary {
   readonly manualDownload?: { readonly version: string; readonly url: string };
   /** Why the last update did not install, as the Windows installer said (#4262); shown as an error line. */
   readonly failureNotice?: string;
-  /** True when the update log can be opened for troubleshooting. */
   readonly canOpenLog?: boolean;
 }
 
@@ -387,12 +386,8 @@ export function createDesktopUpdatesStore(
     }
   };
 
-  /**
-   * Monotonic `{ epoch, seq }` convergence gate (Terra A-Gate P1 #6):
-   * - Never lets `null` erase live non-null state.
-   * - Drops delayed responses from retired epochs so an old session can never roll back a new one.
-   * - Within an epoch, accepts only strictly newer `seq` (or legacy payloads without `seq`).
-   */
+  // Ignore null after a live update and reject retired epochs to prevent stale replies from rolling back state.
+  // Within an epoch require a newer sequence unless the legacy payload omits it.
   const publishIfNewer = (
     next: DesktopUpdateState | null,
     source: "push" | "invoke",

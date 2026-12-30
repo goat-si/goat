@@ -1,9 +1,5 @@
-//! BYOK Realtime session broker (OpenAI Realtime WebRTC, server-side SDP exchange).
-//!
-//! Uses the fixed official provider HTTPS endpoint only (zero SSRF surface) and
-//! requires a [`ValidatedByokApiKey`] from [`super::auth_guard`]. The host's own
-//! `OPENAI_API_KEY` signs the `/v1/realtime/calls` request; the browser only ever sees the
-//! SDP answer. Consumer OAuth tokens are structurally refused before any network request.
+//! Only the host sends a validated API key to the fixed OpenAI endpoint. Reject consumer OAuth
+//! before connecting. The browser receives only the WebRTC SDP answer.
 
 mod sideband;
 use super::ThreadRealtimeInitialItem;
@@ -17,14 +13,11 @@ use serde_json::json;
 use super::auth_guard::{AuthGuardError, ValidatedByokApiKey, resolve_byok_api_key_from_env};
 use super::byok_vault::resolve_byok_api_key;
 
-/// Fixed official OpenAI Realtime WebRTC call endpoint.
 pub const OPENAI_REALTIME_CALLS_URL: &str = "https://api.openai.com/v1/realtime/calls";
-/// Default OpenAI Realtime model when caller omits `model`.
 pub const DEFAULT_OPENAI_REALTIME_MODEL: &str = "gpt-realtime";
 
 const BYOK_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Input for initiating a BYOK realtime session.
 #[derive(Debug, Clone)]
 pub struct ByokSessionRequest {
     pub provider: LiveVoiceByokProvider,
@@ -34,7 +27,6 @@ pub struct ByokSessionRequest {
     pub initial_items: Vec<ThreadRealtimeInitialItem>,
 }
 
-/// Errors produced by [`ByokRealtimeBroker`].
 #[derive(Debug, thiserror::Error)]
 pub enum ByokRealtimeError {
     #[error("{0}")]
@@ -53,20 +45,17 @@ pub enum ByokRealtimeError {
     InvalidResponse(String),
 }
 
-/// Pluggable BYOK realtime broker trait (production HTTP + deterministic test fakes).
 #[async_trait]
 pub trait ByokRealtimeBroker: Send + Sync {
     /// Reports which BYOK providers currently have a valid explicit API key configured.
     fn configured_providers(&self) -> Vec<LiveVoiceByokProvider>;
 
-    /// Negotiates a BYOK realtime handshake with the official provider endpoint.
     async fn negotiate(
         &self,
         request: ByokSessionRequest,
     ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError>;
 }
 
-/// Production BYOK broker talking only to the fixed official HTTPS endpoint.
 pub struct HttpByokRealtimeBroker {
     client: reqwest::Client,
     data_dir: Option<PathBuf>,
@@ -121,9 +110,7 @@ fn is_safe_voice_id(voice: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// Builds the `multipart/form-data` body of the documented server-side WebRTC flow: an
-/// `sdp` part with the browser's offer and a `session` part with the realtime session
-/// configuration (model and output voice).
+/// Multipart `sdp` carries the browser offer and `session` carries model and voice settings.
 fn openai_calls_multipart(
     boundary: &str,
     sdp_offer: &str,

@@ -28,6 +28,7 @@ import { V1I18n } from "./i18n.tsx";
 import { useHostSkillsMcpSettings, type HostSkillsMcpState } from "./skillsMcpHost.ts";
 import { SkillsMcpSettingsScreen } from "./SkillsMcpSettingsScreen.tsx";
 import {
+  type McpDraft,
   GOAT_MCP_SERVER_SUPPORT,
   RESERVED_MCP_SERVER_NAME_ERROR,
   SECRET_REDACTED,
@@ -55,22 +56,22 @@ function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: strin
   el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+const httpIds = ["codex", "claudeAgent", "opencode", "muse", "pi", "omo", "mhc"];
+const httpLabels = ["Codex", "Agent SDK", "OpenCode", "Muse", "Pi", "OMO", "mhc"];
+const stdioLabels = [...httpLabels, "ACP agents"];
+
 describe("skillsMcpLogic", () => {
+  function parseStdio(name: string, overrides: Partial<McpDraft> = {}) {
+    return inputFromDraft({
+      name, transport: "stdio", command: "npx", args: "", url: "", entries: [], enabled: true,
+      ...overrides,
+    }, new Set());
+  }
+
   it("rejects reserved 'goat' name case-insensitively and enforces v1 name/URL rules", () => {
     for (const name of ["goat", "GOAT", "GoAt"]) {
       expect(validateMcpServerName(name)).toBe(RESERVED_MCP_SERVER_NAME_ERROR);
-      const res = inputFromDraft(
-        {
-          name,
-          transport: "stdio",
-          command: "npx",
-          args: "",
-          url: "",
-          entries: [],
-          enabled: true,
-        },
-        new Set(),
-      );
+      const res = parseStdio(name);
       expect(res).toEqual({ error: RESERVED_MCP_SERVER_NAME_ERROR });
     }
     expect(validateMcpServerName("linear")).toBeNull();
@@ -90,36 +91,9 @@ describe("skillsMcpLogic", () => {
     expect(isValidMcpServerUrl("https://mcp.example.com/sse\n")).toBe(false);
 
     // Rejects control chars / surrounding whitespace in stdio command and >128-char EnvKey
-    expect(
-      "error" in
-        inputFromDraft(
-          {
-            name: "cmd-test",
-            transport: "stdio",
-            command: " npx",
-            args: "",
-            url: "",
-            entries: [],
-            enabled: true,
-          },
-          new Set(),
-        ),
-    ).toBe(true);
-    expect(
-      "error" in
-        inputFromDraft(
-          {
-            name: "key-test",
-            transport: "stdio",
-            command: "npx",
-            args: "",
-            url: "",
-            entries: [{ id: "1", key: "A".repeat(129), value: "v", existing: false }],
-            enabled: true,
-          },
-          new Set(),
-        ),
-    ).toBe(true);
+    expect("error" in parseStdio("cmd-test", { command: " npx" })).toBe(true);
+    const entries = [{ id: "1", key: "A".repeat(129), value: "v", existing: false }];
+    expect("error" in parseStdio("key-test", { entries })).toBe(true);
   });
 
   it("rejects case variants of an HTTP header while preserving case-sensitive stdio keys", () => {
@@ -208,46 +182,12 @@ describe("skillsMcpLogic", () => {
     expect(GOAT_MCP_SERVER_SUPPORT.omo).toEqual(["stdio", "http"]);
 
     const stdioEn = supportedSdkBadges("stdio", "en");
-    expect(stdioEn.map((b) => b.id)).toEqual([
-      "codex",
-      "claudeAgent",
-      "opencode",
-      "muse",
-      "pi",
-      "omo",
-      "mhc",
-      "acp",
-    ]);
-    expect(stdioEn.map((b) => b.label)).toEqual([
-      "Codex",
-      "Agent SDK",
-      "OpenCode",
-      "Muse",
-      "Pi",
-      "OMO",
-      "mhc",
-      "ACP agents",
-    ]);
+    expect(stdioEn.map((b) => b.id)).toEqual([...httpIds, "acp"]);
+    expect(stdioEn.map((b) => b.label)).toEqual(stdioLabels);
 
     const httpEn = supportedSdkBadges("http", "en");
-    expect(httpEn.map((b) => b.id)).toEqual([
-      "codex",
-      "claudeAgent",
-      "opencode",
-      "muse",
-      "pi",
-      "omo",
-      "mhc",
-    ]);
-    expect(httpEn.map((b) => b.label)).toEqual([
-      "Codex",
-      "Agent SDK",
-      "OpenCode",
-      "Muse",
-      "Pi",
-      "OMO",
-      "mhc",
-    ]);
+    expect(httpEn.map((b) => b.id)).toEqual(httpIds);
+    expect(httpEn.map((b) => b.label)).toEqual(httpLabels);
 
     expect(supportedProviders("stdio", "ko")).toBe(
       "Codex, Agent SDK, OpenCode, Muse, Pi, OMO, mhc, ACP 에이전트",
@@ -292,6 +232,67 @@ describe("SkillsMcpSettingsScreen", () => {
     vi.restoreAllMocks();
   });
 
+  const run = (step: () => void) => act(async () => {
+    step();
+    await flushMicrotasks();
+  });
+  const button = (scope: HTMLElement, label: string) =>
+    [...scope.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);
+  const click = (element: HTMLElement) => run(() => element.click());
+
+  async function toggle(label: string) {
+    const control = container.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+    expect(control, label).not.toBeNull();
+    await click(control!);
+  }
+
+  async function expandDetails(server: string, transport: "stdio" | "http", labels: readonly string[]) {
+    const badgeSelector = `[data-mcp-sdk-badges="${transport}"] [data-mcp-sdk-badge]`;
+    expect(container.querySelectorAll(badgeSelector)).toHaveLength(0);
+    const details = container.querySelector<HTMLButtonElement>(`[data-mcp-server-details-toggle="${server}"]`);
+    expect(details?.getAttribute("aria-expanded")).toBe("false");
+    await click(details!);
+    expect(details?.getAttribute("aria-expanded")).toBe("true");
+    expect([...container.querySelectorAll(badgeSelector)].map((el) => el.textContent?.trim())).toEqual(labels);
+    return details!;
+  }
+
+  function injectionTransport(
+    fake: FakeHost,
+    read?: { issue: HostSettingsReadIssue; servers: Record<string, McpServerConfig> },
+  ): Transport {
+    return {
+      get state() { return fake.state; },
+      send: (frame) => fake.send(frame),
+      onState: (cb) => fake.onState(cb),
+      onFrame: (cb) => fake.onFrame((frame) => {
+        if (frame.type !== "settings") return cb(frame);
+        cb({
+          ...frame,
+          externalMcpInjectionEnabled: true,
+          ...(read && { settings: { ...frame.settings, mcpServers: read.servers }, settingsReadIssue: read.issue }),
+        });
+      }),
+      close: () => fake.close(),
+    };
+  }
+
+  async function withSettingsScreen(fake: FakeHost, check: () => void | Promise<void>, transport: Transport = fake) {
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const root = createRoot(container);
+    try {
+      await run(() => root.render(createElement(HostProvider, {
+        value: { client, now: () => new Date("2026-11-30T09:00:00.000Z"), desktop: false, build: null },
+        children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)),
+      })));
+      await check();
+    } finally {
+      await act(async () => root.unmount());
+      client.close();
+      fake.close();
+    }
+  }
+
   it("renders unavailable notice when disconnected (no HostClient)", async () => {
     const root = createRoot(container);
     await act(async () => {
@@ -308,48 +309,11 @@ describe("SkillsMcpSettingsScreen", () => {
 
   it("hides the injection unavailable notice when the connected host advertises externalMcpInjectionEnabled", async () => {
     const fake = new FakeHost(demoWorld());
-    const transport: Transport = {
-      get state() {
-        return fake.state;
-      },
-      send: (frame) => fake.send(frame),
-      onState: (cb) => fake.onState(cb),
-      onFrame: (cb) =>
-        fake.onFrame((frame) => {
-          cb(frame.type === "settings" ? { ...frame, externalMcpInjectionEnabled: true } : frame);
-        }),
-      close: () => fake.close(),
-    };
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-    const root = createRoot(container);
-    try {
-      await act(async () => {
-        root.render(
-          createElement(
-            HostProvider,
-            {
-              value: {
-                client,
-                now: () => new Date("2026-11-30T09:00:00.000Z"),
-                desktop: false,
-                build: null,
-              },
-              children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)),
-            },
-          ),
-        );
-        await flushMicrotasks();
-      });
+    await withSettingsScreen(fake, () => {
       expect(container.querySelectorAll("[data-mcp-injection-notice]")).toHaveLength(0);
       expect(container.textContent).not.toContain("Slice 2");
       expect(container.textContent).not.toContain("Engine injection unavailable");
-    } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      client.close();
-      fake.close();
-    }
+    }, injectionTransport(fake));
   });
 
   // #5720: a host whose settings file was not read as written says so (settingsReadIssue on the settings frame). The
@@ -371,39 +335,7 @@ describe("SkillsMcpSettingsScreen", () => {
     ];
     for (const { issue, servers, expected } of cases) {
       const fake = new FakeHost(demoWorld());
-      const transport: Transport = {
-        get state() {
-          return fake.state;
-        },
-        send: (frame) => fake.send(frame),
-        onState: (cb) => fake.onState(cb),
-        onFrame: (cb) =>
-          fake.onFrame((frame) => {
-            cb(
-              frame.type === "settings"
-                ? {
-                    ...frame,
-                    externalMcpInjectionEnabled: true,
-                    settings: { ...frame.settings, mcpServers: servers },
-                    settingsReadIssue: issue,
-                  }
-                : frame,
-            );
-          }),
-        close: () => fake.close(),
-      };
-      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-      const root = createRoot(container);
-      try {
-        await act(async () => {
-          root.render(
-            createElement(HostProvider, {
-              value: { client, now: () => new Date("2026-11-30T09:00:00.000Z"), desktop: false, build: null },
-              children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)),
-            }),
-          );
-          await flushMicrotasks();
-        });
+      await withSettingsScreen(fake, () => {
         const notice = container.querySelector<HTMLElement>("[data-mcp-settings-read-issue]");
         expect(notice, JSON.stringify(issue)).not.toBeNull();
         for (const text of expected) expect(container.textContent).toContain(text);
@@ -421,13 +353,7 @@ describe("SkillsMcpSettingsScreen", () => {
         }
         const themeSwitch = container.querySelector<HTMLElement>('[aria-label="Agent theme changes"]');
         expect(themeSwitch?.getAttribute("aria-disabled") ?? String((themeSwitch as HTMLButtonElement | null)?.disabled), "Agent theme changes").toBe("true");
-      } finally {
-        await act(async () => {
-          root.unmount();
-        });
-        client.close();
-        fake.close();
-      }
+      }, injectionTransport(fake, { issue, servers }));
     }
   });
 
@@ -447,28 +373,7 @@ describe("SkillsMcpSettingsScreen", () => {
       globalSkillsDir: "/demo/.goat/skills",
       globalSkills: initialSkills,
     });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    const root = createRoot(container);
-
-    try {
-      await act(async () => {
-        root.render(
-          createElement(
-            HostProvider,
-            {
-              value: {
-                client,
-                now: () => new Date("2026-11-30T09:00:00.000Z"),
-                desktop: false,
-                build: null,
-              },
-              children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)),
-            },
-          ),
-        );
-        await flushMicrotasks();
-      });
-
+    await withSettingsScreen(fake, async () => {
       // 1. Honest runtime injection status & honest 0600 secret-store copy (never claims encryption or stale Slice 2 roadmap jargon)
       expect(container.querySelectorAll("[data-mcp-injection-notice]")).toHaveLength(2);
       // The state is text with a dot (DESIGN.md §2.3), never a box, and so is the machine the connectors belong to.
@@ -484,14 +389,7 @@ describe("SkillsMcpSettingsScreen", () => {
       expect(container.textContent).toContain("Code Review (goat:code-review)");
 
       // 2. Toggle AgentTools switch (enableAgentThemeWrites) -> update_settings sent.
-      const themeSwitch = container.querySelector<HTMLElement>(
-        '[aria-label="Agent theme changes"]',
-      );
-      expect(themeSwitch).not.toBeNull();
-      await act(async () => {
-        themeSwitch!.click();
-        await flushMicrotasks();
-      });
+      await toggle("Agent theme changes");
       expect(
         fake.received.some(
           (f) => f.type === "update_settings" && f.enableAgentThemeWrites === true,
@@ -499,14 +397,7 @@ describe("SkillsMcpSettingsScreen", () => {
       ).toBe(true);
 
       // 3. Toggle built-in skill off (goat-docs) -> update_settings includes disabledBuiltInSkills.
-      const goatDocsSwitch = container.querySelector<HTMLElement>(
-        '[aria-label="Enable GOAT Docs"]',
-      );
-      expect(goatDocsSwitch).not.toBeNull();
-      await act(async () => {
-        goatDocsSwitch!.click();
-        await flushMicrotasks();
-      });
+      await toggle("Enable GOAT Docs");
       expect(
         fake.received.some(
           (f) =>
@@ -517,129 +408,67 @@ describe("SkillsMcpSettingsScreen", () => {
       ).toBe(true);
 
       // 4. Open Add MCP server dialog and verify reserved "goat" is rejected inline.
-      const addButton = Array.from(container.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Add server",
-      );
+      const addButton = button(container, "Add server");
       expect(addButton).toBeDefined();
-      await act(async () => {
-        addButton!.click();
-        await flushMicrotasks();
-      });
+      await click(addButton!);
 
       const nameInput = document.body.querySelector<HTMLInputElement>("#mcp-name");
       const cmdInput = document.body.querySelector<HTMLInputElement>("#mcp-command");
       expect(nameInput).not.toBeNull();
       expect(cmdInput).not.toBeNull();
 
-      await act(async () => {
+      await run(() => {
         setNativeValue(nameInput!, "goat");
         setNativeValue(cmdInput!, "npx");
-        await flushMicrotasks();
       });
-      const saveBtn = Array.from(document.body.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Save",
-      );
+      const saveBtn = button(document.body, "Save");
       expect(saveBtn).toBeDefined();
-      await act(async () => {
-        saveBtn!.click();
-        await flushMicrotasks();
-      });
+      await click(saveBtn!);
       expect(document.body.textContent).toContain(RESERVED_MCP_SERVER_NAME_ERROR);
       expect(fake.received.some((f) => f.type === "upsert_mcp_server")).toBe(false);
 
       // 5. Save a valid stdio server with a secret env var -> persisted without leaking secret in FakeHost.received.
-      const addKeyBtn = Array.from(document.body.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Add key",
-      );
-      await act(async () => {
+      const addKeyBtn = button(document.body, "Add key");
+      await run(() => {
         setNativeValue(nameInput!, "filesystem");
         addKeyBtn!.click();
-        await flushMicrotasks();
       });
       const keyInput = document.body.querySelector<HTMLInputElement>('[aria-label="Key 1"]');
       const valInput = document.body.querySelector<HTMLInputElement>('[aria-label="Value 1"]');
-      await act(async () => {
+      await run(() => {
         setNativeValue(keyInput!, "API_KEY");
         setNativeValue(valInput!, "super-secret-ui-canary");
         saveBtn!.click();
-        await flushMicrotasks();
       });
       expect(container.textContent).toContain("filesystem");
       expect(container.textContent).toContain("Agents see it as filesystem_goat");
       expect(container.textContent).toContain("1 env secret stored");
       expect(JSON.stringify(fake.received)).not.toContain("super-secret-ui-canary");
       // SDK compatibility tags and raw command stay collapsed until Details is expanded.
-      expect(container.querySelectorAll('[data-mcp-sdk-badges="stdio"] [data-mcp-sdk-badge]')).toHaveLength(0);
-      const fsDetailsBtn = container.querySelector<HTMLButtonElement>(
-        '[data-mcp-server-details-toggle="filesystem"]',
-      );
-      expect(fsDetailsBtn?.getAttribute("aria-expanded")).toBe("false");
-      await act(async () => {
-        fsDetailsBtn!.click();
-        await flushMicrotasks();
-      });
-      expect(fsDetailsBtn?.getAttribute("aria-expanded")).toBe("true");
-      const stdioBadges = Array.from(
-        container.querySelectorAll('[data-mcp-sdk-badges="stdio"] [data-mcp-sdk-badge]'),
-      ).map((el) => el.textContent?.trim());
-      expect(stdioBadges).toEqual([
-        "Codex",
-        "Agent SDK",
-          "OpenCode",
-        "Muse",
-        "Pi",
-        "OMO",
-        "mhc",
-        "ACP agents",
-      ]);
-      await act(async () => {
-        fsDetailsBtn!.click();
-        await flushMicrotasks();
-      });
-      expect(fsDetailsBtn?.getAttribute("aria-expanded")).toBe("false");
+      const fsDetailsBtn = await expandDetails("filesystem", "stdio", stdioLabels);
+      await click(fsDetailsBtn);
+      expect(fsDetailsBtn.getAttribute("aria-expanded")).toBe("false");
       expect(container.querySelectorAll('[data-mcp-sdk-badges="stdio"] [data-mcp-sdk-badge]')).toHaveLength(0);
 
       // Stdio servers start on demand by default (Perf-R5); turning it off lists the server as eager.
       const lazySwitch = container.querySelector<HTMLElement>('[aria-label="Start on demand — filesystem"]');
       expect(lazySwitch).not.toBeNull();
       expect(lazySwitch!.getAttribute("aria-checked")).toBe("true");
-      await act(async () => {
-        lazySwitch!.click();
-        await flushMicrotasks();
-      });
+      await click(lazySwitch!);
       expect(fake.received.some((f) => f.type === "update_settings" &&
         JSON.stringify(f.mcpEagerServers) === JSON.stringify(["filesystem"]) &&
         JSON.stringify(f.mcpLazyStartServers) === JSON.stringify([]))).toBe(true);
 
       // 6. Edit server -> key input is disabled with sentinel "••••••", saving preserves existing secret.
-      const editBtn = Array.from(container.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Edit",
-      );
-      await act(async () => {
-        editBtn!.click();
-        await flushMicrotasks();
-      });
+      await click(button(container, "Edit")!);
       const editKeyInput = document.body.querySelector<HTMLInputElement>('[aria-label="Key 1"]');
       const editValInput = document.body.querySelector<HTMLInputElement>('[aria-label="Value 1"]');
       expect(editKeyInput?.disabled).toBe(true);
       expect(editValInput?.value).toBe(SECRET_REDACTED);
-      const editSaveBtn = Array.from(document.body.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Save",
-      );
-      await act(async () => {
-        editSaveBtn!.click();
-        await flushMicrotasks();
-      });
+      await click(button(document.body, "Save")!);
 
       // 7. Toggle Global Skill off -> update_settings includes disabledGlobalSkills.
-      const skillSwitch = container.querySelector<HTMLElement>(
-        '[aria-label="Enable goat:code-review"]',
-      );
-      expect(skillSwitch).not.toBeNull();
-      await act(async () => {
-        skillSwitch!.click();
-        await flushMicrotasks();
-      });
+      await toggle("Enable goat:code-review");
       expect(
         fake.received.some(
           (f) =>
@@ -650,26 +479,11 @@ describe("SkillsMcpSettingsScreen", () => {
       ).toBe(true);
 
       // 8. Rescan global skills button triggers rescan_global_skills.
-      const rescanCountBefore = fake.received.filter(
-        (f) => f.type === "rescan_global_skills",
-      ).length;
-      const rescanBtn = Array.from(container.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Rescan",
-      );
-      await act(async () => {
-        rescanBtn!.click();
-        await flushMicrotasks();
-      });
-      expect(
-        fake.received.filter((f) => f.type === "rescan_global_skills").length,
-      ).toBeGreaterThan(rescanCountBefore);
-    } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      client.close();
-      fake.close();
-    }
+      const rescanCount = () => fake.received.filter((f) => f.type === "rescan_global_skills").length;
+      const rescanCountBefore = rescanCount();
+      await click(button(container, "Rescan")!);
+      expect(rescanCount()).toBeGreaterThan(rescanCountBefore);
+    });
   });
 
   it("renders HTTP vs stdio SDK badges and switches all visible Skills & MCP copy to Korean", async () => {
@@ -678,98 +492,38 @@ describe("SkillsMcpSettingsScreen", () => {
       globalSkillsDir: "/demo/.goat/skills",
       globalSkills: [],
     });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    const root = createRoot(container);
-
-    try {
-      await act(async () => {
-        root.render(
-          createElement(
-            HostProvider,
-            {
-              value: {
-                client,
-                now: () => new Date("2026-11-30T09:00:00.000Z"),
-                desktop: false,
-                build: null,
-              },
-              children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)),
-            },
-          ),
-        );
-        await flushMicrotasks();
-      });
-
+    await withSettingsScreen(fake, async () => {
       // Add an HTTP server to verify Pi is included alongside opencode/muse/omo while ACP agents remain stdio-only.
-      const addButton = Array.from(container.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Add server",
-      );
-      await act(async () => {
-        addButton!.click();
-        await flushMicrotasks();
-      });
+      await click(button(container, "Add server")!);
 
       const httpRadio = Array.from(
         document.body.querySelectorAll<HTMLInputElement>('input[name="mcp-transport"]'),
       )[1];
-      await act(async () => {
-        httpRadio!.click();
-        await flushMicrotasks();
-      });
+      await click(httpRadio!);
 
       const nameInput = document.body.querySelector<HTMLInputElement>("#mcp-name");
       const urlInput = document.body.querySelector<HTMLInputElement>("#mcp-url");
-      const saveBtn = Array.from(document.body.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Save",
-      );
-      await act(async () => {
+      const saveBtn = button(document.body, "Save");
+      await run(() => {
         setNativeValue(nameInput!, "linear");
         setNativeValue(urlInput!, "https://mcp.linear.app/sse");
         saveBtn!.click();
-        await flushMicrotasks();
       });
 
       expect(container.querySelector('[aria-label="Start on demand — linear"]')).toBeNull();
-      expect(container.querySelectorAll('[data-mcp-sdk-badges="http"] [data-mcp-sdk-badge]')).toHaveLength(0);
-      const linearDetailsBtn = container.querySelector<HTMLButtonElement>(
-        '[data-mcp-server-details-toggle="linear"]',
-      );
-      expect(linearDetailsBtn?.getAttribute("aria-expanded")).toBe("false");
-      await act(async () => {
-        linearDetailsBtn!.click();
-        await flushMicrotasks();
-      });
-      expect(linearDetailsBtn?.getAttribute("aria-expanded")).toBe("true");
-      const httpBadges = Array.from(
-        container.querySelectorAll('[data-mcp-sdk-badges="http"] [data-mcp-sdk-badge]'),
-      ).map((el) => el.textContent?.trim());
-      expect(httpBadges).toEqual(["Codex", "Agent SDK", "OpenCode", "Muse", "Pi", "OMO", "mhc"]);
+      await expandDetails("linear", "http", httpLabels);
 
       // Switch locale to Korean and verify all sections & labels translate cleanly.
-      await act(async () => {
-        setWebLocaleForTest("ko");
-        await flushMicrotasks();
-      });
+      await run(() => setWebLocaleForTest("ko"));
 
-      expect(container.textContent).toContain("에이전트 도구");
-      expect(container.textContent).toContain("에이전트 도구 노출 범위");
-      expect(container.textContent).toContain("에이전트 테마 변경");
-      expect(container.textContent).toContain("개발 규율");
-      expect(container.textContent).toContain("MCP 서버");
-      expect(container.textContent).toContain("서버 관리");
-      expect(container.textContent).toContain("서버 추가");
-      expect(container.textContent).toContain("에이전트 표시 이름: linear_goat");
-      expect(container.textContent).toContain("전역 스킬");
-      expect(container.textContent).toContain("스킬 폴더");
-      expect(container.textContent).toContain("다시 스캔");
-      expect(container.textContent).toContain("아직 GOAT 스킬이 없어요");
-    } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      client.close();
-      fake.close();
-    }
+      for (const label of [
+        "에이전트 도구", "에이전트 도구 노출 범위", "에이전트 테마 변경", "개발 규율",
+        "MCP 서버", "서버 관리", "서버 추가", "에이전트 표시 이름: linear_goat",
+        "전역 스킬", "스킬 폴더", "다시 스캔", "아직 GOAT 스킬이 없어요",
+      ]) {
+        expect(container.textContent).toContain(label);
+      }
+    });
   });
 
   it("asks before Escape throws away an entered server, and not when nothing was entered", async () => {
@@ -780,9 +534,8 @@ describe("SkillsMcpSettingsScreen", () => {
     const root = createRoot(container);
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
-    const run = (step: () => void) => act(async () => { step(); await flushMicrotasks(); });
     const name = () => document.body.querySelector<HTMLInputElement>("#mcp-name");
-    const add = () => run(() => [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Add server")!.click());
+    const add = () => click(button(container, "Add server")!);
     const escape = () => run(() => { name()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
     try {
       await run(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)) })));
@@ -815,6 +568,9 @@ describe("SkillsMcpSettingsScreen", () => {
         { status: { machine: macB, state: "online", path: "direct", directRoute: null, lastSeenAt: "2026-12-04T00:00:00.000Z" }, cached: false },
       ],
     };
+    const localServer = () => ({
+      transport: "stdio" as const, command: "npx", args: ["local-only-server"], env: {}, enabled: true,
+    });
     const upsertControl: { resolve: (() => void) | null } = { resolve: null };
     const frameCbs = new Set<(frame: HostFrame) => void>();
     const stateCbs = new Set<(state: ConnectionState) => void>();
@@ -849,6 +605,10 @@ describe("SkillsMcpSettingsScreen", () => {
           );
           return;
         }
+        if (frame.type === "subscribe_fleet_summary") {
+          queueMicrotask(() => emit({ type: "error", subId: frame.subId, code: "unknown_frame", message: "unknown variant `subscribe_fleet_summary`" } as unknown as HostFrame));
+          return;
+        }
         if (frame.type === "subscribe_fleet") {
           queueMicrotask(() => emit({ type: "fleet", subId: frame.subId, snapshot: fleet }));
           return;
@@ -866,22 +626,9 @@ describe("SkillsMcpSettingsScreen", () => {
         }
         if (frame.type === "upsert_mcp_server") {
           const reqId = frame.reqId;
-          upsertControl.resolve = () => {
-            emit({
-              type: "command_result",
-              reqId,
-              ok: true,
-              value: {
-                mcpServer: {
-                  transport: "stdio",
-                  command: "npx",
-                  args: ["local-only-server"],
-                  env: {},
-                  enabled: true,
-                },
-              },
-            });
-          };
+          upsertControl.resolve = () => emit({
+            type: "command_result", reqId, ok: true, value: { mcpServer: localServer() },
+          });
         }
       },
     };
@@ -926,27 +673,15 @@ describe("SkillsMcpSettingsScreen", () => {
     const oauthReconcile = vi.fn();
     const unregisterOAuthReconcile = registerSignInReconciler("mcpOAuth", oauthReconcile, () => false);
     try {
-      await act(async () => {
-        root.render(createElement(Harness));
-        await flushMicrotasks();
-      });
+      await run(() => root.render(createElement(Harness)));
 
-      const pending = probeRef.current?.upsertMcpServer("local-srv", {
-        transport: "stdio",
-        command: "npx",
-        args: ["local-only-server"],
-        env: {},
-        enabled: true,
-      });
+      const pending = probeRef.current?.upsertMcpServer("local-srv", localServer());
       await act(async () => {
         await flushMicrotasks();
       });
       expect(upsertControl.resolve).not.toBeNull();
 
-      await act(async () => {
-        scopeControl.set(macB.nodeId);
-        await flushMicrotasks();
-      });
+      await run(() => scopeControl.set(macB.nodeId));
 
       await act(async () => {
         upsertControl.resolve?.();

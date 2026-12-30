@@ -55,7 +55,6 @@ function getStatusStore(client: HostClient): DevImportStatusStore {
   return store;
 }
 
-/** Subscribes to `host_status.devImport` without an effect hook. */
 export function useDevImportStatus(client: HostClient): DevImportStatus | null {
   const store = getStatusStore(client);
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);

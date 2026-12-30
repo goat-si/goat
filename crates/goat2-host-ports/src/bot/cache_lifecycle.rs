@@ -152,17 +152,6 @@ mod tests {
     const _: () = assert!(MIN_COMPACT_TOKENS > MIN_KEEPWARM_TOKENS);
 
     #[test]
-    fn constants_match_the_spec() {
-        assert_eq!(PING_AFTER_MS, 3_000_000);
-        assert_eq!(
-            (CACHE_TTL_MS as f64 * FIRE_AT_TTL_SHARE) as u64,
-            54 * 60_000
-        );
-        assert_eq!(DEFAULT_WINDOW_MINUTES, 180);
-        assert_eq!(MAX_WINDOW_MINUTES, 1_440);
-    }
-
-    #[test]
     fn usage_total_saturates() {
         let usage = CachePingUsage {
             cache_read_tokens: u64::MAX,

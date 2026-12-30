@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { received } from "./testing/boards.ts";
 
 test("Enter cannot pick a stale file search result during debounce", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -72,6 +73,8 @@ test("Enter right after picking a suggestion with Enter sends the message", asyn
   await expect(page.locator('[data-composer-trigger-menu="true"]')).toHaveCount(0);
   await page.waitForTimeout(100);
   await input.press("Enter");
-  await expect(timeline).toContainText("goat-docs");
+  await expect.poll(() => received(page, "send_input")).toMatchObject([
+    { threadId: "t-copy", text: "check $goat-docs" },
+  ]);
   await expect(input).toHaveText("");
 });

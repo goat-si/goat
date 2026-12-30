@@ -24,11 +24,24 @@ public struct RichRustFenceRouteResult: Sendable, Equatable, Hashable {
     }
 }
 
-/// Decoded result of `rich_build_live_html_document_json`.
-public struct RichRustLiveHtmlDocument: Sendable, Equatable {
-    public let html: String
-    public let csp: String
-    public let isolatedBridgeScript: String?
+/// The core's answer for a LiveHTML document or script. Only `.ready` text may reach a web view.
+enum LiveHtmlCoreAnswer: Sendable, Equatable {
+    case ready(String)
+    case tooLarge(RichRustSizeRefusal)
+    /// This build has no core, or its answer cannot be read.
+    case unavailable
+
+    var text: String? { if case .ready(let text) = self { text } else { nil } }
+}
+
+/// The scripts of `rich_build_live_html_script_json` this app runs.
+enum LiveHtmlCoreScript {
+    case lockdown
+    case isolatedBridge(secret: String, relayAppMessages: Bool)
+    case earlyErrors(secret: String)
+    case theme(GoatColorPalette, ColorScheme)
+    /// `isArtifact` allows the size of an artifact, the default is that of a visual in a chat.
+    case patch(LiveHtmlRenderMode, isFinal: Bool, isArtifact: Bool = false)
 }
 
 /// The core's refusal of a text over its limit. The sizes are nil where the core left them out.
@@ -37,7 +50,7 @@ public struct RichRustSizeRefusal: Sendable, Equatable {
     public let maxBytes: Int?
 }
 
-/// Thin Swift facade over all 6 pure `wire_rich_ffi.rs` UniFFI functions.
+/// Thin Swift facade over the pure `wire_rich_ffi.rs` UniFFI functions.
 public enum RustRichContentBridge {
     private static let schemaVersion = 1
 
@@ -50,7 +63,7 @@ public enum RustRichContentBridge {
     }
     private struct FfiSegmentsData: Decodable { let segments: [FfiSegment]; let endsInsideOpenFence: Bool }
     private struct FfiRouteFenceData: Decodable { let route: String; let kind: String; let language: String?; let meta: FfiFenceMeta }
-    private struct FfiLiveHtmlData: Decodable { let html: String; let csp: String; let isolatedBridgeScript: String? }
+    private struct FfiLiveHtmlData: Decodable { let html: String?; let script: String? }
     private struct FfiSizeRefusal: Decodable {
         struct Detail: Decodable { let code: String?; let actualBytes: Int?; let maxBytes: Int?; let exceededLimit: Bool? }
         let schemaVersion: Int; let ok: Bool; let error: Detail?
@@ -63,10 +76,35 @@ public enum RustRichContentBridge {
     private struct FfiChartSeries: Decodable {
         let name: String; let values: [Double?]; let points: [FfiChartPoint]?; let color: String?; let colorIndex: Int; let valuePrefix: String?; let valueSuffix: String?
     }
+    private struct FfiKpiItem: Decodable {
+        let label: String; let value: Double?; let text: String?; let unit: String?; let format: String?
+        let delta: String?; let trend: GoatKPITrend; let subtitle: String?
+    }
+    private enum FfiTableCell: Decodable {
+        case empty, flag(Bool), number(Double), text(String)
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if c.decodeNil() { self = .empty }
+            else if let flag = try? c.decode(Bool.self) { self = .flag(flag) }
+            else if let number = try? c.decode(Double.self) { self = .number(number) }
+            else { self = .text(try c.decode(String.self)) }
+        }
+
+        var shown: String {
+            switch self {
+            case .empty: return "—"
+            case .flag(let flag): return flag ? GoatL10n.sourceText("Yes") : GoatL10n.sourceText("No")
+            case .number(let number): return GoatChartValueFormatter.format(number)
+            case .text(let text): return text
+            }
+        }
+    }
+    private struct FfiChartTable: Decodable { let columns: [String]; let rows: [[FfiTableCell]] }
     private struct FfiChartSpec: Decodable {
         let chartType: String; let orientation: String; let title: String?; let subtitle: String?; let footer: String?
-        let unit: String?; let xLabel: String?; let yLabel: String?; let showValues: Bool; let showLegend: Bool
-        let labels: [String]; let series: [FfiChartSeries]
+        let unit: String?; let format: String?; let xLabel: String?; let yLabel: String?; let showValues: Bool; let showLegend: Bool
+        let labels: [String]; let series: [FfiChartSeries]; let kpiItems: [FfiKpiItem]?; let table: FfiChartTable?
     }
     private struct FfiChartParseData: Decodable { let spec: FfiChartSpec; let repaired: Bool }
 
@@ -89,29 +127,6 @@ public enum RustRichContentBridge {
         decodeGenUiEnvelope(GoatClientCore.richValidateGenuiCardJson(raw: raw, streaming: streaming))
     }
 
-    static func buildLiveHtmlDocument(
-        fragment: String, mode: LiveHtmlRenderMode, palette: GoatColorPalette, colorScheme: ColorScheme,
-        bridgeSecret: String, fontScale: CGFloat, fullscreen: Bool, compact: Bool = false, isFinal: Bool, includeIsolatedBridgeScript: Bool
-    ) -> RichRustLiveHtmlDocument? {
-        guard let optionsJSON = encodeLiveHtmlOptions(
-            mode: mode, palette: palette, colorScheme: colorScheme, bridgeSecret: bridgeSecret, fontScale: fontScale,
-            fullscreen: fullscreen, compact: compact, isFinal: isFinal, includeIsolatedBridgeScript: includeIsolatedBridgeScript
-        ) else { return nil }
-        return decodeLiveHtmlDocumentEnvelope(GoatClientCore.richBuildLiveHtmlDocumentJson(fragment: fragment, optionsJson: optionsJSON))
-    }
-
-    static func buildIsolatedBridgeScript(bridgeSecret: String) -> String? {
-        guard let optionsJSON = encodeJSONObject([
-            "schemaVersion": schemaVersion,
-            "mode": "live-html",
-            "bridgeNonce": bridgeSecret,
-            "includeIsolatedBridgeScript": true,
-        ]) else { return nil }
-        return decodeLiveHtmlDocumentEnvelope(
-            GoatClientCore.richBuildLiveHtmlDocumentJson(fragment: "", optionsJson: optionsJSON)
-        )?.isolatedBridgeScript
-    }
-
     static func navigationDecision(
         for url: URL, isMainFrame: Bool, isUserLinkActivated: Bool, mode: LiveHtmlRenderMode, sourceURL: URL?, allowedFrameDomains: [String]
     ) -> LiveHtmlNavigationDecision {
@@ -123,23 +138,9 @@ public enum RustRichContentBridge {
     }
 
     static func parseChartJson(_ raw: String, streaming: Bool) -> GoatChartParseResult {
-        let formatHint = raw.contains("\"format\"") ? extractChartFormatHint(from: raw) : nil
-        return decodeChartEnvelope(
-            GoatClientCore.richParseChartJson(raw: raw, streaming: streaming),
-            rawJSON: raw,
-            formatHint: formatHint
-        )
+        decodeChartEnvelope(GoatClientCore.richParseChartJson(raw: raw, streaming: streaming), rawJSON: raw)
     }
     #endif
-
-    static func extractChartFormatHint(from raw: String) -> String? {
-        guard let data = raw.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        let meta = obj["meta"] as? [String: Any]
-        guard let str = (obj["format"] ?? meta?["format"]) as? String else { return nil }
-        let collapsed = str.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
-        return collapsed.isEmpty ? nil : String(collapsed.prefix(GoatChartParser.maxLabelChars))
-    }
 
     // MARK: - Envelope Encoders & Decoders
 
@@ -260,44 +261,63 @@ public enum RustRichContentBridge {
         return .failure(GenUiParseFailure(code: "ffi_decode_error", message: "missing Rust GenUI validation result"))
     }
 
-    static func encodeLiveHtmlOptions(
-        mode: LiveHtmlRenderMode, palette: GoatColorPalette, colorScheme: ColorScheme, bridgeSecret: String,
-        fontScale: CGFloat, fullscreen: Bool, compact: Bool, isFinal: Bool, includeIsolatedBridgeScript: Bool, surface: String? = nil
-    ) -> String? {
-        let clampedScale = Float(min(1.35, max(0.85, fontScale.isFinite ? fontScale : 1.0)))
-        let tokens = Dictionary(
-            LiveHtmlThemeTokens.cssVariables(for: palette, colorScheme: colorScheme, fontScale: fontScale),
-            uniquingKeysWith: { _, new in new }
-        )
+    // MARK: - LiveHTML
+
+    /// The document the core builds for `fragment`. Without a surface the core keeps the limit of a visual in a chat.
+    static func liveHtmlDocument(
+        _ fragment: String, mode: LiveHtmlRenderMode, palette: GoatColorPalette, colorScheme: ColorScheme,
+        fullscreen: Bool = false, isFinal: Bool = true, title: String? = nil, surface: String? = nil
+    ) -> LiveHtmlCoreAnswer {
         var options: [String: Any] = [
-            "schemaVersion": schemaVersion, "mode": rustRenderModeString(mode),
-            "theme": ["mode": colorScheme == .dark ? "dark" : "light", "fontScale": clampedScale, "tokens": tokens],
-            "bridgeNonce": bridgeSecret, "fullscreen": fullscreen, "compact": compact, "isFinal": isFinal,
-            "includeIsolatedBridgeScript": includeIsolatedBridgeScript,
+            "schemaVersion": schemaVersion, "mode": rustRenderModeString(mode), "theme": themeOptions(palette, colorScheme),
+            "fullscreen": fullscreen, "isFinal": isFinal,
         ]
-        // Without a surface the core keeps the limit of a visual in a chat.
-        if let surface { options["surface"] = surface }
-        return encodeJSONObject(options)
-    }
-
-    /// The surface with the limit of an artifact.
-    static let artifactSurface = "artifact-document"
-
-    static func artifactOptions(palette: GoatColorPalette, colorScheme: ColorScheme) -> String? {
-        encodeLiveHtmlOptions(
-            mode: .liveHtml, palette: palette, colorScheme: colorScheme, bridgeSecret: "", fontScale: 1, fullscreen: true, compact: false,
-            isFinal: true, includeIsolatedBridgeScript: false, surface: artifactSurface
-        )
-    }
-
-    /// The core's answer for an HTML artifact; nil in a build without the core.
-    static func artifactEnvelope(html: String, palette: GoatColorPalette, colorScheme: ColorScheme) -> String? {
+        options["title"] = title
+        options["surface"] = surface
         #if canImport(GoatClientCore)
-        guard let options = artifactOptions(palette: palette, colorScheme: colorScheme) else { return nil }
-        return GoatClientCore.richBuildLiveHtmlDocumentJson(fragment: html, optionsJson: options)
+        guard let json = encodeJSONObject(options) else { return .unavailable }
+        return decodeLiveHtmlAnswer(GoatClientCore.richBuildLiveHtmlDocumentJson(fragment: fragment, optionsJson: json))
         #else
-        return nil
+        return .unavailable
         #endif
+    }
+
+    /// The page an HTML artifact is loaded as.
+    static func artifactDocument(html: String, palette: GoatColorPalette, colorScheme: ColorScheme) -> LiveHtmlCoreAnswer {
+        liveHtmlDocument(html, mode: .liveHtml, palette: palette, colorScheme: colorScheme, fullscreen: true, surface: artifactSurface)
+    }
+
+    private static let artifactSurface = "artifact-document"
+
+    /// Only a patch reads `fragment` and can be too large.
+    static func liveHtmlScript(_ script: LiveHtmlCoreScript, fragment: String = "") -> LiveHtmlCoreAnswer {
+        var options: [String: Any]
+        switch script {
+        case .lockdown: options = ["kind": "lockdown"]
+        case .isolatedBridge(let secret, let relay): options = ["kind": "isolated-bridge", "bridgeNonce": secret, "relayAppMessages": relay]
+        case .earlyErrors(let secret): options = ["kind": "early-errors", "bridgeNonce": secret]
+        case .theme(let palette, let colorScheme): options = ["kind": "theme", "theme": themeOptions(palette, colorScheme)]
+        case .patch(let mode, let isFinal, let isArtifact):
+            options = ["kind": "patch", "mode": rustRenderModeString(mode), "isFinal": isFinal]
+            if isArtifact { options["surface"] = artifactSurface }
+        }
+        options["schemaVersion"] = schemaVersion
+        #if canImport(GoatClientCore)
+        guard let json = encodeJSONObject(options) else { return .unavailable }
+        return decodeLiveHtmlAnswer(GoatClientCore.richBuildLiveHtmlScriptJson(fragment: fragment, optionsJson: json))
+        #else
+        return .unavailable
+        #endif
+    }
+
+    private static func themeOptions(_ palette: GoatColorPalette, _ colorScheme: ColorScheme) -> [String: Any] {
+        ["mode": colorScheme == .dark ? "dark" : "light", "tokens": LiveHtmlThemeTokens.cssVariables(for: palette, colorScheme: colorScheme)]
+    }
+
+    static func decodeLiveHtmlAnswer(_ json: String) -> LiveHtmlCoreAnswer {
+        if let refusal = decodeSizeRefusal(json) { return .tooLarge(refusal) }
+        let data = decodeOkEnvelope(FfiLiveHtmlData.self, from: json)
+        return (data?.html ?? data?.script).map { .ready($0) } ?? .unavailable
     }
 
     /// The refusal in a `too_large` answer, with its sizes in the error or beside it; nil for every other answer.
@@ -307,22 +327,6 @@ public enum RustRichContentBridge {
               answer.error?.code == "too_large" || answer.error?.exceededLimit == true || answer.exceededLimit == true else { return nil }
         return RichRustSizeRefusal(
             actualBytes: answer.error?.actualBytes ?? answer.actualBytes, maxBytes: answer.error?.maxBytes ?? answer.maxBytes)
-    }
-
-    static func decodeLiveHtmlDocumentEnvelope(_ json: String) -> RichRustLiveHtmlDocument? {
-        decodeOkEnvelope(FfiLiveHtmlData.self, from: json).map { RichRustLiveHtmlDocument(html: $0.html, csp: $0.csp, isolatedBridgeScript: $0.isolatedBridgeScript) }
-    }
-
-    static func augmentLiveHtmlDocument(
-        _ rustHtml: String, mode: LiveHtmlRenderMode, colorScheme: ColorScheme, fullscreen: Bool, isFinal: Bool, includeChartRuntime: Bool
-    ) -> String {
-        guard mode != .svg, let headClose = rustHtml.range(of: "</head>", options: .caseInsensitive) else { return rustHtml }
-        let extraCSS = "<style id=\"goat-kit-ios\">\(LiveHtmlDocumentBuilder.buildKitCSS(fullscreen: fullscreen))</style>"
-        let bridgeTag = "<script>\(LiveHtmlDocumentBuilder.buildGoatBridgeScript(colorScheme: colorScheme))</script>"
-        let chartTag = (isFinal && includeChartRuntime) ? "<script id=\"goat-viz-chart-runtime\">\(LiveHtmlDocumentBuilder.offlineChartRuntimeScript)</script>" : ""
-        var augmented = rustHtml
-        augmented.insert(contentsOf: "\(extraCSS)\(bridgeTag)\(chartTag)", at: headClose.lowerBound)
-        return augmented
     }
 
     static func encodeNavigationDecisionInput(
@@ -347,7 +351,7 @@ public enum RustRichContentBridge {
         }
     }
 
-    static func decodeChartEnvelope(_ json: String, rawJSON: String, formatHint: String? = nil) -> GoatChartParseResult {
+    static func decodeChartEnvelope(_ json: String, rawJSON: String) -> GoatChartParseResult {
         guard let data = json.data(using: .utf8),
               let envelope = try? JSONDecoder().decode(FfiEnvelope<FfiChartParseData>.self, from: data),
               envelope.schemaVersion == schemaVersion else {
@@ -382,11 +386,20 @@ public enum RustRichContentBridge {
         if kind == .scatter, series.allSatisfy({ $0.points.isEmpty }) {
             return .fallback(reason: "Scatter chart contains no finite coordinate points", rawJSON: rawJSON)
         }
+        let kpiItems = (result.spec.kpiItems ?? []).enumerated().map { idx, item in
+            GoatKPIItem(
+                id: "kpi-\(idx)", label: GoatChartFallbackName.shown(item.label, rawJSON: rawJSON), numericValue: item.value,
+                formattedValue: item.value.map { GoatChartValueFormatter.format($0, unit: item.unit, format: item.format) } ?? item.text ?? "—",
+                delta: item.delta, trend: item.trend, subtitle: item.subtitle
+            )
+        }
         let spec = GoatChartSpec(
             kind: kind, title: result.spec.title, subtitle: result.spec.subtitle, footer: result.spec.footer,
-            unit: result.spec.unit, format: formatHint, xLabel: result.spec.xLabel, yLabel: result.spec.yLabel,
+            unit: result.spec.unit, format: result.spec.format, xLabel: result.spec.xLabel, yLabel: result.spec.yLabel,
             showValues: result.spec.showValues, showLegend: result.spec.showLegend,
-            labels: result.spec.labels.map { $0 == "Other" ? GoatChartFallbackName.shown($0, rawJSON: rawJSON) : $0 }, series: series
+            labels: result.spec.labels.map { $0 == "Other" ? GoatChartFallbackName.shown($0, rawJSON: rawJSON) : $0 }, series: series,
+            kpiItems: kpiItems, tableColumns: (result.spec.table?.columns ?? []).map { GoatChartFallbackName.shown($0, rawJSON: rawJSON) },
+            tableRows: (result.spec.table?.rows ?? []).map { $0.map(\.shown) }
         )
         return .success(spec, repaired: result.repaired)
     }
@@ -401,6 +414,8 @@ public enum RustRichContentBridge {
         case "area": return .area
         case "donut": return .donut
         case "pie": return .pie
+        case "kpi": return .kpi
+        case "table": return .table
         default: return nil
         }
     }

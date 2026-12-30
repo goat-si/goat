@@ -1,6 +1,4 @@
-// Named, collapsible thread sections inside a sidebar project (issue #5498), backed by the host's thread groups (P15-6).
-// The rows are the sidebar's own (renderRow); a section's header folds it, renames it in place, moves it, deletes it
-// (its threads go back to the project's list) and opens the Live Orchestration Board.
+// Deleting a section returns its threads to the project list.
 import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem } from "@goat2/contracts";
 import type { OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
@@ -13,10 +11,8 @@ import { readCollapsedGroups, toggleCollapsedGroup } from "../features/orchestra
 import { sectionTitle, type SectionCommandPort } from "./sectionMenu.ts";
 
 export interface ThreadGroupSectionsProps {
-  /**
-   * The project's sections, each with the sidebar's own rows for the threads it holds and, of those, the rows a folded
-   * section keeps showing (running, needs-you and the open thread), as a folded project does.
-   */
+  /** Folded sections keep running threads, threads needing attention
+   * and the open thread visible, just like folded projects. */
   readonly sections: ReadonlyArray<{
     readonly group: ThreadGroup;
     readonly rows: ReadonlyArray<ReactNode>;
@@ -86,7 +82,6 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
             <div className="group/section-row mx-0.5 flex h-7 items-center gap-0.5 rounded-md pr-1 hover:bg-sidebar-accent">
               {renaming === group.groupId ? (
                 <input
-                  // The person asked to rename: the field takes the focus.
                   autoFocus
                   data-thread-section-rename={group.groupId}
                   aria-label={webT("orchestration.section.rename")}

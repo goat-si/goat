@@ -50,7 +50,7 @@ internal fun ThreadPickerDialog(
     val colors = GoatTheme.colors
     val ko = rememberGroupsKorean()
     var query by remember { mutableStateOf("") }
-    val matches = remember(options, query) { filterThreadPickerOptions(options, query) }
+    val matches = remember(options, query) { filterThreadPickerOptions(options, query).distinctBy { it.id } }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
@@ -84,7 +84,7 @@ internal fun ThreadPickerDialog(
                     )
                 } else {
                     LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                        items(matches, key = { it.id }) { option ->
+                        items(matches, key = { "thread:${it.id}" }) { option ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()

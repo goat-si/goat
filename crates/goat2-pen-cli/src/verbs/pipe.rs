@@ -1,20 +1,5 @@
-//! `pipe`: connect stdin and stdout to a TCP port on a member (an ssh `ProxyCommand`), or, in the exact form
-//! (`--node` and `--noise`), to a port or a registered service on exactly that node. For `@service` the exact
-//! `pen-ready v1 <id> <pub>` and `pen-path v1 ...` lines go to stderr in one write before stdin is read. A revoke of
-//! the member or of this node (watched through the running daemon) closes the session 4401; the stop signals and a
-//! reader that went away (the program that started the pipe is gone) end it. Every failure exits 255.
-//!
-//! The helpers `forward` shares are here too: the peer read from the home (no daemon needed), `Resolve` and
-//! `ResolveExact`, the revoke watch, and [`session_opener`], the one place lane P2-D's outgoing sessions are wired
-//! in (`goat2_pen_node::wiring::cli_opener`: the sessions lane's initiator and path race, run from this process with
-//! the node's identity and the process PQ policy, as Go's CLI dials). Not ported here: the traffic report (`traffic.go`, op
-//! `traffic.report` is lane P2-D's and best effort: without it nothing printed changes) and the race trace
-//! (`trace.go`, the opener's, printed only with `GOAT2_PEN_TRACE=1`).
-//!
-//! Owner: lane P2-E (services). Ports: `pen/internal/cli/pipe.go`, `pipe_orphan_unix.go`, `pipe_orphan_other.go`,
-//! `resolve.go`, `WatchRevoked` (`pen/internal/daemon/control.go:994-1040`), and `sessionStopSignals` from
-//! `common.go`.
-//! Scaffolded by P2-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 2").
+//! Bridge stdio to a member port or a pinned node's port or service. Revocation closes the session
+//! with 4401. Failures exit 255. `forward` shares peer lookup, dialing and revocation watches.
 
 use std::future::Future;
 use std::io;
@@ -45,7 +30,6 @@ use super::service::{Out, Stream, dial_rust, say, try_say};
 use crate::channel::Channel;
 use crate::pq_flag::quote;
 
-/// What `pipe` and `forward` say when no opener is given (tests of the seam).
 pub(super) const NO_OPENER: &str =
     "opening a session to a member is not supported by goat2-pen-rust yet";
 const ORPHANED: &str =
@@ -55,7 +39,6 @@ const ERR_WATCH_DROPPED: &str = "the pen daemon hung up before it could watch fo
 #[cfg(unix)]
 const READER_CHECK_EVERY: Duration = Duration::from_millis(250);
 
-/// What dialing a member needs, read from the home (`peer`).
 pub(super) struct Peer {
     pub id: Arc<PenIdentity>,
     pub channel: Channel,
@@ -100,8 +83,7 @@ pub(super) fn home_standby(home: &Home) -> StandbyPolicy {
     })
 }
 
-/// The one place lane P2-D's outgoing sessions are wired in: the PQ policy is the process's (`GOAT2_PEN_PQ`, then
-/// `--require-pq`, `main.go:67-70`).
+/// Use the process PQ policy, including the global `--require-pq` override.
 pub(super) fn session_opener(peer: &Peer, require_pq: bool) -> Option<Arc<dyn SessionOpener>> {
     let env = std::env::var_os(goat2_pen_proto::pq::env_name(tag(peer.channel)))
         .map(|v| v.to_string_lossy().into_owned());
@@ -127,8 +109,7 @@ fn ambiguous(arg: &str, ms: &[&Member]) -> String {
     )
 }
 
-/// `Resolve`: one member by name, nodeId or a unique nodeId prefix of at least 4 characters; a leading ssh alias
-/// prefix (`goat2-pen-`) is ignored.
+/// Resolve a name, ID or unique prefix of at least four characters, trying the SSH alias first.
 pub(super) fn resolve(members: &[Member], arg: &str, ch: Channel) -> Result<Member, String> {
     let alias = format!("{}-", ch.text_name());
     let q = arg
@@ -186,7 +167,6 @@ pub(super) fn resolve_exact(members: &[Member], node: &str, noise: &str) -> Resu
     }
 }
 
-/// `revokedWho`.
 pub(super) fn revoked_who(m: &Member, me: bool) -> String {
     if me {
         "this node left the mesh or was revoked".into()
@@ -267,9 +247,8 @@ fn revoked_in(ids: &[String], watched: &[&str]) -> Option<String> {
         .cloned()
 }
 
-/// `watchRevoked`: follows the daemon's view and sends the first of `m` and this node to be revoked. With no daemon
-/// it serves unwatched, unless this node has left since the peer was read; a revoke already in the view comes with
-/// the watch's first line and opens nothing.
+/// Abort if the initial view shows either peer revoked, then watch both peers.
+/// Without a daemon, proceed unwatched only if the local identity still matches.
 pub(super) fn watch_revoked(home: &Home, me: &str, m: &Member) -> Result<Watch, String> {
     let (tx, rx) = mpsc::unbounded_channel();
     let Some(mut c) = dial_rust(home)? else {
@@ -314,8 +293,7 @@ pub(super) fn watch_revoked(home: &Home, me: &str, m: &Member) -> Result<Watch, 
     })
 }
 
-/// The flags before the node (Go's `fs.Parse` stops at the first positional): ssh puts the host name into what
-/// follows, and a name that arrives as several arguments must not be read as flags.
+/// Stop parsing flags at the host so split SSH host arguments cannot become options.
 pub(super) fn split_flags(args: &[String]) -> (&[String], &[String]) {
     let mut i = 0;
     while let Some(a) = args.get(i) {
@@ -336,8 +314,6 @@ pub(super) fn split_flags(args: &[String]) -> (&[String], &[String]) {
     (&args[..i], &args[i..])
 }
 
-/// `RunPipe` with its home, opener, streams and stop given. `stop` resolves on a stop signal or once nothing reads
-/// the output (`orphaned` then says which).
 #[allow(clippy::too_many_arguments)] // reason: Go's RunPipe arguments plus the injected home, opener and stop
 pub(super) async fn pipe_cmd<R, W>(
     args: &[String],
@@ -477,7 +453,6 @@ where
     }
 }
 
-/// `parsePort`.
 pub(super) fn parse_port(s: &str) -> Result<u16, String> {
     s.parse::<u16>()
         .ok()
@@ -517,7 +492,6 @@ pub(super) async fn stop_signals() {
     }
 }
 
-/// The first of `futs` to finish.
 #[cfg(unix)]
 async fn futures_select_all<F: Future + Unpin>(futs: impl Iterator<Item = F>) {
     let mut futs: Vec<F> = futs.collect();
@@ -532,8 +506,7 @@ async fn futures_select_all<F: Future + Unpin>(futs: impl Iterator<Item = F>) {
     .await;
 }
 
-/// `watchReader`: resolves once nothing can read stdout any more (the read end of its pipe or its socket's peer
-/// closed: POLLHUP or POLLERR). A file, a terminal or /dev/null never reports it. Not on Windows (`pipe_orphan_other.go`).
+/// POLLHUP or POLLERR signals a lost stdout reader on Unix. Files and terminals stay open.
 async fn reader_gone() {
     #[cfg(unix)]
     loop {
@@ -553,8 +526,7 @@ async fn reader_gone() {
     std::future::pending::<()>().await;
 }
 
-/// Stdout written through its own descriptor (no line buffer, so a small binary answer goes out at once, as Go's
-/// unbuffered `os.Stdout` does) and closed at the member's FIN, as Go closes `os.Stdout`, so the reader sees EOF.
+/// Bypass line buffering for binary replies and close stdout on peer FIN to deliver EOF.
 pub(super) struct ClosingStdout(Option<tokio::fs::File>);
 
 impl ClosingStdout {
@@ -562,7 +534,6 @@ impl ClosingStdout {
         ClosingStdout(Some(tokio::fs::File::from_std(f)))
     }
 
-    /// Takes over this process's stdout.
     fn take() -> Self {
         #[cfg(unix)]
         // SAFETY: the pipe owns descriptor 1 for its whole life and nothing else writes it; the File closes it once.

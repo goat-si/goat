@@ -53,6 +53,9 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
         )
     }
 
+    /** Whether something here asks for the next frame. After [settle] only an animation does. */
+    val isAnimating: Boolean get() = frameClock.hasAwaiters
+
     fun settle() = repeat(8) {
         Snapshot.sendApplyNotifications()
         frameNanos += 16_000_000L
@@ -126,6 +129,9 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
     /** Where a finger hits the control that shows [label], in pixels of the window. */
     fun touchAreaOf(label: String) =
         generateSequence(find(label)!!) { it.parent }.first { it.config.getOrNull(SemanticsActions.OnClick) != null }.touchBoundsInRoot
+
+    /** Of the only progress indicator here. */
+    fun spinnerSize() = nodes().single { it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo) != null }.size
 
     fun count(label: String) = nodes().count { it.shows(label) }
 
@@ -245,8 +251,12 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
     fun isSelected(label: String): Boolean =
         generateSequence(find(label)) { it.parent }.firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.Selected) } == true
 
-    fun click(label: String) {
-        val node = find(label)
+    fun click(label: String) = click(label, find(label))
+
+    /** For a dialog over a screen that shows the same label: its window is the newest. */
+    fun clickNewest(label: String) = click(label, nodes().last { it.shows(label) })
+
+    private fun click(label: String, node: SemanticsNode?) {
         assertNotNull("No node labelled $label in ${texts()}", node)
         val target = generateSequence(node) { it.parent }.firstOrNull { it.config.getOrNull(SemanticsActions.OnClick) != null }
         assertNotNull("$label is not clickable", target)

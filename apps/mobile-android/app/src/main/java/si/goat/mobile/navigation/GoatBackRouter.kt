@@ -11,15 +11,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 
-/**
- * Routes system Back and the predictive back gesture through the stack in a fixed order, whatever order the
- * screens composed in (after recreation a page composes before the host): the topmost entry's own handlers
- * first (a page closing its nested pane, a sheet's content), then the entry itself is popped; with nothing
- * open, Home's handlers (tab search, the shell's Back rules). Home and every entry get their own
- * [OnBackPressedDispatcher], so a BackHandler inside them reaches only this router.
- */
-internal class GoatBackRouter(
-    private val navigator: GoatNavigator,
+/** Each route owns a dispatcher so composition order cannot change which handler wins. */
+internal open class GoatBackRouter(
+    protected val navigator: GoatNavigator,
     private val lifecycle: Lifecycle,
 ) : OnBackPressedCallback(false) {
     private val homeDispatcher = dispatcher(HOME)
@@ -33,7 +27,7 @@ internal class GoatBackRouter(
 
     /** Bumped for each Back that closes the top sheet, so the sheet can animate itself away. */
     var sheetDismissRequests by mutableStateOf(0)
-        private set
+        protected set
 
     /** True when the last pop finished a gesture: the page already moved, so the pop does not animate again. */
     var poppedByGesture by mutableStateOf(false)
@@ -52,9 +46,12 @@ internal class GoatBackRouter(
         }
     }
 
-    /** Recomputed by the host on every stack change and whenever a child's handlers turn on or off. */
+    protected open val railDismissal: (() -> Unit)? get() = null
+    protected open val canReturnHome: Boolean get() = false
+    protected open val tracksProgress: Boolean get() = true
+
     fun refreshEnabled() {
-        isEnabled = navigator.stack.isNotEmpty() || enabledChildren[HOME] == true
+        isEnabled = railDismissal != null || navigator.stack.isNotEmpty() || enabledChildren[HOME] == true || canReturnHome
     }
 
     private fun target(): OnBackPressedDispatcher? {
@@ -63,17 +60,19 @@ internal class GoatBackRouter(
     }
 
     override fun handleOnBackStarted(backEvent: BackEventCompat) {
+        if (railDismissal != null) return
         forwarding = target()
         forwarding?.dispatchOnBackStarted(backEvent)
     }
 
     override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+        if (railDismissal != null) return
         val child = forwarding?.takeIf { it.hasEnabledCallbacks() }
         if (child != null) {
             child.dispatchOnBackProgressed(backEvent)
         } else {
             forwarding = null
-            popProgress = backEvent.progress
+            if (tracksProgress) popProgress = backEvent.progress
         }
     }
 
@@ -84,25 +83,28 @@ internal class GoatBackRouter(
     }
 
     override fun handleOnBackPressed() {
-        val child = forwarding?.takeIf { it.hasEnabledCallbacks() } ?: target()
+        val dismiss = railDismissal
+        val child = if (dismiss != null) null else forwarding?.takeIf { it.hasEnabledCallbacks() } ?: target()
         forwarding = null
         val gestured = popProgress > 0f
         popProgress = 0f
-        if (child != null) {
-            child.onBackPressed()
-            refreshEnabled()
-            return
+        when {
+            dismiss != null -> dismiss()
+            child != null -> child.onBackPressed()
+            else -> handleWorkspaceBack(gestured)
         }
-        val top = navigator.stack.lastOrNull()
-        if (top != null && top.route.presentation is GoatRoutePresentation.FormSheet) {
+        refreshEnabled()
+    }
+
+    protected open fun handleWorkspaceBack(gestured: Boolean) {
+        val top = navigator.stack.lastOrNull() ?: return
+        if (top.route.presentation is GoatRoutePresentation.FormSheet) {
+            // The phone sheet checks its removal guard when it starts dismissing.
             sheetDismissRequests += 1
-        } else if (top != null && !navigator.removalBlocked(top.key)) {
-            // RN beforeRemove runs for every pop (usePairingLifecycleGuards.ts:309-321): a screen that keeps itself
-            // (Cancel pairing?) stays, on cards and full-screen routes as on sheets (pass-13 N14-307).
+        } else if (!navigator.removalBlocked(top.key)) {
             poppedByGesture = gestured
             navigator.goBack()
         }
-        refreshEnabled()
     }
 
     private fun dispatcher(key: Long) = OnBackPressedDispatcher(null) { enabled ->

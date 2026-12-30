@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { installSettingsLayout } from "./test/virtualListLayout.ts";
 // P6-K done-condition 3: Settings > Shortcuts saves to the host's keybindings file when the host keeps it, every
 // window applies the host's keybindings_updated push, an older host keeps rules in this browser profile, and rules
 // saved here before the host kept them move into the host file once.
@@ -44,25 +45,8 @@ beforeEach(() => {
   __resetKeybindingsForTests();
   disposeClientSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });
   setGoat2Location({ pathname: SETTINGS_KEYBINDINGS_PATH, hash: "", search: {}, state: {} });
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
+  installSettingsLayout();
   if (typeof Element.prototype.getAnimations !== "function") Element.prototype.getAnimations = () => [];
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(() => ({
-        matches: false, media: "", onchange: null,
-        addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {},
-        dispatchEvent: () => true,
-      })),
-    });
-  }
 });
 
 afterEach(() => {

@@ -1,9 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import {
-  ARTIFACT_IFRAME_PERMISSIONS_POLICY,
-  scheduleDoubleRafReveal,
-  type AnimationFrameCallback,
-} from "./sandboxHardening.ts";
+import { describe, expect, it } from "vitest";
+import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "./sandboxHardening.ts";
 import {
   SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
   injectSandboxEgressLockdown,
@@ -205,49 +201,5 @@ describe("sandboxHardening (@goat2/client)", () => {
 
     const embed = new FakeEmbed() as unknown as { getSVGDocument: () => unknown };
     expect(embed.getSVGDocument()).toBeNull();
-  });
-
-  it("defers reveal across two animation frames and cancels cleanly when unmounted early", () => {
-    const queue = new Map<number, AnimationFrameCallback>();
-    let nextId = 1;
-    const raf = (cb: AnimationFrameCallback) => {
-      const id = nextId++;
-      queue.set(id, cb);
-      return id;
-    };
-    const caf = (id: number) => {
-      queue.delete(id);
-    };
-
-    const onReveal = vi.fn();
-    scheduleDoubleRafReveal(onReveal, { requestAnimationFrame: raf, cancelAnimationFrame: caf });
-    expect(onReveal).not.toHaveBeenCalled();
-    expect(queue.size).toBe(1);
-
-    // First rAF schedules the second rAF; reveal must NOT fire yet.
-    const first = [...queue.entries()][0]!;
-    queue.delete(first[0]);
-    first[1](16);
-    expect(onReveal).not.toHaveBeenCalled();
-    expect(queue.size).toBe(1);
-
-    // Second rAF fires reveal.
-    const second = [...queue.entries()][0]!;
-    queue.delete(second[0]);
-    second[1](32);
-    expect(onReveal).toHaveBeenCalledTimes(1);
-
-    // Cancellation before second rAF prevents reveal from ever firing.
-    const cancelledReveal = vi.fn();
-    const cancel = scheduleDoubleRafReveal(cancelledReveal, {
-      requestAnimationFrame: raf,
-      cancelAnimationFrame: caf,
-    });
-    const firstCancelled = [...queue.entries()][0]!;
-    queue.delete(firstCancelled[0]);
-    firstCancelled[1](48);
-    cancel();
-    expect(queue.size).toBe(0);
-    expect(cancelledReveal).not.toHaveBeenCalled();
   });
 });

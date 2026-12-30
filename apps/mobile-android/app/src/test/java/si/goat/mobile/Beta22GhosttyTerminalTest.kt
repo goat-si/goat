@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.rootViews
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
@@ -770,10 +771,7 @@ class Beta22GhosttyTerminalTest {
     /** Menus and sheets draw in windows of their own. */
     private fun popupNodes(): List<SemanticsNode> = nodesIn(windowRoots().flatMap(::viewsUnder))
 
-    private fun windowRoots(): List<View> {
-        val global = ReflectionHelpers.callStaticMethod<Any>(Class.forName("android.view.WindowManagerGlobal"), "getInstance")
-        return ReflectionHelpers.getField<List<View>>(global, "mViews").toList()
-    }
+    private fun windowRoots(): List<View> = rootViews()
 
     private fun SemanticsNode.label(): String {
         fun own(node: SemanticsNode): List<String> = node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +

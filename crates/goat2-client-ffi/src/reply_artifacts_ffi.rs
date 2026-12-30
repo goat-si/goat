@@ -92,30 +92,3 @@ pub fn place_reply_artifacts(entries: Vec<FfiReplyArtifactEntry>) -> Vec<FfiRepl
     }))
     .unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_saved_artifact_stands_under_the_reply() {
-        let cards = place_reply_artifacts(vec![
-            FfiReplyArtifactEntry::Call {
-                id: "t".into(),
-                run_id: Some("r".into()),
-                tool_name: "goat_artifact_create".into(),
-                input_json: "{}".into(),
-                output_json: r#"{"artifact":{"artifactId":"art_1","version":2,"title":"Plan"}}"#
-                    .into(),
-            },
-            FfiReplyArtifactEntry::Reply {
-                id: "a".into(),
-                run_id: Some("r".into()),
-                markdown: "Done.".into(),
-            },
-        ]);
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].anchor_id, "a");
-        assert_eq!(cards[0].version, Some(2));
-    }
-}

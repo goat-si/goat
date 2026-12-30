@@ -7,12 +7,9 @@ mod admission;
 mod commit;
 mod pr;
 
-/// Run a stacked local Git action (`commit`, `push`, `create_pr`, `commit_push`, `commit_push_pr`),
-/// matching v1 `GitManager.runStackedAction` (`GitManager.ts:2955-3150`).
-///
-/// All pre-mutation preconditions (commit message, feature-branch validity & dirty tree,
-/// selective-staging merge/cherry-pick/revert state, remote existence, `head != base`, and forge
-/// readiness) are validated BEFORE any repository mutation occurs.
+/// Run commit, push and PR steps (v1 `GitManager.ts:2955-3150`). Validate message, branch,
+/// worktree, partial-commit state, remotes, distinct head and base, and forge readiness before
+/// mutating the repository.
 pub async fn run_stacked_action(
     git: &Git,
     pr_driver: &dyn ForgePrDriver,
@@ -166,12 +163,11 @@ pub async fn run_stacked_action_with_text_options(
         repo_root: &repo_root,
     };
 
-    // -------------------- Mutating steps with partial-failure tracking --------------------
     started.ensure();
     let mut steps = StackedSteps::new();
     let mut pushed_head: Option<(String, String)> = None;
 
-    // Step 1: Optional feature branch creation (v1 GitManager.ts:3041-3060).
+    // v1 GitManager.ts:3041-3060.
     if let Some(name) = validated_feature_branch {
         if !branch_phase_announced {
             progress::emit(GitActionProgressEvent::PhaseStarted {
@@ -203,7 +199,7 @@ pub async fn run_stacked_action_with_text_options(
         };
     }
 
-    // Step 2: Commit (v1 GitVcsDriverCore.ts:2361-2430,2518-2553, GitManager.ts:2102-2211).
+    // v1 GitVcsDriverCore.ts:2361-2430,2518-2553 and GitManager.ts:2102-2211.
     if wants_commit && skip_selected_commit {
         steps.commit_step = GitCommitStep {
             status: GitCommitStepStatus::SkippedNoChanges,
@@ -214,12 +210,12 @@ pub async fn run_stacked_action_with_text_options(
         commit::run_commit_step(&ctx, &input, parsed_commit_message, &mut steps).await?;
     }
 
-    // Step 3: Push (v1 GitVcsDriverCore.ts:2568-2710).
+    // v1 GitVcsDriverCore.ts:2568-2710.
     if wants_push {
         pushed_head = run_push_step(&ctx, &input, &mut steps).await?;
     }
 
-    // Step 4: Create or open existing PR (v1 GitManager.ts:2213-2347).
+    // v1 GitManager.ts:2213-2347.
     if wants_pr {
         pr::run_pr_step(
             &ctx,
@@ -274,9 +270,8 @@ async fn run_push_step(
         return Err(steps.fail(err));
     }
 
-    // v1 GitVcsDriverCore.ts:2161-2346 @ 064e2b2814d.
-    // Conservatively mark an attempted push as mutated: it may have reached the remote
-    // or preserved base configuration before an error was returned.
+    // A failed push may still update the remote or save base config. Mark attempts as mutations
+    // (GitVcsDriverCore.ts:2161-2346 @ 064e2b2814d).
     let pinned_destination = if let Some(target) = input.validated_fork_target.as_ref() {
         match validate_fork_destination(git, repo_root, target, &branch, details.has_upstream).await
         {

@@ -3,65 +3,102 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import NodeVm from "node:vm";
-import { captureRedactionPage, type FrameVerification } from "./captureRedactionPage.ts";
+import { captureRedactionPage, type FrameVerification, type FrameDecision } from "./captureRedactionPage.ts";
 
 type FakeAnimation = { playState: string; currentTime: number; pause(): void; play(): void; effect?: { getComputedTiming(): object } };
 type MutationRecordLike = { type: string; attributeName?: string; target: unknown; addedNodes: unknown[] };
 
-const animation = (playState = "running"): FakeAnimation => ({
-  playState,
-  currentTime: 0,
+const animation = (currentTime = 0): FakeAnimation => ({
+  playState: "running", currentTime,
   pause() { this.playState = "paused"; },
   play() { this.playState = "running"; },
 });
 
-/** A page with one password field, manual frames and, when asked for, an iframe the capture shows. */
-const makePage = (options: { iframe?: "shown" | "hidden"; running?: FakeAnimation } = {}) => {
-  const at = { left: 100, top: 40, frameLeft: 300 };
+type PageHelper = {
+  collect(budget: number): unknown;
+  apply(decision: FrameDecision): boolean;
+  showOwner(element: unknown, frameId: string): boolean;
+  verify(): FrameVerification;
+  painted(waitMs: number): Promise<boolean>;
+  cleanup(): boolean;
+};
+
+function makePage(options: {
+  mode?: "motion" | "static" | "raf" | "live";
+  iframe?: "shown" | "hidden";
+  running?: FakeAnimation;
+} = {}) {
+  const mode = options.mode ?? "motion";
+  const at = { left: mode === "motion" ? 100 : 20, top: 40, frameLeft: 300 };
+  const stack: MockElement[] = [];
   const frames: Array<() => void> = [];
-  const windowListeners = new Map<string, () => void>();
-  const animations: FakeAnimation[] = options.running ? [options.running] : [];
+  const animations = options.running ? [options.running] : [];
+  let scroll: (() => void) | undefined;
   let onPaint: (() => void) | undefined;
   let onMutations: ((records: MutationRecordLike[]) => void) | undefined;
+
   class MockElement {
-    tagName = "INPUT";
+    tagName: string;
+    isConnected = true;
+    parentNode: MockElement | null = null;
+    parentElement: MockElement | null = null;
+    style = {};
+    constructor(tag: string) { this.tagName = tag.toUpperCase(); }
+    getAttribute(name: string) { return name === "type" && this.tagName === "INPUT" ? "password" : null; }
+    setAttribute() {}
+    hasAttribute() { return false; }
+    appendChild(child: MockElement) {
+      return Object.assign(child, { parentNode: this, parentElement: this, isConnected: true });
+    }
+    removeChild(child: MockElement) { return Object.assign(child, { parentNode: null, isConnected: false }); }
+    attachShadow() { return new MockElement("shadow"); }
+    hidePopover() {
+      const index = stack.indexOf(this);
+      if (index >= 0) stack.splice(index, 1);
+    }
+    showPopover() {
+      this.hidePopover();
+      stack.push(this);
+    }
+    matches(selector: string) {
+      return selector === ":popover-open" ? stack.includes(this) : selector.includes(this.tagName.toLowerCase());
+    }
+    getBoundingClientRect() {
+      if (this === owner) return { left: at.frameLeft, top: 200, right: at.frameLeft + 200, bottom: 300 };
+      if (mode === "live") return { left: 10, top: 20, right: 130, bottom: 48 };
+      return { left: at.left, top: at.top, right: at.left + 200, bottom: at.top + (mode === "motion" ? 30 : 32) };
+    }
+  }
+  class Input extends MockElement {
     type = "password";
     id = "pw";
     value = "super-secret";
-    isConnected = true;
-    parentNode: unknown = null;
-    parentElement: unknown = null;
-    getAttribute(name: string) { return name === "type" ? "password" : null; }
-    hasAttribute() { return false; }
-    matches(selector: string) { return selector.includes("input"); }
-    getBoundingClientRect() { return { left: at.left, top: at.top, right: at.left + 200, bottom: at.top + 30 }; }
   }
-  const field = new MockElement();
-  class MockFrame extends MockElement {
-    override tagName = "IFRAME";
-    override matches(selector: string) { return selector.includes("iframe"); }
-    override getBoundingClientRect() { return { left: at.frameLeft, top: 200, right: at.frameLeft + 200, bottom: 300 }; }
-  }
-  const owner = new MockFrame();
+  const field = new Input("input");
+  const owner = new MockElement("iframe");
   class MockDocument {
-    documentElement = { tagName: "HTML", isConnected: true, parentNode: null };
+    documentElement = new MockElement("html");
+    createElement(tag: string) { return new MockElement(tag); }
     querySelectorAll(selector: string) {
-      return [...(selector.includes("input") ? [field] : []), ...(options.iframe && selector.includes("iframe") ? [owner] : [])];
+      if (selector === ":modal, :popover-open") return [...stack];
+      const elements = options.iframe ? [field, owner] : [field];
+      return elements.filter(el => el.isConnected && el.matches(selector));
     }
     createTreeWalker() { return { nextNode: () => null }; }
-    getAnimations() { return animations; }
     addEventListener() {}
     removeEventListener() {}
   }
+  const document = new MockDocument();
+  if (mode === "motion" || mode === "raf") Object.assign(document, { getAnimations: () => animations });
   const sandbox: Record<string, unknown> = {
-    document: new MockDocument(),
+    document,
     window: {
       innerWidth: 800, innerHeight: 600, devicePixelRatio: 2,
-      addEventListener: (event: string, listener: () => void) => windowListeners.set(event, listener),
+      addEventListener(event: string, listener: () => void) { if (event === "scroll") scroll = listener; },
       removeEventListener() {},
     },
     Document: MockDocument, ShadowRoot: class {}, DocumentFragment: class {}, Element: MockElement,
-    HTMLInputElement: MockElement, HTMLTextAreaElement: class {}, HTMLSelectElement: class {},
+    HTMLInputElement: Input, HTMLTextAreaElement: class {}, HTMLSelectElement: class {},
     Node: { TEXT_NODE: 3 }, NodeFilter: { SHOW_TEXT: 4 }, TextEncoder,
     MutationObserver: class {
       constructor(callback: (records: MutationRecordLike[]) => void) { onMutations = callback; }
@@ -69,6 +106,15 @@ const makePage = (options: { iframe?: "shown" | "hidden"; running?: FakeAnimatio
       disconnect() {}
       takeRecords() { return []; }
     },
+    getComputedStyle: () => ({
+      overflow: "visible", overflowX: "visible", overflowY: "visible", display: "block", visibility: "visible", opacity: "1",
+    }),
+  };
+  if (mode !== "static") Object.assign(sandbox, {
+    requestAnimationFrame: (callback: () => void) => frames.push(callback),
+    cancelAnimationFrame: () => {},
+  });
+  if (mode === "motion") Object.assign(sandbox, {
     // Reports a newly observed element once, after the frame's scripts and before its paint.
     ResizeObserver: class {
       callback: () => void;
@@ -76,107 +122,156 @@ const makePage = (options: { iframe?: "shown" | "hidden"; running?: FakeAnimatio
       observe() { onPaint = this.callback; }
       disconnect() { onPaint = undefined; }
     },
-    getComputedStyle: () => ({ overflow: "visible", overflowX: "visible", overflowY: "visible", display: "block", visibility: "visible", opacity: "1" }),
-    requestAnimationFrame: (callback: () => void) => frames.push(callback),
-    cancelAnimationFrame: () => {},
     setTimeout: () => 0,
+  });
+  const decision = { show: [], mask: [], maskAllText: false };
+  const install = (key: string) => {
+    const installer: typeof captureRedactionPage = NodeVm.runInNewContext(`(${captureRedactionPage})`, sandbox);
+    assert.equal(installer("data-s", "data-m", key, mode === "live"), true);
+    const helper = sandbox[key] as PageHelper;
+    if (mode !== "live") {
+      helper.collect(mode === "raf" ? 100_000 : mode === "static" ? 65_536 : 64_000);
+      helper.apply(decision);
+      if (options.iframe === "shown") assert.equal(helper.showOwner(owner, "child"), true);
+    }
+    const initial = helper.verify();
+    assert.equal(initial.ok, true);
+    return { helper, initial };
   };
-  sandbox["globalThis"] = sandbox;
-  NodeVm.runInNewContext(`(${captureRedactionPage.toString()})("s", "m", "helper", false)`, sandbox);
-  const helper = sandbox["helper"] as {
-    collect: (budget: number) => unknown;
-    apply: (decision: { show: number[]; mask: number[]; maskAllText: boolean }) => boolean;
-    showOwner: (element: unknown, frameId: string) => boolean;
-    verify: () => FrameVerification;
-    painted: (waitMs: number) => Promise<boolean>;
-    cleanup: () => boolean;
-  };
-  helper.collect(64_000);
-  helper.apply({ show: [], mask: [], maskAllText: false });
-  if (options.iframe === "shown") assert.equal(helper.showOwner(owner, "child"), true);
-  assert.equal(helper.verify().ok, true);
+  const skipPaint = () => frames.splice(0).forEach(callback => callback());
+  const mutate = (record: Partial<MutationRecordLike>) =>
+    onMutations?.([{ type: "attributes", target: field, addedNodes: [], ...record }]);
   return {
-    at, helper, animations, field,
-    /** The next painted frame. scripts: what the page does in it after the helper looked. */
-    frame: (scripts?: () => void) => {
-      frames.splice(0).forEach((callback) => callback());
+    ...install("helper"), install, decision, stack, document, frames, field, at, animations, mutate, skipPaint,
+    scroll: () => scroll?.(),
+    move(to: Partial<typeof at>) {
+      Object.assign(at, to);
+      mutate({ attributeName: "style" });
+    },
+    frame(scripts?: () => void) {
+      skipPaint();
       scripts?.();
       const paint = onPaint;
       onPaint = undefined;
       paint?.();
     },
-    mutate: (record: Partial<MutationRecordLike>) => onMutations?.([{ type: "attributes", target: field, addedNodes: [], ...record }]),
-    skipPaint: () => frames.splice(0).forEach((callback) => callback()),
-    /** A script moves something by writing a style; the observer hears of it before the next paint. */
-    move: (to: Partial<typeof at>) => {
-      Object.assign(at, to);
-      onMutations?.([{ type: "attributes", attributeName: "style", target: field, addedNodes: [] }]);
-    },
-    scroll: () => windowListeners.get("scroll")?.(),
   };
-};
+}
+
+describe("P1-1: CaptureRedaction geometry freeze across delayed capture", () => {
+  it("rejects fail-closed when a password field moves or disappears between pre-capture verify and post-capture verify", () => {
+    const { at, field, helper, initial, decision, scroll } = makePage({ mode: "static" });
+    assert.equal(initial.rects?.length, 1);
+    at.left = 240;
+    assert.equal(helper.verify().ok, false, "moved password field");
+    at.left = 20;
+    helper.apply(decision);
+    assert.equal(helper.verify().ok, true);
+    field.isConnected = false;
+    assert.equal(helper.verify().ok, false, "disappeared password field");
+    field.isConnected = true;
+    helper.apply(decision);
+    assert.equal(helper.verify().ok, true);
+    scroll();
+    assert.equal(helper.verify().ok, false, "scroll shift");
+    helper.cleanup();
+  });
+  it("P1-1 R2: A->B->A CSS animation/transform drift mid-capture (zero DOM mutation) and running Web Animations fail closed", () => {
+    const running = animation(42);
+    const { helper, at, frames, animations, install } = makePage({ mode: "raf", running });
+    assert.equal(running.playState, "paused");
+    at.left = 260;
+    const tick = frames.shift();
+    assert.ok(tick, "capture watch rAF must be armed");
+    tick();
+    at.left = 20;
+    const after = helper.verify();
+    assert.equal(after.ok, false, "the field already returned to its starting position");
+    assert.ok(after.failures > 0);
+    helper.cleanup();
+    assert.equal(running.playState, "running");
+
+    const next = install("second").helper;
+    animations.push({ playState: "running", currentTime: 5, pause() {}, play() {} });
+    assert.equal(next.verify().ok, false, "new animation started during capture");
+    next.cleanup();
+  });
+  it("P1-2 R2: mid-recording modal/popover forces hidePopover+showPopover re-promotion and fails closed if promotion throws", () => {
+    const { helper, stack, document } = makePage({ mode: "live" });
+    assert.equal(stack.length, 1);
+    const overlay = stack[0];
+    assert.ok(overlay);
+    const dialog = document.createElement("dialog");
+    stack.push(dialog);
+    assert.equal(stack.at(-1), dialog);
+    assert.equal(helper.verify().ok, true);
+    assert.equal(stack.at(-1), overlay, "overlay must re-promote above the dialog");
+    overlay.showPopover = () => { throw new Error("popover blocked"); };
+    stack.push(document.createElement("div"));
+    const failed = helper.verify();
+    assert.equal(failed.ok, false);
+    assert.ok(failed.failures > 0);
+    helper.cleanup();
+  });
+});
 
 describe("motion while a screenshot is taken", () => {
-  it("reports the box around every position a small motion went through", () => {
+  type Page = ReturnType<typeof makePage>;
+  type Step = (page: Page) => void;
+  const frame: Step = page => page.frame();
+  const move = (left: number): Step => page => page.move({ left });
+  const shift: Step = page => { page.at.left = 110; };
+  const check = (ok: boolean, ...steps: Step[]) => {
     const page = makePage();
-    for (const left of [110, 130, 120, 100]) {
-      page.move({ left });
-      page.frame();
-    }
-    const after = page.helper.verify();
-    assert.equal(after.ok, true);
-    assert.equal(after.rects?.[0]?.x, 100);
-    const swept = after.sweptRects?.[0];
-    assert.ok(swept && swept.x <= 100 && swept.x + swept.width >= 330, JSON.stringify(swept));
+    for (const step of steps) step(page);
+    const result = page.helper.verify();
+    assert.equal(result.ok, ok);
     page.helper.cleanup();
+    return result;
+  };
+  const covers = (result: FrameVerification, right: number) => {
+    const swept = result.sweptRects?.[0];
+    assert.ok(swept && swept.x <= 100 && swept.x + swept.width >= right, JSON.stringify(swept));
+  };
+  it("reports the box around every position a small motion went through", () => {
+    const after = check(true, ...[110, 130, 120, 100].flatMap(left => [move(left), frame]));
+    assert.equal(after.rects?.[0]?.x, 100);
+    covers(after, 330);
   });
-
   it("covers, or refuses past the cap, a move that was taken back before the next frame was looked at", () => {
-    const small = makePage();
-    small.frame();
-    small.move({ left: 140 });
-    small.move({ left: 100 });
-    small.frame();
-    const after = small.helper.verify();
-    assert.equal(after.ok, true);
-    const swept = after.sweptRects?.[0];
-    assert.ok(swept && swept.x <= 100 && swept.x + swept.width >= 340, JSON.stringify(swept));
-    const large = makePage();
-    large.frame();
-    large.move({ left: 400 });
-    large.move({ left: 100 });
-    large.frame();
-    assert.equal(large.helper.verify().ok, false);
+    covers(check(true, frame, move(140), move(100), frame), 340);
+    check(false, frame, move(400), move(100), frame);
   });
 
+  // The stylesheet shifts the field after the capture helper's frame callback and before paint.
+  const stylesheet = (write: boolean): Step => page => page.frame(() => {
+    page.at.left = 140;
+    if (write) page.move({});
+  });
   it("fails when a stylesheet moved the field for one frame, whatever style write follows", () => {
-    const page = makePage();
-    page.frame();
-    page.frame(() => { page.at.left = 140; });
-    // Taken back between two frames, together with a write to something else.
-    page.move({ left: 100 });
-    page.frame();
-    assert.equal(page.helper.verify().ok, false);
+    check(false, frame, stylesheet(false), move(100), frame);
   });
-
   it("keeps a stylesheet move that a style write followed before the paint", () => {
-    const page = makePage();
-    page.frame(() => { page.at.left = 140; page.move({}); });
-    page.move({ left: 100 });
-    page.frame();
-    const after = page.helper.verify();
-    assert.equal(after.ok, true);
+    const after = check(true, stylesheet(true), move(100), frame);
     assert.ok((after.sweptRects?.[0]?.width ?? 0) >= 240, JSON.stringify(after.sweptRects));
   });
-
   it("fails when a frame could not be looked at before its paint", () => {
-    const page = makePage();
-    page.frame();
-    page.skipPaint();
-    page.frame();
-    assert.equal(page.helper.verify().ok, false);
+    check(false, frame, page => page.skipPaint(), frame);
   });
-
+  it("fails when a box moved past the cap, even if it came back", () => {
+    check(false, move(165), move(100));
+  });
+  it("fails when something moved without a style write: it may have been painted anywhere", () => {
+    check(false, shift);
+    check(false, shift, frame);
+    check(false, page => page.scroll());
+    check(true, frame);
+  });
+  it("fails when content changed, not only its place", () => {
+    for (const record of [{ type: "characterData" }, { attributeName: "hidden" }, { attributeName: "open" }]) {
+      check(false, page => page.mutate({ target: { nodeType: 1, parentNode: null }, ...record }), frame);
+    }
+  });
   it("reports how far an iframe was from where it ended, across a change of direction", () => {
     const page = makePage({ iframe: "shown" });
     for (const frameLeft of [350, 250]) {
@@ -188,12 +283,10 @@ describe("motion while a screenshot is taken", () => {
     assert.equal(after.childFrameRects?.["child"]?.x, 250);
     assert.equal(after.childFrameDrift?.["child"], 100);
   });
-
   it("counts the iframes that stay masked", () => {
     assert.equal(makePage({ iframe: "hidden" }).helper.verify().hiddenOwners, 1);
     assert.equal(makePage({ iframe: "shown" }).helper.verify().hiddenOwners, 0);
   });
-
   it("pauses an animation a style write starts and lets it go on afterwards", () => {
     const page = makePage();
     const started = animation();
@@ -205,9 +298,8 @@ describe("motion while a screenshot is taken", () => {
     page.helper.cleanup();
     assert.equal(started.playState, "running");
   });
-
   it("paints a paused animation a frame away and back, so that the screen shows it where it was paused", async () => {
-    const running = Object.assign(animation(), { currentTime: 40 });
+    const running = animation(40);
     const page = makePage({ running });
     assert.equal(running.playState, "paused");
     let done = false;
@@ -224,64 +316,20 @@ describe("motion while a screenshot is taken", () => {
     await painted;
     assert.equal(page.helper.verify().ok, true);
   });
-
   it("nudges an animation without crossing into another cycle", () => {
-    const nudge = (currentTime: number, timing: object) => {
-      const running = Object.assign(animation(), { currentTime, effect: { getComputedTiming: () => timing } });
-      const page = makePage({ running });
-      void page.helper.painted(500);
-      return running.currentTime - currentTime;
-    };
     const loop = { delay: 0, duration: 200, endTime: Infinity, iterationStart: 0 };
-    assert.equal(nudge(250, loop), 17);
-    assert.equal(nudge(395, loop), -17, "the cycle ends in 5 ms");
-    assert.equal(nudge(0, loop), 17);
-    assert.equal(nudge(190, { ...loop, endTime: 200 }), -17, "the animation ends in 10 ms");
-    assert.equal(nudge(40, { ...loop, delay: 50 }), -17, "it starts in 10 ms");
-    assert.equal(nudge(12, { ...loop, duration: 20 }), -6);
-    assert.equal(nudge(95, { ...loop, iterationStart: 0.5 }), -17, "it began half a cycle in");
-  });
-
-  it("fails when an animation ran before anything looked", () => {
-    const scripted = makePage();
-    scripted.animations.push(animation());
-    scripted.frame();
-    assert.equal(scripted.helper.verify().ok, false, "started without a style write");
-    const underWay = makePage();
-    underWay.animations.push(Object.assign(animation(), { currentTime: 40 }));
-    underWay.move({ top: 50 });
-    assert.equal(underWay.helper.verify().ok, false, "already painted when a style write was heard");
-  });
-
-  it("fails when a box moved past the cap, even if it came back", () => {
-    const page = makePage();
-    page.move({ left: 100 + 65 });
-    page.move({ left: 100 });
-    assert.equal(page.helper.verify().ok, false);
-  });
-
-  it("fails when something moved without a style write: it may have been painted anywhere", () => {
-    const unseen = makePage();
-    unseen.at.left = 110;
-    assert.equal(unseen.helper.verify().ok, false, "no frame since the freeze");
-    const sampled = makePage();
-    sampled.at.left = 110;
-    sampled.frame();
-    assert.equal(sampled.helper.verify().ok, false, "a stylesheet or layout change seen a frame later");
-    const scrolled = makePage();
-    scrolled.scroll();
-    assert.equal(scrolled.helper.verify().ok, false);
-    const quiet = makePage();
-    quiet.frame();
-    assert.equal(quiet.helper.verify().ok, true, "a page where nothing moved");
-  });
-
-  it("fails when content changed, not only its place", () => {
-    for (const record of [{ type: "characterData" }, { attributeName: "hidden" }, { attributeName: "open" }]) {
-      const page = makePage();
-      page.mutate({ target: { nodeType: 1, parentNode: null }, ...record });
-      page.frame();
-      assert.equal(page.helper.verify().ok, false, JSON.stringify(record));
+    for (const [time, override, delta] of [
+      [250, {}, 17], [395, {}, -17], [0, {}, 17], [190, { endTime: 200 }, -17],
+      [40, { delay: 50 }, -17], [12, { duration: 20 }, -6], [95, { iterationStart: 0.5 }, -17],
+    ] as const) {
+      const running = animation(time);
+      running.effect = { getComputedTiming: () => ({ ...loop, ...override }) };
+      void makePage({ running }).helper.painted(500);
+      assert.equal(running.currentTime - time, delta, JSON.stringify({ time, override }));
     }
+  });
+  it("fails when an animation ran before anything looked", () => {
+    check(false, page => page.animations.push(animation()), frame);
+    check(false, page => page.animations.push(animation(40)), page => page.move({ top: 50 }));
   });
 });

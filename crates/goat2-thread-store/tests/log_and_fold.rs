@@ -231,7 +231,8 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
         cleared: vec!["google-drive".into()],
         ..Default::default()
     });
-    store.append(&p, vec![clear]).unwrap();
+    let scrubbed = LogEvent::SecretScrubbed(Default::default());
+    store.append(&p, vec![clear, scrubbed]).unwrap();
     let held = || store.fold(&p).unwrap().unwrap().google_workspace_connectors;
     assert_eq!(held(), Some(vec!["gmail".to_owned()]));
     assert_eq!(
@@ -243,6 +244,7 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
         store.card(&p).unwrap().unwrap().updated_at,
         branched.card.updated_at
     );
+    store.append(&p, vec![renamed("renamed")]).unwrap();
     let text = log_text(dir.path(), "p");
     let mut tags = std::collections::BTreeSet::new();
     for raw in text.lines().skip(1) {
@@ -254,8 +256,6 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
             "re-encode differs"
         );
     }
-    store.append(&p, vec![renamed("renamed")]).unwrap();
-    tags.insert("thread.changed");
     assert_eq!(tags.len(), LogEvent::TYPE_TAGS.len(), "{tags:?}");
 }
 

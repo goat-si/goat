@@ -1,10 +1,5 @@
-//! The skills a session reports as Codex's own ([EngineSession::native_skill_snapshot]): the ones the
-//! provider row shows for its workspace, read the same way.
-//!
-//! The session's own app-server cannot say. GOAT gives it the host's skill folders as extra roots, and
-//! Codex 0.180.0 then lists those skills among its own, with Codex's own folders reordered and without
-//! their scope. So a short-lived app-server without extra roots is asked, only when a message names a
-//! skill (the host decides that).
+//! Query a separate app-server without extra roots when a message names a skill. The session's own
+//! listing mixes host and native roots and loses their scope.
 
 use std::collections::HashSet;
 
@@ -16,7 +11,6 @@ pub(super) struct NativeSkills {
     options: CodexEngineOptions,
     target: Option<ProviderTarget>,
     cwd: String,
-    /// What the session may load (B-14).
     limits: SessionSkills,
 }
 

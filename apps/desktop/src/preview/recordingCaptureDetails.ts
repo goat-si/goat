@@ -1,5 +1,3 @@
-// GOAT v1 apps/desktop/src/preview/recordingCaptureDetails.ts:1-10 @ 916b5ccc1b2, verbatim but for the import (the
-// trigger name lives in previewContracts.ts, v1 @goat/contracts ipc.ts:1255).
 import { DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER } from "./previewContracts.ts";
 
 export const requestRecordingCaptureExpression = (tabId: string): string =>

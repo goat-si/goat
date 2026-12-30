@@ -6,13 +6,9 @@
 // drawer and the right panel does, so nothing is sent again and live output is never split. The check runs only in
 // the page's idle reclaim passes (lib/idleMemoryReclaim.ts): no timer per terminal.
 
-/** How long a terminal stays hidden, with no output or input in its thread, before its scrollback is suspended. */
 export const WEB_TERMINAL_IDLE_SUSPEND_MS = 60_000;
 
-/**
- * True once the viewport has been hidden, and its thread's terminals quiet, for WEB_TERMINAL_IDLE_SUSPEND_MS.
- * `hiddenSince` is null while the viewport is shown; `lastActivityAt` is null when the thread had none recently.
- */
+/** A null hiddenSince means visible. A null lastActivityAt means no recent thread activity. */
 export function terminalScrollbackSuspendDue(now: number, hiddenSince: number | null, lastActivityAt: number | null): boolean {
   if (hiddenSince === null) return false;
   const idleSince = lastActivityAt === null ? hiddenSince : Math.max(hiddenSince, lastActivityAt);

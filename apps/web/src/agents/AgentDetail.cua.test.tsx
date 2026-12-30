@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi, beforeAll } from "vitest";
 import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 import type { AgentCursorSnapshot, MachineRef } from "@goat2/contracts-rs";
@@ -22,17 +22,12 @@ vi.mock("./AgentTranscript", () => ({
   AgentTranscript: () => <div data-testid="agent-transcript" />,
 }));
 
-let root: Root | null = null;
-let container: HTMLDivElement | null = null;
+let cleanup: (() => void) | null = null;
 
 afterEach(() => {
   setV1Navigator(() => {});
-  if (root) {
-    act(() => root?.unmount());
-    root = null;
-  }
-  container?.remove();
-  container = null;
+  cleanup?.();
+  cleanup = null;
   vi.restoreAllMocks();
 });
 
@@ -139,67 +134,73 @@ function buildFakeClient(options: {
   return { client, key, stopComputerUse, resumeComputerUse, command, clearThreadAgentCursor };
 }
 
-describe("AgentDetailDockedComposer Computer Use strip and settings wiring (C-P1-1 / C-P0-1)", () => {
-  it("keeps ThreadComputerUseStrip unmounted during ordinary acting and forwards machine on remote intervention return-to-bot", async () => {
-    const remoteMachine: MachineRef = { nodeId: "peer-mini", name: "Mac Mini" };
-    const card = {
-      id: "child-1",
-      title: "Worker",
-      updatedAt: "2026-12-06T12:00:00Z",
-      archivedAt: null,
-      parent: { threadId: "parent-1" },
-      status: "running",
-      activeRunId: "run-1",
-      machine: remoteMachine,
-    } as unknown as ThreadCard;
-    const viewKey = threadKey("child-1", remoteMachine);
-    const actingCursor: AgentCursorSnapshot = {
-      identity: {
-        environmentId: "peer-mini",
-        runId: "run-1",
-        turnId: "turn-1",
-        targetId: "desktop:Safari",
-        generation: 1,
-        sequence: 1,
-      },
-      phase: "acting",
-      point: { fx: 0.5, fy: 0.5 },
-      label: "Scout",
-    };
+function childAgent(id: string, runId: string, task: string, status: ThreadCard["status"], machine?: MachineRef) {
+  const card = {
+    id,
+    title: "Worker",
+    updatedAt: "2026-12-06T12:00:00Z",
+    archivedAt: null,
+    parent: { threadId: "parent-1" },
+    status,
+    activeRunId: runId,
+    ...(machine ? { machine } : {}),
+  } as unknown as ThreadCard;
+  const agent = {
+    key: `agent-${id}`,
+    runId,
+    itemId: null,
+    origin: "app_owned",
+    canOpenDetail: true,
+    childThreadId: id,
+    viewThreadId: machine ? threadKey(id, machine) : id,
+    parentThreadId: "parent-1",
+    lifecycle: "running",
+    title: "Scout",
+    task,
+    summary: null,
+    model: null,
+    effort: null,
+    createdAt: null,
+    updatedAt: null,
+  } as unknown as AgentEntry;
+  return { card, agent };
+}
 
-    const actingClient = buildFakeClient({ card, cursor: actingCursor });
-    const agent = {
-      key: "agent-child-1",
-      runId: "run-1",
-      itemId: null,
-      origin: "app_owned",
-      canOpenDetail: true,
-      childThreadId: "child-1",
-      viewThreadId: viewKey,
-      parentThreadId: "parent-1",
-      lifecycle: "running",
-      title: "Scout",
-      task: "Check Safari",
-      summary: null,
-      model: null,
-      effort: null,
-      createdAt: null,
-      updatedAt: null,
-    } as unknown as AgentEntry;
+function desktopCursor(
+  environmentId: string,
+  runId: string,
+  targetId: string,
+  point: NonNullable<AgentCursorSnapshot["point"]>,
+): AgentCursorSnapshot {
+  return {
+    identity: { environmentId, runId, turnId: "turn-1", targetId, generation: 1, sequence: 1 },
+    phase: "acting",
+    point,
+    label: "Scout",
+  };
+}
 
-    const loadDetail = vi.fn(async (): Promise<AgentDetailData> => ({
-      kind: "available",
-      activity: null,
-      finalResponse: null,
-    }));
-    const onOpenSettings = vi.fn();
+function yielded(cursor: AgentCursorSnapshot): AgentCursorSnapshot {
+  return { ...cursor, identity: { ...cursor.identity, sequence: 2 }, phase: "yielded" };
+}
 
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    await act(async () => {
-      root?.render(
-        <HostProvider value={{ client: actingClient.client, now: () => new Date(), desktop: false, build: null }}>
+function detailView(settings: { onOpenComputerUseSettings?: () => void } = {}) {
+  const loadDetail = vi.fn(async (): Promise<AgentDetailData> => ({
+    kind: "available",
+    activity: null,
+    finalResponse: null,
+  }));
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  const render = (client: HostClient, agent: AgentEntry) =>
+    act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
           <AgentDetail
             agent={agent}
             visible
@@ -207,42 +208,31 @@ describe("AgentDetailDockedComposer Computer Use strip and settings wiring (C-P1
             onBack={() => {}}
             onOpenThread={() => {}}
             sendMessage={async () => {}}
-            onOpenComputerUseSettings={onOpenSettings}
+            {...settings}
           />
         </HostProvider>,
       );
     });
+  return { container, render };
+}
+
+describe("AgentDetailDockedComposer Computer Use strip and settings wiring (C-P1-1 / C-P0-1)", () => {
+  it("keeps ThreadComputerUseStrip unmounted during ordinary acting and forwards machine on remote intervention return-to-bot", async () => {
+    const remoteMachine: MachineRef = { nodeId: "peer-mini", name: "Mac Mini" };
+    const { card, agent } = childAgent("child-1", "run-1", "Check Safari", "running", remoteMachine);
+    const viewKey = threadKey("child-1", remoteMachine);
+    const actingCursor = desktopCursor("peer-mini", "run-1", "desktop:Safari", { fx: 0.5, fy: 0.5 });
+    const actingClient = buildFakeClient({ card, cursor: actingCursor });
+    const { container, render } = detailView({ onOpenComputerUseSettings: vi.fn() });
+    await render(actingClient.client, agent);
 
     // BD-219: ordinary desktop acting does not mount/flicker the thread CUA strip.
     expect(container.querySelector("[data-cua-thread-strip]")).toBeNull();
     expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).toBeNull();
 
     // Intervention state (yielded cursor + open handoff) mounts the strip and forwards remote machine + scoped viewKey.
-    const yieldedCursor: AgentCursorSnapshot = {
-      ...actingCursor,
-      identity: { ...actingCursor.identity, sequence: 2 },
-      phase: "yielded",
-    };
-    const yieldedClient = buildFakeClient({
-      card,
-      cursor: yieldedCursor,
-      openHandoffRequest: true,
-    });
-    await act(async () => {
-      root?.render(
-        <HostProvider value={{ client: yieldedClient.client, now: () => new Date(), desktop: false, build: null }}>
-          <AgentDetail
-            agent={agent}
-            visible
-            loadDetail={loadDetail}
-            onBack={() => {}}
-            onOpenThread={() => {}}
-            sendMessage={async () => {}}
-            onOpenComputerUseSettings={onOpenSettings}
-          />
-        </HostProvider>,
-      );
-    });
+    const yieldedClient = buildFakeClient({ card, cursor: yielded(actingCursor), openHandoffRequest: true });
+    await render(yieldedClient.client, agent);
 
     expect(container.querySelector('[data-cua-thread-strip="user_controlling"]')).not.toBeNull();
     expect(container.querySelector('[data-cua-status-pill="user_controlling"]')).not.toBeNull();
@@ -270,59 +260,10 @@ describe("AgentDetailDockedComposer Computer Use strip and settings wiring (C-P1
     const navCalls: Array<{ readonly pathname: string; readonly hash: string; readonly search: Readonly<Record<string, unknown>> }> = [];
     setV1Navigator((to) => navCalls.push(to));
 
-    const card = {
-      id: "child-perm",
-      title: "Worker",
-      updatedAt: "2026-12-06T12:00:00Z",
-      archivedAt: null,
-      parent: { threadId: "parent-1" },
-      status: "needs_you",
-      activeRunId: "run-2",
-    } as unknown as ThreadCard;
-
+    const { card, agent } = childAgent("child-perm", "run-2", "Open Notes", "needs_you");
     const { client } = buildFakeClient({ card, openPermissionRequest: true });
-    const agent = {
-      key: "agent-child-perm",
-      runId: "run-2",
-      itemId: null,
-      origin: "app_owned",
-      canOpenDetail: true,
-      childThreadId: "child-perm",
-      viewThreadId: "child-perm",
-      parentThreadId: "parent-1",
-      lifecycle: "running",
-      title: "Scout",
-      task: "Open Notes",
-      summary: null,
-      model: null,
-      effort: null,
-      createdAt: null,
-      updatedAt: null,
-    } as unknown as AgentEntry;
-
-    const loadDetail = vi.fn(async (): Promise<AgentDetailData> => ({
-      kind: "available",
-      activity: null,
-      finalResponse: null,
-    }));
-
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    await act(async () => {
-      root?.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <AgentDetail
-            agent={agent}
-            visible
-            loadDetail={loadDetail}
-            onBack={() => {}}
-            onOpenThread={() => {}}
-            sendMessage={async () => {}}
-          />
-        </HostProvider>,
-      );
-    });
+    const { container, render } = detailView();
+    await render(client, agent);
 
     expect(container.querySelector('[data-cua-status-pill="permission_needed"]')).not.toBeNull();
     const openSettingsBtn = container.querySelector<HTMLButtonElement>('button[data-cua-permission-action="open_settings"]');
@@ -335,79 +276,17 @@ describe("AgentDetailDockedComposer Computer Use strip and settings wiring (C-P1
 
   it("never bleeds local gateway emergencyStopped onto a remote child thread while keeping local stopped strip active (R4B-P1-2)", async () => {
     const remoteMachine: MachineRef = { nodeId: "peer-studio", name: "Mac Studio" };
-    const remoteCard = {
-      id: "child-remote-2",
-      title: "Worker",
-      updatedAt: "2026-12-06T12:00:00Z",
-      archivedAt: null,
-      parent: { threadId: "parent-1" },
-      status: "running",
-      activeRunId: "run-9",
-      machine: remoteMachine,
-    } as unknown as ThreadCard;
-    const viewKey = threadKey("child-remote-2", remoteMachine);
-    const actingCursor: AgentCursorSnapshot = {
-      identity: {
-        environmentId: "peer-studio",
-        runId: "run-9",
-        turnId: "turn-1",
-        targetId: "desktop:Terminal",
-        generation: 1,
-        sequence: 1,
-      },
-      phase: "acting",
-      point: { fx: 0.4, fy: 0.4 },
-      label: "Scout",
-    };
+    const remote = childAgent("child-remote-2", "run-9", "Run script", "running", remoteMachine);
+    const actingCursor = desktopCursor("peer-studio", "run-9", "desktop:Terminal", { fx: 0.4, fy: 0.4 });
 
     // Local gateway is emergency-stopped, but this remote thread must NOT show local stopped state.
     const remoteActing = buildFakeClient({
-      card: remoteCard,
+      card: remote.card,
       cursor: actingCursor,
       emergencyStopped: true,
     });
-    const remoteAgent = {
-      key: "agent-child-remote-2",
-      runId: "run-9",
-      itemId: null,
-      origin: "app_owned",
-      canOpenDetail: true,
-      childThreadId: "child-remote-2",
-      viewThreadId: viewKey,
-      parentThreadId: "parent-1",
-      lifecycle: "running",
-      title: "Scout",
-      task: "Run script",
-      summary: null,
-      model: null,
-      effort: null,
-      createdAt: null,
-      updatedAt: null,
-    } as unknown as AgentEntry;
-
-    const loadDetail = vi.fn(async (): Promise<AgentDetailData> => ({
-      kind: "available",
-      activity: null,
-      finalResponse: null,
-    }));
-
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    await act(async () => {
-      root?.render(
-        <HostProvider value={{ client: remoteActing.client, now: () => new Date(), desktop: false, build: null }}>
-          <AgentDetail
-            agent={remoteAgent}
-            visible
-            loadDetail={loadDetail}
-            onBack={() => {}}
-            onOpenThread={() => {}}
-            sendMessage={async () => {}}
-          />
-        </HostProvider>,
-      );
-    });
+    const { container, render } = detailView();
+    await render(remoteActing.client, remote.agent);
 
     // Local emergency stop did not bleed into the remote strip, and ordinary acting stays unmounted (BD-219).
     expect(container.querySelector('[data-cua-status-pill="stopped"]')).toBeNull();
@@ -415,66 +294,18 @@ describe("AgentDetailDockedComposer Computer Use strip and settings wiring (C-P1
 
     // Even when a remote intervention mounts the strip, local emergencyStopped must NOT override it with "stopped".
     const remoteYielded = buildFakeClient({
-      card: remoteCard,
-      cursor: {
-        ...actingCursor,
-        identity: { ...actingCursor.identity, sequence: 2 },
-        phase: "yielded",
-      },
+      card: remote.card,
+      cursor: yielded(actingCursor),
       emergencyStopped: true,
     });
-    await act(async () => {
-      root?.render(
-        <HostProvider value={{ client: remoteYielded.client, now: () => new Date(), desktop: false, build: null }}>
-          <AgentDetail
-            agent={remoteAgent}
-            visible
-            loadDetail={loadDetail}
-            onBack={() => {}}
-            onOpenThread={() => {}}
-            sendMessage={async () => {}}
-          />
-        </HostProvider>,
-      );
-    });
+    await render(remoteYielded.client, remote.agent);
     expect(container.querySelector('[data-cua-status-pill="stopped"]')).toBeNull();
     expect(container.querySelector('[data-cua-status-pill="user_controlling"]')).not.toBeNull();
 
     // By contrast, a local child thread inherits local gateway emergencyStopped and resumes locally.
-    const localCard = {
-      id: "child-local-2",
-      title: "Worker",
-      updatedAt: "2026-12-06T12:00:00Z",
-      archivedAt: null,
-      parent: { threadId: "parent-1" },
-      status: "running",
-      activeRunId: "run-10",
-    } as unknown as ThreadCard;
-    const localStopped = buildFakeClient({
-      card: localCard,
-      emergencyStopped: true,
-    });
-    const localAgent = {
-      ...remoteAgent,
-      key: "agent-child-local-2",
-      runId: "run-10",
-      childThreadId: "child-local-2",
-      viewThreadId: "child-local-2",
-    } as unknown as AgentEntry;
-    await act(async () => {
-      root?.render(
-        <HostProvider value={{ client: localStopped.client, now: () => new Date(), desktop: false, build: null }}>
-          <AgentDetail
-            agent={localAgent}
-            visible
-            loadDetail={loadDetail}
-            onBack={() => {}}
-            onOpenThread={() => {}}
-            sendMessage={async () => {}}
-          />
-        </HostProvider>,
-      );
-    });
+    const local = childAgent("child-local-2", "run-10", "Run script", "running");
+    const localStopped = buildFakeClient({ card: local.card, emergencyStopped: true });
+    await render(localStopped.client, local.agent);
     expect(container.querySelector('[data-cua-thread-strip="stopped"]')).not.toBeNull();
     expect(container.querySelector('[data-cua-status-pill="stopped"]')).not.toBeNull();
     const resumeBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-resume=""]');

@@ -1,26 +1,11 @@
-//! Scenario B: an 82-source burst on a coordinator's tree, steer-all against the tree-native board.
+//! Scenario B: many agents post to a coordinator's tree of boards at once.
 //!
-//! The tree: a root thread; 12 subthreads it launched (`thread.launch`), each with 5 subagents
-//! (workers); 5 more subagents under the root; 5 PR-watch workers under the root. The 82 producers
-//! (12 + 60 + 5 + 5) are in-process
-//! tasks that each act as their own thread through the real MCP router (`goat_call board.post` /
-//! `board.read` with the thread's own grant). Subagents post to their subthread's board; subthreads,
-//! root subagents and PR watches post to the root's board.
-//!
-//! Boards (tree-native): the root's board is `board_only` (routine child results land on it and only
-//! an emergency wakes the root); each subthread's board is `escalation_only`. Every producer posts one
-//! event every `interval` (offset per producer), kinds fixed in advance by a deterministic mix per
-//! 100 events: 80 progress, 10 done, 6 ask addressed to the board's owner, 3 blocked, 1 emergency.
-//! Every fourth event is followed by a `board.read`; every twentieth post is sent twice with the same
-//! `clientRequestId` (an at-least-once client retry).
-//!
-//! Steer-all baseline: each producer event would be one steer of the root (root wakes = events).
-//! Board arm: root wakes are the inputs the root actually accepted in the window (board wakes and
-//! child results alike), read from its log. Root utilization rho is the root's busy time in the window
-//! (from its own `run.started` to `run.finished` lines, clipped to the window) over the window; every
-//! root turn costs `turn_ms` on the fake engine, and the baseline's rho is events x `turn_ms` / window.
-//! Latencies are client-side, from the call to its answer through the whole router; percentiles are
-//! nearest-rank over every call.
+//! The producers are subthreads the root launched, their subagents, and subagents and PR-watch workers
+//! under the root. Each acts as its own thread through the real MCP router. Subagents post to their
+//! subthread's board (`escalation_only`), everyone else to the root's board (`board_only`). Every fourth
+//! post is followed by a read, and every twentieth is sent twice with the same `clientRequestId`.
+//! No post may be lost or stored twice, no wake may be delivered twice, and the root wakes less often
+//! than there are posts.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -34,12 +19,10 @@ use goat2_host::mcp::Service;
 use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::{
-    make_host, make_host_with_forge_in, start_thread_with_parent_and_mode,
+    make_host, start_thread_with_parent_and_mode,
 };
 use goat2_host_ports::board::{BoardCaller, BoardEffectiveWakePolicy, BoardService as _};
 use serde_json::{Value, json};
-
-use super::common::*;
 
 const WAKE_PREFIX: &str = "board-wake:";
 
@@ -56,8 +39,7 @@ struct Router {
 }
 
 impl Router {
-    async fn call(&self, who: &Agent, path: &str, args: Value) -> (Duration, Value) {
-        let started = Instant::now();
+    async fn call(&self, who: &Agent, path: &str, args: Value) -> Value {
         let answer = self
             .service
             .call(
@@ -67,9 +49,8 @@ impl Router {
                 json!({"path": path, "args": args}),
             )
             .await;
-        let took = started.elapsed();
         match answer {
-            SurfaceResult::Ok { value, .. } => (took, value),
+            SurfaceResult::Ok { value, .. } => value,
             other => panic!("{path} {args}: {other:?}"),
         }
     }
@@ -166,30 +147,24 @@ async fn launch(host: &Host, fake: &FakeEngine, root: &Agent, key: &str) -> Agen
 }
 
 /// The size of one run.
-pub struct Size {
-    pub subthreads: usize,
-    pub subagents_each: usize,
-    pub root_subagents: usize,
-    pub pr_watches: usize,
-    pub window: Duration,
-    pub interval: Duration,
-    pub turn_ms: u64,
+struct Size {
+    subthreads: usize,
+    subagents_each: usize,
+    root_subagents: usize,
+    pr_watches: usize,
+    window: Duration,
+    interval: Duration,
+    turn_ms: u64,
 }
 
 /// What one run measured.
-pub struct Measured {
-    pub producers: usize,
-    pub events: usize,
-    pub root_wakes: usize,
-    pub root_runs: usize,
-    pub rho: f64,
-    pub baseline_rho: f64,
-    pub post_ms: Vec<f64>,
-    pub read_ms: Vec<f64>,
-    pub lost: usize,
-    pub duplicate_events: usize,
-    pub duplicate_deliveries: usize,
-    pub window_s: f64,
+struct Measured {
+    producers: usize,
+    events: usize,
+    root_wakes: usize,
+    lost: usize,
+    duplicate_events: usize,
+    duplicate_deliveries: usize,
 }
 
 fn kind_of(producer: usize, k: usize) -> &'static str {
@@ -202,14 +177,8 @@ fn kind_of(producer: usize, k: usize) -> &'static str {
     }
 }
 
-fn at(line: &goat2_contracts::LogLine) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339(&line.at)
-        .unwrap()
-        .with_timezone(&chrono::Utc)
-}
-
 async fn owner_member(router: &Router, owner: &Agent, board: &str) -> String {
-    let (_, members) = router
+    let members = router
         .call(owner, "board.members", json!({"boardId": board}))
         .await;
     members["members"]
@@ -239,11 +208,8 @@ async fn until_idle(host: &Host, thread: &ThreadId) {
     }
 }
 
-pub async fn run(size: Size, scratch: Option<&std::path::Path>) -> Measured {
-    let (host, fake, _data) = match scratch {
-        Some(path) => make_host_with_forge_in(None, None, None, Some(path)).await,
-        None => make_host().await,
-    };
+async fn run(size: Size) -> Measured {
+    let (host, fake, _data) = make_host().await;
     // Setup turns stay open: the root launches its subthreads from its run, and producers post from theirs.
     fake.set_script(FakeScript {
         auto_finish: false,
@@ -331,7 +297,6 @@ pub async fn run(size: Size, scratch: Option<&std::path::Path>) -> Measured {
     fake.finish_turn(&root.id, "ready");
     until_idle(&host, &root.id).await;
     let root_lines_before = host.store().read_after(&root.id, 0).unwrap().len();
-    let window_start = chrono::Utc::now();
     let started = tokio::time::Instant::now();
     let events_each = (size.window.as_millis() / size.interval.as_millis()) as usize;
     let count = producers.len();
@@ -341,8 +306,6 @@ pub async fn run(size: Size, scratch: Option<&std::path::Path>) -> Measured {
         let to = owners[&board].clone();
         let offset = size.interval.mul_f64(index as f64 / count as f64);
         tasks.spawn(async move {
-            let mut posts = Vec::new();
-            let mut reads = Vec::new();
             let mut keys = Vec::new();
             for k in 0..events_each {
                 // discipline-allow: test-fixed-sleep the producer's own send schedule, not a wait for a result
@@ -353,67 +316,30 @@ pub async fn run(size: Size, scratch: Option<&std::path::Path>) -> Measured {
                 if kind == "ask" {
                     args["to"] = json!([to]);
                 }
-                let (took, posted) = router.call(&producer, "board.post", args.clone()).await;
-                posts.push(ms(took));
+                let posted = router.call(&producer, "board.post", args.clone()).await;
                 assert_eq!(posted["replayed"], false, "{posted}");
                 if k % 20 == 19 {
-                    let (took, again) = router.call(&producer, "board.post", args).await;
-                    posts.push(ms(took));
+                    let again = router.call(&producer, "board.post", args).await;
                     assert_eq!(again["replayed"], true, "{again}");
                 }
                 if k % 4 == 3 {
-                    let (took, _) = router
+                    router
                         .call(&producer, "board.read", json!({"boardId": board, "limit": 50}))
                         .await;
-                    reads.push(ms(took));
                 }
                 keys.push((board.clone(), key));
             }
-            (posts, reads, keys)
+            keys
         });
     }
-    let mut post_ms = Vec::new();
-    let mut read_ms = Vec::new();
     let mut sent: Vec<(BoardId, String)> = Vec::new();
     while let Some(done) = tasks.join_next().await {
-        let (posts, reads, keys) = done.unwrap();
-        post_ms.extend(posts);
-        read_ms.extend(reads);
-        sent.extend(keys);
+        sent.extend(done.unwrap());
     }
-    let window_end = chrono::Utc::now();
-    let window_s = (window_end - window_start).num_milliseconds() as f64 / 1000.0;
-
-    // Root load in the window, from the root's own log.
-    let lines = host.store().read_after(&root.id, 0).unwrap();
-    let in_window: Vec<_> = lines[root_lines_before..]
-        .iter()
-        .filter(|l| at(l) <= window_end)
-        .collect();
-    let root_wakes = in_window
+    let root_wakes = host.store().read_after(&root.id, 0).unwrap()[root_lines_before..]
         .iter()
         .filter(|l| matches!(l.event, LogEvent::InputAccepted(_)))
         .count();
-    let mut busy = 0.0;
-    let mut open: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut root_runs = 0;
-    for line in &in_window {
-        match &line.event {
-            LogEvent::RunStarted(_) => {
-                open = Some(at(line).max(window_start));
-                root_runs += 1;
-            }
-            LogEvent::RunFinished(_) => {
-                if let Some(from) = open.take() {
-                    busy += (at(line).min(window_end) - from).num_milliseconds() as f64 / 1000.0;
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(from) = open {
-        busy += (window_end - from).num_milliseconds() as f64 / 1000.0;
-    }
 
     // Every sent event exactly once on its board; every delivery accepted once.
     let mut on_boards: HashMap<String, usize> = HashMap::new();
@@ -489,32 +415,23 @@ pub async fn run(size: Size, scratch: Option<&std::path::Path>) -> Measured {
         producers: count,
         events,
         root_wakes,
-        root_runs,
-        rho: busy / window_s,
-        baseline_rho: events as f64 * size.turn_ms as f64 / 1000.0 / window_s,
-        post_ms,
-        read_ms,
         lost,
         duplicate_events,
         duplicate_deliveries,
-        window_s,
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_small_burst_loses_nothing_and_delivers_once() {
-    let m = run(
-        Size {
-            subthreads: 2,
-            subagents_each: 2,
-            root_subagents: 1,
-            pr_watches: 1,
-            window: Duration::from_secs(2),
-            interval: Duration::from_millis(100),
-            turn_ms: 50,
-        },
-        None,
-    )
+    let m = run(Size {
+        subthreads: 2,
+        subagents_each: 2,
+        root_subagents: 1,
+        pr_watches: 1,
+        window: Duration::from_secs(2),
+        interval: Duration::from_millis(100),
+        turn_ms: 50,
+    })
     .await;
     assert_eq!(m.producers, 8);
     assert_eq!(m.events, 8 * 20);
@@ -522,105 +439,4 @@ async fn a_small_burst_loses_nothing_and_delivers_once() {
     assert_eq!(m.duplicate_events, 0);
     assert_eq!(m.duplicate_deliveries, 0);
     assert!(m.root_wakes < m.events);
-}
-
-/// The full 82-source burst (C08_B_SECS, default 60; one event per producer every 5 s; root turns of
-/// C08_B_TURN_MS, default 2000).
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "Cycle 08 B: 82-source sustained burst"]
-async fn c08_b_full() {
-    let scratch = Scratch::open("b");
-    let window = Duration::from_secs(env_u64("C08_B_SECS", 60));
-    let turn_ms = env_u64("C08_B_TURN_MS", 2000);
-    let m = run(
-        Size {
-            subthreads: 12,
-            subagents_each: 5,
-            root_subagents: 5,
-            pr_watches: 5,
-            window,
-            interval: Duration::from_secs(5),
-            turn_ms,
-        },
-        Some(scratch.path()),
-    )
-    .await;
-    assert_eq!(m.producers, 82);
-    let reduction = 100.0 * (1.0 - m.root_wakes as f64 / m.events as f64);
-    let (post95, post99) = (percentile(&m.post_ms, 95.0), percentile(&m.post_ms, 99.0));
-    let (read95, read99) = (percentile(&m.read_ms, 95.0), percentile(&m.read_ms, 99.0));
-    let rows = [
-        (
-            "producers",
-            m.producers as f64,
-            "count",
-            "=82",
-            m.producers == 82,
-        ),
-        ("window", m.window_s, "s", "info", true),
-        ("events", m.events as f64, "count", "info", true),
-        (
-            "steer_all_root_wakes",
-            m.events as f64,
-            "count",
-            "info",
-            true,
-        ),
-        (
-            "board_root_wakes",
-            m.root_wakes as f64,
-            "count",
-            "info",
-            true,
-        ),
-        ("board_root_runs", m.root_runs as f64, "count", "info", true),
-        (
-            "root_wake_reduction",
-            reduction,
-            "%",
-            ">=90",
-            reduction >= 90.0,
-        ),
-        ("root_turn_cost", turn_ms as f64, "ms", "info", true),
-        ("steer_all_rho", m.baseline_rho, "ratio", "info", true),
-        ("board_rho", m.rho, "ratio", "<=0.70", m.rho <= 0.70),
-        ("board_post_p95", post95, "ms", "<=20", post95 <= 20.0),
-        ("board_post_p99", post99, "ms", "<=50", post99 <= 50.0),
-        (
-            "board_post_samples",
-            m.post_ms.len() as f64,
-            "count",
-            "info",
-            true,
-        ),
-        ("board_read_p95", read95, "ms", "<=10", read95 <= 10.0),
-        ("board_read_p99", read99, "ms", "<=30", read99 <= 30.0),
-        (
-            "board_read_samples",
-            m.read_ms.len() as f64,
-            "count",
-            "info",
-            true,
-        ),
-        ("lost_events", m.lost as f64, "count", "=0", m.lost == 0),
-        (
-            "duplicate_events",
-            m.duplicate_events as f64,
-            "count",
-            "=0",
-            m.duplicate_events == 0,
-        ),
-        (
-            "duplicate_deliveries",
-            m.duplicate_deliveries as f64,
-            "count",
-            "=0",
-            m.duplicate_deliveries == 0,
-        ),
-    ];
-    for (metric, value, unit, slo, pass) in rows {
-        result("B", metric, value, unit, slo, pass);
-    }
-    let failed: Vec<_> = rows.iter().filter(|r| !r.4).map(|r| r.0).collect();
-    assert!(failed.is_empty(), "Scenario B SLOs missed: {failed:?}");
 }

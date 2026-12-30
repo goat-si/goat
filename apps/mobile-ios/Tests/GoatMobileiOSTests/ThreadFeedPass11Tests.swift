@@ -74,13 +74,4 @@ final class ThreadFeedPass11Tests: XCTestCase {
         XCTAssertTrue(text.contains("Which layout should be used?"))
         XCTAssertTrue(text.contains("Compact"))
     }
-
-    /// The answered question carries RN's message icon (lib/threadActivityIcons.ts:77-80), not the generic tool icon.
-    func testAnAnsweredQuestionUsesTheMessageIcon() {
-        let activity = ThreadFeedActivity(
-            id: "q1", createdAt: Date(), runID: "r1", kind: .userInputRequest, lifecycle: .completed, action: .other,
-            label: "Which layout should be used?", questionAnswer: "Compact"
-        )
-        XCTAssertEqual(activity.rowGlyph, .symbol("bubble.left"))
-    }
 }

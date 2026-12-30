@@ -15,25 +15,20 @@ fn inputs(t: &T, id: &ThreadId, key_prefix: &str) -> Vec<InputAccepted> {
 }
 
 async fn archive(t: &T, id: &ThreadId, archived: bool) {
-    t.host
-        .command(ClientFrame::ArchiveThread {
-            req_id: format!("r-{id}-{archived}"),
-            client_request_id: format!("arch-{id}-{archived}"),
-            thread_id: id.clone(),
-            archived,
-            machine: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(archive_frame(
+        id.clone(),
+        format!("r-{id}-{archived}"),
+        format!("arch-{id}-{archived}"),
+        archived,
+    ))
+    .await;
 }
 
 async fn start_child(t: &T, parent: &ThreadId) -> ThreadId {
     let me = caller(t, parent).await;
     let input = ThreadStartMcpInput {
-        capabilities: None,
-        task: "child task".into(),
         mode: Some(StartMode::Async),
-        ..thread_start_input("")
+        ..thread_start_input("child task")
     };
     let SurfaceResult::Ok { value, .. } = t.host.mcp().thread_start(&me, input).await else {
         panic!("child not started")
@@ -81,8 +76,7 @@ async fn kept(t: &T, id: &ThreadId, runs: usize) {
 #[tokio::test]
 async fn a_child_report_is_kept_on_an_archived_parent_and_shown_after_unarchive() {
     let t = setup(manual()).await;
-    let parent = start_user_thread(&t, "aw-parent", Some("go")).await;
-    eventually("parent running", || running(&t, &parent)).await;
+    let parent = t.start_running("aw-parent", "go", "parent running").await;
     let child = start_child(&t, &parent).await;
     finish(&t, &parent).await;
     archive(&t, &parent, true).await;
@@ -122,8 +116,7 @@ async fn a_child_report_is_kept_on_an_archived_parent_and_shown_after_unarchive(
 #[tokio::test]
 async fn a_launched_threads_run_end_never_wakes_an_archived_launcher_or_its_own_launcher() {
     let t = setup(manual()).await;
-    let top = start_user_thread(&t, "aw-top", Some("go")).await;
-    eventually("top running", || running(&t, &top)).await;
+    let top = t.start_running("aw-top", "go", "top running").await;
     let coordinator = launch(&t, &top, "aw-coordinator").await;
     finish(&t, &top).await;
     eventually("coordinator running", || running(&t, &coordinator)).await;
@@ -147,8 +140,7 @@ async fn a_launched_threads_run_end_never_wakes_an_archived_launcher_or_its_own_
 #[tokio::test]
 async fn a_host_wake_is_kept_on_an_archived_thread() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "aw-host", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("aw-host", "go", "running").await;
     finish(&t, &id).await;
     archive(&t, &id, true).await;
     t.host
@@ -162,10 +154,8 @@ async fn a_host_wake_is_kept_on_an_archived_thread() {
 #[tokio::test]
 async fn an_agents_queued_followup_does_not_start_after_the_thread_was_archived() {
     let t = setup(manual()).await;
-    let target = start_user_thread(&t, "aw-queued", Some("go")).await;
-    eventually("target running", || running(&t, &target)).await;
-    let sender = start_user_thread(&t, "aw-sender", Some("go")).await;
-    eventually("sender running", || running(&t, &sender)).await;
+    let target = t.start_running("aw-queued", "go", "target running").await;
+    let sender = t.start_running("aw-sender", "go", "sender running").await;
     let me = caller(&t, &sender).await;
     let args = serde_json::from_value(serde_json::json!({
         "threadId": target, "text": "then this", "mode": "followup", "clientRequestId": "aw-then",
@@ -187,8 +177,7 @@ async fn an_agents_queued_followup_does_not_start_after_the_thread_was_archived(
 #[tokio::test]
 async fn a_persons_own_message_still_runs_on_an_archived_thread() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "aw-person", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("aw-person", "go", "running").await;
     finish(&t, &id).await;
     archive(&t, &id, true).await;
     t.host
@@ -206,26 +195,19 @@ async fn a_persons_own_message_still_runs_on_an_archived_thread() {
 #[tokio::test]
 async fn resume_is_refused_while_archived_and_runs_the_kept_report_after() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "aw-res", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("aw-res", "go", "running").await;
     finish(&t, &id).await;
     archive(&t, &id, true).await;
     t.host
         .wake_wait_completion(&id, &id, serde_json::json!({"status": "completed"}))
         .await;
     kept(&t, &id, 1).await;
-    let resume = |key: &str| ClientFrame::ResumeQueue {
-        machine: None,
-        req_id: format!("r-{key}"),
-        client_request_id: key.into(),
-        thread_id: id.clone(),
-        expected_queue_revision: None,
-    };
-    let refused = t.host.command(resume("aw-res-1")).await.unwrap_err();
+    let resume = |key: &str| resume_frame(id.clone(), format!("r-{key}"), key);
+    let refused = t.command_err(resume("aw-res-1")).await;
     assert!(refused.message.contains("archived"), "{refused:?}");
     assert_eq!(count(&t, &id, "run.started"), 1);
     archive(&t, &id, false).await;
-    t.host.command(resume("aw-res-2")).await.unwrap();
+    t.command_ok(resume("aw-res-2")).await;
     eventually("the kept wake runs", || turns(&t, &id).len() == 2).await;
 }
 
@@ -234,8 +216,7 @@ async fn resume_is_refused_while_archived_and_runs_the_kept_report_after() {
 async fn a_restart_never_wakes_an_archived_parent() {
     let dir = tempfile::tempdir().unwrap();
     let t = open_at(dir.path(), None, FakeEngine::new(manual()), 1).await;
-    let parent = start_user_thread(&t, "aw-boot", Some("go")).await;
-    eventually("parent running", || running(&t, &parent)).await;
+    let parent = t.start_running("aw-boot", "go", "parent running").await;
     let child = start_child(&t, &parent).await;
     finish(&t, &parent).await;
     eventually("child running", || running(&t, &child)).await;
@@ -256,8 +237,7 @@ async fn a_restart_never_wakes_an_archived_parent() {
 #[tokio::test]
 async fn an_archived_threads_kept_reports_do_not_hold_back_its_own_result() {
     let t = setup(manual()).await;
-    let top = start_user_thread(&t, "am-top", Some("go")).await;
-    eventually("top running", || running(&t, &top)).await;
+    let top = t.start_running("am-top", "go", "top running").await;
     let middle = launch(&t, &top, "am-middle").await;
     eventually("middle running", || running(&t, &middle)).await;
     let worker = launch(&t, &middle, "am-worker").await;
@@ -278,8 +258,7 @@ async fn an_archived_threads_kept_reports_do_not_hold_back_its_own_result() {
 async fn a_persons_queued_message_can_still_be_started_while_archived() {
     let t = setup(manual()).await;
     for how in ["resume", "now"] {
-        let id = start_user_thread(&t, &format!("aq-{how}"), Some("go")).await;
-        eventually("running", || running(&t, &id)).await;
+        let id = t.start_running(&format!("aq-{how}"), "go", "running").await;
         let mine = send(
             &t,
             &id,
@@ -303,16 +282,8 @@ async fn a_persons_queued_message_can_still_be_started_while_archived() {
             .wake_wait_completion(&id, &id, serde_json::json!({"status": "completed"}))
             .await;
         if how == "resume" {
-            t.host
-                .command(ClientFrame::ResumeQueue {
-                    machine: None,
-                    req_id: "r-aq".into(),
-                    client_request_id: "aq-resume-queue".into(),
-                    thread_id: id.clone(),
-                    expected_queue_revision: None,
-                })
-                .await
-                .unwrap();
+            t.command_ok(resume_frame(id.clone(), "r-aq", "aq-resume-queue"))
+                .await;
         } else {
             let (reply, _answer) = tokio::sync::oneshot::channel();
             let start = goat2_host::core::actor::Msg::StartQueued(mine.clone(), reply);
@@ -329,8 +300,7 @@ async fn a_persons_queued_message_can_still_be_started_while_archived() {
 #[tokio::test]
 async fn a_persons_answer_still_runs_on_an_archived_thread() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "aa-ask", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("aa-ask", "go", "running").await;
     let me = caller(&t, &id).await;
     let ask = serde_json::json!({"kind": "question", "summary": "Which branch?"});
     let asked = t
@@ -346,20 +316,18 @@ async fn a_persons_answer_still_runs_on_an_archived_thread() {
         .await;
     kept(&t, &id, 1).await;
     let open = t.host.store().fold(&id).unwrap().open_requests;
-    t.host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "r-aa".into(),
-            client_request_id: "aa-answer".into(),
-            thread_id: id.clone(),
-            request_id: open[0].request_id.clone(),
-            outcome: RequestOutcome::Answered,
-            text: Some("main".into()),
-            answers: None,
-            option_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(ClientFrame::ResolveRequest {
+        machine: None,
+        req_id: "r-aa".into(),
+        client_request_id: "aa-answer".into(),
+        thread_id: id.clone(),
+        request_id: open[0].request_id.clone(),
+        outcome: RequestOutcome::Answered,
+        text: Some("main".into()),
+        answers: None,
+        option_id: None,
+    })
+    .await;
     eventually("the answer runs", || turns(&t, &id).len() == 2).await;
     let answer = &inputs(&t, &id, "answer:")[0];
     assert_eq!(turns(&t, &id)[1], vec![answer.input_id.to_string()]);
@@ -375,8 +343,7 @@ async fn a_persons_answer_still_runs_on_an_archived_thread() {
 #[tokio::test]
 async fn an_agent_cannot_start_the_queue_of_its_archived_child() {
     let t = setup(manual()).await;
-    let parent = start_user_thread(&t, "ax-parent", Some("go")).await;
-    eventually("parent running", || running(&t, &parent)).await;
+    let parent = t.start_running("ax-parent", "go", "parent running").await;
     let child = start_child(&t, &parent).await;
     eventually("child running", || running(&t, &child)).await;
     let mine = send(&t, &child, "ax-mine", "next", InputMode::Followup).await;

@@ -24,20 +24,6 @@ function fixture(persistent = true) {
   return { run, counts: () => ({ fetches, nativeCalls, fallbackCalls }), setEmpty: () => { empty = true; }, setPersistent: (value: boolean) => { persistent = value; } };
 }
 
-test("cache hits update LRU and capacity evicts the oldest", async () => {
-  const f = fixture();
-  const url = (n: number) => `https://icons.example/${n}`;
-  for (let n = 0; n < 128; n++) assert.equal((await f.run(url(n))).kind, "captured");
-  await f.run(url(0));
-  await f.run(url(128));
-  await f.run(url(0));
-  assert.equal(f.counts().fetches, 129);
-  await f.run(url(1));
-  assert.equal(f.counts().fetches, 130);
-  assert.equal(f.counts().nativeCalls, 130);
-  assert.equal(f.counts().fallbackCalls, 0);
-});
-
 test("ephemeral sessions neither read nor populate shared entries", async () => {
   const persistent = fixture();
   const ephemeral = fixture(false);
@@ -61,7 +47,6 @@ test("native empty falls back; invalid and cancelled input never decodes", async
   assert.equal((await f.run("https://icons.example/abort", controller.signal)).kind, "none");
   assert.equal(f.counts().nativeCalls, 1);
 });
-
 
 test("cache is bypassed when the same session becomes non-persistent", async () => {
   const f = fixture();

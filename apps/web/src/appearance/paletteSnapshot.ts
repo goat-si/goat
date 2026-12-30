@@ -1,5 +1,5 @@
-// What the appearance store holds (../appearanceHostSync.ts), and what it holds before anything is read.
 import type { AppearanceLayoutSlots, AppearanceThemeReview, AppearanceThemeSnapshot, MachineColorRecord } from "@goat2/contracts-rs";
+import { BUILT_IN_THEMES } from "@goat2/client/theme-palettes";
 import { DEFAULT_THEME_PALETTE_ID, type ImportedThemePalette } from "../appearanceThemeImport.ts";
 
 export type HostAppearanceSyncStatus = "local" | "syncing" | "synced" | "unsupported";
@@ -22,6 +22,16 @@ export interface AppearancePaletteSnapshot {
   readonly studioSupported: boolean;
   /** A theme being tried in the Theme Studio. It lives in this window only, so a reload always drops it. */
   readonly preview: ImportedThemePalette | null;
+}
+
+/**
+ * The environment theme when its id reaches it. resolvePaletteColors gives the default, a built-in or a custom theme of
+ * the same id first, so a picker that listed both would offer one id twice.
+ */
+export function reachableEnvironmentTheme({ customThemes, environmentTheme }: Pick<AppearancePaletteSnapshot, "customThemes" | "environmentTheme">): ImportedThemePalette | null {
+  const id = environmentTheme?.id;
+  const taken = id === DEFAULT_THEME_PALETTE_ID || [...BUILT_IN_THEMES, ...customThemes].some((theme) => theme.id === id);
+  return taken ? null : environmentTheme;
 }
 
 export const SERVER_SNAPSHOT: AppearancePaletteSnapshot = {

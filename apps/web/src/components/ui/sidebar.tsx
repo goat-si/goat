@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
@@ -102,22 +103,12 @@ function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undef
     if (openMobile !== state.openMobile) publish({ ...state, openMobile });
   };
   return {
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: subscribeToSet(listeners),
     getSnapshot: () => state,
     setOpen,
     setOpenMobile,
     toggle: () => (isMobileViewport() ? setOpenMobile(!state.openMobile) : setOpen(!state.open)),
-    onCollapse: (listener: () => void) => {
-      collapseListeners.add(listener);
-      return () => {
-        collapseListeners.delete(listener);
-      };
-    },
+    onCollapse: subscribeToSet(collapseListeners),
   };
 }
 

@@ -1,5 +1,3 @@
-// GOAT 2 seam (PERF-P0-05, lane goat2_perf_renderer): one thread sidebar row, v1's SortableThreadRow inside the GOAT 2
-// hover preview, as ThreadSidebarList draws it.
 import { memo, type ComponentProps } from "react";
 import { persistenceEnabled } from "@goat2/client/persistence";
 import { SortableThreadRow } from "../components/sidebar/SidebarThreadRow.tsx";

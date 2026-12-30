@@ -43,7 +43,6 @@ export function v1SheetPortalRoot(): HTMLElement {
  */
 export const V1DialogPortalContainer = createContext<HTMLElement | null>(null);
 
-/** withV1Container for the dialog bridge: the V1DialogPortalContainer scope first, else the v1 root. */
 export function useV1DialogContainer<P extends { container?: unknown }>(props: P): P {
   const scoped = useContext(V1DialogPortalContainer);
   return props.container === undefined && scoped !== null ? { ...props, container: scoped } : withV1Container(props);

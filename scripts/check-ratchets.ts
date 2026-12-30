@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs GOAT 2's static quality ratchets against scripts/ratchets.json.
 //
-//   pnpm check:ratchets                          verify every ratchet is <= ceiling
+//   pnpm check:ratchets                          verify hard ceilings and report repo totals
 //   node scripts/check-ratchets.ts --verbose     include sample locations when passing
 //   node scripts/check-ratchets.ts --lower       lower ceilings where current < max (never raises)
 //   node scripts/check-ratchets.ts --init        snapshot current counts as the initial ceiling
@@ -21,6 +21,7 @@ import {
   type RatchetConfig,
   type RatchetId,
 } from "./lib/ratchets.ts";
+import { checkDownwardOnlyCeilings, loadBaseRatchetConfig } from "./lib/ratchet-test-bloat.ts";
 
 const scriptsDir = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = NodePath.resolve(scriptsDir, "..");
@@ -30,6 +31,7 @@ const args = new Set(process.argv.slice(2));
 const initMode = args.has("--init");
 const lowerMode = args.has("--lower");
 const verboseMode = args.has("--verbose");
+if (initMode && NodeFS.existsSync(configPath)) throw Error("Refusing to overwrite existing ceilings. Use --lower.");
 
 function currentHeadSha(): string {
   return NodeChildProcess.execFileSync("git", ["rev-parse", "--short=11", "HEAD"], {
@@ -112,7 +114,7 @@ const subChecks: readonly SubCheckSpec[] = initMode
       // Rule 3 of the rich-content regex audit: no new super-linear regex in rich-content text code, by file and pattern
       // against scripts/regex-linear-baseline.json (static only; scripts/regex-linear-probe.ts is the manual timing probe).
       {
-        args: ["scripts/check-regex-linear.ts"],
+        args: ["scripts/check-regex-linear.ts", ...(process.env.RATCHET_BASE ? ["--base-ref", process.env.RATCHET_BASE] : [])],
         failureMessage: "check:ratchets: a super-linear regex in rich-content text code (node scripts/check-regex-linear.ts lists it)",
       },
     ];
@@ -152,10 +154,19 @@ if (initMode) {
 }
 
 const config = JSON.parse(NodeFS.readFileSync(configPath, "utf8")) as RatchetConfig;
+const base = loadBaseRatchetConfig(repoRoot);
+const monotonicErrors = checkDownwardOnlyCeilings(base.config, config);
+for (const [id, previous] of Object.entries(base.measured)) {
+  const count = measured[id as RatchetId].reduce((n, finding) => n + (finding.weight ?? 1), 0);
+  if (count > previous) monotonicErrors.push(`${id} grew from ${previous} to ${count} since the base commit`);
+}
+for (const err of monotonicErrors) {
+  console.error(`  [FAIL     ] ${err}`);
+}
 const evaluations = evaluateRatchets(measured, config);
 console.log(formatRatchetReport(evaluations, files.length, { verbose: verboseMode }));
 
-const failed = evaluations.some((item) => item.status === "fail");
+const failed = monotonicErrors.length > 0 || evaluations.some((item) => item.status === "fail");
 if (failed) {
   process.exit(1);
 }
@@ -164,7 +175,7 @@ if (lowerMode) {
   const ratchets = {} as Record<RatchetId, RatchetCeilingEntry>;
   let loweredCount = 0;
   for (const item of evaluations) {
-    const nextMax = Math.min(item.current, item.max);
+    const nextMax = item.status === "lowerable" ? item.current : item.max;
     if (nextMax < item.max) loweredCount++;
     ratchets[item.id] = {
       max: nextMax,
@@ -179,6 +190,6 @@ if (lowerMode) {
   console.log(
     loweredCount > 0
       ? `Lowered ${loweredCount} ratchet ceiling(s) in scripts/ratchets.json.`
-      : "All ratchets are already at their current counts.",
+      : "No ratchet ceilings to lower.",
   );
 }

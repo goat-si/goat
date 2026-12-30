@@ -360,7 +360,8 @@ pub fn dedupe_args(frame: &Command) -> Value {
             | Command::SlackChannel { .. }
             | Command::BotChannel { .. }
             | Command::ProactiveAction { .. }
-    ) {
+    ) || frame.is_vault()
+    {
         return Value::Null;
     }
     let args = args_of(frame);

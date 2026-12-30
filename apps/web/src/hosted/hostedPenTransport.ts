@@ -1,7 +1,5 @@
-// M6-LIVE Noise_IK E2EE HostClient Transport over `@goat2/pen-protocol` (`TunnelClient` + `PenWebSocket`).
-// Bridges authenticated hosted-web sessions (`hostedAuth.ts`) directly into `HostClient` (`HostProvider.tsx`):
-// POST /v2/ws-ticket -> /v2/tunnel/<nodeId> -> Noise_IK (with signed same-account `login.Assertion` for `goat2`)
-// -> PenStream -> HTTP/1.1 WebSocket upgrade `GET /ws` -> JSON `ClientFrame` / `HostFrame`.
+// POST /v2/ws-ticket opens access to /v2/tunnel/<nodeId>. After Noise_IK admission,
+// upgrade GET /ws over a Pen stream to exchange HostClient frames inside the encrypted session.
 import { fromBase64Url } from "@goat2/pen-protocol/client/bytes";
 import { KEY_LENGTH } from "@goat2/pen-protocol/client/crypto";
 import { PenError } from "@goat2/pen-protocol/client/errors";
@@ -76,14 +74,9 @@ function defaultFetch(input: string, init?: RequestInit): Promise<Response> {
   return globalThis.fetch(input, init);
 }
 
-/**
- * Builds the exact Noise_IK message 1 payload JSON for browser admission on service `goat2`.
- * - For `temporary_web_session`, emits `{ v: 1, stream: "service", name: "goat2", tempWebGrant }`
- *   (NEVER sending an owner `assertion`; Pen `session.Respond` requires `v: 1` on Noise msg 1 and
- *   then emits the mutually exclusive `v: 2` `"tempWeb"` identity line to Rust).
- * - For standard account sessions, strictly keeps `assertion` to `{ body, sig }` (no outer `kid`,
- *   matching Go `login.Assertion` strictjson).
- */
+// Noise_IK message 1 requires v1. Pen converts a temporary grant into a v2 tempWeb identity
+// for Rust. Never include the owner assertion alongside it. For account sessions, Go's strict
+// login.Assertion accepts only body and sig, with no outer kid.
 export function buildHostedNoiseSessionPayload(session: HostedAuthSession): Readonly<Record<string, unknown>> {
   if (session.mode === "temporary_web_session" && session.tempWebGrant) {
     return {
@@ -130,7 +123,7 @@ export class HostedPenTransport implements Transport {
   private penWs: PenWebSocketLike | null = null;
   /** HTTP over new streams of the open Noise session (ART-UX: artifact renders and their storage bridge). */
   private http: PenFetch | null = null;
-  /** Dedicated 50 MiB asset HTTP client over new streams so media/PDFs are not truncated at the 8 MiB default cap. */
+  /** Use the asset cap so the default 8 MiB limit doesn't truncate media or PDFs. */
   private assetHttp: PenFetch | null = null;
   private hostFailures = new Map<string, number>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -235,6 +228,11 @@ export class HostedPenTransport implements Transport {
     void this.dialHost(session, targetHost);
   }
 
+  /** The banner's Reconnect: a retry now, unless the connection is healthy. */
+  public reconnectNow(): void {
+    if (this.state !== "open") this.forceReconnect();
+  }
+
   private teardownActiveDial(): void {
     this.dialGen += 1;
     this.http = null;
@@ -335,7 +333,7 @@ export class HostedPenTransport implements Transport {
       this.reconnectTimer = null;
       if (this.closed || this.activeSession !== session || this.activeNodeId !== host.nodeId) return;
       void this.dialHost(session, host);
-    }, delay);
+    }, delay * (0.5 + Math.random() * 0.5));
   }
 
   private async dialHost(session: HostedAuthSession, host: HostedAuthHost): Promise<void> {
@@ -451,9 +449,8 @@ export class HostedPenTransport implements Transport {
     }
   }
 
-  /** ART-UX: an HTTP fetch to this host over the open E2EE session (the Pen service origin http://goat2.pen), or null
-   * while no session is open. Artifact renders, attachment uploads and their storage calls use it: the hosted page
-   * cannot reach the host's loopback HTTP directly, and nothing it sends leaves the tunnel. */
+  // Hosted pages cannot reach loopback directly. Keep renders, uploads and storage calls
+  // inside the open E2EE tunnel at http://goat2.pen.
   public httpFetch(): PenFetch | null {
     return this.state === "open" ? this.http : null;
   }
@@ -463,7 +460,6 @@ export class HostedPenTransport implements Transport {
     return this.state === "open" && this.http !== null ? PEN_SERVICE_HTTP_ORIGIN : null;
   }
 
-  /** Dedicated 50 MiB asset HTTP fetch over the open E2EE session for timeline images, videos, audio, PDFs, and icons. */
   public assetHttpFetch(): PenFetch | null {
     return this.state === "open" ? this.assetHttp : null;
   }

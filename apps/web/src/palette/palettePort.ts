@@ -1,5 +1,6 @@
 // GOAT 2 seam (G20): Host port connecting lifted GOAT 1 CommandPalette (@916b5ccc1b2) to live GOAT 2 host state.
 // Follows the same install/subscribe pattern as providerPort.ts and inbox/source.ts.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import type { DirectoryBrowse, DirectoryBrowseEntry, MachineRef, Project, ThreadCard, ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import type { HostThreadSearcher } from "./search.ts";
@@ -81,12 +82,7 @@ export function palettePortGeneration(): number {
   return portGeneration;
 }
 
-export function subscribePalettePort(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribePalettePort = subscribeToSet(listeners);
 
 export function usePalettePort(): PaletteHostPort | null {
   return useSyncExternalStore(subscribePalettePort, currentPalettePort, () => null);

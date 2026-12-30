@@ -122,7 +122,6 @@ impl Actor {
         });
     }
 
-    /// The decision of the reviews of a completed item.
     pub(in crate::engine) fn take_review(&mut self, item_id: &str) -> Option<AutoReviewDecision> {
         self.owned.as_mut()?.reviews.decisions.remove(item_id)
     }
@@ -247,7 +246,6 @@ impl Actor {
         }
     }
 
-    /// Tells what waited for a turn once one runs.
     pub(in crate::engine) fn tell_waiting_notices(&mut self) {
         if self.session_notices.waiting.is_empty() || self.owned.as_ref().is_none_or(|o| !o.started)
         {

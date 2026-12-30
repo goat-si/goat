@@ -1,7 +1,5 @@
 import { diskPressureAtom, storageUsageAtom, scanStorage, cleanUpStorageItems } from "../diskUsage";
-// Seam for v1 apps/web/src/state/server.ts + packages/client-runtime/src/state/server.ts (goat 916b5ccc1b2): the
-// serverEnvironment members the lifted provider screens use, answered by the GOAT 2 provider port. Each command keeps
-// v1's label, input shape ({environmentId, input}) and result schema; results are decoded with the lifted v1 schemas.
+// Provider screens use the v1 command shapes and decode port replies with the v1 schemas.
 import {
   AcpRegistryAcceptUrlAuthResult,
   type StorageCleanupReport,
@@ -168,13 +166,8 @@ function extraInstanceFields(inst: InstanceConfig | undefined): string {
   return JSON.stringify(extra);
 }
 
-/**
- * v1 server.updateSettings, applied the way v1's server does (apps/server/src/serverSettings.ts:902, 218-231): the
- * patch through the lifted applyServerSettingsPatch, then the provider-instance mutation. The GOAT 2 host stores only
- * provider instances (set_provider_instance: driver, enablement, name, ACP agent), so a change it cannot keep (any
- * other setting, other instance fields, removing an instance) is refused with what was not saved, and nothing is
- * changed; a change it can keep is sent to the host first and shown only when the host took it.
- */
+// Reject unsupported changes before writing. Storage cleanup requires a separate
+// patch, and deleting a provider instance requires an explicit removal. Publish only after host confirmation.
 const updateSettingsCommand: EnvironmentAtomCommand<Target<SettingsUpdateInput>, ServerSettings, Error> = {
   label: "environment-data:server:update-settings",
   permissionAtom: (environmentId) => allowed(environmentId),
@@ -183,7 +176,6 @@ const updateSettingsCommand: EnvironmentAtomCommand<Target<SettingsUpdateInput>,
       return AsyncResult.failure(Cause.fail(new Error("Unknown environment " + environmentId)));
     }
     try {
-      // v1 WorktreeCleanupPreviewPanel.tsx:73-80 sends only this storage patch.
       if (input.patch.storageCleanup !== undefined) {
         if (input.providerInstanceMutation || Object.keys(input.patch).length !== 1) throw new Error("A worktree cleanup update cannot be combined with other settings.");
         await writeStorageCleanupSettings(input.patch.storageCleanup);
@@ -605,14 +597,11 @@ const configValueAtom = (() => {
     environmentId === GOAT2_ENVIRONMENT_ID ? localConfigAtom : EMPTY_CONFIG_ATOM;
 })();
 
-// wp7 (TimelineUserMessageRow): automation prompts look up their scheduled task; GOAT 2 has no scheduled tasks, so the
-// query stays empty (v1 shows the prompt text then).
+// Without a task lookup, automation rows show the original prompt.
 const NO_SCHEDULED_TASKS = Atom.make(AsyncResult.initial<{ readonly tasks: ReadonlyArray<{ readonly id: string; readonly title: string }> }, never>(false));
 
-// Lane F, gap G6 (decision inbox): durable decisions and targeted approval handoffs come from v1's decision feed, which
-// GOAT 2 does not have yet (lane C's inbox feed, structure/71 I-9). The lifted inbox only reaches these for feed items or
-// a targeted handoff route, neither of which GOAT 2 produces: answering fails with the reason, and a targeted handoff
-// stays v1's initial (not loaded) result.
+// The v1 decision feed is unavailable here. Leave targeted handoffs unloaded
+// and reject attempts to answer decisions without a thread.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const NO_TARGETED_HANDOFF: Atom.Atom<AsyncResult.AsyncResult<{ readonly item: any }, never>> = Atom.make(AsyncResult.initial());
 const noDecisionFeed = new Error("Decisions without a thread are not in GOAT 2 yet.");

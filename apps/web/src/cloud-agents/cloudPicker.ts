@@ -15,7 +15,6 @@ const PREFIX = "cloud:";
 const entryId = (target: CloudTarget): string => PREFIX + target.providerId + ":" + target.providerInstanceId;
 
 export interface PickerWords {
-  /** "Devin's default model" */
   readonly defaultModel: (provider: string) => string;
   readonly defaultEffort: string;
   /** "Devin Cloud", the head of the provider's list. */
@@ -53,7 +52,6 @@ export function pickerEntries(accounts: ReadonlyArray<MachineAccounts>, target: 
   });
 }
 
-/** What the picker shows as chosen. */
 export function pickerSelection(target: CloudTarget, choices: CloudChoices): Selection {
   return {
     instanceId: entryId(target), model: choices.model ?? PROVIDERS_CHOICE,
@@ -61,7 +59,6 @@ export function pickerSelection(target: CloudTarget, choices: CloudChoices): Sel
   };
 }
 
-/** The account of a pick, or null when it is gone. */
 export const pickedAccount = (accounts: ReadonlyArray<MachineAccounts>, target: CloudTarget, next: Selection): CloudTarget | null =>
   accounts.flatMap(accountRows).find((row) => entryId(row.target) === next.instanceId && (row.target.machine?.nodeId ?? null) === (target.machine?.nodeId ?? null))?.target ?? null;
 

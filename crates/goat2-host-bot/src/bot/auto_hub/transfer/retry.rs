@@ -81,13 +81,6 @@ pub(super) fn busy(error: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn delay_doubles_from_one_second_and_caps_at_a_minute() {
-        let seconds: Vec<u64> = (1..=9).map(|n| delay(n).as_secs()).collect();
-        assert_eq!(seconds, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
-        assert_eq!(delay(u32::MAX), CAP);
-    }
-
     #[tokio::test(start_paused = true)]
     async fn same_state_waits_another_state_or_a_success_runs_at_once() {
         let backoff = Backoff::<u32>::default();

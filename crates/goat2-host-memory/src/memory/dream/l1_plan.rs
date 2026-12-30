@@ -38,10 +38,9 @@ pub(super) struct L1PlanResult {
     pub budget_full: bool,
 }
 
-/// Plans bounded L1 consolidation for `USER.md` or `MEMORY.md`:
-/// preserves pinned items, deduplicates non-History bullets, appends clean `src:user` claims, and
-/// demotes oldest non-pinned bullets (dream-owned first, then non-pinned hand-written bullets if
-/// still over budget) to L2 `## History` down to `target_chars`.
+/// Deduplicate active bullets, add verified `src:user` claims and preserve pins. To meet
+/// `target_chars`, demote oldest unpinned bullets to L2 History, dream-owned before
+/// handwritten.
 pub(super) fn plan_l1_consolidation(
     path: &str,
     heading: &str,
@@ -65,8 +64,7 @@ pub(super) fn plan_l1_consolidation(
         history_flags[idx] = in_history;
     }
 
-    // 1. Scrub tombstoned items and identify exact/ordered-equivalent duplicate bullets outside
-    //    `## History`.
+    // Scrub tombstones and deduplicate only outside History.
     let mut keep = vec![true; raw_items.len()];
     for (idx, item) in raw_items.iter().enumerate() {
         let tombstoned = match item {
@@ -161,9 +159,7 @@ pub(super) fn plan_l1_consolidation(
         .filter_map(|(item, k)| k.then_some(item))
         .collect();
 
-    // Collect existing surviving claims (both active and `## History`, decoded safely) for
-    // duplicate screening of incoming `src:user` claims so stale/already-archived lines are never
-    // re-proposed.
+    // Include archived claims so they cannot be proposed again.
     let mut existing_all_claims: Vec<String> = Vec::new();
     let mut existing_canonical_keys: BTreeSet<String> = BTreeSet::new();
     for item in &items {
@@ -183,7 +179,6 @@ pub(super) fn plan_l1_consolidation(
         }
     }
 
-    // 2. Prepare clean, entity-decoded, deduplicated incoming `src:user` dream bullets.
     let mut incoming_items: Vec<FileItem> = Vec::new();
     for (observed, claim) in new_user_claims {
         let decoded = decode_safe_html_entities(claim.trim());
@@ -250,10 +245,8 @@ pub(super) fn plan_l1_consolidation(
         items.push(FileItem::RawLine(String::new()));
     }
 
-    // 3. Demote oldest unpinned non-`## History` bullets if the existing file already exceeds
-    //    `max_chars` (or byte cap) so L1 fits within its prompt slot budget. Prefer dream-owned
-    //    bullets first (oldest date first), then non-pinned hand-written bullets if still over
-    //    budget — NEVER touching pinned bullets (`<!-- dream:pin -->`, `[pinned]`, etc.).
+    // Enforce byte and character caps on existing content. Demote oldest dream-owned bullets
+    // before handwritten ones, always preserving pins and History.
     let mut demoted_bullets: Vec<ParsedBullet> = Vec::new();
     let current_rendered = render_file_items(&items);
     if current_rendered.chars().count() > max_chars
@@ -307,11 +300,8 @@ pub(super) fn plan_l1_consolidation(
             .collect();
     }
 
-    // 4. Append incoming bullets before any `## History` section while keeping L1 strictly within
-    //    `max_chars` (2,500 chars for `MEMORY.md`, 2,000 for `USER.md`) and `MEMORY_L1_FILE_MAX_BYTES`.
-    //    Track which bullets came from this run so newly added rules are never immediately evicted
-    //    to make room for another bullet in the same batch; older pre-existing dream-owned unpinned
-    //    bullets MAY be demoted to L2 `## History` so newest user rules fit without truncation.
+    // Insert before History within both byte and character limits. Only older unpinned dream
+    // bullets may move to L2 to make room. Never evict another rule from this run.
     let mut pre_existing_dream_keys: BTreeSet<String> = BTreeSet::new();
     {
         let mut hist = false;
@@ -778,10 +768,8 @@ pub(super) async fn stage_l1_and_archive_plans(
         BTreeMap::new()
     };
 
-    // 1. Consolidate MEMORY.md (<= 2,500 chars) and USER.md (<= 2,000 chars), honoring
-    //    `opts.require_l1_approval` consistently for BOTH L1 files (never dropping `USER.md`
-    //    candidates when approval is required; staging them in `pending_l1` instead).
-    //    Order MEMORY.md first so `pending_l1_approval()` keeps MEMORY.md primary when both stage.
+    // Apply the approval requirement to both L1 files. Stage MEMORY.md first so it stays
+    // primary when both need approval.
     let l1_targets = [
         ("MEMORY.md", "# Global Operating Rules", rules_l1_candidates),
         ("USER.md", "# User Profile", user_l1_candidates),
@@ -826,9 +814,7 @@ pub(super) async fn stage_l1_and_archive_plans(
             tombstones,
             pressured.contains(target_path),
         );
-        // If an existing pending approval is already clean and unchanged (same on-disk base,
-        // no new candidates added, no prior candidates pruned, no duplicates or demotions),
-        // preserve it verbatim so neither its `run_id` nor its 7-day expiry `at` clock resets.
+        // Keep unchanged proposals verbatim to preserve the run ID and seven-day expiry.
         let unchanged_existing = existing_pending.filter(|existing| {
             existing.base_sha256 == base_sha256
                 && new_candidates.is_empty()
@@ -912,7 +898,7 @@ pub(super) async fn stage_l1_and_archive_plans(
         }
     }
 
-    // 2. Merge demoted bullets into L2 `## History` archive plans (committed before L1).
+    // Commit L2 History archives before L1.
     for (target, bullets) in demoted_l2_groups {
         if let Some(existing_plan) = plans.iter_mut().find(|p| p.path == target) {
             let (updated, changed) =

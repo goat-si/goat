@@ -1,7 +1,5 @@
-//! [V1Backend]: one ported v1 provider served the way the forge helper served it. Admission and
-//! request shapes follow `helper/scoped.rs` and `helper_pr_reads.rs`; the answer rules follow
-//! `apps/forge-helper/src/server.ts` (frame bounds, credential scan) and the host-side decoders
-//! the helper's answers passed through.
+//! [V1Backend] follows `helper/scoped.rs` and `helper_pr_reads.rs` for admission and requests.
+//! Apply `apps/forge-helper/src/server.ts` limits and credential scans before host decoding.
 
 use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
@@ -43,7 +41,6 @@ pub(crate) struct V1Backend<P> {
     prober: Arc<dyn super::super::v1_wire::statuses::Prober>,
 }
 
-/// The native backend for `provider`.
 pub(crate) fn backend<P: V1Provider>(provider: P, clock: Clock) -> Arc<dyn NativeForgeBackend> {
     Arc::new(V1Backend::new(provider, clock))
 }
@@ -234,8 +231,7 @@ impl<P: V1Provider> V1Backend<P> {
 
 #[async_trait]
 impl<P: V1Provider> NativeForgeBackend for V1Backend<P> {
-    /// The helper's `forgejo_token_account` (`helper/backend.rs:91-138`) without the helper: the
-    /// account a Forgejo/Gitea token belongs to, read with that token alone.
+    /// Identify a Forgejo/Gitea account by token alone (`helper/backend.rs:91-138`).
     async fn token_account(
         &self,
         origin: &str,
@@ -442,16 +438,7 @@ impl<P: V1Provider> ScopedForgeBackend for V1Backend<P> {
             return Err(Box::new(ForgeError::BadRequest));
         }
         let input = write_rules::parse_write_input(identity.provider(), method, input)?;
-        if method.starts_with("issue.")
-            || matches!(
-                method,
-                "pr.assignee_candidates"
-                    | "pr.set_assignees"
-                    | "pr.milestone_candidates"
-                    | "pr.set_milestone"
-                    | "pr.watch_fingerprints"
-            )
-        {
+        if super::super::shared::write_methods::is_github_only_method(method) {
             // server.ts:331-332: GitHub-only methods for any other credential provider.
             return Err(Box::new(ForgeError::Unavailable));
         }
@@ -538,8 +525,7 @@ fn diff_frame_input(
     Ok(input)
 }
 
-/// One admitted PR read (`pr-reads.ts`), bounded like `server.ts` and decoded like
-/// `helper_pr_reads.rs` `decode`.
+/// `pr-reads.ts` read with `server.ts` bounds and `helper_pr_reads.rs` decoding.
 async fn read<P: V1Provider>(
     provider: &P,
     call: &Call,

@@ -39,8 +39,12 @@ fn natural(value: Option<&Value>) -> Option<usize> {
     let n = value?.as_f64()?;
     (n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&n)).then_some(n as usize)
 }
-fn sheet_id(value: Option<&Value>) -> Option<&'static str> {
-    let id = value?.as_str()?;
+/// AppKit gives these ids to its own panels. Another system's app can use the same words.
+fn sheet_id(entry: &Map<String, Value>) -> Option<&'static str> {
+    let id = entry.get("identifier")?.as_str()?;
+    if !string(entry.get("role"))?.starts_with("AX") {
+        return None;
+    }
     SHEET_IDS.iter().copied().find(|s| *s == id)
 }
 
@@ -148,8 +152,7 @@ pub fn normalize_sheet_state(state: &Map<String, Value>, filtered: bool) -> Map<
         .unwrap_or("");
     let structured = items.iter().any(|item| {
         item.as_object().is_some_and(|entry| {
-            natural(entry.get("element_index")).is_some()
-                && sheet_id(entry.get("identifier")).is_some()
+            natural(entry.get("element_index")).is_some() && sheet_id(entry).is_some()
         })
     });
     if !structured
@@ -195,9 +198,7 @@ pub fn normalize_sheet_state(state: &Map<String, Value>, filtered: bool) -> Map<
             } else {
                 None
             };
-            let Some(name) =
-                sheet_id(entry.get("identifier")).or(on_line.as_ref().and_then(|t| t.id))
-            else {
+            let Some(name) = sheet_id(entry).or(on_line.as_ref().and_then(|t| t.id)) else {
                 return item.clone();
             };
             let label = entry.get("label").and_then(Value::as_str).unwrap_or("");
@@ -208,12 +209,11 @@ pub fn normalize_sheet_state(state: &Map<String, Value>, filtered: bool) -> Map<
             changed = true;
             // A structured id renames its sole line even when lines are not trusted for ids, so the
             // shown tree keeps that line's number; a filtered read may hold only a line text wrote.
-            let fallback =
-                if on_line.is_none() && !filtered && sheet_id(entry.get("identifier")).is_some() {
-                    tree_id_of(&lines, candidates, entry)
-                } else {
-                    None
-                };
+            let fallback = if on_line.is_none() && !filtered && sheet_id(entry).is_some() {
+                tree_id_of(&lines, candidates, entry)
+            } else {
+                None
+            };
             // A value the line cannot show whole (one with a newline) leaves the line as written.
             let shape = on_line.or(match fallback {
                 Some(TreeId { shown_len: 0, .. }) if value.is_some() => None,
@@ -256,7 +256,7 @@ pub fn has_sheet(state: &Map<String, Value>) -> bool {
         .any(|item| {
             item.as_object().is_some_and(|entry| {
                 entry.get("role").and_then(Value::as_str) == Some("AXSheet")
-                    || sheet_id(entry.get("identifier")).is_some()
+                    || sheet_id(entry).is_some()
             })
         })
 }

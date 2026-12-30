@@ -4,6 +4,7 @@
 // soon as the pointer or keyboard focus reaches any other sidebar hover target (a control tooltip in the row, another
 // row), a scroller holding the row scrolls, or the window loses focus, so a card never lingers next to a tooltip or a
 // row it no longer fits.
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 
 export interface SidebarHoverPreviewClaim {
@@ -17,10 +18,7 @@ export interface SidebarHoverPreviewClaim {
 let owner: SidebarHoverPreviewClaim | null = null;
 const listeners = new Set<() => void>();
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+const subscribe = subscribeToSet(listeners);
 
 function emit(): void {
   for (const listener of listeners) listener();
@@ -37,7 +35,6 @@ export function isSidebarRowControlTarget(target: EventTarget | null, row: HTMLE
   return trigger !== null && trigger !== row && row.contains(trigger) && !trigger.hasAttribute("data-sidebar-row");
 }
 
-/** True when the pointer over `target` starts another sidebar hover surface than the owner's card. */
 function startsOtherSurface(target: EventTarget | null, claim: SidebarHoverPreviewClaim): boolean {
   if (!(target instanceof Element)) return false;
   if (claim.card()?.contains(target)) return false;
@@ -95,7 +92,6 @@ export function claimSidebarHoverPreview(claim: SidebarHoverPreviewClaim): void 
   emit();
 }
 
-/** Gives up the hover ownership `rowKey` holds, if it still holds it. */
 export function releaseSidebarHoverPreview(rowKey: string): void {
   if (owner?.rowKey !== rowKey) return;
   owner = null;
@@ -103,7 +99,6 @@ export function releaseSidebarHoverPreview(rowKey: string): void {
   emit();
 }
 
-/** True while the row's own space preview card owns its hover (its details tooltip then stays closed). */
 export function useSidebarHoverPreviewOwnsRow(rowKey: string): boolean {
   return useSyncExternalStore(subscribe, () => owner?.rowKey === rowKey, () => false);
 }

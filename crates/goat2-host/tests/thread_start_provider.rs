@@ -4,13 +4,14 @@
 //! the caller's provider and G9c's cross-provider model refusal stays.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_contracts::ModelSelection;
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
+use goat2_contracts::{ClientFrame, ThreadId};
 use goat2_host::api::{
     Caller, McpHost, SurfaceResult, ThreadStartMcpInput, ThreadStartMcpOptions,
     ThreadStartMcpTarget, WsHost, thread_start_input, thread_start_target,
@@ -19,6 +20,10 @@ use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 fn model_json(slug: &str) -> serde_json::Value {
     // Models with a reasoning option: gpt-6.1-terra (reasoningEffort) and gemini-3-pro (thinking,
@@ -158,34 +163,17 @@ async fn codex_parent(
 ) -> (ThreadId, Caller) {
     let id = w
         .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "parent".into(),
-            kind: ThreadKind::User,
-            title: Some("parent".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: Some(vec![goat2_contracts::ProviderOptionSelection {
-                    id: "reasoningEffort".into(),
-                    value: goat2_contracts::ProviderOptionSelectionValue::Text("high".into()),
-                }]),
-            }),
-            runtime_mode,
-            cwd: Some("/tmp".into()),
-            text: Some("hello".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread(
+            "parent",
+            serde_json::json!({"modelSelection": ModelSelection {
+instance_id: "codex".into(),
+model: "gpt-6.1-terra".into(),
+options: Some(vec![goat2_contracts::ProviderOptionSelection {
+id: "reasoningEffort".into(),
+value: goat2_contracts::ProviderOptionSelectionValue::Text("high".into()),
+}]),
+}, "runtimeMode": runtime_mode, "text": "hello"}),
+        ))
         .await
         .unwrap()
         .thread_id
@@ -687,7 +675,6 @@ async fn a_child_runtime_mode_is_inherited_or_lower_never_above() {
 #[tokio::test]
 async fn task_create_reads_target_instance_id_as_the_provider() {
     use goat2_host::api::{LAUNCH_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE};
-    use serde_json::json;
     let w = world().await;
     let (parent, _me) = codex_parent(&w, None).await;
     let token = w
@@ -714,8 +701,10 @@ async fn task_create_reads_target_instance_id_as_the_provider() {
                 .post(&url)
                 .bearer_auth(&token)
                 .header("accept", "application/json, text/event-stream")
-                .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-                    "params":{"name":"goat_call","arguments":{"path":path,"args":args}}}))
+                .json(
+                    &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":"goat_call","arguments":{"path":path,"args":args}}}),
+                )
                 .send()
                 .await
                 .unwrap();
@@ -743,7 +732,7 @@ async fn task_create_reads_target_instance_id_as_the_provider() {
 
     let started = call(
         "task.create",
-        json!({"task": "summarize the log", "clientRequestId": "alias-1", "target": {
+        serde_json::json!({"task": "summarize the log", "clientRequestId": "alias-1", "target": {
             "instanceId": "antigravity", "model": "gemini-3-pro",
             "options": [{ "id": "thinking", "value": "high" }]}}),
     )
@@ -768,36 +757,37 @@ async fn task_create_reads_target_instance_id_as_the_provider() {
         vec![("thinking".to_owned(), "high".to_owned())]
     );
 
-    let conflict = json!({"providerInstanceId": "antigravity", "instanceId": "claudeAgent"});
+    let conflict =
+        serde_json::json!({"providerInstanceId": "antigravity", "instanceId": "claudeAgent"});
     for (path, args, says, shape) in [
         (
             "task.create",
-            json!({"task": "x", "target": conflict}),
+            serde_json::json!({"task": "x", "target": conflict}),
             "name different provider instances",
             TASK_TARGET_EXAMPLE,
         ),
         (
             "thread.start",
-            json!({"task": "x", "target": conflict}),
+            serde_json::json!({"task": "x", "target": conflict}),
             "name different provider instances",
             TASK_TARGET_EXAMPLE,
         ),
         (
             "task.create",
-            json!({"task": "x", "modelSelection": {"instanceId": "antigravity", "model": "m"}}),
+            serde_json::json!({"task": "x", "modelSelection": {"instanceId": "antigravity", "model": "m"}}),
             "task.create has no modelSelection",
             TASK_TARGET_EXAMPLE,
         ),
         (
             "thread.launch",
-            json!({"title": "t", "modelSelection": {"instanceId": "antigravity",
+            serde_json::json!({"title": "t", "modelSelection": {"instanceId": "antigravity",
                 "providerInstanceId": "claudeAgent", "model": "m"}}),
             "name different provider instances",
             LAUNCH_MODEL_EXAMPLE,
         ),
         (
             "thread.launch",
-            json!({"title": "t", "target": {"providerInstanceId": "antigravity"}}),
+            serde_json::json!({"title": "t", "target": {"providerInstanceId": "antigravity"}}),
             "thread.launch has no target",
             LAUNCH_MODEL_EXAMPLE,
         ),

@@ -1,6 +1,7 @@
 //! Standalone ACP stdio bridge for Aside (`aside-acp`).
 
 pub mod catalog;
+mod citations;
 pub mod cli;
 mod cli_discovery;
 mod cli_stderr;
@@ -25,4 +26,5 @@ mod session_options;
 pub mod state;
 mod steer;
 mod turn;
+mod turn_id;
 pub mod usage;

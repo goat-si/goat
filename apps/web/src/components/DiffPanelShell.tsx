@@ -132,7 +132,6 @@ export function DiffPanelShell(props: {
   );
 }
 
-/** The diff before its code is here: the toolbar's row, then the same rows the panel shows while it reads the changes. */
 export function DiffPanelChunkSkeleton(props: { label: string }) {
   return (
     <>

@@ -3,6 +3,7 @@
 // theme or a custom theme the host stores. GOAT 1's strict client sanitizer keeps only colors on the data-slot
 // selectors it lists, scoped under [data-goat-theme-root] (set on <html> so portaled popups match too); anything else
 // refuses the whole stylesheet, the palette colors still apply and ThemeCssRejectionNotice says why.
+import { subscribeToSet } from "./lib/subscribeToSet.ts";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { isThemeCssResourceError } from "@goat2/client/theme-css-errors";
 
@@ -31,7 +32,6 @@ function setRejected(next: ThemeCssRejection): void {
   notify();
 }
 
-/** The refusal the notice shows: none once a person closed it for the stylesheet now requested. */
 export function getThemeCssRejectionNotice(): ThemeCssRejection {
   return dismissed ? false : rejected;
 }
@@ -43,12 +43,7 @@ export function dismissThemeCssRejection(): void {
   notify();
 }
 
-export function subscribeThemeCssRejection(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeThemeCssRejection = subscribeToSet(listeners);
 
 /** GOAT 1 applyThemeCss: clears the previous stylesheet, then installs the sanitized one; throws on refused CSS. */
 export async function applyThemeCss(css: string | undefined): Promise<void> {
@@ -69,10 +64,7 @@ export async function applyThemeCss(css: string | undefined): Promise<void> {
   sheet.replaceSync(scoped);
 }
 
-/**
- * Shows the active palette's CSS (or none). Repeated calls with the same CSS keep the stylesheet in place, so palette
- * re-applies never flash it off; a refusal is recorded for the notice and cleared by the next accepted sync.
- */
+/** Reuse unchanged CSS to avoid a flash and keep refusals visible until the next accepted sync. */
 export function syncThemeCss(css: string | undefined): void {
   if (css === requested) return;
   requested = css;

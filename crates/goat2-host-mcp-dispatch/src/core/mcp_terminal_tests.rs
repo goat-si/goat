@@ -6,19 +6,17 @@ use crate::HostMcp as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{
-    ClientFrame, ModelSelection, RequestOutcome, RuntimeMode, ThreadId, ThreadKind,
-};
+use goat2_contracts::{ClientFrame, RequestOutcome, RuntimeMode};
 use serde_json::{Value, json};
 
 use crate::api::{
-    Caller, McpHost, SurfaceResult, TerminalHandleKeyedArgs, TerminalListArgs, TerminalOpenArgs,
+    McpHost, SurfaceResult, TerminalHandleKeyedArgs, TerminalListArgs, TerminalOpenArgs,
     TerminalReadArgs, TerminalWriteArgs, WsHost,
 };
+use crate::control::tests::{ok_val, resolve_request, start_person_run};
 use crate::core::{Host, HostOptions};
-use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
-use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
+use crate::engine::fake::FakeEngine;
+use crate::mcp::extra_dispatch::test_support::{manual_engine, open_fake_host};
 use crate::terminal::TerminalConfig;
 use crate::terminal::fake_core::FakeCore;
 
@@ -46,121 +44,11 @@ async fn host_with_core(
             path.display().to_string(),
         )
     };
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let factories: std::collections::BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> = [(
-        "codex".to_owned(),
-        Arc::new(codex.clone()) as Arc<dyn crate::engine::EngineFactory>,
-    )]
-    .into();
-    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    let codex = manual_engine();
+    let host = open_fake_host(opts, Arc::new(codex.clone()));
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
     (host, codex, dir)
-}
-
-async fn start_person_run(
-    host: &Host,
-    codex: &FakeEngine,
-    key: &str,
-    mode: RuntimeMode,
-    cwd: &str,
-) -> (ThreadId, Caller) {
-    let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: Some(mode),
-            cwd: Some(cwd.into()),
-            text: Some("hello".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    let start = Instant::now();
-    let token = loop {
-        let token = codex.calls().into_iter().rev().find_map(|c| match c {
-            FakeCall::Start {
-                thread_id,
-                mcp_token,
-                ..
-            } if thread_id == id => Some(mcp_token),
-            _ => None,
-        });
-        if let Some(token) = token {
-            break token;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(30),
-            "engine never started"
-        );
-        // discipline-allow: test-fixed-sleep moved unchanged from goat2-host-core core/mcp_terminal_tests.rs
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    let grant = host.mcp().grant(&token).expect("token valid");
-    let start = Instant::now();
-    let caller = loop {
-        match host.mcp().caller(&grant).await {
-            Ok(caller) => break caller,
-            Err(_) if start.elapsed() < Duration::from_secs(30) => {
-                // discipline-allow: test-fixed-sleep moved unchanged from goat2-host-core core/mcp_terminal_tests.rs
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            Err(err) => panic!("no active run: {err:?}"),
-        }
-    };
-    (id, caller)
-}
-
-async fn resolve_request(
-    host: &Host,
-    thread_id: &ThreadId,
-    request_id: &str,
-    outcome: RequestOutcome,
-) {
-    host.command(ClientFrame::ResolveRequest {
-        machine: None,
-        req_id: "r".into(),
-        client_request_id: format!("resolve-{request_id}"),
-        thread_id: thread_id.clone(),
-        request_id: request_id.into(),
-        outcome,
-        text: None,
-        answers: None,
-        option_id: None,
-    })
-    .await
-    .unwrap();
-}
-
-fn ok_val(result: SurfaceResult) -> Value {
-    match result {
-        SurfaceResult::Ok { value, .. } => value,
-        other => panic!("expected ok: {other:?}"),
-    }
 }
 
 fn err_reason(result: SurfaceResult) -> String {
@@ -300,41 +188,9 @@ async fn terminal_grant_enforcement_and_full_access_gate() {
 
 #[tokio::test]
 async fn terminal_cross_thread_and_person_owned_isolation() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().to_path_buf();
-    let cwd = data.display().to_string();
-
-    // Seed FakeCore before host opens: person drawer terminal on thread A, TUI terminal on thread A,
-    // and foreign-data terminal claiming thread A.
-    let preload_empty = vec![];
-    let core = FakeCore::start(preload_empty).await;
-    let terminal_config = TerminalConfig {
-        data_dir: data.clone(),
-        socket: core.socket.clone(),
-        hc_program: None,
-        history_lines: 5_000,
-        history_bytes: 8 * 1024 * 1024,
-    };
-    let opts = HostOptions {
-        memory_sample: Duration::from_secs(3600),
-        terminal_config: Some(terminal_config),
-        grant_wait: Duration::ZERO,
-        ..HostOptions::new(data.clone(), 1, "ui-token".into(), cwd.clone())
-    };
-    let (store, _) = LaneAStore::open(&data).unwrap();
-    let stall = StallRecorder::open(&data).unwrap();
-    let codex = FakeEngine::new(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    });
-    let factories: std::collections::BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> = [(
-        "codex".to_owned(),
-        Arc::new(codex.clone()) as Arc<dyn crate::engine::EngineFactory>,
-    )]
-    .into();
-    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let core = FakeCore::start(vec![]).await;
+    let (host, codex, dir) = host_with_core(&core, Duration::ZERO).await;
+    let cwd = dir.path().display().to_string();
 
     // Both threads run in full-access, so terminal:operate needs no dock approval.
     let (id_a, caller_a) =

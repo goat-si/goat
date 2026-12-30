@@ -21,11 +21,7 @@ use crate::v2::timing::{Signal, delay};
 async fn a_still_running_native_child_prevents_a_successful_parent_terminal() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     fake.emit(
         "session.created",
         json!({"sessionID": "child", "parentID": me()}),
@@ -68,15 +64,10 @@ async fn resume_refuses_a_session_with_unowned_active_work() {
     assert_eq!(fake.count("session.prompt"), 0);
 }
 
-#[tokio::test]
-async fn resume_waits_for_a_stale_form_cancellation_terminal_before_a_new_turn() {
-    let fake = Fake::new().await;
-    fake.with(|st| {
-        st.forms.insert("session-v2".into(), vec![json!({"id": "old-form", "sessionID": "session-v2", "title": "Q", "fields": [{"key": "answer", "type": "string"}]})]);
-    });
+async fn check_resume_after_terminal(fake: &Fake, method: &str) {
     let sink = RecordingSink::new();
     let session = fake.start(resumed(), sink.clone(), delay()).await.unwrap();
-    assert_eq!(fake.count("session.form.cancel"), 1);
+    assert_eq!(fake.count(method), 1);
     tick().await;
     assert_eq!(
         status(&session.start_turn(input("i", "hello"), settings()).await),
@@ -93,6 +84,15 @@ async fn resume_waits_for_a_stale_form_cancellation_terminal_before_a_new_turn()
     );
     assert!(sink.finished().is_empty());
     session.shutdown().await;
+}
+
+#[tokio::test]
+async fn resume_waits_for_a_stale_form_cancellation_terminal_before_a_new_turn() {
+    let fake = Fake::new().await;
+    fake.with(|st| {
+        st.forms.insert("session-v2".into(), vec![json!({"id": "old-form", "sessionID": "session-v2", "title": "Q", "fields": [{"key": "answer", "type": "string"}]})]);
+    });
+    check_resume_after_terminal(&fake, "session.form.cancel").await;
 }
 
 #[tokio::test]
@@ -127,25 +127,7 @@ async fn a_stale_form_without_a_native_terminal_fails_visibly_after_a_bounded_wa
 async fn resume_waits_for_a_stale_permission_rejection_terminal_before_a_new_turn() {
     let fake = Fake::new().await;
     fake.with(|st| st.requests = vec![json!({"id": "old-permission", "sessionID": "session-v2", "action": "shell", "resources": ["*"]})]);
-    let sink = RecordingSink::new();
-    let session = fake.start(resumed(), sink.clone(), delay()).await.unwrap();
-    assert_eq!(fake.count("permission.reply"), 1);
-    tick().await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hello"), settings()).await),
-        "declined"
-    );
-    fake.emit(
-        "session.execution.interrupted",
-        json!({"sessionID": me(), "reason": "user"}),
-    );
-    tick().await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hello"), settings()).await),
-        "accepted"
-    );
-    assert!(sink.finished().is_empty());
-    session.shutdown().await;
+    check_resume_after_terminal(&fake, "permission.reply").await;
 }
 
 #[tokio::test]
@@ -179,11 +161,7 @@ async fn a_child_that_starts_after_interrupt_confirmation_prevents_a_false_inter
 async fn an_external_native_prompt_queued_during_an_owned_turn_fails_visibly() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     fake.emit("session.inbox.enqueued", json!({"sessionID": me(), "inboxID": "foreign", "item": {"type": "user", "payload": {"text": "external"}, "delivery": "queue"}}));
     assert!(sink.wait_until(|s| !s.failures().is_empty()).await);
     assert_eq!(
@@ -246,11 +224,7 @@ async fn conflicting_streamed_terminal_text_fails_and_closes_the_owning_session(
     for kind in ["text", "reasoning"] {
         let fake = Fake::new().await;
         let (sink, session) = open(&fake).await;
-        assert_eq!(
-            status(&session.start_turn(input("i", "hold"), settings()).await),
-            "accepted"
-        );
-        tick().await;
+        start_held_turn(&session).await;
         fake.emit(
             &format!("session.{kind}.delta"),
             json!({"sessionID": me(), "assistantMessageID": "m", "ordinal": 0, "delta": "A"}),
@@ -371,11 +345,7 @@ async fn clear_provider_failures_are_classified_without_raw_provider_text() {
     for (name, error, class, pattern, auth) in cases {
         let fake = Fake::new().await;
         let (sink, session) = open(&fake).await;
-        assert_eq!(
-            status(&session.start_turn(input("i", "hold"), settings()).await),
-            "accepted"
-        );
-        tick().await;
+        start_held_turn(&session).await;
         fake.emit("session.execution.started", json!({"sessionID": me()}));
         fake.emit(
             "session.execution.failed",

@@ -1,12 +1,38 @@
 package si.goat.mobile.features.threads.composer
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.MoveToInbox
+import androidx.compose.material.icons.rounded.SubdirectoryArrowLeft
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.vector.ImageVector
 import si.goat.mobile.designsystem.components.GoatComposerSendChoice
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.features.threads.detail.ComposerCopy
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.detail.ComposerSendPresentation
+
+/** Resolves send button icon + TalkBack label for active-run Steer vs Queue parity with iOS `ComposerSendPresentation`. */
+internal fun resolveComposerSendVisual(
+    presentation: ComposerSendPresentation?,
+    isOffline: Boolean,
+    sendBlockedReason: String?,
+    isKorean: Boolean = ComposerCopy.isKorean(),
+): Pair<ImageVector, String> {
+    if (isOffline) {
+        return Icons.Rounded.MoveToInbox to (sendBlockedReason ?: ComposerCopy.queueMessageA11y(isKorean))
+    }
+    return when (presentation?.action) {
+        ComposerDispatchMode.STEER ->
+            Icons.Rounded.SubdirectoryArrowLeft to (sendBlockedReason ?: ComposerCopy.steerNowA11y(isKorean))
+        ComposerDispatchMode.QUEUE, ComposerDispatchMode.COLLECT ->
+            Icons.AutoMirrored.Rounded.PlaylistAdd to (sendBlockedReason ?: ComposerCopy.queueMessageA11y(isKorean))
+        else ->
+            Icons.Rounded.ArrowUpward to (sendBlockedReason ?: ComposerCopy.sendMessageA11y(isKorean))
+    }
+}
 
 private object ComposerSendChoiceCopy {
     fun menu(ko: Boolean) = if (ko) "이 메시지를 보낼 방법 선택" else "Choose how to send this message"

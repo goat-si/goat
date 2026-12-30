@@ -25,9 +25,6 @@ enum ConnectionsSheetLayout {
 /// `ConnectionsSheetModel`.
 public struct ConnectionsSheetView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Bindable var model: ConnectionsSheetModel
 
@@ -48,7 +45,7 @@ public struct ConnectionsSheetView: View {
                         Text(message)
                             .font(.subheadline)
                             .foregroundStyle(palette.danger.color)
-                        Button(localized("Try again")) { Task { await model.load() } }
+                        Button(locale.sourceText("Try again")) { Task { await model.load() } }
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
@@ -120,7 +117,7 @@ public struct ConnectionsSheetView: View {
         // the row did not show.
         .task(id: model.records) { await model.refreshRouting() }
         .alert(model.routingSaveAlert?.title ?? "", isPresented: routingAlertPresented) {
-            Button(localized("OK"), role: .cancel) { model.dismissRoutingAlert() }
+            Button(locale.sourceText("OK"), role: .cancel) { model.dismissRoutingAlert() }
         } message: {
             Text(model.routingSaveAlert?.message ?? "")
         }
@@ -130,8 +127,8 @@ public struct ConnectionsSheetView: View {
         } message: { prompt in
             Text(prompt.message)
         }
-        .alert(localized("Couldn't update environment"), isPresented: errorPresented) {
-            Button(localized("OK"), role: .cancel) { model.dismissError() }
+        .alert(locale.sourceText("Couldn't update environment"), isPresented: errorPresented) {
+            Button(locale.sourceText("OK"), role: .cancel) { model.dismissError() }
         } message: {
             Text(model.actionError ?? "")
         }
@@ -154,9 +151,6 @@ public struct ConnectionsSheetView: View {
 /// `LocalEnvironmentList.tsx:27-46`: no environment yet.
 struct ConnectionsEmptyCard: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
 
     var body: some View {
@@ -167,7 +161,7 @@ struct ConnectionsEmptyCard: View {
                 .frame(width: 48, height: 48)
                 .background(palette.sheet.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityHidden(true)
-            Text([localized("No environments connected yet."), localized("Tap + to pair a machine.")].joined(separator: "\n"))
+            Text([locale.sourceText("No environments connected yet."), locale.sourceText("Tap + to pair a machine.")].joined(separator: "\n"))
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -182,9 +176,6 @@ struct ConnectionsEmptyCard: View {
 /// crisp 24pt white card, vertically centered trailing value + chevron, and explanatory footer below.
 struct ConnectionsPullRequestRoutingSection: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     let routing: SettingsPullRequestRoutingPresentation
     let toggle: (String) -> Void
@@ -234,7 +225,7 @@ struct ConnectionsPullRequestRoutingSection: View {
                             }
                             .buttonStyle(GoatPlainChromeButtonStyle())
                             .accessibilityLabel(row.accessibilityLabel)
-                            .accessibilityValue(row.expanded ? localized("\(row.valueLabel), Expanded") : localized("\(row.valueLabel), Collapsed"))
+                            .accessibilityValue(row.expanded ? locale.sourceText("\(row.valueLabel), Expanded") : locale.sourceText("\(row.valueLabel), Collapsed"))
 
                             if row.expanded {
                                 ForEach(row.options) { option in
@@ -291,9 +282,6 @@ struct ConnectionsPullRequestRoutingSection: View {
 /// when the row is open, and the open row shows Reconnect and Remove.
 struct ConnectionsSheetRow: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     enum DotTone: Equatable { case online, attention, danger, muted }
 
     /// RN `ConnectionStatusDot.tsx:9-40`: connected online, connecting attention, offline and error danger. Degraded is a
@@ -368,7 +356,7 @@ struct ConnectionsSheetRow: View {
                             Image(systemName: ConnectionsSheetLayout.machineSymbol)
                                 .font(.system(size: 14))
                                 .foregroundStyle(palette.foregroundMuted.color)
-                                .accessibilityLabel(localized("Server"))
+                                .accessibilityLabel(locale.sourceText("Server"))
                             Text(record.label)
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(palette.foreground.color)
@@ -393,7 +381,7 @@ struct ConnectionsSheetRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(expanded ? localized("Collapse details for \(record.label)") : localized("Expand details for \(record.label)"))
+            .accessibilityLabel(expanded ? locale.sourceText("Collapse details for \(record.label)") : locale.sourceText("Expand details for \(record.label)"))
             if expanded {
                 if let diagnosis {
                     ConnectionsDiagnosisCard(host: record.label, diagnosis: diagnosis)
@@ -423,7 +411,7 @@ struct ConnectionsSheetRow: View {
                             .contentShape(Rectangle().inset(by: -ConnectionsSheetLayout.actionTargetOutset))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(localized("Reconnect environment"))
+                    .accessibilityLabel(locale.sourceText("Reconnect environment"))
                     Button(action: onRemove) {
                         Image(systemName: "trash")
                             .font(.subheadline.weight(.medium))
@@ -433,7 +421,7 @@ struct ConnectionsSheetRow: View {
                             .contentShape(Rectangle().inset(by: -ConnectionsSheetLayout.actionTargetOutset))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(localized("Remove environment"))
+                    .accessibilityLabel(locale.sourceText("Remove environment"))
                 }
                 .transition(.opacity)
             }
@@ -447,7 +435,7 @@ struct ConnectionsSheetRow: View {
                 if model.isSavingEdits {
                     ProgressView().controlSize(.small).tint(palette.primaryForeground.color)
                 }
-                Text(localized("Save")).font(.subheadline.weight(.semibold))
+                Text(locale.sourceText("Save")).font(.subheadline.weight(.semibold))
             }
             .foregroundStyle(palette.primaryForeground.color)
             .frame(maxWidth: .infinity, minHeight: ConnectionsSheetLayout.actionSize)
@@ -457,34 +445,31 @@ struct ConnectionsSheetRow: View {
         .buttonStyle(.plain)
         .disabled(!model.canSaveEdits)
         .opacity(model.canSaveEdits || model.isSavingEdits ? 1 : 0.4)
-        .accessibilityLabel(localized("Save environment"))
+        .accessibilityLabel(locale.sourceText("Save environment"))
     }
 }
 
 /// Label and address of the open row (RN `ConnectionFormField`). An account's machine shows who manages it instead.
 struct ConnectionsEditFields: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Bindable var model: ConnectionsSheetModel
 
     var body: some View {
         if model.canEditExpanded {
             VStack(alignment: .leading, spacing: 12) {
-                field(localized("Label")) {
-                    TextField(localized("My MacBook"), text: $model.labelDraft)
-                        .accessibilityLabel(localized("Label"))
+                field(locale.sourceText("Label")) {
+                    TextField(locale.sourceText("My MacBook"), text: $model.labelDraft)
+                        .accessibilityLabel(locale.sourceText("Label"))
                 }
-                field(localized("Address")) {
+                field(locale.sourceText("Address")) {
                     TextField("192.168.1.4:47021", text: $model.addressDraft)
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         #endif
-                        .accessibilityLabel(localized("Address"))
+                        .accessibilityLabel(locale.sourceText("Address"))
                 }
                 if let error = model.editError {
                     Text(error)

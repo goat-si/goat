@@ -8,10 +8,14 @@ use super::{Tx, WsHost, error, send, warm_thread};
 use crate::mcp::remote_dispatch::PeerDialer;
 use crate::ws::peer::{
     MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_FIND,
-    MESH_CAP_UI_THREAD_HISTORY_BACKFILL, MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH,
+    MESH_CAP_UI_THREAD_HISTORY_BACKFILL, MESH_CAP_UI_THREAD_VIEW, PEER_RPC_WRITE_TIMEOUT,
+    PEER_THREAD_PATH, close_peer_socket_bounded, write_peer_frame_bounded, write_peer_pong_bounded,
+    write_peer_text_bounded,
 };
 use crate::ws::prompt_suggestion;
-use futures_util::{SinkExt, StreamExt};
+#[cfg(test)]
+use futures_util::SinkExt;
+use futures_util::StreamExt;
 use goat2_contracts::{ClientFrame, ItemId, MachineRef, ThreadCursor};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{sync::Arc, time::Duration};
@@ -28,25 +32,6 @@ pub(super) fn is_remote(host: &dyn WsHost, machine: Option<&MachineRef>) -> bool
 /// `machine` when it names a machine other than this one ([is_remote]): the machine to forward to.
 pub(super) fn remote_machine(host: &dyn WsHost, machine: Option<MachineRef>) -> Option<MachineRef> {
     machine.filter(|m| is_remote(host, Some(m)))
-}
-
-async fn write(socket: &mut WebSocketStream<crate::ws::peer::PeerIo>, text: String) -> bool {
-    matches!(
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            socket.send(Message::Text(text.into()))
-        )
-        .await,
-        Ok(Ok(()))
-    )
-}
-
-async fn ping(socket: &mut WebSocketStream<crate::ws::peer::PeerIo>) -> bool {
-    let sent = socket.send(Message::Ping(Default::default()));
-    matches!(
-        tokio::time::timeout(Duration::from_secs(10), sent).await,
-        Ok(Ok(()))
-    )
 }
 
 pub(super) async fn forward(
@@ -571,10 +556,11 @@ async fn opt_in(
     hello: &crate::remote_links::PeerHello,
     want: &Want<'_>,
 ) -> bool {
-    (!advertises_zstd(hello) || write(socket, crate::ws::peer::compression::opt_in_message()).await)
+    (!advertises_zstd(hello)
+        || write_peer_text_bounded(socket, crate::ws::peer::compression::opt_in_message()).await)
         && (want.sub.is_none()
             || !prompt_suggestion::offered(&hello.hello)
-            || write(socket, prompt_suggestion::opt_in_message()).await)
+            || write_peer_text_bounded(socket, prompt_suggestion::opt_in_message()).await)
 }
 
 /// Sends one valid owner frame to the viewer: the machine named, launches noted, the resume point moved. True when
@@ -668,6 +654,7 @@ async fn relay(
                 hello.machine.name
             ),
         );
+        close_peer_socket_bounded(&mut socket).await;
         return Relayed::Ended;
     }
     if want.expected_reply == Some("history_backfill")
@@ -687,6 +674,7 @@ async fn relay(
                 hello.machine.name
             ),
         );
+        close_peer_socket_bounded(&mut socket).await;
         return Relayed::Ended;
     }
     let lost = |answered, caught_up| Relayed::Lost {
@@ -694,7 +682,14 @@ async fn relay(
         caught_up,
     };
     // Before the request: the owner's WebSocket layer answers it while the thread is still being read.
-    if from_spare && !ping(&mut socket).await {
+    if from_spare
+        && !write_peer_frame_bounded(
+            &mut socket,
+            Message::Ping(Default::default()),
+            PEER_RPC_WRITE_TIMEOUT,
+        )
+        .await
+    {
         return lost(false, false);
     }
     // Before the subscription, so its replay is compressed too.
@@ -703,7 +698,7 @@ async fn relay(
     if !opt_in(&mut socket, &hello, want).await {
         return lost(false, false);
     }
-    if !write(&mut socket, encoded.to_owned()).await {
+    if !write_peer_text_bounded(&mut socket, encoded.to_owned()).await {
         return lost(false, false);
     }
     // The owner's whole launch list for a viewed thread, asked once per stream after its replay (the
@@ -752,7 +747,7 @@ async fn relay(
                 resynced.push_back(item_id.clone());
                 let message = ClientFrame::ResyncItem { sub_id: sub_id.to_owned(), item_id };
                 let Ok(text) = serde_json::to_string(&message) else { continue };
-                if !write(&mut socket, text).await { return lost(answered, got_first); }
+                if !write_peer_text_bounded(&mut socket, text).await { return lost(answered, got_first); }
             }
             // The next-prompt suggestion the viewer may show goes: this machine's setting went off, or the stream
             // that took over comes from an owner that sends none.
@@ -784,7 +779,7 @@ async fn relay(
                         let zstd = advertises_zstd(&stream.hello);
                         let sent = match serde_json::to_string(&resume.frame(frame)) {
                             Ok(text) => opt_in(&mut stream.socket, &stream.hello, want).await
-                                && write(&mut stream.socket, text).await,
+                                && write_peer_text_bounded(&mut stream.socket, text).await,
                             Err(_) => false,
                         };
                         if sent {
@@ -819,7 +814,7 @@ async fn relay(
                         let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                         if kind == "ping" {
                             let at = value.get("at").and_then(|v| v.as_str()).unwrap_or("");
-                            if !write(&mut c.stream.socket, serde_json::json!({"type":"pong", "at":at}).to_string()).await {
+                            if !write_peer_pong_bounded(&mut c.stream.socket, at).await {
                                 candidate = Candidate::Idle;
                                 p.failed();
                             }
@@ -877,9 +872,9 @@ async fn relay(
                             let Some(sub_id) = want.sub else { break };
                             let message = ClientFrame::ResyncItem { sub_id: sub_id.to_owned(), item_id: item_id.clone() };
                             let Ok(text) = serde_json::to_string(&message) else { continue };
-                            if !write(&mut socket, text).await { return lost(answered, got_first); }
+                            if !write_peer_text_bounded(&mut socket, text).await { return lost(answered, got_first); }
                         }
-                        if asked_children && !children_answered && !write(&mut socket, children_ask()).await {
+                        if asked_children && !children_answered && !write_peer_text_bounded(&mut socket, children_ask()).await {
                             return lost(answered, got_first);
                         }
                     }
@@ -893,7 +888,7 @@ async fn relay(
                 let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 if kind == "ping" {
                     let at = value.get("at").and_then(|v| v.as_str()).unwrap_or("");
-                    if !write(&mut socket, serde_json::json!({"type":"pong", "at":at}).to_string()).await { return lost(answered, got_first); }
+                    if !write_peer_pong_bounded(&mut socket, at).await { return lost(answered, got_first); }
                     if got_first { deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75)); }
                     continue;
                 }
@@ -921,7 +916,7 @@ async fn relay(
                 if deliver(tx, value, &kind, want, view, resume, suggestions, &actual_machine, &mut genui_gate).await { return Relayed::Ended; }
                 if kind == "thread_caught_up" && ask_children && !asked_children {
                     asked_children = true;
-                    if !write(&mut socket, children_ask()).await { return lost(answered, got_first); }
+                    if !write_peer_text_bounded(&mut socket, children_ask()).await { return lost(answered, got_first); }
                 }
             }
         }

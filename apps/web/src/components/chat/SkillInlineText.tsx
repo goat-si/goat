@@ -1,10 +1,5 @@
 import { useWebT } from "../../i18n/index.ts";
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/SkillInlineText.tsx.
-// Lifted from GOAT 1 (origin/dev @905c3e48af9, SkillInlineText.tsx:1-133, with ContextChipPopover from
-// contextChipParts.tsx:68-98): an installed `$skill` in message markdown is a skill chip (package icon, the skill's
-// name) whose popover shows its description and opens its instructions. GOAT 2 adaptations: plain English strings
-// in place of gt-react; the timeline passes the thread's composer catalog (seam/goat2/timeline/messageSkills.ts),
-// so an unknown `$word` stays text. Code and links are left as written. Listed in docs/PROVENANCE.md.
+// Only installed skills from the thread's catalog become chips. Leave unknown words, code and links intact.
 import type { ScopedThreadRef, ServerProviderSkill } from "@goat2/contracts";
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 

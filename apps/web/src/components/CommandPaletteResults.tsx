@@ -181,17 +181,13 @@ function CommandPaletteTitle({
   );
 }
 
-/**
- * Project and environment for a thread row whose second line shows a message
- * snippet or match hint instead, so similar rows can still be told apart.
- */
+/** Keep similar threads distinguishable when a snippet or hint takes over the second line. */
 function ThreadRowContext({
   item,
 }: {
   item: CommandPaletteActionItem | CommandPaletteSubmenuItem;
 }) {
   if (!item.threadSearch || !(item.threadContentMatch || item.matchHint)) return null;
-  // A "Project: …" hint already names the project.
   const context = [item.threadSearch.projectTitle, item.threadSearch.environmentLabel]
     .filter((part) => part && part !== item.matchHint?.text)
     .join(" · ");

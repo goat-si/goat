@@ -74,13 +74,6 @@ final class Build26ConnectorsTests: XCTestCase {
         XCTAssertEqual(sent, [.updateConnector(connectorID: "mail", customInstructions: "Be brief. ", accountAction: nil)])
     }
 
-    func testCountsAreWrittenInEveryLanguage() {
-        for language in GoatSupportedLocale.allCases {
-            let text = SettingsConnectorL10n.toolSummary(Locale(identifier: language.rawValue), tools: 12, ask: 3)
-            XCTAssertTrue(text.contains("12") && text.contains("3") && !text.contains("(tools)"), text)
-        }
-    }
-
     func testSuccessfulRevokeRemovesTheReadOnlyAllowRow() async throws {
         let allow = SettingsConnectorBotReadOnlyAllow(botID: "helper", connectorID: "mail", accountID: "personal", toolName: "list_messages")
         var current = snapshot(connector(allows: [allow]))

@@ -99,7 +99,7 @@ function makeDebuggerHarness(options: {
 }
 
 describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation)", () => {
-  it("blocks dangerous Target.* commands, Page.navigateToHistoryEntry, mismatched Target.getTargetInfo, and unregistered sessionId", async () => {
+  it("blocks dangerous Target.* commands, mismatched Target.getTargetInfo, and unregistered sessionId", async () => {
     const h = makeDebuggerHarness({
       targets: [
         { id: "tgt-10", type: "page", attached: true, tabId: 10, extensionId: OWN_EXT_ID, title: "App", url: "https://app.example.com/" },
@@ -119,7 +119,6 @@ describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation
       ["Target.createBrowserContext", {}],
       ["Target.disposeBrowserContext", { browserContextId: "bc1" }],
       ["Target.closeTarget", { targetId: "tgt-ext" }],
-      ["Page.navigateToHistoryEntry", { entryId: 1 }],
       ["Target.getTargetInfo", { targetId: "tgt-ext" }],
     ] as const) {
       await expect(h.dbg.sendCommand(10, method, { ...params }), method).rejects.toMatchObject({
@@ -136,6 +135,94 @@ describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation
 
     // Matching Target.getTargetInfo succeeds
     await expect(h.dbg.sendCommand(10, "Target.getTargetInfo", { targetId: "tgt-10" })).resolves.toEqual({});
+  });
+
+  it("goes to a history entry only when the tab's own history holds it and it is a page GOAT may open", async () => {
+    const entries = ["https://app.example.com/a", "chrome://settings/", `chrome-extension://${FOREIGN_EXT_ID}/a.html`, "http://169.254.169.254/", "about:srcdoc"].map((url, id) => ({ id, url }));
+    const h = makeDebuggerHarness({
+      sendCommandImpl: async (_target, method) =>
+        method === "Page.getNavigationHistory" ? { currentIndex: 0, entries } : method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } } },
+    });
+    await h.dbg.attachTab(10);
+    const went = () => h.sent.filter(({ method }) => method === "Page.navigateToHistoryEntry").map(({ params }) => params?.["entryId"]);
+    for (const entryId of [1, 2, 3, 4, 99, "0", undefined]) {
+      await expect(h.dbg.sendCommand(10, "Page.navigateToHistoryEntry", { entryId }), String(entryId)).rejects.toMatchObject({ code: "restricted_url", nothingSent: true });
+    }
+    expect(went()).toEqual([]);
+    await h.dbg.sendCommand(10, "Page.navigateToHistoryEntry", { entryId: 0 });
+    expect(went()).toEqual([0]);
+
+    // The page the agent asked for needs no second look; one that comes back later was the person's doing.
+    const restored = () => h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { type: "BackForwardCacheRestore", frame: { id: "main", url: "https://app.example.com/a" } });
+    restored();
+    expect(h.humanYield.isMustLookAgain(10)).toBe(false);
+    await h.dbg.sendCommand(10, "Page.navigateToHistoryEntry", { entryId: 0 });
+    await h.clock.advanceAsync(6_000);
+    restored();
+    expect(h.humanYield.isMustLookAgain(10)).toBe(true);
+  });
+});
+
+describe("Dialogs and late commands of an attached tab", () => {
+  const dialog = (h: ReturnType<typeof makeDebuggerHarness>, step: "Opening" | "Closed", url = "https://app.example.com/") =>
+    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.javascriptDialog" + step, { type: "confirm", url });
+
+  it("keeps a tab whose page asks something, and forgets only the answered question", async () => {
+    const h = makeDebuggerHarness();
+    await h.dbg.attachTab(10);
+    for (const step of ["Opening", "Opening", "Closed"] as const) dialog(h, step);
+    expect(h.dbg.getPendingDialogs(10).map(({ dialogSeq }) => dialogSeq)).toEqual([2]);
+    await h.dbg.notifyTurnEnded([10]);
+    await h.clock.advanceAsync(30_000);
+    expect(h.dbg.isAttached(10)).toBe(true);
+    dialog(h, "Closed");
+    await h.dbg.notifyTurnEnded([10]);
+    expect(h.dbg.isAttached(10)).toBe(false);
+  });
+
+  it("answers only the question it was asked for, and none of a payment or authorization page", async () => {
+    const h = makeDebuggerHarness();
+    await h.dbg.attachTab(10);
+    const answer = () => h.dbg.sendCommand(10, "Page.handleJavaScriptDialog", { accept: true });
+    dialog(h, "Opening");
+    const late = answer();
+    dialog(h, "Closed");
+    dialog(h, "Opening");
+    await expect(late).rejects.toMatchObject({ message: expect.stringContaining("No dialog is showing"), nothingSent: true });
+    await answer();
+    dialog(h, "Closed");
+    dialog(h, "Opening", "https://id.example.com/sign?client_id=a&response_type=code");
+    await expect(answer()).rejects.toMatchObject({ code: "sensitive_surface" });
+    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: "main", url: "https://app.example.com/order/12" } });
+    h.tabs.set(10, { ...makeTab(10, "https://app.example.com/order/12"), title: "Checkout" });
+    await expect(answer()).rejects.toMatchObject({ code: "sensitive_surface" });
+    expect(h.sent.filter(({ method }) => method === "Page.handleJavaScriptDialog")).toHaveLength(1);
+  });
+
+  it("never sends a command whose time ran out, whose host went away or whose tab was let go while it waited", async () => {
+    let answer: (() => void) | undefined;
+    const h = makeDebuggerHarness({
+      sendCommandImpl: async (_target, method) => {
+        if (method === "Network.getCookies") await new Promise<void>((resolve) => { answer = resolve; });
+        return {};
+      },
+    });
+    for (const [code, end] of [
+      ["timeout", () => h.clock.advanceAsync(1_000)],
+      ["disconnected", () => h.dbg.dropHostCommands()],
+      ["disconnected", () => { dialog(h, "Opening"); return h.dbg.detachTab(10); }],
+    ] as const) {
+      await h.dbg.attachTab(10);
+      const slow = h.dbg.sendCommand(10, "Network.getCookies", {}, undefined, 60_000);
+      const refused = expect(h.dbg.sendCommand(10, "Input.insertText", { text: "x" }, undefined, 1_000)).rejects.toMatchObject({ code, nothingSent: true });
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      await end();
+      answer?.();
+      answer = undefined;
+      await slow;
+      await refused;
+    }
+    expect(h.sent.filter(({ method }) => method === "Input.insertText")).toEqual([]);
   });
 });
 

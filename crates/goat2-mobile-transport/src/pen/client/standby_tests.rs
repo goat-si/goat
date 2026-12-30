@@ -1,7 +1,7 @@
 //! Whole dials on tokio's paused clock with scripted links in place of the network: when a standby relay is dialed, and
 //! when it is not.
 
-use super::outer::start_outer_link;
+use super::outer::{NodeKeepalive, start_outer_link};
 use super::*;
 use crate::liveness::Liveness;
 use crate::pen::dial_policy::DialPolicy;
@@ -109,6 +109,7 @@ async fn link(path: Path, node: Arc<PenIdentity>) -> Result<OuterLink, PenClient
     Ok(start_outer_link(
         ws,
         false,
+        NodeKeepalive::EverySecond,
         OUTER_WRITE_TIMEOUT,
         &Liveness::process(),
         Instant::now(),

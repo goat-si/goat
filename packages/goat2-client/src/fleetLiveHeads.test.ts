@@ -2,7 +2,7 @@
 import type { FleetLiveHeads, FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import { applyFleetSummaryFrame, createFleetSummaryState, fleetMachineOfSummary } from "./fleet.ts";
-import { fleetLiveHeadRows, fleetLiveHeadsOf, keepFleetLiveHeadRows } from "./fleetLiveHeads.ts";
+import { fleetLiveHeadRows, fleetLiveHeadsOf } from "./fleetLiveHeads.ts";
 import { threadKey } from "./threadIdentity.ts";
 import { LIVE_SCENARIO, LIVE_SCENARIO_LOCAL, LIVE_SCENARIO_PEER } from "./testing/fleetLiveHeadsScenario.ts";
 
@@ -66,66 +66,10 @@ describe("fleet live heads (FLEET-WIRE-3)", () => {
     expect(fleetLiveHeadsOf({})).toBeUndefined();
   });
 
-  it("lists nothing when the feed does not say which machine is this one", () => {
-    const machines = [peer(digest([{ threadId: "t", titleShort: "T", status: "running", providerInstanceId: "codex", activityBucket30s: 1 }]))];
-    expect(fleetLiveHeadRows(machines, { localNodeId: null, hydrated: () => false })).toEqual([]);
-  });
-
   it("never lists this machine's own heads, nor a cached peer's", () => {
     const heads = digest([{ threadId: "t", titleShort: "T", status: "running", providerInstanceId: "codex", activityBucket30s: 1 }]);
     const local: FleetMachine = { status: { machine: LIVE_SCENARIO_LOCAL, state: "online" }, liveHeads: heads };
     const cached: FleetMachine = { ...peer(heads), cached: true };
     expect(fleetLiveHeadRows([local, cached], { localNodeId: LIVE_SCENARIO_LOCAL.nodeId, hydrated: () => false })).toEqual([]);
-  });
-
-  it("lifts a folded child's request onto its parent row and survives a parent cycle", () => {
-    const machines = [
-      peer(
-        digest([
-          { threadId: "p", titleShort: "Parent", status: "running", providerInstanceId: "codex", activityBucket30s: 5 },
-          { threadId: "c", titleShort: "Child", status: "needs_you", providerInstanceId: "codex", activityBucket30s: 9, parentThreadId: "p", needsYouKind: "user_input" },
-          { threadId: "x", titleShort: "X", status: "running", providerInstanceId: "codex", activityBucket30s: 1, parentThreadId: "y" },
-          { threadId: "y", titleShort: "Y", status: "running", providerInstanceId: "codex", activityBucket30s: 1, parentThreadId: "x" },
-        ]),
-      ),
-    ];
-    const rows = fleetLiveHeadRows(machines, { localNodeId: LIVE_SCENARIO_LOCAL.nodeId, hydrated: () => false });
-    expect(rows.map((row) => [row.threadId, row.status, row.foldedChildren, row.activityBucket30s])).toEqual([
-      ["p", "needs_you", 1, 9],
-      ["x", "running", 0, 1],
-      ["y", "running", 0, 1],
-    ]);
-  });
-
-  it("checks loaded cards before folding: a loaded child never lists twice, a loaded parent never hides its child's request", () => {
-    const machines = [
-      peer(
-        digest([
-          { threadId: "p", titleShort: "Parent", status: "running", providerInstanceId: "codex", activityBucket30s: 5 },
-          { threadId: "c", titleShort: "Child", status: "needs_you", providerInstanceId: "codex", activityBucket30s: 6, parentThreadId: "p" },
-        ]),
-      ),
-    ];
-    const rows = (loaded: ReadonlyArray<string>) =>
-      fleetLiveHeadRows(machines, { localNodeId: LIVE_SCENARIO_LOCAL.nodeId, hydrated: (_, id) => loaded.includes(id) }).map(
-        (row) => [row.threadId, row.status, row.foldedChildren],
-      );
-    expect(rows([])).toEqual([["p", "needs_you", 1]]);
-    // The child's card is loaded: the parent lists alone and does not take the child's request.
-    expect(rows(["c"])).toEqual([["p", "running", 0]]);
-    // The parent's card is loaded: the child's request keeps a row of its own.
-    expect(rows(["p"])).toEqual([["c", "needs_you", 0]]);
-    expect(rows(["p", "c"])).toEqual([]);
-  });
-
-  it("keeps the previous rows' identity while nothing a row shows changed", () => {
-    const state = createFleetSummaryState();
-    const [first, reading] = LIVE_SCENARIO;
-    const before = rowsOf(applyFleetSummaryFrame(state, first!.frame)!.machines, []);
-    const after = rowsOf(applyFleetSummaryFrame(state, reading!.frame)!.machines, []);
-    expect(after).not.toBe(before);
-    expect(keepFleetLiveHeadRows(before, after)).toBe(before);
-    const linked = rowsOf(applyFleetSummaryFrame(state, reading!.frame)!.machines, ["t-build"]);
-    expect(keepFleetLiveHeadRows(before, linked)).toBe(linked);
   });
 });

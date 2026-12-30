@@ -79,13 +79,8 @@ export const BRANCH_DEFAULT_SELECTION = {
   baseRef: null,
 } as const satisfies DiffPanelSelection;
 
-/**
- * Default diff scope by thread kind (sticky per thread once the user picks a scope in useDiffPanelStore):
- * - Bot/Worker threads (`kind === "bot" | "worker"`), delegated children (`parent !== null`), or
- *   agent-launched threads (`launchedBy != null`) default to "This turn".
- * - Human coding threads (`kind === "user"` with `parent === null` and no `launchedBy`) default to
- *   "Branch vs <base>" (automatic baseRef).
- */
+/** A saved scope wins per thread.
+ * Bots, workers, children and agent launches start on This turn, others on Branch vs the automatic base. */
 export function resolveDefaultDiffSelection(
   card: Pick<ThreadCard, "kind" | "parent" | "launchedBy"> | null | undefined,
 ): DiffPanelSelection {
@@ -355,7 +350,6 @@ export function V1ChangesSurface({ threadId, cwd, panelCwd, visible }: { threadI
   const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);
   const isReverting = useCheckpointRollbackStore((state) => state.revertingByThread[threadId] === true);
 
-  // Advances on run start/end, mid-turn file_change/command_execution completions, rollback/undo, and workspace mutations.
   const revision = deriveWorkspaceMutationRevision({
     activeRunId,
     lastRunFinishedAt: thread.lastRun?.finishedAt ?? null,

@@ -1,34 +1,75 @@
 use super::*;
 
+fn create_worker(
+    host: &Host,
+    bot: &BotProfile,
+    engine: &goat2_contracts::EngineConfig,
+    i: usize,
+    title: String,
+) -> ThreadCard {
+    use goat2_contracts::{ItemId, ParentRef};
+    crate::core::commands::create_thread(
+        host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::Worker,
+            title,
+            bot_id: None,
+            parent: Some(ParentRef {
+                thread_id: bot.session_thread_id.clone(),
+                by_item_id: ItemId::new(format!("item-{i}")),
+                wake_policy: Default::default(),
+            }),
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: engine.clone(),
+        },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_worker_with_google_workspace_data_gives_the_brief_no_words() {
+    use goat2_host_ports::core::workspace_data::WorkspaceData as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    host.settings_store()
+        .update(|s| s.enforce_workspace_transfer_in_full_access = true)
+        .unwrap();
+    let bot = host.bots_snapshot()[0].clone();
+    let engine = host.store().card(&bot.session_thread_id).unwrap().engine;
+    let worker = create_worker(&host, &bot, &engine, 0, "Words of a mail".into());
+    let says_mail = || {
+        let kids = children(&host, &bot.session_thread_id);
+        assert!(kids.recent.iter().any(|card| card.id == worker.id));
+        kids.recent
+            .iter()
+            .chain(&kids.open)
+            .any(|card| card.title.contains("Words of a mail"))
+    };
+    assert!(says_mail());
+    let gmail = ["gmail".to_owned()].into();
+    host.note_workspace_data(&worker.id, &gmail).unwrap();
+    assert!(!says_mail());
+    host.note_workspace_data(&bot.session_thread_id, &gmail)
+        .unwrap();
+    assert!(says_mail());
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn many_children_keep_recent_journal_and_all_open_work() {
-    use goat2_contracts::{ItemId, ParentRef, RunStarted};
+    use goat2_contracts::RunStarted;
     let dir = tempfile::tempdir().unwrap();
     let host = test_host(dir.path()).await;
     let bot = host.bots_snapshot()[0].clone();
     let engine = host.store().card(&bot.session_thread_id).unwrap().engine;
     let mut running = Vec::new();
     for i in 0..213 {
-        let card = crate::core::commands::create_thread(
-            &host,
-            None,
-            crate::core::commands::NewThread {
-                project_id: None,
-                kind: ThreadKind::Worker,
-                title: format!("worker-{i:03}"),
-                bot_id: None,
-                parent: Some(ParentRef {
-                    thread_id: bot.session_thread_id.clone(),
-                    by_item_id: ItemId::new(format!("item-{i}")),
-                    wake_policy: Default::default(),
-                }),
-                launched_by: None,
-                bot_work_kind: None,
-                side_chat_of: None,
-                engine: engine.clone(),
-            },
-        )
-        .unwrap();
+        let card = create_worker(&host, &bot, &engine, i, format!("worker-{i:03}"));
         if i < 3 {
             host.store()
                 .append(

@@ -18,14 +18,12 @@ interface LeftBehind {
 }
 
 const readers = new Map<string, number>();
-/** Threads whose loaded history outlived their last timeline. */
 const leftBehind = new Map<string, LeftBehind>();
 
 registerIdleReclaimer(({ now, reason }) => {
   for (const [threadKey, { client, threadId, leftAt }] of [...leftBehind]) {
     if (reason !== "memory-watchdog" && now - leftAt < OLDER_LINES_AWAY_MS) continue;
     const result = client.deref()?.releaseOlderLines(threadId);
-    // A page is on its way: the next pass asks again.
     if (result === "loading") continue;
     leftBehind.delete(threadKey);
     // The row the reader left at may be gone, and its offset means nothing in the shorter list: the thread opens at its end.

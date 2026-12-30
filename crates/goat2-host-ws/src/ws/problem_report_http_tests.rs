@@ -1,16 +1,12 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
-use goat2_contracts::{ThreadCard, ThreadId, TurnItem};
+use goat2_contracts::ThreadCard;
 use serde_json::json;
-use tokio::sync::broadcast;
 
-use crate::api::{
-    BotProfile, CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost,
-};
+use crate::api::{BotProfile, Command, CommandReply, WsHost};
 use crate::http_guard::{HttpGuard, HttpGuardConfig};
 use crate::ws::router;
 
@@ -289,28 +285,10 @@ async fn help_docs_negotiates_compression_and_conditional_requests() {
 
 #[async_trait::async_trait]
 impl WsHost for ProblemReportTestHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
+    crate::empty_status_feeds!();
 
     fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
         tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        tokio::sync::watch::channel(Vec::new()).1
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Ok(tokio::sync::watch::channel(Vec::new()).1)
     }
 
     fn ui_token(&self) -> String {
@@ -325,28 +303,9 @@ impl WsHost for ProblemReportTestHost {
         Vec::new()
     }
 
-    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-        broadcast::channel(1).1
-    }
+    crate::empty_thread_feeds!();
 
-    fn watch_thread(
-        &self,
-        _thread_id: &ThreadId,
-    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-        (broadcast::channel(1).1, Vec::new())
-    }
-
-    fn live_streams(&self, _thread_id: &ThreadId, _streams: &[u64]) -> HashSet<u64> {
-        HashSet::new()
-    }
-
-    fn running_items(&self, _thread_id: &ThreadId) -> Vec<Arc<TurnItem>> {
-        Vec::new()
-    }
-
-    fn item_is_running(&self, _thread_id: &ThreadId, _item: &Arc<TurnItem>) -> bool {
-        false
-    }
+    crate::no_running_items!();
 
     async fn command(&self, _command: Command) -> CommandReply {
         unreachable!("not used")

@@ -46,6 +46,13 @@
   if (el.isContentEditable || (typeof el.closest === "function" && el.closest(RICH_EDITOR))) {
     return "rich_editor";
   }
+  // A date, time or number field empties itself on a value it cannot read. A detached field of its type tells first.
+  if (tag === "INPUT" && String(text).trim() !== "") {
+    var trial = el.ownerDocument.createElement("input");
+    trial.type = el.type;
+    trial.value = text;
+    if (trial.value === "") return "invalid_value";
+  }
   var win = el.ownerDocument && el.ownerDocument.defaultView;
   var ctor = tag === "INPUT" ? ((win && win.HTMLInputElement) || HTMLInputElement) : ((win && win.HTMLTextAreaElement) || HTMLTextAreaElement);
   var prev = el.value;

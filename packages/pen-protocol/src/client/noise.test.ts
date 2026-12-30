@@ -20,7 +20,6 @@ import {
 } from "./noise.ts";
 import { respond } from "./testing/noiseResponder.ts";
 import { HTTP1_LIMITS } from "./http1.ts";
-import { joinInviteId, joinPsk, LEGACY_PAIR_LINK_SCHEMES, PAIR_LINK_SCHEMES } from "./pairing.ts";
 import { FETCH_LIMITS } from "./penFetch.ts";
 import { PEN_WEBSOCKET_LIMITS } from "./penWebSocket.ts";
 import { RACE_LIMITS } from "./race.ts";
@@ -57,12 +56,10 @@ function initiate(data: (typeof cases)[number]["data"], psk: Uint8Array | undefi
 }
 
 describe("Noise initiator against vectors/session.json (CONTRACT Sessions, Record layer)", () => {
-  it("the exported kinds, opcodes, schemes and limits are frozen, so an importer cannot change what the client accepts", () => {
+  it("the exported kinds, opcodes and limits are frozen, so an importer cannot change what the client accepts", () => {
     const exported = {
       Kind,
       Opcode,
-      PAIR_LINK_SCHEMES,
-      LEGACY_PAIR_LINK_SCHEMES,
       HTTP1_LIMITS,
       FETCH_LIMITS,
       PEN_WEBSOCKET_LIMITS,
@@ -268,12 +265,7 @@ describe('Go↔TS "goat2-pen/1" golden vectors (pen/protocol/vectors/session.jso
     },
   ] as const;
 
-  it("derives identical inviteId, joinPsk, and prologue for goat2-pen/1 (and preserves pen/1 default)", () => {
-    const secret = fromHex(goVector.inviteSecret);
-    expect(joinInviteId(secret, GOAT2_NOISE_PROTO)).toBe(goVector.inviteId);
-    expect(
-      toHex(joinPsk(secret, goVector.responder.nodeId, goResponderKey.publicKey, GOAT2_NOISE_PROTO)),
-    ).toBe(goVector.joinPsk);
+  it("derives identical prologue for goat2-pen/1 (and preserves pen/1 default)", () => {
     expect(toHex(prologue(goVector.responder.nodeId, Kind.Session, GOAT2_NOISE_PROTO))).toBe(
       goVector.ik.prologue,
     );

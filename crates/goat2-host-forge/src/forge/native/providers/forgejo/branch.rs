@@ -61,20 +61,7 @@ pub(super) fn head_in_repository(pull: &PullRequest, repository: &str) -> bool {
         && pull.flow != Some(1)
 }
 
-/// JavaScript's `encodeURIComponent` for API path segments and head filters.
-pub(super) fn encode_component(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            use std::fmt::Write;
-            // Writing to a String cannot fail.
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
+pub(super) use super::super::shared::uri::encode_component;
 
 /// `findBranchPullRequests`, `gitea-branch.ts:71-99`. The reader must validate and decode a
 /// complete page; `more` follows `readPage`'s link-header rule at lines 56-64.

@@ -98,17 +98,7 @@ fn single_writer_acquire_renew_conflict_expiry_and_release() {
     }
 
     // Client B acquires after release -> epoch strictly increases to 12.
-    let grant_b = match pane.acquire(
-        AcquireTypingLease {
-            client_id: "client-b".into(),
-            ttl_ms: 2_000,
-            lease_token: None,
-        },
-        5_100,
-    ) {
-        LeaseAcquireResult::Granted { grant, .. } => grant,
-        other => panic!("expected Granted, got {other:?}"),
-    };
+    let grant_b = granted(&mut pane, "client-b", 2_000, 5_100);
     assert_eq!(grant_b.lease_epoch, 12);
 
     // After TTL expires at 7_100, Client A can acquire -> epoch bumps to 13.
@@ -134,17 +124,7 @@ fn single_writer_acquire_renew_conflict_expiry_and_release() {
 #[test]
 fn audited_takeover_bumps_epoch_sanitizes_reason_and_bounds_audit_ring() {
     let mut pane = PaneLeaseState::new(1);
-    let grant_a = match pane.acquire(
-        AcquireTypingLease {
-            client_id: "client-a".into(),
-            ttl_ms: 10_000,
-            lease_token: None,
-        },
-        100,
-    ) {
-        LeaseAcquireResult::Granted { grant, .. } => grant,
-        other => panic!("expected Granted, got {other:?}"),
-    };
+    let grant_a = granted(&mut pane, "client-a", 10_000, 100);
 
     let (grant_b, audit, event) = match pane.takeover(
         TakeoverLease {
@@ -194,26 +174,10 @@ fn audited_takeover_bumps_epoch_sanitizes_reason_and_bounds_audit_ring() {
 #[test]
 fn monotonic_ledger_dedups_rejects_non_holder_stale_epoch_spoofed_token_and_seq_gaps() {
     let mut pane = PaneLeaseState::new(0);
-    let grant_a = match pane.acquire(
-        AcquireTypingLease {
-            client_id: "client-a".into(),
-            ttl_ms: 10_000,
-            lease_token: None,
-        },
-        100,
-    ) {
-        LeaseAcquireResult::Granted { grant, .. } => grant,
-        other => panic!("expected Granted, got {other:?}"),
-    };
+    let grant_a = granted(&mut pane, "client-a", 10_000, 100);
 
     // seq=0 is invalid.
-    let seq0 = PaneInput {
-        client_id: "client-a".into(),
-        lease_epoch: grant_a.lease_epoch,
-        lease_token: grant_a.lease_token.clone(),
-        input_seq: 0,
-        bytes: b"ls\n".to_vec(),
-    };
+    let seq0 = client_a_input(&grant_a, 0, b"ls\n");
     assert!(matches!(
         pane.prepare_write(&seq0, 110),
         PrepareWrite::Immediate(WriteOutcome::Rejected(InputRejected { ref reason, .. }))
@@ -221,13 +185,7 @@ fn monotonic_ledger_dedups_rejects_non_holder_stale_epoch_spoofed_token_and_seq_
     ));
 
     // seq=2 before seq=1 is rejected with seq_gap.
-    let gap = PaneInput {
-        client_id: "client-a".into(),
-        lease_epoch: grant_a.lease_epoch,
-        lease_token: grant_a.lease_token.clone(),
-        input_seq: 2,
-        bytes: b"pwd\n".to_vec(),
-    };
+    let gap = client_a_input(&grant_a, 2, b"pwd\n");
     assert!(matches!(
         pane.prepare_write(&gap, 110),
         PrepareWrite::Immediate(WriteOutcome::Rejected(InputRejected { ref reason, .. }))
@@ -235,13 +193,7 @@ fn monotonic_ledger_dedups_rejects_non_holder_stale_epoch_spoofed_token_and_seq_
     ));
 
     // seq=1 proceeds and completes Written -> Acked { epoch, acked_seq: 1, deduplicated: false }.
-    let seq1 = PaneInput {
-        client_id: "client-a".into(),
-        lease_epoch: grant_a.lease_epoch,
-        lease_token: grant_a.lease_token.clone(),
-        input_seq: 1,
-        bytes: b"echo hi\n".to_vec(),
-    };
+    let seq1 = client_a_input(&grant_a, 1, b"echo hi\n");
     assert_eq!(pane.prepare_write(&seq1, 120), PrepareWrite::Proceed);
     let ack1 = pane.complete_write(grant_a.lease_epoch, 1, FrameWriteFate::Written, 125);
     assert_eq!(
@@ -258,13 +210,7 @@ fn monotonic_ledger_dedups_rejects_non_holder_stale_epoch_spoofed_token_and_seq_
     // Duplicate seq=1 is idempotently ignored and returns InputAck with deduplicated=true.
     assert_eq!(
         pane.prepare_write(&seq1, 130),
-        PrepareWrite::Immediate(WriteOutcome::Acked {
-            ack: InputAck {
-                epoch: grant_a.lease_epoch,
-                acked_seq: 1,
-            },
-            deduplicated: true,
-        })
+        dedup_ack(grant_a.lease_epoch, 1)
     );
 
     // Non-holder write rejected with reason "not_lease_holder" and current holder.
@@ -304,25 +250,8 @@ fn monotonic_ledger_dedups_rejects_non_holder_stale_epoch_spoofed_token_and_seq_
     );
 
     // Takeover by client-b makes client-a's epoch stale -> rejected with not_lease_holder + holder=client-b.
-    let grant_b = match pane.takeover(
-        TakeoverLease {
-            client_id: "client-b".into(),
-            ttl_ms: 10_000,
-            reason: "handoff".into(),
-            actor: None,
-        },
-        200,
-    ) {
-        LeaseTakeoverResult::TakenOver { grant, .. } => grant,
-        other => panic!("expected TakenOver, got {other:?}"),
-    };
-    let stale = PaneInput {
-        client_id: "client-a".into(),
-        lease_epoch: grant_a.lease_epoch,
-        lease_token: grant_a.lease_token,
-        input_seq: 2,
-        bytes: b"rm -rf /\n".to_vec(),
-    };
+    let grant_b = taken_over(&mut pane, "client-b", 10_000, 200);
+    let stale = client_a_input(&grant_a, 2, b"rm -rf /\n");
     assert_eq!(
         pane.prepare_write(&stale, 210),
         PrepareWrite::Immediate(WriteOutcome::Rejected(InputRejected {
@@ -337,25 +266,9 @@ fn monotonic_ledger_dedups_rejects_non_holder_stale_epoch_spoofed_token_and_seq_
 #[test]
 fn outcome_unknown_fences_later_seqs_and_stays_non_retryable_even_after_takeover() {
     let mut pane = PaneLeaseState::new(5);
-    let grant_a = match pane.acquire(
-        AcquireTypingLease {
-            client_id: "client-a".into(),
-            ttl_ms: 10_000,
-            lease_token: None,
-        },
-        100,
-    ) {
-        LeaseAcquireResult::Granted { grant, .. } => grant,
-        other => panic!("expected Granted, got {other:?}"),
-    };
+    let grant_a = granted(&mut pane, "client-a", 10_000, 100);
 
-    let seq1 = PaneInput {
-        client_id: "client-a".into(),
-        lease_epoch: grant_a.lease_epoch,
-        lease_token: grant_a.lease_token.clone(),
-        input_seq: 1,
-        bytes: b"rm -rf ./build\n".to_vec(),
-    };
+    let seq1 = client_a_input(&grant_a, 1, b"rm -rf ./build\n");
     assert_eq!(pane.prepare_write(&seq1, 110), PrepareWrite::Proceed);
 
     let unknown = pane.complete_write(grant_a.lease_epoch, 1, FrameWriteFate::OutcomeUnknown, 120);
@@ -378,13 +291,7 @@ fn outcome_unknown_fences_later_seqs_and_stays_non_retryable_even_after_takeover
     );
 
     // Sending seq=2 on the fenced epoch is rejected with outcome_unknown_fence.
-    let seq2 = PaneInput {
-        client_id: "client-a".into(),
-        lease_epoch: grant_a.lease_epoch,
-        lease_token: grant_a.lease_token.clone(),
-        input_seq: 2,
-        bytes: b"echo after\n".to_vec(),
-    };
+    let seq2 = client_a_input(&grant_a, 2, b"echo after\n");
     assert!(matches!(
         pane.prepare_write(&seq2, 135),
         PrepareWrite::Immediate(WriteOutcome::Rejected(InputRejected { ref reason, .. }))
@@ -462,24 +369,8 @@ async fn transport_disconnect_after_sending_pane_input_before_ack_is_non_retryab
 #[test]
 fn in_flight_write_blocks_duplicate_reexecution_until_writer_fate_settles() {
     let mut pane = PaneLeaseState::new(10);
-    let grant = match pane.acquire(
-        AcquireTypingLease {
-            client_id: "client-a".into(),
-            ttl_ms: 10_000,
-            lease_token: None,
-        },
-        100,
-    ) {
-        LeaseAcquireResult::Granted { grant, .. } => grant,
-        other => panic!("expected Granted, got {other:?}"),
-    };
-    let seq1 = PaneInput {
-        client_id: "client-a".into(),
-        lease_epoch: grant.lease_epoch,
-        lease_token: grant.lease_token.clone(),
-        input_seq: 1,
-        bytes: b"rm -rf ./out\n".to_vec(),
-    };
+    let grant = granted(&mut pane, "client-a", 10_000, 100);
+    let seq1 = client_a_input(&grant, 1, b"rm -rf ./out\n");
     assert_eq!(pane.prepare_write(&seq1, 110), PrepareWrite::Proceed);
 
     // Caller cancelled and retried before writer settled -> OutcomeUnknown (never double-send!).
@@ -505,13 +396,7 @@ fn in_flight_write_blocks_duplicate_reexecution_until_writer_fate_settles() {
     );
     assert_eq!(
         pane.prepare_write(&seq1, 125),
-        PrepareWrite::Immediate(WriteOutcome::Acked {
-            ack: InputAck {
-                epoch: grant.lease_epoch,
-                acked_seq: 1,
-            },
-            deduplicated: true,
-        })
+        dedup_ack(grant.lease_epoch, 1)
     );
 }
 
@@ -627,6 +512,16 @@ fn taken_over(
     ) {
         LeaseTakeoverResult::TakenOver { grant, .. } => grant,
         other => panic!("expected TakenOver, got {other:?}"),
+    }
+}
+
+fn client_a_input(grant: &TypingLeaseGrant, input_seq: u64, bytes: &[u8]) -> PaneInput {
+    PaneInput {
+        client_id: "client-a".into(),
+        lease_epoch: grant.lease_epoch,
+        lease_token: grant.lease_token.clone(),
+        input_seq,
+        bytes: bytes.to_vec(),
     }
 }
 

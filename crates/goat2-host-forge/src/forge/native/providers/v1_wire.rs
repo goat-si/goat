@@ -1,12 +1,6 @@
-//! Shared native layer of the Azure DevOps and Bitbucket backends (Forge-to-Rust Track B Step 4).
-//!
-//! The forge helper answered each RPC in two steps: one pinned v1 provider adapter
-//! (`apps/forge-helper/src/drivers/<provider>.ts`) produced a JSON value, then the helper server
-//! (`apps/forge-helper/src/server.ts`) checked, bounded and framed it. A [WireProvider] is the native
-//! adapter: it answers the same RPC (method name and params exactly as `HelperBackend` sends them,
-//! minus the `credential` object) with the same JSON or the same error. [WireBackend] adds the
-//! server's rules and then the host's own decoders, so a native answer reaches `ForgeService` the way
-//! the helper's did. The contract replay fixtures compare [WireBackend::rpc] with the helper's answer.
+//! Azure DevOps and Bitbucket implement [WireProvider] using the RPC shapes and errors from
+//! `apps/forge-helper/src/drivers/<provider>.ts`. [WireBackend] applies `server.ts` validation
+//! and frame limits before host decoding. Replays compare the wire answer with the helper's.
 
 mod backend;
 mod frames;
@@ -57,8 +51,7 @@ use crate::forge::{
 };
 use crate::secrets::SecretValue;
 
-/// The credential the host admitted for one call: its identity, the value computed with it, and
-/// the dispatch fence every upstream request of the call passes first ([Admitted::before_send]).
+/// Admitted identity and secret snapshot. Fence every request with [Admitted::before_send].
 #[derive(Clone)]
 pub(super) struct Admitted {
     identity: CredentialIdentity,
@@ -86,15 +79,13 @@ impl Admitted {
             wrote: Arc::new(AtomicUsize::new(0)),
         }
     }
-    /// Check `fence` immediately before every upstream request (`forge/mod.rs` `DispatchFence`):
-    /// a credential replaced or revoked since admission sends nothing more.
+    /// Fence each dispatch so replaced or revoked credentials send nothing further.
     pub(super) fn with_fence(mut self, fence: DispatchFence) -> Self {
         self.fence = Some(fence);
         self
     }
-    /// Call right before handing a fully built request to the transport, with nothing awaited in
-    /// between: fails with the fence's error while the snapshot is no longer current, and records
-    /// that a mutating request left so a later failure is an unknown outcome.
+    /// Check the snapshot with no await before dispatch. A fence error stops the send. After a
+    /// mutation leaves, failure means the outcome is unknown.
     pub(super) fn before_send(&self, method: ForgeMethod) -> Result<(), ForgeError> {
         if let Some(fence) = &self.fence {
             fence.run(|| ())?;
@@ -104,9 +95,8 @@ impl Admitted {
         }
         Ok(())
     }
-    /// The transport's fence refused the request [Admitted::before_send] let through
-    /// ([ForgeHttpError::Fenced](crate::forge::native::ForgeHttpError::Fenced)): it was never
-    /// written, so it no longer counts as a mutation that left.
+    /// Undo the mutation count only when the transport refused the write before sending
+    /// ([ForgeHttpError::Fenced](crate::forge::native::ForgeHttpError::Fenced)).
     pub(super) fn not_sent(&self, method: ForgeMethod) {
         if !method.is_read() {
             let _ = self
@@ -138,8 +128,7 @@ impl Admitted {
     }
 }
 
-/// One helper RPC for a native provider: the method and its params as `HelperBackend` builds them,
-/// without the `credential` object, which arrives as [Admitted].
+/// `HelperBackend` RPC params with the credential supplied separately as [Admitted].
 pub(super) struct WireCall<'a> {
     pub method: &'a str,
     pub params: &'a Value,
@@ -151,13 +140,11 @@ pub(super) struct WireCall<'a> {
 pub(super) trait WireProvider: Send + Sync + 'static {
     fn kind(&self) -> NativeProvider;
 
-    /// Answer one RPC the way the helper adapter did, before the helper server's framing and checks
-    /// (those are [WireBackend]'s). A method the helper adapter did not serve is
-    /// `ForgeError::Unavailable`; a refusal proved before any mutation is `WritePrecondition`.
+    /// [WireBackend] frames and checks the answer. Return `Unavailable` for unsupported methods
+    /// and `WritePrecondition` for proven refusals before any mutation.
     async fn call(&self, call: WireCall<'_>) -> Result<Value, ForgeError>;
 
-    /// This provider's own `forge.providers` entry (the helper adapter's `status`), for a
-    /// credential of this provider.
+    /// This provider's `forge.providers` entry under its own credential.
     async fn status(&self, cwd: Option<&str>, credential: &Admitted) -> Result<Value, ForgeError>;
 
     /// Release connections and background work at host shutdown.
@@ -166,8 +153,7 @@ pub(super) trait WireProvider: Send + Sync + 'static {
 
 const MAX_POOLED_ORIGINS: usize = 32;
 
-/// One [ForgeHttpClient] per origin, shared by every call of a provider. Bounded: the least recently
-/// used origin is dropped first (its connections close with it).
+/// Share one [ForgeHttpClient] per origin, dropping the least recently used origin first.
 pub(super) struct HttpPool {
     config: ForgeHttpConfig,
     clients: Mutex<Vec<(String, ForgeHttpClient)>>,

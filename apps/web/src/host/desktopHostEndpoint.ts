@@ -16,7 +16,6 @@ export interface DesktopHostEndpoint {
   readonly port?: number;
 }
 
-/** The part of `window.goat2Host` this module reads. */
 export interface DesktopHostEndpointBridge {
   readonly wsUrl?: string | null;
   readonly token?: string | null;

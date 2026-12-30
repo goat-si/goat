@@ -140,7 +140,6 @@ function inferSurfaceFromToken(raw: string): SurfaceUseKind | null {
   return null;
 }
 
-/** The activity a screen operation's method or verb names (fixed host vocabulary), or null when it names none. */
 export function surfaceActivityActionForToken(
   raw: string,
   surface: SurfaceUseKind,

@@ -8,18 +8,8 @@ import XCTest
 /// (MobileProactiveBriefingCard.tsx `tryOpenExternalUrl`), and Channels opens its Settings page once registered.
 @MainActor
 final class GoatBotRouteNavigationTests: XCTestCase {
-    private func appWorkspace() async -> WorkspaceViewModel {
-        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { route in
-            XCTFail("Unregistered route \(route.name.rawValue)")
-        })
-        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
-        GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
-        await workspace.refresh()
-        return workspace
-    }
-
     func testHomeOpensTheBotHomeSheet() async {
-        let workspace = await appWorkspace()
+        let workspace = await refreshedAppWorkspace()
         let state = GoatBotRouteState()
         let navigation = GoatBotRouteScreen.navigation(workspace: workspace, state: state, openURL: { _ in })
         XCTAssertFalse(state.isHomePresented)
@@ -28,7 +18,7 @@ final class GoatBotRouteNavigationTests: XCTestCase {
     }
 
     func testOpenThreadSelectsTheThread() async throws {
-        let workspace = await appWorkspace()
+        let workspace = await refreshedAppWorkspace()
         let thread = try XCTUnwrap(workspace.snapshot?.threads.first)
         let navigation = GoatBotRouteScreen.navigation(workspace: workspace, state: GoatBotRouteState(), openURL: { _ in })
         navigation.openThread(thread.id)
@@ -39,7 +29,7 @@ final class GoatBotRouteNavigationTests: XCTestCase {
     }
 
     func testOpenPRHandsTheLinkToTheSystem() async throws {
-        let workspace = await appWorkspace()
+        let workspace = await refreshedAppWorkspace()
         var opened: [URL] = []
         let navigation = GoatBotRouteScreen.navigation(workspace: workspace, state: GoatBotRouteState(), openURL: { opened.append($0) })
         let url = try XCTUnwrap(URL(string: "https://github.com/goat-si/goat/pull/1"))
@@ -48,7 +38,7 @@ final class GoatBotRouteNavigationTests: XCTestCase {
     }
 
     func testChannelsOpensItsSettingsPageOnlyWhenRegistered() async throws {
-        let workspace = await appWorkspace()
+        let workspace = await refreshedAppWorkspace()
         let navigation = GoatBotRouteScreen.navigation(workspace: workspace, state: GoatBotRouteState(), openURL: { _ in })
         navigation.openChannels()
         if workspace.navigator.canOpen(.settingsChannels) {

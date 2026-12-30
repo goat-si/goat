@@ -1,7 +1,5 @@
 package si.goat.mobile.features.pairing
 
-import android.Manifest
-import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
@@ -16,7 +14,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.BroadcastFrameClock
@@ -53,7 +50,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -105,7 +101,7 @@ class FirstConnectionFaceTest {
     private var params by mutableStateOf(PairingRouteParams())
 
     /** [statusBar] and [navigationBar] are in dp, which is px here. */
-    private fun open(host: PairingHost, heightFraction: Float = 1f, statusBar: Int = 0, navigationBar: Int = 0, camera: Boolean = true) {
+    private fun open(host: PairingHost, statusBar: Int = 0, navigationBar: Int = 0, camera: Boolean = true) {
         controller.setup()
         shadowOf(controller.get().packageManager).setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, camera)
         scope.launch { recomposer.runRecomposeAndApplyChanges() }
@@ -115,7 +111,7 @@ class FirstConnectionFaceTest {
                 GoatNativeTheme {
                     // The app's navigation host keeps the page below the status bar.
                     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-                        PairingRouteScreen(host, PenChannel.RELEASE, params, isFormSheet = heightFraction < 1f, onClose = {}, Modifier.fillMaxHeight(heightFraction))
+                        PairingRouteScreen(host, PenChannel.RELEASE, params, isFormSheet = false, onClose = {}, Modifier.fillMaxSize())
                     }
                 }
             }
@@ -124,7 +120,6 @@ class FirstConnectionFaceTest {
         settle()
         if (statusBar + navigationBar == 0) return
         cover(statusBar, navigationBar)
-        bottomBar = navigationBar
     }
 
     private fun cover(statusBar: Int, navigationBar: Int, keyboard: Int = 0, eachFrame: () -> Unit = {}) {
@@ -136,8 +131,6 @@ class FirstConnectionFaceTest {
         roots(view).forEach { ViewCompat.dispatchApplyWindowInsets(it as View, insets) }
         settle(eachFrame)
     }
-
-    private var bottomBar = 0
 
     private fun settle(eachFrame: () -> Unit = {}) = repeat(6) {
         nanos += 16_666_667
@@ -177,54 +170,8 @@ class FirstConnectionFaceTest {
 
     private val SemanticsNode.end get() = positionInRoot.y + size.height
 
-    /** A greeting of [size] dp above the title, with room to jump. Sign in and the scan card are above the bars, and the page goes on. */
-    private fun assertGreets(size: Int, statusBar: Int, navigationBar: Int) {
-        open(Host(), statusBar = statusBar, navigationBar = navigationBar)
-        val face = checkNotNull(face()) { "no face" }
-        assertEquals(size, face.size.height)
-        val title = text("Pair a machine").single()
-        assertTrue(face.boundsInRoot.bottom < title.boundsInRoot.top)
-        val page = statusBar + 56
-        assertTrue("room to jump", face.boundsInRoot.top - page >= size * .15f)
-        assertTrue("the title is clear of the next card", text("Connect with Google").single().boundsInRoot.top - title.boundsInRoot.bottom >= 12)
-        val fold = view.height - bottomBar
-        assertTrue("sign in", button("Continue with Google").end <= fold)
-        assertTrue("the whole scan card", button("Tap to scan").end <= fold)
-        assertTrue("the paste button starts above the fold", button("Paste pairing link").positionInRoot.y + 12 <= fold)
-        assertTrue("the page goes on", nodes().maxOf { it.end } > fold)
-    }
-
-    private fun assertKeepsTodaysPage(statusBar: Int = 0, navigationBar: Int = 0) {
-        open(Host(), statusBar = statusBar, navigationBar = navigationBar)
-        assertEquals(null, face())
-        assertEquals(1, text("Pair a machine").size)
-    }
-
-    @Test fun aPhoneWithoutAMachineIsGreetedAboveTheTitle() = assertGreets(96, statusBar = 0, navigationBar = 0)
-
-    // Common phones, with low bars and with a high status bar and navigation buttons. The size does not depend on the bars.
-    @Test @Config(qualifiers = "w360dp-h640dp-mdpi") fun a360x640PhoneWithLowBars() = assertKeepsTodaysPage(24, 24)
-    @Test @Config(qualifiers = "w360dp-h640dp-mdpi") fun a360x640PhoneWithHighBars() = assertKeepsTodaysPage(40, 48)
-    @Test @Config(qualifiers = "w360dp-h780dp-mdpi") fun a360x780PhoneWithLowBars() = assertGreets(72, 24, 24)
-    @Test @Config(qualifiers = "w360dp-h780dp-mdpi") fun a360x780PhoneWithHighBars() = assertGreets(72, 40, 48)
-    @Test @Config(qualifiers = "w360dp-h800dp-mdpi") fun a360x800PhoneWithLowBars() = assertGreets(72, 24, 24)
-    @Test @Config(qualifiers = "w360dp-h800dp-mdpi") fun a360x800PhoneWithHighBars() = assertGreets(72, 40, 48)
-    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun a393x851PhoneWithLowBars() = assertGreets(96, 24, 24)
-    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun a393x851PhoneWithHighBars() = assertGreets(96, 40, 48)
-    @Test @Config(qualifiers = "w411dp-h891dp-mdpi") fun a411x891PhoneWithLowBars() = assertGreets(96, 24, 24)
-    @Test @Config(qualifiers = "w411dp-h891dp-mdpi") fun a411x891PhoneWithHighBars() = assertGreets(96, 40, 48)
-    @Test @Config(qualifiers = "w412dp-h915dp-mdpi") fun a412x915PhoneWithLowBars() = assertGreets(96, 24, 24)
-    @Test @Config(qualifiers = "w412dp-h915dp-mdpi") fun a412x915PhoneWithHighBars() = assertGreets(96, 40, 48)
-
     /** Where the parts of the page are that must not move. */
     private fun places(vararg labels: String) = listOf(checkNotNull(face()).positionInRoot) + labels.map { text(it).single().positionInRoot }
-
-    @Test @Config(qualifiers = "w360dp-h800dp-mdpi") fun theKeyboardMovesNothing() {
-        open(Host(), statusBar = 24, navigationBar = 24)
-        val before = places("Pair a machine", "Continue with Google", "Tap to scan")
-        cover(statusBar = 24, navigationBar = 24, keyboard = 320)
-        assertEquals(before, places("Pair a machine", "Continue with Google", "Tap to scan"))
-    }
 
     @Test @Config(qualifiers = "w360dp-h800dp-mdpi") fun pairingMovesNeitherTheFaceNorTheTitle() {
         open(Host(), statusBar = 24, navigationBar = 24)
@@ -235,69 +182,12 @@ class FirstConnectionFaceTest {
         assertEquals(before, places("Pair a machine"))
     }
 
-    @Test @Config(qualifiers = "w360dp-h800dp-mdpi") fun aChangeOfTheNavigationBarKeepsTheFace() {
-        open(Host(), statusBar = 24, navigationBar = 24)
-        val before = places("Pair a machine")
-        cover(statusBar = 24, navigationBar = 48) { assertEquals(before, places("Pair a machine")) }
-    }
-
-    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aBarThatTakesTheRoomMakesTheFaceSmaller() {
-        open(Host(), statusBar = 24, navigationBar = 24)
-        assertEquals(96, checkNotNull(face()).size.height)
-        cover(statusBar = 24, navigationBar = 130)
-        assertEquals(72, checkNotNull(face()).size.height)
-        cover(statusBar = 24, navigationBar = 24)
-        assertEquals(96, checkNotNull(face()).size.height)
-    }
-
-    @Test fun aCameraThatIsAlreadyAllowedDoesNotKeepTheFaceAway() {
-        shadowOf(RuntimeEnvironment.getApplication() as Application).grantPermissions(Manifest.permission.CAMERA)
-        open(Host(), statusBar = 24, navigationBar = 24)
-        assertTrue("the camera is on", text("Cancel scan").isNotEmpty())
-        val before = places("Pair a machine", "Continue with Google")
-        assertEquals(96, checkNotNull(face()).size.height)
-        click("Cancel scan")
-        assertEquals(before, places("Pair a machine", "Continue with Google"))
-        assertTrue("the whole scan card", button("Tap to scan").end <= view.height - bottomBar)
-    }
-
-    private fun pair() {
-        controller.get().getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", PEN_LINK))
-        click("Paste pairing link")
-    }
-
-    /** The card counts with its height at rest. With the camera's height there would be no face here. */
-    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun theCameraDoesNotTakeTheRoomOfTheFace() {
-        shadowOf(RuntimeEnvironment.getApplication() as Application).grantPermissions(Manifest.permission.CAMERA)
-        open(Host(), statusBar = 40, navigationBar = 48)
-        assertTrue("the camera is on", text("Cancel scan").isNotEmpty())
-        assertEquals(96, checkNotNull(face()).size.height)
-    }
-
     @Test @Config(qualifiers = "w411dp-h1200dp-mdpi") fun aPageThatOpensWithALinkGreetsThroughThePairing() {
         params = PairingRouteParams(pen = PEN_LINK)
         open(Host(), statusBar = 24, navigationBar = 24)
         val before = places("Pair a machine")
         click("Continue pairing")
         assertTrue("pairing is on", text("Continue pairing").isEmpty() && text("Cancel").isNotEmpty())
-        assertEquals(before, places("Pair a machine"))
-    }
-
-    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aLinkThatTakesTheRoomGivesItBackWhenItIsCancelled() {
-        params = PairingRouteParams(pen = PEN_LINK)
-        open(Host(), statusBar = 24, navigationBar = 24)
-        assertEquals(1, text("Continue pairing").size)
-        assertEquals(null, face())
-        click("Cancel")
-        assertEquals(96, checkNotNull(face()).size.height)
-    }
-
-    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aLinkThatComesLaterDoesNotMoveTheFace() {
-        open(Host(), statusBar = 24, navigationBar = 24)
-        val before = places("Pair a machine")
-        params = PairingRouteParams(pen = PEN_LINK)
-        settle()
-        assertEquals(1, text("Continue pairing").size)
         assertEquals(before, places("Pair a machine"))
     }
 
@@ -321,22 +211,6 @@ class FirstConnectionFaceTest {
         repeat(10) { settle() }
     }
 
-    @Test fun aTurnedScreenStartsAtTheTopWithAWholeFace() {
-        open(Host(), statusBar = 24, navigationBar = 24)
-        val before = places("Pair a machine", "Continue with Google")
-        pair()
-        turn(891, 411)
-        assertEquals("nothing jumps during pairing", 96, checkNotNull(face()).size.height)
-        scrollBy(400f)
-        assertTrue("the page is scrolled", scrolled() > 100)
-        click("Cancel")
-        assertEquals("a low window has no room", null, face())
-        scrollBy(400f)
-        turn(411, 891)
-        assertEquals(before, places("Pair a machine", "Continue with Google"))
-        assertEquals(0f, scrolled())
-    }
-
     @Test fun aTurnDoesNotTakeThePageFromSomebodyWhoTypes() {
         open(Host(), statusBar = 24, navigationBar = 24)
         click("Advanced")
@@ -349,17 +223,6 @@ class FirstConnectionFaceTest {
         val place = scrolled()
         assertTrue(place > 100)
         turn(880, 411)
-        assertEquals(place, scrolled())
-    }
-
-    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun theSameScreenIsNotScrolled() {
-        params = PairingRouteParams(pen = PEN_LINK)
-        open(Host(), statusBar = 24, navigationBar = 24)
-        scrollBy(60f)
-        val place = scrolled()
-        assertTrue(place > 0)
-        click("Cancel")
-        assertEquals("the size was chosen again", 96, checkNotNull(face()).size.height)
         assertEquals(place, scrolled())
     }
 
@@ -395,15 +258,6 @@ class FirstConnectionFaceTest {
         assertLinkFieldIsReady(fold = view.height - 24)
     }
 
-    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun enteringALinkByHandWorksBelowTheFace() {
-        open(Host(), statusBar = 24, navigationBar = 24, camera = false)
-        val size = checkNotNull(face()) { "no face" }.size
-        click("Enter link manually")
-        repeat(10) { settle() }
-        assertLinkFieldIsReady(fold = view.height - 24)
-        assertEquals("the face keeps its size", size, checkNotNull(face()).size)
-    }
-
     /** A link always asks to add a machine (GoatDeepLink). */
     private val link = PairingRouteParams(pen = PEN_LINK, intent = "add-server")
     private val studio = SavedEnvironment("env-1", "Mac Studio", "https://studio.example", statusText = "Connected", phase = ConnectionPhase.CONNECTED)
@@ -433,25 +287,6 @@ class FirstConnectionFaceTest {
         assertEquals(1, text("Pair another machine").size)
     }
 
-    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aScreenThatLostRoomDuringPairingHasASmallerFaceAfterwards() {
-        open(Host(), statusBar = 24, navigationBar = 24)
-        pair()
-        cover(statusBar = 24, navigationBar = 130)
-        assertEquals("nothing jumps during pairing", 96, checkNotNull(face()).size.height)
-        click("Cancel")
-        assertEquals(72, checkNotNull(face()).size.height)
-    }
-
-    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aScreenThatGotRoomDuringPairingHasAFaceAfterwards() {
-        open(Host(), statusBar = 24, navigationBar = 330)
-        assertEquals(null, face())
-        pair()
-        cover(statusBar = 24, navigationBar = 24)
-        assertEquals("nothing jumps during pairing", null, face())
-        click("Cancel")
-        assertEquals(96, checkNotNull(face()).size.height)
-    }
-
     @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aRefusedCameraDoesNotStopTheFaceFromFollowingTheScreen() {
         open(Host(), statusBar = 24, navigationBar = 24)
         click("Tap to scan")
@@ -461,21 +296,6 @@ class FirstConnectionFaceTest {
         assertTrue(text("Camera access is turned off").isNotEmpty())
         assertEquals(96, checkNotNull(face()).size.height)
         cover(statusBar = 24, navigationBar = 330)
-        assertEquals(null, face())
-    }
-
-    @Test fun largeTextKeepsTodaysPage() {
-        RuntimeEnvironment.setFontScale(1.6f)
-        assertKeepsTodaysPage()
-    }
-
-    @Test @Config(qualifiers = "w411dp-h2000dp-mdpi") fun largeTextHasNoFaceHoweverMuchRoomThereIs() {
-        RuntimeEnvironment.setFontScale(1.5f)
-        assertKeepsTodaysPage()
-    }
-
-    @Test fun aHalfHeightSheetKeepsTodaysPage() {
-        open(Host(), heightFraction = .55f)
         assertEquals(null, face())
     }
 

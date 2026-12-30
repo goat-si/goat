@@ -1,6 +1,3 @@
-// Multiplexer layout engine (Part 7 P1-26, MUX-1): pure reducers over the binary split tree of Chat and Terminal panes
-// in View Chat (Antigravity multiConvoLayout UX adapted for GOAT). Every function takes a state and returns a new one
-// (the same reference when nothing changes). Platform-neutral: no DOM, React, Electron or React Native.
 import {
   chatPaneForThread,
   clampMaxPanes,
@@ -57,7 +54,6 @@ export type MuxPreset = "single" | "pair" | "onePlusTwo" | "quad";
 export type MuxRenderTier = "live_60fps" | "visible_1fps" | "paused_0fps";
 
 export interface MuxLayoutOptions {
-  /** Pane cap for operations that add panes; defaults to and never exceeds MUX_DEFAULT_MAX_PANES. */
   readonly maxPanes?: number;
 }
 
@@ -76,7 +72,6 @@ export type MuxOpOutcome =
 export interface MuxOpResult {
   readonly state: MuxLayoutState;
   readonly outcome: MuxOpOutcome;
-  /** The pane the operation created, moved, reopened or focused; null when it did nothing. */
   readonly paneId: string | null;
 }
 
@@ -93,7 +88,6 @@ export interface MuxCloseResult {
   readonly action: MuxCloseAction;
   readonly paneId: string | null;
   readonly terminalId: string | null;
-  /** Cascade steps applied, in order (see resolveCmdW). */
   readonly steps: readonly number[];
 }
 
@@ -138,7 +132,6 @@ function pushClosed(stack: readonly MuxClosedPane[], entry: MuxClosedPane): read
   return [...stack, entry].slice(-MUX_CLOSED_STACK_LIMIT);
 }
 
-/** Re-derives focus bookkeeping after the tree changed: drops ids of panes that are gone and keeps invariants. */
 function reconcile(state: MuxLayoutState, preferredFocus?: string): MuxLayoutState {
   const present = (id: string | null): id is string => id !== null && findPane(state.root, id) !== null;
   const focusStack = state.focusStack.filter((id, index, all) => present(id) && all.indexOf(id) === index);
@@ -180,17 +173,14 @@ function focusOn(state: MuxLayoutState, paneId: string): MuxLayoutState {
   };
 }
 
-/** Focuses a pane and moves it to the front of the MRU stack; focusing a pane hidden by a maximized one restores it. */
 export function focusPane(state: MuxLayoutState, paneId: string): MuxLayoutState {
   return focusOn(state, paneId);
 }
 
-/** Panes in reading order (depth first, left/top child first); slot n is index n - 1. */
 export function muxPaneSlots(state: MuxLayoutState): readonly string[] {
   return collectPanes(state.root).map((pane) => pane.id);
 }
 
-/** Cmd+1..Cmd+6: focuses the pane in that reading-order slot; out-of-range slots change nothing. */
 export function focusPaneBySlot(state: MuxLayoutState, slot: number): MuxLayoutState {
   if (!Number.isInteger(slot) || slot < 1 || slot > clampMaxPanes(undefined)) return state;
   const paneId = muxPaneSlots(state)[slot - 1];
@@ -203,11 +193,6 @@ function placementZone(placement: MuxSplitPlacement): MuxEdgeZone {
   return placement;
 }
 
-/**
- * Splits the target pane and puts a new pane with `content` on the given side ("horizontal" = right, "vertical" =
- * below), then focuses it. A chat thread that is already open is focused where it is instead of opening twice; a
- * layout at the pane cap stays unchanged.
- */
 export function splitPane(
   state: MuxLayoutState,
   targetPaneId: string,
@@ -228,7 +213,6 @@ export function splitPane(
   return result(focusOn({ ...next, root, maximizedPaneId: null }, paneId), "split", paneId);
 }
 
-/** Replaces a pane's content. Opening a chat thread that another pane already shows focuses that pane instead. */
 export function setPaneContent(state: MuxLayoutState, paneId: string, content: MuxPaneContent): MuxOpResult {
   const pane = findPane(state.root, paneId);
   if (!pane) return result(state, "missing_pane", null);
@@ -247,24 +231,18 @@ export function setDockedTerminalOpen(state: MuxLayoutState, paneId: string, ope
   return { ...state, root: replacePane(state.root, paneId, { ...pane, content: { ...pane.content, dockedTerminalOpen: open } }) };
 }
 
-/** Rebinds a terminal pane: "linked" follows the last active chat pane, "pinned" stays on one machine and folder. */
 export function setTerminalBinding(state: MuxLayoutState, paneId: string, binding: MuxTerminalBinding): MuxLayoutState {
   const pane = findPane(state.root, paneId);
   if (!pane || pane.content.kind !== "terminal" || !isValidTerminalBinding(binding)) return state;
   return { ...state, root: replacePane(state.root, paneId, { ...pane, content: { ...pane.content, binding } }) };
 }
 
-/** The thread a "linked" terminal follows: the one shown by the last active chat pane. */
 export function resolveLinkedTerminalThreadKey(state: MuxLayoutState): string | null {
   if (state.lastActiveChatPaneId === null) return null;
   const pane = findPane(state.root, state.lastActiveChatPaneId);
   return pane?.content.kind === "chat" ? pane.content.threadKey : null;
 }
 
-/**
- * Drag and drop: an edge zone re-splits the target and puts the source on that edge; "center" swaps the two panes.
- * The source keeps its id and gets focus.
- */
 export function movePane(state: MuxLayoutState, sourcePaneId: string, targetPaneId: string, zone: MuxDropZone): MuxOpResult {
   const source = findPane(state.root, sourcePaneId);
   if (!source || !findPane(state.root, targetPaneId)) return result(state, "missing_pane", null);
@@ -290,7 +268,6 @@ function closeResult(
   return { state, action, paneId, terminalId, steps };
 }
 
-/** Step 6: the last pane is never removed. Real content becomes a launcher (reopenable); a launcher stays. */
 function protectLastPane(state: MuxLayoutState, pane: MuxPaneNode): MuxCloseResult {
   if (pane.content.kind === "launcher") return closeResult(state, "protected_last_pane", pane.id, [6]);
   const [launcherId, next] = allocateId(state, "pane");
@@ -308,11 +285,6 @@ function protectLastPane(state: MuxLayoutState, pane: MuxPaneNode): MuxCloseResu
   return closeResult(reset, "reset_last_pane", pane.id, [6]);
 }
 
-/**
- * Closes a pane (steps 3-6 of the Cmd+W cascade): removes it and pushes it onto the closed stack (3), unwraps the
- * split it leaves with one child (4), and when it had focus restores the most recently focused remaining pane (5).
- * The last pane is protected (6).
- */
 export function closePane(state: MuxLayoutState, paneId: string): MuxCloseResult {
   const pane = findPane(state.root, paneId);
   if (!pane) return closeResult(state, "noop", null, []);
@@ -330,16 +302,7 @@ export function closePane(state: MuxLayoutState, paneId: string): MuxCloseResult
   return closeResult(next, "close_pane", paneId, state.focusedPaneId === paneId ? [3, 4, 5] : [3, 4]);
 }
 
-/**
- * Cmd+W on the focused pane, first match wins:
- * 1. a terminal pane with more than one tab closes its active tab;
- * 2. a chat pane with its docked terminal drawer open closes the drawer;
- * 3. otherwise the pane closes and goes onto the closed stack (Cmd+Shift+T),
- * 4. the split it leaves with a single child unwraps,
- * 5. focus returns to the most recently focused remaining pane;
- * 6. the last remaining pane is never closed, so Cmd+W never closes the window: real content resets to a launcher,
- *    a launcher stays as it is.
- */
+// Cmd+W cascade: 1=active terminal tab, 2=docked terminal, 3-5=close/unwrap/refocus, 6=protect last pane (never closes window).
 export function resolveCmdW(state: MuxLayoutState): MuxCloseResult {
   const pane = findPane(state.root, state.focusedPaneId) ?? firstPane(state.root);
   const content = pane.content;
@@ -358,11 +321,6 @@ export function resolveCmdW(state: MuxLayoutState): MuxCloseResult {
   return closePane(state, pane.id);
 }
 
-/**
- * Cmd+Shift+T: reopens the most recently closed pane next to its former neighbour (or the focused pane when that
- * neighbour is gone) with its old id and size. A launcher at that spot is replaced instead of split, and at the pane
- * cap a focused launcher is replaced; a chat thread that is open again elsewhere is focused there.
- */
 export function reopenClosedPane(state: MuxLayoutState, options?: MuxLayoutOptions): MuxOpResult {
   const entry = state.closedStack.at(-1);
   if (!entry) return result(state, "empty", null);
@@ -404,7 +362,6 @@ function sameWeights(a: readonly [number, number], b: readonly [number, number])
   return a[0] === b[0] && a[1] === b[1];
 }
 
-/** Resize: sets a split's two weights, normalized to sum to 100 with each child at least 18. Invalid input is ignored. */
 export function updateSplitWeights(state: MuxLayoutState, splitId: string, weights: readonly number[]): MuxLayoutState {
   if (weights.length !== 2) return state;
   const pair = normalizeWeightPair(weights[0] as number, weights[1] as number);
@@ -412,10 +369,6 @@ export function updateSplitWeights(state: MuxLayoutState, splitId: string, weigh
   return mapSplits(state, (split) => (split.id === splitId && !sameWeights(split.weights, pair) ? { ...split, weights: pair } : split));
 }
 
-/**
- * Gives every pane under the split (the whole layout when no id is given) an equal share: each split divides its
- * extent by how many panes sit side by side along its direction in each child.
- */
 export function equalizeSplitPanes(state: MuxLayoutState, splitId?: string): MuxLayoutState {
   const scope = splitId === undefined ? null : collectSplits(state.root).find((split) => split.id === splitId);
   if (scope === undefined) return state;
@@ -427,7 +380,6 @@ export function equalizeSplitPanes(state: MuxLayoutState, splitId?: string): Mux
   });
 }
 
-/** Maximizes a pane (the focused one by default) or restores the layout when it is already maximized. */
 export function toggleMaximizePane(state: MuxLayoutState, paneId: string = state.focusedPaneId): MuxLayoutState {
   if (!findPane(state.root, paneId) || collectPanes(state.root).length < 2) return state;
   if (state.maximizedPaneId === paneId) return { ...state, maximizedPaneId: null };
@@ -461,10 +413,6 @@ function buildPreset(preset: MuxPreset, panes: readonly MuxPaneNode[], splitIds:
   }
 }
 
-/**
- * Rearranges into a preset: existing panes fill its slots in reading order (the focused pane always stays), missing
- * slots get launchers, and panes that do not fit go onto the closed stack.
- */
 export function applyPreset(state: MuxLayoutState, preset: MuxPreset): MuxLayoutState {
   const count = MUX_PRESET_PANE_COUNT[preset];
   const panes = collectPanes(state.root);
@@ -496,10 +444,6 @@ export function applyPreset(state: MuxLayoutState, preset: MuxPreset): MuxLayout
   return reconcile({ ...next, root, closedStack, maximizedPaneId: null }, focused.id);
 }
 
-/**
- * Part 7 render budget: only the focused pane streams at 60 fps; other visible panes refresh at 1 fps; panes hidden by
- * a maximized pane or by narrow mode (one pane on screen at a time) pause.
- */
 export function computePaneRenderTiers(state: MuxLayoutState, narrowMode: boolean): Map<string, MuxRenderTier> {
   const tiers = new Map<string, MuxRenderTier>();
   const panes = collectPanes(state.root);

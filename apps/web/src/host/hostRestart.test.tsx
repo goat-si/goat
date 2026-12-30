@@ -2,7 +2,7 @@
 // What a signed-in person typed or sent stays through a host restart (a new token and port each time) and a draft
 // also through an app quit, and none of it ever crosses to another account, a signed-out host or a refused device.
 import type { QuotedMessage } from "@goat2/contracts-rs";
-import { act, useEffect, type ReactNode } from "react";
+import { act, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openEditor, renderer, RestartableHost, type AccountAnswer, type Renderer } from "../test/restartableHost.tsx";
 
@@ -28,6 +28,27 @@ afterEach(() => {
 
 const editor = (m: Renderer, options?: Parameters<typeof openEditor>[3]) => openEditor(m, host, open, options);
 
+async function startEditor() {
+  host.start();
+  return editor(await renderer());
+}
+
+function startAs(account: AccountAnswer) {
+  host.account = account;
+  host.start();
+}
+
+function restart(account?: AccountAnswer) {
+  host.stop();
+  if (account !== undefined) host.account = account;
+  host.start();
+}
+
+function answerAs(app: Awaited<ReturnType<typeof editor>>, account: AccountAnswer, delay: number) {
+  host.account = account;
+  return app.pass(delay);
+}
+
 describe("drafts of a signed-in desktop owner", () => {
   it("keeps text, long pastes, context chips and the addressed bot through a host restart", async () => {
     host.start();
@@ -52,32 +73,26 @@ describe("drafts of a signed-in desktop owner", () => {
   });
 
   it("keeps the draft through an app quit and update, whose host has a new token", async () => {
-    host.start();
-    const first = await editor(await renderer());
+    const first = await startEditor();
     first.type("written before the update");
     first.close();
     host.stop();
-    host.start();
-    const next = await editor(await renderer());
+    const next = await startEditor();
     expect(next.field()?.value).toBe("written before the update");
   });
 
   it.each<[string, AccountAnswer]>([["another account", "someone-else"], ["a signed-out host", null], ["a refused device", "refused"], ["a forbidden device", "forbidden"]])(
     "shows nothing of it to %s after a host restart", async (_name, answer) => {
-      host.start();
-      const app = await editor(await renderer());
+      const app = await startEditor();
       app.type("only for the owner");
       await app.send("sent by the owner");
-      host.stop();
-      host.account = answer;
-      host.start();
+      restart(answer);
       await app.pass(40_000);
       expect(app.container.textContent).not.toContain("the owner");
       expect(app.field()?.value).toBe("");
       // The owner signs in again: a sign-out, a refusal or another account in between ended what was kept.
       host.account = "owner";
-      host.stop();
-      host.start();
+      restart();
       await app.pass(40_000);
       expect(app.field()?.value).toBe("");
       expect(app.waiting()).toEqual([]);
@@ -85,26 +100,22 @@ describe("drafts of a signed-in desktop owner", () => {
 
   it.each<[string, AccountAnswer]>([["another account", "someone-else"], ["a sign-out while the app was closed", null]])(
     "shows nothing of it after %s", async (_name, answer) => {
-      host.start();
-      const first = await editor(await renderer());
+      const first = await startEditor();
       first.type("only for the owner");
       first.close();
       host.account = answer;
-      host.start();
-      const next = await editor(await renderer());
+      const next = await startEditor();
       expect(next.field()?.value).toBe("");
       if (answer !== null) return;
       next.close();
-      host.account = "owner";
-      host.start();
+      startAs("owner");
       expect((await editor(await renderer())).field()?.value).toBe("");
     });
 
   it("leaves a draft kept under a host token where it is, unread", async () => {
     const old = JSON.stringify({ version: 1, byKey: { ["0".repeat(64) + ":" + THREAD]: { text: "from an earlier version", largePastes: [], updatedAt: 1 } } });
     localStorage.setItem("goat2:composer-drafts:v1", old);
-    host.start();
-    const app = await editor(await renderer());
+    const app = await startEditor();
     expect(app.field()?.value).toBe("");
     app.type("new text");
     app.close();
@@ -147,8 +158,7 @@ describe("messages waiting to be sent while the host restarts", () => {
     await app.pass(2_000);
     expect(host.accepted(THREAD)).toEqual([...sent, "first waiting", "second waiting"]);
     expect(host.inputs.map((input) => [input.token, input.text])).toEqual([[token, "first waiting"], [token, "second waiting"]]);
-    host.stop();
-    host.start();
+    restart();
     await app.pass(2_000);
     expect(host.accepted(THREAD)).toEqual([...sent, "first waiting", "second waiting"]);
     expect(app.waiting()).toEqual([]);
@@ -158,8 +168,7 @@ describe("messages waiting to be sent while the host restarts", () => {
     "keeps them through %s and a second restart, and sends none of them before the account is confirmed", async (_name, answer) => {
       const { app, sent } = await waitingApp();
       app.type("half a thought");
-      host.account = answer;
-      host.start();
+      startAs(answer);
       await app.pass(120_000);
       host.stop();
       await app.pass(5_000);
@@ -169,7 +178,7 @@ describe("messages waiting to be sent while the host restarts", () => {
       expect(app.field()?.value ?? "").toBe("");
       expect(app.container.textContent).not.toContain("first waiting");
       host.account = "owner";
-      if (answer === "never") { host.stop(); host.start(); }
+      if (answer === "never") restart();
       await app.pass(20_000);
       expect(host.accepted(THREAD)).toEqual([...sent, "first waiting", "second waiting"]);
       expect(app.field()?.value).toBe("half a thought");
@@ -177,8 +186,7 @@ describe("messages waiting to be sent while the host restarts", () => {
 
   it("tries again in place: a reload would lose what waits in this window", async () => {
     const { app, sent } = await waitingApp();
-    host.account = "starting";
-    host.start();
+    startAs("starting");
     await app.pass(16_000);
     host.account = "owner";
     act(() => { app.container.querySelector<HTMLButtonElement>("[data-boot-retry]")!.click(); });
@@ -189,16 +197,13 @@ describe("messages waiting to be sent while the host restarts", () => {
   it.each<[string, AccountAnswer]>([["another account", "someone-else"], ["a signed-out host", null], ["a refused device", "refused"], ["a forbidden device", "forbidden"]])(
     "drops them for %s, also after a wait and when the owner comes back", async (_name, answer) => {
       const { app } = await waitingApp();
-      host.account = "starting";
-      host.start();
+      startAs("starting");
       await app.pass(40_000);
-      host.account = answer;
-      await app.pass(40_000);
+      await answerAs(app, answer, 40_000);
       expect(app.field()).not.toBeNull();
       expect(app.waiting()).toEqual([]);
       host.account = "owner";
-      host.stop();
-      host.start();
+      restart();
       await app.pass(40_000);
       expect(app.waiting()).toEqual([]);
       expect(host.inputs).toEqual([]);
@@ -206,8 +211,7 @@ describe("messages waiting to be sent while the host restarts", () => {
 
   it("drops them when another window signs out meanwhile", async () => {
     const { app, m } = await waitingApp();
-    host.account = "starting";
-    host.start();
+    startAs("starting");
     await app.pass();
     const generation = Object.keys(localStorage).find((key) => key.startsWith("goat2.session-generation")) ?? "goat2.session-generation.v1";
     localStorage.setItem(generation, "another-window");
@@ -220,8 +224,7 @@ describe("messages waiting to be sent while the host restarts", () => {
   });
 
   it("shows a message the old host accepted before it died as not confirmed until the new host's log names it", async () => {
-    host.start();
-    const app = await editor(await renderer());
+    const app = await startEditor();
     host.dieAfterAccept = true;
     await app.send("accepted, never answered");
     expect(app.waiting()).toEqual([["accepted, never answered", "unconfirmed"]]);
@@ -251,8 +254,7 @@ describe("messages waiting to be sent while the host restarts", () => {
   });
 
   it("does not send again by itself what may have arrived, and shows it as not confirmed", async () => {
-    host.start();
-    const app = await editor(await renderer());
+    const app = await startEditor();
     host.dropNext = true;
     await app.send("lost on the way");
     await app.pass();
@@ -270,13 +272,11 @@ describe("messages waiting to be sent while the host restarts", () => {
     const outboxes = () => Object.keys(localStorage).filter((key) => key.startsWith("goat2.outbox."));
     const old = outboxes();
     expect(old).toHaveLength(1);
-    host.account = "starting";
-    host.start();
+    startAs("starting");
     await app.pass(1_000);
     const names = Object.keys(localStorage).sort();
     expect(JSON.stringify(localStorage)).not.toMatch(/waiting/);
-    host.account = "owner";
-    await app.pass(10_000);
+    await answerAs(app, "owner", 10_000);
     const disk = JSON.stringify(localStorage);
     expect(disk).not.toMatch(/waiting/);
     expect(disk).not.toContain(token);
@@ -316,14 +316,34 @@ describe("an open question's answer and the message set aside for it", () => {
     return { ...app, asking: () => asking, input: async (text: string) => { act(() => input(text)); await app.pass(50); } };
   }
 
-  it("come back together after a host restart and after an app quit, and the answer never turns into a message", async () => {
+  async function questionOverDraft(quote?: QuotedMessage) {
     host.start();
-    const app = await asked(await renderer());
+    const m = await renderer();
+    const app = await asked(m);
     await app.input("the message I was writing");
+    if (quote) act(() => { m.drafts.setComposerDraftQuote(app.key(), quote); });
     const answered = ask();
-    host.stop();
-    host.start();
+    restart();
     await app.pass(2_000);
+    return { app, answered };
+  }
+
+  async function finishLateAnswer(app: Awaited<ReturnType<typeof asked>>, answered: () => void) {
+    expect(app.asking()).toBe(true);
+    expect(app.field()?.value).toBe("");
+    await app.input("or the shared one");
+    await answerAs(app, "owner", 15_000);
+    expect(app.asking()).toBe(true);
+    expect(app.field()?.value).toBe("the staging cache\n\nor the shared one");
+    answered();
+    restart();
+    await app.pass(2_000);
+    expect(app.asking()).toBe(false);
+    expect(app.field()?.value).toBe("the message I was writing");
+  }
+
+  it("come back together after a host restart and after an app quit, and the answer never turns into a message", async () => {
+    const { app, answered } = await questionOverDraft();
     expect(app.asking()).toBe(true);
     expect(app.field()?.value).toBe("");
     await app.input("the staging cache");
@@ -337,8 +357,7 @@ describe("an open question's answer and the message set aside for it", () => {
     expect(app.field()?.value).toBe("the staging cache");
     app.close();
 
-    host.stop();
-    host.start();
+    restart();
     const next = await asked(await renderer());
     expect(next.asking()).toBe(true);
     expect(next.field()?.value).toBe("the staging cache");
@@ -356,106 +375,50 @@ describe("an open question's answer and the message set aside for it", () => {
   });
 
   it("join an answer typed while the account was not confirmed, and no window shows the earlier one before that", async () => {
-    host.start();
-    const app = await asked(await renderer());
-    await app.input("the message I was writing");
-    const answered = ask();
-    host.stop();
-    host.start();
-    await app.pass(2_000);
+    const { app, answered } = await questionOverDraft();
     await app.input("the staging cache");
     // The new endpoint is there at once: no moment without a host puts the message back first.
-    host.account = "network-error";
-    host.start();
+    startAs("network-error");
     await app.pass(2_000);
-    expect(app.asking()).toBe(true);
-    expect(app.field()?.value).toBe("");
-    await app.input("or the shared one");
-    host.account = "owner";
-    await app.pass(15_000);
-    expect(app.asking()).toBe(true);
-    expect(app.field()?.value).toBe("the staging cache\n\nor the shared one");
-    answered();
-    host.stop();
-    host.start();
-    await app.pass(2_000);
-    expect(app.asking()).toBe(false);
-    expect(app.field()?.value).toBe("the message I was writing");
+    await finishLateAnswer(app, answered);
   });
 
   it("keep the message set aside before a quit when the account is confirmed late, with what was typed meanwhile", async () => {
-    host.start();
-    const app = await asked(await renderer());
-    await app.input("the message I was writing");
-    const answered = ask();
-    host.stop();
-    host.start();
-    await app.pass(2_000);
+    const { app, answered } = await questionOverDraft();
     await app.input("the staging cache");
     expect(app.field()?.value).toBe("the staging cache");
     app.close();
 
-    host.account = "network-error";
-    host.start();
+    startAs("network-error");
     const next = await asked(await renderer());
-    expect(next.asking()).toBe(true);
-    expect(next.field()?.value).toBe("");
-    await next.input("or the shared one");
-    host.account = "owner";
-    await next.pass(15_000);
-    expect(next.asking()).toBe(true);
-    expect(next.field()?.value).toBe("the staging cache\n\nor the shared one");
-    answered();
-    host.stop();
-    host.start();
-    await next.pass(2_000);
-    expect(next.asking()).toBe(false);
-    expect(next.field()?.value).toBe("the message I was writing");
+    await finishLateAnswer(next, answered);
   });
 
   it("keep a message typed before the late confirmation beside the one set aside, out of the answer", async () => {
-    host.start();
-    const app = await asked(await renderer());
-    await app.input("the message I was writing");
-    const answered = ask();
-    host.stop();
-    host.start();
-    await app.pass(2_000);
+    const { app, answered } = await questionOverDraft();
     await app.input("the staging cache");
     app.close();
 
     answered();
-    host.account = "network-error";
-    host.start();
+    startAs("network-error");
     const next = await asked(await renderer());
     expect(next.asking()).toBe(false);
     await next.input("typed meanwhile");
-    host.account = "owner";
-    await next.pass(15_000);
+    await answerAs(next, "owner", 15_000);
     expect(next.field()?.value).toBe("the message I was writing\n\ntyped meanwhile");
   });
 
   it("keep both quotes when the message set aside and the one typed before the late confirmation each have one", async () => {
-    host.start();
-    const m = await renderer();
-    const app = await asked(m);
-    await app.input("the message I was writing");
-    act(() => { m.drafts.setComposerDraftQuote(app.key(), { excerpt: "The first answer", messageId: "m-1" }); });
-    const answered = ask();
-    host.stop();
-    host.start();
-    await app.pass(2_000);
+    const { app, answered } = await questionOverDraft({ excerpt: "The first answer", messageId: "m-1" });
     app.close();
 
     answered();
-    host.account = "network-error";
-    host.start();
+    startAs("network-error");
     const later = await renderer();
     const next = await asked(later);
     await next.input("typed meanwhile");
     act(() => { later.drafts.setComposerDraftQuote(next.key(), { excerpt: "The second answer", messageId: "m-2" }); });
-    host.account = "owner";
-    await next.pass(15_000);
+    await answerAs(next, "owner", 15_000);
     expect(later.drafts.getComposerDraft(next.key())).toMatchObject({
       text: "the message I was writing\n\n> The second answer\n\ntyped meanwhile", quotedMessage: { messageId: "m-1" },
     });
@@ -466,9 +429,7 @@ describe("an open question's answer and the message set aside for it", () => {
     ask();
     const app = await asked(await renderer());
     await app.input("the staging cache");
-    host.stop();
-    host.account = "someone-else";
-    host.start();
+    restart("someone-else");
     await app.pass(2_000);
     expect(app.asking()).toBe(true);
     expect(app.field()?.value).toBe("");
@@ -486,8 +447,7 @@ describe("while nobody has said whose account it is", () => {
     host.stop();
     await app.pass();
     await app.send("kept message");
-    host.account = answer;
-    host.start();
+    startAs(answer);
     await app.pass(1_000);
     return { app, m, sent: host.accepted(THREAD) };
   }
@@ -516,20 +476,22 @@ describe("while nobody has said whose account it is", () => {
     const m = await renderer();
     const app = await editor(m);
     await app.pass(60_000);
-    const restart = async (after: number) => { host.stop(); host.account = "starting"; host.start(); await app.pass(after); };
+    const restartAndWait = (after: number) => {
+      restart("starting");
+      return app.pass(after);
+    };
     /** How long the screen says it has been waiting, in ms. The late text comes at 15000. */
     const waited = () => -Number.parseInt(app.container.querySelector<HTMLElement>("[data-boot-shell]")!.style.getPropertyValue("--goat-boot-t"), 10);
-    await restart(1_500);
+    await restartAndWait(1_500);
     expect(waited()).toBeLessThan(1_500);
     await app.pass(8_500);
-    await restart(1_000);
+    await restartAndWait(1_000);
     expect(waited()).toBeGreaterThanOrEqual(9_000);
     expect(waited()).toBeLessThan(12_000);
-    host.account = "owner";
-    await app.pass(15_000);
+    await answerAs(app, "owner", 15_000);
     expect(app.container.querySelector("[data-boot-shell]")).toBeNull();
     await app.pass(60_000);
-    await restart(1_500);
+    await restartAndWait(1_500);
     expect(waited()).toBeLessThan(1_500);
   });
 
@@ -559,8 +521,7 @@ describe("while nobody has said whose account it is", () => {
     await app.pass(60_000);
     expect(app.field()?.value).toBe("typed since");
     expect(host.accepted(THREAD)).toEqual([...sent, "sent since"]);
-    host.account = "owner";
-    await app.pass(15_000);
+    await answerAs(app, "owner", 15_000);
     expect(app.field()?.value).toBe("the earlier draft\n\ntyped since");
     expect(notice(app)).toBeNull();
     expect(host.accepted(THREAD)).toEqual([...sent, "sent since", "kept message"]);
@@ -579,8 +540,7 @@ describe("while nobody has said whose account it is", () => {
     await app.pass(60_000);
     app.type("typed since");
     act(() => { m.drafts.setComposerDraftQuote(app.key(), late); });
-    host.account = "owner";
-    await app.pass(15_000);
+    await answerAs(app, "owner", 15_000);
     expect(m.drafts.getComposerDraft(app.key())).toMatchObject({ text, quotedMessage: kept });
   });
 
@@ -588,8 +548,7 @@ describe("while nobody has said whose account it is", () => {
     const { app, sent } = await unanswered("network-error");
     expect(app.field()?.value).toBe("");
     app.type("typed since");
-    host.account = "owner";
-    await app.pass(15_000);
+    await answerAs(app, "owner", 15_000);
     expect(app.field()?.value).toBe("the earlier draft\n\ntyped since");
     expect(host.accepted(THREAD)).toEqual([...sent, "kept message"]);
   });
@@ -606,8 +565,7 @@ describe("while nobody has said whose account it is", () => {
       expect(app.waiting()).toEqual([]);
       expect(notice(app)).toBeNull();
       host.account = "owner";
-      host.stop();
-      host.start();
+      restart();
       await app.pass(40_000);
       expect(app.field()?.value).toBe("");
       expect(host.accepted(THREAD)).toEqual(sent);
@@ -615,14 +573,12 @@ describe("while nobody has said whose account it is", () => {
 
   /** An app that starts while Pen does not answer. Its last run left a draft. */
   async function coldStart(localUse = false) {
-    host.start();
-    const first = await editor(await renderer());
+    const first = await startEditor();
     first.type("from the last run");
     first.close();
     host.stop();
     if (localUse) localStorage.setItem("goat2.authGate.skippedLocal", "1");
-    host.account = "starting";
-    host.start();
+    startAs("starting");
     const m = await renderer();
     const app = await editor(m, { children: <m.pending.OwnerPendingNotice /> });
     await app.pass(40_000);
@@ -635,12 +591,10 @@ describe("while nobody has said whose account it is", () => {
 
   it("gives what was typed on a cold start to the first account the host confirms, beside the draft of the last run", async () => {
     const { app } = await coldStart();
-    host.stop();
-    host.start();
+    restart();
     await app.pass(40_000);
     expect(app.field()?.value).toBe("typed before the answer");
-    host.account = "owner";
-    await app.pass(15_000);
+    await answerAs(app, "owner", 15_000);
     expect(app.field()?.value).toBe("from the last run\n\ntyped before the answer");
   });
 
@@ -652,8 +606,7 @@ describe("while nobody has said whose account it is", () => {
       expect(m.identity.hostAccountAnswered()).toBe(false);
       app.type("typed in local use");
       const session = app.client().rendererSession;
-      host.account = "owner";
-      await app.pass(15_000);
+      await answerAs(app, "owner", 15_000);
       // The workspace opened again, under the account.
       expect(app.client().rendererSession).not.toBe(session);
       expect(app.field()?.value).toBe("from the last run\n\ntyped in local use");
@@ -666,15 +619,13 @@ describe("while nobody has said whose account it is", () => {
     signIn.m.account.__resetCloudAccountStoreForTests({ fetchImpl: async (url, init) => init?.method === "POST" ? Response.json(login) : plain(url, init) });
     await act(async () => { await signIn.m.account.beginCloudSignIn("google"); });
     expect(signIn.m.identity.hostAccountAnswered()).toBe(true);
-    host.account = "someone-else";
-    await signIn.app.pass(15_000);
+    await answerAs(signIn.app, "someone-else", 15_000);
     expect(signIn.app.field()?.getAttribute("data-scope")).not.toMatch(/^volatile:/);
     expect(signIn.app.field()?.value).toBe("");
     signIn.app.close();
 
     const signedOut = await coldStart();
-    host.account = null;
-    await signedOut.app.pass(15_000);
+    await answerAs(signedOut.app, null, 15_000);
     host.account = "owner";
     await act(async () => { await signedOut.m.account.refreshCloudAccountStatus(); });
     await signedOut.app.pass(1_000);
@@ -684,14 +635,12 @@ describe("while nobody has said whose account it is", () => {
 
   it("leaves a signed-out person's window as it is: nothing moves at a restart and nothing keeps asking", async () => {
     host.account = null;
-    host.start();
-    const app = await editor(await renderer());
+    const app = await startEditor();
     app.type("typed signed out");
     const asked = vi.spyOn(host, "accountAsked");
     await app.pass(120_000);
     expect(asked).not.toHaveBeenCalled();
-    host.stop();
-    host.start();
+    restart();
     await app.pass(2_000);
     expect(app.field()?.value).toBe("");
   });
@@ -710,6 +659,15 @@ describe("a host service that starts again on its own port, before the app knows
     const ask = async () => { await act(async () => { await m.account.refreshCloudAccountStatus({ silent: true, immediate: true }); }); await app.pass(500); };
     await ask();
     return { app, m, noticed, ask, sent };
+  }
+  async function refusedCurrentToken() {
+    host.start();
+    const m = await renderer();
+    const app = await editor(m);
+    app.type("the earlier draft");
+    host.refuseToken();
+    await app.send("waited for the host");
+    return { app, m };
   }
   const refusedAt = () => new Set(host.refusals.map((refusal) => refusal.at));
 
@@ -744,8 +702,7 @@ describe("a host service that starts again on its own port, before the app knows
   });
 
   it("keeps them when only the socket was refused", async () => {
-    host.start();
-    const app = await editor(await renderer());
+    const app = await startEditor();
     app.type("the earlier draft");
     const noticed = host.restartService();
     await app.send("waited for the host");
@@ -771,12 +728,7 @@ describe("a host service that starts again on its own port, before the app knows
   });
 
   it("drops them when the token the app has stays refused, also if the owner signs in again later", async () => {
-    host.start();
-    const m = await renderer();
-    const app = await editor(m);
-    app.type("the earlier draft");
-    host.refuseToken();
-    await app.send("waited for the host");
+    const { app, m } = await refusedCurrentToken();
     const sent = host.accepted(THREAD);
     await app.pass(15_000);
     expect(app.client().getSnapshot().accessRefused ?? null).toBeNull();
@@ -792,12 +744,7 @@ describe("a host service that starts again on its own port, before the app knows
   });
 
   it("drops them also when the app keeps losing the endpoint and finds the same refused token again", async () => {
-    host.start();
-    const m = await renderer();
-    const app = await editor(m);
-    app.type("the earlier draft");
-    host.refuseToken();
-    await app.send("waited for the host");
+    const { app, m } = await refusedCurrentToken();
     for (let i = 0; i < 4; i += 1) {
       await app.pass(8_000);
       const found = host.blink();
@@ -816,11 +763,7 @@ describe("a host service that starts again on its own port, before the app knows
   });
 
   it("comes back under the same token when that is accepted after all", async () => {
-    host.start();
-    const app = await editor(await renderer());
-    app.type("the earlier draft");
-    host.refuseToken();
-    await app.send("waited for the host");
+    const { app } = await refusedCurrentToken();
     await app.pass(1_000);
     expect(app.field()?.value).toBe("");
     host.acceptAgain();
@@ -903,13 +846,11 @@ describe("thread popouts and a second window", () => {
     host.stop();
     await main.pass();
     await popout.send("from the popout");
-    host.account = "starting";
-    host.start();
+    startAs("starting");
     await main.pass(1_000);
     closePopout();
     expect(host.inputs).toEqual([]);
-    host.account = "owner";
-    await main.pass(20_000);
+    await answerAs(main, "owner", 20_000);
     expect(host.inputs.map((input) => input.text)).toEqual(["from the popout"]);
     expect(JSON.stringify(localStorage)).not.toContain("from the popout");
   });
@@ -921,8 +862,7 @@ describe("thread popouts and a second window", () => {
     popout.type("typed in the popout");
     written();
     expect(main.field()?.value).toBe("typed in the popout");
-    host.stop();
-    host.start();
+    restart();
     await main.pass(2_000);
     expect(main.key()).toBe(popout.key());
     main.type("newer, typed in the main window");
@@ -945,7 +885,6 @@ describe("a store that keeps typed text per client (presentOwner, onSameOwner)",
     });
     return { app, texts, owner: () => presentOwner(app.client()), text: () => texts.get(app.client()) ?? "", type: (text: string) => { texts.set(app.client(), text); } };
   }
-  const restart = (account: AccountAnswer) => { host.stop(); host.account = account; host.start(); };
 
   it("moves the text to the same owner's next client, also after a wait and further restarts, the earlier text first", async () => {
     host.start();
@@ -963,8 +902,7 @@ describe("a store that keeps typed text per client (presentOwner, onSameOwner)",
     restart("network-error");
     await m.app.pass(2_000);
     expect(m.text()).toBe("meanwhile");
-    host.account = "owner";
-    await m.app.pass(15_000);
+    await answerAs(m.app, "owner", 15_000);
     expect([m.owner(), m.text(), m.texts.size]).toEqual([owner, "earlier\n\nmeanwhile", 1]);
   });
 
@@ -977,8 +915,7 @@ describe("a store that keeps typed text per client (presentOwner, onSameOwner)",
       restart("network-error");
       await m.app.pass(2_000);
       m.type("meanwhile");
-      host.account = answer;
-      await m.app.pass(40_000);
+      await answerAs(m.app, answer, 40_000);
       expect(m.text()).toBe("");
       restart("owner");
       await m.app.pass(40_000);

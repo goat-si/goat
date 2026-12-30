@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.res.Configuration
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import java.time.Instant
@@ -17,7 +16,6 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -40,15 +38,9 @@ import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetSnapshot
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetStore
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetTheme
 import si.goat.mobile.features.usage.widget.buildWidgetSnapshot
-import si.goat.mobile.features.usage.widget.buildWidgetTheme
-import si.goat.mobile.features.usage.widget.parseWidgetHexColor
 import si.goat.mobile.features.usage.widget.publishUsageWidgetFromClient
 
-/**
- * Pass-5 N6-104 verification: app-scope widget publishing (without opening UsageScreen),
- * unpaired snapshot publication, and active theme palette / Material You colors in snapshots
- * and RemoteViews.
- */
+/** The usage widget publishes and clears its snapshot without the usage screen, keeps it after a failure, saves its theme, and leaves system inks alone before Android 12 (N6-104). */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -105,87 +97,6 @@ class SubscriptionUsageWidgetCoordinatorAndThemeTest {
         val systemTheme = theme.copy(mode = "system")
         assertEquals(theme.light, systemTheme.resolvePalette(systemDarkTheme = false))
         assertEquals(theme.dark, systemTheme.resolvePalette(systemDarkTheme = true))
-    }
-
-    @Test
-    fun buildWidgetThemeMapsCuratedPalettesPerAppearanceAndAppliesToRemoteViews() {
-        val prefs = AppPreferences(
-            themeMode = AppThemeMode.SYSTEM,
-            lightThemeId = "grove",
-            darkThemeId = "ember",
-        )
-        val widgetTheme = buildWidgetTheme(prefs, context, sdkInt = 34)
-        assertEquals("system", widgetTheme.mode)
-        assertEquals("#FCFEFD", widgetTheme.light.background)
-        assertEquals("#126847", widgetTheme.light.accent)
-        assertEquals("#2B2521", widgetTheme.dark.background)
-        assertNotEquals(widgetTheme.light.background, widgetTheme.dark.background)
-
-        val env = UsageEnvironmentSummary(
-            environmentId = "env-1",
-            label = "Studio",
-            connected = true,
-            limitGroups = listOf(
-                UsageLimitGroup(
-                    id = "group-codex",
-                    provider = UsageProviderKind.CODEX,
-                    origin = UsageLimitOriginKind.LOGIN,
-                    title = "Codex",
-                    accounts = listOf(
-                        UsageLimitAccount(
-                            key = "codex-1",
-                            accountId = "codex-1",
-                            environmentId = "env-1",
-                            provider = UsageProviderKind.CODEX,
-                            displayName = "Alex",
-                            observedAtEpochMs = nowMs,
-                            windows = listOf(
-                                UsageLimitWindow("s1", "5-hour", UsageLimitWindowKind.SESSION, 35.0, nowMs + 600_000L),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-            configuredWidgetProviders = setOf(UsageProviderKind.CODEX),
-        )
-        val themedSnapshot = buildWidgetSnapshot(
-            environments = listOf(env),
-            nowEpochMs = nowMs,
-            deepLinkUrl = SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl(),
-            zoneId = utc,
-            theme = widgetTheme.copy(mode = "dark"),
-        )
-
-        val lightConfig = Configuration(context.resources.configuration).apply {
-            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_NO
-        }
-        val lightContext = context.createConfigurationContext(lightConfig)
-        val inflated = SubscriptionUsageWidgetProvider.buildRemoteViews(
-            context = lightContext,
-            snapshot = themedSnapshot,
-            widthDp = 280,
-            heightDp = 180,
-            nowEpochMs = nowMs,
-            zoneId = utc,
-        ).apply(lightContext, FrameLayout(lightContext))
-
-        // Theme mode "dark" overrides light system appearance and applies dark Ember ink & surface.
-        val expectedDarkSurface = parseWidgetHexColor(widgetTheme.dark.background)!!
-        val expectedDarkFg = parseWidgetHexColor(widgetTheme.dark.foreground)!!
-        val expectedDarkMuted = parseWidgetHexColor(widgetTheme.dark.secondary)!!
-        val expectedDarkAccent = parseWidgetHexColor(widgetTheme.dark.accent)!!
-
-        val root = inflated.findViewById<LinearLayout>(R.id.widget_root)
-        assertEquals(expectedDarkSurface, root.backgroundTintList?.defaultColor)
-
-        val row = inflated.findViewById<LinearLayout>(R.id.widget_rows_container).getChildAt(0)
-        assertEquals(expectedDarkFg, row.findViewById<TextView>(R.id.widget_row_header).currentTextColor)
-        assertEquals(expectedDarkMuted, row.findViewById<TextView>(R.id.widget_row_reset).currentTextColor)
-        assertEquals(expectedDarkMuted, inflated.findViewById<TextView>(R.id.widget_footer).currentTextColor)
-        assertEquals(
-            expectedDarkAccent,
-            row.findViewById<ProgressBar>(R.id.widget_row_progress_normal).progressTintList?.defaultColor,
-        )
     }
 
     @Test

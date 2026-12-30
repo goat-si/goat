@@ -11,44 +11,21 @@ import { ThreadColumn } from "./ThreadMode.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
-import { selectCodexModel } from "./testSelectModel.ts";
+import { selectCodexModel } from "../test/testSelectModel.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
+import { threadCard as makeCard } from "../host/__tests__/fakeHostFixtures.ts";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
+import { BotChatTestTransport, installTimelineDomShims } from "../bot-home/botChatTestHarness.tsx";
+import type { ClientFrame, HostFrame } from "../host/wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const origMatchMedia = window.matchMedia;
-const origRAF = globalThis.requestAnimationFrame;
-const origCAF = globalThis.cancelAnimationFrame;
-const origRO = globalThis.ResizeObserver;
+let restoreTimeline: () => void;
 
 beforeEach(() => {
   window.localStorage.clear();
-  window.matchMedia = vi.fn((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(() => false),
-  })) as unknown as typeof window.matchMedia;
-  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-    cb(0);
-    return 1;
-  }) as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    } as unknown as typeof ResizeObserver;
-  }
+  restoreTimeline = installTimelineDomShims();
   if (typeof document.fonts === "undefined") {
     Object.defineProperty(document, "fonts", {
       configurable: true,
@@ -84,42 +61,15 @@ afterEach(() => {
   cleanup?.();
   cleanup = null;
   document.body.innerHTML = "";
-  window.matchMedia = origMatchMedia;
-  globalThis.requestAnimationFrame = origRAF;
-  globalThis.cancelAnimationFrame = origCAF;
-  globalThis.ResizeObserver = origRO;
+  restoreTimeline();
 });
 
-class TestTransport implements Transport {
-  state: ConnectionState = "open";
-  sent: ClientFrame[] = [];
+class TestTransport extends BotChatTestTransport {
   onSend: ((frame: ClientFrame) => void) | null = null;
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  private stateCbs = new Set<(s: ConnectionState) => void>();
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
+  override send(frame: ClientFrame) {
+    super.send(frame);
     this.onSend?.(frame);
   }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-  emit(frame: HostFrame) {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-  setState(next: ConnectionState) {
-    this.state = next;
-    for (const cb of this.stateCbs) cb(next);
-  }
-  close() {}
 }
 
 function emitHostStatus(
@@ -152,35 +102,6 @@ function emitHostStatus(
     appearanceSync: true,
     ...(opts.remoteThreadContext ? { remoteThreadContext: true } : {}),
   } as HostFrame);
-}
-
-function makeCard(id: string, title: string, patch: Partial<ThreadCard> = {}): ThreadCard {
-  return {
-    id,
-    kind: "user",
-    title,
-    projectId: null,
-    botId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-      runtimeMode: "full-access",
-      cwd: "/tmp/demo",
-    },
-    engineRef: null,
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    children: { running: 0, total: 0 },
-    followUpMode: "steer",
-    archivedAt: null,
-    updatedAt: "2026-12-01T00:00:01Z",
-    epoch: "e1",
-    appliedSeq: 1,
-    cardSeq: 1,
-    ...patch,
-  } as ThreadCard;
 }
 
 function mountWithClient(

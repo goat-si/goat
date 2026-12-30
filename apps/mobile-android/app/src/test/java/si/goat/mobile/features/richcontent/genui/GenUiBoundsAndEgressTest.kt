@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Exhaustive boundary tests for:
+ * Every field and limit of a card at its edge, through the Rust library and the decoder:
  * - every zero-egress / script / CSS / protocol-relative URL marker across every string-bearing field class
  * - every collection, numeric, identifier, and string cap at exact bound and one past
  * - every bad enum value, unknown node/intent/binding type, unknown intent ref, and version != 1.
@@ -45,8 +45,11 @@ class GenUiBoundsAndEgressTest {
 
         // N16-201: for every one of the 14 markers, uppercasing an ASCII letter or placing a
         // non-ASCII case-folding neighbour (U+0130, U+212A) after it still rejects.
-        assertEquals(14, EGRESS_AND_SCRIPT_MARKERS.size)
-        for (marker in EGRESS_AND_SCRIPT_MARKERS) {
+        val tokens = listOf(
+            "http://", "https://", "javascript:", "vbscript:", "data:", "blob:", "file:", "about:", "url(", "@import",
+            "<script", "<iframe", "<object", "<embed",
+        )
+        for (marker in tokens) {
             val letterIdx = marker.indexOfFirst { it in 'a'..'z' }
             assertTrue("marker <$marker> should contain an ASCII letter", letterIdx >= 0)
             val upperOne = marker.substring(0, letterIdx) +
@@ -213,21 +216,21 @@ class GenUiBoundsAndEgressTest {
         assertOk("""{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":1,"children":[]}}""")
         assertOk("""{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":4,"children":[]}}""")
         assertCode("invalid_grid_columns", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":5,"children":[]}}""")
-        assertCode("invalid_grid_columns", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":2.5,"children":[]}}""")
-        assertCode("invalid_grid_columns", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":2.0,"children":[]}}""")
-        assertCode("invalid_grid_columns", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":2e0,"children":[]}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":2.5,"children":[]}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":2.0,"children":[]}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":2e0,"children":[]}}""")
 
         // heading.level 0, 1, 3, 4, 1.0, 2e0 (N16-205: contract u8 rejects float syntax)
         assertCode("invalid_heading_level", """{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":0}}""")
         assertOk("""{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":1}}""")
         assertOk("""{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":3}}""")
         assertCode("invalid_heading_level", """{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":4}}""")
-        assertCode("invalid_heading_level", """{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":1.0}}""")
-        assertCode("invalid_heading_level", """{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":2e0}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":1.0}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":2e0}}""")
 
         // open_file.line 1.0, 2e0 (N16-205: contract u32 rejects float syntax)
-        assertCode("invalid_line", """{"version":1,"cardId":"c","intents":{"o":{"kind":"open_file","relativePath":"src/main.rs","line":1.0}},"root":{"type":"divider","id":"d"}}""")
-        assertCode("invalid_line", """{"version":1,"cardId":"c","intents":{"o":{"kind":"open_file","relativePath":"src/main.rs","line":2e0}},"root":{"type":"divider","id":"d"}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","intents":{"o":{"kind":"open_file","relativePath":"src/main.rs","line":1.0}},"root":{"type":"divider","id":"d"}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","intents":{"o":{"kind":"open_file","relativePath":"src/main.rs","line":2e0}},"root":{"type":"divider","id":"d"}}""")
 
         // progress value >= 0, max > 0
         assertOk("""{"version":1,"cardId":"c","root":{"type":"progress","id":"p","value":0,"max":1}}""")
@@ -248,7 +251,7 @@ class GenUiBoundsAndEgressTest {
 
         // set_state missing value vs explicit null
         assertOk("""{"version":1,"cardId":"c","intents":{"clr":{"kind":"set_state","stateKey":"k","value":null}},"root":{"type":"divider","id":"d"}}""")
-        assertCode("invalid_state_value", """{"version":1,"cardId":"c","intents":{"clr":{"kind":"set_state","stateKey":"k"}},"root":{"type":"divider","id":"d"}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","intents":{"clr":{"kind":"set_state","stateKey":"k"}},"root":{"type":"divider","id":"d"}}""")
     }
 
     @Test
@@ -266,17 +269,18 @@ class GenUiBoundsAndEgressTest {
             "computedOp" to """{"version":1,"cardId":"c","bindings":[{"kind":"computed","targetKey":"t","op":"eval","sourceKeys":["a"]}],"root":{"type":"divider","id":"d"}}""",
         )
         for ((name, payload) in badEnums) {
-            assertCode("invalid_enum", payload, "bad enum $name")
+            assertCode("invalid_schema", payload, "bad enum $name")
         }
 
-        assertCode("unknown_node_type", """{"version":1,"cardId":"c","root":{"type":"iframe","id":"x"}}""")
-        assertCode("unknown_intent_kind", """{"version":1,"cardId":"c","intents":{"x":{"kind":"exec_shell"}},"root":{"type":"divider","id":"d"}}""")
-        assertCode("unknown_binding_kind", """{"version":1,"cardId":"c","bindings":[{"kind":"eval_js","nodeId":"d"}],"root":{"type":"divider","id":"d"}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","root":{"type":"iframe","id":"x"}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","intents":{"x":{"kind":"exec_shell"}},"root":{"type":"divider","id":"d"}}""")
+        assertCode("invalid_schema", """{"version":1,"cardId":"c","bindings":[{"kind":"eval_js","nodeId":"d"}],"root":{"type":"divider","id":"d"}}""")
 
-        for (badVersion in listOf("0", "2", "\"1\"", "1.0", "1e0", "2e0", "null")) {
-            assertCode("unsupported_version", """{"version":$badVersion,"cardId":"c","root":{"type":"divider","id":"d"}}""", "version=$badVersion")
+        for ((badVersion, code) in listOf("0", "2").map { it to "unsupported_version" } +
+            listOf("\"1\"", "1.0", "1e0", "2e0", "null").map { it to "invalid_schema" }) {
+            assertCode(code, """{"version":$badVersion,"cardId":"c","root":{"type":"divider","id":"d"}}""", "version=$badVersion")
         }
-        assertCode("unsupported_version", """{"cardId":"c","root":{"type":"divider","id":"d"}}""", "missing version")
+        assertCode("invalid_schema", """{"cardId":"c","root":{"type":"divider","id":"d"}}""", "missing version")
     }
 
     private fun assertOk(json: String) {

@@ -258,18 +258,10 @@ interface CardsProps {
   readonly threadId?: string | undefined;
 }
 
-/**
- * A card's picture. A browser tab this window hosts shows its own webview over the picture (GOAT 1 AgentScreenCard.tsx
- * :550-563 @916b5ccc1b2); when a hosted browser tab cannot be shown, its fallback is a globe, not an unverified screenshot. A card
- * remains visible regardless of who controls the page; private capture events still mask pixels.
- */
 /** Grace period before an unpinned stopped card whose window, tab or device is gone auto-dismisses (UI-P2). */
 export const WINDOW_GONE_AUTO_DISMISS_MS = 1_500;
 
-/**
- * Whether a stopped card's surface is gone. A browser card is also "stopped" between two steps of a run while its tab
- * stays open, so it needs the host's word (windowGone, or the live view stopped) as an app card does.
- */
+/** A tab can be stopped between steps. Wait for host confirmation before dismissing its card. */
 function hasEnded(card: PreviewCard, reason: PreviewFrameNoPicture | undefined, desktopStopped: boolean): boolean {
   if (card.status !== "stopped") return false;
   if (card.kind === "device") return card.ended === true;
@@ -282,6 +274,8 @@ function CardPicture({ card, stopped, hidden = false, large, controls, agentCurs
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
   const visible = useDocumentVisible();
   const layoutVersion = useContext(AgentStackLayoutContext);
+  // Hosted tabs use their own webview or a globe if unavailable. Never substitute an unverified screenshot.
+  // Control changes leave the card visible, but private captures must still mask pixels.
   const browserFallback = (
     <div className="flex size-full items-center justify-center overflow-hidden text-muted-foreground">
       <Placeholder icon="globe" text={stopped || card.status === "stopped" ? undefined : t("previewSessions.noPreview")} dimmed={stopped || card.status === "stopped"} />

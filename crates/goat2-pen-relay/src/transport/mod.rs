@@ -1,17 +1,7 @@
-//! Transport: the listener caps, the HTTP side of every socket route and the WebSocket itself. hyper upgrades on
-//! `/v1/node`, `/v1/client` and `/v2/tunnel` into tokio-tungstenite sockets with explicit message limits
-//! ([`crate::contract::MESSAGE_MAX`]); the Host check against the public origin (421), per-source keys (an IPv4
-//! address or an IPv6 /64, or a trusted proxy's forwarded address), the uplink challenge and its answer
-//! (`goat2_pen_proto::challenge`), the read and write loops with their idle and write timers, `/healthz`, and
-//! `Close`. The core implements [`crate::RelayService`] here and wires the other lanes in.
-//!
-//! Ports: `pen/internal/relayserver/relayserver.go` (`ServeHTTP` and the upgrade path, `hostMatches`,
-//! `sourceKey`, `clientSourceKey`, `authenticate`, the socket loops, `Close`; rooms are in [`crate::room`] and
-//! budgets in [`crate::budget`]), `listen.go` (`Listen`: caps counted from accept, fixed socket buffers), and
-//! `noiseSessionKind` (`mempressure.go:61-63`, the Noise ephemeral check of `relayserver.go:1946`).
-//!
-//! Owner: lane P3-A (with `budget/` and `room/`), also the integrator of the crate root.
-//! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").
+//! [`crate::RelayService`] handles admission, Host checks (421), upgrades, uplink challenges and shutdown
+//! (`pen/internal/relayserver/relayserver.go`, `listen.go`). Bound WebSocket messages by
+//! [`crate::contract::MESSAGE_MAX`] and classify Noise sessions as in `mempressure.go:61-63` and
+//! `relayserver.go:1946`.
 
 use crate::contract::or_default;
 

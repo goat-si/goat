@@ -1,36 +1,10 @@
-use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host_testkit as _;
 use std::sync::Arc;
-fn test_config(dir: &std::path::Path) -> HostConfig {
-    HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    }
-}
 
-#[tokio::test]
-async fn server_installs_live_actions() {
-    let dir = tempfile::tempdir().unwrap();
-    let running = goat2_host::server::start_with_engine(
-        test_config(dir.path()),
-        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
-    )
-    .await
-    .unwrap();
-    assert!(running.speech.live_action_port().is_some());
-    running.shutdown().await;
-}
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 use goat2_contracts::{
     ClientFrame, LiveV2Code, LiveV2Id as Id, LiveV2Input as Input, LiveV2WorkState as State,
@@ -86,7 +60,7 @@ async fn bound_send_replays_only_its_own_turn_and_survives_disconnect() {
         ..Default::default()
     }));
     let running =
-        goat2_host::server::start_with_engine(test_config(dir.path()), Some(fake.clone()))
+        goat2_host::server::start_with_engine(fake_config(dir.path()), Some(fake.clone()))
             .await
             .unwrap();
     let port = running.speech.live_action_port().unwrap();
@@ -245,7 +219,7 @@ async fn bounded_reads_reject_escapes_and_do_not_create_turns() {
     let cwd = tempfile::tempdir().unwrap();
     std::fs::write(cwd.path().join("example.rs"), "fn synthetic() {}").unwrap();
     let fake = Arc::new(FakeEngine::new(FakeScript::default()));
-    let r = goat2_host::server::start_with_engine(test_config(dir.path()), Some(fake.clone()))
+    let r = goat2_host::server::start_with_engine(fake_config(dir.path()), Some(fake.clone()))
         .await
         .unwrap();
     let port = r.speech.live_action_port().unwrap();
@@ -328,7 +302,7 @@ async fn queued_send_sees_prior_question_and_rejects_edited_cancellation() {
         auto_finish: false,
         ..Default::default()
     }));
-    let r = goat2_host::server::start_with_engine(test_config(dir.path()), Some(fake.clone()))
+    let r = goat2_host::server::start_with_engine(fake_config(dir.path()), Some(fake.clone()))
         .await
         .unwrap();
     let port = r.speech.live_action_port().unwrap();
@@ -419,7 +393,7 @@ async fn declined_steers_keep_their_job_through_cancellation_and_followup() {
         auto_finish: false,
         ..Default::default()
     }));
-    let r = goat2_host::server::start_with_engine(test_config(dir.path()), Some(fake.clone()))
+    let r = goat2_host::server::start_with_engine(fake_config(dir.path()), Some(fake.clone()))
         .await
         .unwrap();
     let port = r.speech.live_action_port().unwrap();

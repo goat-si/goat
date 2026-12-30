@@ -1,8 +1,3 @@
-// Seam (goat2_chat_media_parity S2 + media-gen): renders inline promoted tool-output images
-// (`image_gen` / `view_image`) and rich `MediaGenCard` rows (`media.*`, Grok, Cursor, Antigravity)
-// inside lifted ViewedImagesTimelineRow so the lifted file keeps only a minimal seam hook
-// verified by timelineWorkEntryRowAdaptation.test.ts.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
 import { use } from "react";
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import type { InlineToolOutputImageRef } from "./MessagesTimeline.logic.ts";

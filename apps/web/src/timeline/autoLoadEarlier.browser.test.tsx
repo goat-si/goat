@@ -17,13 +17,13 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost, item } from '../host/fakeHost'
-import { OWNER_LONG_THREAD, withOwnerLoad } from '../host/demoOwnerLoad'
-import { wireFrames } from '../host/demoPerfSubagents'
+import { OWNER_LONG_THREAD, withOwnerLoad } from '../test/demoOwnerLoad'
+import { wireFrames } from '../test/demoPerfSubagents'
 import type { Transport } from '../host/transport'
 import type { ClientFrame } from '../host/wire'
 import { UiStore } from '../ui-state/uiState'
-import { frames } from '../perf/mainThreadProbe'
-import { quiet, until } from '../perf/ownerLoadProbe'
+import { frames } from '../test/mainThreadProbe'
+import { quiet, until } from '../test/ownerLoadProbe'
 
 vi.setConfig({ testTimeout: 90_000 })
 let cleanup: (() => Promise<void>) | undefined

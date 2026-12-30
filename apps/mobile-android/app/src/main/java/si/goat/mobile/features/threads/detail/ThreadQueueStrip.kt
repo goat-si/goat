@@ -102,6 +102,8 @@ fun ThreadQueueStrip(
     canOperateThread: Boolean = true,
     initialExpanded: Boolean = false,
     onEdit: (inputId: String, newText: String) -> Unit,
+    /** The text as the computer gets it. Null when it cannot be sent, and the field stays open with the person's words. */
+    prepareEdit: (newText: String) -> String? = { it },
     onMoveUp: (inputId: String) -> Unit,
     onMoveDown: (inputId: String) -> Unit,
     onPromoteToSteer: (inputId: String) -> Unit,
@@ -249,7 +251,8 @@ fun ThreadQueueStrip(
                                         text = copy(ComposerCopy.saveLabel(ko = false)),
                                         enabled = isMutable && (editDraft.text.isNotBlank() || editSecrets.isNotEmpty()),
                                         onClick = {
-                                            val updated = ComposerSecretReferences.outgoingText(editDraft.text.trim(), editSecrets)
+                                            val updated = prepareEdit(ComposerSecretReferences.outgoingText(editDraft.text.trim(), editSecrets))
+                                                ?: return@GoatPrimaryButton
                                             editingId = null
                                             editDraft = TextFieldValue()
                                             onEdit(item.id, updated)
@@ -462,9 +465,8 @@ internal fun ThreadQueueStripSlot(
         heldTurnId = effectiveHeldTurnId,
         heldTurnReason = liveServerState.startHold?.reason,
         canOperateThread = canOperateThread,
-        onEdit = { id, text ->
-            controlCoordinator.editQueuedInput(id, ComposerContextWireCodec.expandCapabilityMentionsForSend(text), queueRevision)
-        },
+        onEdit = { id, text -> controlCoordinator.editQueuedInput(id, text, queueRevision) },
+        prepareEdit = { text -> ComposerContextWire.expandCapabilities(text).also { if (it == null) onFeedback(ComposerContextWire.REFUSED) } },
         onMoveUp = { id -> controlCoordinator.moveQueuedInputUp(serverIds, id, queueRevision) },
         onMoveDown = { id -> controlCoordinator.moveQueuedInputDown(serverIds, id, queueRevision) },
         onPromoteToSteer = { id -> controlCoordinator.promoteQueuedToSteer(id) },

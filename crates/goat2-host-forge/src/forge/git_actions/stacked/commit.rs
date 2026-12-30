@@ -1,4 +1,4 @@
-//! Commit step of a stacked action: atomic private-index staging (`[P1 B3]`) and commit.
+//! Stage and commit through a private index.
 
 use super::*;
 
@@ -41,10 +41,8 @@ pub(super) async fn run_commit_step(
         label: "Committing...".to_owned(),
     });
 
-    // Check unselected conflicts before acquiring the atomic index session (read-only).
-    // v1 @ 064e2b2814d GitVcsDriverCore.ts:1893-1903: a conflicted path outside the selection
-    // keeps the index as it is (reset would drop its conflict stages) and the commit takes
-    // only the selected paths (`commit --only`, :2041-2056).
+    // Check before locking. Reset would drop unselected conflict stages, so commit selected paths
+    // with --only (v1 @ 064e2b2814d GitVcsDriverCore.ts:1893-1903,2041-2056).
     let keep_unselected_conflicts = if let Some(paths) = &input.file_paths {
         match partial_commit::has_unselected_conflicts(git, repo_root, paths).await {
             Ok(keep) => keep,
@@ -56,10 +54,9 @@ pub(super) async fn run_commit_step(
         false
     };
 
-    // `[P1 B3]` Hold `.git/index.lock` and perform ALL staging, staged-diff checks, and
-    // commit against a private `GIT_INDEX_FILE` copy with split-index disabled. On any
-    // locked-file or hook failure before HEAD advances, dropping `session` leaves `.git/index`
-    // and all previously staged user hunks 100% atomically preserved (`mutated` stays false).
+    // Hold index.lock and disable split-index for private staging, diff checks and commit. Before
+    // HEAD advances, dropping the session on lock or hook failure preserves staged hunks and
+    // leaves mutated false.
     let session = match partial_commit::AtomicIndexSession::prepare(git, repo_root).await {
         Ok(session) => session,
         Err(err) => {

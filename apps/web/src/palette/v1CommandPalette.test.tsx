@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirectoryBrowse, Project, ThreadCard } from "@goat2/contracts-rs";
 import { openCommandPalette } from "../commandPaletteBus";
 import { toastManager } from "../components/ui/toast";
@@ -20,7 +20,7 @@ import { clearPalettePortStateForTests } from "./palettePort";
 import type { HostThreadSearcher } from "./search";
 import { V1CommandPalette, type V1CommandPaletteProps } from "./V1CommandPalette";
 import { OpenCommandPaletteDialog } from "../components/CommandPalette";
-// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+
 beforeAll(() => OpenCommandPaletteDialog.preload(), 30_000);
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,45 +49,30 @@ function makeCard(id: string, title: string, overrides: Partial<ThreadCard> = {}
   } as unknown as ThreadCard;
 }
 
-const SAMPLE_PROJECT: Project = {
-  id: "proj-1",
-  title: "goat-app",
-  workspaceRoot: "/Users/dev/goat-app",
-  defaultModelSelection: null,
-  scripts: [],
-  createdAt: "2026-11-28T00:00:00.000Z",
-  updatedAt: "2026-11-28T00:00:00.000Z",
-  deletedAt: null,
-};
+function makeProject(id: string, title: string, workspaceRoot = `/Users/dev/${title}`, ts = "2026-11-28T00:00:00.000Z"): Project {
+  return { id, title, workspaceRoot, defaultModelSelection: null, scripts: [], createdAt: ts, updatedAt: ts, deletedAt: null };
+}
 
-function dispatchKey(
-  target: EventTarget,
-  key: string,
-  init: KeyboardEventInit = {},
-): KeyboardEvent {
-  const event = new KeyboardEvent("keydown", {
-    key,
-    bubbles: true,
-    cancelable: true,
-    ...init,
-  });
+const SAMPLE_PROJECT = makeProject("proj-1", "goat-app");
+
+function dispatchKey(target: EventTarget, key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
   target.dispatchEvent(event);
   return event;
 }
 
 function setInputValue(input: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-  setter?.call(input, value);
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function mockMatchMedia(dark = false): void {
+function setupJsdomEnvironment(): void {
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     writable: true,
-    value: vi.fn((query: string) => ({
-      matches: dark && query === "(prefers-color-scheme: dark)",
-      media: query,
+    value: vi.fn((media: string) => ({
+      matches: false,
+      media,
       onchange: null,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
@@ -96,12 +81,73 @@ function mockMatchMedia(dark = false): void {
       dispatchEvent: vi.fn(),
     })),
   });
+  Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
+  const measureHeight = (el: Element) =>
+    typeof el.className === "string" && el.className.includes("overflow-x-hidden") ? 800 : 36;
+  const rect = (h: number) => ({ width: 520, height: h, top: 0, left: 0, right: 520, bottom: h, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+  Object.defineProperties(HTMLElement.prototype, {
+    clientHeight: { configurable: true, get() { return measureHeight(this); } },
+    offsetHeight: { configurable: true, get() { return measureHeight(this); } },
+    clientWidth: { configurable: true, value: 520 },
+    offsetWidth: { configurable: true, value: 520 },
+  });
+  HTMLElement.prototype.getBoundingClientRect = function () { return rect(measureHeight(this)); };
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    private cb: ResizeObserverCallback;
+    constructor(cb: ResizeObserverCallback) { this.cb = cb; }
+    observe(target: Element) {
+      const h = measureHeight(target);
+      const box = [{ blockSize: h, inlineSize: 520 }];
+      this.cb([{ target, contentRect: rect(h), borderBoxSize: box, contentBoxSize: box, devicePixelContentBoxSize: box } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+    unobserve() {}
+    disconnect() {}
+  };
+  if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = vi.fn();
 }
 
 describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
   let container: HTMLDivElement;
   let root: Root;
   let navigated: Array<{ pathname: string; search?: Record<string, unknown> }>;
+
+  const palettes = () => document.querySelectorAll('[data-testid="command-palette"]');
+  const getPalette = () => document.querySelector('[data-testid="command-palette"]')!;
+  const getOptions = (rootEl: ParentNode = getPalette()) =>
+    Array.from(rootEl.querySelectorAll<HTMLElement>('[role="option"]'));
+  const findOption = (match: string | ((text: string) => boolean), rootEl?: ParentNode) =>
+    getOptions(rootEl).find((el) => (typeof match === "string" ? (el.textContent ?? "").includes(match) : match(el.textContent ?? "")));
+  const pressCmdK = (extra: KeyboardEventInit = {}) =>
+    act(async () => { dispatchKey(window, "k", { metaKey: true, ...extra }); });
+  const typeQuery = (value: string) =>
+    act(async () => { setInputValue(getPalette().querySelector("input")!, value); });
+  const clickOption = async (match: string | ((text: string) => boolean), settleMs = 0) => {
+    const opt = findOption(match);
+    expect(opt).toBeDefined();
+    await act(async () => {
+      opt!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    if (settleMs > 0) await act(async () => { await vi.advanceTimersByTimeAsync(settleMs); });
+    return opt!;
+  };
+  const clickButton = async (pattern: RegExp, beforeClick?: () => void) => {
+    const btn = Array.from(getPalette().querySelectorAll("button")).find((el) => pattern.test(el.textContent?.trim() ?? ""));
+    expect(btn).toBeDefined();
+    beforeClick?.();
+    await act(async () => {
+      btn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
+  const openLocalFolderBrowse = async () => {
+    await act(async () => { openCommandPalette({ open: "add-project" }); });
+    expect(palettes()).toHaveLength(1);
+    expect(getPalette().textContent).toContain("Local folder");
+    await clickOption("Local folder");
+  };
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -110,73 +156,12 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     __resetAppearancePrefsForTests();
     clearPalettePortStateForTests();
     setGoat2HostProjects([SAMPLE_PROJECT], null);
-    mockMatchMedia(false);
-    Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
-    // LegendList measures its scroll container (overflow-x-hidden) and each item wrapper div via ResizeObserver/getBoundingClientRect.
-    // Give the scroll container an 800px viewport and rows a 36px height so all submenu rows render in jsdom.
-    const measureHeight = (el: Element) =>
-      typeof el.className === "string" && el.className.includes("overflow-x-hidden") ? 800 : 36;
-    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-      configurable: true,
-      get() {
-        return measureHeight(this);
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 520 });
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-      configurable: true,
-      get() {
-        return measureHeight(this);
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 520 });
-    HTMLElement.prototype.getBoundingClientRect = function () {
-      const h = measureHeight(this);
-      return {
-        width: 520,
-        height: h,
-        top: 0,
-        left: 0,
-        right: 520,
-        bottom: h,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      } as DOMRect;
-    };
-    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-      private cb: ResizeObserverCallback;
-      constructor(cb: ResizeObserverCallback) {
-        this.cb = cb;
-      }
-      observe(target: Element) {
-        const h = measureHeight(target);
-        this.cb(
-          [
-            {
-              target,
-              contentRect: { width: 520, height: h, top: 0, left: 0, right: 520, bottom: h, x: 0, y: 0, toJSON: () => ({}) },
-              borderBoxSize: [{ blockSize: h, inlineSize: 520 }],
-              contentBoxSize: [{ blockSize: h, inlineSize: 520 }],
-              devicePixelContentBoxSize: [{ blockSize: h, inlineSize: 520 }],
-            } as unknown as ResizeObserverEntry,
-          ],
-          this as unknown as ResizeObserver,
-        );
-      }
-      unobserve() {}
-      disconnect() {}
-    };
-    if (!Element.prototype.scrollIntoView) {
-      Element.prototype.scrollIntoView = vi.fn();
-    }
+    setupJsdomEnvironment();
     navigated = [];
     setGoat2Navigator((options) => {
       navigated.push({
         pathname: options.to ?? "",
-        ...(typeof options.search === "object" && options.search !== null
-          ? { search: options.search as Record<string, unknown> }
-          : {}),
+        ...(typeof options.search === "object" && options.search !== null ? { search: options.search as Record<string, unknown> } : {}),
       });
     });
     container = document.createElement("div");
@@ -185,9 +170,7 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
   });
 
   afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
+    await act(async () => { root.unmount(); });
     container.remove();
     clearPalettePortStateForTests();
     resetConfirmDialogForTests();
@@ -200,12 +183,8 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
 
   function renderPalette(overrides: Partial<V1CommandPaletteProps> = {}) {
     const cards: Record<string, ThreadCard> = {
-      "thread-auth": makeCard("thread-auth", "Refactor OAuth handshake", {
-        updatedAt: "2026-11-30T12:05:00.000Z",
-      }),
-      "thread-billing": makeCard("thread-billing", "Fix billing webhook retries", {
-        updatedAt: "2026-11-30T11:55:00.000Z",
-      }),
+      "thread-auth": makeCard("thread-auth", "Refactor OAuth handshake", { updatedAt: "2026-11-30T12:05:00.000Z" }),
+      "thread-billing": makeCard("thread-billing", "Fix billing webhook retries", { updatedAt: "2026-11-30T11:55:00.000Z" }),
     };
     const props: V1CommandPaletteProps = {
       browse: vi.fn(async (): Promise<DirectoryBrowse> => ({
@@ -213,16 +192,7 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
         entries: [{ name: "Developer", fullPath: "/Users/dev/Developer" }],
       })),
       openProjectFolder: vi.fn(async (workspaceRoot: string) => ({
-        project: {
-          id: "proj-new",
-          title: workspaceRoot.split("/").at(-1) ?? "project",
-          workspaceRoot,
-          defaultModelSelection: null,
-          scripts: [],
-          createdAt: "2026-11-30T12:00:00.000Z",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          deletedAt: null,
-        },
+        project: makeProject("proj-new", workspaceRoot.split("/").at(-1) ?? "project", workspaceRoot, "2026-11-30T12:00:00.000Z"),
         created: true,
       })),
       cards: () => cards,
@@ -240,42 +210,17 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
       activeThreadId: null,
       ...overrides,
     };
-
-    act(() => {
-      root.render(createElement(V1CommandPalette, props));
-    });
+    act(() => { root.render(createElement(V1CommandPalette, props)); });
     return props;
   }
 
   async function submitGitUrlClone(beforeSubmit?: () => void) {
     await act(async () => { openCommandPalette({ open: "add-project" }); });
-    let palette = document.querySelector('[data-testid="command-palette"]')!;
-    const urlOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("Git URL"),
-    ) as HTMLElement;
-    expect(urlOption).toBeDefined();
-    await act(async () => { urlOption.click(); });
-    palette = document.querySelector('[data-testid="command-palette"]')!;
-    await act(async () => {
-      const input = palette.querySelector("input")!;
-      setInputValue(input, "https://github.com/owner/repo.git");
-    });
-    const continueButton = Array.from(palette.querySelectorAll("button")).find((el) =>
-      el.textContent?.includes("Continue"),
-    );
-    expect(continueButton).toBeDefined();
-    await act(async () => { continueButton!.click(); });
-    palette = document.querySelector('[data-testid="command-palette"]')!;
-    await act(async () => {
-      const input = palette.querySelector("input")!;
-      setInputValue(input, "/Users/dev/repo");
-    });
-    const button = Array.from(palette.querySelectorAll("button")).find((el) =>
-      /^(Create & )?Clone/.test(el.textContent?.trim() ?? ""),
-    );
-    expect(button).toBeDefined();
-    beforeSubmit?.();
-    await act(async () => { button!.click(); await Promise.resolve(); });
+    await clickOption("Git URL");
+    await typeQuery("https://github.com/owner/repo.git");
+    await clickButton(/Continue/);
+    await typeQuery("/Users/dev/repo");
+    await clickButton(/^(Create & )?Clone/, beforeSubmit);
   }
 
   it("starts a Git URL clone and closes without opening a thread", async () => {
@@ -316,236 +261,113 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
 
   it("opens on Cmd+K, renders exactly one lifted CommandPalette dialog, and closes on Escape", async () => {
     renderPalette();
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+    expect(palettes()).toHaveLength(0);
 
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-
-    const dialogs = document.querySelectorAll('[data-testid="command-palette"]');
-    expect(dialogs).toHaveLength(1);
-    const input = dialogs[0]!.querySelector("input");
+    await pressCmdK();
+    expect(palettes()).toHaveLength(1);
+    const input = getPalette().querySelector("input");
     expect(input).not.toBeNull();
 
-    // Pressing Escape closes cleanly.
-    await act(async () => {
-      dispatchKey(input ?? document, "Escape");
-    });
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+    await act(async () => { dispatchKey(input ?? document, "Escape"); });
+    expect(palettes()).toHaveLength(0);
 
-    // Pressing Cmd+K toggles open, pressing Cmd+K again toggles closed (no double-toggle).
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(1);
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+    // Cmd+K toggles open and closed cleanly without double-toggling.
+    await pressCmdK();
+    expect(palettes()).toHaveLength(1);
+    await pressCmdK();
+    expect(palettes()).toHaveLength(0);
   });
 
   it("searches local threads via useThreadShells and debounced host messages via useThreadSearch", async () => {
     const searcher = vi.fn<HostThreadSearcher>(async () => ({
-      matches: [
-        {
-          threadId: "thread-billing",
-          projectId: "proj-1",
-          title: "Fix billing webhook retries",
-          updatedAt: "2026-11-30T11:55:00.000Z",
-          source: "assistant_message",
-          snippet: "Idempotency key verified for Stripe webhook payload.",
-          messageId: "msg-42",
-          messageCreatedAt: "2026-11-30T11:50:00.000Z",
-        },
-      ],
+      matches: [{
+        threadId: "thread-billing", projectId: "proj-1", title: "Fix billing webhook retries",
+        updatedAt: "2026-11-30T11:55:00.000Z", source: "assistant_message",
+        snippet: "Idempotency key verified for Stripe webhook payload.",
+        messageId: "msg-42", messageCreatedAt: "2026-11-30T11:50:00.000Z",
+      }],
     }));
-
     renderPalette({ searcher });
 
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    const palette = document.querySelector('[data-testid="command-palette"]')!;
-    const input = palette.querySelector("input")!;
+    await pressCmdK();
+    await typeQuery("OAuth");
+    expect(getPalette().textContent).toContain("Refactor OAuth handshake");
 
-    // Type query matching local thread title
-    await act(async () => {
-      setInputValue(input, "OAuth");
-    });
-    expect(palette.textContent).toContain("Refactor OAuth handshake");
-
-    // Type query matching remote message snippet
-    await act(async () => {
-      setInputValue(input, "Idempotency");
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(250);
-    });
+    await typeQuery("Idempotency");
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     expect(searcher).toHaveBeenCalledWith(
       expect.objectContaining({ query: "Idempotency", kinds: ["user"], excludeSideChats: true }),
       expect.any(AbortSignal),
     );
-    expect(palette.textContent).toContain("Idempotency key verified");
+    expect(getPalette().textContent).toContain("Idempotency key verified");
   });
 
   it("labels peer threads with their machine name, excludes workers/bots/side-chats, matches peer messages, and routes to the peer environment", async () => {
-    const navigated: Array<{ to?: string }> = [];
-    setGoat2Navigator((options) => {
-      navigated.push({ ...(options.to ? { to: options.to } : {}) });
-    });
-    const remoteCard: ThreadCard = makeCard("t-peer-1", "Deploy checklist on Studio", {
+    const remoteNav: Array<{ to?: string }> = [];
+    setGoat2Navigator((options) => { remoteNav.push({ ...(options.to ? { to: options.to } : {}) }); });
+    const remoteCard = makeCard("t-peer-1", "Deploy checklist on Studio", {
       updatedAt: "2026-11-30T12:05:00.000Z",
       projectId: null,
-      engine: {
-        providerInstanceId: "codex",
-        modelSelection: { instanceId: "codex", model: "gpt-6" },
-        runtimeMode: "full-access",
-        cwd: "/Users/jun/Developer/goat",
-      },
+      engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd: "/Users/jun/Developer/goat" },
       machine: { nodeId: "m2", name: "Mac Studio" },
     });
-    const workerCard: ThreadCard = makeCard("t-worker-1", "Deploy worker hidden", {
-      updatedAt: "2026-11-30T12:06:00.000Z",
-      kind: "worker",
-    });
-    const sideCard: ThreadCard = makeCard("t-side-1", "Deploy side hidden", {
-      updatedAt: "2026-11-30T12:06:00.000Z",
-      sideChatOf: "thread-oauth",
-    });
     const searcher = vi.fn<HostThreadSearcher>(async () => ({
-      matches: [
-        {
-          threadId: "t-peer-1",
-          host: "m2",
-          hostName: "Mac Studio",
-          kind: "user",
-          title: "Deploy checklist on Studio",
-          updatedAt: "2026-11-30T12:05:00.000Z",
-          source: "assistant_message",
-          snippet: "Verified notarized build on Mac Studio",
-          messageId: "msg-peer-1",
-          messageCreatedAt: "2026-11-30T12:04:00.000Z",
-        },
-      ],
+      matches: [{
+        threadId: "t-peer-1", host: "m2", hostName: "Mac Studio", kind: "user",
+        title: "Deploy checklist on Studio", updatedAt: "2026-11-30T12:05:00.000Z",
+        source: "assistant_message", snippet: "Verified notarized build on Mac Studio",
+        messageId: "msg-peer-1", messageCreatedAt: "2026-11-30T12:04:00.000Z",
+      }],
     }));
-
     renderPalette({
       cards: () => ({
-        ":remote:[\"m2\",\"t-peer-1\"]": remoteCard,
-        "t-worker-1": workerCard,
-        "t-side-1": sideCard,
+        ':remote:["m2","t-peer-1"]': remoteCard,
+        "t-worker-1": makeCard("t-worker-1", "Deploy worker hidden", { updatedAt: "2026-11-30T12:06:00.000Z", kind: "worker" }),
+        "t-side-1": makeCard("t-side-1", "Deploy side hidden", { updatedAt: "2026-11-30T12:06:00.000Z", sideChatOf: "thread-oauth" }),
       }),
       searcher,
     });
 
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    const palette = document.querySelector('[data-testid="command-palette"]')!;
-    const input = palette.querySelector("input")!;
+    await pressCmdK();
+    await typeQuery("Deploy");
+    const text = getPalette().textContent;
+    expect(text).toContain("Deploy checklist on Studio");
+    expect(text).toContain("Mac Studio");
+    expect(text).not.toContain("Deploy worker hidden");
+    expect(text).not.toContain("Deploy side hidden");
 
-    await act(async () => {
-      setInputValue(input, "Deploy");
-    });
-    expect(palette.textContent).toContain("Deploy checklist on Studio");
-    expect(palette.textContent).toContain("Mac Studio");
-    expect(palette.textContent).not.toContain("Deploy worker hidden");
-    expect(palette.textContent).not.toContain("Deploy side hidden");
+    await typeQuery("notarized");
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(getPalette().textContent).toContain("Verified notarized build on Mac Studio");
 
-    // Remote message search hit joins by peer environmentId ("m2")
-    await act(async () => {
-      setInputValue(input, "notarized");
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(250);
-    });
-    expect(palette.textContent).toContain("Verified notarized build on Mac Studio");
-
-    const peerRow = [...palette.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
-      el.textContent?.includes("Deploy checklist on Studio"),
-    );
-    expect(peerRow).toBeDefined();
-    await act(async () => {
-      peerRow!.click();
-    });
-    expect(navigated.at(-1)?.to).toContain("/m2/t-peer-1");
+    await clickOption("Deploy checklist on Studio");
+    expect(remoteNav.at(-1)?.to).toContain("/m2/t-peer-1");
   });
 
   it("opens the Add Project flow inside the SAME single CommandPalette, browses folders, and submits open_project_folder", async () => {
-    const browse = vi.fn(async (partialPath: string): Promise<DirectoryBrowse> => {
-      if (partialPath === "~/") {
-        return {
-          parentPath: "/Users/dev",
-          entries: [{ name: "Developer", fullPath: "/Users/dev/Developer" }],
-        };
-      }
-      return {
-        parentPath: "/Users/dev/Developer",
-        entries: [{ name: "new-app", fullPath: "/Users/dev/Developer/new-app" }],
-      };
-    });
+    const browse = vi.fn(async (partialPath: string): Promise<DirectoryBrowse> =>
+      partialPath === "~/"
+        ? { parentPath: "/Users/dev", entries: [{ name: "Developer", fullPath: "/Users/dev/Developer" }] }
+        : { parentPath: "/Users/dev/Developer", entries: [{ name: "new-app", fullPath: "/Users/dev/Developer/new-app" }] },
+    );
     const openProjectFolder = vi.fn(async (workspaceRoot: string) => ({
-      project: {
-        id: "proj-new-app",
-        title: "new-app",
-        workspaceRoot,
-        defaultModelSelection: null,
-        scripts: [],
-        createdAt: "2026-11-30T12:00:00.000Z",
-        updatedAt: "2026-11-30T12:00:00.000Z",
-        deletedAt: null,
-      },
+      project: makeProject("proj-new-app", "new-app", workspaceRoot, "2026-11-30T12:00:00.000Z"),
       created: true,
     }));
     const openNewThread = vi.fn();
-
     renderPalette({ browse, openProjectFolder, openNewThread });
 
-    await act(async () => {
-      openCommandPalette({ open: "add-project" });
-    });
-
-    const palettes = document.querySelectorAll('[data-testid="command-palette"]');
-    expect(palettes).toHaveLength(1);
-    const palette = palettes[0]!;
-    expect(palette.textContent).toContain("Local folder");
-
-    // Click "Local folder" option to enter filesystem browse view
-    const localFolderOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("Local folder"),
-    ) as HTMLElement | undefined;
-    expect(localFolderOption).toBeDefined();
-
-    await act(async () => {
-      localFolderOption!.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
+    await openLocalFolderBrowse();
     expect(browse).toHaveBeenCalledWith("~/", "/Users/dev/goat-app");
-    const browseInput = palette.querySelector("input")!;
-    expect(browseInput.value).toBe("~/");
-    expect(palette.textContent).toContain("Developer");
+    expect(getPalette().querySelector("input")!.value).toBe("~/");
+    expect(getPalette().textContent).toContain("Developer");
 
-    // Type path to add and click the Add submit button
-    await act(async () => {
-      setInputValue(browseInput, "/Users/dev/Developer/new-app");
-    });
-
-    const submitBtn = Array.from(palette.querySelectorAll("button")).find((btn) =>
-      /^(Create & )?Add/.test(btn.textContent?.trim() ?? ""),
-    );
-    expect(submitBtn).toBeDefined();
-
-    await act(async () => {
-      submitBtn!.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await typeQuery("/Users/dev/Developer/new-app");
+    await clickButton(/^(Create & )?Add/);
 
     expect(openProjectFolder).toHaveBeenCalledWith("/Users/dev/Developer/new-app", { createIfMissing: true, title: "new-app" });
     expect(openNewThread).toHaveBeenCalledTimes(1);
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+    expect(palettes()).toHaveLength(0);
   });
 
   it("offers New folder for a typed name no folder has, makes it in the browsed folder and browses into it", async () => {
@@ -554,42 +376,18 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
         ? { parentPath: "/Users/dev/new-app", entries: [] }
         : { parentPath: "/Users/dev", entries: [{ name: "Developer", fullPath: "/Users/dev/Developer" }] },
     );
-    const createDirectory = vi.fn(async (parentPath: string, name: string) => ({ name, fullPath: parentPath + "/" + name }));
+    const createDirectory = vi.fn(async (parentPath: string, name: string) => ({ name, fullPath: `${parentPath}/${name}` }));
     renderPalette({ browse, createDirectory });
-    await act(async () => {
-      openCommandPalette({ open: "add-project" });
-    });
-    const palette = document.querySelector('[data-testid="command-palette"]')!;
-    const localFolderOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("Local folder"),
-    ) as HTMLElement;
-    await act(async () => {
-      localFolderOption.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const input = palette.querySelector("input")!;
-    await act(async () => {
-      setInputValue(input, "~/Developer");
-    });
-    const options = () => Array.from(palette.querySelectorAll('[role="option"]')).map((el) => el.textContent ?? "");
-    expect(options().some((text) => text.includes("New folder"))).toBe(false);
-    await act(async () => {
-      setInputValue(input, "~/new-app");
-    });
-    const newFolder = Array.from(palette.querySelectorAll<HTMLElement>('[role="option"]')).find((el) =>
-      el.textContent?.includes("New folder “new-app”"),
-    );
-    expect(newFolder).toBeDefined();
-    expect(newFolder!.textContent).toContain("/Users/dev");
-    // The made folder is browsed into once its listing is in.
-    await act(async () => {
-      newFolder!.click();
-      await vi.advanceTimersByTimeAsync(50);
-    });
+
+    await openLocalFolderBrowse();
+    await typeQuery("~/Developer");
+    expect(getOptions().some((el) => (el.textContent ?? "").includes("New folder"))).toBe(false);
+
+    await typeQuery("~/new-app");
+    const newFolder = await clickOption("New folder “new-app”", 50);
+    expect(newFolder.textContent).toContain("/Users/dev");
     expect(createDirectory).toHaveBeenCalledWith("/Users/dev", "new-app");
-    // A browse navigation remounts the input.
-    expect(palette.querySelector("input")!.value).toBe("~/new-app/");
+    expect(getPalette().querySelector("input")!.value).toBe("~/new-app/");
     expect(browse).toHaveBeenCalledWith("~/new-app/", "/Users/dev/goat-app");
   });
 
@@ -597,41 +395,14 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     renderPalette();
     expect(getThemeMode()).toBe("system");
 
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    const palette = document.querySelector('[data-testid="command-palette"]')!;
-    const input = palette.querySelector("input")!;
-
-    await act(async () => {
-      setInputValue(input, ">Change appearance");
-    });
-    const appearanceOption = Array.from(palette.querySelectorAll('[role="option"]')).find(
-      (el) =>
-        el.textContent?.includes("Change appearance") &&
-        !el.textContent?.includes("System") &&
-        !el.textContent?.includes("Light") &&
-        !el.textContent?.includes("Dark"),
-    ) as HTMLElement | undefined;
-    expect(appearanceOption).toBeDefined();
-
-    await act(async () => {
-      appearanceOption!.click();
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(50);
-    });
-
-    const refreshedPalette = document.querySelector('[data-testid="command-palette"]')!;
-    expect(refreshedPalette.textContent).toContain("Dark");
-    const darkOption = Array.from(refreshedPalette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("Dark"),
-    ) as HTMLElement | undefined;
-    expect(darkOption).toBeDefined();
-
-    await act(async () => {
-      darkOption!.click();
-    });
+    await pressCmdK();
+    await typeQuery(">Change appearance");
+    await clickOption(
+      (t) => t.includes("Change appearance") && !t.includes("System") && !t.includes("Light") && !t.includes("Dark"),
+      50,
+    );
+    expect(getPalette().textContent).toContain("Dark");
+    await clickOption("Dark");
 
     expect(getThemeMode()).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
@@ -640,37 +411,10 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
 
   it("switches live color theme palettes through Cmd+K Change theme (COLOR_PALETTES_SUPPORTED = true)", async () => {
     renderPalette();
-
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    const palette = document.querySelector('[data-testid="command-palette"]')!;
-    const input = palette.querySelector("input")!;
-
-    await act(async () => {
-      setInputValue(input, ">Change theme");
-    });
-    const changeThemeOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("Change theme"),
-    ) as HTMLElement | undefined;
-    expect(changeThemeOption).toBeDefined();
-
-    await act(async () => {
-      changeThemeOption!.click();
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(50);
-    });
-
-    const refreshedPalette = document.querySelector('[data-testid="command-palette"]')!;
-    const groveOption = Array.from(refreshedPalette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("Grove"),
-    ) as HTMLElement | undefined;
-    expect(groveOption).toBeDefined();
-
-    await act(async () => {
-      groveOption!.click();
-    });
+    await pressCmdK();
+    await typeQuery(">Change theme");
+    await clickOption("Change theme", 50);
+    await clickOption("Grove");
 
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
     expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toBe("#141916");
@@ -680,41 +424,14 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     const openBot = vi.fn();
     renderPalette({ openBot });
 
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    const palette = document.querySelector('[data-testid="command-palette"]')!;
-    const input = palette.querySelector("input")!;
-
-    // Bot search -> openBot
-    await act(async () => {
-      setInputValue(input, "Reviewer");
-    });
-    const botOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("Reviewer"),
-    ) as HTMLElement | undefined;
-    expect(botOption).toBeDefined();
-    await act(async () => {
-      botOption!.click();
-    });
+    await pressCmdK();
+    await typeQuery("Reviewer");
+    await clickOption("Reviewer");
     expect(openBot).toHaveBeenCalledWith("reviewer");
 
-    // Reopen and search settings -> navigate to /settings/appearance
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    const palette2 = document.querySelector('[data-testid="command-palette"]')!;
-    const input2 = palette2.querySelector("input")!;
-    await act(async () => {
-      setInputValue(input2, "Appearance");
-    });
-    const settingsOption = Array.from(palette2.querySelectorAll('[role="option"]')).find(
-      (el) => el.textContent?.includes("Appearance") && el.textContent?.includes("Settings"),
-    ) as HTMLElement | undefined;
-    expect(settingsOption).toBeDefined();
-    await act(async () => {
-      settingsOption!.click();
-    });
+    await pressCmdK();
+    await typeQuery("Appearance");
+    await clickOption((t) => t.includes("Appearance") && t.includes("Settings"));
     expect(navigated.some((n) => n.pathname === "/settings/appearance")).toBe(true);
   });
 
@@ -722,25 +439,11 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     const openThread = vi.fn();
     const openNewThread = vi.fn();
     const openProjectFolder = vi.fn(async (workspaceRoot: string) => ({
-      project: {
-        id: "api-server",
-        title: "api-server",
-        workspaceRoot,
-        defaultModelSelection: null,
-        scripts: [],
-        createdAt: "2026-11-28T06:00:00.000Z",
-        updatedAt: "2026-11-28T06:00:00.000Z",
-        deletedAt: null,
-      },
+      project: makeProject("api-server", "api-server", workspaceRoot, "2026-11-28T06:00:00.000Z"),
       created: false,
     }));
-    // Real wire error shape emitted by fakeHost.ts / host when browse_directory is unavailable.
     const browse = vi.fn(async () => ({
-      error: {
-        code: "unavailable",
-        reason: "not_available",
-        message: "Browsing the host's folders is not available in this demo.",
-      },
+      error: { code: "unavailable", reason: "not_available", message: "Browsing the host's folders is not available in this demo." },
     }));
 
     renderPalette({
@@ -749,48 +452,18 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
       openThread,
       openNewThread,
       cards: () => ({
-        "t-api-latest": makeCard("t-api-latest", "Refactor billing webhooks", {
-          projectId: "api-server",
-          updatedAt: "2026-11-30T13:00:00.000Z",
-        }),
+        "t-api-latest": makeCard("t-api-latest", "Refactor billing webhooks", { projectId: "api-server", updatedAt: "2026-11-30T13:00:00.000Z" }),
       }),
     });
 
-    await act(async () => {
-      openCommandPalette({ open: "add-project" });
-    });
+    await openLocalFolderBrowse();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
 
-    const palette = document.querySelector('[data-testid="command-palette"]')!;
-    const localFolderOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("Local folder"),
-    ) as HTMLElement;
-    await act(async () => {
-      localFolderOption.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(100);
-    });
-
-    const alert = palette.querySelector('[role="alert"]');
-    expect(alert?.textContent).toContain("Browsing the host's folders is not available in this demo.");
-    // Must not re-subscribe / oscillate after canReadFiles flips false.
+    expect(getPalette().querySelector('[role="alert"]')?.textContent).toContain("Browsing the host's folders is not available in this demo.");
     expect(browse).toHaveBeenCalledTimes(1);
 
-    // Submitting an already-known folder still succeeds via open_project_folder and opens its latest unsettled thread.
-    const browseInput = palette.querySelector("input")!;
-    await act(async () => {
-      setInputValue(browseInput, "/Users/you/api-server");
-    });
-    const submitBtn = Array.from(palette.querySelectorAll("button")).find((btn) =>
-      /^(Create & )?Add/.test(btn.textContent?.trim() ?? ""),
-    )!;
-    await act(async () => {
-      submitBtn.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await typeQuery("/Users/you/api-server");
+    await clickButton(/^(Create & )?Add/);
     expect(openProjectFolder).toHaveBeenCalledWith("/Users/you/api-server", { createIfMissing: true, title: "api-server" });
     expect(openThread).toHaveBeenCalledWith("t-api-latest");
     expect(openNewThread).not.toHaveBeenCalled();
@@ -806,15 +479,12 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
       dispatchKey(window, "k", { metaKey: true });
       dispatchKey(window, "p", { metaKey: true });
     });
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+    expect(palettes()).toHaveLength(0);
 
-    // Once the confirm dialog closes, Cmd+K opens cleanly again.
     unsubscribeHost();
     await pendingConfirm;
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(1);
+    await pressCmdK();
+    expect(palettes()).toHaveLength(1);
   });
 
   it("keeps Cmd+K blocked while ConfirmDialog is active even when IME isComposing or keyCode 229 is set", async () => {
@@ -825,31 +495,20 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
 
     const makeImeCmdK = (options: { isComposing: boolean; keyCode: number; key?: string }) => {
       const event = new KeyboardEvent("keydown", {
-        key: options.key ?? "k",
-        code: "KeyK",
-        metaKey: true,
-        isComposing: options.isComposing,
-        bubbles: true,
-        cancelable: true,
+        key: options.key ?? "k", code: "KeyK", metaKey: true, isComposing: options.isComposing, bubbles: true, cancelable: true,
       });
       Object.defineProperty(event, "keyCode", { value: options.keyCode, configurable: true });
       return event;
     };
+    const events = [
+      makeImeCmdK({ isComposing: true, keyCode: 75 }),
+      makeImeCmdK({ isComposing: false, keyCode: 229 }),
+      makeImeCmdK({ isComposing: false, keyCode: 229, key: "Process" }),
+    ];
 
-    const composingEvent = makeImeCmdK({ isComposing: true, keyCode: 75 });
-    const keyCode229Event = makeImeCmdK({ isComposing: false, keyCode: 229 });
-    const processKey229Event = makeImeCmdK({ isComposing: false, keyCode: 229, key: "Process" });
-
-    await act(async () => {
-      window.dispatchEvent(composingEvent);
-      window.dispatchEvent(keyCode229Event);
-      window.dispatchEvent(processKey229Event);
-    });
-
-    expect(composingEvent.defaultPrevented).toBe(true);
-    expect(keyCode229Event.defaultPrevented).toBe(true);
-    expect(processKey229Event.defaultPrevented).toBe(true);
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+    await act(async () => { for (const ev of events) window.dispatchEvent(ev); });
+    for (const ev of events) expect(ev.defaultPrevented).toBe(true);
+    expect(palettes()).toHaveLength(0);
 
     unsubscribeHost();
     await pendingConfirm;
@@ -857,64 +516,23 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
 
   it("routes Notifications and Machines settings items to live /settings/notifications and /settings/machines", async () => {
     renderPalette();
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    const palette = document.querySelector('[data-testid="command-palette"]')!;
-    const input = palette.querySelector("input")!;
-
-    await act(async () => {
-      setInputValue(input, "Thread notifications");
-    });
-    const notifOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("Thread notifications"),
-    ) as HTMLElement | undefined;
-    expect(notifOption).toBeDefined();
-    await act(async () => {
-      notifOption!.click();
-    });
+    await pressCmdK();
+    await typeQuery("Thread notifications");
+    await clickOption("Thread notifications");
     expect(navigated.some((n) => n.pathname === "/settings/notifications")).toBe(true);
 
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    const palette2 = document.querySelector('[data-testid="command-palette"]')!;
-    const input2 = palette2.querySelector("input")!;
-    await act(async () => {
-      setInputValue(input2, "Machines");
-    });
-    const machinesOption = Array.from(palette2.querySelectorAll('[role="option"]')).find(
-      (el) => el.textContent?.includes("Machines") && el.textContent?.includes("Settings"),
-    ) as HTMLElement | undefined;
-    expect(machinesOption).toBeDefined();
-    await act(async () => {
-      machinesOption!.click();
-    });
+    await pressCmdK();
+    await typeQuery("Machines");
+    await clickOption((t) => t.includes("Machines") && t.includes("Settings"));
     expect(navigated.some((n) => n.pathname === "/settings/machines")).toBe(true);
   });
 
   it("navigates to new thread screen on 'New thread without a project'", async () => {
     const openNewThread = vi.fn();
     renderPalette({ openNewThread });
-
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    const palette = document.querySelector('[data-testid="command-palette"]')!;
-    const input = palette.querySelector("input")!;
-
-    await act(async () => {
-      setInputValue(input, ">New thread without a project");
-    });
-    const scratchOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("New thread without a project"),
-    ) as HTMLElement | undefined;
-    expect(scratchOption).toBeDefined();
-
-    await act(async () => {
-      scratchOption!.click();
-      await Promise.resolve();
-    });
+    await pressCmdK();
+    await typeQuery(">New thread without a project");
+    await clickOption("New thread without a project");
     expect(readNewThreadDraft().projectId).toBe(GOAT2_SCRATCH_PROJECT_ID);
     expect(openNewThread).toHaveBeenCalledTimes(1);
   });
@@ -922,28 +540,11 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
   it("exposes 'Toggle right panel' when activeThreadId is set and refuses stopSession cleanly when disconnected", async () => {
     const onToggleRightPanel = vi.fn();
     renderPalette({ activeThreadId: "thread-auth", onToggleRightPanel });
-
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true });
-    });
-    const palette = document.querySelector('[data-testid="command-palette"]')!;
-    const input = palette.querySelector("input")!;
-
-    await act(async () => {
-      setInputValue(input, ">Toggle right panel");
-    });
-    const togglePanelOption = Array.from(palette.querySelectorAll('[role="option"]')).find((el) =>
-      el.textContent?.includes("Toggle right panel"),
-    ) as HTMLElement | undefined;
-    expect(togglePanelOption).toBeDefined();
-
-    await act(async () => {
-      togglePanelOption!.click();
-      await Promise.resolve();
-    });
+    await pressCmdK();
+    await typeQuery(">Toggle right panel");
+    await clickOption("Toggle right panel");
     expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
 
-    // Without a connected HostClient installed, stopSession fails cleanly with host connection error.
     const result = await threadEnvironment.stopSession.run(null as never, {
       environmentId: GOAT2_ENVIRONMENT_ID,
       input: { threadId: "thread-auth" },
@@ -957,42 +558,32 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
 
   it("blocks Cmd+K over a generic modal dialog, toggles closed when unobstructed, and blocks when an overlay sits above the palette", async () => {
     renderPalette();
-    const modal = document.createElement("div");
-    modal.setAttribute("role", "dialog");
-    modal.setAttribute("aria-modal", "true");
-    document.body.appendChild(modal);
+    const addModal = () => {
+      const el = document.createElement("div");
+      el.setAttribute("role", "dialog");
+      el.setAttribute("aria-modal", "true");
+      document.body.appendChild(el);
+      return el;
+    };
 
+    const modal = addModal();
     let blockedEvent!: KeyboardEvent;
-    await act(async () => {
-      blockedEvent = dispatchKey(window, "k", { metaKey: true, code: "KeyK" });
-    });
+    await act(async () => { blockedEvent = dispatchKey(window, "k", { metaKey: true, code: "KeyK" }); });
     expect(blockedEvent.defaultPrevented).toBe(true);
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+    expect(palettes()).toHaveLength(0);
 
-    // Once the generic modal closes, Cmd+K opens the palette.
     modal.remove();
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true, code: "KeyK" });
-    });
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(1);
+    await pressCmdK({ code: "KeyK" });
+    expect(palettes()).toHaveLength(1);
 
-    // While a separate overlay sits above the open palette, Cmd+K must not close the palette underneath.
-    const topOverlay = document.createElement("div");
-    topOverlay.setAttribute("role", "dialog");
-    topOverlay.setAttribute("aria-modal", "true");
-    document.body.appendChild(topOverlay);
+    const topOverlay = addModal();
     let stackedEvent!: KeyboardEvent;
-    await act(async () => {
-      stackedEvent = dispatchKey(window, "k", { metaKey: true, code: "KeyK" });
-    });
+    await act(async () => { stackedEvent = dispatchKey(window, "k", { metaKey: true, code: "KeyK" }); });
     expect(stackedEvent.defaultPrevented).toBe(true);
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(1);
+    expect(palettes()).toHaveLength(1);
 
-    // Removing the upper overlay lets Cmd+K close the palette cleanly.
     topOverlay.remove();
-    await act(async () => {
-      dispatchKey(window, "k", { metaKey: true, code: "KeyK" });
-    });
-    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+    await pressCmdK({ code: "KeyK" });
+    expect(palettes()).toHaveLength(0);
   });
 });

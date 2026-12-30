@@ -21,7 +21,6 @@ import "../../i18n/groups/threadView.ts";
 import { useWebT } from "../../i18n/index.ts";
 
 interface ThreadFindBarProps {
-  /** Attached while the bar is shown. */
   readonly attach?: RefCallback<HTMLDivElement> | undefined;
   readonly open: boolean;
   readonly query: string;
@@ -39,7 +38,6 @@ interface ThreadFindBarProps {
   readonly onNext: () => void;
   readonly onPrevious: () => void;
   readonly onClose: () => void;
-  /** GOAT 2: extra controls before Close (the Search history button). */
   readonly actions?: ReactNode;
 }
 

@@ -44,8 +44,7 @@ export function SidebarOpenSubagent({ thread, onOpen, onContextMenu }: { thread:
   const runId = card?.activeRunId;
   const ownerId = card?.parent?.threadId;
   const enabled = !!runId && !!ownerId && !card?.fenced && !card?.archivedAt;
-  // v1 SidebarOpenSubagent.tsx:33-43: the status word comes from the delegated-child state P5-U ports
-  // (delegatedChildState, v1 sidebarDelegatedChildState), so the open row and the owner's Priority lift agree.
+  // Share delegated child state with Priority so both rows report the same status.
   const state = card ? delegatedChildState(card, cards, localNodeId) : null;
   // The relative label follows the subscribed minute tick (as the sidebar's RelativeTimeLabel does), so it also moves on
   // while nothing else re-renders the row.

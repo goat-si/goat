@@ -2,7 +2,7 @@
 // once and forgets it after a minute; here they live in memory only, one per thread, together at most 16 MiB.
 import { useSyncExternalStore } from "react";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
-import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
+import { isDesktopComputerUseCursor } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 
 export const FINAL_SCREENSHOT_BYTES = 16 * 1024 * 1024;

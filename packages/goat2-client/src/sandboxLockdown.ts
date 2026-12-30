@@ -1,28 +1,8 @@
-/**
- * The script every offline sandbox (live visual, html.render page, saved artifact) runs before author code. It is an entry
- * point of its own, `@goat2/client/sandbox-lockdown`, and not part of the package index: the web app needs this text only when it
- * builds or delivers such a page, so it must stay out of the first frame's code.
- */
+// Standalone entry (@goat2/client/sandbox-lockdown): kept out of the main bundle so it loads only for sandboxes.
 
-/**
- * Runtime guard against child frames, run right after the lockdown and before any author code. A child frame has a fresh
- * window with its own `RTCPeerConnection`. Chromium ignores `webrtc 'block'` and does not apply `frame-src` to
- * `srcdoc` and `javascript:` children, so the guard removes the frames before their document can commit:
- * - A `MutationObserver` on the document takes `iframe`, `frame` and `fencedframe` out in a microtask. A child document
- *   commits in a later task. Only added nodes are checked, so a busy visual pays nothing for the size of its page.
- * - `attachShadow` queues the microtask that observes the new root before it attaches it, so no error in between can leave
- *   a root unobserved. Roots are never clonable, because a clone would be a root nobody observes.
- * - A closed declarative shadow root cannot be observed at all, so the parser must not see one. `shadowrootmode` is renamed
- *   to `shadowrootmodx` in the page text (`neutralizeDeclarativeShadow`), in `document.write` and in every method that can
- *   parse one: `setHTML`, `parseHTML`, `appendHTML` and the like, with and without `Unsafe`. The safe ones drop frames but
- *   keep the root, and a frame can be added to it later. Their `stream*` forms throw. The guard attaches the renamed roots
- *   itself once parsing has ended.
- * - `document.write` can build one tag from several writes, nested ones included, so a rename alone is not enough. Every
- *   written `<template` gets an invalid `shadowrootmode` first: of two attributes with one name the parser keeps the first,
- *   whatever is written after it. A write that ends inside `<template` itself keeps those characters for the next write.
- * It keeps its own copies of the built-ins it needs and gives option objects a null prototype, so later changes by the
- * author do not reach it. It does not stop the frame from navigating itself.
- */
+// Removes child frames in a microtask before commit (Chromium ignores `webrtc 'block'` and `frame-src` on `srcdoc`/`javascript:`).
+// Forces non-clonable shadow roots observed pre-attach, and renames declarative `shadowrootmode` (and prefixes `<template`
+// in `document.write`) so closed shadow roots cannot evade observation; keeps private built-in copies and null-proto options.
 const SANDBOX_FRAME_GUARD_LINES = [
   '(function(){"use strict";',
   'var MO=window.MutationObserver;if(!MO||typeof document==="undefined"||typeof Element==="undefined"||!Element.prototype.attachShadow)return;',
@@ -51,20 +31,7 @@ const SANDBOX_FRAME_GUARD_LINES = [
   '})();',
 ];
 
-/**
- * Runtime lockdown snippet injected at the start of sandboxed artifact / live-html bootstrap
- * scripts before any author code runs. Provides engine-level defense-in-depth alongside CSP:
- * - Neutralizes WebRTC (`RTCPeerConnection`, `webkitRTCPeerConnection`, `mozRTCPeerConnection`, `RTCDataChannel`)
- * - Neutralizes Workers & Service Workers (`Worker`, `SharedWorker`, `navigator.serviceWorker`)
- * - Neutralizes network streaming / beacons (`WebSocket`, `EventSource`, `navigator.sendBeacon`)
- * - Neutralizes media capture & popups (`navigator.mediaDevices`, `window.open`)
- * - Guards `fetch` and `XMLHttpRequest.prototype.open` against `http(s):`, `ws(s):`, and `//` egress
- *   while keeping `data:` and `blob:` usable for offline visualizations.
- * - Removes child frames before they run (`SANDBOX_FRAME_GUARD_LINES`)
- *
- * After a change, regenerate the two copies: `crates/goat2-host-assets/src/assets/sandbox_lockdown.js` (this text) and
- * `apps/web/public/live-visual-shell.html` (`buildLiveVisualShellHtml()`). Tests compare both byte for byte.
- */
+// After editing, regenerate crates/goat2-host-assets/src/assets/sandbox_lockdown.js and apps/web/public/live-visual-shell.html (byte-exact tests).
 export const SANDBOX_EGRESS_LOCKDOWN_SNIPPET = [
   '(function(){"use strict";',
   'var d=Object.getOwnPropertyDescriptor(window,"__goatSandboxEgressLocked");if(d&&d.value===true&&d.configurable===false&&d.writable===false)return;',
@@ -84,30 +51,15 @@ export const SANDBOX_EGRESS_LOCKDOWN_SNIPPET = [
   ...SANDBOX_FRAME_GUARD_LINES,
 ].join("");
 
-/**
- * Renames `shadowrootmode` to `shadowrootmodx` in a page's text (same length, still a valid identifier in a script), so the
- * parser creates no declarative shadow root before the frame guard can observe it. The guard attaches the roots after
- * parsing. The same rule as `neutralize_declarative_shadow` in `crates/goat2-host-assets`.
- */
+// Same-length rename matching crates/goat2-host-assets::neutralize_declarative_shadow so the parser creates no unobserved declarative shadow root.
 export function neutralizeDeclarativeShadow(html: string): string {
   return html.replace(/(shadowrootmod)e/gi, "$1x");
 }
 
-/**
- * Ends whatever the page text left open. In normal content it is a comment nobody sees. Inside an unfinished tag its quotes
- * and its `>` close the tag. The hosted shell hands the page to the parser with `document.write`, so without it a page that
- * ends in `<template ` could be finished by a later write into a shadow root the frame guard cannot see.
- */
+// Closes any unterminated tag (e.g. trailing `<template `) before later document.write calls; inert in normal HTML.
 const PAGE_END = "<!--'\">-->";
 
-/**
- * Prepends the runtime-idempotent zero-exfil lockdown script right after any leading
- * `<!doctype ...>` (preserving standards mode) so author scripts inside untrusted artifact
- * documents cannot invoke WebRTC, Workers, WebSocket, EventSource, sendBeacon, or network fetch/XHR.
- * Always injects unconditionally (never trusts substring markers in untrusted HTML); repeated
- * execution is a safe runtime no-op via the non-configurable `__goatSandboxEgressLocked` guard. Declarative shadow roots in
- * the document are renamed for the frame guard (`neutralizeDeclarativeShadow`), and its last tag is closed (`PAGE_END`).
- */
+// Unconditionally injects after leading <!doctype> (never trusts untrusted markers); runtime guard makes re-execution a no-op.
 export function injectSandboxEgressLockdown(html: string): string {
   if (typeof html !== "string") {
     return html;

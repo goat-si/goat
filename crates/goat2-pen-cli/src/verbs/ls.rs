@@ -1,7 +1,5 @@
-//! `ls [--json] [--watch [--until-revoked <member>]]`: list members. The daemon answers over a checked connection (a Go daemon is refused);
-//! with no daemon, the view is read from disk (`uplink` `daemon not running`). `--json` prints Go's
-//! `json.MarshalIndent(ls, "", "  ")` of the answer, `--watch` one line per view change, until `--until-revoked`'s
-//! member is revoked.
+//! List members from a checked daemon or from disk when offline. A Go daemon is an error.
+//! Watch emits one line per change until the requested revocation.
 
 use goat2_pen_node::control::MemberJson;
 use goat2_pen_node::control::status::account_of;
@@ -20,7 +18,6 @@ use super::common::{
     shown_email,
 };
 
-/// `daemon.ErrNotRunning`.
 const NOT_RUNNING: &str = "the pen daemon is not running (goat2-pen up starts it)";
 
 pub(super) fn run(inv: &Invocation<'_>) -> i32 {
@@ -361,7 +358,6 @@ fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
 
-/// `printMembers` with `printAccount`, `printTraffic` and `printNotAMember`.
 fn print_members(ls: &Value, state_dir: &str, alias: &str) -> String {
     let mut w = String::new();
     if ls["account"].is_null() {

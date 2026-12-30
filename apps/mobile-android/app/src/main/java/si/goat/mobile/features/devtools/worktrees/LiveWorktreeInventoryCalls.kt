@@ -1,7 +1,7 @@
 package si.goat.mobile.features.devtools.worktrees
 
+import si.goat.mobile.core.rpc.freshCid
 import java.net.URLDecoder
-import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -39,8 +39,6 @@ internal class LiveWorktreeInventoryCalls private constructor(
         rpc = hostRpc::performLiveViewRpc,
         route = { env, remoteNodeId -> routeOf(remoteNodeId ?: env) },
     )
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun isAbsolutePath(path: String): Boolean {
         val p = path.trim()
@@ -218,8 +216,8 @@ internal class LiveWorktreeInventoryCalls private constructor(
             }
         }
         return WorktreeInventory(
-            worktrees = worktrees,
-            snapshots = snapshots,
+            worktrees = worktrees.distinctBy { it.path },
+            snapshots = snapshots.distinct(),
             truncated = payload.optBoolean("truncated", false),
         )
     }

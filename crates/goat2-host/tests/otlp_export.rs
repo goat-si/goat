@@ -16,6 +16,10 @@ use std::time::Duration;
 use axum::extract::Request;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
+
 const CREDENTIAL: &str = "Bearer%20hunter2";
 
 /// Path, authorization header and body of each request a collector got.
@@ -207,20 +211,7 @@ async fn the_agents_listener_is_traced_once_and_the_log_stays_quiet() {
     );
     let export = worker.spawn().unwrap();
 
-    let config = goat2_host::config::HostConfig {
-        data_dir: dir.path().join("data"),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: goat2_host::config::EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
+    let config = fake_config(&dir.path().join("data"));
     let running = goat2_host::server::start(config).await.unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let answer = client.post(running.agent_mcp_url()).body("{}").send().await;

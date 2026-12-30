@@ -10,7 +10,6 @@ export interface SavedCopyFallbackProps {
   readonly artifactId: string;
   readonly renderMarkdown: (text: string) => ReactNode;
   readonly actions?: ReactNode;
-  /** A zoom chord pressed inside an HTML copy. */
   readonly onZoom?: ((direction: ZoomDirection) => void) | undefined;
   /** Shown while the copy is looked up, and when there is none. */
   readonly children: ReactNode;

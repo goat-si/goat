@@ -40,6 +40,13 @@ pub const MAX_SESSIONS: usize = 512;
 pub const MIN_BACKOFF: Duration = ms(500);
 /// The largest reconnect delay step.
 pub const MAX_BACKOFF: Duration = secs(30);
+/// The first reconnect delay step when a relay refuses the upgrade with a permanent HTTP status
+/// (404 Not Found / 410 Gone, e.g. a retired relay worker; no Go counterpart).
+pub const PERMANENT_HTTP_MIN_BACKOFF: Duration = secs(30);
+/// The largest reconnect delay step for permanent HTTP upgrade refusals (404/410; no Go
+/// counterpart), preventing 15-30 s infinite DNS/TLS/log churn while allowing eventual recovery
+/// and instant redial on config change or manual reconnect.
+pub const PERMANENT_HTTP_MAX_BACKOFF: Duration = secs(30 * 60);
 /// An uplink that lasted longer than this starts its next backoff from [`MIN_BACKOFF`].
 pub const BACKOFF_RESET_AFTER: Duration = secs(10);
 /// An uplink or client socket that hears nothing for this many ping intervals is dead.
@@ -110,6 +117,11 @@ pub const DIRECT_FIRST_MESSAGE: usize = 4096;
 pub const DIRECT_PING_INTERVAL: Duration = secs(1);
 /// How long non-stalled time an unanswered probe may wait before dead-link RST teardown.
 pub const DIRECT_PONG_TIMEOUT: Duration = secs(3);
+/// How long a phone with adaptive pings may be silent while nothing runs on its session before it gets a ping. With
+/// [DIRECT_IDLE_PONG_TIMEOUT] a dead idle session ends within 20 s.
+pub const DIRECT_IDLE_PING_INTERVAL: Duration = secs(15);
+/// [DIRECT_PONG_TIMEOUT] of such a ping: a phone at rest may have to wake its radio first.
+pub const DIRECT_IDLE_PONG_TIMEOUT: Duration = ms(4_500);
 /// Tick period for the direct-link liveness clock.
 pub const DIRECT_LIVENESS_TICK: Duration = ms(500);
 /// Monotonic or forward wall jump at or above this is exempted as a local stall.

@@ -1,7 +1,5 @@
-// Settings › General (#global-instructions): plain-language Global Instructions editor backed by
-// exact MEMORY.md (`memory_read_file` / `memory_write_file` with `baseRevision` and `allowShrink: true`).
-// Surfaces the 2,500-character L1 injection budget (`MEMORY_RULES_L1_MAX_CHARS`), rule precedence,
-// and isolated-thread scope without adding a 14th Settings page.
+// Edit MEMORY.md directly with baseRevision and allowShrink. MEMORY_RULES_L1_MAX_CHARS
+// limits how much reaches the agent's instructions.
 import { useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { V1SettingsButton, V1SettingsSection } from "../../surfaces.settings.ts";

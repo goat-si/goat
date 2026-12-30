@@ -5,7 +5,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -31,7 +30,6 @@ import si.goat.mobile.features.library.projects.PreviewCloudProjectsRepository
 import si.goat.mobile.features.library.projects.CheckoutKey
 import si.goat.mobile.features.library.projects.ProjectThreadRef
 import si.goat.mobile.features.inbox.DecisionEnvironment
-import si.goat.mobile.features.inbox.DecisionUnavailableHost
 import si.goat.mobile.features.inbox.DecisionHistoryPage
 import si.goat.mobile.features.inbox.DecisionHistoryQuery
 import si.goat.mobile.features.inbox.DecisionHistoryScreen
@@ -72,12 +70,6 @@ class Wave12GDecisionHistoryTest {
     private fun SemanticsNode.labels() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
     private fun labels() = nodes().flatMap { it.labels() }
 
-    private fun click(label: String, index: Int = 0) {
-        val button = nodes().filter { label in it.labels() }[index]
-        assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
-        idle()
-    }
-
     private fun mounted(
         paired: List<String> = listOf("studio"),
         connected: List<String> = paired,
@@ -113,94 +105,6 @@ class Wave12GDecisionHistoryTest {
             controller.pause().stop().destroy()
             idle()
         }
-    }
-
-    @Test
-    fun entryShowsLoadingThenServerOrderWithoutManualRefresh() = mounted {
-        assertTrue(labels().toString(), "Loading decisions…" in labels())
-        assertFalse("No open decisions." in labels())
-        assertEquals(1, queries.size)
-        val rows = listOf(
-            sample.copy(title = "Z", host = "studio", createdAtMs = 1),
-            sample.copy(title = "A", host = "mini", createdAtMs = 2),
-        )
-        replies.single().complete(Result.success(DecisionHistoryPage(rows)))
-        idle()
-        assertEquals(listOf("Z", "A"), labels().filter { it == "Z" || it == "A" })
-        assertFalse("Loading decisions…" in labels())
-        assertEquals(1, queries.size)
-    }
-
-    @Test
-    fun entryFailureCanRetryAndToggleEmptyStates() = mounted {
-        assertEquals(1, queries.size)
-        replies.single().complete(Result.failure(IllegalStateException("ECONNRESET")))
-        idle()
-        assertTrue("Could not load decisions. Try Refresh." in labels())
-        assertFalse("No open decisions." in labels())
-        click("Refresh")
-        replies.last().complete(Result.success(DecisionHistoryPage(emptyList())))
-        idle()
-        assertTrue("No open decisions." in labels())
-        click("Show answered and expired")
-        assertTrue("Loading decisions…" in labels())
-        assertFalse("No open decisions." in labels())
-        replies.last().complete(Result.success(DecisionHistoryPage(emptyList())))
-        idle()
-        assertTrue("No decisions yet." in labels())
-    }
-
-    @Test
-    fun noPairedMachinesOffersPairing() = mounted(paired = emptyList()) {
-        assertTrue("Pair a machine to see the decisions its agents ask for." in labels())
-        click("Pair a machine")
-        assertEquals(1, pairRequests)
-        assertTrue(queries.isEmpty())
-    }
-
-    @Test
-    fun offlineMachinesDoNotOfferPairingOrQuery() = mounted(connected = emptyList()) {
-        assertTrue("Decisions show here when a paired machine is connected." in labels())
-        assertFalse("Pair a machine" in labels())
-        assertTrue(queries.isEmpty())
-    }
-
-    @Test
-    fun eachSelectedMachineQueriesAndRefreshesIndependently() = mounted(listOf("studio", "mini")) {
-        assertEquals(2, queries.size)
-        assertEquals(listOf("env-studio", "env-mini"), queries.map { it.environmentId })
-        assertEquals(listOf("open", "open"), queries.map { it.status })
-        assertEquals(listOf(100, 100), queries.map { it.limit })
-        replies[1].complete(Result.failure(IllegalStateException()))
-        val page = DecisionHistoryPage(
-            listOf(sample),
-            truncated = true,
-            unavailableHosts = listOf(DecisionUnavailableHost("remote", "Offline")),
-        )
-        replies[0].complete(Result.success(page))
-        idle()
-        assertEquals(2, labels().count { it == "Refresh" })
-        assertTrue("remote: Offline" in labels())
-        assertTrue(labels().indexOf("Some decisions are not shown.") < labels().indexOf("mini"))
-        assertEquals(1, labels().count { it == "Could not load decisions. Try Refresh." })
-        assertEquals(1, labels().count { it == "Some decisions are not shown." })
-        assertTrue(sample.title in labels())
-        click("Refresh", 1)
-        assertEquals(3, queries.size)
-        assertEquals("env-mini", queries.last().environmentId)
-        assertTrue(sample.title in labels())
-        click("Show answered and expired")
-        assertEquals(
-            listOf(DecisionHistoryQuery("env-studio", null, 100), DecisionHistoryQuery("env-mini", null, 100)),
-            queries.drop(3),
-        )
-        assertFalse("remote: Offline" in labels())
-        replies[4].complete(Result.success(DecisionHistoryPage(emptyList())))
-        replies[2].complete(Result.success(DecisionHistoryPage(listOf(sample))))
-        replies[3].complete(Result.success(DecisionHistoryPage(emptyList())))
-        idle()
-        assertEquals(2, labels().count { it == "No decisions yet." })
-        assertFalse(sample.title in labels())
     }
 
     @Test

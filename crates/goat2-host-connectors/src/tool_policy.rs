@@ -839,21 +839,8 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(
 }
 
 pub(crate) fn atomic_write<T: Serialize>(path: &Path, state: &T) -> Result<(), ToolPolicyError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| ToolPolicyError::Io(e.to_string()))?;
-    }
-    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let bytes = serde_json::to_vec_pretty(state).map_err(|e| ToolPolicyError::Io(e.to_string()))?;
-    fs::write(&tmp, &bytes).map_err(|e| ToolPolicyError::Io(e.to_string()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        ToolPolicyError::Io(e.to_string())
-    })
+    goat2_host_kit::durable_fs::write_json_atomic_private(path, state, true)
+        .map_err(|e| ToolPolicyError::Io(e.to_string()))
 }
 
 #[cfg(test)]

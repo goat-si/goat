@@ -1,5 +1,8 @@
 package si.goat.mobile.preview
 
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.features.bots.BotRosterPhase
+import si.goat.mobile.features.bots.BotRosterSnapshot
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import java.util.UUID
@@ -39,4 +42,16 @@ internal class PreviewBotCreation {
     private companion object {
         const val PREVIEW_PNG = "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAABOklEQVR42u3csQ2DQBBE0SvPhbgll0psp5YcYpi93TcSMdJ/CUgca5mZmZmZ2fcez9f7X5eagegwCkWHUSz8aIhK4UdBVA7fGmKn8O0gdo6/PUKH+FsidAq/HUTn+OURJsQvizApfjmEifHLIEyOXwIBQBBA/CCC6EEEscMIQgcBRA4jCBwEEDeMIGwQQNQwgqBBADHDCEICmAsgYhhBwOYAx3H8XJ3udwogEf/KKHff7zRCKv4VUe6+HwAAAAAAAFAWwFNQkZewCe8BpQG8DQMAAAAAAAAAAAAAAAAAAAAAIPgqAgAAH2eJDwAAAAgOaACA4JAeAAgOagOA4GcdACD4aZP4EPy0DwCEGvEnI6xqEx/C7PgTENZOEx7C7PgdEFanCQ9idvjKEGvyhB+GoXIAQ00zMzOzSvsA0mFoTFMIUMIAAAAASUVORK5CYII="
     }
+}
+
+/** Preview-only roster fixtures for RN features/workspace/BotsTabScreen.tsx:700-760. */
+internal fun previewBotRoster(): BotRosterSnapshot {
+    val bots = listOf(
+        BotRosterEntry("main", "GOAT", isMain = true, avatar = "goat", hasSession = true),
+        BotRosterEntry("bot-android", "Android Release Bot", purpose = "Android releases", avatar = "bean", hasSession = true, waiting = true),
+        BotRosterEntry("bot-docs", "Docs Bot", purpose = "Documentation", avatar = "hex", hasSession = true, working = true),
+    ) + (1..8).map { BotRosterEntry("bot-$it", "Bot $it", purpose = "Member bot", avatar = "squircle", hasSession = true,
+        working = it == 1, waiting = it == 2) }
+    return BotRosterSnapshot(entries = bots, phase = BotRosterPhase.READY, environmentId = "host-mac-lan",
+        computerLabel = "Mac Studio (Office)", connected = true, canCreate = true, supportsMembers = true)
 }

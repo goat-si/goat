@@ -1,5 +1,3 @@
-// Preview tab lifecycle (create/close/register/prepare/navigate/zoom/audio/dialogs/popups).
-// Synchronous Map swaps replace v1 SynchronizedRef; AsyncLock guards per-tab lifecycle transitions.
 import { AsyncLock } from "./asyncLock.ts";
 import { alignUserAgentWithRequests } from "./BrowserClientHints.ts";
 import { createBrowserJavaScriptDialogs, type BeforeUnloadPrompt, type JavaScriptDialogAnswer, type JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
@@ -40,7 +38,6 @@ interface ManagedListeners {
 
 export type TabStore = ReturnType<typeof createTabStore>;
 
-/** The tab map and its state-change listeners (v1 tabsRef + listenersRef). */
 export const createTabStore = (port: PreviewPort) => {
   let tabs: ReadonlyMap<string, PreviewTabState> = new Map();
   const listeners = new Set<StateListener>();
@@ -104,10 +101,7 @@ export const createTabLife = (deps: {
   readonly store: TabStore;
   readonly control: ControlSessions;
   readonly input: GuestInput;
-  /** v1 keepFrameCaptureWebContentsUnthrottled at registerWebview (Manager.ts:1646, slice 2a) and the dom-ready
-   * recording flag restore (:1021-1035, :1391, slice 2b). */
   readonly screencast: Pick<Screencast, "keepFrameCaptureWebContentsUnthrottled" | "restoreRecordingCursor" | "withIdleSession">;
-  /** The window whose page hosts the guests (v1 mainWindowRef). */
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
   readonly popupRegistry?: ManagedPopupRegistry;
   readonly createManagedPopupHost?: PreviewPopupLifecycleOptions["createManagedHost"]; readonly popupPreload?: string | undefined;
@@ -197,7 +191,7 @@ export const createTabLife = (deps: {
         wc.setZoomFactor(tab.zoomFactor),
       );
     } catch {
-      // v1: Effect.ignore.
+      // Reapplying the committed zoom is best effort.
     }
   };
 
@@ -600,7 +594,6 @@ export const createTabLife = (deps: {
     });
   const cancelIdleTabClose = (tabId: string, id: string, version: number): Promise<void> =>
     withTabLifecycleLock(tabId, async () => { if (matchingReservation(tabId, id, version)) clearReservation(tabId); });
-  /** The guest of a begun idle close, not cancelled or expired, still the tab's guest (finish; the hibernation poster). */
   const activeIdleCloseGuest = (tabId: string, id: string, version: number): number | null => { const r = matchingReservation(tabId, id, version); return r && r.active && !r.cancelPending && port.now() < r.expires && store.get().get(tabId)?.webContentsId === r.guest ? r.guest : null; };
   const finishIdleTabClose = (tabId: string, id: string, version: number): Promise<boolean> =>
     withTabLifecycleLock(tabId, async () => {
@@ -651,7 +644,6 @@ export const createTabLife = (deps: {
     }
     const currentAttachment = attached.get(webContentsId);
     await deps.screencast.keepFrameCaptureWebContentsUnthrottled(tabId, wc);
-    // prepareWebview throttles every guest; a tab that must stay awake (an agent's tab) runs unthrottled when hidden.
     if (mustStayAwake(tabId)) try { wc.setBackgroundThrottling?.(false); } catch { /* destroyed guest */ }
     if (tab.webContentsId === webContentsId && currentAttachment?.webContents === wc) {
       assertTabZoom(tabId);
@@ -746,7 +738,6 @@ export const createTabLife = (deps: {
     );
   };
 
-  // Clears a tab's dead guest so callers see "no webview" until the renderer registers a new one.
   const detachDestroyedWebContents = async (tabId: string, webContentsId: number): Promise<void> => {
     const expectedAttachment = attached.get(webContentsId);
     await withTabLifecycleLock(tabId, async () => {
@@ -841,7 +832,6 @@ export const createTabLife = (deps: {
     }
   };
 
-  /** A caller's deadline (P3-S relay) that has passed: nothing is sent to the page. */
   const expired = (deadlineAt: number | undefined): boolean => deadlineAt !== undefined && deadlineClock() >= deadlineAt;
   const navigate = async (tabId: string, rawUrl: string, deadlineAt?: number, held?: () => boolean): Promise<void> => {
     if (closingTabIds.has(tabId)) throw new PreviewTabNotFoundError({ tabId });
@@ -946,7 +936,6 @@ export const createTabLife = (deps: {
       try {
         assertTabAudioMuted(tabId);
       } catch (error) {
-        // Roll back rejected mute commits so the UI reflects actual playback.
         if (committed) store.update(tabId, { audioMuted: previous });
         throw error;
       }
@@ -993,7 +982,6 @@ export const createTabLife = (deps: {
     listPopups: (openerTabId?: string) => popupRegistry.listPopups(openerTabId),
     getPopup: (popupTabId: string) => popupRegistry.getPopup(popupTabId),
     adoptPopup: (popupTabId: string): boolean => adoptManagedPopupTab(popupTabId, popupRegistry, popupLifecycles),
-    /** v1 withTabLifecycleLock, for Recording.ts (start and stop run under the tab's lock). */
     withTabLifecycleLock,
   };
 };

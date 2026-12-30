@@ -4,7 +4,6 @@ import { GOAT_SLEEP_DOME, GOAT_SLEEP_LEFT } from "./sleepArt.gen.ts";
 
 export { GOAT_SLEEP, MEMBER_SLEEP } from "./sleepArt.gen.ts";
 
-/** A closed lid around its middle, and the width of its line. */
 export const SLEEP_LID = "M-1.4 0Q0 1.7 1.4 0";
 export const SLEEP_LID_WIDTH = 1.2;
 

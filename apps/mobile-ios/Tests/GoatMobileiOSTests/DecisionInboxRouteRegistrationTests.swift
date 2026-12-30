@@ -13,17 +13,8 @@ extension TestGoatCoreClient: DecisionHistoryClientCalls {
 /// U1-31 / U2-27: the app registers SettingsDecisionInbox, so the Inbox clock pushes it (InboxTabScreen.tsx:384-387).
 @MainActor
 final class DecisionInboxRouteRegistrationTests: XCTestCase {
-    private func appWorkspace(client: any GoatCoreClientProtocol = PreviewGoatCoreClient()) -> WorkspaceViewModel {
-        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { route in
-            XCTFail("Unregistered route \(route.name.rawValue)")
-        })
-        let workspace = WorkspaceViewModel(client: client, identity: .preview, navigator: navigator)
-        GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
-        return workspace
-    }
-
     func testAppRegistersDecisionInboxAndTheClockPushesIt() throws {
-        let workspace = appWorkspace()
+        let workspace = registeredAppWorkspace()
         XCTAssertTrue(workspace.navigator.canOpen(.settingsDecisionInbox))
         InboxRoutes.workspaceDefault(workspace).openDecisionInbox?()
         let route = try XCTUnwrap(GoatRoute.settingsPageRoute(.settingsDecisionInbox))
@@ -32,8 +23,8 @@ final class DecisionInboxRouteRegistrationTests: XCTestCase {
     }
 
     func testServiceFollowsTheWorkspaceClient() {
-        XCTAssertTrue(DecisionInboxRouteScreen.service(for: appWorkspace()) is PreviewDecisionHistoryService)
-        XCTAssertTrue(DecisionInboxRouteScreen.service(for: appWorkspace(client: UnconfiguredGoatCoreClient())) is ClientDecisionHistoryService)
+        XCTAssertTrue(DecisionInboxRouteScreen.service(for: registeredAppWorkspace()) is PreviewDecisionHistoryService)
+        XCTAssertTrue(DecisionInboxRouteScreen.service(for: registeredAppWorkspace(client: UnconfiguredGoatCoreClient())) is ClientDecisionHistoryService)
     }
 
     /// RN lists saved connections locally (SettingsDecisionInboxRouteScreen.tsx:62-71), so it never says "pair a

@@ -89,6 +89,8 @@ import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.features.adaptive.AdaptiveDetailLeadingButton
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.ProvideBotLinks
@@ -435,6 +437,7 @@ private fun GoatBotChatScreenContent(
         }
         // One shared height for every dock above the composer, so approvals, questions and banners together never squeeze
         // the transcript to nothing (GoatBotChatDocksColumn, modeled on the thread's ThreadBarsColumn).
+        Box(modifier = Modifier.goatChatColumn()) {
         GoatBotChatDocksColumn(
             hasOpenRequest = LocalBotChatRequests.current.isNotEmpty(),
             notices = {
@@ -487,6 +490,7 @@ private fun GoatBotChatScreenContent(
                 BotQueuedSendNow(snapshot)
             },
         )
+        }
         GoatBotComposerBar(
             state = state,
             botName = botName,
@@ -531,13 +535,10 @@ private fun GoatBotChatHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        IconButton(onClick = onBack, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = stringResource(R.string.library_rn_d894f6cb29f7a3ea),
-                tint = colors.foreground,
-            )
-        }
+        AdaptiveDetailLeadingButton(
+            onBack = onBack,
+            backContentDescription = stringResource(R.string.library_rn_d894f6cb29f7a3ea),
+        )
         val tr = threadCopy()
         val opensHome = tr("Opens $botName's home")
         val newChat = tr("New chat")

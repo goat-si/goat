@@ -1,6 +1,4 @@
-//! Keyset-paged indexed queries, batched PK lookup, `EXPLAIN QUERY PLAN`, O(machines + launchers + projects)
-//! summary, and count consistency verification for `shell_cards` / `shell_machine_counts` /
-//! `shell_launcher_counts` / `shell_project_counts`.
+//! Indexed card queries and materialized count checks.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -152,14 +150,12 @@ fn build_query_sql_with_exact(
     }
 
     if let Some(match_expr) = fts_match {
-        // Drive from FTS5 trigram index -> INTEGER PRIMARY KEY lookup on shell_cards so search
-        // touches only matching titles rather than scanning all non-archived cards.
+        // Look up trigram hits by rowid to avoid scanning every active card.
         sql.push_str(" INNER JOIN shell_cards_fts ON shell_cards_fts.rowid = c.rowid");
         clauses.push("shell_cards_fts MATCH ?".to_owned());
         params.push(Value::Text(match_expr));
     }
     if let Some(match_expr) = bigram_match {
-        // Drive 2-char CJK queries from the conditional CJK FTS5 bigram side index.
         sql.push_str(
             " INNER JOIN shell_cards_cjk_bigram_fts ON shell_cards_cjk_bigram_fts.rowid = c.rowid",
         );
@@ -195,8 +191,7 @@ fn build_query_sql_with_exact(
         params.push(Value::Text(parent_thread_id.to_owned()));
     }
     if let Some(launcher_key) = filter.launcher_key.as_deref() {
-        // Explicit `IS NOT NULL` lets SQLite statically match the `WHERE launcher_key IS NOT NULL`
-        // partial index (`idx_shell_cards_launcher_children`) at prepare time.
+        // SQLite needs explicit `IS NOT NULL` to match the launcher partial index at prepare time.
         clauses.push("c.launcher_key IS NOT NULL AND c.launcher_key = ?".to_owned());
         params.push(Value::Text(launcher_key.to_owned()));
     }
@@ -364,11 +359,8 @@ pub(crate) fn query_cards(
     let capped = limit.clamp(1, MAX_SHELL_CARDS_PAGE) as usize;
     let include_sort_rank = filter.launcher_key.is_some();
     if let Some(exact_folded) = normalized_exact_query(filter) {
-        // Total order independent of `limit`:
-        //   (title_folded == exact_folded DESC, [child_sort_rank ASC,] updated_at_ms DESC, thread_id ASC, machine_id ASC)
-        // A single O(log N) PK lookup on `cursor` tells us which tier we are resuming from, so
-        // `limit = 1`, `limit = 256 + 1`, and multi-project merges all stay 100% duplicate-free
-        // and lossless while promoting exact matches ahead of newer substring hits.
+        // Resume in the cursor's exact or substring tier via one primary-key lookup. Keeping
+        // exact matches first regardless of page size prevents gaps and duplicates across merges.
         let in_exact_tier = match cursor {
             None => true,
             Some(cur) => cursor_is_exact_match(conn, cur, &exact_folded)?,
@@ -526,7 +518,6 @@ pub(crate) fn verify_shell_counts(
 ) -> Result<(), CacheError> {
     let stored = shell_summary(conn)?;
 
-    // 1. Verify `shell_machine_counts` (including `root_count`).
     let mut actual_machines: BTreeMap<String, (u64, u64, u64, u64, u64, i64)> = BTreeMap::new();
     let mut machine_stmt = conn.prepare_cached(
         "SELECT machine_id,
@@ -595,7 +586,6 @@ pub(crate) fn verify_shell_counts(
         }
     }
 
-    // 2. Verify `shell_launcher_counts`.
     const RUNNING_MASK: i64 = (PRIORITY_FLAG_RUNNING | PRIORITY_FLAG_PROVIDER_WAIT) as i64;
     const NEEDS_YOU_MASK: i64 = PRIORITY_FLAG_NEEDS_YOU as i64;
     const UNREAD_MASK: i64 = (PRIORITY_FLAG_UNREAD | PRIORITY_FLAG_WOKE) as i64;
@@ -682,7 +672,6 @@ pub(crate) fn verify_shell_counts(
         }
     }
 
-    // 3. Verify `shell_project_counts`.
     let mut actual_projects: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut project_stmt = conn.prepare_cached(
         "SELECT machine_id, project_id, COUNT(*)

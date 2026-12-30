@@ -5,6 +5,7 @@
 //! exported as a `uniffi::Record` (which generates a Kotlin `data class` with unredacted
 //! `toString()`). Secret-bearing results are opaque `uniffi::Object`s with redacted `Display`/`Debug`.
 
+use goat2_client_core::cloud_auth::types::OAuthCallbackErrorCode;
 use goat2_client_core::cloud_auth::{
     CloudAuthConfig, CloudAuthError, CloudSessionMeta, CloudSessionState, DpopProofOutput,
     OAuthCallbackOutcome, OriginPolicy, RefreshStartOutcome, RefreshTicket, StoredCloudTokens,
@@ -15,6 +16,20 @@ use zeroize::Zeroizing;
 
 const SAFE_INVALID_INPUT: &str = "invalid cloud auth input";
 const SAFE_INVALID_CALLBACK: &str = "invalid OAuth callback URL";
+const SAFE_INVALID_CALLBACK_INVALID_SESSION_PARAMS: &str =
+    "invalid OAuth callback URL: invalid_session_params";
+const SAFE_INVALID_CALLBACK_MALFORMED_URL: &str = "invalid OAuth callback URL: malformed_url";
+const SAFE_INVALID_CALLBACK_REDIRECT_MISMATCH: &str =
+    "invalid OAuth callback URL: redirect_mismatch";
+const SAFE_INVALID_CALLBACK_UNEXPECTED_FRAGMENT: &str =
+    "invalid OAuth callback URL: unexpected_fragment";
+const SAFE_INVALID_CALLBACK_DUPLICATE_PARAM: &str = "invalid OAuth callback URL: duplicate_param";
+const SAFE_INVALID_CALLBACK_MISSING_STATE: &str = "invalid OAuth callback URL: missing_state";
+const SAFE_INVALID_CALLBACK_STATE_MISMATCH: &str = "invalid OAuth callback URL: state_mismatch";
+const SAFE_INVALID_CALLBACK_PROVIDER_DENIED: &str = "invalid OAuth callback URL: provider_denied";
+const SAFE_INVALID_CALLBACK_MISSING_CODE: &str = "invalid OAuth callback URL: missing_code";
+const SAFE_INVALID_CALLBACK_INVALID_CODE_FORMAT: &str =
+    "invalid OAuth callback URL: invalid_code_format";
 const SAFE_DPOP_FAILED: &str = "DPoP proof minting failed";
 const SAFE_ORIGIN_REJECTED: &str = "origin rejected by security policy";
 const SAFE_REFRESH_FAILED: &str = "cloud token refresh failed";
@@ -56,12 +71,34 @@ pub enum FfiCloudAuthError {
     Poisoned,
 }
 
+fn safe_invalid_callback_reason(reason: &str) -> &'static str {
+    match OAuthCallbackErrorCode::from_reason(reason) {
+        Some(OAuthCallbackErrorCode::InvalidSessionParams) => {
+            SAFE_INVALID_CALLBACK_INVALID_SESSION_PARAMS
+        }
+        Some(OAuthCallbackErrorCode::MalformedUrl) => SAFE_INVALID_CALLBACK_MALFORMED_URL,
+        Some(OAuthCallbackErrorCode::RedirectMismatch) => SAFE_INVALID_CALLBACK_REDIRECT_MISMATCH,
+        Some(OAuthCallbackErrorCode::UnexpectedFragment) => {
+            SAFE_INVALID_CALLBACK_UNEXPECTED_FRAGMENT
+        }
+        Some(OAuthCallbackErrorCode::DuplicateParam) => SAFE_INVALID_CALLBACK_DUPLICATE_PARAM,
+        Some(OAuthCallbackErrorCode::MissingState) => SAFE_INVALID_CALLBACK_MISSING_STATE,
+        Some(OAuthCallbackErrorCode::StateMismatch) => SAFE_INVALID_CALLBACK_STATE_MISMATCH,
+        Some(OAuthCallbackErrorCode::ProviderDenied) => SAFE_INVALID_CALLBACK_PROVIDER_DENIED,
+        Some(OAuthCallbackErrorCode::MissingCode) => SAFE_INVALID_CALLBACK_MISSING_CODE,
+        Some(OAuthCallbackErrorCode::InvalidCodeFormat) => {
+            SAFE_INVALID_CALLBACK_INVALID_CODE_FORMAT
+        }
+        None => SAFE_INVALID_CALLBACK,
+    }
+}
+
 impl From<CloudAuthError> for FfiCloudAuthError {
     fn from(error: CloudAuthError) -> Self {
         match error {
             CloudAuthError::SignedOut => Self::SignedOut,
-            CloudAuthError::InvalidCallback { .. } => Self::InvalidCallback {
-                reason: SAFE_INVALID_CALLBACK.into(),
+            CloudAuthError::InvalidCallback { reason } => Self::InvalidCallback {
+                reason: safe_invalid_callback_reason(&reason).into(),
             },
             CloudAuthError::DpopFailed { .. } => Self::DpopFailed {
                 reason: SAFE_DPOP_FAILED.into(),

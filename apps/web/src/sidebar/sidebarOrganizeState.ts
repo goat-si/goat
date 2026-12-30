@@ -1,6 +1,7 @@
 // Sidebar organize preferences shared between ThreadSidebarHeader and ThreadSidebarList.
 // Synchronizes extra Group By modes ("status" | "none") with ClientSettings.projectsSidebarEnabled
 // so "goat" (false) and "project" (true) stay 100% compatible with ClientSettings and Opt+Cmd+U.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import {
   DEFAULT_CLIENT_SETTINGS,
@@ -75,12 +76,7 @@ function subscribeExtraGroupMode(listener: () => void): () => void {
   };
 }
 
-function subscribeArchivedOnly(listener: () => void): () => void {
-  archivedListeners.add(listener);
-  return () => {
-    archivedListeners.delete(listener);
-  };
-}
+const subscribeArchivedOnly = subscribeToSet(archivedListeners);
 
 export function getSidebarExtraGroupMode(): SidebarExtraGroupMode {
   return currentExtraGroupMode;

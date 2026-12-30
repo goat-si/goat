@@ -18,6 +18,7 @@
 //!
 //! Windows has no `openat`, so nothing is read there (as the host's thread media).
 
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use goat2_contracts::TurnItemBody;
@@ -76,12 +77,67 @@ pub fn raster_mime(mime: &str) -> Option<&'static str> {
     }
 }
 
+/// Standard base64 with padding (RFC 4648).
+pub fn encode_base64_standard(bytes: &[u8]) -> String {
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+}
+
+/// The bytes of the regular file at `path`, at most `max_bytes` of them. A link at the last name, a
+/// folder, a FIFO, a socket or a device is refused before it is opened, and the opened file is
+/// checked again, so one swapped in meanwhile is neither followed nor waited for. A larger file is
+/// [io::ErrorKind::FileTooLarge] and is never read whole.
+pub fn read_regular_capped_no_follow(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let check = |meta: &std::fs::Metadata| {
+        if !meta.is_file() || crate::private_fs::is_link_or_reparse_point(meta) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        if meta.len() > max_bytes {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        Ok(())
+    };
+    let named = std::fs::symlink_metadata(path)?;
+    check(&named)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY,
+    );
+    // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened itself, and refused below.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+    let file = options.open(path)?;
+    let opened = file.metadata()?;
+    check(&opened)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (named.dev(), named.ino()) != (opened.dev(), opened.ino()) {
+            return Err(io::Error::other("the file changed while it was opened"));
+        }
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(opened.len()).unwrap_or_default());
+    // It can grow while it is read.
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
+}
+
 /// The Codex `view_image` block for `bytes` of type `mime`.
 pub fn image_block(mime: &str, bytes: &[u8]) -> Value {
     json!({
         "type": "image",
         "mimeType": mime,
-        "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+        "data": encode_base64_standard(bytes),
     })
 }
 
@@ -594,5 +650,52 @@ mod tests {
         std::fs::rename(&victim, &root).unwrap();
         let repinned = PinnedRoot::pin(&root).unwrap();
         assert!(image_block_below(&root, &repinned, "sub/ok.png", MAX_IMAGE_BYTES).is_some());
+    }
+
+    #[test]
+    fn base64_matches_the_rfc_4648_vectors() {
+        for (bytes, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xfb, 0xff], "+/8="),
+        ] {
+            assert_eq!(encode_base64_standard(bytes), text);
+        }
+    }
+
+    #[test]
+    fn only_a_regular_file_within_the_cap_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("real.png");
+        std::fs::write(&file, b"12345").unwrap();
+        assert_eq!(read_regular_capped_no_follow(&file, 5).unwrap(), b"12345");
+        let kind = |path: &Path, max| read_regular_capped_no_follow(path, max).unwrap_err().kind();
+        assert_eq!(kind(&file, 4), io::ErrorKind::FileTooLarge);
+        assert_eq!(kind(dir.path(), 5), io::ErrorKind::InvalidInput);
+        assert_eq!(kind(&dir.path().join("none"), 5), io::ErrorKind::NotFound);
+        std::fs::write(&file, b"").unwrap();
+        assert!(read_regular_capped_no_follow(&file, 0).unwrap().is_empty());
+    }
+
+    /// A FIFO without a writer would hold a plain open for ever; a link could name any file.
+    #[cfg(unix)]
+    #[test]
+    fn links_and_fifos_are_refused_without_waiting() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("real"), b"x").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path().join("real"), &link).unwrap();
+        let fifo = dir.path().join("fifo");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        for path in [&link, &fifo] {
+            let error = read_regular_capped_no_follow(path, 10).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{path:?}");
+        }
     }
 }

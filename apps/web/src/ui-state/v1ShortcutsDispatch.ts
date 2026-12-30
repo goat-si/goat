@@ -1,7 +1,6 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { beginNewThreadDraft } from "../newThreadDraft.ts";
 import { effectiveThreadCwd, isWorktreeCardNotReady } from "../host/threadCwd.ts";
-// Daily GOAT 1 keyboard shortcut dispatch for GOAT 2 (W8-4).
-// Keeps all shortcut execution logic and the ModelChip toggle bus out of App.tsx so App.tsx stays minimal.
 // References GOAT 1 @916b5ccc1b2: apps/web/src/components/ChatView.tsx, Sidebar.tsx,
 // components/chat/composerShortcuts.ts, components/chat/useThreadLifecycle.tsx, components/chat/OpenInPicker.tsx.
 import { resetAppearanceToDefault } from "../appearance/appearanceRecovery.ts";
@@ -67,18 +66,9 @@ type ModelPickerToggleListener = (detail: ModelPickerToggleRequest) => boolean |
 const modelPickerListeners = new Set<ModelPickerToggleListener>();
 
 /** Registers an active ThreadColumn or BotChat to open its ModelChip via openRequestNonce on modelPicker.toggle. */
-export function subscribeModelPickerToggle(listener: ModelPickerToggleListener): () => void {
-  modelPickerListeners.add(listener);
-  return () => {
-    modelPickerListeners.delete(listener);
-  };
-}
+export const subscribeModelPickerToggle = subscribeToSet(modelPickerListeners);
 
-/**
- * Toggles the active ModelChip: if a ModelPicker panel is already open, clicks its expanded trigger button to close it;
- * otherwise notifies active ThreadColumn / BotChat subscribers so they increment ModelChip's openRequestNonce.
- * Returns true if a live model picker target handled the toggle.
- */
+/** Close via the expanded trigger or ask the active composer to open its picker. Claim only handled toggles. */
 export function requestToggleModelPicker(options?: {
   readonly inSideChat?: boolean;
   readonly doc?: Document | null;
@@ -100,7 +90,6 @@ export function requestToggleModelPicker(options?: {
   return handled;
 }
 
-/** Live resolved keybinding lookup backed by keybindingsStore (W6-W4 / W8-4). */
 export const liveDailyShortcutLookup: DailyShortcutLookup = {
   resolveCommand: resolveKeybindingCommand,
   isDefaultCommandBinding: isDefaultKeybindingCommand,
@@ -219,10 +208,7 @@ export function resolveFavoriteEditorTarget(
   return projectRoot ? { cwd, projectRoot } : { cwd };
 }
 
-/**
- * Resolves and executes a daily GOAT 2 keyboard shortcut event against live state and custom keybindings.
- * Returns true if the shortcut was dispatched and claimed.
- */
+/** Return true when the dispatcher claims the shortcut. */
 export function dispatchDailyShortcut(
   event: DispatchableKeyboardEvent,
   deps: DailyShortcutDispatchDeps,
@@ -231,8 +217,7 @@ export function dispatchDailyShortcut(
   // Plain typing never reaches the DOM context reads below (Perf-R4).
   if (!mayMatchDailyShortcutEvent(event, lookup, deps.platform)) return false;
   const cur = deps.state;
-  // The bot view's chat is the shown bot's session thread or chat tab (#6310). Cards are keyed by machine-scoped key,
-  // so a bot on the Hub (another machine) is looked up by that key, never by its bare thread id.
+  // Use the machine-scoped key for a remote bot's current chat tab or session thread.
   const activeThreadId =
     cur.ui.mode === "threads"
       ? cur.ui.threadId
@@ -333,8 +318,7 @@ export function dispatchDailyShortcut(
       return true;
 
     case "reopen_closed_view": {
-      // GOAT 1 ReopenClosedViewShortcut.tsx:198-224: claimed only when something was closed; the reopened tab's thread
-      // is shown (v1 navigates to it).
+      // Reopen only when history exists, then show the owning thread (v1 ReopenClosedViewShortcut.tsx:198-224).
       if (cur.ui.mode !== "threads" || !(deps.hasClosedViews ?? hasClosedRightPanelViews)()) return false;
       event.preventDefault();
       if (event.repeat) return true;
@@ -358,9 +342,7 @@ export function dispatchDailyShortcut(
     }
 
     case "bot_tab": {
-      // #6310: the shown bot's tab bar acts on its active tab. The first chat never closes, so the default Cmd/Ctrl+W
-      // there keeps closing the right panel as before (a person's own botTab.close chord never does); any other command
-      // with nothing to act on leaves the key alone.
+      // The first chat stays open. Only the default Cmd/Ctrl+W falls through to the right panel there.
       if (cur.ui.mode !== "bots") return false;
       if (runBotTabCommand(action.command)) {
         event.preventDefault();
@@ -605,8 +587,7 @@ export function dispatchDailyShortcut(
     }
 
     case "open_composer_control": {
-      // GOAT 1 ChatComposer.tsx:3043-3061 openControl: the visible, enabled trigger of that control in the composer
-      // the person is in (else the first composer showing it) gets focus and a click.
+      // Prefer the focused composer, then the first visible enabled trigger (v1 ChatComposer.tsx:3043-3061).
       const trigger = findVisibleButton(doc, `button[data-composer-shortcut~="${action.command}"]:not(:disabled)`, '[data-slot="composer-shell"]');
       if (!trigger) return false;
       event.preventDefault();
@@ -616,8 +597,7 @@ export function dispatchDailyShortcut(
     }
 
     case "steer_queued_message": {
-      // GOAT 1 ChatView.tsx:2812 thread.steerQueuedMessage -> QueuedRunsControl.steerNext: steer the first queued
-      // message of the active thread only (its Steer buttons carry its id while it runs); never another thread's.
+      // Steer only the active thread's first queued message (v1 ChatView.tsx:2812).
       if (!activeThreadId || !doc) return false;
       // The strip carries the card's id; the active id of a thread on another machine is its machine-scoped key.
       const activeIds = new Set([activeThreadId, ...(activeCard ? [activeCard.id] : [])]);
@@ -675,8 +655,7 @@ export function dispatchDailyShortcut(
   }
 }
 
-/** v1 forwarded layout commands this dispatcher runs (browser/forwardedShortcuts.ts; rightPanel.new has its own
- * listener, useRightPanelNewShortcut.ts). */
+/** rightPanel.new has a separate listener in useRightPanelNewShortcut.ts. */
 const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
   "sidebar.toggle",
   "sidebar.toggleActivity",
@@ -703,18 +682,10 @@ const FORWARDED_EVENT: DispatchableKeyboardEvent = {
   preventDefault: () => undefined,
 };
 
-/**
- * Runs a chord the desktop forwarded out of a focused web page (a menu action named by its keybinding command, GOAT 1
- * ReopenClosedViewShortcut.tsx:218-222 and the chat route's menu actions @ 916b5ccc1b2) as if that command had been
- * pressed in the app: it goes through the same resolver, so the same guards hold (nothing acts behind an open dialog,
- * menu or the command palette; v1 drops a forwarded reopen while the palette is open). Other menu actions
- * (rightPanel.new, preview.*) have their own listeners; returns false for them.
- */
+// Forwarded browser chords share the local focus and overlay guards, including the palette guard
+// for reopen (GOAT 1 ReopenClosedViewShortcut.tsx:218-222 @916b5ccc1b2). Return false for other listeners.
 export function dispatchForwardedCommand(command: string, deps: DailyShortcutDispatchDeps): boolean {
-  // Explicit native application menu clicks (DesktopApplicationMenu -> mainReady.ts) run
-  // unconditionally even when focus is in a terminal or an overlay is open, matching GOAT 1
-  // registerMenuAction("open-settings"). Keyboard chords and browser-preview forwarded chords
-  // continue through the guarded shortcut resolver below.
+  // Explicit native menu clicks bypass terminal and overlay guards, as in GOAT 1 registerMenuAction.
   if (command === "open-settings") {
     deps.closeShortcutsHelp?.();
     deps.setUi({

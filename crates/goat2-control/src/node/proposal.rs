@@ -15,18 +15,15 @@ fn during_voter_change(cmd: &Command) -> bool {
 }
 
 impl ControlNode {
-    /// Proposes one command through the leader; returns the entry's log index and the state
-    /// machine's answer. Tokens (fences, attempts, firings, generations) are in the answer: after
-    /// a new Home they differ from the log index (`ControlState::token`). On a new leader it first waits (up to
-    /// `election_max_ms`) for that term's TermStart, so lease grace always starts from it.
+    /// Returns the log index and response. Read tokens from the response because they
+    /// diverge from the index after Home recovery. Wait up to `election_max_ms` for
+    /// the leader's TermStart so lease grace has a fixed origin.
     pub async fn propose(&self, cmd: Command) -> Result<(u64, Response), ProposeError> {
         self.propose_from(self.lineage.clone(), cmd).await
     }
 
-    /// [`Self::propose`] for a command naming tokens of lineage `origin`: the host keeps each
-    /// token with the lineage that issued it ([`Self::lineage`] of the node it came from) and
-    /// passes it here, so a token from a superseded record is refused
-    /// ([`Response::OtherLineage`]) instead of matching an equal token of this one.
+    /// Pass the issuing node's [`Self::lineage`] with tokens. [`Response::OtherLineage`]
+    /// rejects stale tokens even when their values match this record.
     pub async fn propose_from(
         &self,
         origin: LineageId,
@@ -145,12 +142,9 @@ impl ControlNode {
         Ok((reply.log_id.index(), reply.data))
     }
 
-    /// Whether `fence` is still the live token of lease `key` held by `holder`: commits a
-    /// [`Command::FenceCheck`] through the leader and answers from its applied result, at that
-    /// entry's time. Call it right before a hard-to-undo action; on a follower or a cut-off leader
-    /// it fails (within `election_max_ms`) instead of answering from a stale copy. Once it has said
-    /// "expired", no failover makes the lease live again; only its own holder renewing it with the
-    /// same token can, while nobody else has taken it (see `ControlState` lease renewal).
+    /// Commit [`Command::FenceCheck`] immediately before an irreversible action.
+    /// Followers and isolated leaders fail within `election_max_ms`. Failover cannot
+    /// revive an expired token. Its holder may renew it until another holder takes over.
     pub async fn check_fence(
         &self,
         key: &str,
@@ -171,13 +165,10 @@ impl ControlNode {
         }
     }
 
-    /// Whether `fence` is still `machine`'s live brain lease with at least `margin_ms` left
-    /// (goat2-control `state::pool_brain`): commits a [`Command::PoolBrainCheck`] through the
-    /// leader (forwarded from a follower or learner) and answers from its applied result. Call it
-    /// right before the main bot replies or dispatches. Fail closed: when no quorum commits the
-    /// check within `election_max_ms` (a sleeping machine that just woke, a cut-off leader, a
-    /// split mesh), or the record answers anything else, this is an error and nothing may go out.
-    /// A check that found the fence expired or replaced stays so: the next grant is a new fence.
+    /// Before the main bot replies or dispatches, require a committed [`Command::PoolBrainCheck`]
+    /// with at least `margin_ms` left. Followers and learners forward to the leader.
+    /// Send nothing on failure or quorum timeout (`election_max_ms`). Expired or replaced
+    /// brain fences never regain validity.
     pub async fn check_brain_fence(
         &self,
         machine: &str,

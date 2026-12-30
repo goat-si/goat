@@ -1,5 +1,3 @@
-//! Public configuration, error, outcome, and statistics types for `tunnel_v2`.
-
 use std::time::Duration;
 
 use thiserror::Error;

@@ -1,6 +1,4 @@
-// "Show bot conversations in Threads" (S2e, owner decision D5): a setting of this device only, kept in localStorage and
-// off by default. Off keeps the Threads list as before (bot conversations stay in Bots); on lists them in Threads too.
-// The Threads list reads it through useShowBotConversationsInThreads (threads/ThreadMode.tsx listCardsOf).
+// Showing bot conversations in Threads is a per-device opt-in. They remain available in Bots.
 import { useSyncExternalStore } from "react";
 import { windowLocalStorage as storage } from "~/lib/browserStorage.ts";
 

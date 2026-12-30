@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
-import type { ProjectSearchContentsInput } from "@goat2/contracts-rs";
+import type { ProjectContentMatch, ProjectSearchContentsInput, ProjectSearchContentsResult } from "@goat2/contracts-rs";
 
 import { demoWorld } from "../../host/demoWorld.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
@@ -23,26 +23,28 @@ import { ProjectContentSearchDialog } from "./ProjectContentSearchDialog.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-interface SearchContentsResponse {
-  readonly ok: boolean;
-  readonly value?: {
-    readonly workspaceSearchContents?: {
-      readonly matches: Array<{
-        readonly path: string;
-        readonly lineNumber: number;
-        readonly lineContent: string;
-        readonly matchRanges: Array<{ readonly start: number; readonly end: number }>;
-      }>;
-      readonly truncated: boolean;
-      readonly regexFallbackError?: string;
-    };
-  };
-  readonly error?: { readonly message?: string };
+type SearchContentsResponse =
+  | { ok: true; value: { workspaceSearchContents: ProjectSearchContentsResult } }
+  | { ok: false; error: { message: string } };
+type SearchContents = (input: ProjectSearchContentsInput) => Promise<SearchContentsResponse>;
+
+function match(
+  path: string,
+  lineNumber: number,
+  lineContent: string,
+  ...ranges: [number, number][]
+): ProjectContentMatch {
+  return { path, lineNumber, lineContent, matchRanges: ranges.map(([start, end]) => ({ start, end })) };
 }
 
-function makeFakeHostClient(
-  workspaceSearchContents: (input: ProjectSearchContentsInput) => Promise<SearchContentsResponse>,
-): HostClient {
+function contentResults(
+  matches: ProjectContentMatch[],
+  options: Partial<Pick<ProjectSearchContentsResult, "truncated" | "regexFallbackError">> = {},
+): SearchContentsResponse {
+  return { ok: true, value: { workspaceSearchContents: { matches, truncated: false, ...options } } };
+}
+
+function makeFakeHostClient(workspaceSearchContents: SearchContents): HostClient {
   return {
     workspaceSearchContents,
     setDocumentHidden: () => {},
@@ -90,14 +92,18 @@ describe("ProjectContentSearchDialog", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    vi.useFakeTimers();
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-search"));
+
+  function resetWorkspace() {
     clearPalettePortStateForTests();
     setGoat2FilesClient(null);
     setGoat2HostProjects([], null);
-    useRightPanelStore
-      .getState()
-      .removeThread(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-search")));
+    useRightPanelStore.getState().removeThread(threadRef);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetWorkspace();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -106,54 +112,52 @@ describe("ProjectContentSearchDialog", () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
-    clearPalettePortStateForTests();
-    setGoat2FilesClient(null);
-    setGoat2HostProjects([], null);
-    useRightPanelStore
-      .getState()
-      .removeThread(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-search")));
+    resetWorkspace();
     vi.useRealTimers();
   });
 
-  function renderDialog(
-    client: HostClient | null,
-    onOpenChange: (open: boolean) => void = vi.fn(),
-  ) {
-    const node =
-      client === null
-        ? createElement(ProjectContentSearchDialog, { onOpenChange })
-        : createElement(HostProvider, {
-            value: {
-              client,
-              now: () => new Date(),
-              desktop: false,
-              build: null,
-            } satisfies HostContextValue,
-            children: createElement(ProjectContentSearchDialog, { onOpenChange }),
-          });
-    act(() => root.render(node));
-    return { onOpenChange };
+  function renderDialog(search: SearchContents) {
+    const onOpenChange = vi.fn();
+    const dialog = createElement(ProjectContentSearchDialog, { onOpenChange });
+    const value: HostContextValue = {
+      client: makeFakeHostClient(search),
+      now: () => new Date(),
+      desktop: false,
+      build: null,
+    };
+    act(() => root.render(createElement(HostProvider, { value, children: dialog })));
+    return onOpenChange;
+  }
+
+  function searchInput() {
+    const input = container.querySelector<HTMLInputElement>("input[aria-label='Search workspace contents']");
+    expect(input).not.toBeNull();
+    return input!;
+  }
+
+  function advanceDebounce() {
+    return act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+  }
+
+  async function runSearch(input: HTMLInputElement, query: string) {
+    act(() => setInputValue(input, query));
+    await advanceDebounce();
+    await flushMicrotasks();
   }
 
   it("routes workspace_search_contents with threadId and machine for a remote thread and surfaces offline errors", async () => {
     const machine = { nodeId: "remote-node", name: "mac-studio" };
-    const card = { ...Object.values(demoWorld().threads)[0]!.card, id: "t-search", machine, engine: { ...Object.values(demoWorld().threads)[0]!.card.engine, cwd: "/repo/goat-app" } };
+    const demo = Object.values(demoWorld().threads)[0]!.card;
+    const card = { ...demo, id: "t-search", machine, engine: { ...demo.engine, cwd: "/repo/goat-app" } };
     installPalettePort(makePalettePort({ cards: () => ({ [threadKey(card.id, machine)]: card }) }));
-    const search = vi.fn(async (): Promise<SearchContentsResponse> => ({
-      ok: true,
-      value: {
-        workspaceSearchContents: {
-          matches: [{ path: "remote/app.ts", lineNumber: 7, lineContent: "const remoteHit = 1;", matchRanges: [{ start: 6, end: 15 }] }],
-          truncated: false,
-        },
-      },
-    }));
-    renderDialog(makeFakeHostClient(search));
-    const input = container.querySelector<HTMLInputElement>("input[aria-label='Search workspace contents']");
-    expect(input).not.toBeNull();
-    act(() => setInputValue(input!, "remoteHit"));
-    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
-    await flushMicrotasks();
+    const search = vi.fn(async () =>
+      contentResults([match("remote/app.ts", 7, "const remoteHit = 1;", [6, 15])]),
+    );
+    renderDialog(search);
+    const input = searchInput();
+    await runSearch(input, "remoteHit");
     expect(search).toHaveBeenCalledWith(
       { cwd: "/repo/goat-app", query: "remoteHit", limit: 200, caseSensitive: false, wholeWord: false, useRegex: false },
       { threadId: "t-search", machine },
@@ -164,55 +168,27 @@ describe("ProjectContentSearchDialog", () => {
       ok: false,
       error: { message: "mac-studio is offline or unreachable" },
     }));
-    renderDialog(makeFakeHostClient(offlineSearch));
-    act(() => setInputValue(input!, "remoteOffline"));
-    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
-    await flushMicrotasks();
+    renderDialog(offlineSearch);
+    await runSearch(input, "remoteOffline");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("mac-studio is offline or unreachable");
   });
 
   it("does not query on empty input, runs workspace_search_contents with flags, and highlights matchRanges", async () => {
     installPalettePort(makePalettePort());
-    const searchMock = vi.fn(
-      async (): Promise<SearchContentsResponse> => ({
-        ok: true,
-        value: {
-          workspaceSearchContents: {
-            matches: [
-              {
-                path: "src/App.tsx",
-                lineNumber: 42,
-                lineContent: "  const searchTarget = findTarget();",
-                matchRanges: [
-                  { start: 8, end: 20 },
-                  { start: 27, end: 33 },
-                ],
-              },
-            ],
-            truncated: false,
-          },
-        },
-      }),
+    const searchMock = vi.fn(async () =>
+      contentResults([match("src/App.tsx", 42, "  const searchTarget = findTarget();", [8, 20], [27, 33])]),
     );
 
-    renderDialog(makeFakeHostClient(searchMock));
+    renderDialog(searchMock);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200);
     });
     expect(searchMock).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Type to search across files in this workspace.");
 
-    const input = container.querySelector<HTMLInputElement>(
-      "input[aria-label='Search workspace contents']",
-    );
-    expect(input).not.toBeNull();
-    if (!input) return;
+    const input = searchInput();
 
-    act(() => setInputValue(input, "Target"));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(150);
-    });
-    await flushMicrotasks();
+    await runSearch(input, "Target");
 
     expect(searchMock).toHaveBeenCalledTimes(1);
     expect(searchMock).toHaveBeenCalledWith({
@@ -245,9 +221,7 @@ describe("ProjectContentSearchDialog", () => {
       wordBtn?.click();
       regexBtn?.click();
     });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(150);
-    });
+    await advanceDebounce();
     await flushMicrotasks();
 
     expect(searchMock).toHaveBeenLastCalledWith({
@@ -262,52 +236,23 @@ describe("ProjectContentSearchDialog", () => {
 
   it("navigates with keyboard and opens the selected match at exact lineNumber on Enter or click", async () => {
     installPalettePort(makePalettePort());
-    const searchMock = vi.fn(
-      async (): Promise<SearchContentsResponse> => ({
-        ok: true,
-        value: {
-          workspaceSearchContents: {
-            matches: [
-              {
-                path: "src/one.ts",
-                lineNumber: 12,
-                lineContent: "export const one = 1;",
-                matchRanges: [{ start: 13, end: 16 }],
-              },
-              {
-                path: "src/two.ts",
-                lineNumber: 77,
-                lineContent: "export const two = 2;",
-                matchRanges: [{ start: 13, end: 16 }],
-              },
-            ],
-            truncated: false,
-          },
-        },
-      }),
+    const searchMock = vi.fn(async () =>
+      contentResults([
+        match("src/one.ts", 12, "export const one = 1;", [13, 16]),
+        match("src/two.ts", 77, "export const two = 2;", [13, 16]),
+      ]),
     );
+    const onOpenChange = renderDialog(searchMock);
 
-    const onOpenChange = vi.fn();
-    renderDialog(makeFakeHostClient(searchMock), onOpenChange);
+    const input = searchInput();
 
-    const input = container.querySelector<HTMLInputElement>(
-      "input[aria-label='Search workspace contents']",
-    );
-    expect(input).not.toBeNull();
-    if (!input) return;
-
-    act(() => setInputValue(input, "const"));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(150);
-    });
-    await flushMicrotasks();
+    await runSearch(input, "const");
 
     act(() => {
       dispatchKey(input, "ArrowDown");
       dispatchKey(input, "Enter");
     });
 
-    const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-search"));
     const panelAfterEnter = useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)];
     expect(panelAfterEnter?.isOpen).toBe(true);
     expect(panelAfterEnter?.activeSurfaceId).toBe("file:src/two.ts");
@@ -342,69 +287,37 @@ describe("ProjectContentSearchDialog", () => {
   it("renders regexFallbackError, truncation notice, empty, error, and no-workspace states", async () => {
     // 1. regexFallbackError + truncated
     installPalettePort(makePalettePort());
-    renderDialog(
-      makeFakeHostClient(async () => ({
-        ok: true,
-        value: {
-          workspaceSearchContents: {
-            matches: [
-              {
-                path: "src/regex.ts",
-                lineNumber: 5,
-                lineContent: "const pattern = '[unclosed';",
-                matchRanges: [{ start: 17, end: 26 }],
-              },
-            ],
-            truncated: true,
-            regexFallbackError: "unclosed character class",
-          },
-        },
-      })),
+    renderDialog(async () =>
+      contentResults(
+        [match("src/regex.ts", 5, "const pattern = '[unclosed';", [17, 26])],
+        { truncated: true, regexFallbackError: "unclosed character class" },
+      ),
     );
-    const input = container.querySelector<HTMLInputElement>(
-      "input[aria-label='Search workspace contents']",
-    );
-    expect(input).not.toBeNull();
-    if (!input) return;
+    const input = searchInput();
 
-    act(() => setInputValue(input, "[unclosed"));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(150);
-    });
-    await flushMicrotasks();
+    await runSearch(input, "[unclosed");
 
     expect(container.textContent).toContain("unclosed character class");
     expect(container.textContent).toContain("truncated");
 
     // 2. Empty results
-    renderDialog(
-      makeFakeHostClient(async () => ({
-        ok: true,
-        value: { workspaceSearchContents: { matches: [], truncated: false } },
-      })),
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(150);
-    });
+    renderDialog(async () => contentResults([]));
+    await advanceDebounce();
     await flushMicrotasks();
     expect(container.textContent).toContain("No matching lines found.");
 
     // 3. Error state
-    renderDialog(
-      makeFakeHostClient(async () => ({
-        ok: false,
-        error: { message: "Search index timed out." },
-      })),
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(150);
-    });
+    renderDialog(async (): Promise<SearchContentsResponse> => ({
+      ok: false,
+      error: { message: "Search index timed out." },
+    }));
+    await advanceDebounce();
     await flushMicrotasks();
     expect(container.textContent).toContain("Search index timed out.");
 
     // 4. No workspace folder
     act(() => installPalettePort(makePalettePort({ cwd: null, activeThreadId: null })));
-    renderDialog(makeFakeHostClient(vi.fn()));
+    renderDialog(vi.fn());
     expect(container.textContent).toContain(
       "Open a thread with a workspace folder to search contents.",
     );
@@ -426,66 +339,28 @@ describe("ProjectContentSearchDialog", () => {
         }),
     );
 
-    renderDialog(makeFakeHostClient(searchMock));
-    const input = container.querySelector<HTMLInputElement>(
-      "input[aria-label='Search workspace contents']",
-    );
-    expect(input).not.toBeNull();
-    if (!input) return;
+    renderDialog(searchMock);
+    const input = searchInput();
 
     act(() => setInputValue(input, "old"));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(150);
-    });
+    await advanceDebounce();
 
     act(() => setInputValue(input, "fresh"));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(150);
-    });
+    await advanceDebounce();
 
     expect(resolveFirst).not.toBeNull();
     expect(resolveSecond).not.toBeNull();
 
     // Newer response arrives first
     await act(async () => {
-      resolveSecond?.({
-        ok: true,
-        value: {
-          workspaceSearchContents: {
-            matches: [
-              {
-                path: "src/fresh.ts",
-                lineNumber: 9,
-                lineContent: "const fresh = true;",
-                matchRanges: [{ start: 6, end: 11 }],
-              },
-            ],
-            truncated: false,
-          },
-        },
-      });
+      resolveSecond?.(contentResults([match("src/fresh.ts", 9, "const fresh = true;", [6, 11])]));
       await Promise.resolve();
     });
     expect(container.textContent).toContain("src/fresh.ts:9");
 
     // Stale response arrives later and must be discarded
     await act(async () => {
-      resolveFirst?.({
-        ok: true,
-        value: {
-          workspaceSearchContents: {
-            matches: [
-              {
-                path: "src/old.ts",
-                lineNumber: 3,
-                lineContent: "const old = true;",
-                matchRanges: [{ start: 6, end: 9 }],
-              },
-            ],
-            truncated: false,
-          },
-        },
-      });
+      resolveFirst?.(contentResults([match("src/old.ts", 3, "const old = true;", [6, 9])]));
       await Promise.resolve();
     });
     expect(container.textContent).toContain("src/fresh.ts:9");

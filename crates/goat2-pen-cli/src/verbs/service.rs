@@ -1,15 +1,6 @@
-//! `service register <name> --port <port>`: the child a program keeps for as long as it serves `name`. The key comes as
-//! one line on stdin (never an argument, a variable or a file); every later stdin line is an op forwarded to the node,
-//! and every line the node answers is printed on stdout. Exit codes (contract "Registration"): 0 released (stdin
-//! ended and every op was answered), 1 daemon gone, 2 setup or input, 3 replaced. The OS service install of
-//! `service.go` and `service_task.go` is in `os_service` (Phase 4a-1).
-//!
-//! It also holds the client connection the P2-E verbs share: the implementation check of the switch contract (only a
-//! Rust daemon passes; a Go daemon is refused before it gets anything but the check line), with the socket kept
-//! whole so a holder can half-close it and a watch can read it from another thread.
-//!
-//! Owner: lane P2-E (services). Ports: `pen/internal/cli/svcregister.go`.
-//! Scaffolded by P2-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 2").
+//! Read the key from stdin only. Keep the checked socket intact so another thread can read
+//! replies after stdin EOF half-closes the connection. Exit 0 after EOF and all replies,
+//! 1 on daemon loss, 2 on setup or input errors and 3 on replacement.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -28,11 +19,9 @@ pub(super) type Stream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 pub(super) type Stream = socket2::Socket;
 
-/// Go's `ErrNotRunning`.
 pub(super) const ERR_NOT_RUNNING: &str = "the pen daemon is not running (goat2-pen up starts it)";
 const CHECK_DEADLINE: Duration = Duration::from_secs(2);
 const CHECK_CAP: usize = 64 << 10;
-/// The caps of a forwarded op line and of a node line (`serviceOpCap`, `serviceAnswerCap`).
 const OP_CAP: usize = 4096;
 const ANSWER_CAP: usize = 64 << 10;
 /// How long the child waits for the node's close once stdin ended (`serviceEndGrace`).
@@ -40,7 +29,6 @@ const END_GRACE: Duration = Duration::from_secs(30);
 /// Each wait for a node line before the child looks at its state again.
 const POLL: Duration = Duration::from_millis(250);
 
-/// Exit codes.
 const RELEASED: i32 = 0;
 const DAEMON_GONE: i32 = 1;
 const FAILED: i32 = 2;
@@ -77,8 +65,7 @@ impl RustConn {
         (&self.stream).write_all(line)
     }
 
-    /// One line, LF included, of at most `cap` bytes, before `deadline` (none: wait). A timeout keeps what was read
-    /// for the next call.
+    /// Count LF against the line cap. Preserve partial reads across timeouts.
     pub fn line(&mut self, cap: usize, deadline: Option<Instant>) -> io::Result<Vec<u8>> {
         let mut scanned = 0;
         loop {
@@ -128,7 +115,6 @@ impl RustConn {
     }
 }
 
-/// Whether bytes or the peer's end wait on the socket right now.
 fn more_waiting(stream: &Stream) -> io::Result<bool> {
     stream.set_nonblocking(true)?;
     let mut one = [0u8; 1];
@@ -175,7 +161,6 @@ pub(super) fn dial_rust(home: &Home) -> Result<Option<RustConn>, String> {
     Ok(Some(c))
 }
 
-/// A shared output.
 pub(super) type Out = Arc<Mutex<dyn Write + Send>>;
 
 pub(super) fn say(w: &Out, s: &str) {
@@ -301,7 +286,6 @@ fn forward_ops(stdin: &mut impl BufRead, node: &Stream, c: &Counts, err: &Out) -
     }
 }
 
-/// Prints the node's lines until the registration ends; the exit code.
 fn node_lines(mut conn: RustConn, name: &str, c: &Counts, out: &Out, err: &Out) -> Option<i32> {
     loop {
         let line = match conn.line(ANSWER_CAP, Some(Instant::now() + POLL)) {
@@ -376,7 +360,6 @@ fn node_lines(mut conn: RustConn, name: &str, c: &Counts, out: &Out, err: &Out) 
     }
 }
 
-/// `RunService` with its home, stdin and outputs given.
 pub(super) fn register(
     args: &[String],
     home: impl FnOnce() -> Result<Home, String>,
@@ -452,7 +435,6 @@ pub(super) fn register(
         Err(e) => return die(&e.to_string()),
     };
     let v: serde_json::Value = serde_json::from_slice(&first).unwrap_or_default();
-    // Go's Next: an {"error"} answer is the error
     if let Some(e) = v
         .get("error")
         .and_then(|e| e.as_str())

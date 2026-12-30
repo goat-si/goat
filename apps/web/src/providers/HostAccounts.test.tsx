@@ -34,36 +34,45 @@ const $ = (selector: string) => document.querySelector<HTMLElement>(selector);
 const card = (id: string) => { const c = $('[data-account-card="' + id + '"]'); if (!c) throw new Error("no card " + id); return c; };
 const cardIds = () => [...document.querySelectorAll<HTMLElement>("[data-account-card]")].map((c) => c.dataset.accountCard);
 const move = (id: string, way: "up" | "down") => card(id).querySelector<HTMLButtonElement>('[data-account-move="' + way + '"]');
+const setDefault = (id: string) => click(card(id).querySelector("[data-account-set-default]"));
 const edits = () => host.patches.map((p) => p.edit);
 const dialog = () => { const x = $('[role="dialog"]'); if (!x) throw new Error("no dialog"); return x; };
 const addThird = () => act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Third" }); });
 
+const removeAccount = (id: string) => act(async () => {
+  host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === id), 1);
+  host.fake.run({ type: "refresh_providers" });
+});
+
+function withApiKey(instanceId: string) {
+  return host.fake.entries.map((entry) => entry.instanceId === instanceId
+    ? { ...entry, probe: { ...entry.probe, auth: { ...entry.probe.auth, type: "apiKey" } } }
+    : entry);
+}
+
 describe("account edits", () => {
-  it("shows a masked address only once when the automatic name includes a slot suffix", () => {
-    const list = host.fake.list.bind(host.fake);
-    vi.spyOn(host.fake, "list").mockImplementation(() => list().map((entry) => {
-      if (entry.instanceId !== "codex-2") return entry;
-      const { displayName: _name, ...rest } = entry;
-      return { ...rest, accountName: "y•••@example.com (codex-2)" };
-    }));
-    host.render(<Page id="codex" />);
-    expect(card("codex-2").textContent?.split("y•••@example.com")).toHaveLength(2);
-  });
-  it("does not repeat the automatic address when the probe has no email", () => {
-    const list = host.fake.list.bind(host.fake);
-    vi.spyOn(host.fake, "list").mockImplementation(() => list().map((entry) => {
-      if (entry.instanceId !== "codex-2") return entry;
-      const { displayName: _name, ...rest } = entry;
-      const { email: _email, ...auth } = entry.probe.auth;
-      return { ...rest, accountName: "y•••@example.com", probe: { ...entry.probe, auth } };
-    }));
-    host.render(<Page id="codex" />);
-    expect(card("codex-2").textContent?.split("y•••@example.com")).toHaveLength(2);
-  });
+  for (const { name, hasEmail } of [
+    { name: "shows a masked address only once when the automatic name includes a slot suffix", hasEmail: true },
+    { name: "does not repeat the automatic address when the probe has no email", hasEmail: false },
+  ]) {
+    it(name, () => {
+      const list = host.fake.list.bind(host.fake);
+      vi.spyOn(host.fake, "list").mockImplementation(() => list().map((entry) => {
+        if (entry.instanceId !== "codex-2") return entry;
+        const { displayName: _name, ...rest } = entry;
+        if (hasEmail) return { ...rest, accountName: "y•••@example.com (codex-2)" };
+        const { email: _email, ...auth } = entry.probe.auth;
+        return { ...rest, accountName: "y•••@example.com", probe: { ...entry.probe, auth } };
+      }));
+      host.render(<Page id="codex" />);
+      expect(card("codex-2").textContent?.split("y•••@example.com")).toHaveLength(2);
+    });
+  }
+
   it("sends the default alone and shows it at once", async () => {
     host.gate("patch_provider_accounts", new Promise(() => {}));
     host.render(<Page id="codex" />);
-    await click(card("codex-2").querySelector("[data-account-set-default]"));
+    await setDefault("codex-2");
     expect(cardIds()).toEqual(["codex-2", "codex"]);
     expect(host.patches).toEqual([{ driver: "codex", edit: { kind: "set_default", instanceId: "codex-2" } }]);
     expect(host.updateSettings).not.toHaveBeenCalled();
@@ -72,7 +81,7 @@ describe("account edits", () => {
   it("takes a refused edit back and shows why", async () => {
     host.patchRefusal.current = { reason: "account_paused", message: "codex-2 is paused." };
     host.render(<Page id="codex" />);
-    await click(card("codex-2").querySelector("[data-account-set-default]"));
+    await setDefault("codex-2");
     expect(cardIds()).toEqual(["codex", "codex-2"]);
     expect($('[role="alert"]')?.textContent).toContain("codex-2 is paused.");
   });
@@ -137,7 +146,7 @@ describe("account edits", () => {
   it("can end the pause of an account that became the only one", async () => {
     host.render(<Page id="codex" />);
     await click(buttonNamed(card("codex"), "Pause Personal"));
-    await act(async () => { host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === "codex-2"), 1); host.fake.run({ type: "refresh_providers" }); });
+    await removeAccount("codex-2");
     expect($("[data-provider-state]")?.textContent).toMatch(/^Paused/);
     await click(buttonNamed(card("codex"), "Resume Personal"));
     expect(edits().at(-1)).toEqual({ kind: "set_paused", instanceId: "codex", paused: false });
@@ -155,16 +164,16 @@ describe("account edits", () => {
     await click(move("codex-3", "up"));
     expect(cardIds()[0]).toBe("codex-3");
     expect(document.activeElement).toBe(move("codex-3", "down"));
-    await click(card("codex").querySelector("[data-account-set-default]"));
+    await setDefault("codex");
     expect(card("codex").contains(document.activeElement)).toBe(true);
   });
 
   it("sends a repeated edit as a new request, never with the key of an unanswered one", async () => {
     host.render(<Page id="codex" />);
     host.patchRefusal.current = { reason: "no_answer", message: "No answer." };
-    await click(card("codex-2").querySelector("[data-account-set-default]"));
+    await setDefault("codex-2");
     host.patchRefusal.current = null;
-    await click(card("codex-2").querySelector("[data-account-set-default]"));
+    await setDefault("codex-2");
     expect(host.command.mock.calls.map((c) => c.length)).toEqual([1, 1]);
     expect(cardIds()).toEqual(["codex-2", "codex"]);
   });
@@ -173,10 +182,10 @@ describe("account edits", () => {
     host.patchRefusal.current = { reason: "remote_outdated", message: "Studio runs an older GOAT 2." };
     host.render(<Page id="codex" />);
     expect($("[data-account-policy]")).not.toBeNull();
-    await click(card("codex-2").querySelector("[data-account-set-default]"));
+    await setDefault("codex-2");
     expect($('[role="alert"]')?.textContent).toContain("older GOAT 2");
     expect($("[data-account-policy]")).toBeNull();
-    await click(card("codex-2").querySelector("[data-account-set-default]"));
+    await setDefault("codex-2");
     expect(host.updateSettings).toHaveBeenCalledExactlyOnceWith({ providerOrder: expect.arrayContaining(["codex-2", "codex"]) });
   });
 });
@@ -209,11 +218,14 @@ describe("account rules", () => {
     expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("false");
   });
 
-  it("takes a refused rule back", async () => {
+  it.each([
+    { name: "takes a refused rule back", rule: "Switch to the next account at a limit", checked: "true" },
+    { name: "takes a refused spending rule back", rule: "Allow Codex extra credits", checked: "false" },
+  ])("$name", async ({ rule, checked }) => {
     host.updateSettings.mockResolvedValue({ ok: false, error: { message: "Not saved." } } as never);
     host.render(<Page id="codex" />);
-    await click(toggle("Switch to the next account at a limit"));
-    expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("true");
+    await click(toggle(rule));
+    expect(toggle(rule).getAttribute("aria-checked")).toBe(checked);
     expect($('[role="alert"]')?.textContent).toContain("Not saved.");
   });
 
@@ -227,16 +239,8 @@ describe("account rules", () => {
     expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("true");
   });
 
-  it("takes a refused spending rule back", async () => {
-    host.updateSettings.mockResolvedValue({ ok: false, error: { message: "Not saved." } } as never);
-    host.render(<Page id="codex" />);
-    await click(toggle("Allow Codex extra credits"));
-    expect(toggle("Allow Codex extra credits").getAttribute("aria-checked")).toBe("false");
-    expect($('[role="alert"]')?.textContent).toContain("Not saved.");
-  });
-
   it("asks a single Codex account only about its own credits, and has no switch for Claude usage checks", async () => {
-    await act(async () => { host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === "codex-2"), 1); host.fake.run({ type: "refresh_providers" }); });
+    await removeAccount("codex-2");
     host.render(<Page id="codex" />);
     expect(rows()).toBe(1);
     host.render(<Page id="opencode" />);
@@ -248,27 +252,31 @@ describe("account rules", () => {
 });
 
 describe("account health", () => {
+  const setHealth = (health: Parameters<typeof host.fake.setHealth>[1]) => act(async () => {
+    host.fake.setHealth("codex-2", health);
+  });
+
   it("says why an account cannot work, until when, and where to appeal", async () => {
     const opened = vi.spyOn(window, "open").mockReturnValue(null);
     host.render(<Page id="codex" />);
-    await act(async () => { host.fake.setHealth("codex-2", { status: "cooldown", closedReason: "quota_exhausted", cooldownUntil: "2026-12-23T02:00:00.000Z" }); });
+    await setHealth({ status: "cooldown", closedReason: "quota_exhausted", cooldownUntil: "2026-12-23T02:00:00.000Z" });
     expect(card("codex-2").textContent).toContain("At its limit");
     expect(card("codex-2").textContent).toContain("This account's limit is used up. Resets in 2h");
-    await act(async () => { host.fake.setHealth("codex-2", { status: "closed", closedReason: "account_deactivated", appealUrl: "https://help.openai.com/appeal" }); });
+    await setHealth({ status: "closed", closedReason: "account_deactivated", appealUrl: "https://help.openai.com/appeal" });
     expect(card("codex-2").textContent).toContain("Unavailable");
     await click(buttonNamed(card("codex-2"), "Appeal"));
     expect(opened.mock.calls[0]?.[0]).toBe("https://help.openai.com/appeal");
-    await act(async () => { host.fake.setHealth("codex-2", { status: "closed", closedReason: "a_new_reason", diagnosticReason: "The host says so." }); });
+    await setHealth({ status: "closed", closedReason: "a_new_reason", diagnosticReason: "The host says so." });
     expect(card("codex-2").textContent).toContain("The host says so.");
   });
 
   it("names paid credits, one model family's limit and a repeated account", async () => {
     host.render(<Page id="codex" />);
-    await act(async () => { host.fake.setHealth("codex-2", { status: "credits_active" }); });
+    await setHealth({ status: "credits_active" });
     expect(card("codex-2").textContent).toContain("This account is spending extra credits.");
-    await act(async () => { host.fake.setHealth("codex-2", { status: "open", cooldownBucket: "seven_day_opus", cooldownUntil: "2026-12-24T00:00:00.000Z" }); });
+    await setHealth({ status: "open", cooldownBucket: "seven_day_opus", cooldownUntil: "2026-12-24T00:00:00.000Z" });
     expect(card("codex-2").textContent).toContain("Opus models are at their limit.");
-    await act(async () => { host.fake.setHealth("codex-2", { status: "open", duplicateOfInstanceId: "codex" }); });
+    await setHealth({ status: "open", duplicateOfInstanceId: "codex" });
     expect(card("codex-2").textContent).toContain("Signed in to the same account as Personal.");
   });
 
@@ -289,11 +297,15 @@ describe("model picker", () => {
     return onPick;
   };
 
+  async function setPickerDefault() {
+    await click($("[data-account-pill]"));
+    await click($('[data-account-menu-row="codex-2"] [data-account-set-default]'));
+  }
+
   it("sets the default with one edit, and another machine's on that machine", async () => {
     const studio = { nodeId: "studio-node", name: "Studio" };
     const onPick = picker(studio);
-    await click($("[data-account-pill]"));
-    await click($('[data-account-menu-row="codex-2"] [data-account-set-default]'));
+    await setPickerDefault();
     expect(host.patches).toEqual([{ driver: "codex", edit: { kind: "set_default", instanceId: "codex-2" }, machine: studio }]);
     expect(host.updateSettings).not.toHaveBeenCalled();
     expect(onPick).not.toHaveBeenCalled();
@@ -302,8 +314,7 @@ describe("model picker", () => {
 
   it("keeps the focus in the picker when a click takes its own button away", async () => {
     picker();
-    await click($("[data-account-pill]"));
-    await click($('[data-account-menu-row="codex-2"] [data-account-set-default]'));
+    await setPickerDefault();
     expect(document.activeElement).toBe($('[data-choice-row="codex-2"]'));
     await click($("[data-account-pill]"));
     await click($("[data-account-save-default]"));
@@ -330,7 +341,6 @@ describe("model picker", () => {
 
 describe("threads that are already running", () => {
   const ask = vi.fn<(message: string) => boolean>();
-  const setDefault = async () => { await click(card("codex-2").querySelector("[data-account-set-default]")); };
   beforeEach(() => { ask.mockReset(); vi.stubGlobal("confirm", ask); host.working.current = ["codex", "codex", "codex-2"]; });
   afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -341,9 +351,9 @@ describe("threads that are already running", () => {
 
   it("does not ask while they move by themselves or stay", async () => {
     host.render(<Page id="codex" />);
-    await setDefault();
+    await setDefault("codex-2");
     await act(async () => { await host.updateSettings({ runningSessionSwitchPolicy: "keep" }); });
-    await click(card("codex").querySelector("[data-account-set-default]"));
+    await setDefault("codex");
     expect(ask).not.toHaveBeenCalled();
     expect(edits().map((e) => e.kind)).toEqual(["set_default", "set_default"]);
   });
@@ -352,12 +362,12 @@ describe("threads that are already running", () => {
     await act(async () => { await host.updateSettings({ runningSessionSwitchPolicy: "ask" }); });
     host.render(<Page id="codex" />);
     ask.mockReturnValueOnce(false);
-    await setDefault();
+    await setDefault("codex-2");
     expect(ask).toHaveBeenCalledTimes(1);
     expect(ask.mock.calls[0]?.[0]).toContain("2");
     expect(edits()).toEqual([{ kind: "set_default", instanceId: "codex-2" }]);
     ask.mockReturnValueOnce(true);
-    await click(card("codex").querySelector("[data-account-set-default]"));
+    await setDefault("codex");
     expect(edits().slice(1)).toEqual([{ kind: "set_default", instanceId: "codex" }, { kind: "move_threads", instanceId: "codex" }]);
   });
 
@@ -365,7 +375,7 @@ describe("threads that are already running", () => {
     host.working.current = ["codex-2"];
     await act(async () => { await host.updateSettings({ runningSessionSwitchPolicy: "ask" }); });
     host.render(<Page id="codex" />);
-    await setDefault();
+    await setDefault("codex-2");
     expect(ask).not.toHaveBeenCalled();
   });
 });
@@ -402,7 +412,7 @@ describe("rate-limit bar", () => {
   });
 
   it("offers an API key account as the paid way, never as the next account", async () => {
-    const entries = host.fake.entries.map((e) => (e.instanceId === "codex-2" ? { ...e, probe: { ...e.probe, auth: { ...e.probe.auth, type: "apiKey" } } } : e));
+    const entries = withApiKey("codex-2");
     const onChange = vi.fn();
     host.render(<ThreadRateLimitRecovery label="Limit" detail="Resets at 3:00." selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={entries} machine={null} running={false} onDefer={vi.fn()} onChange={onChange} onOtherProvider={vi.fn()} />);
     expect([...document.querySelectorAll<HTMLElement>("[data-limit-choice]")].map((b) => b.dataset.limitChoice)).toEqual(["account", "provider", "paid-api", "wait"]);
@@ -412,18 +422,18 @@ describe("rate-limit bar", () => {
   });
 });
 
-describe("a sign-in the host refuses as a repeat", () => {
-  const add = async () => {
-    vi.spyOn(window, "open").mockReturnValue(null);
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
-    await type(dialog().querySelector("input"), "Side");
-    await act(async () => { dialog().querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
-  };
-  const step = () => $("[data-add-account]")?.dataset.addAccount;
+async function addSideAccount() {
+  vi.spyOn(window, "open").mockReturnValue(null);
+  host.render(<Page id="codex" />);
+  await click(buttonNamed(document, "Add another account"));
+  await type(dialog().querySelector("input"), "Side");
+  await act(async () => { dialog().querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+}
+const step = () => $("[data-add-account]")?.dataset.addAccount;
 
+describe("a sign-in the host refuses as a repeat", () => {
   it("names the account that has it and signs in again in the same place with a new link", async () => {
-    await add();
+    await addSideAccount();
     await act(async () => { host.fake.refuseSignIn("codex-3", "codex-2"); });
     expect(step()).toBe("duplicate");
     expect(dialog().textContent).toContain("Work uses the same sign-in");
@@ -443,7 +453,7 @@ describe("a sign-in the host refuses as a repeat", () => {
   });
 
   it("is not finished while the host still checks the account", async () => {
-    await add();
+    await addSideAccount();
     await act(async () => {
       host.fake.completeAuth("codex-3", "side@example.com");
       const e = host.fake.entries.find((x) => x.instanceId === "codex-3");
@@ -467,29 +477,25 @@ describe("a sign-in the host refuses as a repeat", () => {
 
 describe("a finished account that changes while the dialog is open", () => {
   const finish = async () => {
-    vi.spyOn(window, "open").mockReturnValue(null);
-    host.render(<Page id="codex" />);
-    await click(buttonNamed(document, "Add another account"));
-    await type(dialog().querySelector("input"), "Side");
-    await act(async () => { dialog().querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    await addSideAccount();
     await act(async () => { host.fake.completeAuth("codex-3", "side@example.com"); });
-    expect($("[data-add-account]")?.dataset.addAccount).toBe("ready");
+    expect(step()).toBe("ready");
   };
 
   it("offers the sign-in again after a sign-out, without starting it", async () => {
     await finish();
     const starts = host.sent("providerAuth.start").length;
     await act(async () => { host.fake.run({ type: "provider_auth_logout", instanceId: "codex-3" }); });
-    expect($("[data-add-account]")?.dataset.addAccount).toBe("sign-in");
+    expect(step()).toBe("sign-in");
     expect(host.sent("providerAuth.start")).toHaveLength(starts);
     await act(async () => { host.fake.completeAuth("codex-3", "side@example.com"); });
-    expect($("[data-add-account]")?.dataset.addAccount).toBe("ready");
+    expect(step()).toBe("ready");
   });
 
   it("goes back to the name after the account was deleted", async () => {
     await finish();
-    await act(async () => { host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === "codex-3"), 1); host.fake.run({ type: "refresh_providers" }); });
-    expect($("[data-add-account]")?.dataset.addAccount).toBe("name");
+    await removeAccount("codex-3");
+    expect(step()).toBe("name");
     expect(dialog().querySelector("input")?.value).toBe("Side");
   });
 });
@@ -520,7 +526,7 @@ describe("account settings state", () => {
     expect(accountsOf(entries, first, view({ defaults: { codex: "codex-2" } })).map((e) => e.instanceId)).toEqual(["codex-2", "codex"]);
     expect(moveEdits(entries, "codex-2", -1, view({}))).toHaveLength(2);
     expect(moveEdits(entries, "codex-2", -1, view({ paused: { codex: ["codex-2"] } }))).toBeNull();
-    const paid = entries.map((e) => (e.instanceId === "codex-2" ? { ...e, probe: { ...e.probe, auth: { ...e.probe.auth, type: "apiKey" } } } : e));
+    const paid = withApiKey("codex-2");
     expect(moveEdits(paid, "codex-2", -1, view({}))).toBeNull();
   });
 
@@ -537,7 +543,7 @@ describe("account settings state", () => {
     expect(policy.automaticAccountSwitching).toBe(on);
     expect(policy.excludeApiKeysFromAutoSwitch).toBe(true);
     const view = { order: [], accounts: { ...prefs, policy } };
-    const keyed = host.fake.entries.map((e) => (e.instanceId === "codex" ? { ...e, probe: { ...e.probe, auth: { ...e.probe.auth, type: "apiKey" } } } : e));
+    const keyed = withApiKey("codex");
     const accounts = accountsOf(keyed, keyed.find((e) => e.instanceId === "codex") ?? keyed[0]!, view);
     expect(accounts.map((e) => e.instanceId)).toEqual(["codex-2", "codex"]);
     expect(onDefaultAccount({ instanceId: "codex-2", model: "gpt-6.1-sol" }, keyed, view).instanceId).toBe("codex-2");
@@ -574,7 +580,7 @@ describe("account settings state", () => {
     expect(accountsOf(three, codex, at({ defaults: { codex: "codex-3" } })).map((e) => e.instanceId)).toEqual(["codex-3", "codex-2", "codex"]);
     expect(accountsOf(three.map((e) => (e === third ? { ...e, enabled: false } : e)), codex, at({ defaults: { codex: "codex-3" } })).map((e) => e.instanceId)).toEqual(["codex-2", "codex", "codex-3"]);
     // A paid account the person made the default is used.
-    const work = host.fake.entries.map((e) => (e.instanceId === "codex-2" ? { ...e, probe: { ...e.probe, auth: { ...e.probe.auth, type: "apiKey" } } } : e));
+    const work = withApiKey("codex-2");
     expect(onDefaultAccount({ ...last, instanceId: "codex" }, work, at({ defaults: { codex: "codex-2" } })).instanceId).toBe("codex-2");
   });
 });

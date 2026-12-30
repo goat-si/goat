@@ -1,18 +1,12 @@
-//! Page families for dream consolidation. A semantic page `<dir>/<stem>.md` is consolidated
-//! together with its part pages (`<stem>/part-<n>.md`) and history page (`<stem>/history.md`):
+//! Consolidate `<dir>/<stem>.md`, its parts and history as one page. [PageFamily::merged_base]
+//! merges Current claims and oldest-first History, removing duplicates from interrupted commits
+//! before supersession and claim checks.
 //!
-//! 1. [PageFamily::merged_base] folds the members into one virtual page (part claims into
-//!    `## Current`, older history first into `## History`, duplicates left by an interrupted
-//!    commit dropped), so supersession and the claim-level gate see the whole family.
-//! 2. `consolidate_topic_page` and `validate_claim_level_diff_gate` run unchanged on that page.
-//! 3. [PageFamily::split] lays the result back out: claims stay in the file that held them, new
-//!    claims fill the main page up to [PAGE_CURRENT_BUDGET_CHARS] and then the last part (or a new
-//!    one); the main page keeps the latest [MAIN_HISTORY_ENTRIES] history entries and older ones
-//!    move to the history page. A self-check refuses any layout that drops a line.
-//!
-//! Each output carries a write order in which every file receiving lines is written before the
-//! file losing them, so any prefix of the writes leaves duplicates at worst (healed by step 1 on
-//! the next run) and never loses a line.
+//! [PageFamily::split] keeps surviving claims in place. New claims fill the main page to
+//! [PAGE_CURRENT_BUDGET_CHARS], then the last or a new part. Only the latest
+//! [MAIN_HISTORY_ENTRIES] stay on the main page. Reject layouts that lose lines. Write
+//! receivers before donors so interruption can only duplicate lines, repaired on the next
+//! merge.
 
 use std::collections::{BTreeMap, BTreeSet};
 

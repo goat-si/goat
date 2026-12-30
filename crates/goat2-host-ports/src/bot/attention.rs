@@ -631,12 +631,7 @@ pub fn flush_with(
         serde_json::to_vec_pretty(&Value::Object(doc)).map_err(std::io::Error::other)?
     };
     let target = state_file_path(data_dir);
-    if let Some(dir) = target.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = target.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(tmp, target)
+    goat2_host_kit::durable_fs::write_file_atomic_create_dirs(&target, &bytes)
 }
 
 /// For tests: the read marks as stored.

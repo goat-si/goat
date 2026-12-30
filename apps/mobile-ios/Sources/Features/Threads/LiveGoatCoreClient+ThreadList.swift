@@ -113,7 +113,8 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             snoozePresets: snoozePresets,
             calls: Self.supportedLiveCalls,
             softDeleteReceipts: softDeleteReceipts,
-            pinOrderKeys: frames.allPinOrderKeysByScopedID().filter { requested.contains($0.key) }
+            pinOrderKeys: frames.allPinOrderKeysByScopedID().filter { requested.contains($0.key) },
+            unreadProjects: frames.groupsAndJobs.unreadProjects
         )
     }
 
@@ -284,6 +285,8 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
 
     /// Keeps the mark on this phone (`ThreadManualUnreadMarks`): the host has no command for it.
     public func markThreadUnread(threadID: String) async throws {
+        frames.waitingReads.forget([threadID])
+        frames.waitingReadsChanged()
         frames.threadList.facts.manualUnread.mark(threadID)
         notifyWorkspaceChanged()
     }

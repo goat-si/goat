@@ -12,17 +12,9 @@ pub(super) const ED25519_SPKI_PREFIX: [u8; 12] = [
 
 pub(super) fn decode_hex(raw: &str) -> Option<Vec<u8>> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || !trimmed.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(trimmed.len() / 2);
-    let bytes = trimmed.as_bytes();
-    for pair in bytes.chunks_exact(2) {
-        let hi = (pair[0] as char).to_digit(16)?;
-        let lo = (pair[1] as char).to_digit(16)?;
-        out.push(((hi << 4) | lo) as u8);
-    }
-    Some(out)
+    (!trimmed.is_empty())
+        .then(|| goat2_host_kit::primitives::hex_decode(trimmed))
+        .flatten()
 }
 
 pub(super) fn decode_base64_standard(raw: &str) -> Option<Vec<u8>> {

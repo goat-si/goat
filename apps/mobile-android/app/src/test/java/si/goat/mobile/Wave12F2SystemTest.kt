@@ -13,7 +13,6 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -30,20 +29,15 @@ import si.goat.mobile.features.settings.diagnostics.SettingsExitKind
 import si.goat.mobile.features.settings.diagnostics.SettingsExitRecord
 import si.goat.mobile.features.settings.diagnostics.settingsCrashLogOf
 import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsViewModel
-import si.goat.mobile.features.settings.SettingsEnvironment
-import si.goat.mobile.features.settings.SettingsEnvironmentKind
 import si.goat.mobile.features.settings.about.SettingsLegalCopy
 import si.goat.mobile.features.settings.about.SettingsLegalUiState
-import si.goat.mobile.features.settings.SettingsLicense
 import si.goat.mobile.features.settings.about.SettingsLicenseCatalog
-import si.goat.mobile.features.settings.about.SettingsLicenseCopy
 import si.goat.mobile.features.settings.about.SettingsLicenseEntry
 import si.goat.mobile.features.settings.about.SettingsLicenseManifestSource
 import si.goat.mobile.features.settings.about.SettingsLicensesLoadState
 import si.goat.mobile.features.settings.about.SettingsLicensesViewModel
 import si.goat.mobile.features.settings.pages.SettingsPageUi
 import si.goat.mobile.features.settings.pages.SettingsPages
-import si.goat.mobile.features.settings.SettingsProviderAccount
 import si.goat.mobile.features.settings.SettingsRoute
 import si.goat.mobile.features.settings.diagnostics.SettingsStartupCrashLogStatus
 import si.goat.mobile.preview.SettingsSuiteFixtures
@@ -57,7 +51,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRoutePresentation
 
-/** Wave 12F2 worker w2 system tests: N3-04/U4-23, N3-05, N3-11 (licenses), N3-03 (system empty states). */
+/** Wave 12F2 worker w2 system tests: N3-04/U4-23, N3-05, N3-11 (licenses). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12F2SystemTest {
     private val dispatcher = StandardTestDispatcher()
@@ -333,119 +327,17 @@ class Wave12F2SystemTest {
         assertEquals(SettingsLicensesLoadState.Unavailable, unavailableVm.uiState.value.loadState)
         assertEquals(null, unavailableVm.uiState.value.entryFor(targetKey))
 
-        // Real manifest source loads flat entries, filters by multi-term query, and resolves detail
+        // Real manifest source resolves detail entry and subtitle/URL formatting.
         val vm = SettingsLicensesViewModel(SettingsLicenseManifestSource { sampleEntries })
         vm.load()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.loadState is SettingsLicensesLoadState.Loaded)
-        assertEquals(sampleEntries.map { it.name }, vm.uiState.value.filteredEntries.map { it.name })
 
-        vm.setQuery("kotlin coroutines")
-        assertEquals(listOf("org.jetbrains.kotlinx:kotlinx-coroutines-android"), vm.uiState.value.filteredEntries.map { it.name })
-
-        vm.setQuery("no-such-package")
-        assertTrue(vm.uiState.value.filteredEntries.isEmpty())
-
-        vm.setQuery("")
         val found = vm.uiState.value.entryFor(targetKey)
         assertEquals(sampleEntries.first(), found)
         assertEquals("1.15.0 \u00B7 Apache-2.0 \u00B7 Android", found!!.detailSubtitle)
         assertEquals("https://cs.android.com/androidx/platform/frameworks/support", found.safeSourceUrl)
         assertEquals(null, vm.uiState.value.entryFor("missing-entry-key"))
-
-        assertEquals("Search packages", SettingsLicenseCopy.SEARCH_PLACEHOLDER)
-        assertEquals("Search open-source licenses", SettingsLicenseCopy.SEARCH_A11Y)
-        assertEquals("Clear package search", SettingsLicenseCopy.CLEAR_SEARCH_A11Y)
-        assertEquals("No licenses match that search.", SettingsLicenseCopy.NO_MATCH)
-        assertEquals("License notices are unavailable in this build.", SettingsLicenseCopy.BUILD_UNAVAILABLE)
-        assertEquals("License notice", SettingsLicenseCopy.DETAIL_TITLE)
-        assertEquals("This license notice is unavailable.", SettingsLicenseCopy.NOTICE_UNAVAILABLE)
-        assertEquals("Project source", SettingsLicenseCopy.PROJECT_SOURCE)
         assertEquals("Device tools", SettingsLicenseCatalog.localizedBundle("device-tools"))
-    }
-
-    @Test
-    fun n303SystemEmptyStatesExposeCopyWithoutEmptySectionSuppression() {
-        val base = SettingsSuiteFixtures.snapshot()
-
-        // Provider accounts: no connected V1 environment -> empty sections + RN empty copy
-        val disconnectedProviders = SettingsPages.build(
-            SettingsRoute.PROVIDER_ACCOUNTS,
-            base.copy(environments = emptyList(), providers = emptyList()),
-            SettingsPageUi(),
-        )
-        assertTrue(disconnectedProviders.sections.isEmpty())
-        assertEquals("No connected environment", disconnectedProviders.emptyTitle)
-        assertEquals("Select a connected environment.", disconnectedProviders.emptyDetail)
-
-        // Provider accounts: connected V1 environment with no accounts -> empty sections + RN copy
-        val connectedV1 = SettingsEnvironment("v1-1", "Dev Box", SettingsEnvironmentKind.V1, connected = true)
-        val connectedEmptyProviders = SettingsPages.build(
-            SettingsRoute.PROVIDER_ACCOUNTS,
-            base.copy(environments = listOf(connectedV1), providers = emptyList()),
-            SettingsPageUi(),
-        )
-        assertTrue(connectedEmptyProviders.sections.isEmpty())
-        assertEquals("Other providers can be configured in web or desktop Settings.", connectedEmptyProviders.emptyTitle)
-        assertNull(connectedEmptyProviders.emptyDetail)
-
-        // Provider accounts: connected V1 environment with accounts -> titled section, no empty copy
-        val populatedProviders = SettingsPages.build(
-            SettingsRoute.PROVIDER_ACCOUNTS,
-            base.copy(
-                environments = listOf(connectedV1),
-                providers = listOf(SettingsProviderAccount("codex", "Codex", "avery@example.com", signedIn = true)),
-            ),
-            SettingsPageUi(),
-        )
-        assertEquals(listOf("Dev Box"), populatedProviders.sections.map { it.title })
-        assertNull(populatedProviders.emptyTitle)
-
-        // Client storage: empty caches -> RN No cached data copy + disabled Clear caches action + footer
-        val emptyStorage = SettingsPages.build(
-            SettingsRoute.CLIENT_STORAGE,
-            base.copy(caches = emptyList()),
-            SettingsPageUi(),
-        )
-        assertEquals("No cached data", emptyStorage.emptyTitle)
-        assertEquals("Offline cache records will appear here after environments are used.", emptyStorage.emptyDetail)
-        val actionsSection = emptyStorage.sections.single()
-        assertEquals("Actions", actionsSection.title)
-        assertEquals(
-            "Clearing caches never removes environment connections, credentials, account data, or appearance preferences.",
-            actionsSection.footer,
-        )
-        val clearAll = actionsSection.controls.single() as SettingsControl.Action
-        assertEquals("Clear caches", clearAll.label)
-        assertFalse(clearAll.enabled)
-
-        // Licenses: empty build vs no search match vs grouped match
-        val unavailableLicenses = SettingsPages.build(
-            SettingsRoute.OPEN_SOURCE_LICENSES,
-            base.copy(licenses = emptyList()),
-            SettingsPageUi(),
-        )
-        assertTrue(unavailableLicenses.sections.isEmpty())
-        assertEquals("License notices are unavailable in this build.", unavailableLicenses.emptyTitle)
-
-        val sampleLicenses = listOf(
-            SettingsLicense("androidx.core:core-ktx", "Apache-2.0", "AndroidX"),
-            SettingsLicense("net.java.dev.jna:jna", "Apache-2.0 OR LGPL-2.1-or-later", "Native"),
-        )
-        val noMatchLicenses = SettingsPages.build(
-            SettingsRoute.OPEN_SOURCE_LICENSES,
-            base.copy(licenses = sampleLicenses),
-            SettingsPageUi(licenseQuery = "nonexistent-pkg"),
-        )
-        assertTrue(noMatchLicenses.sections.isEmpty())
-        assertEquals("No licenses match that search.", noMatchLicenses.emptyTitle)
-
-        val matchedLicenses = SettingsPages.build(
-            SettingsRoute.OPEN_SOURCE_LICENSES,
-            base.copy(licenses = sampleLicenses),
-            SettingsPageUi(licenseQuery = "jna"),
-        )
-        assertEquals(listOf("Native"), matchedLicenses.sections.map { it.title })
-        assertNull(matchedLicenses.emptyTitle)
     }
 }

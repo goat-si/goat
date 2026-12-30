@@ -68,6 +68,8 @@ public final class ThreadsViewModel {
 
     public private(set) var lifecycle: ThreadListLifecycleSnapshot = .empty
     public private(set) var priorityHolds: [String: Bool] = [:]
+    /// Rows that Mark all as read or Clear read threads let go and Priority still shows, until the list knows that they were read.
+    private var releasedPriorityIDs: Set<String> = []
     /// RN `budget` (`usePagedThreadList.ts:79-83`): the window and the machine and project scope it grew in.
     struct PageWindow: Equatable {
         var scope: String
@@ -98,8 +100,7 @@ public final class ThreadsViewModel {
     var projectFacts = ProjectSectionFacts()
     var projectFills = MainListGroupFills()
     var projectLimits: [String: Int] = [:]
-    /// Tests on a Mac script it.
-    @ObservationIgnored var projectSectionsRule = ProjectSectionsCore.rule
+    @ObservationIgnored var layoutBuilder = ThreadListLayoutBuilder()
     /// The host page the list is built from (R7-07).
     public let pager = ThreadListPager()
     /// Bumped to ask the host again for the same page (Load failed · Retry, pull to refresh).
@@ -213,6 +214,7 @@ public final class ThreadsViewModel {
         let priorityHolds: [String: Bool]
         let hidesGoatBotThreads: Bool
         let knownBotSessionThreadIDs: Set<String>
+        let heldBotThreadIDs: Set<String>
         let pageLimit: Int
         let launchPages: [String: ThreadLaunchPageTarget]
         let jobRows: JobThreadRows
@@ -246,6 +248,8 @@ public final class ThreadsViewModel {
     }
 
     // MARK: Filters
+
+    var hidesGoatBotThreads: Bool { !appPreferences.document.resolvedShowGoatBotThreads }
 
     /// The shared machine selection (lane S1b). Attached by the tab; when set it is the Threads machine filter
     /// and the list preference only mirrors it for persistence (RN home-list-options.ts:61-71,76-94).
@@ -370,7 +374,7 @@ public final class ThreadsViewModel {
         _ = clockTick
         let query = isSearchPresented ? searchQuery : ""
         let resolvedProject = showsTerminals ? nil : scopedProjectKey(in: projectOptions(from: threads))
-        let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
+        let heldBotThreadIDs = Set(botsFoldHold.ids)
         let currentNow = now()
         let searchBucket: Int64? = query.isEmpty ? nil : Int64(currentNow.timeIntervalSince1970 / 60)
         let resolvedRollups = effectiveLauncherRollups, jobRows = jobRows(selectedThreadID: selectedThreadID)
@@ -385,8 +389,9 @@ public final class ThreadsViewModel {
             shelves: shelves,
             selectedThreadID: selectedThreadID,
             priorityHolds: priorityHolds,
-            hidesGoatBotThreads: hidesBots,
+            hidesGoatBotThreads: hidesGoatBotThreads,
             knownBotSessionThreadIDs: knownBotSessionThreadIDs,
+            heldBotThreadIDs: heldBotThreadIDs,
             pageLimit: pageLimit,
             launchPages: launchPages,
             jobRows: jobRows,
@@ -413,16 +418,19 @@ public final class ThreadsViewModel {
         input.preferences = shelves
         input.selectedThreadID = selectedThreadID
         input.priorityHolds = priorityHolds
-        input.hidesGoatBotThreads = hidesBots
+        input.hidesGoatBotThreads = hidesGoatBotThreads
         input.knownBotSessionThreadIDs = knownBotSessionThreadIDs
+        input.heldBotThreadIDs = heldBotThreadIDs
         input.pageLimit = pageLimit
         input.launchPages = launchPages
         input.jobRows = jobRows
         input.launcherRollups = resolvedRollups
         input.projectRepositoryCatalog = projectRepositoryCatalog
-        (input.projectView, input.projectSectionsRule) = (cacheKey.projectView, projectSectionsRule)
+        input.projectView = cacheKey.projectView
         input.now = currentNow
-        let built = ThreadListPartition.build(input)
+        let built = layoutBuilder.build(input)
+        // The next draw asks the core again.
+        guard !built.hasFailed else { return built }
 
         // Bound cache validity by adjacent snooze thresholds so snooze expiry always invalidates cleanly.
         var lowerBound: Date?
@@ -491,47 +499,30 @@ public final class ThreadsViewModel {
 
     /// RN holds every row Priority shows until Clear read threads releases it (`threadListPriority.ts:187-205`),
     /// observing only once the page is no longer pending (`useThreadListV2.ts:292-296`).
-    public func notePriorityRows(_ ids: [String]) {
-        guard !pager.isPending else { return }
-        for id in ids where priorityHolds[id] == nil {
-            priorityHolds[id] = lifecycle.lifecycle(for: id).settled
-        }
+    func notePriorityRows(_ settledByID: [String: Bool]?) {
+        guard !pager.isPending, let settledByID else { return }
+        // Made again from the rows that are shown, as on the web (sidebarPartitionCache.ts), so a hold ends when its row leaves.
+        releasedPriorityIDs.formIntersection(settledByID.keys)
+        let next = settledByID.filter { !releasedPriorityIDs.contains($0.key) }
+        if next != priorityHolds { priorityHolds = next }
     }
 
     /// RN `selectPriorityClear` (`threadListPriority.ts:256-291`): a held row with no rank of its own is released; a
     /// Priority row with an unseen completion or a wake (rank 2) is released and marked read where this connection
-    /// may operate it and the read call exists. Requests and work in progress stay, and what they started is read. Only the
-    /// rows this layout's Priority header shows are considered (`thread-list-v2-priority-header.tsx:32-47`).
+    /// may operate it and the read call exists. Requests and work in progress stay, and what they started is read.
     public func priorityClearPlan(threads: [ThreadSummary]) -> ThreadsPriorityClearPlan {
-        let currentLayout = layout(threads: threads, selectedThreadID: nil)
-        let priorityIDs = currentLayout.priorityThreadIDs
-        let rowsByID = Dictionary(
-            currentLayout.rows.filter { $0.depth == 0 }.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func effectiveUnheldRank(for id: String, thread: ThreadSummary, life: ThreadListLifecycle) -> Int? {
-            let ownRank = ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil)
-            return liftedPriorityRank(ownRank, lift: rowsByID[id]?.lift)
-        }
-        var plan = PriorityReadPlanBuilder(layout: currentLayout, lifecycle: lifecycle, threadsByID: threadsByID)
-        plan.release(priorityIDs.filter { id in
-            guard priorityHolds[id] != nil, let thread = threadsByID[id] else { return false }
-            let life = lifecycle.lifecycle(for: id)
-            return effectiveUnheldRank(for: id, thread: thread, life: life) == nil
-        })
-        if lifecycle.calls.contains(.markRead) {
-            for id in priorityIDs {
-                guard let thread = threadsByID[id] else { continue }
-                let life = lifecycle.lifecycle(for: id)
-                plan.add(thread, stays: effectiveUnheldRank(for: id, thread: thread, life: life) != 2)
-            }
-        }
-        return plan.plan
+        layout(threads: threads, selectedThreadID: nil).clearReadPlan
     }
 
-    func releasePriorityHolds(_ ids: [String]) { for id in ids { priorityHolds[id] = nil } }
-    func holdInPriority(_ id: String, settled: Bool) { priorityHolds[id] = settled }
+    func releasePriorityHolds(_ ids: [String]) {
+        releasedPriorityIDs.formUnion(ids)
+        for id in ids { priorityHolds[id] = nil }
+    }
+
+    func holdInPriority(_ id: String, settled: Bool) {
+        releasedPriorityIDs.remove(id)
+        priorityHolds[id] = settled
+    }
 
     public func toggleShelf(_ shelf: ThreadListShelf) {
         // RN resets the pages when the Settled shelf collapses (`HomeScreen.tsx:640-645`).

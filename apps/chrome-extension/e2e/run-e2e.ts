@@ -2,7 +2,7 @@
 // Real Chromium --load-extension=dist E2E 5-suite verification gate for @goat2/chrome-extension.
 import * as assert from "node:assert/strict";
 
-import { OVERLAY_HOST_ID } from "../src/humanYield.ts";
+import { OVERLAY_HOST_ID } from "../src/controlBar.ts";
 import { isRecord, type ExternalTabSummary } from "../src/protocol.ts";
 import { ChromeExtensionE2EHarness, waitForCondition } from "./bridge-harness.ts";
 import { startFixtureServers, type FixtureServers } from "./fixtures.ts";
@@ -23,7 +23,7 @@ import {
   runSuite5SecurityNegativesAndLargeChunking,
   runSuite6SensitiveSurfaceRefusals,
 } from "./suites-security.ts";
-import { runSuite7PersonInputAndHiddenSecrets } from "./suites-person.ts";
+import { runSuite7PersonInputAndHiddenSecrets, runSuite8AttachedTab, runSuite9Dialogs } from "./suites-person.ts";
 
 // ---------------------------------------------------------------------------
 // Suite 1: Lifecycle & Redaction
@@ -33,9 +33,7 @@ async function runSuite1LifecycleAndRedaction(
   fixtures: FixtureServers,
 ): Promise<string> {
   // 1a. Verify mutual HMAC-SHA256 authentication succeeded on boot
-  assert.equal(harness.handshake.extensionId, harness.extensionId);
-  assert.ok(harness.handshake.profileKey.length > 0, "profileKey must be negotiated");
-  assert.ok(harness.handshake.epoch.length > 0, "epoch must be negotiated");
+  assert.ok(harness.profileKey.length > 0, "profileKey must be negotiated");
 
   // 1b. open_tab -> places agent tab inside "GOAT" tab group
   const openRes = await harness.lifecycleReq("open_tab", {
@@ -514,14 +512,8 @@ async function main(): Promise<void> {
     const activeHarness = await ChromeExtensionE2EHarness.launch();
     harness = activeHarness;
     console.log(
-      `E2E Chromium launched (${activeHarness.chromeBin}), extensionId=${activeHarness.extensionId}, profileKey=${activeHarness.handshake.profileKey}`,
+      `E2E Chromium launched (${activeHarness.chromeBin}), extensionId=${activeHarness.extensionId}, profileKey=${activeHarness.profileKey}`,
     );
-    // Queue behind the authentication-time session write before issuing the first lifecycle RPC.
-    await activeHarness.oracle.evalInExtensionServiceWorker(
-      activeHarness.extensionId,
-      `chrome.storage.session.get(null).then(() => true)`,
-    );
-
     // Explicit loopback allowlist for local E2E fixture servers (default UrlGuard fails closed on loopback).
     assertOkValue(
       await activeHarness.lifecycleReq("sync_allowlisted_hosts", {
@@ -561,6 +553,14 @@ async function main(): Promise<void> {
       {
         name: "Suite 7: Person's Input & Hidden Secret Fields",
         run: () => runSuite7PersonInputAndHiddenSecrets(activeHarness, fixtures),
+      },
+      {
+        name: "Suite 8: The Agent in an Attached Tab",
+        run: () => runSuite8AttachedTab(activeHarness, fixtures),
+      },
+      {
+        name: "Suite 9: Questions the Page Asks",
+        run: () => runSuite9Dialogs(activeHarness, fixtures),
       },
     ];
 

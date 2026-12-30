@@ -1,21 +1,13 @@
 //! #7240: reports from another machine never start a run on an archived launcher; they are kept.
 
-use super::delegation_delivery::connect;
 use super::*;
 
 #[tokio::test]
 async fn remote_reports_are_kept_on_an_archived_launcher_without_a_run() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    connect(&peer_a, &peer_b);
-    let (coord, me) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-archived",
-        "Old coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (peer_a, peer_b) = linked_pair().await;
+    let (coord, me) = peer_a
+        .active_thread("coord-archived", "Old coordinator", RuntimeMode::FullAccess)
+        .await;
     let args = serde_json::from_value(serde_json::json!({
         "title": "Remote lane", "host": "peer-b", "cwd": "/tmp", "scratch": true, "message": "work",
         "notifyOnCompletion": true, "clientRequestId": "launch-archived",
@@ -23,7 +15,7 @@ async fn remote_reports_are_kept_on_an_archived_launcher_without_a_run() {
     .unwrap();
     let launched = unwrap_ok(peer_a.host.mcp().thread_launch(&me, args).await);
     let lane = ThreadId::new(launched["threadId"].as_str().unwrap());
-    let lane_caller = wait_for_active_caller(&peer_b.host, &peer_b.fake, &lane).await;
+    let lane_caller = peer_b.active_caller(&lane).await;
     peer_a.fake.finish_turn(&coord, "waiting for the lane");
     let runs = |tag: fn(&LogEvent) -> bool| {
         let lines = peer_a.host.store().read_after(&coord, 0).unwrap();

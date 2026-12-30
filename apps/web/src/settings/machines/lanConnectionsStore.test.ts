@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
-import { waitForLanListener } from "./lanConnectionsStore.ts";
+import { readLanConnections, waitForLanListener } from "./lanConnectionsStore.ts";
 
 function fakeClient(replay: LanConnectionsStatus | null) {
   let cb: ((lan: LanConnectionsStatus | null) => void) | null = null;
@@ -29,6 +29,9 @@ describe("waitForLanListener", () => {
     await Promise.resolve();
     expect(result, "no direct field is not a listener").toBeNull();
     f.push(on("off"));
+    await Promise.resolve();
+    expect(result).toBeNull();
+    f.push(on(null as unknown as string));
     await Promise.resolve();
     expect(result).toBeNull();
     f.push(on("100.101.102.103:47021"));
@@ -65,5 +68,19 @@ describe("waitForLanListener", () => {
     ctl.abort();
     expect(await wait).toEqual({ kind: "aborted" });
     expect(f.stop).toHaveBeenCalled();
+  });
+});
+
+describe("readLanConnections", () => {
+  it("parses host_status.lanConnections through @goat2/client and ignores malformed payloads", async () => {
+    const readWith = async (replay: Record<string, unknown>) => {
+      const stop = vi.fn();
+      const client = { watchHostStatus(next: (s: Record<string, unknown>) => void) { next(replay); return stop; } } as unknown as HostClient;
+      const res = await readLanConnections(client, 1000);
+      expect(stop).toHaveBeenCalledTimes(1);
+      return res;
+    };
+    expect(await readWith({ lanConnections: { enabled: true, mode: "tailnet", extra: 1 } })).toEqual({ kind: "known", lan: { enabled: true, mode: "tailnet" } });
+    expect(await readWith({ lanConnections: { mode: "lan" } })).toEqual({ kind: "known", lan: null });
   });
 });

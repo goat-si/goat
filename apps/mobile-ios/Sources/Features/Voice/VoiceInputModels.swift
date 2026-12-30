@@ -496,8 +496,14 @@ public extension VoiceAudioRecording {
 public protocol VoiceAudioTranscribing: Sendable {
     var location: VoiceTranscriptionLocation { get }
     var locale: String { get }
+    /// When true, `prepare()` (e.g. remote `/api/voice/prewarm`) runs non-blocking in parallel with mic startup.
+    var preparesInBackground: Bool { get }
     func prepare() async throws
     func transcribe(audioURL: URL) async throws -> String
+}
+
+public extension VoiceAudioTranscribing {
+    var preparesInBackground: Bool { false }
 }
 
 /// System microphone permission adapter guarded by `#if canImport(AVFoundation)`.

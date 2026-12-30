@@ -1,7 +1,4 @@
-// Media Studio options: the pickers the page's sidebar shows in full and the prompt bar opens as small menus (mode,
-// model, size = shape + resolution with one result line, quality, count, length, format, transparent background) plus
-// the reference / mask slots. One implementation, two placements. Every radio group moves with the arrow keys; a
-// control the model offers no choice for stays in place as quiet text, and says why on hover, on focus and in its label.
+// Keep fixed options in place and explain them on hover, focus and in their accessible names.
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import {
@@ -58,7 +55,6 @@ export type OptionPick<V> = (value: V, keyboard: boolean) => void;
 
 const STEP: Readonly<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 
-/** Arrow keys (and Home / End) move the choice inside one radio group and keep focus on the chosen radio. */
 export function radioGroupKeys<V>(options: ReadonlyArray<V>, value: V | null, onPick: OptionPick<V>) {
   return (event: KeyboardEvent<HTMLElement>) => {
     if (options.length === 0) return;
@@ -82,10 +78,7 @@ export function tabStop(checked: boolean, index: number, anyChecked: boolean): n
   return checked || (!anyChecked && index === 0) ? 0 : -1;
 }
 
-/**
- * An open popover closes on an outside press (focus stays put) or Escape (focus goes back to its trigger). With
- * `nested`, Escape is left to an open inner popover matching it (the sheet's model picker closes first).
- */
+/** Let the innermost popover handle Escape and restore trigger focus. Outside clicks keep their own focus. */
 export function usePopoverDismiss(box: HTMLElement | null, onClose: (returnFocus: boolean) => void, nested?: string): void {
   // ratchet-allow react-effect-hooks -- an open option popover closes on an outside press or Escape.
   useEffect(() => {
@@ -109,7 +102,6 @@ export function usePopoverDismiss(box: HTMLElement | null, onClose: (returnFocus
   }, [box, onClose, nested]);
 }
 
-/** Moves focus into a popover that just opened: its chosen radio, else its first control. */
 export function focusPopover(menu: HTMLElement | null): void {
   const target =
     menu?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ??
@@ -124,10 +116,7 @@ function ModeIcon({ mode }: { readonly mode: MediaStudioMode }) {
   return <MediaImageIcon className="size-3.5" />;
 }
 
-/**
- * Ref callback: when a label too long for three equal segments (German Bearbeiten) would overflow, the group gets
- * data-compact and all three drop their icon together; it comes back once the group is wide enough again.
- */
+/** Hide all three icons together when a translated label such as Bearbeiten would overflow. */
 function fitModeSegments(group: HTMLDivElement | null): (() => void) | undefined {
   if (!group) return undefined;
   let needed = 0;
@@ -177,10 +166,7 @@ export function ModePicker({ mode, onChange }: { readonly mode: MediaStudioMode;
   );
 }
 
-/**
- * The sidebar's model control: one row with the chosen model that opens the grouped list in a popover, so a long
- * model list never pushes Size and the options below it off a laptop screen.
- */
+/** A popover keeps long model lists from pushing options off smaller screens. */
 export function ModelPicker({
   models,
   model,
@@ -197,7 +183,6 @@ export function ModelPicker({
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const menuId = useId();
-  /** The sidebar keeps the scroll position it had before the list opened. */
   const scrollBefore = useRef<number | null>(null);
   const close = (returnFocus: boolean) => {
     setOpen(false);
@@ -356,10 +341,8 @@ export function ChoiceChips<V extends string | number>({
 
 export const COUNT_OPTIONS: ReadonlyArray<number> = Array.from({ length: MEDIA_STUDIO_MAX_COUNT }, (_, i) => i + 1);
 
-/**
- * A picker the chosen model offers no choices for keeps its place: the quiet word Auto, which says the model sets it
- * on hover, on focus and in its accessible name, so the options column does not jump when the model changes.
- */
+/** Keep Auto in place so switching models never shifts the column.
+ * Explain it on hover, focus and in its accessible name. */
 export function UnavailableOption({ label, reason }: { readonly label: string; readonly reason?: string | undefined }) {
   const t = useWebT();
   const why = reason ?? t("mediaGen.studio.setByModel");
@@ -395,7 +378,6 @@ export function SizeResult({ expected }: { readonly expected: MediaStudioExpecte
   );
 }
 
-/** Size is one decision: Shape plus Resolution, with the result line under both. */
 export function SizeOptions({ studio, onPicked }: { readonly studio: MediaStudioController; readonly onPicked?: (() => void) | undefined }) {
   const t = useWebT();
   return (
@@ -520,7 +502,6 @@ export function ReferenceSlots({
   readonly max: number;
   readonly onRemove: (path: string) => void;
   readonly onAdd: () => void;
-  /** Edit mode on a model that takes a mask: paint one on the source. */
   readonly onMask?: (() => void) | undefined;
   readonly hasMask?: boolean | undefined;
 }) {

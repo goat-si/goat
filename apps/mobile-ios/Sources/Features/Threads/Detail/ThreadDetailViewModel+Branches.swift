@@ -556,13 +556,20 @@ extension ThreadDetailViewModel {
             sessionActionAlert = ComposerAlert(title: ThreadBranchL10n.rewindFailed(GoatL10n.activeLocale), message: msg)
             return nil
         }
+        let words: String?
+        do {
+            words = try newText.map { try ComposerContextWire.prepare($0, for: .rewindBranch).text }
+        } catch {
+            state.lastBranchError = error.localizedDescription
+            return nil
+        }
         state.isBranchMutating = true
         state.lastBranchError = nil
         state.isRestorePlanStale = false
         defer { state.isBranchMutating = false }
         let edit = ThreadBranchResend.Edit(
             threadID: inlineDiffScopedThreadID, runID: targetRunID,
-            text: newText.map { ComposerContextSerializer.prepareForSend(text: $0).text }, turn: plan?.turn, planHash: plan?.hash,
+            text: words, turn: plan?.turn, planHash: plan?.hash,
             inputID: inputID
         )
         if await isAnsweredByEarlierTry(edit) {

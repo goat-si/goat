@@ -10,10 +10,7 @@ export interface CdpAutoAttachParams extends Record<string, unknown> {
   readonly filter: ReadonlyArray<CdpAutoAttachFilterEntry>;
 }
 
-/**
- * Explicit `worklet` rule prevents Chromium `AudioWorklet.addModule()` deadlocks when
- * `Target.setAutoAttach` is active on a guest WebContents.
- */
+// Explicitly exclude worklets to avoid deadlocking AudioWorklet.addModule() during auto-attach.
 export const WORKLET_SAFE_AUTO_ATTACH_FILTER: ReadonlyArray<CdpAutoAttachFilterEntry> = [
   { type: "iframe", exclude: false },
   { type: "worklet", exclude: true },
@@ -29,10 +26,7 @@ export function buildWorkletSafeAutoAttach(waitForDebuggerOnStart: boolean): Cdp
   };
 }
 
-/**
- * True for target types (including AudioWorklet / worklets) that must be immediately resumed
- * (`Runtime.runIfWaitingForDebugger`) and detached if Chromium still auto-attaches them.
- */
+// Immediately resume and detach any worklet Chromium attaches anyway.
 export function isWorkletTargetType(targetType: string | undefined): boolean {
   if (typeof targetType !== "string") return false;
   const normalized = targetType.toLowerCase();

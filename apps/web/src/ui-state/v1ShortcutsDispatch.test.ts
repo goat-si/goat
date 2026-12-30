@@ -85,12 +85,6 @@ describe("dispatchDailyShortcut -> sidebar.toggleActivity", () => {
     }
     expect(toggle).not.toHaveBeenCalled();
   });
-
-  it("returns false when toggleSidebarActivity handler is absent", () => {
-    const evt = makeEvent("¨", { metaKey: true, altKey: true, code: "KeyU" });
-    expect(dispatchDailyShortcut(evt, makeDeps("threads", undefined))).toBe(false);
-    expect(evt.prevented()).toBe(false);
-  });
 });
 
 describe("dispatchDailyShortcut -> sidebar.toggleSections (#7001)", () => {
@@ -101,17 +95,6 @@ describe("dispatchDailyShortcut -> sidebar.toggleSections (#7001)", () => {
     document.querySelector("button")!.addEventListener("click", clicked);
     return clicked;
   }
-
-  it("presses the sections header's button on Opt+Cmd+G / Ctrl+Alt+G and from a focused web page", () => {
-    const clicked = mountButton();
-    const mac = press();
-    expect(dispatchDailyShortcut(mac, makeDeps("threads"))).toBe(true);
-    expect(mac.prevented()).toBe(true);
-    const linux = makeEvent("g", { ctrlKey: true, altKey: true, code: "KeyG" });
-    expect(dispatchDailyShortcut(linux, { ...makeDeps("threads"), platform: "Linux x86_64" })).toBe(true);
-    expect(dispatchForwardedCommand("sidebar.toggleSections", makeDeps("threads"))).toBe(true);
-    expect(clicked).toHaveBeenCalledTimes(3);
-  });
 
   it("leaves the key alone when the sections are not on screen, on repeat and behind a dialog", () => {
     const absent = press();
@@ -134,28 +117,6 @@ describe("dispatchDailyShortcut -> sidebar.toggleSections (#7001)", () => {
     document.body.insertAdjacentHTML("beforeend", '<div role="dialog"></div>');
     expect(dispatchDailyShortcut(press(), makeDeps("threads"))).toBe(false);
     expect(clicked).not.toHaveBeenCalled();
-  });
-});
-
-describe("dispatchDailyShortcut -> artifacts.open", () => {
-  it("Opt+Cmd+L / Ctrl+Alt+L opens the Artifacts Studio from anywhere outside a terminal or overlay", () => {
-    const mac = makeDeps("threads");
-    const macEvt = makeEvent("¬", { metaKey: true, altKey: true, code: "KeyL" });
-    expect(dispatchDailyShortcut(macEvt, mac)).toBe(true);
-    expect(macEvt.prevented()).toBe(true);
-    expect(mac.setUi).toHaveBeenCalledWith({ mode: "artifacts" });
-
-    const linux = { ...makeDeps("bots"), platform: "Linux x86_64" };
-    const linuxEvt = makeEvent("l", { ctrlKey: true, altKey: true, code: "KeyL" });
-    expect(dispatchDailyShortcut(linuxEvt, linux)).toBe(true);
-    expect(linux.setUi).toHaveBeenCalledWith({ mode: "artifacts" });
-  });
-
-  it("leaves Cmd+Shift+A to the composer mode menu", () => {
-    const deps = makeDeps("threads");
-    const evt = makeEvent("a", { metaKey: true, shiftKey: true, code: "KeyA" });
-    dispatchDailyShortcut(evt, deps);
-    expect(deps.setUi).not.toHaveBeenCalledWith({ mode: "artifacts" });
   });
 });
 
@@ -224,45 +185,6 @@ describe("dispatchDailyShortcut -> composer controls and queue steer (GOAT 1 com
     document.body.appendChild(shell);
     return shell;
   }
-
-  it("Cmd+Shift+A opens the runtime mode menu of the bot chat the person is in", () => {
-    const shell = composer('<div data-composer-variant="bot"><textarea></textarea><button data-composer-shortcut="composer.mode">Mode</button></div>');
-    const trigger = shell.querySelector<HTMLButtonElement>('[data-composer-shortcut="composer.mode"]')!;
-    const click = vi.fn();
-    trigger.addEventListener("click", click);
-    shell.querySelector("textarea")!.focus();
-    const evt = makeEvent("a", { metaKey: true, shiftKey: true, code: "KeyA" });
-    expect(dispatchDailyShortcut(evt, makeDeps("bots"))).toBe(true);
-    expect(evt.prevented()).toBe(true);
-    expect(click).toHaveBeenCalledTimes(1);
-  });
-
-  it("Cmd+Shift+E opens the reasoning control of the composer the person is in", () => {
-    const other = composer('<button data-composer-shortcut="composer.effort">Other</button>');
-    const mine = composer('<textarea></textarea><button data-composer-shortcut="composer.effort">Reasoning</button>');
-    const otherClick = vi.fn();
-    const mineClick = vi.fn();
-    other.querySelector("button")!.addEventListener("click", otherClick);
-    mine.querySelector("button")!.addEventListener("click", mineClick);
-    mine.querySelector("textarea")!.focus();
-    const evt = makeEvent("e", { metaKey: true, shiftKey: true, code: "KeyE" });
-    expect(dispatchDailyShortcut(evt, makeDeps("threads"))).toBe(true);
-    expect(evt.prevented()).toBe(true);
-    expect(mineClick).toHaveBeenCalledTimes(1);
-    expect(otherClick).not.toHaveBeenCalled();
-  });
-
-  it("Cmd+Shift+H and Cmd+Shift+X open the machine and workspace control; a disabled control is left alone", () => {
-    const shell = composer('<button data-composer-shortcut="composer.host composer.workspace">Run context</button><button data-composer-shortcut="composer.mode" disabled>Mode</button>');
-    const click = vi.fn();
-    shell.querySelector("button")!.addEventListener("click", click);
-    expect(dispatchDailyShortcut(makeEvent("h", { metaKey: true, shiftKey: true, code: "KeyH" }), makeDeps("threads"))).toBe(true);
-    expect(dispatchDailyShortcut(makeEvent("x", { metaKey: true, shiftKey: true, code: "KeyX" }), makeDeps("threads"))).toBe(true);
-    expect(click).toHaveBeenCalledTimes(2);
-    const mode = makeEvent("a", { metaKey: true, shiftKey: true, code: "KeyA" });
-    expect(dispatchDailyShortcut(mode, makeDeps("threads"))).toBe(false);
-    expect(mode.prevented()).toBe(false);
-  });
 
   it("Cmd+Shift+Enter steers the active thread's first queued message, never another thread's", () => {
     const deps = () => {

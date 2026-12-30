@@ -164,8 +164,7 @@ pub fn host_elevated() -> Option<bool> {
     }
 }
 
-/// Fail-closed single-handle privilege check for Windows host-side process identity resolution
-/// (#5974). Returns `true` ONLY when both this host's token and `process_handle`'s token are
+/// Return `true` only when the host token and the token read from `process_handle` are
 /// readable AND the target runs at the same or lower integrity level without elevated or
 /// `uiAccess` privilege above the host. Any `AccessDenied`, probe error, null/sentinel handle,
 /// or unreadable own token returns `false`.

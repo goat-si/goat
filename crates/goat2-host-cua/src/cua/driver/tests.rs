@@ -817,24 +817,10 @@ while True:
     let _ = child3.wait();
 }
 
-/// Antigravity run on Nightly 3e6d0dcfa68e: an older helper generation (GOAT 1's, hello
-/// features watch/frames/captureCheck/sessions, bare fd-3 acks) is refused at start with a reason that
-/// names what it lacks, instead of failing every screenshot later.
 #[cfg(unix)]
-#[tokio::test]
-async fn an_older_helper_generation_is_refused_at_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let exe = dir.path().join("fake-goat1-helper");
-    let bundle_id = "si.goat.goat2.dev.computer-use";
-    let version = pin::DRIVER_VERSION;
-    let script = format!(
-        r#"#!/usr/bin/env python3
-import json, os, sys
-
-sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "frames", "captureCheck", "sessions"]}}) + "\n")
-sys.stderr.flush()
-
-for raw in sys.stdin:
+fn mcp_initialize_loop() -> String {
+    format!(
+        r#"for raw in sys.stdin:
     req = json.loads(raw)
     if req.get("method") == "initialize":
         resp = {{
@@ -847,7 +833,29 @@ for raw in sys.stdin:
             }},
         }}
         sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+        sys.stdout.flush()"#,
+        version = pin::DRIVER_VERSION
+    )
+}
+
+/// Antigravity run on Nightly 3e6d0dcfa68e: an older helper generation (GOAT 1's, hello
+/// features watch/frames/captureCheck/sessions, bare fd-3 acks) is refused at start with a reason that
+/// names what it lacks, instead of failing every screenshot later.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_older_helper_generation_is_refused_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("fake-goat1-helper");
+    let bundle_id = "si.goat.goat2.dev.computer-use";
+    let initialize = mcp_initialize_loop();
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+sys.stderr.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": {bundle_id:?}, "features": ["watch", "frames", "captureCheck", "sessions"]}}) + "\n")
+sys.stderr.flush()
+
+{initialize}
 "#,
     );
     write_fake_executable(&exe, script);
@@ -880,7 +888,7 @@ async fn fd3_overlay_ack_human_input_and_channel_close() {
     let ready_file = dir.path().join("fd3.ready");
     let exe = dir.path().join("fake-helper-fd3");
     let bundle_id = "si.goat.goat2.dev.computer-use";
-    let version = pin::DRIVER_VERSION;
+    let initialize = mcp_initialize_loop();
     let script = format!(
         r#"#!/usr/bin/env python3
 import json, os, sys, threading
@@ -923,27 +931,11 @@ def fd3_loop():
 
 threading.Thread(target=fd3_loop, daemon=True).start()
 
-for raw in sys.stdin:
-    req = json.loads(raw)
-    method = req.get("method")
-    req_id = req.get("id")
-    if method == "initialize":
-        resp = {{
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {{
-                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
-                "capabilities": {{"tools": {{}}}},
-                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
-            }},
-        }}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+{initialize}
 "#,
         bundle_id = bundle_id,
         ready_file = ready_file.display().to_string(),
         tag = DRIVER_EVENT_USER_DATA_TAG,
-        version = version,
     );
     write_fake_executable(&exe, script);
 
@@ -1406,7 +1398,7 @@ async fn goat2_helper_passes_explicit_overlay_fd_and_inherits_only_that_socket()
     let meta_file = dir.path().join("explicit-fd.meta.json");
     let exe = dir.path().join("fake-helper-explicit-fd");
     let bundle_id = "si.goat.goat2.dev.computer-use";
-    let version = pin::DRIVER_VERSION;
+    let initialize = mcp_initialize_loop();
 
     // Open a CLOEXEC sentinel file in the parent so we prove the child never inherits
     // unrelated parent descriptors, and also occupy low fds so child_fd > 3.
@@ -1473,22 +1465,7 @@ def overlay_loop():
 
 threading.Thread(target=overlay_loop, daemon=True).start()
 
-for raw in sys.stdin:
-    req = json.loads(raw)
-    method = req.get("method")
-    req_id = req.get("id")
-    if method == "initialize":
-        resp = {{
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {{
-                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
-                "capabilities": {{"tools": {{}}}},
-                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
-            }},
-        }}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+{initialize}
 "#,
         bundle_id = bundle_id,
         overlay_flag = OVERLAY_FD_ARG,
@@ -1497,7 +1474,6 @@ for raw in sys.stdin:
         sentinel_ino = sentinel_ino,
         meta_file = meta_file.display().to_string(),
         ready_file = ready_file.display().to_string(),
-        version = version,
     );
     write_fake_executable(&exe, script);
 
@@ -1577,7 +1553,7 @@ async fn older_installed_goat2_helper_without_overlay_fd_flag_support_keeps_safe
     let ready_file = dir.path().join("old-installed.ready");
     let exe = dir.path().join("fake-older-installed-goat2-helper");
     let bundle_id = "si.goat.goat2.computer-use";
-    let version = pin::DRIVER_VERSION;
+    let initialize = mcp_initialize_loop();
 
     let script = format!(
         r#"#!/usr/bin/env python3
@@ -1608,26 +1584,10 @@ def legacy_fd3_loop():
 
 threading.Thread(target=legacy_fd3_loop, daemon=True).start()
 
-for raw in sys.stdin:
-    req = json.loads(raw)
-    method = req.get("method")
-    req_id = req.get("id")
-    if method == "initialize":
-        resp = {{
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {{
-                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
-                "capabilities": {{"tools": {{}}}},
-                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
-            }},
-        }}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+{initialize}
 "#,
         bundle_id = bundle_id,
         ready_file = ready_file.display().to_string(),
-        version = version,
     );
     write_fake_executable(&exe, script);
 
@@ -1756,7 +1716,7 @@ if leaked:
 
     let helper_exe = dir.path().join("fake-helper-concurrent");
     let bundle_id = "si.goat.goat2.dev.computer-use";
-    let version = pin::DRIVER_VERSION;
+    let initialize = mcp_initialize_loop();
     write_fake_executable(
         &helper_exe,
         format!(
@@ -1778,23 +1738,9 @@ def loop():
 
 threading.Thread(target=loop, daemon=True).start()
 
-for raw in sys.stdin:
-    req = json.loads(raw)
-    if req.get("method") == "initialize":
-        resp = {{
-            "jsonrpc": "2.0",
-            "id": req.get("id"),
-            "result": {{
-                "protocolVersion": req.get("params", {{}}).get("protocolVersion", "2024-11-05"),
-                "capabilities": {{"tools": {{}}}},
-                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
-            }},
-        }}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+{initialize}
 "#,
             bundle_id = bundle_id,
-            version = version,
         ),
     );
 
@@ -2932,60 +2878,41 @@ async fn windows_job_liveness_counts_descendants_that_outlive_the_driver() {
     );
 }
 
-/// The Windows stdio start: a driver started suspended runs only once it is resumed inside its
-/// job, so a process it starts at once (its UI Automation helper) is in the job too and dies with
-/// it. A resume names this driver's own process only.
+/// The production stdio start: the driver is still suspended when it joins GOAT's job, so a process
+/// it starts at once (its UI Automation helper) is in the job too and ends with it. Windows does
+/// not delete the image of a running process, so deleting the helper's file proves its end.
 #[cfg(windows)]
 #[tokio::test]
-async fn windows_suspended_driver_runs_only_after_its_resume_with_its_descendants_in_the_job() {
-    let mut child = tokio::process::Command::new("cmd.exe");
-    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window_with(
-        &mut child,
-        goat2_engine_api::spawn_guard::CREATE_SUSPENDED,
-    );
-    child
-        .raw_arg("/C start /B ping -n 60 127.0.0.1 >NUL & exit 7")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = child.spawn().expect("spawn suspended Windows child");
-    let pid = child.id().expect("child pid");
-    let lifecycle = win_process::WinChildLifecycle::attach_pid(
-        pid,
-        std::sync::Arc::new(std::sync::Mutex::new(None)),
-        None,
-    )
-    .expect("attach to Job Object");
-    // Bounded negative check: a suspended driver does not run, so it does not exit.
-    assert!(
-        tokio::time::timeout(Duration::from_millis(500), child.wait())
-            .await
-            .is_err(),
-        "the driver ran before its resume"
-    );
-    assert!(
-        lifecycle.resume_suspended(pid.wrapping_add(4)).is_err(),
-        "a resume of another process id is refused"
-    );
-    lifecycle
-        .resume_suspended(pid)
-        .expect("resume the driver inside its job");
-    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
-        .await
-        .expect("the resumed driver exits after starting its descendant")
-        .expect("wait status");
-    assert_eq!(status.code(), Some(7));
-    assert!(
-        lifecycle.is_alive(),
-        "the descendant the driver started at once runs inside the job"
-    );
-    lifecycle.terminate_job();
+async fn windows_stdio_start_joins_the_job_suspended_and_its_stop_ends_the_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    // A state folder under one that another account may change is refused.
+    goat2_engine_api::private_fs::create_private_dir_all(dir.path()).unwrap();
+    let helper = dir.path().join("helper.exe");
+    let ping = std::env::var("SystemRoot").unwrap() + r"\System32\ping.exe";
+    std::fs::copy(ping, &helper).unwrap();
+    let reply = serde_json::json!({"jsonrpc": "2.0", "id": 0, "result": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "serverInfo": {"name": "cua-driver", "version": pin::DRIVER_VERSION},
+    }});
+    let start_helper = r#"@start /B "" "%~dp0helper.exe" -n 60 127.0.0.1 <NUL >NUL 2>&1"#;
+    let script = format!("{start_helper}\r\n@set /P request=\r\n@echo {reply}\r\n@more >NUL");
+    let executable = dir.path().join("cua-driver.cmd");
+    std::fs::write(&executable, script).unwrap();
+    let launch = DriverLaunch {
+        executable,
+        state_dir: dir.path().join("state"),
+        helper: None,
+    };
+    let start = tokio::time::timeout(Duration::from_secs(30), CuaDriver::start(&launch, "{}"));
+    let driver = start.await.unwrap().expect("start inside the job");
+    assert!(std::fs::remove_file(&helper).is_err(), "the helper runs");
+    assert!(driver.shutdown().await, "the stop is confirmed");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while lifecycle.is_alive() && std::time::Instant::now() < deadline {
+    while std::fs::remove_file(&helper).is_err() && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(!lifecycle.is_alive(), "the job took the descendant along");
+    assert!(!helper.exists(), "the helper ended with the driver");
 }
 
 /// Exit code 259 is also STILL_ACTIVE: a driver that exits with it must still read as exited.
@@ -3110,6 +3037,39 @@ fn prepare_unix_daemon_endpoint_falls_back_when_sun_path_exceeds_limit() {
         prepare_unix_daemon_endpoint_with_runtime(&long_state, None).expect("tmp fallback");
     assert!(ep_tmp.len() < UNIX_SUN_PATH_LIMIT, "{ep_tmp}");
     assert!(ep_tmp.starts_with("/tmp/goat2-cua-"), "{ep_tmp}");
+}
+
+#[cfg(unix)]
+async fn shared_drivers(
+    dir: &Path,
+    helper: HelperApp,
+    manager: &super::super::helper::HelperServiceManager,
+) -> (CuaDriver, CuaDriver) {
+    let launch_a = DriverLaunch::through(helper.clone(), dir.join("state-a"));
+    let launch_b = DriverLaunch::through(helper, dir.join("state-b"));
+    let manifest_text =
+        super::super::manifest::capability_manifest(&[], Some(&["check_permissions"]));
+
+    let driver_a = CuaDriver::start_shared_helper_session(
+        &launch_a,
+        &manifest_text,
+        DriverCallbacks::default(),
+        &[],
+        manager,
+    )
+    .await
+    .expect("start shared session A");
+    let driver_b = CuaDriver::start_shared_helper_session(
+        &launch_b,
+        &manifest_text,
+        DriverCallbacks::default(),
+        &[],
+        manager,
+    )
+    .await
+    .expect("start shared session B");
+
+    (driver_a, driver_b)
 }
 
 #[cfg(unix)]
@@ -3283,29 +3243,7 @@ srv.close()
         source: super::super::helper::HelperSource::Bundled,
     };
     let manager = super::super::helper::HelperServiceManager::new();
-    let launch_a = DriverLaunch::through(helper.clone(), dir.path().join("state-a"));
-    let launch_b = DriverLaunch::through(helper, dir.path().join("state-b"));
-    let manifest_text =
-        super::super::manifest::capability_manifest(&[], Some(&["check_permissions"]));
-
-    let driver_a = CuaDriver::start_shared_helper_session(
-        &launch_a,
-        &manifest_text,
-        DriverCallbacks::default(),
-        &[],
-        &manager,
-    )
-    .await
-    .expect("start shared session A");
-    let driver_b = CuaDriver::start_shared_helper_session(
-        &launch_b,
-        &manifest_text,
-        DriverCallbacks::default(),
-        &[],
-        &manager,
-    )
-    .await
-    .expect("start shared session B");
+    let (driver_a, driver_b) = shared_drivers(dir.path(), helper, &manager).await;
 
     // C-Gate P1: Shared-session driver with grandchild PID MUST report live (not ECHILD!).
     assert!(
@@ -3572,29 +3510,7 @@ srv.close()
         source: super::super::helper::HelperSource::Bundled,
     };
     let manager = super::super::helper::HelperServiceManager::new();
-    let launch_a = DriverLaunch::through(helper.clone(), dir.path().join("state-a"));
-    let launch_b = DriverLaunch::through(helper, dir.path().join("state-b"));
-    let manifest_text =
-        super::super::manifest::capability_manifest(&[], Some(&["check_permissions"]));
-
-    let driver_a = CuaDriver::start_shared_helper_session(
-        &launch_a,
-        &manifest_text,
-        DriverCallbacks::default(),
-        &[],
-        &manager,
-    )
-    .await
-    .expect("start shared session A");
-    let driver_b = CuaDriver::start_shared_helper_session(
-        &launch_b,
-        &manifest_text,
-        DriverCallbacks::default(),
-        &[],
-        &manager,
-    )
-    .await
-    .expect("start shared session B");
+    let (driver_a, driver_b) = shared_drivers(dir.path(), helper, &manager).await;
 
     let kill_a = driver_a.kill_handle();
     // P1 invariant: shared helper sessions must NEVER report a directly-owned process handle

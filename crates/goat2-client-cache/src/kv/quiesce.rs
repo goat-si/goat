@@ -1,5 +1,4 @@
-//! OS suspension lifecycle state machine for `SiblingDbEngine`:
-//! `pause_writes`, `quiesce_and_close`, `resume_writes`, and generation-fenced admission.
+//! Generation checks and suspension transitions for `SiblingDbEngine`.
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -78,8 +77,7 @@ impl SiblingDbEngine {
         outcome
     }
 
-    /// `didEnterBackground` / expiration: drains admitted work up to `deadline_ms`, interrupts the
-    /// rest, and closes every SQLite connection (`open_connection_count() == 0`).
+    /// On backgrounding, drain until expiry, interrupt remaining work and close all connections.
     pub fn quiesce_and_close(&self, generation: u64, deadline_ms: u64) -> QuiesceReport {
         let started = Instant::now();
         let budget = Duration::from_millis(deadline_ms);

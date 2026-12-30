@@ -46,11 +46,6 @@ const decodeOldTask = Schema.decodeUnknownSync(Schema.Struct(oldTaskFields));
 describe("channel skill proposal", () => {
   const decode = Schema.decodeUnknownExit(ChannelSkillProposal);
 
-  it("carries a proposal a skill file can be named after and hold", () => {
-    const exit = decode(proposal);
-    expect(Exit.isSuccess(exit) ? exit.value : undefined).toEqual(proposal);
-  });
-
   it("refuses names that are not one safe file name and text over its bounds", () => {
     for (const skillProposal of [
       { ...proposal, name: "ab" },

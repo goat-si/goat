@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 // Most drafts are written with each edit. RAM-only uploads, queued-message edits, and an IME
 // composition still belong to this renderer, so an update must wait until they are resolved.
 const blockers = new Set<string>();
@@ -8,12 +9,7 @@ export function setUpdateDraftBlocker(source: string, active: boolean): void {
   else blockers.delete(source);
 }
 
-export function registerUpdateDraftFlusher(flusher: () => boolean): () => void {
-  flushers.add(flusher);
-  return () => {
-    flushers.delete(flusher);
-  };
-}
+export const registerUpdateDraftFlusher = subscribeToSet(flushers);
 
 export function installUpdateDraftGuard(): () => void {
   let composing = false;

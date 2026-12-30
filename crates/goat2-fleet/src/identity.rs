@@ -1,19 +1,14 @@
-//! This device's id: v1's persisted environment id (apps/server/src/environment/ServerEnvironment.ts
-//! :107-204, apps/server/src/config.ts:178 @916b5ccc1b2), ported to Rust. One random id, made once
-//! into `<data dir>/environment-id` and read back on every start, so it survives renames and two
-//! machines with the same name stay apart. The hostname is only the display name; Pen 2 (lane
-//! R-D) later maps its node id to this one (owner decision 2026-11-29).
+//! Persist a random device ID in `environment-id` so renames and duplicate hostnames are harmless.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// v1 `environment-id` under the state dir.
 pub const DEVICE_ID_FILE: &str = "environment-id";
 
 fn read_persisted(path: &Path) -> std::io::Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(raw) => {
-            // JavaScript's trim, as v1 reads the file: a byte-order mark (an editor's) is whitespace too.
+            // Match JavaScript trim, including the byte-order mark.
             let raw = raw.trim_matches(crate::is_ecmascript_whitespace);
             Ok((!raw.is_empty()).then(|| raw.to_owned()))
         }
@@ -22,10 +17,9 @@ fn read_persisted(path: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
-/// v1 persistEnvironmentId: write the whole id to a temp file, then publish it with a hard link,
-/// which never replaces an id another process published first. `recover` (the published file
-/// is empty): link to `environment-id.recovery` instead, and rename a copy of that winner over
-/// the empty file, so delayed starters also publish the same winner.
+/// Hard-link the complete file so concurrent starters cannot replace the first published ID.
+/// For an empty file, elect a winner at `environment-id.recovery` before replacing it.
+/// Even delayed starters must copy that same winner.
 fn persist(dir: &Path, path: &Path, value: &str, recover: bool) -> std::io::Result<()> {
     let temp = dir.join(format!(".environment-id-{value}"));
     let result = (|| {
@@ -56,9 +50,7 @@ fn persist(dir: &Path, path: &Path, value: &str, recover: bool) -> std::io::Resu
     result
 }
 
-/// v1 makeIdentity's environmentIdRaw (:178-198): the persisted id, or a new one from
-/// `generate` (the host passes a UUID v4) published once. Errors when the folder cannot be read
-/// or written, or nothing is published after recovery. Blocking (small file reads and writes).
+/// Read or publish the ID synchronously. Propagate I/O errors and failed recovery.
 pub fn device_id(data_dir: &Path, generate: impl FnOnce() -> String) -> std::io::Result<String> {
     let path = data_dir.join(DEVICE_ID_FILE);
     if let Some(id) = read_persisted(&path)? {

@@ -1,5 +1,3 @@
-//! Embedded Raft control-plane registration and bounded reconnect handling over Pen (`goat2-raft`).
-
 use std::time::Duration;
 
 use goat2_mesh::pen::{

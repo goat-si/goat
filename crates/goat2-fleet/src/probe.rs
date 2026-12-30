@@ -1,16 +1,4 @@
-//! This machine, read as v1's HostResources does (apps/server/src/resourceTelemetry/HostResources.ts
-//! and apps/server/src/fleet/pressure/pressureModel.ts @916b5ccc1b2): one-minute load, whole-host
-//! CPU busy over 200 ms (two counter reads 200 ms apart), available and total memory, and free
-//! space on a folder's volume. Moved from goat2-host/src/pressure.rs (lane R-E), which now reads
-//! through here.
-//!
-//! Memory differs from v1 (lane goat2_fleet_macos_memory_pressure, [crate::memory]): on macOS
-//! available memory is what Activity Monitor leaves out of Memory Used (v1 read free + inactive +
-//! speculative pages), and the kernel's pressure level and the VM counters come along so pressure
-//! can be judged by them; on Linux MemAvailable capped by the limited cgroups this process runs in
-//! (v1 read its own cgroup only), plus PSI (the machine's and every limited cgroup's); on Windows
-//! Task Manager's Available (v1 read Node's os.freemem(), the same ullAvailPhys), the commit charge
-//! against its limit and Windows' own low-memory event (v1 judged Windows by free memory alone).
+//! Host CPU, memory and disk samples. See [crate::memory] for platform pressure signals.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,7 +8,7 @@ use crate::memory::{CpuPsi, KernelPressure, MacVm, Psi};
 /// One reading of this machine. None: the platform did not report it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reading {
-    /// One-minute load average per logical core (v1 pressureModel.ts:94-97).
+    /// One-minute load average per logical core.
     pub load_per_core: Option<f64>,
     /// Whole-host CPU busy, 0 to 1.
     pub cpu_utilization: Option<f64>,
@@ -40,10 +28,8 @@ pub struct Reading {
     pub low_memory: Option<bool>,
     /// Windows: the commit charge as a share of the commit limit, 0 to 1.
     pub commit_ratio: Option<f64>,
-    /// Linux inside a limited cgroup: the whole machine's (MemAvailable, MemTotal), while the
-    /// memory fields above are capped by the cgroup (what Docker and the kubelet show). Pressure
-    /// reads the machine's figures and the cgroup's own PSI: the estimate counts active file
-    /// cache as used, so it is shown, never alarmed on.
+    /// Available and total host memory before cgroup caps. Use host memory and PSI for alarms because
+    /// the displayed cgroup estimate treats active file cache as used.
     pub machine_memory: Option<(u64, u64)>,
 }
 
@@ -59,8 +45,7 @@ impl Reading {
     }
 }
 
-/// Read this machine. Blocking: the CPU reading waits 200 ms between its two counter reads
-/// (skipped when the platform has no counters). `disk_path` picks the volume.
+/// Sample the volume at `disk_path`. CPU counters require two reads 200 ms apart.
 pub fn read(disk_path: &Path) -> Reading {
     let mut reading = read_resources();
     if let Some((free, total)) = read_disk(disk_path) {
@@ -121,7 +106,6 @@ pub fn read_resources() -> Reading {
     }
 }
 
-/// The memory part of one reading.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MemoryReading {
     pub available: u64,
@@ -134,17 +118,15 @@ pub struct MemoryReading {
     pub machine: Option<(u64, u64)>,
 }
 
-/// macOS keeps each CPU tick counter as a 32-bit value, which wraps after weeks of uptime (days
-/// on machines with 100+ cores).
+/// macOS CPU counters wrap at 32 bits.
 const TICKS_WRAP_32: bool = cfg!(target_os = "macos");
 
-/// This machine's hostname (v1 HostProcess.Hostname = Node os.hostname()); a display name only.
+/// Hostname for display only.
 pub fn hostname() -> Option<String> {
     sys::hostname()
 }
 
-/// CPU busy between two (idle, total) tick readings, or None when the counters did not move.
-/// `wrap32`: the counters are 32-bit and the difference is taken modulo 2^32.
+/// CPU busy fraction from `(idle, total)` deltas, modulo 2^32 when requested. No movement yields `None`.
 pub fn utilization(prev: (u64, u64), now: (u64, u64), wrap32: bool) -> Option<f64> {
     let delta = |a: u64, b: u64| {
         if wrap32 {
@@ -166,9 +148,7 @@ pub fn filetime(low: u32, high: u32) -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
-/// (idle, total) ticks from GetSystemTimes, in the shape `utilization` takes. Windows counts idle
-/// time inside the kernel time, so the total is kernel + user (v1 reads the same counters through
-/// Node's os.cpus(): idle, sys = kernel - idle, user). None when the counters are inconsistent.
+/// Windows kernel time includes idle ticks, so total time is kernel plus user time.
 pub fn windows_cpu_ticks(idle: u64, kernel: u64, user: u64) -> Option<(u64, u64)> {
     if idle > kernel {
         return None;
@@ -188,7 +168,6 @@ mod sys {
     use super::MemoryReading;
     use crate::memory::KernelPressure;
 
-    /// gethostname(2), as Node's os.hostname() reads it.
     pub fn hostname() -> Option<String> {
         let mut buf = [0u8; 256];
         // SAFETY: gethostname writes at most len bytes into buf.
@@ -224,8 +203,8 @@ mod sys {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-        // Restrict open to directories and avoid blocking on special files. Both metadata and
-        // capacity refer to this descriptor even if the path is replaced concurrently.
+        // Open only directories to avoid blocking on special files. Use one descriptor for
+        // metadata and capacity even if the path is replaced concurrently.
         let from_fd = || {
             let file = std::fs::OpenOptions::new()
                 .read(true)
@@ -254,10 +233,7 @@ mod sys {
 
     #[cfg(target_os = "macos")]
     pub fn cpu_ticks() -> Option<(u64, u64)> {
-        // Per-CPU counters from host_processor_info, summed, as v1 reads them through Node's
-        // os.cpus(). host_statistics(HOST_CPU_LOAD_INFO) is rate limited machine-wide: within
-        // about a second, later calls from any process get cached counters back, so two reads
-        // 200 ms apart were often identical and the reading came back empty.
+        // Read per-CPU counters because `host_statistics` can cache identical values across both samples.
         let mut cpus: libc::natural_t = 0;
         let mut info: libc::processor_info_array_t = std::ptr::null_mut();
         let mut count: libc::mach_msg_type_number_t = 0;
@@ -281,8 +257,7 @@ mod sys {
         if len <= count as usize {
             // SAFETY: the kernel returned count integers at info; len <= count.
             let ticks = unsafe { std::slice::from_raw_parts(info as *const u32, len) };
-            // Each counter is 32-bit and wraps; the sums are kept modulo 2^32 too, and the
-            // sampler takes differences modulo 2^32 (TICKS_WRAP_32).
+            // Sum and subtract modulo 2^32 to handle wrapped counters.
             for cpu in ticks.chunks_exact(states) {
                 idle = idle.wrapping_add(cpu[libc::CPU_STATE_IDLE as usize]);
                 total = cpu.iter().fold(total, |sum, v| sum.wrapping_add(*v));
@@ -336,8 +311,7 @@ mod sys {
         if page <= 0 {
             return None;
         }
-        // The fields as vm_stat prints them (system_cmds vm_stat.c:127-153): its "Pages free"
-        // leaves out the speculative pages Mach's free_count includes.
+        // Match `vm_stat` by excluding speculative pages from Mach's free count.
         let mac_vm = crate::memory::MacVm {
             page_size: page as u64,
             free: (vm.free_count as u64).saturating_sub(vm.speculative_count as u64),
@@ -360,7 +334,6 @@ mod sys {
         })
     }
 
-    /// kern.memorystatus_vm_pressure_level (an int: 1 normal, 2 warn, 4 critical).
     #[cfg(target_os = "macos")]
     pub fn kernel_memory_pressure() -> Option<KernelPressure> {
         let mut level: libc::c_int = 0;
@@ -395,8 +368,7 @@ mod sys {
         if v.len() < 7 {
             return None;
         }
-        // user nice system idle iowait irq softirq; v1 (Node os.cpus) sums user, nice, sys,
-        // idle and irq.
+        // Match Node's CPU totals by excluding iowait and softirq.
         Some((v[3], v[0] + v[1] + v[2] + v[3] + v[5]))
     }
 
@@ -474,11 +446,7 @@ mod disk_volume_tests {
     }
 }
 
-/// Windows: free space for this user (GetDiskFreeSpaceExW, as libuv's statfs reports bavail), physical
-/// memory (GlobalMemoryStatusEx: ullAvailPhys, Task Manager's Available, which v1's os.freemem() returns,
-/// standby included; plus the commit charge against its limit and the low-memory event, lane
-/// goat2_fleet_macos_memory_pressure) and whole-host CPU ticks (GetSystemTimes). No load average: v1
-/// drops Windows' os.loadavg() [0, 0, 0] (hostCapacity.ts loadAverageForPlatform).
+/// Windows has no load average. Leave it absent instead of reporting zero.
 #[cfg(windows)]
 mod sys {
     use super::MemoryReading;
@@ -494,7 +462,6 @@ mod sys {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows_sys::Win32::System::Threading::GetSystemTimes;
 
-    /// Windows sets COMPUTERNAME for every process (Node's os.hostname() reads the same name).
     pub fn hostname() -> Option<String> {
         std::env::var("COMPUTERNAME")
             .ok()
@@ -506,8 +473,7 @@ mod sys {
         None
     }
 
-    /// (free bytes for this user, volume size). A volume reporting size 0 could not be read (v1
-    /// diskFromStatfs treats zero blocks on Windows as missing data).
+    /// Free bytes for this user and volume size. A zero size means the reading failed.
     pub fn disk(path: &Path) -> Option<(u64, u64)> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
@@ -559,9 +525,7 @@ mod sys {
         super::windows_cpu_ticks(t(idle), t(kernel), t(user))
     }
 
-    /// Task Manager's Available (ullAvailPhys: standby + free + zeroed), the commit charge against
-    /// its limit (ullTotalPageFile is the commit limit, not the paging file), and the low-memory
-    /// event.
+    /// `ullAvailPhys` includes standby pages. `ullTotalPageFile` is the commit limit.
     pub fn memory() -> Option<MemoryReading> {
         // SAFETY: MEMORYSTATUSEX is plain data; zeroed is a valid value.
         let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
@@ -581,8 +545,7 @@ mod sys {
         })
     }
 
-    /// Whether Windows' LowMemoryResourceNotification is signalled now. The handle is made once
-    /// and kept for the life of the process.
+    /// Reuse the low-memory notification handle for the process lifetime.
     fn low_memory() -> Option<bool> {
         static HANDLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         // SAFETY: no preconditions; a null handle means the call failed.

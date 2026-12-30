@@ -314,6 +314,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
             active: application.applicationState == .active,
             visible: !inBackground
         )
+        ForegroundPresenceStore.shared.noteLaunch(inBackground: inBackground)
         bootstrap.suspensionDriver.handleDidFinishLaunching(inBackground: inBackground)
         BackgroundAppRefreshCoordinator.shared.registerIfAvailable(bootstrap: bootstrap)
         LiveActivityActionCenter.shared.install(bootstrap: bootstrap)
@@ -684,17 +685,13 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
                 } else {
                     SealedPushProvisioner.live(identity: bootstrap.identity).receiptLedger
                 }
-                let isApprovalAction = actionID == InteractiveNotificationActionCoordinator.approveActionIdentifier
-                    || actionID == InteractiveNotificationActionCoordinator.denyActionIdentifier
-                let provenance: NotificationApprovalProvenance = isApprovalAction
-                    ? NotificationActionSecurityGuard.claimDeliveryReceipt(delivery: delivery, payload: payload, ledger: ledger)
-                    : .unverified
                 let outcome = await InteractiveNotificationActionCoordinator.handleAction(
                     actionIdentifier: actionID,
                     userText: userText,
                     payload: payload,
                     client: bootstrap.coreClient,
-                    provenance: provenance
+                    delivery: delivery,
+                    ledger: ledger
                 )
                 switch outcome {
                 case .accepted, .queuedOffline:
@@ -712,6 +709,14 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
            let link = GoatDeepLink.fromNotificationUserInfo(userInfo)
         {
             PendingNotificationDeepLinkStore.shared.store(link)
+            if let targetEnv = MultiHostBadgeCoordinator.notificationEnvironmentID(from: userInfo) {
+                let bootstrap = self.bootstrap
+                Task.detached(priority: .userInitiated) {
+                    guard await bootstrap.awaitCutoverMigration(waitForUnlock: false).allowsClientStartup,
+                          let live = await LiveGoatCoreClient.resolveLiveClient(from: bootstrap.coreClient) else { return }
+                    live.explicitDialPairedMachineIfNeeded(environmentID: targetEnv)
+                }
+            }
         }
         completionHandler()
     }

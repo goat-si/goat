@@ -1,5 +1,3 @@
-// Which narrow-window overlays the workspace's mode allows (split from Workspace.tsx): the bot's right-panel sheet is a
-// bots-mode surface and the sidebar drawer belongs to modes with a sidebar.
 import { useEffect } from "react";
 import type { ResponsiveSidebarState } from "../ui-state/useNarrowViewport.ts";
 

@@ -1,6 +1,4 @@
-// External store and runtime controller of a Live call ("Thread Live" and "Bot Live").
-// Uses useSyncExternalStore and imperative lifecycle cleanup (zero React useEffect hooks). Spoken words live
-// in the Live timeline and never enter a text composer draft. One call can span several host sessions.
+// One call can span several host sessions. Speech stays in the Live timeline and never enters a composer draft.
 import { useSyncExternalStore } from "react";
 // The session names liveVoiceOrb keys in the cards and notices it produces, so their strings load with it.
 import "../i18n/groups/liveVoiceOrb.ts";
@@ -100,7 +98,6 @@ import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
 import { liveTargetIsRemote, liveV2MoveTarget, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
 
 registerLiveVoiceEndpointResetHook(() => {
-  // Endpoint changed: tear down any active/connecting Live Voice call immediately.
   if (getLiveVoiceSnapshot().state !== "idle" || activeMicStream !== null || activePeer !== null) {
     void stopLiveVoiceSession();
   }
@@ -156,16 +153,11 @@ export function dismissLiveVoiceError(): void {
   if (["error", "closed"].includes(getLiveVoiceSnapshot().state)) void stopLiveVoiceSession();
 }
 
-/** The bound thread was renamed: the header shows its current title. */
 export function updateLiveVoiceContextMeta(meta: { readonly contextLabel: string | null }): void {
   if (isLiveVoiceSessionActive()) patchLiveVoiceSnapshot({ contextLabel: meta.contextLabel });
 }
 
-/**
- * Follow mode: the person opened another thread, so the call looks at that thread from now on. The binding
- * moves by thread id (two threads may share a title), approvals proposed for the old thread are declined, and
- * the change is written into the transcript.
- */
+/** Follow by id because titles can match. Decline old approvals and mark the change in the transcript. */
 export function followLiveVoiceThread(threadId: string, label: string | null): boolean {
   const snap = getLiveVoiceSnapshot();
   if (!isLiveVoiceSessionActive(snap) || snap.mode !== "thread_live" || snap.targetMode !== "follow") return false;
@@ -173,8 +165,7 @@ export function followLiveVoiceThread(threadId: string, label: string | null): b
   approvals.declineAll();
   bindingSerial += 1;
   const targetRef = activeV2 ? liveV2MoveTarget(activeV2, threadId) : null;
-  // The screen never names a target the host is not bound to: a connecting session, a move the host would not keep
-  // (liveV2MoveTarget) and Gemini (ended on a move) restart. On v2 the channel holds controls until the host acknowledges.
+  // Restart if the session cannot move. During a v2 move, hold controls until the host confirms the binding.
   const movable = snap.state !== "connecting" && !isLiveV2PinnedPcmTransport(snap.v2Transport) && !(snap.transport !== "byok_realtime" && liveTargetIsRemote({ scopeKey: threadId, mode: "thread_live", threadId }));
   const told = movable && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.selectScope(targetRef)));
   if (!told) {
@@ -290,12 +281,8 @@ function detachSessionMedia(): void {
   cancelBrowserSpeechPlayback();
 }
 
-/**
- * Bare Escape NEVER hangs up a call (so modals, find bars, and stop-turn keep working). While the panel is
- * open, Escape collapses it to the pill; on a failed or ended call it closes the panel. In-call shortcuts
- * (Alt+M mute, Alt+. stop speaking, Alt+T type) live here, in the lazy chunk, and yield to text fields outside
- * the panel and to IME composition.
- */
+// Escape can collapse the panel or dismiss a finished call, never hang up. Respect higher Escape owners.
+// In-call shortcuts yield to IME composition and text fields outside the panel.
 function installLifecycleListeners(): void {
   if (typeof document !== "undefined") {
     activeEscapeCleanup?.();
@@ -375,7 +362,6 @@ const approvals = createLiveToolApprovals({
 
 const hostJobs = createLiveHostJobs(() => activeV2);
 
-/** The person pressed the primary button of the approval card at this revision. */
 export const approveLiveVoiceActivity = (id: string, revision: number): Promise<void> => (hostJobs.approve(id, revision) ? Promise.resolve() : approvals.approve(id, revision));
 
 /** The person declined on screen. A client tool is answered directly; a v2 job only while its card is still the current request. */
@@ -383,7 +369,6 @@ export function declineLiveVoiceActivity(id: string, expectedRevision?: number):
   if (!approvals.decline(id)) hostJobs.decline(id, expectedRevision);
 }
 
-/** v2: asks the host to cancel a job the card offers to cancel. */
 export const cancelLiveVoiceActivity = (id: string): void => hostJobs.cancel(id);
 
 /** Pushes a bounded mid-session workspace context update to the active BYOS WS or BYOK DataChannel. */
@@ -411,10 +396,7 @@ export function pushLiveVoiceContextUpdate(text: string): boolean {
   return false;
 }
 
-/**
- * Typed text into the live conversation. It is the person's own message (never wrapped as workspace context)
- * and is possible only where the session can take it: a v2 session that accepted canType, or the OpenAI key route.
- */
+/** Typed input is a user message, distinct from workspace context. It requires v2 canType or the OpenAI key route. */
 export function sendLiveVoiceTypedInput(raw: string, shown?: string): boolean {
   const text = raw.trim().slice(0, 4_000);
   const snap = getLiveVoiceSnapshot();
@@ -735,7 +717,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     locale: voiceLocale(readVoicePreferences()),
     openWebRtc: () => openWebRtc(gen, transport === "openai_webrtc"),
     wireProviderChannel: () => {
-      // The host seeds the history and sets the instructions on v2 (v2/startup.rs, byok.rs, #6170): no items from here.
+      // The v2 host seeds history and instructions (v2/startup.rs, byok.rs). Sending them here would duplicate them.
       if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, () => [], true);
     },
     applyAnswer: async (sdp) => {
@@ -775,7 +757,6 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
   });
 }
 
-/** Connects one session of the call. The snapshot already says what the person sees (connecting, reconnecting, switching). */
 async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect" | "switch"): Promise<void> {
   const gen = ++activeGeneration;
   terminalLatched = false;
@@ -967,13 +948,9 @@ export async function triggerLiveVoiceBargeIn(reason = "user_interrupt"): Promis
   patchLiveVoiceSnapshot({ state: ack.state, turnId: turnGuard.activeTurnId, lastBargeInTurnId: ack.cancelledTurnId });
 }
 
-/**
- * End. From the open panel the transcript stays on screen (ended view) until the person closes it; from the
- * pill, or with an empty transcript, the call closes at once. Approvals still waiting are declined.
- */
+/** Decline pending approvals. Keep a nonempty transcript visible only if the panel is open. */
 export async function endLiveVoiceCall(): Promise<void> {
   const snap = getLiveVoiceSnapshot();
-  // With nothing said there is nothing to keep on screen: the call just closes.
   if (!isLiveVoiceSessionActive(snap) || snap.presentation === "docked" || getLiveTimelineItems().length === 0) return stopLiveVoiceSession();
   const base = hostHttpBase();
   teardownActiveSession(true);
@@ -983,7 +960,6 @@ export async function endLiveVoiceCall(): Promise<void> {
   if (base && snap.sessionId) void postLiveVoiceStop(base, snap.sessionId, snap.protocol);
 }
 
-/** Tears everything down and removes the Live UI. */
 export async function stopLiveVoiceSession(): Promise<void> {
   const { sessionId, protocol } = getLiveVoiceSnapshot();
   teardownActiveSession(true);

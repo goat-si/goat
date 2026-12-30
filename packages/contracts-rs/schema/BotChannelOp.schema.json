@@ -129,7 +129,7 @@
       ]
     },
     "SecretPlaintext": {
-      "description": "Write-only secret plaintext carried on client create and rotate commands.\nNever printed in `Debug` output, never echoed in deserialization errors, and never returned on\nany host frame.",
+      "description": "Secret plaintext on the wire. Clients send it, and a host returns it only in [VaultReply].\nNever printed in `Debug` output and never echoed in deserialization errors.",
       "type": "string"
     },
     "SidecarBackpressurePolicy": {

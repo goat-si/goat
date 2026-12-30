@@ -57,6 +57,32 @@ fn sign_manifest(
     manifest
 }
 
+fn test_keyring(key_id: &str) -> (Ed25519KeyPair, TrustedKeyring) {
+    let (pair, trusted) = generate_test_key(key_id);
+    (pair, TrustedKeyring::new([trusted]).unwrap())
+}
+
+fn rejected_update(
+    target: &Path,
+    candidate: &Path,
+    manifest: &UpdateManifest,
+    keyring: &TrustedKeyring,
+    current: &str,
+    triple: &str,
+) -> UpdaterError {
+    AtomicBinaryUpdater::new()
+        .stage_and_apply(
+            target,
+            candidate,
+            manifest,
+            keyring,
+            current,
+            triple,
+            |_| Ok(()),
+        )
+        .unwrap_err()
+}
+
 #[test]
 fn valid_signed_update_replaces_target_atomically_and_returns_receipt() {
     let dir = tempfile::tempdir().unwrap();
@@ -67,8 +93,7 @@ fn valid_signed_update_replaces_target_atomically_and_returns_receipt() {
     fs::write(&target, old_bytes).unwrap();
     fs::write(&candidate, new_bytes).unwrap();
 
-    let (pair, trusted) = generate_test_key("release-key-2026");
-    let keyring = TrustedKeyring::new([trusted]).unwrap();
+    let (pair, keyring) = test_keyring("release-key-2026");
     let manifest = sign_manifest(
         "2.1.0",
         "aarch64-apple-darwin",
@@ -123,8 +148,7 @@ fn sha256_mismatch_fails_closed_leaving_target_untouched_and_staging_cleaned() {
     fs::write(&target, old_bytes).unwrap();
     fs::write(&candidate, tampered_bytes).unwrap();
 
-    let (pair, trusted) = generate_test_key("key-1");
-    let keyring = TrustedKeyring::new([trusted]).unwrap();
+    let (pair, keyring) = test_keyring("key-1");
     let manifest = sign_manifest(
         "2.1.1",
         "x86_64-unknown-linux-gnu",
@@ -133,17 +157,14 @@ fn sha256_mismatch_fails_closed_leaving_target_untouched_and_staging_cleaned() {
         &pair,
     );
 
-    let err = AtomicBinaryUpdater::new()
-        .stage_and_apply(
-            &target,
-            &candidate,
-            &manifest,
-            &keyring,
-            "2.1.0",
-            "x86_64-unknown-linux-gnu",
-            |_| Ok(()),
-        )
-        .unwrap_err();
+    let err = rejected_update(
+        &target,
+        &candidate,
+        &manifest,
+        &keyring,
+        "2.1.0",
+        "x86_64-unknown-linux-gnu",
+    );
     assert!(matches!(err, UpdaterError::Sha256Mismatch { .. }));
     assert_eq!(fs::read(&target).unwrap(), old_bytes);
 
@@ -168,8 +189,7 @@ fn size_mismatch_fails_closed_leaving_target_untouched() {
     fs::write(&target, old_bytes).unwrap();
     fs::write(&candidate, short_bytes).unwrap();
 
-    let (pair, trusted) = generate_test_key("key-1");
-    let keyring = TrustedKeyring::new([trusted]).unwrap();
+    let (pair, keyring) = test_keyring("key-1");
     let manifest = sign_manifest(
         "2.1.2",
         "aarch64-apple-darwin",
@@ -178,17 +198,14 @@ fn size_mismatch_fails_closed_leaving_target_untouched() {
         &pair,
     );
 
-    let err = AtomicBinaryUpdater::new()
-        .stage_and_apply(
-            &target,
-            &candidate,
-            &manifest,
-            &keyring,
-            "2.1.1",
-            "aarch64-apple-darwin",
-            |_| Ok(()),
-        )
-        .unwrap_err();
+    let err = rejected_update(
+        &target,
+        &candidate,
+        &manifest,
+        &keyring,
+        "2.1.1",
+        "aarch64-apple-darwin",
+    );
     assert!(matches!(err, UpdaterError::SizeMismatch { .. }));
     assert_eq!(fs::read(&target).unwrap(), old_bytes);
 }
@@ -215,17 +232,14 @@ fn invalid_signature_and_tampered_metadata_fail_closed() {
         "key-1",
         &other_pair,
     );
-    let err = AtomicBinaryUpdater::new()
-        .stage_and_apply(
-            &target,
-            &candidate,
-            &bad_sig_manifest,
-            &keyring,
-            "2.1.0",
-            "aarch64-apple-darwin",
-            |_| Ok(()),
-        )
-        .unwrap_err();
+    let err = rejected_update(
+        &target,
+        &candidate,
+        &bad_sig_manifest,
+        &keyring,
+        "2.1.0",
+        "aarch64-apple-darwin",
+    );
     assert!(matches!(err, UpdaterError::InvalidSignature));
     assert_eq!(fs::read(&target).unwrap(), old_bytes);
 
@@ -307,37 +321,30 @@ fn symlink_target_and_symlink_candidate_are_rejected() {
     symlink(&real_target, &symlink_target).unwrap();
     symlink(&real_candidate, &symlink_candidate).unwrap();
 
-    let (pair, trusted) = generate_test_key("k1");
-    let keyring = TrustedKeyring::new([trusted]).unwrap();
+    let (pair, keyring) = test_keyring("k1");
     let manifest = sign_manifest("2.4.0", "aarch64-apple-darwin", new_bytes, "k1", &pair);
 
     // Symlink target refused.
-    let err = AtomicBinaryUpdater::new()
-        .stage_and_apply(
-            &symlink_target,
-            &real_candidate,
-            &manifest,
-            &keyring,
-            "2.3.0",
-            "aarch64-apple-darwin",
-            |_| Ok(()),
-        )
-        .unwrap_err();
+    let err = rejected_update(
+        &symlink_target,
+        &real_candidate,
+        &manifest,
+        &keyring,
+        "2.3.0",
+        "aarch64-apple-darwin",
+    );
     assert!(matches!(err, UpdaterError::UnsafePath { .. }));
     assert_eq!(fs::read(&real_target).unwrap(), old_bytes);
 
     // Symlink candidate refused.
-    let err = AtomicBinaryUpdater::new()
-        .stage_and_apply(
-            &real_target,
-            &symlink_candidate,
-            &manifest,
-            &keyring,
-            "2.3.0",
-            "aarch64-apple-darwin",
-            |_| Ok(()),
-        )
-        .unwrap_err();
+    let err = rejected_update(
+        &real_target,
+        &symlink_candidate,
+        &manifest,
+        &keyring,
+        "2.3.0",
+        "aarch64-apple-darwin",
+    );
     assert!(matches!(err, UpdaterError::UnsafePath { .. }));
     assert_eq!(fs::read(&real_target).unwrap(), old_bytes);
 
@@ -357,8 +364,7 @@ fn health_check_failure_triggers_automatic_rollback() {
     fs::write(&target, old_bytes).unwrap();
     fs::write(&candidate, new_bytes).unwrap();
 
-    let (pair, trusted) = generate_test_key("k-roll");
-    let keyring = TrustedKeyring::new([trusted]).unwrap();
+    let (pair, keyring) = test_keyring("k-roll");
     let manifest = sign_manifest("2.5.0", "aarch64-apple-darwin", new_bytes, "k-roll", &pair);
 
     let err = AtomicBinaryUpdater::new()
@@ -417,8 +423,7 @@ fn dropped_uncommitted_rollback_guard_restores_original_binary() {
 
 #[test]
 fn manifest_deny_unknown_fields_and_signature_encodings() {
-    let (pair, trusted) = generate_test_key("enc-key");
-    let keyring = TrustedKeyring::new([trusted]).unwrap();
+    let (pair, keyring) = test_keyring("enc-key");
     let payload = b"binary-bytes";
 
     let mut manifest = sign_manifest("2.6.0", "aarch64-apple-darwin", payload, "enc-key", &pair);
@@ -447,22 +452,20 @@ fn downgrade_replay_and_cross_platform_manifests_are_rejected() {
     fs::write(&target, old_bytes).unwrap();
     fs::write(&candidate, new_bytes).unwrap();
 
-    let (pair, trusted) = generate_test_key("k-ver");
-    let keyring = TrustedKeyring::new([trusted]).unwrap();
-
-    // 1. Downgrade (2.5.0 -> 2.4.9) fails closed before touching target.
-    let downgrade = sign_manifest("2.4.9", "aarch64-apple-darwin", new_bytes, "k-ver", &pair);
-    let err = AtomicBinaryUpdater::new()
-        .stage_and_apply(
+    let (pair, keyring) = test_keyring("k-ver");
+    let reject = |manifest: &UpdateManifest| {
+        rejected_update(
             &target,
             &candidate,
-            &downgrade,
+            manifest,
             &keyring,
             "2.5.0",
             "aarch64-apple-darwin",
-            |_| Ok(()),
         )
-        .unwrap_err();
+    };
+    // 1. Downgrade (2.5.0 -> 2.4.9) fails closed before touching target.
+    let downgrade = sign_manifest("2.4.9", "aarch64-apple-darwin", new_bytes, "k-ver", &pair);
+    let err = reject(&downgrade);
     assert!(matches!(
         err,
         UpdaterError::DowngradeOrReplayRejected { .. }
@@ -471,17 +474,7 @@ fn downgrade_replay_and_cross_platform_manifests_are_rejected() {
 
     // 2. Same-version replay (2.5.0 -> 2.5.0) fails closed.
     let replay = sign_manifest("2.5.0", "aarch64-apple-darwin", new_bytes, "k-ver", &pair);
-    let err = AtomicBinaryUpdater::new()
-        .stage_and_apply(
-            &target,
-            &candidate,
-            &replay,
-            &keyring,
-            "2.5.0",
-            "aarch64-apple-darwin",
-            |_| Ok(()),
-        )
-        .unwrap_err();
+    let err = reject(&replay);
     assert!(matches!(
         err,
         UpdaterError::DowngradeOrReplayRejected { .. }
@@ -496,17 +489,7 @@ fn downgrade_replay_and_cross_platform_manifests_are_rejected() {
         &pair,
     );
     assert!(matches!(
-        AtomicBinaryUpdater::new()
-            .stage_and_apply(
-                &target,
-                &candidate,
-                &pre_down,
-                &keyring,
-                "2.5.0",
-                "aarch64-apple-darwin",
-                |_| Ok(()),
-            )
-            .unwrap_err(),
+        reject(&pre_down),
         UpdaterError::DowngradeOrReplayRejected { .. }
     ));
     assert!(ensure_strict_upgrade("2.5.0-rc.1", "2.5.0").is_ok());
@@ -520,17 +503,7 @@ fn downgrade_replay_and_cross_platform_manifests_are_rejected() {
         "k-ver",
         &pair,
     );
-    let err = AtomicBinaryUpdater::new()
-        .stage_and_apply(
-            &target,
-            &candidate,
-            &linux_manifest,
-            &keyring,
-            "2.5.0",
-            "aarch64-apple-darwin",
-            |_| Ok(()),
-        )
-        .unwrap_err();
+    let err = reject(&linux_manifest);
     assert!(matches!(
         err,
         UpdaterError::TargetTripleMismatch { ref expected, ref actual }
@@ -670,6 +643,34 @@ fn locked_old_binary_during_rollback_uses_unique_sibling_and_cleans_up_on_next_b
     assert!(!cleanup_stale_old_binary(&target).unwrap());
 }
 
+fn keyring_bytes(trusted: &TrustedSigningKey) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!([
+        {
+            "key_id": trusted.key_id,
+            "public_key": encode_lowercase_hex(&trusted.public_key),
+        }
+    ]))
+    .unwrap()
+}
+
+fn signed_cli_args(
+    dir: &Path,
+    manifest_path: &Path,
+    candidate: &Path,
+    target: &Path,
+) -> Vec<String> {
+    vec![
+        "--data-dir".into(),
+        dir.to_string_lossy().into_owned(),
+        "--manifest".into(),
+        manifest_path.to_string_lossy().into_owned(),
+        "--candidate".into(),
+        candidate.to_string_lossy().into_owned(),
+        "--target".into(),
+        target.to_string_lossy().into_owned(),
+    ]
+}
+
 #[test]
 fn signed_cli_update_end_to_end_verifies_ed25519_and_replaces_binary() {
     let dir = tempfile::tempdir().unwrap();
@@ -687,34 +688,17 @@ fn signed_cli_update_end_to_end_verifies_ed25519_and_replaces_binary() {
     let triple = current_target_triple();
     let manifest = sign_manifest("2.1.0", &triple, new_bytes, "cli-key-2026", &pair);
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    fs::write(
-        &keyring_path,
-        serde_json::to_vec(&serde_json::json!([
-            {
-                "key_id": trusted.key_id,
-                "public_key": encode_lowercase_hex(&trusted.public_key),
-            }
-        ]))
-        .unwrap(),
-    )
-    .unwrap();
+    fs::write(&keyring_path, keyring_bytes(&trusted)).unwrap();
     // Owner-only on every OS: a temp folder may let other accounts write (Windows ACL inheritance).
     goat2_engine_api::private_fs::restrict_file(&keyring_path).unwrap();
 
-    let args = vec![
-        "--data-dir".into(),
-        dir.path().to_string_lossy().into_owned(),
-        "--manifest".into(),
-        manifest_path.to_string_lossy().into_owned(),
-        "--candidate".into(),
-        candidate.to_string_lossy().into_owned(),
-        "--target".into(),
-        target.to_string_lossy().into_owned(),
+    let mut args = signed_cli_args(dir.path(), &manifest_path, &candidate, &target);
+    args.extend([
         "--current-version".into(),
         "2.0.0".into(),
         "--target-triple".into(),
         triple,
-    ];
+    ]);
     // R4-UPDATE-MLDSA: the manifest carries Ed25519 only, so a host set to require refuses it
     // through the real entry point and leaves the target untouched.
     let mut required = args.clone();
@@ -788,52 +772,27 @@ fn signed_cli_pins_trusted_keyring_and_validates_permissions_and_target() {
     let triple = current_target_triple();
     let manifest = sign_manifest("2.1.0", &triple, new_bytes, "pinned-2026", &pair);
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    let keyring_json = serde_json::to_vec(&serde_json::json!([
-        {
-            "key_id": trusted.key_id,
-            "public_key": encode_lowercase_hex(&trusted.public_key),
-        }
-    ]))
-    .unwrap();
+    let keyring_json = keyring_bytes(&trusted);
     fs::write(&keyring_path, &keyring_json).unwrap();
     fs::write(&arbitrary_keyring, &keyring_json).unwrap();
 
     // 1. Inline --public-key is refused by default (production policy).
-    let err = parse_signed_update_args_with_policy(
-        vec![
-            "--data-dir".into(),
-            dir.path().to_string_lossy().into_owned(),
-            "--manifest".into(),
-            manifest_path.to_string_lossy().into_owned(),
-            "--candidate".into(),
-            candidate.to_string_lossy().into_owned(),
-            "--target".into(),
-            target.to_string_lossy().into_owned(),
-            "--public-key".into(),
-            format!("pinned-2026={}", encode_lowercase_hex(&trusted.public_key)),
-        ],
-        false,
-    )
-    .unwrap_err();
+    let args = || signed_cli_args(dir.path(), &manifest_path, &candidate, &target);
+    let mut request = args();
+    request.extend([
+        "--public-key".into(),
+        format!("pinned-2026={}", encode_lowercase_hex(&trusted.public_key)),
+    ]);
+    let err = parse_signed_update_args_with_policy(request, false).unwrap_err();
     assert!(err.contains("--public-key"), "unexpected err: {err}");
 
     // 2. Arbitrary --keyring outside `<data_dir>/release-keyring.json` is refused by default.
-    let err = parse_signed_update_args_with_policy(
-        vec![
-            "--data-dir".into(),
-            dir.path().to_string_lossy().into_owned(),
-            "--manifest".into(),
-            manifest_path.to_string_lossy().into_owned(),
-            "--candidate".into(),
-            candidate.to_string_lossy().into_owned(),
-            "--target".into(),
-            target.to_string_lossy().into_owned(),
-            "--keyring".into(),
-            arbitrary_keyring.to_string_lossy().into_owned(),
-        ],
-        false,
-    )
-    .unwrap_err();
+    let mut request = args();
+    request.extend([
+        "--keyring".into(),
+        arbitrary_keyring.to_string_lossy().into_owned(),
+    ]);
+    let err = parse_signed_update_args_with_policy(request, false).unwrap_err();
     assert!(
         err.contains("pinned trusted keyring"),
         "unexpected err: {err}"
@@ -882,26 +841,16 @@ fn signed_cli_pins_trusted_keyring_and_validates_permissions_and_target() {
     }
 
     // 5. Explicit dev/test opt-in (`allow_untrusted_keys = true`) permits inline `--public-key`.
-    let dev_opts = parse_signed_update_args_with_policy(
-        vec![
-            "--data-dir".into(),
-            dir.path().to_string_lossy().into_owned(),
-            "--manifest".into(),
-            manifest_path.to_string_lossy().into_owned(),
-            "--candidate".into(),
-            candidate.to_string_lossy().into_owned(),
-            "--target".into(),
-            target.to_string_lossy().into_owned(),
-            "--public-key".into(),
-            format!("pinned-2026={}", encode_lowercase_hex(&trusted.public_key)),
-            "--current-version".into(),
-            "2.0.0".into(),
-            "--target-triple".into(),
-            triple,
-        ],
-        true,
-    )
-    .unwrap();
+    let mut request = args();
+    request.extend([
+        "--public-key".into(),
+        format!("pinned-2026={}", encode_lowercase_hex(&trusted.public_key)),
+        "--current-version".into(),
+        "2.0.0".into(),
+        "--target-triple".into(),
+        triple,
+    ]);
+    let dev_opts = parse_signed_update_args_with_policy(request, true).unwrap();
     let receipt = run_signed_cli_update_with_health_check(&dev_opts, |_| Ok(())).unwrap();
     assert_eq!(receipt.version, "2.1.0");
 }

@@ -1,5 +1,3 @@
-// Form/selection/upload DOM actions extracted from AutomationActions.ts
-// to keep every desktop automation module strictly under 600 lines.
 import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -33,6 +31,13 @@ export function mapDomActionStatus(
   if (status === "scrolled_not_in_viewport") return refusal("scrolled_not_in_viewport", "The target stays outside the visible area after scrolling, so it was not clicked.");
   if (status === null) return refusal("tab_closed", `Tab ${tabId} has no live page.`);
   return refusal("unavailable", "The page action could not be completed; try again.");
+}
+
+/** What takes the value. A number goes in with keys, which would only empty the field of one it cannot read: that is a mismatch. */
+async function classifyForValue(tabs: ActionContext["tabs"], tabId: string, backendNodeId: number, value: string, frameId: string | undefined) {
+  const kind = (await tabs.classifyEditableInput?.(tabId, backendNodeId, frameId)) ?? null;
+  const unreadable = kind === "native_input" && (await tabs.setSpecializedInputValue?.(tabId, backendNodeId, value, frameId)) === "field_mismatch";
+  return unreadable ? "field_mismatch" : kind;
 }
 
 export function createDomFormActions(
@@ -202,7 +207,7 @@ export function createDomFormActions(
       }
       // Read-only classification before reserving requestId so non-specialized controls leave requestId free for keyboard fallback.
       if (ctx.tabs.classifyEditableInput) {
-        const probe = await ctx.tabs.classifyEditableInput(ref.tabId, backendNodeId, options?.frameId).catch(() => "unavailable" as const);
+        const probe = await classifyForValue(ctx.tabs, ref.tabId, backendNodeId, value, options?.frameId).catch(() => "unavailable" as const);
         if (probe === "rich_editor" || probe === "native_textarea" || probe === "native_input") {
           return { status: "not_specialized" as const, inputKind: probe };
         }

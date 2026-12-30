@@ -1,5 +1,4 @@
-//! Gemini Live v1beta. The host owns the key and the socket. Provider tool
-//! calls are proposals only, scoped by the host and never by model arguments.
+//! Gemini Live v1beta. The host owns the socket, key and scope. Tool calls are only proposals.
 use super::{ConversationTextRole, ThreadRealtimeInitialItem};
 use std::path::Path;
 use std::time::Duration;
@@ -150,8 +149,7 @@ fn setup_with_saved_voice(
             {
                 return Err(Code::InvalidFrame);
             }
-            // If client sent an OpenAI-only realtime voice name (e.g. default "marin"),
-            // resolve to the user's saved Gemini voice or Gemini's default prebuilt voice.
+            // Map OpenAI-only voice names to the saved or default Gemini voice.
             if super::DEFAULT_REALTIME_VOICES.contains(&voice) {
                 Some(
                     saved_voice
@@ -198,9 +196,7 @@ fn setup(req: &LiveV2Start, model: &str, tools: bool, with_history: bool) -> Res
     setup_with_saved_voice(req, model, tools, with_history, None)
 }
 
-// tungstenite 0.28's client handshake traces the serialized HTTP request,
-// bypassing HeaderValue::set_sensitive. Perform only the HTTP upgrade with
-// reqwest and hand the upgraded TLS stream to tungstenite for framing.
+// Use reqwest for the upgrade. Tungstenite 0.28 traces even sensitive handshake headers.
 fn upgrade_request(client: &Client, key: HeaderValue, nonce: &str) -> Result<reqwest::Request> {
     let mut url = reqwest::Url::parse(ENDPOINT).map_err(|_| Code::StartFailed)?;
     url.set_scheme("https").map_err(|_| Code::StartFailed)?;
@@ -281,8 +277,7 @@ pub(super) async fn connect(
     .map_err(|_| Code::StartFailed)?
 }
 
-// BidiGenerateContent accepts history after setupComplete. A partial turn
-// seeds context without asking the model to speak before the user does.
+// After setupComplete, seed a partial turn so Gemini waits for the user to speak.
 fn history(model: &str, items: &[ThreadRealtimeInitialItem]) -> Value {
     let turns: Vec<_> = items
         .iter()
@@ -534,8 +529,7 @@ impl State {
             self.output_open = false;
             emit(tx, Event::Interrupted)?;
         }
-        // Input has no ordering relationship with the model's turn, even
-        // after interruption. A committed segment supersedes its preview.
+        // Input is independent of model turns. A commit supersedes its preview even after interruption.
         if let Some(input) = content.input_transcription {
             self.input_caption(input, true, tx)?;
         } else if let Some(interim) = content.interim_input_transcription {
@@ -635,14 +629,12 @@ impl State {
                 },
             )
         };
-        // Some providers of the v1beta schema send finished=false chunks.
-        // Once authoritative text starts, previews cannot overwrite it.
+        // Previews cannot overwrite authoritative chunks, even those with finished=false.
         if !committed && self.partial_input {
             return Ok(());
         }
         if !self.partial_input && input.text.trim().is_empty() {
-            // A discard seals this ID in the recorder. The next piece must
-            // get a fresh ID, even if the empty preview was only transient.
+            // Discard seals the ID even for transient empty previews. Allocate a new one.
             self.input += 1;
             return send(Op::Discard, String::new());
         }

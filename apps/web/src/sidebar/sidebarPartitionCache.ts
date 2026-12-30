@@ -11,7 +11,9 @@ import {
   type ThreadPriorityRank,
 } from "@goat2/client/runtime/state/threadListPriority";
 import { sortPinnedThreadsByOrderKey, threadLastPromptAt } from "@goat2/client/thread-sort";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import { cardSnoozed } from "../host/cardSnooze.ts";
+import type { ThreadCard } from "../host/wire.ts";
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 import {
   buildSidebarSubagentIndex,
@@ -34,7 +36,6 @@ import { foldLaunchedThreadsByFamily, ownLaunchState } from "./launchFoldFamilie
 import { compareSettledSidebarThreads, settledSidebarTimestamp, sortSettledSidebarThreads } from "./sidebarProjects.ts";
 
 export interface SidebarShellsData {
-  /** The cards map this was derived from. */
   readonly cards: Readonly<Record<string, Goat2SidebarCard>>;
   /** This machine's node id the shells were built with (cardShell localNodeId): another one builds them all again. */
   readonly localNodeId: string | null | undefined;
@@ -51,7 +52,7 @@ export interface SidebarShellsData {
    * holds no reference to that derivation or its cards map: through the shells cache (a WeakMap keyed by cards maps) a
    * reference would keep every earlier 10,000-card derivation alive (light check round 2, P1). */
   readonly delta?: { readonly previousGeneration: number; readonly changedKeys: ReadonlySet<string> };
-  readonly cardList: readonly Goat2SidebarCard[];
+  readonly cardCount: number;
   readonly shells: readonly EnvironmentThreadShell[];
   readonly subagentShells: readonly EnvironmentThreadShell[];
   readonly cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
@@ -78,11 +79,8 @@ const MAX_DELTA_SHARE = 0.25;
 const plainCard = (card: Goat2SidebarCard, relatedIds: ReadonlySet<string>) =>
   card.parent == null && card.launchedBy == null && card.organizedParentThreadId == null && card.sideChatOf == null && !relatedIds.has(card.id);
 
-/**
- * The cards another card's shell reads: every card that names one (launcher, parent, organizer, side chat main), every card
- * one of them names, whichever machine holds it, and one card of each machine (a launcher is placed by the machines the map
- * holds, threadIdentity.ts resolveLauncherOwnerNode).
- */
+/** Keep both ends of cross-machine links plus one card per machine because
+ * resolveLauncherOwnerNode uses map membership to place launchers. */
 function linkedCardsOf(cards: Readonly<Record<string, Goat2SidebarCard>>, relatedIds: ReadonlySet<string>): Record<string, Goat2SidebarCard> {
   const linked: Record<string, Goat2SidebarCard> = {};
   const machines = new Set<string>();
@@ -101,10 +99,7 @@ function linkedCardsOf(cards: Readonly<Record<string, Goat2SidebarCard>>, relate
 const MAX_PATCH_SHARE = 0.125;
 const MIN_PATCH_FOLD = 32;
 
-/**
- * A row map that shares its base with the derivations before it and holds only the rows changed since. Every patched key is
- * in the base, so the size and the order are the base's. It names no earlier derivation.
- */
+/** Patch only existing keys to preserve base size and order without retaining earlier versions of the map. */
 class PatchedRows<V> implements ReadonlyMap<string, V> {
   readonly base: ReadonlyMap<string, V>;
   readonly patch: ReadonlyMap<string, V>;
@@ -144,12 +139,8 @@ const sameLaunchLink = (a: Goat2SidebarCard["launchedBy"], b: Goat2SidebarCard["
   a === b || (a != null && b != null && a.kind === b.kind && a.threadId === b.threadId && a.environmentId === b.environmentId &&
     a.environmentLabel === b.environmentLabel && a.threadTitle === b.threadTitle && a.via === b.via && a.workKind === b.workKind && a.runId === b.runId);
 
-/**
- * A launcher or launched thread changed in place whose shell, and every other shell, still reads the same from the last
- * full build's map: no subagent or side chat, the same launch and organize links, a launcher keeps the title its
- * launched threads show, and a delegated thread keeps the active state and title its launcher lists as a background
- * task (cardShell.ts backgroundTasksOf). Streaming ticks of running launched threads are this case.
- */
+/** Other shells reuse the last full build’s links, launcher titles and active delegated task titles and states.
+ * Changes to those values, subagents or side chats require a rebuild. */
 function familyCardInPlace(card: Goat2SidebarCard, old: Goat2SidebarCard, relatedIds: ReadonlySet<string>): boolean {
   if (card.parent != null || old.parent != null || card.sideChatOf != null || old.sideChatOf != null) return false;
   if (card.organizedParentThreadId !== old.organizedParentThreadId || !sameLaunchLink(card.launchedBy, old.launchedBy)) return false;
@@ -161,12 +152,8 @@ function familyCardInPlace(card: Goat2SidebarCard, old: Goat2SidebarCard, relate
   return true;
 }
 
-/**
- * The cards changed in place since previous (same keys, the same machine, plain cards or launch family cards whose
- * links hold, familyCardInPlace): their shells are rebuilt and every other shell, key and index is kept, so a card
- * frame costs its own cards instead of all of them (mesh-30: 10,000 cards, 500 changes a second). Anything else (a card
- * added or removed, a changed link, a subagent, a shell that appears or disappears) returns null: the full rebuild.
- */
+/** At 500 updates per second, rebuild only changed shells out of 10,000 cards.
+ * Changes to membership, machine, links or shell visibility require a full rebuild. */
 function shellsDelta(
   previous: SidebarShellsData,
   cards: Readonly<Record<string, Goat2SidebarCard>>,
@@ -174,19 +161,36 @@ function shellsDelta(
 ): SidebarShellsData | null {
   const before = previous.cards;
   const changed: Goat2SidebarCard[] = [];
-  let count = 0;
-  for (const k in cards) {
-    count++;
-    const card = cards[k];
-    const old = before[k];
-    if (card === undefined || old === undefined) return null;
-    if (card === old) continue;
-    if (card.id !== old.id || card.machine?.nodeId !== old.machine?.nodeId) return null;
-    if ((!plainCard(card, previous.relatedIds) || !plainCard(old, previous.relatedIds)) && !familyCardInPlace(card, old, previous.relatedIds)) return null;
-    changed.push(card);
+  const deltaKeys = changedCardKeys(
+    before as Readonly<Record<string, ThreadCard>>,
+    cards as Readonly<Record<string, ThreadCard>>,
+  );
+  if (deltaKeys !== null) {
+    if (deltaKeys.length > Math.max(8, previous.cardCount * MAX_DELTA_SHARE)) return null;
+    for (const k of deltaKeys) {
+      const card = cards[k];
+      const old = before[k];
+      if (card === undefined || old === undefined) return null;
+      if (card === old) continue;
+      if (card.id !== old.id || card.machine?.nodeId !== old.machine?.nodeId) return null;
+      if ((!plainCard(card, previous.relatedIds) || !plainCard(old, previous.relatedIds)) && !familyCardInPlace(card, old, previous.relatedIds)) return null;
+      changed.push(card);
+    }
+  } else {
+    let count = 0;
+    for (const k in cards) {
+      count++;
+      const card = cards[k];
+      const old = before[k];
+      if (card === undefined || old === undefined) return null;
+      if (card === old) continue;
+      if (card.id !== old.id || card.machine?.nodeId !== old.machine?.nodeId) return null;
+      if ((!plainCard(card, previous.relatedIds) || !plainCard(old, previous.relatedIds)) && !familyCardInPlace(card, old, previous.relatedIds)) return null;
+      changed.push(card);
+    }
+    for (const _k in before) count--;
+    if (count !== 0 || changed.length > Math.max(8, previous.cardCount * MAX_DELTA_SHARE)) return null;
   }
-  for (const _k in before) count--;
-  if (count !== 0 || changed.length > Math.max(8, previous.cardList.length * MAX_DELTA_SHARE)) return null;
   const shells = [...previous.shells];
   const changedCards = new Map<string, Goat2SidebarCard>();
   const changedShells = new Map<string, EnvironmentThreadShell>();
@@ -206,7 +210,7 @@ function shellsDelta(
   const shellByKey = withRows(previous.shellByKey, changedShells);
   const changedKeys = new Set(changedShells.keys());
   const allShells = previous.subagentShells.length === 0 ? shells : [...shells, ...previous.subagentShells];
-  return { ...previous, cards, cardList: Object.values(cards), shells, cardByKey, shellByKey, allShells, generation: ++shellsGeneration, delta: { previousGeneration: previous.generation, changedKeys } };
+  return { ...previous, cards, shells, cardByKey, shellByKey, allShells, generation: ++shellsGeneration, delta: { previousGeneration: previous.generation, changedKeys } };
 }
 
 /** WeakMap-cached card -> v1 shell projection keyed by the cards map object reference; incremental from the last one.
@@ -261,7 +265,7 @@ export function deriveSidebarShells(
     linkedCards: linkedCardsOf(cards, relatedIds),
     relatedIds,
     indexByKey,
-    cardList,
+    cardCount: cardList.length,
     shells,
     subagentShells,
     cardByKey,
@@ -332,7 +336,6 @@ function replaceShellsInPlace(
   return rows.map((row) => shellByKey.get(keyOf(row)) ?? row);
 }
 
-/** One visible row's part of the partition signature: everything its rank, section and sort position read. */
 function signatureLine(
   thread: EnvironmentThreadShell,
   key: string,
@@ -637,14 +640,8 @@ export interface SidebarPartitionInput {
   readonly ownRank: (thread: EnvironmentThreadShell) => ThreadPriorityRank | null;
 }
 
-/**
- * Derives the sidebar's launch fold, dot states, section partitions, and sorted rows.
- * - Fast path 1 (O(1)): if cards/scope/sortOrder/releaseVersion are unchanged (e.g. activeThreadId or group toggle),
- *   returns the previous result directly with 0 folds and 0 sorts.
- * - Fast path 2 (incremental): if cards changed only non-sorting fields (e.g. streaming updatedAt/excerpt on a
- *   running thread with stable createdAt/latestUserMessageAt), skips all folds & sorts and refreshes updated shell
- *   references in-place.
- */
+/** Until the next scheduled wake, unchanged inputs reuse the partition in constant time.
+ * Streaming updates with stable signatures can refresh shell references without folding or sorting. */
 export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPartitionResult {
   const {
     previous,

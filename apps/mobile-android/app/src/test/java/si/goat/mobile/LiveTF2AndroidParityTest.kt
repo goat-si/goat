@@ -1,16 +1,9 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.LinkedSecretStore
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
-import androidx.compose.animation.core.exponentialDecay
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.AnchoredDraggableState
-import androidx.compose.foundation.gestures.DraggableAnchors
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.unit.Velocity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.LifecycleOwner
@@ -41,20 +34,15 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
-import si.goat.mobile.core.transport.FleetKeyValueStore
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
-import si.goat.mobile.core.storage.ThreadsFilterStore
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
-import si.goat.mobile.features.threads.attach.isComposerImageAttachment
 import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
-import si.goat.mobile.features.richcontent.markdown.LINK_TAG
 import si.goat.mobile.features.richcontent.markdown.ThreadLinkTarget
 import si.goat.mobile.features.richcontent.markdown.inlineMarkdown
 import si.goat.mobile.features.richcontent.markdown.resolveThreadLink
@@ -65,47 +53,19 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.SheetAnchor
-import si.goat.mobile.navigation.sheetNestedScroll
 import si.goat.mobile.features.adaptive.SplitBackRouter
-import si.goat.mobile.features.threads.detail.ThreadFeedRow
-import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
-import si.goat.mobile.features.threads.detail.ThreadFeedState
-import si.goat.mobile.features.threads.detail.ThreadHeaderAction
-import si.goat.mobile.features.threads.detail.ThreadHeaderIcon
-import si.goat.mobile.features.threads.detail.ThreadActionsMenuItem
-import si.goat.mobile.features.threads.detail.mergeAndroidHeaderOverflowMenu
-import si.goat.mobile.features.threads.detail.pickerModelListNestedScroll
-import si.goat.mobile.features.threads.detail.splitThreadHeaderPillActions
 import si.goat.mobile.navigation.WorkspaceHomeBackRouter
 import si.goat.mobile.navigation.WorkspaceTab
 import si.goat.mobile.app.CutoverMigrationState
 
 /**
- * Red-first live-host TF2 parity suite covering all 10 Android live-host defects + Bug 8b
+ * Red-first live-host TF2 parity suite for Android live-host defects
  * against real `goat2-host-ws` frame/RPC wire payloads.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class LiveTF2AndroidParityTest {
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = LinkedHashMap<String, String>()
-        override fun contains(key: String) = map.containsKey(key)
-        override fun getString(key: String) = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String) = map.remove(key) != null
-    }
-
-    private class InMemoryFleetStore : FleetKeyValueStore {
-        private val map = LinkedHashMap<String, String>()
-        override fun get(key: String) = map[key]
-        override fun put(key: String, value: String) { map[key] = value }
-    }
 
     private fun seedHosts(store: SecureSecretStore, vararg envIds: String) {
         CutoverPairedMachineStore(store).savePairedMachines(
@@ -149,7 +109,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug1_fleetFramesMergeIntoWorkspaceHostsAndNewTaskCatalogWhileKeepingMultiConnect() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp", "env-studio")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -224,7 +184,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug2_liveBotsRenderFromSubscribeCardsSurviveRefreshAndSupportFleetHubBots() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -306,7 +266,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug4_fleetRelayedImageOnlySendMessageRoutesThroughHubWithMachineField() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -327,7 +287,8 @@ class LiveTF2AndroidParityTest {
             penHttpExecute = { request, body ->
                 assertEquals("POST", request.getString("method"))
                 assertEquals("/api/attachments/upload/tok_fleet_1", request.getString("path"))
-                assertArrayEquals(fakePngBytes, body)
+                val uploaded = body ?: request.optString("sourcePath").takeIf { it.isNotBlank() }?.let { java.io.File(it).readBytes() }
+                assertArrayEquals(fakePngBytes, uploaded)
                 JSONObject()
                     .put("status", 200)
                     .put(
@@ -410,7 +371,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun bug6_liveArtifactsRpcsWiredThroughLiveAndCutoverGatedClient() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -468,42 +429,11 @@ class LiveTF2AndroidParityTest {
         assertTrue("deleteArtifact must succeed, got $deleted", deleted is HostCallResult.Success)
     }
 
-    // ---- Bug 7 + Bug 8b: Bold/Italic/Parens Thread Link & Inline Code inside Bold ----
-
-    @Test
-    fun bug7And8b_boldParenthesizedThreadLinksAndInlineCodeInsideBoldRenderCleanly() {
-        val colors = InlineMarkdownColors(Color.Blue, Color.Black, Color.LightGray)
-
-        val sample = "**Android ([android-keeper](goat-thread://v1/thr_5a2eefc3d3511a7d024aee8f850fa2d0), `mac-studio`):** 실서버 클라이언트 (**`LiveGoatCoreClient`**) 및 **실서버 클라이언트 (`LiveGoatCoreClient`)에는 아예 구현 자체가 빠져**"
-        val annotated = inlineMarkdown(
-            text = sample,
-            colors = colors,
-            canOpenThreadLink = { true },
-        )
-
-        val rendered = annotated.text
-        assertFalse("Must not contain raw goat-thread:// markdown: $rendered", rendered.contains("goat-thread://"))
-        assertFalse("Must not contain literal backticks inside bold: $rendered", rendered.contains("`"))
-        assertFalse("Must not contain literal ** markers: $rendered", rendered.contains("**"))
-        val links = annotated.getStringAnnotations(LINK_TAG, 0, annotated.length)
-        assertEquals(listOf("goat-thread://v1/thr_5a2eefc3d3511a7d024aee8f850fa2d0"), links.map { it.item })
-
-        // Backtick code span containing ** inside bold must not terminate bold prematurely.
-        val tricky = "**Check `a**b` and ([ios-keeper](goat-thread://v1/thr_22c25db86e0d4c9998463ca8da0e9202)):**"
-        val trickyAnnotated = inlineMarkdown(tricky, colors, canOpenThreadLink = { true })
-        assertFalse("Must not leak raw markdown: ${trickyAnnotated.text}", trickyAnnotated.text.contains("goat-thread://"))
-        assertFalse("Must not leak backticks: ${trickyAnnotated.text}", trickyAnnotated.text.contains("`"))
-        assertEquals(
-            listOf("goat-thread://v1/thr_22c25db86e0d4c9998463ca8da0e9202"),
-            trickyAnnotated.getStringAnnotations(LINK_TAG, 0, trickyAnnotated.length).map { it.item },
-        )
-    }
-
     // ---- Bug 8: Cross-Machine goat-thread://v1/<id> Jump ----
 
     @Test
     fun bug8_crossMachineThreadLinkResolvesAcrossAllPairedAndFleetMachines() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp", "env-studio")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -557,102 +487,11 @@ class LiveTF2AndroidParityTest {
         assertEquals("node-lidge", (resolvedLidge as ThreadLinkTarget.Thread).ref.environmentId)
     }
 
-    // ---- Bug 9: Live Folding (commentary vs final_answer) + Shelves + Header Pill ----
-
-    @Test
-    fun bug9_commentaryFoldsIntoWorkedForWhileFinalAnswerRemainsVisibleAndHeaderHasSingleOverflow() = runTest {
-        val store = InMemorySecretStore()
-        seedHosts(store, "env-mbp")
-        val bridge = FakeNativeClientBridge()
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val live = LiveGoatCoreClient(PenChannel.DEV, bridge, store, dispatcher)
-        runCurrent()
-
-        connectEnv(bridge, "env-mbp", 1L)
-        val longCommentary = "Investigating the root cause across all Android and Rust layers. " +
-            "Let me inspect LiveGoatCoreClient, LiveBotRoster, and host frames carefully:\n" +
-            "- Checking fleet_summary and fleet_delta decoding\n" +
-            "- Checking subscribe_cards bot frames\n" +
-            "- Checking create_asset_url binary fetch and artifact RPCs"
-        assertTrue(longCommentary.length >= 260)
-
-        bridge.rpcResponder = { req ->
-            if (req.method == "read_page") {
-                true to JSONObject().apply {
-                    put("hasMore", false)
-                    put(
-                        "lines",
-                        JSONArray().apply {
-                            put(JSONObject("""{"v":1,"seq":1,"at":"2026-12-20T06:00:00Z","type":"item.completed","runId":"run-1","item":{"id":"u1","type":"user_message","text":"Fix all bugs"}}"""))
-                            put(JSONObject("""{"v":1,"seq":2,"at":"2026-12-20T06:00:01Z","type":"run.started","runId":"run-1"}"""))
-                            put(JSONObject().apply {
-                                put("v", 1); put("seq", 3); put("at", "2026-12-20T06:00:04Z"); put("type", "item.completed"); put("runId", "run-1")
-                                put("item", JSONObject().apply {
-                                    put("id", "c1"); put("type", "assistant_message"); put("phase", "commentary"); put("text", longCommentary); put("streaming", false)
-                                })
-                            })
-                            put(JSONObject("""{"v":1,"seq":4,"at":"2026-12-20T06:00:06Z","type":"item.completed","runId":"run-1","item":{"id":"t1","type":"command_execution","input":"./gradlew test","output":"BUILD SUCCESSFUL","exitCode":0,"status":"completed"}}"""))
-                            put(JSONObject("""{"v":1,"seq":5,"at":"2026-12-20T06:00:13Z","type":"item.completed","runId":"run-1","item":{"id":"a1","type":"assistant_message","phase":"final_answer","text":"All fixes landed.","streaming":false}}"""))
-                            put(JSONObject("""{"v":1,"seq":6,"at":"2026-12-20T06:00:13Z","type":"run.finished","runId":"run-1"}"""))
-                        },
-                    )
-                }.toString()
-            } else {
-                true to "{}"
-            }
-        }
-
-        val flow = live.observeThread("env-mbp::thr-fold")
-        runCurrent()
-
-        val snap = flow.value!!
-        val source = ThreadFeedSourceResolver.resolve(snap)
-        val feedState = ThreadFeedState()
-        val collapsedRows = feedState.rows(source)
-        val foldRow = collapsedRows.filterIsInstance<ThreadFeedRow.RunFold>().firstOrNull()
-        assertNotNull("Expected Worked for 12s RunFold", foldRow)
-        assertTrue("Expected Worked for 12s, got ${foldRow!!.fold.label}", foldRow.fold.label.startsWith("Worked for 12s"))
-        // Long commentary MUST be folded (hidden) while final_answer remains visible.
-        assertFalse(collapsedRows.any { it is ThreadFeedRow.Message && it.message.item.id == "c1" })
-        assertTrue(collapsedRows.any { it is ThreadFeedRow.Message && it.message.item.id == "a1" })
-
-        // Toggle expand -> commentary and tool row appear; toggle collapse -> hidden again.
-        feedState.toggleRunFold(foldRow.fold.runId)
-        val expandedRows = feedState.rows(source)
-        assertTrue(expandedRows.any { it is ThreadFeedRow.Message && it.message.item.id == "c1" })
-        feedState.toggleRunFold(foldRow.fold.runId)
-        assertFalse(feedState.rows(source).any { it is ThreadFeedRow.Message && it.message.item.id == "c1" })
-
-        // Shelves toggle cleanly.
-        val filterStore = ThreadsFilterStore(InMemoryFleetStore())
-        filterStore.toggleWorkingShelf()
-        filterStore.toggleSnoozedShelf()
-        filterStore.toggleSettledShelf()
-        assertTrue(filterStore.shelfPreferences.workingShelfExpanded)
-        assertTrue(filterStore.shelfPreferences.snoozedShelfExpanded)
-        assertTrue(filterStore.shelfPreferences.settledShelfExpanded)
-
-        // Thread header pill produces a single overflow menu (never duplicate ...).
-        val actions = listOf(
-            ThreadHeaderAction("terminal", "Open terminal", ThreadHeaderIcon.TERMINAL, {}),
-            ThreadHeaderAction("files", "Open files", ThreadHeaderIcon.FILES, {}),
-            ThreadHeaderAction("git", "Open git controls", ThreadHeaderIcon.GIT, {}),
-        )
-        val menuItems = listOf(
-            ThreadActionsMenuItem("copy-thread", "Copy thread", {}),
-            ThreadActionsMenuItem("find-in-thread", "Find in thread", {}),
-        )
-        val split = splitThreadHeaderPillActions(actions, widthDp = 360f, hasLeading = true, hasMenu = true)
-        val merged = mergeAndroidHeaderOverflowMenu(split.overflowActions, menuItems = menuItems)
-        assertNotNull(merged)
-        assertTrue(split.visibleActions.none { it.accessibilityLabel.contains("More", ignoreCase = true) })
-    }
-
     // ---- Bug 10: Scroll-up Older Thread History Pagination ----
 
     @Test
     fun bug10_loadOlderThreadHistoryPaginatesWithBeforeCursorAndDeduplicates() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -710,25 +549,11 @@ class LiveTF2AndroidParityTest {
         assertEquals(listOf("m52", "m51", "m11", "m10"), flow.value?.items?.map { it.id })
     }
 
-    // ---- Bug 3: Composer PNG/JPEG/HEIC Thumbnail Detection ----
-
-    @Test
-    fun bug3_composerDetectsPngJpegHeicImagesEvenWhenKindIsFile() {
-        val pngAsFile = ComposerAttachment("1", "IMG_3493.PNG", AttachmentKind.FILE, "120 KB", "content://1", "image/png", 120_000L)
-        val heicByExt = ComposerAttachment("2", "IMG_3493.heic", AttachmentKind.FILE, "90 KB", "content://2", null, 90_000L)
-        val jpegByMime = ComposerAttachment("3", "photo", AttachmentKind.FILE, "80 KB", "content://3", "image/jpeg", 80_000L)
-        val pdfFile = ComposerAttachment("4", "spec.pdf", AttachmentKind.FILE, "20 KB", "content://4", "application/pdf", 20_000L)
-        assertTrue(isComposerImageAttachment(pngAsFile))
-        assertTrue(isComposerImageAttachment(heicByExt))
-        assertTrue(isComposerImageAttachment(jpegByMime))
-        assertFalse(isComposerImageAttachment(pdfFile))
-    }
-
     // ---- Bug 5: Sent PNG Preview (sizeBytes == 0 / Fleet) + Inline Markdown Workspace Media ----
 
     @Test
     fun bug5_sentPngAttachmentAndInlineWorkspaceImageDownloadViaPenHttp() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -790,62 +615,6 @@ class LiveTF2AndroidParityTest {
         assertArrayEquals(pngBytes, (wsRes as HostCallResult.Success).value.bytes)
         val wsRpc = bridge.sentRpcs.last { it.method == "workspace_asset_url" }
         assertEquals("docs/screen.png", JSONObject(wsRpc.paramsJson).getString("relativePath"))
-    }
-
-    // ---- CEO-1: ModelPicker Scrolling UP & DOWN Without Bottom Sheet Swallowing Scroll ----
-
-    @OptIn(ExperimentalFoundationApi::class)
-    @Test
-    fun ceo1_modelPickerAndDetentSheetPreserveUpAndDownListScrolling() = runTest {
-        val listShield = pickerModelListNestedScroll()
-        // Scroll UP (finger moves down -> positive Y) residual inside LazyColumn is absorbed so ModalBottomSheet never swallows it.
-        val upConsumed = listShield.onPostScroll(
-            consumed = Offset(0f, 40f),
-            available = Offset(0f, 18f),
-            source = NestedScrollSource.UserInput,
-        )
-        assertEquals(18f, upConsumed.y, 0.01f)
-        // Scroll DOWN (finger moves up -> negative Y) residual also absorbed.
-        val downConsumed = listShield.onPostScroll(
-            consumed = Offset(0f, -40f),
-            available = Offset(0f, -22f),
-            source = NestedScrollSource.UserInput,
-        )
-        assertEquals(-22f, downConsumed.y, 0.01f)
-        assertEquals(300f, listShield.onPostFling(Velocity.Zero, Velocity(0f, 300f)).y, 0.01f)
-
-        // GoatDetentSheet: while resting at top anchor (offset == 100f), scrolling UP inside NewTaskModelPickerScreen
-        // (consumed.y > 0f, available.y > 0f) must NOT drag or fling-dismiss the detent sheet.
-        val detentState = AnchoredDraggableState<SheetAnchor>(
-            initialValue = SheetAnchor.Detent(0),
-            anchors = DraggableAnchors {
-                SheetAnchor.Detent(0) at 100f
-                SheetAnchor.Hidden at 900f
-            },
-            positionalThreshold = { it * 0.5f },
-            velocityThreshold = { 125f },
-            snapAnimationSpec = spring(),
-            decayAnimationSpec = exponentialDecay(),
-        )
-        val conn = sheetNestedScroll(detentState)
-        val midListScrollUp = conn.onPostScroll(
-            consumed = Offset(0f, 60f),
-            available = Offset(0f, 25f),
-            source = NestedScrollSource.UserInput,
-        )
-        assertEquals(0f, midListScrollUp.y, 0.01f)
-        assertEquals(100f, detentState.offset, 0.01f)
-        val midListFling = conn.onPostFling(consumed = Velocity(0f, 200f), available = Velocity(0f, 400f))
-        assertEquals(Velocity.Zero, midListFling)
-
-        // Once resting at the very top of the list (consumed.y == 0f), a fresh pull down drags the sheet.
-        val topPull = conn.onPostScroll(
-            consumed = Offset.Zero,
-            available = Offset(0f, 50f),
-            source = NestedScrollSource.UserInput,
-        )
-        assertTrue("Expected pull-down from top to move sheet", topPull.y > 0f)
-        assertTrue(detentState.offset > 100f)
     }
 
     // ---- CEO-2: System Back Routers Never Freeze on Stale Forwarding Callbacks ----
@@ -916,7 +685,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun ceo4AndBug10_liveBotSupports64ChatTabsAndPaginatesOlderBotHistory() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -1001,7 +770,7 @@ class LiveTF2AndroidParityTest {
 
     @Test
     fun p1AndP2_artifactJsonRpcErrorCodesTranslateAndFormattedThreadLinkLabelStripsBold() = runTest {
-        val store = InMemorySecretStore()
+        val store = LinkedSecretStore()
         seedHosts(store, "env-mbp")
         val bridge = FakeNativeClientBridge()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)

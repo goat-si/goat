@@ -227,7 +227,10 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         private(set) var actions: [String] = []
         var outcome: Result<BotStallActionOutcome, GoatCoreError> = .success(.applied)
 
-        init() { (stream, updates) = AsyncStream.makeStream() }
+        init(stream scripted: AsyncStream<BotWorkLiveState>? = nil) {
+            let made = AsyncStream<BotWorkLiveState>.makeStream()
+            (stream, updates) = (scripted ?? made.stream, made.continuation)
+        }
         func set(signals: GoatBotChatSignals) { self.signals = signals }
         func set(outcome: Result<BotStallActionOutcome, GoatCoreError>) { self.outcome = outcome }
 
@@ -310,13 +313,39 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         XCTAssertEqual(actions, ["stop thr-w1 run-w1 \(Self.stalledSince)", "wait thr-w1 run-w1 \(Self.stalledSince)"])
     }
 
-    func testStallDockCopyIsEnglishAndKorean() {
-        let en = Locale(identifier: "en"), ko = Locale(identifier: "ko")
-        XCTAssertEqual([BotStallDockCopy.stop(locale: en), BotStallDockCopy.wait(locale: en)], ["Stop", "Keep waiting"])
-        XCTAssertEqual([BotStallDockCopy.stop(locale: ko), BotStallDockCopy.wait(locale: ko)], ["중지", "계속 기다리기"])
-        let stall = BotWorkStallNotice(threadID: "t", runID: "r", lastActivityAt: Self.stalledSince, title: "Docs")
-        XCTAssertTrue(BotStallDockCopy.line(stall, locale: en).hasPrefix("“Docs”: no progress since "))
-        XCTAssertTrue(BotStallDockCopy.line(stall, locale: ko).hasSuffix(" 이후 진행 없음"))
+    /// Each step runs when the controller asks for the next state, so the state before it is already applied.
+    func testNoticesAndHandledStallsLeaveWithTheLedgerAndSurviveADisconnect() async throws {
+        let stalled = [Self.workRow()].compactMap(BotWorkRowRecord.init(wire:))
+        var steps: [@MainActor () async -> BotWorkLiveState] = []
+        let work = ScriptedWork(stream: AsyncStream { @MainActor in steps.isEmpty ? nil : await steps.removeFirst()() })
+        await work.set(signals: GoatBotChatSignals.parse(pageJSON: Self.json(["lines": [
+            Self.stallLine(runID: "run-old", at: "2026-12-21T00:00:00.000Z"), Self.stallLine(seq: 2, threadID: "thr-gone"), Self.stallLine(seq: 3),
+        ]])))
+        let controller = BotWorkController(client: work, environmentID: Self.hubEnvID, botID: "goat")
+        let disconnected = BotWorkLiveState(rows: nil, stallAlerts: true)
+        steps = [
+            { BotWorkLiveState(rows: stalled, stallAlerts: true) },
+            {
+                await controller.loadNotices(botID: "goat", chatID: Self.botThreadID)
+                XCTAssertEqual(controller.notices.map(\.runID), ["run-w1"], "one notice for each thread the ledger lists")
+                for stall in controller.currentStalls { await controller.keepWaiting(on: stall) }
+                XCTAssertEqual(controller.handledStallIDs.count, 1)
+                return disconnected
+            },
+            {
+                XCTAssertTrue(controller.rows.isEmpty)
+                return BotWorkLiveState(rows: stalled, stallAlerts: true)
+            },
+            {
+                XCTAssertTrue(controller.stallsMissingNotice.isEmpty)
+                XCTAssertTrue(controller.currentStalls.isEmpty, "a reconnect does not bring back a handled card")
+                return disconnected
+            },
+            { BotWorkLiveState(rows: [], stallAlerts: true) },
+        ]
+        await controller.follow()
+        XCTAssertTrue(controller.notices.isEmpty)
+        XCTAssertTrue(controller.handledStallIDs.isEmpty)
     }
 
     // MARK: - I-24: pasted images

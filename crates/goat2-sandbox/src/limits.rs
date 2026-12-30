@@ -271,9 +271,8 @@ pub fn read_policy_bytes_from_fd(fd: i32) -> Result<Vec<u8>, SandboxError> {
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
     let file = File::from(owned);
 
-    // Read at explicit offsets from 0 where the descriptor allows it: another process holding the
-    // same open file (goat2-host passes a read-only copy by number) cannot move this read's offset.
-    // A pipe or socket cannot seek (ESPIPE) and is read from where it is.
+    // Read at offsets from zero so another holder cannot move the read position. Read pipes and
+    // sockets sequentially on ESPIPE.
     let mut buf = vec![0u8; MAX_POLICY_BYTES + 1];
     let mut len = 0;
     let mut positioned = true;
@@ -321,9 +320,8 @@ pub fn read_policy_bytes_from_fd(fd: i32) -> Result<Vec<u8>, SandboxError> {
     Ok(buf)
 }
 
-/// The policy in a descriptor that can only be mapped (a macOS POSIX shared-memory object): its
-/// size is rounded up to a page with zero bytes, which JSON text never contains, so they are cut.
-/// An object larger than [MAX_POLICY_BYTES] rounded up to a page is refused whatever it holds.
+/// Strip zero padding from mapped macOS shared memory since JSON contains no raw NULs. Reject
+/// objects larger than [MAX_POLICY_BYTES] rounded up to a page.
 #[cfg(unix)]
 fn read_mapped_policy(file: &File) -> Result<Vec<u8>, SandboxError> {
     use std::os::fd::AsRawFd;

@@ -1,8 +1,6 @@
 import type { UsageLimitRecovery } from "@goat2/client";
 import { localizeHostError } from "../i18n/hostErrors";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
-// GOAT 2 desktop adapter mounting GOAT 1's verbatim ComposerBannerStack, ThreadActivityBanners,
-// and ComposerTasksBadge/Content/Drawer above the unified two-row composer.
 import { useState, type ReactNode } from "react";
 import { RunId, ThreadId, type OrchestrationV2ProviderGoal } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
@@ -91,7 +89,6 @@ export interface ThreadComposerBannerStackProps {
   readonly usageLimit?: UsageLimitRecovery | null;
   readonly onRetryUsageLimit?: (runId: string | null) => Promise<string | null>;
   readonly onDismissUsageLimit?: (requestId: string | null) => Promise<string | null>;
-  /** Opens the composer's model picker. */
   readonly onChangeModel?: () => void;
   readonly attachedAbove?: ReactNode;
   /** Suppresses the background-work banner when an adjacent right sidebar already displays active workers. */
@@ -194,11 +191,8 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     });
   }
 
-  // The run waits on its model (P0 "A turn waits forever when the model never answers"): the
-  // cause, attempt and next try; Stop stays on the composer. Retry and Change model once the
-  // host gave up.
-  // Hidden when this view already shows the thread working after the host's "since" (a running
-  // tool item, a newer line): the host ends silence with any event.
+  // Hide a stale wait notice when a tool is running or a newer event has arrived.
+  // Keep Stop on the composer and offer recovery here once the host gives up.
   const wait = props.fenced
     ? null
     : presentProviderWait(props.card.providerWait, undefined, {
@@ -404,7 +398,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     <>
       {codexHooks.modal}
       <ComposerBannerStack
-        key={props.threadId}
+        key={`banner-stack-${props.threadId}`}
         className="relative z-0"
         items={stackEntries}
         attachedAbove={props.attachedAbove}

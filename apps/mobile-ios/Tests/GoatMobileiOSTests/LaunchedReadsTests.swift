@@ -148,7 +148,7 @@ final class LaunchedReadsTests: XCTestCase {
             XCTAssertNotNil(viewModel.alert)
         }
         XCTAssertTrue(calls.named("mark_group_read").isEmpty && calls.named("mark_read").isEmpty)
-        XCTAssertTrue(isUnread(host, "c"))
+        XCTAssertFalse(isUnread(host, "c"), "it is on this phone, so its read waits for the computer")
     }
 
     func testSavedCountsCanNotBeRead() async throws {

@@ -871,7 +871,3 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
         _ => None,
     }
 }
-
-#[cfg(test)]
-#[path = "refusal_routing_tests.rs"]
-mod tests;

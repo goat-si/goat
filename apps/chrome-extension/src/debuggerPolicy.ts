@@ -8,6 +8,7 @@ import {
   type HumanYieldFrame,
   type TabRemovedFrame,
 } from "./protocol.ts";
+import type { SensitivePageKind } from "./sensitiveSurface.ts";
 
 export const CDP_PROTOCOL_VERSION = "1.3";
 export const IDLE_DETACH_MS = 30_000;
@@ -89,6 +90,10 @@ export interface OrphanCandidate {
 
 export interface PendingDialogMeta {
   readonly dialogSeq: number;
+  /** The frame session that asks, absent for the page itself. */
+  readonly sessionId?: string;
+  /** The kind of a payment or sign-in page that asks, by its whole address. */
+  readonly pageKind: SensitivePageKind | null;
   readonly type: string;
   readonly message: string;
   readonly origin?: string;
@@ -101,9 +106,23 @@ export interface AttachedTabRuntime {
   readonly isolatedWorlds: Map<string, number>;
   readonly pendingDialogs: PendingDialogMeta[];
   idleTimer: ReturnType<typeof setTimeout> | null;
-  pinned: boolean;
   mainFrameId: string | null;
   hostEnabledNetwork: boolean;
+  /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
+  wentThroughHistoryAt: number | null;
+}
+
+export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
+  return {
+    tabId,
+    childSessions: new Map(),
+    isolatedWorlds: new Map(),
+    pendingDialogs: [],
+    idleTimer: null,
+    mainFrameId: null,
+    hostEnabledNetwork: false,
+    wentThroughHistoryAt: null,
+  };
 }
 
 // Debugger.* can pause the page and rewrite its scripts; the host never uses it.

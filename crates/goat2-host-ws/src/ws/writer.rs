@@ -49,31 +49,30 @@ where
         return Written::Dropped;
     }
     let is_preview = matches!(out.body, Body::PreviewFrame { .. });
-    let (text, write_cancel, write_commit) = match out.body {
+    let (text, expires, write_commit) = match out.body {
         // A relay request whose gate refuses is dropped unsent (its cell already ended it).
         Body::Relay {
             mut frame, gate, ..
         } => {
             let admitted = gate.admit(&mut frame).and_then(|deadline| {
                 let text = serde_json::to_string(&frame).ok()?;
-                Some((text, WriteCancel::Relay(deadline)))
+                Some((text, deadline))
             });
             match admitted {
-                Some((text, cancel)) => (text, Some(cancel), None),
+                Some((text, deadline)) => (text, Some(deadline), None),
                 None => return Written::Dropped,
             }
         }
         // A live preview frame slot pops its single newest event right before writing,
-        // dropping any JPEG whose control-state generation changed since admission and
-        // cancelling an in-flight backpressured JPEG write if the gate closes mid-send.
+        // dropping any JPEG whose control-state generation changed since admission.
         Body::PreviewFrame { slot } => match slot.take_admitted() {
-            Some(admitted) => admitted,
+            Some((text, commit)) => (text, None, commit),
             None => return Written::Dropped,
         },
         body => (Outgoing { body, live: None }.into_text(), None, None),
     };
     let mode = transport.client_ws_zstd();
-    let (bytes, sent) = if !is_preview && write_cancel.is_none() && mode.is_enabled() {
+    let (bytes, sent) = if !is_preview && expires.is_none() && mode.is_enabled() {
         let message = match super::client_compression::encode_outbound_off_runtime(text, mode).await
         {
             Some((_, Some(packed))) => Message::Binary(packed.into()),
@@ -82,10 +81,18 @@ where
         };
         (wire_len(&message), sink.send(message).await.map_err(|_| ()))
     } else {
-        (
-            text.len(),
-            write_frame_with_cancel(sink, text, write_cancel).await,
-        )
+        let bytes = text.len();
+        let write = sink.send(Message::Text(text.into()));
+        let sent = match expires {
+            // Expiry wins every poll (biased): a write that becomes ready after the
+            // deadline is abandoned with the connection, never completed late.
+            Some(deadline) => tokio::select! { biased;
+                () = tokio::time::sleep_until(deadline) => Err(()),
+                sent = write => sent.map_err(|_| ()),
+            },
+            None => write.await.map_err(|_| ()),
+        };
+        (bytes, sent)
     };
     if sent.is_err() {
         return Written::Closed;

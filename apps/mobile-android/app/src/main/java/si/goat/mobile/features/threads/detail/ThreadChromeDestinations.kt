@@ -31,6 +31,7 @@ data class ThreadChromeDestinations(
     val newSideChat: (() -> Unit)? = null,
     val backToMainThread: (() -> Unit)? = null,
     val archiveSideChat: (() -> Unit)? = null,
+    val deleteSideChat: (() -> Unit)? = null,
     val openComputerUseHistory: (() -> Unit)? = null,
     val followThread: (() -> Unit)? = null,
     val stopFollowing: (() -> Unit)? = null,

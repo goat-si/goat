@@ -1,14 +1,6 @@
-//! The tunnel's paths through the room, in Go's order: `acceptTunnel`, `onTunnelFrame`, `openTunnelStream`,
-//! `rejectTunnelStreamReserved`, `closeTunnelStream`, `closeTunnel` and `closeTunnelWithUplinkCode` (`tunnel.go`), and
-//! the tunnel branches of `relayserver.go`: `toClient` toward a stream (`:1886-1906`), `fail` and `closeSock`
-//! (`:2048-2067`), `dropUplink` (`:2041-2043`), `peerGone` (`:2118-2124`) and `Close`'s going-away mark
-//! (`:1242-1249`).
-//!
-//! Go runs all of them under the room's lock, over sockets, queues, budgets and tallies that P3-A and P3-C own. Here
-//! each one is a function over a [`TunnelRoom`], which the room core implements under its lock: every trait method is
-//! one step Go takes on room state, named with the Go code it stands for. The functions take no borrow across those
-//! calls, so a step may come back into the tunnel (an evicted pending stream of the same tunnel, a deadline) as Go's
-//! code does through its pointers.
+//! [`TunnelRoom`] runs under the room lock. Release borrows between steps because eviction and deadlines can
+//! reenter the same tunnel. See `tunnel.go` and
+//! `relayserver.go:1886-1906,2048-2067,2041-2043,2118-2124,1242-1249` for forwarding and teardown order.
 
 use std::time::Instant;
 
@@ -56,9 +48,7 @@ pub enum Offered {
     Queued { reached_cap: bool },
 }
 
-/// The room as the tunnel paths see it, under the room's lock. `Id` names a tunnel socket in the room and `Session`
-/// is the room's handle to a stream's session (Go's `*sock` for each); the room keeps both alive while the tunnel or
-/// the stream is referenced, closed or not, as Go's pointers do.
+/// Keep socket IDs and session handles valid while referenced, even after closure. All calls hold the room lock.
 pub trait TunnelRoom {
     type Id: Copy;
     type Session: Clone;
@@ -86,9 +76,7 @@ pub trait TunnelRoom {
     fn unreserve_tunnel_close(&mut self, t: Self::Id);
     /// `t.out.pushReserved(f, sessionFrameCost)` and `t.sent += len(f)`: queue a CLOSE frame from its reservation.
     fn push_tunnel_close(&mut self, t: Self::Id, frame: Vec<u8>);
-    /// `t.out.offerTunnelFrameWith(clientSID, st.sid, payload, chargeForwarded)` and, when queued, `t.sent +=` the
-    /// frame's wire length. The frame is built with [`frame::write_data_frame`]; the queue accounts it, and the
-    /// writer counts it to the session's tally ([`frame::delivered_from_node`]), by the stream's room SID.
+    /// Queue with client SID but account and tally by room SID. Advance `t.sent` by wire length only on success.
     fn offer_tunnel_data(
         &mut self,
         t: Self::Id,
@@ -102,7 +90,7 @@ pub trait TunnelRoom {
     /// `t.out.close(code)`: close the tunnel socket's queue, and so the socket, with a code.
     fn close_tunnel_queue(&mut self, t: Self::Id, code: u16);
 
-    /// `checkClientAccount(t)` (P3-C's tenant check): on a mismatch it closes the socket 4404 and answers false.
+    /// Close with 4404 and return false on tenant mismatch.
     fn check_client_account(&mut self, t: Self::Id) -> bool;
     /// `rm.tunnels[t] = struct{}{}`: the room closes it when its uplink drops ([`uplink_dropped`]).
     fn register_tunnel(&mut self, t: Self::Id);
@@ -112,28 +100,22 @@ pub trait TunnelRoom {
 
     /// `rm.admit(control)`: whether the account may open a session, else the close code.
     fn admit(&mut self, control: bool) -> Result<(), u16>;
-    /// The uplink's admission charge (`tunnel.go:169`, as `acceptClient`): false when `up.sent - up.acked +
-    /// up.closeWire + sessionFrameWire` passes `SocketWindow + RelayHeadroom` or `up.out.reserve(2*sessionFrameCost)`
-    /// fails; true leaves the OPEN and CLOSE reserved on the uplink's queue.
+    /// Reserve OPEN and CLOSE only if both fit the queue and outstanding bytes plus reservations fit
+    /// `SocketWindow + RelayHeadroom` (`tunnel.go:169`).
     fn reserve_uplink_session(&mut self) -> bool;
     /// `up.out.unreserve(2 * sessionFrameCost)`.
     fn unreserve_uplink_session(&mut self);
     /// `makePendingRoomFor(t.ip, t)`: end pending sessions 4429 past the per-node pending cap (a stream of a tunnel
     /// through [`end_stream`]) and answer how many of them were streams of `t`.
     fn make_pending_room_for(&mut self, t: Self::Id) -> usize;
-    /// The rest of `openTunnelStream` (`tunnel.go:182-210`) for an admitted stream: `nextSid`; the session as a
-    /// pending client of the room (role client, the tunnel's source, queue, budget and control flag, admitted now,
-    /// holding the uplink's reservation, `up.closeWire += closeFrameWire`); `trafficStart`; `trackTunnelStream` (its
-    /// tally tracked on the tunnel's queue and on the uplink's, by room SID, when there is a traffic log); its order;
-    /// `addPending`; its pending deadline; and the OPEN frame with its room SID pushed on the uplink from the
-    /// reservation (`up.sent += 5`). The tunnel inserts the stream and counts its CLOSE reservation itself.
+    /// Create a pending client sharing tunnel source, queue, budget and control flag (`tunnel.go:182-210`).
+    /// Track both queues by room SID, arm the deadline and send OPEN from the uplink reservation. The tunnel
+    /// inserts the stream and accounts for its own CLOSE.
     fn start_stream(&mut self, t: Self::Id, client_sid: u32) -> Stream<Self::Session>;
 
     /// `onClientData(st, payload)`: a DATA frame of an open stream, as a client's binary message.
     fn stream_data(&mut self, session: &Self::Session, payload: &[u8]);
-    /// `if st.endedBy == "" { st.endedBy, st.endCode = by, code }`: record who ended the session unless somebody
-    /// already has. The tunnel calls it only for a stream it holds open, and once more from [`close_stream`] right
-    /// after [`TunnelRoom::retire_stream`] (Go's default at `tunnel.go:250-252`), so it must not look at `closed`.
+    /// Record only the first end reason, even after [`TunnelRoom::retire_stream`] (`tunnel.go:250-252`).
     fn note_stream_end(&mut self, session: &Self::Session, by: EndedBy, code: u16);
     /// The session part of `closeTunnelStream`: `st.closed = true`, stop the pending deadline, `removeClient`,
     /// `st.endedAt = now`.
@@ -306,9 +288,8 @@ pub fn close_stream<R: TunnelRoom>(
     }
 }
 
-/// `closeAs` for a stream: record who ended it (if nobody has), then [`close_stream`] telling the tunnel client. The
-/// room uses it when the node closes a stream (`EndedBy::Node`, then it gives the uplink's reservation back) and when
-/// a stream's data finds no uplink (`EndedBy::Uplink`, 4404).
+/// Preserve the first end reason and notify the client. Node closure releases the uplink reservation. Missing
+/// uplink ends DATA with 4404.
 pub fn close_stream_as<R: TunnelRoom>(
     rm: &mut R,
     t: R::Id,
@@ -338,9 +319,8 @@ pub fn close<R: TunnelRoom>(rm: &mut R, t: R::Id, code: u16, by: EndedBy, notify
     close_with_uplink_code(rm, t, code, code, by, notify_uplink);
 }
 
-/// `closeTunnelWithUplinkCode`: close the tunnel socket with `close_code`, end each open stream with it (recording
-/// `by` where nobody ended it yet) without telling the client, and, when `notify_uplink` and the node is online, send
-/// the uplink a CLOSE with `uplink_code` for each.
+/// Close the tunnel and all streams without per-stream client notices. Preserve prior end reasons and optionally
+/// send `uplink_code` per stream to an online node.
 pub fn close_with_uplink_code<R: TunnelRoom>(
     rm: &mut R,
     t: R::Id,
@@ -369,10 +349,8 @@ pub fn close_with_uplink_code<R: TunnelRoom>(
     rm.close_tunnel_queue(t, close_code);
 }
 
-/// The tunnel branch of `toClient`: forward a node's DATA to an open stream as a DATA frame with the client's SID.
-/// The room has already promoted a pending stream and charged the frame quota. A tunnel whose client is not reading
-/// (its unacknowledged bytes plus this frame pass `SocketWindow`) or a queue that refuses the frame ends the stream
-/// 4408.
+/// After promotion and quota charge, forward DATA with the client SID. Window overflow or queue refusal ends the
+/// stream with 4408.
 pub fn forward<R: TunnelRoom>(rm: &mut R, t: R::Id, client_sid: u32, payload: &[u8]) {
     let Some(session) = session_of(rm, t, client_sid) else {
         return;

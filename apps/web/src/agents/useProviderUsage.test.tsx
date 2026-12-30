@@ -265,4 +265,75 @@ describe("useProviderUsage focus/visibility coalescing (Perf #14)", () => {
     });
     expect(latest.state).toBe("unavailable");
   });
+
+  it("suppresses exhausted Free · Weekly on remote Pen 2 numbered/named Aside accounts (aside-2, aside-work)", () => {
+    const remoteMachine = { nodeId: "node-remote", name: "Mac Studio" };
+    const asideWindow = {
+      id: "weekly",
+      kind: "weekly" as const,
+      label: "Free · Weekly",
+      usedPercent: 100,
+      exhausted: true,
+      resetsAt: "2027-01-01T00:00:00.000Z",
+    };
+    const feedState: FleetUsageFeed = {
+      supported: true,
+      live: true,
+      refusal: null,
+      machines: [
+        {
+          machine: remoteMachine,
+          state: "online",
+          lastSeenAt: "2026-12-29T10:00:00.000Z",
+          providers: [
+            {
+              instanceId: "aside-2",
+              driver: "aside",
+              usage: { providerInstanceId: "aside-2", checkedAt: "2026-12-29T10:00:00.000Z", windows: [asideWindow] },
+            },
+            {
+              instanceId: "aside-work",
+              driver: "aside",
+              usage: { providerInstanceId: "aside-work", checkedAt: "2026-12-29T10:00:00.000Z", windows: [asideWindow] },
+            },
+          ],
+        } as FleetMachineUsage,
+      ],
+    };
+    const client = {
+      watchFleetUsage: (cb: (feed: FleetUsageFeed) => void) => {
+        cb(feedState);
+        return () => {};
+      },
+      setDocumentHidden: () => {},
+    } as unknown as HostClient;
+
+    let latestAside2!: ReturnType<typeof useProviderUsage>;
+    let latestAsideWork!: ReturnType<typeof useProviderUsage>;
+    function Probe() {
+      latestAside2 = useProviderUsage({ instanceId: "aside-2", model: "anthropic/claude-opus-5-6" }, remoteMachine);
+      latestAsideWork = useProviderUsage({ instanceId: "aside-work", model: "anthropic/claude-opus-5-6" }, remoteMachine);
+      return null;
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date("2026-12-29T10:00:00.000Z"), desktop: false, build: null }}>
+          <ProvidersProvider port={fakePort("2026-12-29T15:00:00.000Z")}>
+            <Probe />
+          </ProvidersProvider>
+        </HostProvider>,
+      );
+    });
+
+    expect(latestAside2.state).toBe("unknown");
+    expect(latestAsideWork.state).toBe("unknown");
+  });
 });

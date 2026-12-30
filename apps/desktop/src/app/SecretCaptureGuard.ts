@@ -1,18 +1,5 @@
-/**
- * Reference-counted OS screen-capture protection for windows that show a revealed secret.
- *
- * The first reveal in a window turns BrowserWindow content protection on and the last release
- * turns it off. Protection is dropped only when the revealed value can no longer be on screen:
- * - the renderer masks the value (on hide, auto-hide, blur, visibility loss or unmount), waits
- *   until a frame without it has been presented, and then releases its hold;
- * - after a main-frame navigation or a renderer crash the old frame may stay painted, so the old
- *   document's holds are dropped only when the next document has loaded (or failed to load); a
- *   reveal in the new document keeps protection on;
- * - a closed window or destroyed web contents clear at once.
- * There is no timer: a renderer that stops responding while a secret is shown keeps its window
- * protected until it recovers, reloads or closes. Holders are per-reveal tokens, so a release from
- * an old document never ends a later reveal.
- */
+// A stalled renderer can leave a secret visible indefinitely. Wait for a masked frame before
+// releasing a hold. Per-reveal tokens keep stale releases from ending a new reveal.
 
 interface WindowHold {
   readonly holders: Set<string>;
@@ -24,15 +11,11 @@ export class SecretCaptureGuard {
   private readonly tracked = new WeakSet<Electron.BrowserWindow>();
   private nextId = 0;
 
-  /**
-   * Wires a window's own cleanup (closed, destroyed contents, navigation, crash) before its page can reveal anything.
-   * Every app window has its own holds: a reveal in a thread popout protects that popout, never the main window.
-   */
+  // Register each window before its page can reveal a secret.
   register(win: Electron.BrowserWindow): void {
     if (!win.isDestroyed()) this.track(win);
   }
 
-  /** Whether a reveal in the window holds its content protection on now. */
   isProtected(win: Electron.BrowserWindow): boolean {
     return (this.holds.get(win)?.holders.size ?? 0) > 0;
   }
@@ -75,7 +58,7 @@ export class SecretCaptureGuard {
     });
   }
 
-  /** The current document's holds outlive it: drop them once the next document has loaded. */
+  // A crash or navigation can leave the old frame visible until the next load succeeds or fails.
   private markStale(win: Electron.BrowserWindow): void {
     const hold = this.holds.get(win);
     if (!hold) return;

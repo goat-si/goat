@@ -550,14 +550,7 @@ fn decode_base64_compact(raw: &str) -> Option<Vec<u8>> {
 }
 
 fn decode_hex_any_case(raw: &str) -> Option<Vec<u8>> {
-    if raw.is_empty() || !raw.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(raw.len() / 2);
-    for pair in raw.as_bytes().chunks_exact(2) {
-        let hi = (pair[0] as char).to_digit(16)?;
-        let lo = (pair[1] as char).to_digit(16)?;
-        out.push(((hi << 4) | lo) as u8);
-    }
-    Some(out)
+    (!raw.is_empty())
+        .then(|| crate::primitives::hex_decode(raw))
+        .flatten()
 }

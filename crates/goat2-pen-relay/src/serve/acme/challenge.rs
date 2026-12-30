@@ -1,16 +1,7 @@
-//! TLS-ALPN-01 (RFC 8737) and the certificate resolver.
-//!
-//! The challenge certificate is what acme.Client.TLSALPN01ChallengeCert builds (golang.org/x/crypto v0.58.0
-//! acme/acme.go:611-642,748-807): a self-signed P-256 certificate, serial 1, valid from now for 24 hours, basic
-//! constraints CA:false, key usage digitalSignature and keyEncipherment, extended key usage serverAuth, subject CN
-//! and SAN dNSName = the host, and the critical id-pe-acmeIdentifier extension whose value is the DER OCTET STRING
-//! of SHA-256(key authorization).
-//!
-//! The resolver is GetCertificate (autocert.go:250-317) for HostWhitelist(host): a ClientHello without SNI is
-//! refused ("missing server name"); one offering exactly the single ALPN protocol acme-tls/1 (wantsTokenCert,
-//! autocert.go:319-325) gets the pending challenge certificate for the host or nothing; every other ClientHello gets
-//! the current certificate when its server name is the host, compared after ASCII lowercasing (idna.Lookup.ToASCII
-//! lowercases), and nothing otherwise. Returning nothing ends the handshake, as Go's error does.
+//! RFC 8737 challenge certs match x/crypto v0.58.0 (`acme/acme.go:611-642,748-807`). The critical acmeIdentifier
+//! carries the SHA-256 key authorization digest as a DER OCTET STRING. Require matching SNI with ASCII case
+//! folding. Only a sole `acme-tls/1` offer selects a pending challenge. Missing certificates fail the handshake
+//! (`autocert.go:250-317`, `autocert.go:319-325`).
 
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};

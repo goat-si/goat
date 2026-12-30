@@ -68,6 +68,7 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("packages/bot-face/rig/", ("goat2-bot-face", "goat2-client-ffi")),
     ("packages/bot-face/fixtures/", ("goat2-bot-face", "goat2-client-ffi")),
     ("packages/secret-redaction/", ("goat2-secret-redaction",)),
+    ("packages/browser-core/", ("goat2-host-screen",)),
     ("apps/server/", ("goat2-host-device",)),
     ("pen/conformance-vectors/host/", (PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY)),
     # 01-03 and 05 pin the shared proto modules (goat2-pen-proto, re-exported by the phone transport), 04 the race
@@ -332,6 +333,9 @@ def select_from_changed_paths(
                 matched_crate = True
                 break
         if matched_crate:
+            # The rich client compiles the GenUI source without the contract schema derives.
+            if path.startswith("crates/goat2-contracts/src/genui/") and "goat2-client-rich" in ws_names:
+                touched.add("goat2-client-rich")
             continue
 
         if path.startswith("crates/"):

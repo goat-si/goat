@@ -1,8 +1,6 @@
-// What every consumer of useComputerUseSessions.ts shares for one host client: the active cards and their views, the agent
-// cursors, and the background watches that keep both current.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
+import { changedCardKeys, isPublishedReplacement } from "@goat2/client/card-sync";
 import type { HostClient } from "../host/client.ts";
 import type { HostState, ThreadView } from "../host/store.ts";
 import { registerIdleReclaimer, type IdleReclaimPass } from "../lib/idleMemoryReclaim.ts";
@@ -22,11 +20,8 @@ export type HostSnapshotLike = { readonly state: HostState; readonly computerUse
 export type Card = HostState["cards"][string];
 export type SessionState = Pick<HostState, "cards" | "threads">;
 
-/**
- * Active cards of every machine. A thread on another machine counts too: its machine captures the live picture and this
- * host relays it (subscribe_preview_frames with machine, host status remotePreview), so a remote screen.app() gets a
- * card like a local one. Its views and preview cards use the store key (threadKey), which names the machine.
- */
+/** Remote hosts capture frames and relay them via subscribe_preview_frames when remotePreview is available.
+ * Use machine-scoped thread keys for both views and cards. */
 function eligible(card: Card | undefined): card is Card {
   return !!card?.activeRunId && card.archivedAt === null && !card.fenced;
 }
@@ -47,16 +42,9 @@ export function isLiveThreadView(view: ThreadView | undefined): boolean {
   return view !== undefined && view.subId !== null && view.caughtUp && !view.subscriptionError;
 }
 
-/**
- * A mounted session consumer indexes card keys in store order. Its results hold active cards (local and remote) and
- * their views; `ids` lists only local ones, the threads this hook subscribes itself (a remote card shows once its view
- * is loaded by the thread that shows it).
- * PERF-P0-05: a result changes only with what its readers use from a card (id, title, run, archive, fence, machine)
- * or with the parts of a view they use (its lines, running items and checkpoint fold), so a running thread's routine
- * frame (updatedAt, seqs, latest answer, context usage) or its streamed text keeps the result, its cards and its views as
- * they were when it was made: a reader of state.threads here must not read a view's streaming text.
- * isStale names a view that no longer follows its running thread: it is left out.
- */
+// Subscribe only to local IDs and use remote views loaded elsewhere, excluding stale views. Routine updates and
+// streamed text reuse the projection, so readers can rely only on indexed card fields, lines, running items and
+// checkpoint folds.
 export function createActiveProjection(isStale: (key: string, view: ThreadView) => boolean = () => false) {
   let lastSnapshot: WeakRef<HostSnapshotLike> | undefined;
   let lastCards: HostState["cards"] | undefined;
@@ -160,10 +148,7 @@ export function browserThreadIds(sessions: Readonly<Record<string, AgentBrowserS
 }
 
 interface ActiveProjectionController {
-  /**
-   * A local thread runs that nobody watches, or whose watch has not caught up yet: whether it controls a screen is unknown. The host
-   * sends a thread's cursor and calls only to its subscribers, so with no background watches this holds for every run not on screen.
-   */
+  /** Only subscribers see cursor and call updates, so control stays unknown until the local watch catches up. */
   readonly hasUnwatchedRun: (snapshot: HostSnapshotLike) => boolean;
   readonly project: (snapshot: HostSnapshotLike) => ActiveProjection;
   readonly getCursors: () => readonly Cursor[];
@@ -173,10 +158,7 @@ interface ActiveProjectionController {
   readonly sync: () => void;
 }
 
-/**
- * What every consumer of a host client shares: one index of its cards, the agent cursors and the background watches. Up to
- * five consumers are mounted at once, and each used to keep all three.
- */
+/** Share the card index, cursors and background watches once per host client. */
 function createActiveProjectionController(client: HostClient): ActiveProjectionController {
   const held = new Map<string, () => void>();
   // Running threads past the limit. A view one of them left behind keeps the items that ran then, for good.
@@ -199,7 +181,6 @@ function createActiveProjectionController(client: HostClient): ActiveProjectionC
   };
   const runOf = (threadId: string) => client.getSnapshot().state.cards[threadId]?.activeRunId;
 
-  /** The running local threads, the ones to watch first. */
   const byImportance = (): readonly string[] => {
     const snapshot = client.getSnapshot();
     const active = projection(snapshot);

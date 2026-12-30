@@ -1,8 +1,5 @@
-//! The entitlement verifier (`EntitlementVerifier`): signature, claim and clock checks, and its three bounded revocation
-//! tables (by jti, by account and by node) with Go's eviction order: when a table is full, the entry that expires first
-//! goes, and entries without an expiry go last, oldest first.
-//!
-//! Ports: `pen/internal/relayserver/entitlement.go` (`EntitlementVerifier`, `entRevocationTable`).
+//! Verify signatures, claims and time (`pen/internal/relayserver/entitlement.go`). Bounded jti, account and node
+//! revocation tables evict earliest expiry first, then oldest indefinite entries.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;

@@ -1,5 +1,3 @@
-// What the page metadata of an observation is read from, and whether all of it came back.
-
 /** Preserve observe's empty-cookie fallback while telling metadata consumers when it is incomplete. */
 export async function readObservationCookies(
   send: (method: string, params: Record<string, unknown>) => Promise<unknown>,

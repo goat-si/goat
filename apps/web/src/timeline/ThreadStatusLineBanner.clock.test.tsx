@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, isValidElement } from "react";
-import { createRoot } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { createTestDom } from "../test/virtualListLayout.ts";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { demoWorld } from "../host/demoWorld";
@@ -11,7 +12,8 @@ import { useThreadStatusLineNode } from "./ThreadStatusLineBanner";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let view: HTMLDivElement;
-let root: ReturnType<typeof createRoot>;
+let root: Root;
+const dom = createTestDom();
 let renders: number;
 let clockMinute: unknown;
 const base = demoWorld().threads["t-mem"]!.card;
@@ -24,6 +26,11 @@ function Owner({ card }: { card: ThreadCard | null }) {
   return <>{node}</>;
 }
 function draw(card: ThreadCard | null) { act(() => root.render(<Owner card={card} />)); }
+const relativeTime = new Intl.RelativeTimeFormat("en", { style: "narrow", numeric: "always" });
+function expectSettled(minutesAgo: number, minute: string) {
+  expect(view.textContent).toContain(relativeTime.format(-minutesAgo, "minute"));
+  expect(clockMinute).toBe(minute);
+}
 function tick() { act(() => vi.advanceTimersByTime(60_000)); }
 
 beforeEach(async () => {
@@ -34,13 +41,10 @@ beforeEach(async () => {
   useUiStateStore.setState({ threadLastVisitedAtById: {} });
   renders = 0;
   clockMinute = undefined;
-  view = document.createElement("div");
-  document.body.appendChild(view);
-  root = createRoot(view);
+  ({ host: view, root } = dom.mount());
 });
 afterEach(() => {
-  act(() => root.unmount());
-  view.remove();
+  dom.cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
   setWebLocaleForTest(null);
@@ -70,11 +74,9 @@ it("does not rerender the no-status owner on the minute and follows later status
   expect(view.querySelector('[data-chat-thread-status-line]')).toBeNull();
 
   draw({ ...active, settledOverride: "settled", settledAt: "2026-12-05T12:01:00Z" });
-  expect(view.textContent).toContain(new Intl.RelativeTimeFormat("en", { style: "narrow", numeric: "always" }).format(-2, "minute"));
-  expect(clockMinute).toBe("2026-12-05T12:03:00.000Z");
+  expectSettled(2, "2026-12-05T12:03:00.000Z");
   tick();
-  expect(view.textContent).toContain(new Intl.RelativeTimeFormat("en", { style: "narrow", numeric: "always" }).format(-3, "minute"));
-  expect(clockMinute).toBe("2026-12-05T12:04:00.000Z");
+  expectSettled(3, "2026-12-05T12:04:00.000Z");
   draw(active);
   const afterUnsubscribe = renders;
   tick();
@@ -87,18 +89,15 @@ it("shares a ticker, cleans up the last subscriber, and reopens at the current t
   const settled: ThreadCard = { ...active, settledOverride: "settled", settledAt: "2026-12-05T11:58:00Z" };
   act(() => root.render(<><Owner card={settled} /><Owner card={settled} /></>));
   expect(setIntervalSpy.mock.calls.filter(([, delay]) => delay === 60_000)).toHaveLength(1);
-  act(() => root.render(<Owner card={settled} />));
+  draw(settled);
   expect(clearIntervalSpy).not.toHaveBeenCalled();
   draw(null);
   expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
   tick();
   draw(settled);
-  expect(clockMinute).toBe("2026-12-05T12:01:00.000Z");
-  expect(view.textContent).toContain(new Intl.RelativeTimeFormat("en", { style: "narrow", numeric: "always" }).format(-3, "minute"));
+  expectSettled(3, "2026-12-05T12:01:00.000Z");
   draw(null);
   expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
-  setIntervalSpy.mockRestore();
-  clearIntervalSpy.mockRestore();
 });
 
 it("renders on the server without starting a ticker", () => {
@@ -106,5 +105,4 @@ it("renders on the server without starting a ticker", () => {
   expect(renderToString(<Owner card={active} />)).toBe("");
   expect(renderToString(<Owner card={{ ...active, settledOverride: "settled", settledAt: "2026-12-05T11:58:00Z" }} />)).toContain("Settled");
   expect(spy).not.toHaveBeenCalled();
-  spy.mockRestore();
 });

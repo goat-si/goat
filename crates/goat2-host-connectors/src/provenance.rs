@@ -20,9 +20,9 @@ use goat2_contracts::{
     ApprovalOrigin, ConnectorAccessLevel, ConnectorApprovalPreview, ConnectorManifestRecord,
     ConnectorPlacement,
 };
+use goat2_host_kit::primitives::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 pub mod private_output;
 
@@ -271,8 +271,7 @@ pub fn compute_install_approval_hash(
         "expiresAtMs": expires_at_ms,
     });
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
-    let digest = Sha256::digest(&bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    sha256_hex(&bytes)
 }
 
 /// Who attempted to answer a connector approval.

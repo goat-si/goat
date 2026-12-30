@@ -13,9 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use goat2_host_kit::sqlite_journal::Journal;
+use goat2_host_kit::sqlite_journal::{
+    Journal, harden_sqlite_sidecars, open_private_sqlite_nofollow,
+};
 use ring::rand::{SecureRandom, SystemRandom};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, watch};
 
@@ -239,67 +241,11 @@ impl ExternalMailboxStore {
     /// `SQLITE_OPEN_NOFOLLOW`, `0o600` permissions on `.sqlite`/`-wal`/`-shm`, incremental
     /// `auto_vacuum`, bounded WAL `journal_size_limit`, and foreign keys.
     pub fn open(path: &Path) -> Result<Self, MailboxError> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt as _;
-                builder.mode(0o700);
-            }
-            builder
-                .create(parent)
-                .map_err(|e| MailboxError::Internal(format!("create mailbox dir: {e}")))?;
-        }
-        // SQLITE_OPEN_NOFOLLOW refuses a symlink anywhere in the path, and macOS system paths
-        // such as /var -> /private/var are symlinks: canonicalize the parent directory once while
-        // keeping the target DB and sidecar paths strictly non-symlink/regular files.
-        let resolved;
-        let db_path: &Path = match (path.parent(), path.file_name()) {
-            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
-                resolved = std::fs::canonicalize(parent)
-                    .map_err(|e| MailboxError::Internal(format!("canonicalize mailbox dir: {e}")))?
-                    .join(name);
-                &resolved
-            }
-            _ => path,
-        };
-        ensure_not_symlink_or_special(db_path)?;
-        ensure_not_symlink_or_special(&sidecar_path(db_path, "-wal"))?;
-        ensure_not_symlink_or_special(&sidecar_path(db_path, "-shm"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            if matches!(
-                std::fs::symlink_metadata(db_path),
-                Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
-            ) {
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(db_path)
-                {
-                    Ok(_) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                        ensure_not_symlink_or_special(db_path)?;
-                    }
-                    Err(err) => {
-                        return Err(MailboxError::Internal(format!("create mailbox db: {err}")));
-                    }
-                }
-            }
-            restrict_file_0600(db_path)?;
-        }
-        let open_flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let conn = Connection::open_with_flags(db_path, open_flags)
+        let (conn, db_path) = open_private_sqlite_nofollow(path)
             .map_err(|e| MailboxError::Internal(format!("open mailbox db: {e}")))?;
-        let store = Self::init_connection(conn, Some(db_path.to_path_buf()))?;
-        harden_sqlite_files(db_path)?;
+        let store = Self::init_connection(conn, Some(db_path.clone()))?;
+        harden_sqlite_sidecars(&db_path)
+            .map_err(|e| MailboxError::Internal(format!("harden mailbox db: {e}")))?;
         Ok(store)
     }
 
@@ -343,7 +289,7 @@ impl ExternalMailboxStore {
 
     fn harden_sidecars_best_effort(&self) {
         if let Some(ref path) = self.db_path {
-            let _ = harden_sqlite_files(path);
+            let _ = harden_sqlite_sidecars(path);
         }
     }
 
@@ -606,55 +552,6 @@ pub fn auto_reply_dedup_key(host_key: &str, thread_id: &str, input_id: &str) -> 
     let digest = hasher.finalize();
     let sha256_hex = hex_lower(&digest);
     format!("auto_reply:{}", &sha256_hex[..32])
-}
-
-fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
-}
-
-fn ensure_not_symlink_or_special(path: &Path) -> Result<(), MailboxError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_file() => Ok(()),
-        Ok(_) => Err(MailboxError::Internal(format!(
-            "mailbox db path must be a regular file (symlinks and special files are refused): {}",
-            path.display()
-        ))),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(MailboxError::Internal(format!(
-            "stat mailbox db path {}: {err}",
-            path.display()
-        ))),
-    }
-}
-
-#[cfg(unix)]
-fn restrict_file_0600(path: &Path) -> Result<(), MailboxError> {
-    use std::os::unix::fs::PermissionsExt as _;
-    ensure_not_symlink_or_special(path)?;
-    match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(MailboxError::Internal(format!(
-            "chmod 0600 mailbox file {}: {err}",
-            path.display()
-        ))),
-    }
-}
-
-fn harden_sqlite_files(db_path: &Path) -> Result<(), MailboxError> {
-    #[cfg(unix)]
-    {
-        restrict_file_0600(db_path)?;
-        restrict_file_0600(&sidecar_path(db_path, "-wal"))?;
-        restrict_file_0600(&sidecar_path(db_path, "-shm"))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = db_path;
-    }
-    Ok(())
 }
 
 fn configure_auto_vacuum(conn: &Connection) -> rusqlite::Result<()> {

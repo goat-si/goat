@@ -112,7 +112,6 @@ fn p0_06_user_notified_never_misclassified_as_human_and_handles_placeholders_and
 
 #[test]
 fn p0_07_and_p1_08_user_message_checks_created_by_source_sender_and_inherited_input_roles() {
-    // 1. Echoed board wake doorbell (`input.accepted` with `from.kind == "system"`)
     let accepted_sys = json!({
         "seq": 20,
         "type": "input.accepted",
@@ -126,25 +125,29 @@ fn p0_07_and_p1_08_user_message_checks_created_by_source_sender_and_inherited_in
     assert_eq!(id, "inp-wake-1");
     let roles_json = serde_json::to_string(&json!({ id: role_meta })).unwrap();
 
-    let echoed_user_msg = json!({
-        "seq": 21,
-        "type": "item.completed",
-        "runId": "run-2",
-        "item": {
-            "id": "inp-wake-1",
-            "messageId": "inp-wake-1",
-            "type": "user_message",
-            "createdBy": "user",
-            "creationSource": "web",
-            "text": "Board owner wake",
-            "attachments": []
-        }
-    })
-    .to_string();
-    let p_wake = classify_log_line(&echoed_user_msg, Some(&roles_json)).unwrap();
-    assert!(!p_wake.clears_assistant_streaming);
-    match p_wake.event {
-        ProjectedLogEvent::ItemCompleted {
+    let message = |seq: u64, id: &str, text: &str| {
+        json!({
+            "seq": seq,
+            "type": "item.completed",
+            "item": {
+                "id": id,
+                "messageId": id,
+                "type": "user_message",
+                "createdBy": "user",
+                "creationSource": "web",
+                "text": text,
+                "attachments": []
+            }
+        })
+    };
+    let check = |line: &serde_json::Value, roles: Option<&str>, expected: ProjectedMessageRole| {
+        let projected = classify_log_line(&line.to_string(), roles).unwrap();
+        let human = expected == ProjectedMessageRole::Human;
+        assert_eq!(
+            projected.clears_assistant_streaming, human,
+            "{line}, {roles:?}"
+        );
+        let ProjectedLogEvent::ItemCompleted {
             item:
                 ProjectedTurnItem::UserMessage {
                     role,
@@ -153,200 +156,65 @@ fn p0_07_and_p1_08_user_message_checks_created_by_source_sender_and_inherited_in
                     ..
                 },
             ..
-        } => {
-            assert_eq!(role, ProjectedMessageRole::System);
-            assert!(!is_human);
-            assert_eq!(channel_source.as_deref(), Some("system"));
-        }
-        other => panic!("unexpected: {other:?}"),
-    }
+        } = projected.event
+        else {
+            panic!("expected a completed user message for {line}");
+        };
+        assert_eq!(role, expected, "{line}, {roles:?}");
+        assert_eq!(is_human, human, "{line}, {roles:?}");
+        channel_source
+    };
 
-    // 2. Child input & senderThreadId -> Agent (non-human)
+    let mut wake = message(21, "inp-wake-1", "Board owner wake");
+    wake["runId"] = json!("run-2");
+    let source = check(&wake, Some(&roles_json), ProjectedMessageRole::System);
+    assert_eq!(source.as_deref(), Some("system"));
+
+    let child = message(22, "inp-child", "Child reported back");
     let child_roles = json!({ "inp-child": "child" }).to_string();
-    let child_msg = json!({
-        "seq": 22,
-        "type": "item.completed",
-        "item": {
-            "id": "inp-child",
-            "messageId": "inp-child",
-            "type": "user_message",
-            "createdBy": "user",
-            "creationSource": "web",
-            "text": "Child reported back",
-            "attachments": []
-        }
-    })
-    .to_string();
-    let p_child = classify_log_line(&child_msg, Some(&child_roles)).unwrap();
-    assert!(!p_child.clears_assistant_streaming);
-    assert!(matches!(
-        p_child.event,
-        ProjectedLogEvent::ItemCompleted {
-            item: ProjectedTurnItem::UserMessage {
-                role: ProjectedMessageRole::Agent,
-                is_human: false,
-                ..
-            },
-            ..
-        }
-    ));
+    check(&child, Some(&child_roles), ProjectedMessageRole::Agent);
 
-    let agent_sender_msg = json!({
-        "seq": 23,
-        "type": "item.completed",
-        "item": {
-            "id": "msg-agent",
-            "messageId": "msg-agent",
-            "type": "user_message",
-            "createdBy": "user",
-            "creationSource": "web",
-            "senderThreadId": "thr_parent_1",
-            "text": "Injected by parent thread",
-            "attachments": []
-        }
-    })
-    .to_string();
-    let p_sender = classify_log_line(&agent_sender_msg, None).unwrap();
-    assert!(!p_sender.clears_assistant_streaming);
-    assert!(matches!(
-        p_sender.event,
-        ProjectedLogEvent::ItemCompleted {
-            item: ProjectedTurnItem::UserMessage {
-                role: ProjectedMessageRole::Agent,
-                is_human: false,
-                ..
-            },
-            ..
-        }
-    ));
+    let mut sender = message(23, "msg-agent", "Injected by parent thread");
+    sender["item"]["senderThreadId"] = json!("thr_parent_1");
+    check(&sender, None, ProjectedMessageRole::Agent);
 
-    // 3. External human channels (Slack, Discord, Telegram, Sidecar) -> Human (P1-08)
+    let channel = message(24, "inp-ch", "Hello from channel");
     for chan in ["user", "slack", "discord", "telegram", "sidecar"] {
-        let chan_roles = json!({ "inp-ch": chan }).to_string();
-        let chan_msg = json!({
-            "seq": 24,
-            "type": "item.completed",
-            "item": {
-                "id": "inp-ch",
-                "messageId": "inp-ch",
-                "type": "user_message",
-                "createdBy": "user",
-                "creationSource": "web",
-                "text": "Hello from channel",
-                "attachments": []
-            }
-        })
-        .to_string();
-        let p_ch = classify_log_line(&chan_msg, Some(&chan_roles)).unwrap();
-        assert!(
-            p_ch.clears_assistant_streaming,
-            "channel {chan} must be human"
-        );
-        assert!(matches!(
-            p_ch.event,
-            ProjectedLogEvent::ItemCompleted {
-                item: ProjectedTurnItem::UserMessage {
-                    role: ProjectedMessageRole::Human,
-                    is_human: true,
-                    ..
-                },
-                ..
-            }
-        ));
+        let roles = json!({ "inp-ch": chan }).to_string();
+        check(&channel, Some(&roles), ProjectedMessageRole::Human);
     }
 }
 
 #[test]
 fn p0_09_and_p1_10_all_21_turn_item_body_variants_and_output_meta_projected() {
-    let variants = vec![
-        (
-            "user_message",
-            json!({"type":"user_message","id":"1","messageId":"m1","createdBy":"user","creationSource":"mobile","text":"hi","attachments":[]}),
-        ),
-        (
-            "assistant_message",
-            json!({"type":"assistant_message","id":"2","messageId":"m2","phase":"partial_answer","text":"draft","streaming":false}),
-        ),
-        (
-            "reasoning",
-            json!({"type":"reasoning","id":"3","text":"thinking","streaming":false}),
-        ),
-        (
-            "proposed_plan",
-            json!({"type":"proposed_plan","id":"4","planId":"p1","markdown":"# Plan","streaming":false}),
-        ),
-        (
-            "todo_list",
-            json!({"type":"todo_list","id":"5","planId":"p1","steps":[{"id":"s1","text":"a","status":"completed"},{"id":"s2","text":"b","status":"pending"}]}),
-        ),
-        (
-            "user_input_request",
-            json!({"type":"user_input_request","id":"6","requestId":"r1","questions":[{"id":"q1","header":"H","question":"Q?","allowCustomAnswer":true,"options":[]}]}),
-        ),
-        (
-            "approval_request",
-            json!({"type":"approval_request","id":"7","requestId":"r2","requestKind":"file-change","options":[{"decision":"acceptAlways","label":"Always"}]}),
-        ),
-        (
-            "file_change",
-            json!({"type":"file_change","id":"8","fileName":"a.rs","additions":5,"deletions":2,"patchOmitted":true}),
-        ),
-        (
-            "command_execution",
-            json!({"type":"command_execution","id":"9","input":"cargo test","outputOmitted":true,"exitCode":0}),
-        ),
-        (
-            "web_search",
-            json!({"type":"web_search","id":"10","patterns":["rust"],"results":[{"title":"t"}]}),
-        ),
-        (
-            "file_search",
-            json!({"type":"file_search","id":"11","pattern":"*.rs","results":[{"fileName":"lib.rs"}]}),
-        ),
-        (
-            "checkpoint",
-            json!({"type":"checkpoint","id":"12","checkpointId":"cp1","scopeId":"sc1","files":[]}),
-        ),
-        (
-            "thread_created",
-            json!({"type":"thread_created","id":"13","targetThreadId":"thr_2","targetProviderInstanceId":"pi1","targetModel":"gpt","targetMachine":{"nodeId":"machine-b","name":"B"}}),
-        ),
-        (
-            "dynamic_tool",
-            json!({"type":"dynamic_tool","id":"14","toolName":"html.render","input":{},"outputOmitted":true,"outputMeta":{"artifact":{"artifactId":"art_1","version":1,"kind":"html","title":"Chart"},"htmlRender":{"attachmentId":"att_1","title":"Chart","mode":"inline"},"goatMcpApp":{"attachmentId":"att_2","server":"srv","tool":"t","resourceUri":"ui://app"}}}),
-        ),
-        (
-            "compaction",
-            json!({"type":"compaction","id":"15","driver":"codex","summary":"compacted","beforeTokenCount":1000,"afterTokenCount":200}),
-        ),
-        (
-            "handoff",
-            json!({"type":"handoff","id":"16","contextHandoffId":"h1","fromProviderInstanceIds":["p1"],"toProviderInstanceId":"p2","strategy":"full_thread_summary","handoffStatus":"ready"}),
-        ),
-        (
-            "system_notice",
-            json!({"type":"system_notice","id":"17","message":"Notice text","severity":"warning"}),
-        ),
-        (
-            "error",
-            json!({"type":"error","id":"18","failure":{"class":"usage_limit","message":"Quota reached","retryable":true},"retry":{"attempt":2}}),
-        ),
-        (
-            "subagent",
-            json!({"type":"subagent","id":"19","subagentId":"sub1","origin":"provider_native","driver":"codex","providerInstanceId":"p1","prompt":"Inspect tests","progress":"Running","result":"Done"}),
-        ),
-        (
-            "screen_cell",
-            json!({"type":"screen_cell","id":"20","cellStatus":"ok","action":"click","engine":"chrome","durationMs":120,"images":[{},{}]}),
-        ),
-        (
-            "workspace_preparation",
-            json!({"type":"workspace_preparation","id":"21","error":"Hook unapproved","canRetry":true,"reason":"worktree_hook","setupScriptApproval":{"name":"post-checkout","command":".git/hooks/post-checkout","digest":"abc"}}),
-        ),
+    let variants = [
+        json!({"type":"user_message","id":"1","messageId":"m1","createdBy":"user","creationSource":"mobile","text":"hi","attachments":[]}),
+        json!({"type":"assistant_message","id":"2","messageId":"m2","phase":"partial_answer","text":"draft","streaming":false}),
+        json!({"type":"reasoning","id":"3","text":"thinking","streaming":false}),
+        json!({"type":"proposed_plan","id":"4","planId":"p1","markdown":"# Plan","streaming":false}),
+        json!({"type":"todo_list","id":"5","planId":"p1","steps":[{"id":"s1","text":"a","status":"completed"},{"id":"s2","text":"b","status":"pending"}]}),
+        json!({"type":"user_input_request","id":"6","requestId":"r1","questions":[{"id":"q1","header":"H","question":"Q?","allowCustomAnswer":true,"options":[]}]}),
+        json!({"type":"approval_request","id":"7","requestId":"r2","requestKind":"file-change","options":[{"decision":"acceptAlways","label":"Always"}]}),
+        json!({"type":"file_change","id":"8","fileName":"a.rs","additions":5,"deletions":2,"patchOmitted":true}),
+        json!({"type":"command_execution","id":"9","input":"cargo test","outputOmitted":true,"exitCode":0}),
+        json!({"type":"web_search","id":"10","patterns":["rust"],"results":[{"title":"t"}]}),
+        json!({"type":"file_search","id":"11","pattern":"*.rs","results":[{"fileName":"lib.rs"}]}),
+        json!({"type":"checkpoint","id":"12","checkpointId":"cp1","scopeId":"sc1","files":[]}),
+        json!({"type":"thread_created","id":"13","targetThreadId":"thr_2","targetProviderInstanceId":"pi1","targetModel":"gpt","targetMachine":{"nodeId":"machine-b","name":"B"}}),
+        json!({"type":"dynamic_tool","id":"14","toolName":"html.render","input":{},"outputOmitted":true,"outputMeta":{"artifact":{"artifactId":"art_1","version":1,"kind":"html","title":"Chart"},"htmlRender":{"attachmentId":"att_1","title":"Chart","mode":"inline"},"goatMcpApp":{"attachmentId":"att_2","server":"srv","tool":"t","resourceUri":"ui://app"}}}),
+        json!({"type":"compaction","id":"15","driver":"codex","summary":"compacted","beforeTokenCount":1000,"afterTokenCount":200}),
+        json!({"type":"handoff","id":"16","contextHandoffId":"h1","fromProviderInstanceIds":["p1"],"toProviderInstanceId":"p2","strategy":"full_thread_summary","handoffStatus":"ready"}),
+        json!({"type":"system_notice","id":"17","message":"Notice text","severity":"warning"}),
+        json!({"type":"error","id":"18","failure":{"class":"usage_limit","message":"Quota reached","retryable":true},"retry":{"attempt":2}}),
+        json!({"type":"subagent","id":"19","subagentId":"sub1","origin":"provider_native","driver":"codex","providerInstanceId":"p1","prompt":"Inspect tests","progress":"Running","result":"Done"}),
+        json!({"type":"screen_cell","id":"20","cellStatus":"ok","action":"click","engine":"chrome","durationMs":120,"images":[{},{}]}),
+        json!({"type":"workspace_preparation","id":"21","error":"Hook unapproved","canRetry":true,"reason":"worktree_hook","setupScriptApproval":{"name":"post-checkout","command":".git/hooks/post-checkout","digest":"abc"}}),
     ];
 
-    assert_eq!(variants.len(), 21);
-    for (tag, item_val) in variants {
+    let mut tags = std::collections::BTreeSet::new();
+    for item_val in &variants {
+        let tag = item_val["type"].as_str().unwrap();
+        assert!(tags.insert(tag), "duplicate variant {tag}");
         let line =
             json!({ "seq": 1, "type": "item.completed", "runId": "run-1", "item": item_val })
                 .to_string();
@@ -395,6 +263,8 @@ fn p0_09_and_p1_10_all_21_turn_item_body_variants_and_output_meta_projected() {
             ));
         }
     }
+
+    assert_eq!(tags.len(), 21);
 
     // Future unknown variant still produces a safe non-dropped summary
     let future_line = json!({
@@ -512,26 +382,14 @@ fn p1_06_p1_07_and_p1_11_requests_all_8_kinds_all_6_provider_kinds_and_outcomes(
         assert_eq!(request.interaction, expected_interaction);
     }
 
-    // request.resolved: withdrawn, dropped, saved, resend, decided with optionId
+    use ProjectedRequestResolutionState as State;
     for (outcome, expected_state, opt_id) in [
-        (
-            "withdrawn",
-            ProjectedRequestResolutionState::Withdrawn,
-            None,
-        ),
-        ("dropped", ProjectedRequestResolutionState::Dropped, None),
-        ("saved", ProjectedRequestResolutionState::Saved, None),
-        ("resend", ProjectedRequestResolutionState::Resent, None),
-        (
-            "decided",
-            ProjectedRequestResolutionState::Decided,
-            Some("opt-b"),
-        ),
-        (
-            "acceptAlways",
-            ProjectedRequestResolutionState::Approved,
-            None,
-        ),
+        ("withdrawn", State::Withdrawn, None),
+        ("dropped", State::Dropped, None),
+        ("saved", State::Saved, None),
+        ("resend", State::Resent, None),
+        ("decided", State::Decided, Some("opt-b")),
+        ("acceptAlways", State::Approved, None),
     ] {
         let mut payload = json!({
             "seq": 33,
@@ -688,6 +546,7 @@ fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_p
                 "text": "Need decision",
                 "rootEventId": "ev-1",
                 "hop": 1,
+                "provenance": { "kind": "trusted" },
                 "createdAt": "2026-12-20T11:05:00Z"
             },
             {
@@ -700,6 +559,7 @@ fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_p
                 "text": "Member left",
                 "rootEventId": "ev-3",
                 "hop": 0,
+                "provenance": { "kind": "untrusted_data", "source": "webhook" },
                 "createdAt": "2026-12-20T11:10:00Z",
                 "system": { "type": "member_left", "memberId": "bmb-worker-1", "membershipGeneration": 1 }
             }
@@ -738,6 +598,12 @@ fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_p
         res.events[2].system_change_type.as_deref(),
         Some("member_left")
     );
+    let sources: Vec<_> = res
+        .events
+        .iter()
+        .map(|e| e.untrusted_source.as_deref())
+        .collect();
+    assert_eq!(sources, [Some(""), None, Some("webhook")]);
     assert_eq!(res.members.len(), 1);
     assert!(!res.members[0].active);
     assert!(res.members[0].muted);
@@ -812,10 +678,45 @@ fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_p
             ..
         } if current_epoch.as_deref() == Some("ep-2")
     ));
+
+    // A bare update, as the apps wrap one part of a board answer.
+    let summary = json!({ "type": "summary", "summary": {
+        "boardId": "brd_thr_1", "ownerThreadId": "thr_1", "epoch": "ep-1", "highWater": 9,
+        "activeMemberCount": 2, "readOnly": true, "tombstoned": false
+    } });
+    let projected =
+        serde_json::to_value(project_board_update(&summary.to_string()).unwrap()).unwrap();
+    assert_eq!(projected["boardId"], "brd_thr_1");
+    assert_eq!(
+        projected["update"],
+        json!({
+            "updateType": "summary", "board_id": "brd_thr_1", "owner_thread_id": "thr_1", "epoch": "ep-1", "high_water": 9,
+            "active_member_count": 2, "read_only": true, "tombstoned": false
+        })
+    );
+    let unknown_provenance = json!({ "type": "event", "event": {
+        "boardId": "brd_thr_1", "eventId": "ev-9", "provenance": { "kind": "relayed" }
+    } });
+    assert!(matches!(
+        project_board_update(&unknown_provenance.to_string()).unwrap().update,
+        ProjectedBoardUpdateKind::Event { event } if event.untrusted_source.as_deref() == Some("")
+    ));
 }
 
 #[test]
 fn p0_10_and_p0_11_thread_caught_up_and_inherited_history_pagination() {
+    let inherited = json!({
+        "status": "resolved",
+        "segments": [],
+        "nextCursor": {
+            "v": 1,
+            "threadId": "thr_parent_1",
+            "epoch": "ep-parent",
+            "lineageHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "segment": 0,
+            "through": 42
+        }
+    });
     let caught_up_json = json!({
         "type": "thread_caught_up",
         "machine": { "nodeId": "550e8400-e29b-41d4-a716-446655440000", "name": "Hub" },
@@ -843,18 +744,7 @@ fn p0_10_and_p0_11_thread_caught_up_and_inherited_history_pagination() {
                 "status": "completed"
             }
         ],
-        "inheritedHistory": {
-            "status": "resolved",
-            "segments": [],
-            "nextCursor": {
-                "v": 1,
-                "threadId": "thr_parent_1",
-                "epoch": "ep-parent",
-                "lineageHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "segment": 0,
-                "through": 42
-            }
-        }
+        "inheritedHistory": inherited
     })
     .to_string();
 
@@ -877,19 +767,7 @@ fn p0_10_and_p0_11_thread_caught_up_and_inherited_history_pagination() {
     assert_eq!(caught.card_thread_kind.as_deref(), Some("bot"));
 
     // Pagination when oldest_seq == 1 MUST STILL traverse inheritedHistory.nextCursor!
-    let inherited_json = serde_json::to_string(&json!({
-        "status": "resolved",
-        "segments": [],
-        "nextCursor": {
-            "v": 1,
-            "threadId": "thr_parent_1",
-            "epoch": "ep-parent",
-            "lineageHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "segment": 0,
-            "through": 42
-        }
-    }))
-    .unwrap();
+    let inherited_json = inherited.to_string();
     let page_at_1 = compute_history_pagination_state(Some(1), Some(&inherited_json)).unwrap();
     assert!(page_at_1.has_more);
     assert!(!page_at_1.has_more_local);
@@ -917,8 +795,11 @@ fn p0_10_and_p0_11_thread_caught_up_and_inherited_history_pagination() {
 
 #[test]
 fn p1_3_approval_request_exact_survives_projection_and_legacy_omitted_fails_closed() {
-    let item_line = |exact_field: Option<serde_json::Value>| {
-        let mut item = json!({
+    let completed = json!({
+        "seq": 10,
+        "type": "item.completed",
+        "runId": "run-1",
+        "item": {
             "id": "it-appr",
             "type": "approval_request",
             "requestId": "req-appr",
@@ -926,110 +807,59 @@ fn p1_3_approval_request_exact_survives_projection_and_legacy_omitted_fails_clos
             "prompt": "cargo test",
             "reason": "run suite",
             "options": [{ "decision": "accept", "label": "Allow" }]
-        });
-        if let Some(val) = exact_field {
-            item.as_object_mut().unwrap().insert("exact".into(), val);
         }
-        json!({
-            "seq": 10,
-            "type": "item.completed",
-            "runId": "run-1",
-            "item": item
-        })
-        .to_string()
-    };
-
-    for (exact_field, want) in [
-        (Some(json!(true)), true),
-        (Some(json!(false)), false),
-        (None, false),
-    ] {
-        let projected = classify_log_line(&item_line(exact_field), None).unwrap();
-        let val = serde_json::to_value(&projected).unwrap();
-        assert_eq!(
-            val["event"]["item"]["exact"],
-            json!(want),
-            "item.completed approval_request exact mismatch: {val}"
-        );
-    }
-
-    // request.opened with inline approval item: exact: true vs exact: false vs legacy omitted
-    for (exact_field, want) in [
-        (Some(json!(true)), true),
-        (Some(json!(false)), false),
-        (None, false),
-    ] {
-        let mut item = json!({
+    });
+    let opened = json!({
+        "seq": 11,
+        "type": "request.opened",
+        "requestId": "req-inline",
+        "kind": "approval",
+        "summary": "echo hi",
+        "item": {
             "id": "it-inline",
             "type": "approval_request",
             "requestId": "req-inline",
             "requestKind": "command",
             "prompt": "echo hi"
-        });
-        if let Some(val) = exact_field {
-            item.as_object_mut().unwrap().insert("exact".into(), val);
         }
-        let opened = json!({
-            "seq": 11,
-            "type": "request.opened",
-            "requestId": "req-inline",
-            "kind": "approval",
-            "summary": "echo hi",
-            "item": item
-        })
-        .to_string();
-        let projected = classify_log_line(&opened, None).unwrap();
-        let val = serde_json::to_value(&projected).unwrap();
-        assert_eq!(
-            val["event"]["request"]["exact"],
-            json!(want),
-            "request.opened approval exact mismatch: {val}"
-        );
+    });
+    for (line, field) in [(completed, "item"), (opened, "request")] {
+        for (exact, want) in [(Some(true), true), (Some(false), false), (None, false)] {
+            let mut input = line.clone();
+            if let Some(value) = exact {
+                input["item"]["exact"] = json!(value);
+            }
+            let projected = classify_log_line(&input.to_string(), None).unwrap();
+            let val = serde_json::to_value(projected).unwrap();
+            assert_eq!(
+                val["event"][field]["exact"],
+                json!(want),
+                "{input} -> {val}"
+            );
+        }
     }
 
-    // project_inbox_item: pending.item.exact true/false, omitted, and conflicting sources
-    let exact_inbox = project_inbox_item(
-        &json!({
-            "id": "pending:thr-1:req-1",
+    // A present pending.item is authoritative even when only pending.approval sets exact.
+    for (id, source, want) in [("req-1", "item", true), ("req-2", "approval", false)] {
+        let mut inbox = json!({
+            "id": format!("pending:thr-1:{id}"),
             "source": "pending_request",
             "kind": "approval",
             "status": "open",
             "title": "cargo test",
             "pending": {
                 "threadId": "thr-1",
-                "requestId": "req-1",
+                "requestId": id,
                 "approval": { "kind": "command", "prompt": "cargo test" },
-                "item": { "type": "approval_request", "exact": true }
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    assert_eq!(
-        serde_json::to_value(&exact_inbox).unwrap()["exact"],
-        json!(true)
-    );
-
-    let conflict_inbox = project_inbox_item(
-        &json!({
-            "id": "pending:thr-1:req-2",
-            "source": "pending_request",
-            "kind": "approval",
-            "status": "open",
-            "title": "cargo test",
-            "pending": {
-                "threadId": "thr-1",
-                "requestId": "req-2",
-                "approval": { "kind": "command", "prompt": "cargo test", "exact": true },
                 "item": { "type": "approval_request" }
             }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    assert_eq!(
-        serde_json::to_value(&conflict_inbox).unwrap()["exact"],
-        json!(false),
-        "omitted exact on present authoritative pending.item must fail closed over pending.approval.exact=true"
-    );
+        });
+        inbox["pending"][source]["exact"] = json!(true);
+        let projected = project_inbox_item(&inbox.to_string()).unwrap();
+        assert_eq!(
+            serde_json::to_value(projected).unwrap()["exact"],
+            json!(want),
+            "{inbox}"
+        );
+    }
 }

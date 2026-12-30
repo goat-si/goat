@@ -104,24 +104,9 @@ struct TestHost {
 
 #[async_trait::async_trait]
 impl WsHost for TestHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
+    crate::empty_status_feeds!();
     fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
         tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
-    }
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        tokio::sync::watch::channel(Vec::new()).1
-    }
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Ok(tokio::sync::watch::channel(Vec::new()).1)
     }
     fn ui_token(&self) -> String {
         TEST_UI_TOKEN.to_owned()
@@ -144,26 +129,7 @@ impl WsHost for TestHost {
     ) {
         (self.thread_tx.subscribe(), Vec::new())
     }
-    fn live_streams(
-        &self,
-        _id: &goat2_contracts::ThreadId,
-        _streams: &[u64],
-    ) -> std::collections::HashSet<u64> {
-        std::collections::HashSet::new()
-    }
-    fn running_items(
-        &self,
-        _id: &goat2_contracts::ThreadId,
-    ) -> Vec<Arc<goat2_contracts::TurnItem>> {
-        Vec::new()
-    }
-    fn item_is_running(
-        &self,
-        _id: &goat2_contracts::ThreadId,
-        _item: &Arc<goat2_contracts::TurnItem>,
-    ) -> bool {
-        false
-    }
+    crate::no_running_items!();
     async fn command(&self, _command: crate::api::Command) -> crate::api::CommandReply {
         Err(crate::api::command_error(
             crate::api::Reason::NotAvailable,

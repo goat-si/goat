@@ -1,6 +1,4 @@
-// External store for Settings -> Browser -> Chrome Extension Bridge (`/api/browser/chrome-bridge/*`).
-// Zero useEffect hooks: initial status fetch runs from the useSyncExternalStore subscribe callback
-// and cancels stale requests automatically when the selected machine scope changes.
+// Read bridge status on subscription and cancel stale requests when the selected machine changes.
 import { useSyncExternalStore } from "react";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";

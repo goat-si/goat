@@ -27,24 +27,6 @@ extension GoatBotPageProjection {
     static let humanSourceKinds: Set<String> = ["", "user", "slack", "discord", "telegram", "sidecar"]
     static let sentenceEndCharacters: Set<Character> = [".", "!", "?", "…", "。", "！", "？"]
 
-    #if !canImport(GoatClientCore)
-    private static let standaloneRoleHeaders: Set<String> = ["user", "assistant", "model", "system"]
-    private static let noReplyFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*\[\]<>*_.\-—–]*(?:NO_REPLY|HEARTBEAT_OK)[\s`"'()*\[\]<>*_.!…\-—–。]*$"#)
-    private static let silentFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*]*\[SILENT\](?:\s|$)"#)
-    private static let internalTailLineRegex = try? NSRegularExpression(
-        pattern: #"^(?:(?:user|assistant|model|system)$|<USER_REQUEST\b|</USER_REQUEST>|<ADDITIONAL_METADATA\b|</ADDITIONAL_METADATA>|<remote_reports\b|</remote_reports>|\[GOAT watchdog:|\[GOAT work ledger:|\[GOAT work queue\]|\[GOAT runtime note:|\[GOAT: (?:the agent in GOAT thread|this message came through GOAT's tools))"#,
-        options: [.caseInsensitive]
-    )
-    private static let protocolOpenBeforeRoleRegex = try? NSRegularExpression(pattern: #"^[ \t]*<(?:USER_REQUEST|ADDITIONAL_METADATA)>"#, options: [.caseInsensitive])
-    private static let streamingInternalTailPrefixes: [String] = [
-        "user", "assistant", "model", "system", "<user_request>", "</user_request>",
-        "<additional_metadata>", "</additional_metadata>", "<remote_reports>", "</remote_reports>",
-        "[goat watchdog:", "[goat work ledger:", "[goat work queue]", "[goat runtime note:",
-        "[goat: the agent in goat thread", "[goat: this message came through goat's tools",
-    ]
-    private static let plaintextFenceInfos: [String] = ["text", "txt", "plain", "plaintext", "markdown", "md"]
-    #endif
-
     struct UserNotifiedEntry {
         let seq: UInt64, runID: String?, kind: String, source: String?, text: String, createdAt: Date
     }
@@ -115,13 +97,7 @@ extension GoatBotPageProjection {
         )
         return GoatClientCore.isHiddenInBotChat(input: input)
         #else
-        if t.hasPrefix("[GOAT:") || t.hasPrefix("[GOAT watchdog:") || t.hasPrefix("[GOAT work ledger:")
-            || t.hasPrefix("[GOAT work queue]") || t.hasPrefix("[GOAT runtime note:")
-            || t.hasPrefix("<remote_reports>") || t.hasPrefix("<remote_reports ")
-            || t.hasPrefix("<goat_skill") || t.hasPrefix("Decision answered:")
-            || t.hasPrefix("Decision expired:") || t.hasPrefix("Decision withdrawn:")
-            || ThreadBoardWakeParser.isBoardWakeText(t) { return true }
-        return ThreadPrWatchParser.parse(t) != nil
+        return false
         #endif
     }
 
@@ -195,27 +171,13 @@ extension GoatBotPageProjection {
     static func isPlaceholder(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
-        if MobileWireFeedBridge.isNoReplySuppressed(trimmed, bot: true) { return true }
+        if MobileWireFeedBridge.isNoReplySuppressed(trimmed, bot: true) || placeholderReplies.contains(trimmed.lowercased()) { return true }
         #if canImport(GoatClientCore)
-        if GoatClientCore.isSuppressedAssistantMessage(text: trimmed, streaming: false) || placeholderReplies.contains(trimmed.lowercased()) { return true }
+        if GoatClientCore.isSuppressedAssistantMessage(text: trimmed, streaming: false) { return true }
         let sanitized = sanitizeBotReplyText(trimmed)
         if sanitized.isEmpty { return true }
         return sanitized != trimmed && (GoatClientCore.isSuppressedAssistantMessage(text: sanitized, streaming: false) || placeholderReplies.contains(sanitized.lowercased()))
         #else
-        if placeholderReplies.contains(trimmed.lowercased()) { return true }
-        if let fencedEnd = fencedNoReplyEndIndex(in: trimmed), isInternalTailAfterNoReply(String(trimmed[fencedEnd...])) { return true }
-        let normalized = trimmed.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        let splitIdx = normalized.firstIndex(of: "\n")
-        let firstLine = splitIdx.map { String(normalized[..<$0]) } ?? normalized
-        let rest = splitIdx.map { String(normalized[normalized.index(after: $0)...]) } ?? ""
-        if matchesRegex(silentFirstLineRegex, in: firstLine) && (splitIdx == nil || rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isInternalTailAfterNoReply(rest)) { return true }
-        if (MobileWireFeedBridge.isNoReplySuppressed(firstLine, bot: true) || matchesRegex(noReplyFirstLineRegex, in: firstLine)) && isInternalTailAfterNoReply(rest) { return true }
-        let sanitized = sanitizeBotReplyText(trimmed)
-        if sanitized.isEmpty { return true }
-        if sanitized != trimmed {
-            if MobileWireFeedBridge.isNoReplySuppressed(sanitized, bot: true) || placeholderReplies.contains(sanitized.lowercased()) { return true }
-            if let fencedEnd = fencedNoReplyEndIndex(in: sanitized), isInternalTailAfterNoReply(String(sanitized[fencedEnd...])) { return true }
-        }
         return false
         #endif
     }
@@ -226,12 +188,7 @@ extension GoatBotPageProjection {
     }
 
     static func sanitizeBotReplyText(_ text: String) -> String {
-        guard !text.isEmpty else { return "" }
-        #if canImport(GoatClientCore)
-        return ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(text).trimmingCharacters(in: .whitespacesAndNewlines)
-        #else
-        return ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(stripStandaloneRoleHeaderBeforeProtocolTag(text)).trimmingCharacters(in: .whitespacesAndNewlines)
-        #endif
+        ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func isSuppressedStreamingBotText(_ text: String) -> Bool {
@@ -240,16 +197,7 @@ extension GoatBotPageProjection {
         #if canImport(GoatClientCore)
         return GoatClientCore.isSuppressedAssistantMessage(text: trimmed, streaming: true) || isPlaceholder(trimmed)
         #else
-        if isPlaceholder(trimmed) || ThreadLeafDirectives.strip(trimmed, streaming: true).isEmpty { return true }
-        if isStreamingNonPlaintextCodeFence(trimmed) { return false }
-        if MobileWireFeedBridge.couldBeNoReplySuppressedPrefix(trimmed) { return true }
-        let normalized = trimmed.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        if isStreamingFencedNoReplyPrefix(normalized) { return true }
-        let splitIdx = normalized.firstIndex(of: "\n")
-        let firstLine = splitIdx.map { String(normalized[..<$0]) } ?? normalized
-        let rest = splitIdx.map { String(normalized[normalized.index(after: $0)...]) } ?? ""
-        if (matchesRegex(noReplyFirstLineRegex, in: firstLine) || matchesRegex(silentFirstLineRegex, in: firstLine)) && isInternalTailAfterNoReply(rest, streaming: true) { return true }
-        return isInternalTailAfterNoReply(normalized, streaming: true)
+        return isPlaceholder(trimmed)
         #endif
     }
 
@@ -315,99 +263,6 @@ extension GoatBotPageProjection {
             mayOfferSession: grantedApp != nil, isAppGrant: grantedApp != nil, humanApproval: humanApproval
         )
     }
-
-    #if !canImport(GoatClientCore)
-    private static func stripStandaloneRoleHeaderBeforeProtocolTag(_ text: String) -> String {
-        guard text.range(of: "<user_request", options: .caseInsensitive) != nil || text.range(of: "<additional_metadata", options: .caseInsensitive) != nil else { return text }
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var out: [String] = [], fenceChar: Character?, fenceLen = 0
-        for line in lines {
-            if let active = fenceChar {
-                out.append(line)
-                if let f = matchFenceRun(line), f.marker == active, f.length >= fenceLen, f.rest.trimmingCharacters(in: .whitespaces).isEmpty { fenceChar = nil; fenceLen = 0 }
-                continue
-            }
-            if let f = matchFenceRun(line) { fenceChar = f.marker; fenceLen = f.length; out.append(line); continue }
-            if matchesRegex(protocolOpenBeforeRoleRegex, in: line) {
-                var dropIdx = out.count
-                while dropIdx > 0 && out[dropIdx - 1].trimmingCharacters(in: .whitespaces).isEmpty { dropIdx -= 1 }
-                if dropIdx > 0 && standaloneRoleHeaders.contains(out[dropIdx - 1].trimmingCharacters(in: .whitespaces).lowercased()) { out.removeSubrange((dropIdx - 1)..<out.count) }
-            }
-            out.append(line)
-        }
-        return out.joined(separator: "\n")
-    }
-
-    private static func fencedNoReplyEndIndex(in text: String) -> String.Index? {
-        guard let firstEnd = text.firstIndex(where: { $0 == "\n" || $0 == "\r" }), let opener = matchFenceRun(String(text[..<firstEnd])) else { return nil }
-        let info = opener.rest.trimmingCharacters(in: .whitespaces).lowercased()
-        guard info.isEmpty || plaintextFenceInfos.contains(info) else { return nil }
-        var cursor = advancePastLineBreak(in: text, from: firstEnd), sawNoReply = false
-        while cursor < text.endIndex {
-            let lineEnd = text[cursor...].firstIndex(where: { $0 == "\n" || $0 == "\r" }) ?? text.endIndex
-            let line = String(text[cursor..<lineEnd]), next = lineEnd < text.endIndex ? advancePastLineBreak(in: text, from: lineEnd) : text.endIndex
-            if line.trimmingCharacters(in: .whitespaces).isEmpty { cursor = next; continue }
-            if !sawNoReply { guard matchesRegex(noReplyFirstLineRegex, in: line) else { return nil }; sawNoReply = true; cursor = next; continue }
-            if let closer = matchFenceRun(line), closer.marker == opener.marker, closer.length >= opener.length, closer.rest.trimmingCharacters(in: .whitespaces).isEmpty { return next }
-            return nil
-        }
-        return nil
-    }
-
-    private static func advancePastLineBreak(in text: String, from index: String.Index) -> String.Index {
-        guard index < text.endIndex else { return index }
-        let next = text.index(after: index)
-        return (text[index] == "\r" && next < text.endIndex && text[next] == "\n") ? text.index(after: next) : next
-    }
-
-    private static func matchFenceRun(_ line: String) -> (marker: Character, length: Int, rest: Substring)? {
-        var idx = line.startIndex, lead = 0
-        while idx < line.endIndex && (line[idx] == " " || line[idx] == "\t") && lead < 3 { idx = line.index(after: idx); lead += 1 }
-        guard idx < line.endIndex, line[idx] == "`" || line[idx] == "~" else { return nil }
-        let marker = line[idx]; var end = idx, count = 0
-        while end < line.endIndex && line[end] == marker { end = line.index(after: end); count += 1 }
-        return count >= 3 ? (marker, count, line[end...]) : nil
-    }
-
-    private static func isStreamingNonPlaintextCodeFence(_ text: String) -> Bool {
-        let first = text.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" }).first.map(String.init) ?? text
-        guard let opener = matchFenceRun(first) else { return false }
-        let info = opener.rest.trimmingCharacters(in: .whitespaces).lowercased()
-        return !info.isEmpty && !plaintextFenceInfos.contains { $0.hasPrefix(info) }
-    }
-
-    private static func isStreamingFencedNoReplyPrefix(_ normalized: String) -> Bool {
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard let first = lines.first, let opener = matchFenceRun(first) else { return false }
-        let info = opener.rest.trimmingCharacters(in: .whitespaces).lowercased()
-        if !info.isEmpty && !plaintextFenceInfos.contains(where: { $0.hasPrefix(info) }) { return false }
-        let body = lines.dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        guard let firstBody = body.first else { return true }
-        let upper = firstBody.trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。")).uppercased()
-        if body.count == 1 { return MobileWireFeedBridge.couldBeNoReplySuppressedPrefix(upper) || matchesRegex(noReplyFirstLineRegex, in: firstBody) }
-        return body.count == 2 && matchesRegex(noReplyFirstLineRegex, in: firstBody) && body[1].allSatisfy { $0 == opener.marker }
-    }
-
-    private static func isInternalTailAfterNoReply(_ rawTail: String, streaming: Bool = false) -> Bool {
-        let stripped = sanitizeBotReplyText(rawTail)
-        if stripped.isEmpty { return true }
-        let tailLines = stripped.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        if tailLines.isEmpty || tailLines.allSatisfy({ standaloneRoleHeaders.contains($0.lowercased()) }) { return true }
-        let first = tailLines[0]
-        if matchesRegex(internalTailLineRegex, in: first) {
-            if tailLines.count == 1 || !standaloneRoleHeaders.contains(first.lowercased()) { return true }
-            let second = tailLines[1]
-            if matchesRegex(internalTailLineRegex, in: second) { return true }
-            return streaming && tailLines.count == 2 && streamingInternalTailPrefixes.contains { $0.hasPrefix(second.lowercased()) }
-        }
-        return streaming && tailLines.count == 1 && streamingInternalTailPrefixes.contains { $0.hasPrefix(first.lowercased()) }
-    }
-
-    private static func matchesRegex(_ regex: NSRegularExpression?, in text: String) -> Bool {
-        regex.map { $0.firstMatch(in: text, options: [], range: NSRange(text.startIndex..., in: text)) != nil } ?? false
-    }
-    #endif
 
     /// The reply being written: it takes the open bot row, or a new one at the end.
     static func appendStreamingTail(_ text: String, trimmed: String, now: Date, to rows: inout [GoatBotChatRow]) {

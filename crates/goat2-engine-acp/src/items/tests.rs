@@ -50,7 +50,6 @@ fn assistant_text_streams_and_closes_at_tool() {
         } => {
             assert_eq!(input, "ls -la");
             assert_eq!(*exit_code, Some(0));
-            // Owner 2026-12-01: the final output is kept (the store moves it to a blob).
             assert_eq!(output.as_deref(), Some("a"));
             assert_eq!(*output_omitted, None);
         }
@@ -61,8 +60,6 @@ fn assistant_text_streams_and_closes_at_tool() {
 
 #[test]
 fn thoughts_stream_as_reasoning_and_close_as_a_reasoning_item() {
-    // Review P3-T: thoughts streamed as assistant text, so the live UI and a side chat's
-    // "(still writing)" answer showed the agent's reasoning.
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Think"}}), &mut out);
@@ -98,7 +95,6 @@ fn thoughts_stream_as_reasoning_and_close_as_a_reasoning_item() {
             _ => None,
         })
         .collect();
-    // Reasoning deltas use the reasoning item's id, then that item completes.
     assert_eq!(&completed[0].id, reasoning[0].0);
     assert!(
         matches!(&completed[0].body, TurnItemBody::Reasoning { text, .. } if text == "Thinking")
@@ -146,8 +142,6 @@ fn rfc3339() {
     assert_eq!(rfc3339_ms(0), "1970-01-01T00:00:00.000Z");
 }
 
-/// Final review finding 16 (v1 keeps the diff itself, runtimeModel.ts:385-394): line counts
-/// follow line order, and a diff too large to count leaves the counts out.
 #[test]
 fn reordered_lines_count_as_changes() {
     let edit = |old: &str, new: &str| ToolState {
@@ -174,8 +168,6 @@ fn reordered_lines_count_as_changes() {
     assert_eq!(counts(&edit(&old, &new)), (None, None));
 }
 
-// Gap audit G19: v1 keys text segments by messageId (adapter.ts:1509-1537, :3966) and a tool
-// closes only a segment without one (adapter.ts:2480-2483).
 fn chunk(kind: &str, text: &str, message_id: Option<&str>) -> Value {
     let mut update = json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
     if let Some(id) = message_id {
@@ -196,7 +188,6 @@ fn tool_between(p: &mut TurnProjector, out: &mut Vec<EngineEvent>) {
     );
 }
 
-/// (ordinal, text) of each completed assistant (or reasoning) item, in event order.
 fn texts(out: &[EngineEvent], reasoning: bool) -> Vec<(u32, String)> {
     out.iter()
         .filter_map(|e| match e {
@@ -237,8 +228,6 @@ fn assistant_text_with_one_message_id_stays_one_item_across_a_tool() {
     let items = texts(&out, false);
     assert_eq!(items.len(), 1, "{out:?}");
     assert_eq!(items[0].1, "Hello world");
-    // v1 resolveItemOrdinal (adapter.ts:1115-1122) fixes the place at the first emission:
-    // the message stays above the tool row it continues across.
     assert!(items[0].0 < tool_ordinal(&out), "{out:?}");
     let delta_ids: HashSet<&ItemId> = out
         .iter()
@@ -280,7 +269,6 @@ fn thoughts_with_one_message_id_stay_one_item_across_a_tool() {
     assert_eq!(items.len(), 1, "{out:?}");
     assert_eq!(items[0].1, "Thinking");
     assert!(items[0].0 < tool_ordinal(&out));
-    // Reasoning keeps streaming as reasoning (P3-T), under the one item's id.
     let ids: HashSet<&ItemId> = out
         .iter()
         .filter_map(|e| match e {
@@ -321,13 +309,11 @@ fn another_message_id_after_a_tool_starts_a_new_item() {
         items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
         vec!["Hello ", "world"]
     );
-    // m1 keeps its place above the tool; m2 opens below it.
     assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
 }
 
 #[test]
 fn a_first_chunk_without_message_id_takes_the_first_later_id() {
-    // v1 adapter.ts:1532-1535: agents may omit the first messageId.
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(&chunk("agent_message_chunk", "Hello ", None), &mut out);
@@ -345,7 +331,6 @@ fn a_first_chunk_without_message_id_takes_the_first_later_id() {
 
 #[test]
 fn a_markdown_link_cut_by_a_tool_call_stays_whole() {
-    // The shape of the Dev split (synthetic chunks): one message, cut mid-URL by a tool.
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(
@@ -373,10 +358,6 @@ fn a_markdown_link_cut_by_a_tool_call_stays_whole() {
     );
 }
 
-// Owner decision G19 (deliberate v1 delta): a segment without a messageId that a tool cuts
-// inside an unfinished markdown construct stays open until the construct closes.
-
-/// Ordinal of every tool row started, in event order.
 fn tool_ordinals(out: &[EngineEvent]) -> Vec<u32> {
     out.iter()
         .filter_map(|e| match e {
@@ -398,7 +379,6 @@ fn delta_item_ids(out: &[EngineEvent]) -> Vec<ItemId> {
 
 #[test]
 fn an_id_less_link_cut_by_a_tool_stays_whole_above_the_tool_row() {
-    // thr_efa572a4's shape (synthetic chunks; agy 1.5.20 sends no messageId).
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(
@@ -416,8 +396,6 @@ fn an_id_less_link_cut_by_a_tool_stays_whole_above_the_tool_row() {
     );
     p.finish(TurnItemStatus::Completed, &mut out);
     let items = texts(&out, false);
-    // Deltas are appended whole, and this one ends mid-word (no boundary), so " more text"
-    // belongs to the held segment, which the turn end closes.
     assert_eq!(
         items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
         vec![
@@ -437,71 +415,40 @@ fn an_id_less_link_cut_by_a_tool_stays_whole_above_the_tool_row() {
 }
 
 #[test]
-fn a_held_segment_closes_when_its_construct_closes_and_later_text_goes_below_the_tool() {
-    let mut p = projector();
-    let mut out = Vec::new();
-    p.apply(
-        &chunk(
-            "agent_message_chunk",
+fn held_constructs_close_and_later_text_goes_below_the_tool() {
+    for (first, second, expected) in [
+        (
             "Read [the thread](conversation://ab",
-            None,
+            "cd) now. ",
+            vec!["Read [the thread](conversation://abcd) now. ", "Next step."],
         ),
-        &mut out,
-    );
-    tool_between(&mut p, &mut out);
-    p.apply(&chunk("agent_message_chunk", "cd) now. ", None), &mut out);
-    p.apply(&chunk("agent_message_chunk", "Next step.", None), &mut out);
-    p.finish(TurnItemStatus::Completed, &mut out);
-    let items = texts(&out, false);
-    let tool = tool_ordinal(&out);
-    assert_eq!(
-        items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
-        vec!["Read [the thread](conversation://abcd) now. ", "Next step."],
-        "{out:?}"
-    );
-    assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
-}
-
-#[test]
-fn inline_code_cut_by_a_tool_stays_whole() {
-    let mut p = projector();
-    let mut out = Vec::new();
-    p.apply(&chunk("agent_message_chunk", "Run `cargo", None), &mut out);
-    tool_between(&mut p, &mut out);
-    p.apply(&chunk("agent_message_chunk", " test`", None), &mut out);
-    p.apply(&chunk("agent_message_chunk", "Then done.", None), &mut out);
-    p.finish(TurnItemStatus::Completed, &mut out);
-    let items = texts(&out, false);
-    let tool = tool_ordinal(&out);
-    // The closing backtick is a construct boundary: the segment closes there.
-    assert_eq!(
-        items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
-        vec!["Run `cargo test`", "Then done."],
-        "{out:?}"
-    );
-    assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
-}
-
-#[test]
-fn a_code_fence_cut_by_a_tool_stays_whole() {
-    let mut p = projector();
-    let mut out = Vec::new();
-    p.apply(
-        &chunk("agent_message_chunk", "Here:\n```rust\nfn main() {", None),
-        &mut out,
-    );
-    tool_between(&mut p, &mut out);
-    p.apply(&chunk("agent_message_chunk", "}\n```\n", None), &mut out);
-    p.apply(&chunk("agent_message_chunk", "After.", None), &mut out);
-    p.finish(TurnItemStatus::Completed, &mut out);
-    let items = texts(&out, false);
-    let tool = tool_ordinal(&out);
-    assert_eq!(
-        items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
-        vec!["Here:\n```rust\nfn main() {}\n```\n", "After."],
-        "{out:?}"
-    );
-    assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
+        (
+            "Run `cargo",
+            " test`",
+            vec!["Run `cargo test`", "Then done."],
+        ),
+        (
+            "Here:\n```rust\nfn main() {",
+            "}\n```\n",
+            vec!["Here:\n```rust\nfn main() {}\n```\n", "After."],
+        ),
+    ] {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&chunk("agent_message_chunk", first, None), &mut out);
+        tool_between(&mut p, &mut out);
+        p.apply(&chunk("agent_message_chunk", second, None), &mut out);
+        p.apply(&chunk("agent_message_chunk", expected[1], None), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let items = texts(&out, false);
+        let tool = tool_ordinal(&out);
+        assert_eq!(
+            items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(),
+            expected,
+            "{out:?}"
+        );
+        assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
+    }
 }
 
 #[test]
@@ -565,7 +512,6 @@ fn a_held_segment_closes_at_the_2_kb_bound() {
     let items = texts(&out, false);
     let tool = tool_ordinal(&out);
     assert_eq!(items.len(), 2, "{out:?}");
-    // 21 deltas of 100 bytes reach 2048: the held segment closes after the 21st.
     assert_eq!(items[0].1, format!("Open `code{}", "x".repeat(2100)));
     assert_eq!(items[1].1, "x".repeat(900));
     assert!(items[0].0 < tool && tool < items[1].0, "{out:?}");
@@ -616,7 +562,6 @@ fn a_held_segment_spans_a_second_tool_while_unfinished() {
 
 #[test]
 fn a_named_segment_with_an_unfinished_construct_is_unchanged() {
-    // v1 rule: a messageId keeps one item across tools, closed or not.
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(
@@ -679,7 +624,6 @@ fn markdown_scan_reports_unfinished_constructs() {
     }
 }
 
-/// The ItemStarted and ItemCompleted items of one projector run.
 fn started_and_completed(out: &[EngineEvent]) -> (Vec<TurnItem>, Vec<TurnItem>) {
     let mut started = Vec::new();
     let mut completed = Vec::new();
@@ -693,8 +637,6 @@ fn started_and_completed(out: &[EngineEvent]) -> (Vec<TurnItem>, Vec<TurnItem>) 
     (started, completed)
 }
 
-/// Owner 2026-12-01 (PART1.md data rule): a finished command's final output reaches
-/// ItemCompleted; the running row keeps carrying none.
 #[test]
 fn command_output_reaches_completion_and_running_row_has_none() {
     let mut p = projector();
@@ -736,7 +678,6 @@ fn command_output_reaches_completion_and_running_row_has_none() {
         }
         other => panic!("{other:?}"),
     }
-    // Grok's Bash shape: the text sits in rawOutput only (v1 textFromUnknown).
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "g1", "kind": "execute", "status": "completed", "rawInput": {"command": "false"},
@@ -750,7 +691,6 @@ fn command_output_reaches_completion_and_running_row_has_none() {
     );
 }
 
-/// A DynamicTool's and an MCP call's result are kept; the MCP row keeps its target-only input.
 #[test]
 fn dynamic_and_mcp_tool_results_are_kept() {
     let mut p = projector();
@@ -791,8 +731,6 @@ fn dynamic_and_mcp_tool_results_are_kept() {
     );
 }
 
-/// Flavor images join a finished row's output in the shapes the host intake and clients read,
-/// the text stays, the per-row image bound holds, and an omitted output stays omitted.
 #[test]
 fn tool_images_join_the_output_beside_its_text() {
     let image = json!({"type": "image", "mimeType": "image/png", "data": "AAAA"});
@@ -849,7 +787,6 @@ fn tool_images_join_the_output_beside_its_text() {
     assert_eq!(output_of(body), None);
 }
 
-/// The session's GOAT MCP token, the instance home and credential rules are applied to output.
 #[test]
 fn tool_output_is_redacted() {
     let redaction = crate::tool_redaction::ToolRedaction::new(
@@ -884,8 +821,6 @@ fn tool_output_is_redacted() {
     }
 }
 
-/// The body of one completed tool call, through a projector whose output bound is `bound`
-/// (None: the real [TOOL_OUTPUT_READ_MAX_BYTES]).
 fn completed_body(update: Value, bound: Option<usize>) -> TurnItemBody {
     let mut p = projector();
     if let Some(bound) = bound {
@@ -907,7 +842,6 @@ fn dynamic_update(raw_output: Value) -> Value {
         "status": "completed", "rawOutput": raw_output})
 }
 
-/// (output, outputOmitted) of a completed command.
 fn command_output(output: &str, bound: Option<usize>) -> (Option<String>, Option<bool>) {
     match completed_body(command_update(output), bound) {
         TurnItemBody::CommandExecution {
@@ -919,7 +853,6 @@ fn command_output(output: &str, bound: Option<usize>) -> (Option<String>, Option
     }
 }
 
-/// (output, outputOmitted) of a completed dynamic tool.
 fn dynamic_output(raw_output: Value, bound: Option<usize>) -> (Option<Value>, Option<bool>) {
     match completed_body(dynamic_update(raw_output), bound) {
         TurnItemBody::DynamicTool {
@@ -931,17 +864,30 @@ fn dynamic_output(raw_output: Value, bound: Option<usize>) -> (Option<Value>, Op
     }
 }
 
-/// Under the real 64 MiB bound a command's output over 256 KiB passes whole and uncut: the
-/// store makes the one cut (its end).
+fn assert_omitted_file_change(update: Value) {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&update, &mut out);
+    let (started, _) = started_and_completed(&out);
+    assert!(
+        matches!(
+            &started[0].body,
+            TurnItemBody::FileChange {
+                patch: None,
+                patch_omitted: Some(true),
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+}
+
 #[test]
 fn command_output_over_256_kib_passes_whole() {
     let text = format!("HEAD_CANARY{}é TAIL_END", "x".repeat(300 * 1024));
     assert_eq!(command_output(&text, None), (Some(text), None));
 }
 
-/// Under the real 64 MiB bound a dynamic tool's output over 8 MiB passes whole and uncut, a
-/// string and any other value alike (a value stays a value): the store makes the one cut
-/// (its start).
 #[test]
 fn dynamic_output_over_8_mib_passes_whole() {
     let text = format!("a{}é TAIL_END", "é".repeat(4 * 1024 * 1024 + 8));
@@ -952,9 +898,6 @@ fn dynamic_output_over_8_mib_passes_whole() {
     assert_eq!(dynamic_output(rows.clone(), None), (Some(rows), None));
 }
 
-/// Over the bound an output is never cut: it is omitted (no output, outputOmitted true). At
-/// the bound it passes whole. A dynamic tool's value counts its strings and keys (the
-/// store's definition), so one more key byte tips it over.
 #[test]
 fn output_over_the_bound_is_omitted_never_cut() {
     const BOUND: usize = 64 * 1024;
@@ -968,7 +911,6 @@ fn output_over_the_bound_is_omitted_never_cut() {
         (Some(json!(at)), None)
     );
     assert_eq!(dynamic_output(json!(over), Some(BOUND)), (None, Some(true)));
-    // Keys count, numbers and the JSON punctuation do not.
     let rest = "y".repeat(BOUND - 1 - 3);
     let fits = json!({"k": [rest, 12345, null, true], "abc": 1});
     assert_eq!(
@@ -980,16 +922,12 @@ fn output_over_the_bound_is_omitted_never_cut() {
     assert_eq!(dynamic_output(tips, Some(BOUND)), (None, Some(true)));
 }
 
-/// Redaction reads the whole text before the bound is checked, and the bound counts the
-/// redacted text: a secret at the start of a command's output over 256 KiB and at the end of
-/// a tool's output is redacted, and output that only fits once redacted is kept whole.
 #[test]
 fn redaction_runs_on_the_whole_text_before_the_bound() {
     let secret = format!("ghp_{}", "A".repeat(40));
     let pad = "z".repeat(300 * 1024);
     let raw = format!("{secret} {pad}");
     let redacted = format!("[REDACTED] {pad}");
-    // Over the bound as reported, within it once redacted.
     let bound = redacted.len();
     assert!(raw.len() > bound);
     assert_eq!(
@@ -1008,8 +946,6 @@ fn redaction_runs_on_the_whole_text_before_the_bound() {
     assert_eq!(dynamic_output(raw, Some(bound - 1)), (None, Some(true)));
 }
 
-/// v1 kept a monitor's hydrated output as its output (setToolOutputText); here the output the
-/// driver put wins over the start acknowledgement in rawOutput, which otherwise comes first.
 #[test]
 fn final_output_prefers_raw_output_unless_the_driver_put_output() {
     let mut tool = ToolState::default();
@@ -1127,8 +1063,6 @@ fn in_progress_raw_input_edit_synthesizes_inline_patch_mid_turn() {
         other => panic!("{other:?}"),
     }
 
-    // Also verify out-of-order multi_replace_file_content ReplacementChunks synthesis sorts
-    // by StartLine and accumulates the running new-side line delta.
     let mut p2 = projector();
     let mut out2 = Vec::new();
     p2.apply(
@@ -1186,8 +1120,6 @@ fn in_progress_raw_input_edit_synthesizes_inline_patch_mid_turn() {
     }
 }
 
-/// A diff entry carrying compact hunks (v1 #4040 ACP V2 `patch: {format: "git_patch"}`, as
-/// Antigravity's oversized-diff compaction writes it) is shown as that file's inline patch.
 #[test]
 fn content_diff_with_git_patch_hunks_emits_inline_patch() {
     let mut p = projector();
@@ -1238,10 +1170,6 @@ fn content_diff_with_git_patch_hunks_emits_inline_patch() {
     }
 }
 
-/// v1 #4041 `AntigravityEditLocation.ts` CANONICAL_ALIAS_ORDER: a present PascalCase field
-/// wins (`TargetContent > Target > target_content > target`, the same for the replacement),
-/// a nullish alias is skipped, and the snake/lower-case aliases are read alone too (top-level
-/// edit and ReplacementChunks).
 #[test]
 fn edit_aliases_follow_v1_precedence_and_accept_lowercase() {
     let patch_of = |raw_input: Value| {
@@ -1369,61 +1297,23 @@ fn in_progress_write_file_synthesizes_new_file_patch_mid_turn() {
 
 #[test]
 fn file_change_patch_over_64_kib_is_omitted() {
-    // Just over 64 KiB (goes through redaction then size cap).
     let medium = format!("{}\n", "x".repeat(FILE_CHANGE_PATCH_MAX_BYTES + 1024));
-    let mut p = projector();
-    let mut out = Vec::new();
-    p.apply(
-        &json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "big-1",
-            "kind": "edit",
-            "status": "in_progress",
-            "content": [{"type": "diff", "path": "/repo/big.txt", "newText": medium}]
-        }),
-        &mut out,
-    );
-    let (started, _) = started_and_completed(&out);
-    assert!(
-        matches!(
-            &started[0].body,
-            TurnItemBody::FileChange {
-                patch: None,
-                patch_omitted: Some(true),
-                ..
-            }
-        ),
-        "{:?}",
-        started[0].body
-    );
+    assert_omitted_file_change(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "big-1",
+        "kind": "edit",
+        "status": "in_progress",
+        "content": [{"type": "diff", "path": "/repo/big.txt", "newText": medium}]
+    }));
 
-    // Over 128 KiB (fast-path reject before regex scanning).
     let huge = format!("{}\n", "y".repeat(FILE_CHANGE_PATCH_MAX_BYTES * 2 + 1024));
-    let mut p2 = projector();
-    let mut out2 = Vec::new();
-    p2.apply(
-        &json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "big-2",
-            "kind": "edit",
-            "status": "in_progress",
-            "rawInput": {"Path": "/repo/huge.txt", "Content": huge}
-        }),
-        &mut out2,
-    );
-    let (started2, _) = started_and_completed(&out2);
-    assert!(
-        matches!(
-            &started2[0].body,
-            TurnItemBody::FileChange {
-                patch: None,
-                patch_omitted: Some(true),
-                ..
-            }
-        ),
-        "{:?}",
-        started2[0].body
-    );
+    assert_omitted_file_change(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "big-2",
+        "kind": "edit",
+        "status": "in_progress",
+        "rawInput": {"Path": "/repo/huge.txt", "Content": huge}
+    }));
 }
 
 #[test]
@@ -1432,62 +1322,58 @@ fn file_change_patch_redacts_ruleset_and_session_secrets() {
         "goat-mcp-TOKEN-1234",
         Some(std::path::Path::new("/nonexistent/instance-home")),
     )
-    .with_extra_secrets(["sk-session-overlap-0123456789.SECRET_TAIL"]);
+    .with_extra_secrets([
+        "sk-session-overlap-0123456789.SECRET_TAIL",
+        "first-part\nsecond-part",
+    ]);
     let mut p = projector().with_redaction(Arc::new(redaction));
     let mut out = Vec::new();
     let gh_token = format!("ghp_{}", "A".repeat(36));
     let sk_token = format!("sk-{}", "B".repeat(24));
+    let deleted_sk = format!("sk-{}", "C".repeat(24));
+    let deleted_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
     let new_text = format!(
         "const gh = \"{gh_token}\";\nconst oa = \"{sk_token}\";\nconst mcp = \"goat-mcp-TOKEN-1234\";\nconst extra = \"sk-session-overlap-0123456789.SECRET_TAIL\";\nconst dir = \"/nonexistent/instance-home/.config\";\n"
     );
-    let deleted_sk = format!("sk-{}", "C".repeat(24));
-    let deleted_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl".to_owned();
-    let old_text = format!("{deleted_sk}\n{deleted_jwt}\nconst a = 1;\n");
+    let old_text = format!("{deleted_sk}\n{deleted_jwt}\nfirst-part\nsecond-part\nconst a = 1;\n");
     p.apply(
-        &json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": "sec-1",
-            "kind": "edit",
-            "status": "in_progress",
-            "content": [{
-                "type": "diff",
-                "path": "/repo/cfg.ts",
-                "oldText": old_text,
-                "newText": new_text
-            }]
-        }),
+        &json!({ "sessionUpdate": "tool_call", "toolCallId": "sec-1", "kind": "edit", "status": "in_progress", "content": [{ "type": "diff", "path": "/repo/cfg.ts", "oldText": old_text, "newText": new_text }] }),
         &mut out,
     );
     let (started, _) = started_and_completed(&out);
     assert_eq!(started.len(), 1);
-    match &started[0].body {
-        TurnItemBody::FileChange {
-            patch: Some(patch),
-            patch_omitted: None,
-            ..
-        } => {
-            for leak in [
-                gh_token.as_str(),
-                sk_token.as_str(),
-                deleted_sk.as_str(),
-                deleted_jwt.as_str(),
-                "goat-mcp-TOKEN-1234",
-                "sk-session-overlap-0123456789",
-                "SECRET_TAIL",
-                "/nonexistent/instance-home",
-            ] {
-                assert!(!patch.contains(leak), "{leak} leaked in {patch}");
-            }
-            assert!(patch.contains("-[REDACTED]\n-[REDACTED]\n"), "{patch}");
-            assert!(patch.contains("[REDACTED]"), "{patch}");
-            assert!(patch.contains("[redacted]"), "{patch}");
-            assert!(patch.contains("const extra = \"[redacted]\";"), "{patch}");
-            assert!(patch.contains("<instance home>/.config"), "{patch}");
-        }
-        other => panic!("{other:?}"),
+    let TurnItemBody::FileChange {
+        patch: Some(patch),
+        patch_omitted: None,
+        ..
+    } = &started[0].body
+    else {
+        panic!("{:?}", started[0].body);
+    };
+    for leak in [
+        gh_token.as_str(),
+        sk_token.as_str(),
+        deleted_sk.as_str(),
+        deleted_jwt,
+        "first-part",
+        "second-part",
+        "goat-mcp-TOKEN-1234",
+        "sk-session-overlap-0123456789",
+        "SECRET_TAIL",
+        "/nonexistent/instance-home",
+    ] {
+        assert!(!patch.contains(leak), "{leak} leaked in {patch}");
+    }
+    for expected in [
+        "-[REDACTED]\n-[REDACTED]\n",
+        "[REDACTED]",
+        "[redacted]",
+        "const extra = \"[redacted]\";",
+        "<instance home>/.config",
+    ] {
+        assert!(patch.contains(expected), "{patch}");
     }
 
-    // Front-truncated Antigravity source text fails closed (patch omitted).
     let mut p2 = projector();
     let mut out2 = Vec::new();
     p2.apply(
@@ -1520,9 +1406,6 @@ fn file_change_patch_redacts_ruleset_and_session_secrets() {
     );
 }
 
-/// R2-P1-1: `acp-mcp-call screen.run` (and nested `surface.call` -> `screen.run`) must set
-/// `state.is_screen = true` inside `ToolState::merge` so `TurnProjector` and `tool_body`
-/// redact the title, input, output, and output_meta even without a permission prompt.
 #[test]
 fn acp_mcp_call_screen_run_is_redacted_by_turn_projector_and_tool_body() {
     for (idx, cmd) in [
@@ -1679,7 +1562,6 @@ fn code_run_preserves_identity_title_and_inner_calls_while_stripping_code() {
         other => panic!("expected DynamicTool, got {other:?}"),
     }
 
-    // Without a cell title, `goat_run` defaults to "Code mode" (never "Screen tool").
     let mut p2 = projector();
     let mut out2 = Vec::new();
     p2.apply(
@@ -1730,7 +1612,6 @@ fn screen_run_keeps_safe_title_and_falls_back_when_absent_or_secret() {
         }),
         &mut out,
     );
-    // Secret in screen title falls back fail-closed to "Screen tool".
     p.apply(
         &json!({
             "sessionUpdate": "tool_call",
@@ -1924,8 +1805,6 @@ fn two_step_shell_tool_call_then_command_line_update_never_latches_is_screen() {
         TurnItemBody::CommandExecution { .. }
     ));
 
-    // Conversely, a two-step execute call whose later rawInput carries `code` + decoy `cmd`
-    // MUST classify as screen and redact the source canary.
     let mut out2 = Vec::new();
     projector.apply(
         &json!({
@@ -2123,10 +2002,6 @@ fn v2_array_agent_message_and_leading_whitespace_guard() {
     assert_eq!(streamed, items[0].1);
 }
 
-/// Bug report 2026-12-18 (bot-host-noreply-harden): Antigravity's model ended its reply with
-/// NO_REPLY and went on writing its own template of the next prompt (`user`, `<USER_REQUEST>` with
-/// GOAT's watchdog wake, `<ADDITIONAL_METADATA>`), all as `agent_message_chunk` without a
-/// `messageId`. The projector put all of it into the assistant item, live and completed.
 #[test]
 fn an_echoed_prompt_template_turn_never_reaches_the_assistant_item() {
     let chunk = |text: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
@@ -2138,7 +2013,6 @@ fn an_echoed_prompt_template_turn_never_reaches_the_assistant_item() {
             ],
             "NO_REPLY\n",
         ),
-        // Text after the closed envelopes is kept (the role line before it is the echo's).
         (
             vec![
                 "NO_REPLY\nus",
@@ -2179,7 +2053,6 @@ fn an_echoed_prompt_template_turn_never_reaches_the_assistant_item() {
     }
 }
 
-/// Text held back while it could still start an echo is released, in the item and in the answer.
 #[test]
 fn text_held_for_a_possible_echo_is_kept_when_it_is_none() {
     let chunk = |text: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
@@ -2201,7 +2074,6 @@ fn finished(out: &[EngineEvent]) -> Vec<&TurnItem> {
         .collect()
 }
 
-/// A command whose tool call ended "completed" but whose exit code says otherwise did fail.
 #[test]
 fn a_nonzero_exit_code_marks_a_completed_command_as_failed_output() {
     for (status, raw_output, expected) in [
@@ -2232,7 +2104,6 @@ fn a_nonzero_exit_code_marks_a_completed_command_as_failed_output() {
     }
 }
 
-/// ACP `plan_update` / `plan_removed`: a plan is replaced and removed by its id.
 #[test]
 fn plans_are_replaced_and_removed_by_id() {
     let items = |id: &str, entries: Value| json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": id, "entries": entries}});
@@ -2253,7 +2124,6 @@ fn plans_are_replaced_and_removed_by_id() {
         ),
         &mut out,
     );
-    // Not this plan, no plan, and nothing readable: all ignored.
     for ignored in [
         json!({"sessionUpdate": "plan_removed", "planId": "unknown"}),
         json!({"sessionUpdate": "plan_removed"}),
@@ -2262,7 +2132,6 @@ fn plans_are_replaced_and_removed_by_id() {
     ] {
         p.apply(&ignored, &mut out);
     }
-    // Each change is written at once, and once more when the turn ends, always as the same row.
     let live = finished(&out).len();
     p.finish(TurnItemStatus::Completed, &mut out);
     let done = finished(&out);
@@ -2283,7 +2152,6 @@ fn plans_are_replaced_and_removed_by_id() {
         ]
     );
 
-    // Removed: its row stays, says so and has no steps.
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(
@@ -2306,7 +2174,6 @@ fn plans_are_replaced_and_removed_by_id() {
         "{done:?}"
     );
 
-    // A second plan does not lose the first one.
     let mut p = projector();
     let mut out = Vec::new();
     for id in ["a", "b"] {
@@ -2319,7 +2186,6 @@ fn plans_are_replaced_and_removed_by_id() {
     let ids: HashSet<_> = finished(&out).iter().map(|i| i.id.clone()).collect();
     assert_eq!(ids.len(), 2, "{out:?}");
 
-    // Nor does a plain `plan`, which has no id.
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(
@@ -2335,7 +2201,6 @@ fn plans_are_replaced_and_removed_by_id() {
     assert_eq!(ids.len(), 2, "{out:?}");
 }
 
-/// A Markdown plan is a proposed plan, and an update that changes the kind of a plan replaces it.
 #[test]
 fn a_markdown_plan_is_a_proposed_plan() {
     let markdown = |id: &str, text: &str| json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown", "planId": id, "content": text}});
@@ -2343,7 +2208,6 @@ fn a_markdown_plan_is_a_proposed_plan() {
     let mut out = Vec::new();
     p.apply(&json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "a", "entries": [{"content": "Old", "status": "pending"}]}}), &mut out);
     p.apply(&markdown("a", "# Plan"), &mut out);
-    // The list the plan replaced is emptied before the plan is shown.
     let lists = todo_lists(&out);
     assert_eq!(lists.len(), 2, "{lists:?}");
     assert!(lists[1].2.is_empty());
@@ -2379,7 +2243,6 @@ fn a_markdown_plan_is_a_proposed_plan() {
         "the replaced list is not written"
     );
 
-    // Content of a kind GOAT does not know replaces the earlier plan and shows nothing.
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(&markdown("a", "# Plan"), &mut out);
@@ -2390,8 +2253,6 @@ fn a_markdown_plan_is_a_proposed_plan() {
     assert_eq!(p.last_proposed_plan(), None);
 }
 
-/// ACP `compaction_update` / `compaction_summary_chunk`: one row for each compaction, shown while it
-/// runs and written with its summary.
 #[test]
 fn a_compaction_is_one_row_with_its_summary() {
     let text = |t: &str| json!({"type": "text", "text": t});
@@ -2420,7 +2281,6 @@ fn a_compaction_is_one_row_with_its_summary() {
         &json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed"}),
         &mut out,
     );
-    // Late news of a finished compaction does not write it again.
     p.apply(&chunk("c1", "late"), &mut out);
     p.finish(TurnItemStatus::Completed, &mut out);
     let done = finished(&out);
@@ -2509,8 +2369,6 @@ fn a_compaction_keeps_its_end_and_replaces_its_summary() {
     }
 }
 
-/// The summary repeats the conversation, so the session's secrets are kept out of it, also when a
-/// chunk ends inside one.
 #[test]
 fn a_compaction_summary_has_no_session_secrets() {
     let token = "goat-mcp-token-0123456789abcdef";
@@ -2530,8 +2388,6 @@ fn a_compaction_summary_has_no_session_secrets() {
     assert!(!shown.contains("0123456789abcdef"), "{shown}");
 }
 
-/// The ids of the driver's own states mean nothing on an agent's tool call: its output goes through
-/// the same redaction as any other, whether or not such a state exists.
 #[test]
 fn a_tool_call_named_like_a_compaction_or_terminal_is_an_ordinary_tool() {
     let token = "goat-mcp-token-0123456789abcdef";
@@ -2569,7 +2425,6 @@ fn a_tool_call_named_like_a_compaction_or_terminal_is_an_ordinary_tool() {
     }
 }
 
-/// What an agent streams into the driver's own states is bounded while it arrives.
 #[test]
 fn compaction_and_terminal_text_is_bounded_while_it_arrives() {
     let mut p = projector().with_output_read_max_bytes(64);
@@ -2595,7 +2450,6 @@ fn compaction_and_terminal_text_is_bounded_while_it_arrives() {
     assert_eq!(summary, Some(None), "left out, never cut");
 }
 
-/// Output that arrives after its command finished is not lost: it is a row of its own.
 #[test]
 fn terminal_output_after_its_command_finished_is_shown() {
     let mut p = projector();
@@ -2620,15 +2474,12 @@ fn terminal_chunk(id: &str, bytes: &[u8]) -> Value {
     json!({"sessionUpdate": "terminal_output_chunk", "terminalId": id, "data": data})
 }
 
-/// ACP `terminal_output_chunk`: the bytes of an agent's terminal are the output of the command that
-/// shows it, whichever arrives first.
 #[test]
 fn terminal_output_is_the_output_of_the_command_that_shows_it() {
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(&terminal_chunk("t1", b"building\n"), &mut out);
     p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "make", "kind": "execute", "status": "in_progress", "rawInput": {"command": "make"}, "content": [{"type": "terminal", "terminalId": "t1"}, {"type": "content", "content": {"type": "text", "text": "make all"}}]}), &mut out);
-    // A character split between two chunks, a frame that is not base64, and another terminal.
     p.apply(&terminal_chunk("t1", b"caf\xc3"), &mut out);
     p.apply(
         &json!({"sessionUpdate": "terminal_output_chunk", "terminalId": "t1", "data": "%%%"}),
@@ -2652,7 +2503,6 @@ fn terminal_output_is_the_output_of_the_command_that_shows_it() {
     );
     assert_eq!(*exit_code, Some(2));
 
-    // A terminal no tool shows is a row of its own when the turn ends.
     p.finish(TurnItemStatus::Completed, &mut out);
     let done = finished(&out);
     assert_eq!(done.len(), 2, "{done:?}");
@@ -2663,8 +2513,6 @@ fn terminal_output_is_the_output_of_the_command_that_shows_it() {
     );
 }
 
-/// A command still open at the end of the turn has the output its terminal printed so far, and
-/// terminal output never keeps a turn waiting.
 #[test]
 fn an_open_command_keeps_its_terminal_output_at_the_end_of_the_turn() {
     let mut p = projector();
@@ -2688,7 +2536,6 @@ fn an_open_command_keeps_its_terminal_output_at_the_end_of_the_turn() {
     assert_eq!(shown.len(), 2, "{shown:?}");
 }
 
-/// Terminal output over the output bound is left out, never cut.
 #[test]
 fn terminal_output_over_the_bound_is_omitted() {
     let mut p = projector().with_output_read_max_bytes(8);
@@ -2722,7 +2569,6 @@ fn plain_plan(steps: &[(&str, &str)]) -> Value {
     json!({"sessionUpdate": "plan", "entries": entries})
 }
 
-/// A todo list row: its id, its ordinal and each step's text and state.
 type TodoRow = (String, u32, Vec<(String, PlanStepStatus)>);
 
 fn todo_lists(out: &[EngineEvent]) -> Vec<TodoRow> {
@@ -2742,8 +2588,6 @@ fn todo_lists(out: &[EngineEvent]) -> Vec<TodoRow> {
         .collect()
 }
 
-/// A plain plan is written as it changes, each time as the same row. Never as a running row: the host
-/// would take it for work the turn waits on and stop saying that the provider went silent.
 #[test]
 fn a_plain_plan_is_written_while_the_turn_runs() {
     let text = |t: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}});
@@ -2753,17 +2597,14 @@ fn a_plain_plan_is_written_while_the_turn_runs() {
     assert!(out.is_empty(), "an empty first list is no row: {out:?}");
     p.apply(&plain_plan(&[("Read", "in_progress")]), &mut out);
     assert_eq!(todo_lists(&out).len(), 1, "{out:?}");
-    // The same list again, and other updates, write nothing.
     p.apply(&plain_plan(&[("Read", "in_progress")]), &mut out);
     p.apply(&text("Reading."), &mut out);
     assert_eq!(todo_lists(&out).len(), 1, "{out:?}");
-    // A change is written at once, also while a tool runs.
     p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls", "kind": "execute", "status": "in_progress"}), &mut out);
     p.apply(&plain_plan(&[("Read", "completed")]), &mut out);
     let lists = todo_lists(&out);
     assert_eq!(lists.len(), 2, "{lists:?}");
     assert_eq!(lists[1].2, [("Read".into(), PlanStepStatus::Completed)]);
-    // A list the agent emptied is written empty.
     p.apply(&plain_plan(&[]), &mut out);
     assert!(todo_lists(&out)[2].2.is_empty());
     p.apply(&plain_plan(&[("Write", "pending")]), &mut out);
@@ -2788,7 +2629,6 @@ fn a_plain_plan_is_written_while_the_turn_runs() {
     );
 }
 
-/// The first list that arrives while a tool is shown running waits for the next update only.
 #[test]
 fn a_first_plan_beside_a_running_tool_is_written_with_the_next_update() {
     let mut p = projector();
@@ -2803,8 +2643,6 @@ fn a_first_plan_beside_a_running_tool_is_written_with_the_next_update() {
     assert_eq!(todo_lists(&out).len(), 1, "{out:?}");
 }
 
-/// The last list written is the current one, also while the turn runs: a list that is current again is
-/// written again after the one it displaces.
 #[test]
 fn the_last_written_list_is_the_current_one() {
     let named = json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "a", "entries": [{"content": "Named", "status": "pending"}]}});
@@ -2827,7 +2665,6 @@ fn the_last_written_list_is_the_current_one() {
     assert_eq!(texts(&out).last().unwrap(), "Named");
 }
 
-/// An image row: its tool name, title, ordinal and output.
 type ImageRow = (Option<String>, Option<String>, u32, Value);
 
 fn image_rows(out: &[EngineEvent]) -> Vec<ImageRow> {
@@ -2849,8 +2686,6 @@ fn image_rows(out: &[EngineEvent]) -> Vec<ImageRow> {
         .collect()
 }
 
-/// An image the agent sends in its reply is kept as a finished image row between the text before and after
-/// it.
 #[test]
 fn an_image_in_a_reply_is_kept_beside_its_text() {
     let png = json!({"type": "image", "mimeType": "image/png", "data": "AAAA"});
@@ -2865,7 +2700,6 @@ fn an_image_in_a_reply_is_kept_beside_its_text() {
     p.apply(&chunk(png.clone()), &mut out);
     let rows = image_rows(&out);
     assert_eq!(rows.len(), 1, "{out:?}");
-    // Clients show only the images of known image tools once a turn is folded.
     assert_eq!(rows[0].0.as_deref(), Some("image_gen.imagegen"));
     assert_eq!(rows[0].1.as_deref(), Some("Image"));
     assert_eq!(rows[0].3, json!([png]));
@@ -2888,8 +2722,6 @@ the chart."
     assert!(reply[0].ordinal < rows[0].2 && rows[0].2 < reply[1].ordinal);
 }
 
-/// A whole message brings its text and all its images; a reply of only an image is a reply, and ends the
-/// reasoning before it.
 #[test]
 fn images_of_a_whole_message_and_a_reply_of_only_an_image_are_kept() {
     let png = |data: &str| json!({"type": "image", "mimeType": "image/png", "data": data});
@@ -2919,7 +2751,6 @@ fn images_of_a_whole_message_and_a_reply_of_only_an_image_are_kept() {
     assert_eq!(image_rows(&out).len(), 1);
 }
 
-/// An image that cannot be shown is no row and no reply.
 #[test]
 fn an_unusable_image_changes_nothing() {
     for content in [
@@ -2938,8 +2769,6 @@ fn an_unusable_image_changes_nothing() {
     }
 }
 
-/// An image in the chunk that ends a held reply comes before the reply's end, so nothing follows the
-/// answer the host may be holding for its files.
 #[test]
 fn an_image_does_not_follow_the_reply_its_message_ends() {
     let mut p = projector();

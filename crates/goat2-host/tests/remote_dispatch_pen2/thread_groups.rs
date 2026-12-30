@@ -63,14 +63,13 @@ async fn a_spawn_groups_children_on_three_machines_and_a_failed_batch_leaves_no_
         "peer-c",
         &[("peer-a", &peer_a.streams), ("peer-b", &peer_b.streams)],
     );
-    let (coordinator, caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "group-coord",
-        "Release coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (coordinator, caller) = peer_a
+        .active_thread(
+            "group-coord",
+            "Release coordinator",
+            RuntimeMode::FullAccess,
+        )
+        .await;
 
     let spawned = call(
         &peer_a.host,

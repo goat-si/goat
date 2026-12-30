@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, HostFrame, HostSettings, MachineRef, MeshHello, ThreadId};
+use goat2_contracts::{ClientFrame, HostSettings, MachineRef, ThreadId};
 use goat2_host::api::{McpHost as _, WsHost as _};
 use goat2_host::core::Host;
 use goat2_host::engine::fake::{FakeCall, FakeScript};
@@ -25,7 +24,6 @@ use goat2_host::ws::peer::{
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
 
 mod remote_settings_support;
 use remote_settings_support::{BoundHost, TestHost, open_test_host};
@@ -162,23 +160,11 @@ impl PeerDialer for Fleet {
                     node_id: device.clone(),
                     name: name_of(&device),
                 };
-                tokio::spawn(async move {
-                    let Ok(mut ws) = tokio_tungstenite::accept_async(server).await else {
-                        return;
-                    };
-                    let hello = HostFrame::MeshHello {
-                        hello: MeshHello {
-                            protocol_version: 1,
-                            min_protocol_version: 1,
-                            capabilities: vec![MESH_CAP_REMOTE_DISPATCH.into()],
-                            host_version: "0.1.0".into(),
-                        },
-                        machine,
-                    };
-                    let hello = serde_json::to_string(&hello).unwrap();
-                    let _ = ws.send(Message::Text(hello.into())).await;
-                    let _ = ws.next().await;
-                });
+                remote_settings_support::serve_old_peer(
+                    server,
+                    machine,
+                    vec![MESH_CAP_REMOTE_DISPATCH.into()],
+                );
             }
         }
         Ok(OpenedPeerStream {
@@ -270,6 +256,20 @@ impl World {
             url,
             servers: vec![server],
         }
+    }
+
+    async fn with_b(takes_account_edits: bool) -> (Self, usize) {
+        let mut world = Self::new().await;
+        let b = world.add_owner("device-b", takes_account_edits).await;
+        (world, b)
+    }
+
+    async fn with_work_on_both() -> (Self, usize) {
+        let (world, b) = Self::with_b(true).await;
+        for t in [&world.a, &world.owners[b]] {
+            add(t, "codex_work", None, true, signed_in()).await;
+        }
+        (world, b)
     }
 
     fn link(&self, device: &str, link: Link) {
@@ -399,6 +399,10 @@ async fn add(t: &TestHost, id: &str, name: Option<&str>, enabled: bool, auth: Va
         .unwrap();
 }
 
+async fn add_signed_out(t: &TestHost, id: &str) {
+    add(t, id, None, true, json!({"status": "unauthenticated"})).await;
+}
+
 fn signed_in() -> Value {
     json!({"status": "authenticated", "type": "chatgpt"})
 }
@@ -422,11 +426,7 @@ fn on(device: &str, mut args: Value) -> Value {
 
 #[tokio::test]
 async fn choosing_an_account_needs_the_settings_approval_of_its_machine() {
-    let mut world = World::new().await;
-    let b = world.add_owner("device-b", true).await;
-    for t in [&world.a, &world.owners[b]] {
-        add(t, "codex_work", None, true, signed_in()).await;
-    }
+    let (world, b) = World::with_work_on_both().await;
     let agent = world.agent("asks", "approval-required").await;
 
     let asked = agent
@@ -457,19 +457,11 @@ async fn choosing_an_account_needs_the_settings_approval_of_its_machine() {
 #[tokio::test]
 async fn provider_use_changes_one_default_on_the_named_machine_and_refuses_accounts_that_cannot_be_it()
  {
-    let mut world = World::new().await;
-    let b = world.add_owner("device-b", true).await;
+    let (world, b) = World::with_b(true).await;
     for t in [&world.a, &world.owners[b]] {
         add(t, "codex_work", None, true, signed_in()).await;
         add(t, "codex_off", None, false, signed_in()).await;
-        add(
-            t,
-            "codex_out",
-            None,
-            true,
-            json!({"status": "unauthenticated"}),
-        )
-        .await;
+        add_signed_out(t, "codex_out").await;
         add(t, "codex_rest", None, true, signed_in()).await;
         t.host
             .settings_store()
@@ -536,11 +528,7 @@ async fn provider_use_changes_one_default_on_the_named_machine_and_refuses_accou
 
 #[tokio::test]
 async fn provider_update_names_pauses_and_orders_accounts_on_the_named_machine() {
-    let mut world = World::new().await;
-    let b = world.add_owner("device-b", true).await;
-    for t in [&world.a, &world.owners[b]] {
-        add(t, "codex_work", None, true, signed_in()).await;
-    }
+    let (world, b) = World::with_work_on_both().await;
     let agent = world.agent("full", "full-access").await;
     let (home, owner) = (&world.a.host, &world.owners[b].host);
 
@@ -615,8 +603,7 @@ async fn provider_update_names_pauses_and_orders_accounts_on_the_named_machine()
 
 #[tokio::test]
 async fn an_older_machine_takes_the_known_fields_and_refuses_the_new_ones_untouched() {
-    let mut world = World::new().await;
-    let b = world.add_owner("device-b", false).await;
+    let (world, b) = World::with_b(false).await;
     add(&world.owners[b], "codex_work", None, true, signed_in()).await;
     let agent = world.agent("full", "full-access").await;
     let owner = &world.owners[b].host;
@@ -659,8 +646,7 @@ async fn an_older_machine_takes_the_known_fields_and_refuses_the_new_ones_untouc
 
 #[tokio::test]
 async fn an_update_that_stops_half_way_says_what_was_applied_and_keeps_its_key() {
-    let mut world = World::new().await;
-    let b = world.add_owner("device-b", true).await;
+    let (world, b) = World::with_b(true).await;
     add(&world.owners[b], "codex_work", None, true, signed_in()).await;
     let agent = world.agent("full", "full-access").await;
     let owner = &world.owners[b].host;
@@ -719,8 +705,7 @@ fn row<'a>(providers: &'a Value, id: &str) -> &'a Value {
 #[tokio::test]
 async fn the_list_describes_each_account_without_naming_its_email() {
     const MAIL: &str = "jun.work@example.com";
-    let mut world = World::new().await;
-    let b = world.add_owner("device-b", true).await;
+    let (world, b) = World::with_b(true).await;
     for t in [&world.a, &world.owners[b]] {
         let auth =
             json!({"status": "authenticated", "type": "chatgpt", "email": MAIL, "label": MAIL});
@@ -734,14 +719,7 @@ async fn the_list_describes_each_account_without_naming_its_email() {
         .await;
         let key = json!({"status": "authenticated", "type": "apiKey"});
         add(t, "codex_key", Some("Key"), true, key).await;
-        add(
-            t,
-            "codex_out",
-            None,
-            true,
-            json!({"status": "unauthenticated"}),
-        )
-        .await;
+        add_signed_out(t, "codex_out").await;
         for edit in [
             json!({"kind": "set_default", "instanceId": "codex_key"}),
             json!({"kind": "set_paused", "instanceId": "codex_mail", "paused": true}),
@@ -760,21 +738,18 @@ async fn the_list_describes_each_account_without_naming_its_email() {
         let list = agent.ok("provider.list", args.clone()).await;
         assert!(!list.to_string().contains("jun.work"), "{args}: {list}");
         let rows = &list["providers"];
-        let facts = |id: &str| {
+        let assert_facts = |id: &str, expected: Value| {
             let r = row(rows, id);
-            json!([
+            let facts = json!([
                 r["slotNumber"],
                 r["alias"],
                 r["accountType"],
                 r["isDriverDefault"],
                 r["paused"]
-            ])
+            ]);
+            assert_eq!(facts, expected, "{args}");
         };
-        assert_eq!(
-            facts("codex"),
-            json!([1, null, "oauth", false, false]),
-            "{args}"
-        );
+        assert_facts("codex", json!([1, null, "oauth", false, false]));
         let masked = "Work (j\u{2022}\u{2022}\u{2022}@example.com)";
         assert_eq!(
             row(rows, "codex_mail")["accountName"],
@@ -782,21 +757,9 @@ async fn the_list_describes_each_account_without_naming_its_email() {
             "{args}"
         );
         assert_eq!(row(rows, "codex_out")["accountName"], Value::Null, "{args}");
-        assert_eq!(
-            facts("codex_mail"),
-            json!([2, masked, "oauth", false, true]),
-            "{args}"
-        );
-        assert_eq!(
-            facts("codex_key"),
-            json!([3, "Key", "apikey", true, false]),
-            "{args}"
-        );
-        assert_eq!(
-            facts("codex_out"),
-            json!([4, null, "other", false, false]),
-            "{args}"
-        );
+        assert_facts("codex_mail", json!([2, masked, "oauth", false, true]));
+        assert_facts("codex_key", json!([3, "Key", "apikey", true, false]));
+        assert_facts("codex_out", json!([4, null, "other", false, false]));
 
         let paused = row(rows, "codex_mail");
         assert_eq!(
@@ -822,8 +785,7 @@ async fn the_list_describes_each_account_without_naming_its_email() {
 #[tokio::test]
 async fn the_list_of_all_machines_survives_dead_and_older_ones() {
     const SECRET: &str = "owner-only-secret-value-123456";
-    let mut world = World::new().await;
-    let b = world.add_owner("device-b", true).await;
+    let (mut world, b) = World::with_b(true).await;
     let c = world.add_owner("device-c", false).await;
     for owner in [b, c] {
         let t = &world.owners[owner];
@@ -934,14 +896,7 @@ async fn one_account_twice(t: &TestHost) {
         account.clone(),
     )
     .await;
-    add(
-        t,
-        "codex_new",
-        None,
-        true,
-        json!({"status": "unauthenticated"}),
-    )
-    .await;
+    add_signed_out(t, "codex_new").await;
     t.fake.set_probe_for("codex_new", Ok(probe(account)));
     let method = json!({"id": "key", "name": "Key", "description": null, "type": "agent"});
     let start = sign_in_state("codex_new", "succeeded");
@@ -956,8 +911,7 @@ async fn one_account_twice(t: &TestHost) {
 
 #[tokio::test]
 async fn a_sign_in_to_an_account_of_another_entry_answers_duplicate_account() {
-    let mut world = World::new().await;
-    let b = world.add_owner("device-b", true).await;
+    let (world, b) = World::with_b(true).await;
     one_account_twice(&world.a).await;
     one_account_twice(&world.owners[b]).await;
     let agent = world.agent("full", "full-access").await;

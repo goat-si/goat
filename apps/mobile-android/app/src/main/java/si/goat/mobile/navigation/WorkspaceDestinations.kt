@@ -1,7 +1,11 @@
 package si.goat.mobile.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.list.ClearManualUnreadOnOpen
 import si.goat.mobile.features.threads.newtask.NewTaskListFilters
 import si.goat.mobile.core.models.GoatCoreClient
@@ -58,6 +62,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         val paneVisible = LocalWorkspacePaneVisible.current
         val ref = checkNotNull(route.threadRef)
         ClearManualUnreadOnOpen(ref.environmentId, ref.threadId)
+        MarkThreadReadOnOpen(coreClient, ref.environmentId, ref.threadId)
         ProvideThreadWidgetVisibility(
             hostVisible = paneVisible && isGoatEntryOnTop(navigator.stack, entryKey),
         ) {
@@ -191,4 +196,28 @@ internal object WorkspaceTabHeaderSlots {
 
     @Suppress("UNUSED_PARAMETER") // A2 reads the tab and its view models when it fills these in.
     fun trailing(tab: WorkspaceTab, tabs: WorkspaceTabViewModels): (@Composable () -> Unit)? = null
+}
+
+/** Tracks which thread this navigation entry last marked read so rotation does not override a later manual unread mark. */
+internal class OpenedThreadReadHolder : ViewModel() {
+    var marked: Pair<String, String>? = null
+}
+
+/** Sends canonical `mark_read` to the host once when a thread entry opens (P1 #11). */
+@Composable
+internal fun MarkThreadReadOnOpen(
+    coreClient: GoatCoreClient,
+    environmentId: String,
+    threadId: String,
+    nowEpochMs: () -> Long = System::currentTimeMillis,
+) {
+    val holder: OpenedThreadReadHolder = viewModel()
+    LaunchedEffect(holder, coreClient, environmentId, threadId) {
+        val target = environmentId to threadId
+        if (holder.marked == target) return@LaunchedEffect
+        holder.marked = target
+        val actions = coreClient as? ThreadsListActionsClient ?: return@LaunchedEffect
+        val key = if (environmentId.isBlank()) threadId else coreClient.threadKey(environmentId, threadId)
+        actions.markThreadRead(key, nowEpochMs())
+    }
 }

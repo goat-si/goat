@@ -34,7 +34,6 @@ export function sourceControlHostIcon(
   return <Icon className={className} />;
 }
 
-/** The input's trailing submit button for the add-project, clone, and new-project flows. */
 export function CommandPaletteSubmitButton(props: {
   readonly id: string;
   readonly label: ReactNode;
@@ -72,11 +71,8 @@ export function CommandPaletteSubmitButton(props: {
   );
 }
 
-/**
- * Picks which host a new project publishes to. The row it sits in toggles on click, so the
- * picker keeps its clicks to itself. The row also cancels pointerdown to keep focus in the
- * input, which drops the mousedown Select opens on, so the picker opens on click instead.
- */
+/** Stop clicks from toggling the row.
+ * Its pointerdown cancellation suppresses the mousedown that normally opens Select. */
 export function NewProjectPublishHostPicker(props: {
   readonly disabled: boolean;
   readonly targets: ReadonlyArray<NewProjectPublishTarget>;

@@ -16,7 +16,7 @@ use goat2_host_core::core::Host;
 pub mod slack_runtime;
 
 // Path aliases so moved files keep resolving `crate::...` paths cleanly.
-pub(crate) use goat2_host_core::{api, bot, core, store, thread_actions};
+pub(crate) use goat2_host_core::{api, bot, core, store};
 #[cfg(test)]
 pub(crate) use goat2_host_core::{engine, stall};
 

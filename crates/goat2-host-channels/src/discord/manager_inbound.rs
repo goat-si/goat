@@ -11,12 +11,11 @@ use goat2_contracts::{
 
 use super::config_store::{
     DISCORD_LINK_CODE_TTL_MS, DiscordDedupKeyKind, DiscordOutboxEnqueueOutcome,
-    DiscordOutboxEnqueueRequest, DiscordOutboxEntry, RedeemLinkOutcome,
+    DiscordOutboxEnqueueRequest, RedeemLinkOutcome,
 };
 use super::manager::{
     DiscordChannelManager, DiscordManagerError, DiscordUnlinkResult, format_epoch_ms_rfc3339,
 };
-use super::rest::{DiscordSendMessageRequest, SendOutcome};
 use super::{DiscordLeaseError, redact_discord_error};
 use crate::slack_bridge::short_hash;
 
@@ -574,7 +573,7 @@ impl DiscordChannelManager {
     }
 
     // -------------------------------------------------------------------------
-    // Fenced outbox enqueue & flush
+    // Fenced outbox enqueue
     // -------------------------------------------------------------------------
 
     pub fn enqueue_outbox_reply(
@@ -586,90 +585,6 @@ impl DiscordChannelManager {
         self.leases()
             .verify_fence(&req.connection_id, holder_machine_id, req.lease_seq, now_ms)?;
         Ok(self.store().enqueue_outbox(req, now_ms)?)
-    }
-
-    /// Flushes due `pending` outbox rows under `lease_seq` via [`DiscordApiClient::send_message`].
-    /// Never retries `ambiguous` or `dead_letter` rows.
-    pub async fn flush_outbox(
-        &self,
-        connection_id: &str,
-        holder_machine_id: &str,
-        lease_seq: u64,
-        now_ms: u64,
-        limit: usize,
-    ) -> Result<Vec<DiscordOutboxEntry>, DiscordManagerError> {
-        self.leases()
-            .verify_fence(connection_id, holder_machine_id, lease_seq, now_ms)?;
-        let Some(token) = self.load_bot_token(connection_id)? else {
-            return Err(DiscordManagerError::MissingCredentials {
-                connection_id: connection_id.to_owned(),
-                missing: "bot_token",
-            });
-        };
-
-        let claimed = self
-            .store()
-            .claim_due_outbox(connection_id, lease_seq, now_ms, limit)?;
-        let extra_secrets = self.collect_secrets_with(connection_id, Some(token.expose()));
-        let secret_refs: Vec<&str> = extra_secrets.iter().map(String::as_str).collect();
-
-        let mut results = Vec::with_capacity(claimed.len());
-        for entry in claimed {
-            let target_channel = entry
-                .discord_thread_id
-                .as_deref()
-                .unwrap_or(&entry.channel_id)
-                .to_owned();
-            let outcome = self
-                .api()
-                .send_message(
-                    &token,
-                    &DiscordSendMessageRequest {
-                        channel_id: target_channel,
-                        content: entry.text.clone(),
-                        reply_to_message_id: entry.reply_to_message_id.clone(),
-                        components: None,
-                    },
-                )
-                .await;
-            let updated = match outcome {
-                SendOutcome::Delivered { message_id } => self.store().mark_outbox_delivered(
-                    &entry.outbox_id,
-                    lease_seq,
-                    &message_id,
-                    now_ms,
-                )?,
-                SendOutcome::Retryable {
-                    message,
-                    retry_after_ms,
-                } => self.store().mark_outbox_retryable(
-                    &entry.outbox_id,
-                    lease_seq,
-                    &message,
-                    Some(retry_after_ms),
-                    &secret_refs,
-                    now_ms,
-                )?,
-                SendOutcome::Permanent { message, .. } => {
-                    self.store().mark_outbox_permanent_failed(
-                        &entry.outbox_id,
-                        lease_seq,
-                        &message,
-                        &secret_refs,
-                        now_ms,
-                    )?
-                }
-                SendOutcome::Ambiguous { message } => self.store().mark_outbox_ambiguous(
-                    &entry.outbox_id,
-                    lease_seq,
-                    &message,
-                    &secret_refs,
-                    now_ms,
-                )?,
-            };
-            results.push(updated);
-        }
-        Ok(results)
     }
 
     fn check_event_duplicate(

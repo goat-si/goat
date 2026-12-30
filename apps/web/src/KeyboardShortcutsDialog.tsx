@@ -1,5 +1,3 @@
-// In-app Keyboard Shortcuts cheatsheet dialog (Recessed Precision / Layered Neutral).
-// Renders every active binding from live resolved keybindings plus built-in & desktop chords.
 import { useState } from "react";
 import type { ClientSettings } from "@goat2/contracts";
 import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";

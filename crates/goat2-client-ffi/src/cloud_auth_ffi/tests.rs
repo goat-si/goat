@@ -135,6 +135,28 @@ impl DpopSignerBridge for MockDpopBridge {
     }
 }
 
+fn manager(
+    env: &TestVaultEnv,
+    store: &Arc<MockSecretBridge>,
+    signer: &Arc<MockDpopBridge>,
+) -> Arc<CloudAuthManagerHandle> {
+    CloudAuthManagerHandle::new(store.clone(), signer.clone(), env.config.clone()).unwrap()
+}
+
+#[track_caller]
+fn refresh_ticket(manager: &CloudAuthManagerHandle, now_ms: u64) -> FfiRefreshTicket {
+    match manager.begin_refresh(now_ms, false).unwrap() {
+        FfiRefreshStartOutcome::Proceed {
+            session_generation,
+            refresh_epoch,
+        } => FfiRefreshTicket {
+            session_generation,
+            refresh_epoch,
+        },
+        other => panic!("expected Proceed, got {other:?}"),
+    }
+}
+
 #[test]
 fn pure_sha256_matches_rustcrypto_sha2_across_block_boundaries() {
     let pure = PureSha256;
@@ -154,12 +176,7 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
     let env = test_env("test.end_to_end");
     let store = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
-    let mgr = CloudAuthManagerHandle::new(
-        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
-        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        env.config.clone(),
-    )
-    .unwrap();
+    let mgr = manager(&env, &store, &signer);
 
     assert_eq!(
         mgr.session_state(1_000).unwrap(),
@@ -242,16 +259,7 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
     ));
 
     // Single-flight refresh + atomic rotation + restore on a fresh handle.
-    let ticket = match mgr.begin_refresh(80_000, false).unwrap() {
-        FfiRefreshStartOutcome::Proceed {
-            session_generation,
-            refresh_epoch,
-        } => FfiRefreshTicket {
-            session_generation,
-            refresh_epoch,
-        },
-        other => panic!("expected Proceed, got {other:?}"),
-    };
+    let ticket = refresh_ticket(&mgr, 80_000);
     let rotated = mgr
         .commit_refresh(
             ticket,
@@ -267,12 +275,7 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
         .unwrap();
     assert_eq!(rotated.expires_at_ms, Some(400_000));
 
-    let mgr2 = CloudAuthManagerHandle::new(
-        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
-        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        env.config.clone(),
-    )
-    .unwrap();
+    let mgr2 = manager(&env, &store, &signer);
     let restored = mgr2.restore_session(85_000).unwrap().expect("restored");
     assert_eq!(restored.account_id, "acct-ffi-1");
     assert_eq!(restored.expires_at_ms, Some(400_000));
@@ -292,18 +295,8 @@ fn reentrant_restore_competing_sign_in_and_bound_dpop_staleness_all_fail_closed(
     let env = test_env("test.reentrant_same_ns");
     let store = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
-    let mgr_a = CloudAuthManagerHandle::new(
-        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
-        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        env.config.clone(),
-    )
-    .unwrap();
-    let mgr_b = CloudAuthManagerHandle::new(
-        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
-        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        env.config.clone(),
-    )
-    .unwrap();
+    let mgr_a = manager(&env, &store, &signer);
+    let mgr_b = manager(&env, &store, &signer);
 
     mgr_a
         .sign_in(
@@ -342,16 +335,7 @@ fn reentrant_restore_competing_sign_in_and_bound_dpop_staleness_all_fail_closed(
             10_000,
         )
         .unwrap();
-    let ticket = match mgr_a.begin_refresh(50_000, false).unwrap() {
-        FfiRefreshStartOutcome::Proceed {
-            session_generation,
-            refresh_epoch,
-        } => FfiRefreshTicket {
-            session_generation,
-            refresh_epoch,
-        },
-        other => panic!("expected Proceed, got {other:?}"),
-    };
+    let ticket = refresh_ticket(&mgr_a, 50_000);
 
     let competing_signin = Arc::new(Mutex::new(None));
     let competing_abort = Arc::new(Mutex::new(None));
@@ -411,12 +395,7 @@ fn cloud_auth_manager_contains_foreign_panics_and_redacts_foreign_errors() {
     let env = test_env("test.panics_and_errors");
     let store = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
-    let mgr = CloudAuthManagerHandle::new(
-        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
-        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        env.config.clone(),
-    )
-    .unwrap();
+    let mgr = manager(&env, &store, &signer);
 
     *store.fail_with.lock().unwrap() = Some(FfiSecretStoreError::Locked {
         reason: format!("Keychain locked {SENTINEL_FOREIGN_ERR}"),
@@ -561,12 +540,7 @@ fn refresh_tickets_are_incarnation_fenced_across_drop_and_recreate() {
     let store = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
 
-    let mgr1 = CloudAuthManagerHandle::new(
-        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
-        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        env.config.clone(),
-    )
-    .unwrap();
+    let mgr1 = manager(&env, &store, &signer);
     mgr1.sign_in(
         FfiCloudTokensInput::new(
             "acct-inc".into(),
@@ -578,26 +552,12 @@ fn refresh_tickets_are_incarnation_fenced_across_drop_and_recreate() {
         1_000,
     )
     .unwrap();
-    let old_ticket = match mgr1.begin_refresh(90_000, false).unwrap() {
-        FfiRefreshStartOutcome::Proceed {
-            session_generation,
-            refresh_epoch,
-        } => FfiRefreshTicket {
-            session_generation,
-            refresh_epoch,
-        },
-        other => panic!("expected Proceed on incarnation 0, got {other:?}"),
-    };
+    let old_ticket = refresh_ticket(&mgr1, 90_000);
     drop(mgr1);
 
     // Recreate handle for the same namespace -> new incarnation MUST issue a distinct ticket and
     // reject old_ticket in both abort_refresh and commit_refresh.
-    let mgr2 = CloudAuthManagerHandle::new(
-        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
-        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        env.config.clone(),
-    )
-    .unwrap();
+    let mgr2 = manager(&env, &store, &signer);
     mgr2.sign_in(
         FfiCloudTokensInput::new(
             "acct-inc".into(),
@@ -609,16 +569,7 @@ fn refresh_tickets_are_incarnation_fenced_across_drop_and_recreate() {
         2_000,
     )
     .unwrap();
-    let new_ticket = match mgr2.begin_refresh(91_000, false).unwrap() {
-        FfiRefreshStartOutcome::Proceed {
-            session_generation,
-            refresh_epoch,
-        } => FfiRefreshTicket {
-            session_generation,
-            refresh_epoch,
-        },
-        other => panic!("expected Proceed on incarnation 1, got {other:?}"),
-    };
+    let new_ticket = refresh_ticket(&mgr2, 91_000);
     assert_ne!(
         old_ticket, new_ticket,
         "recreated vault incarnation must not reissue equal refresh tickets"
@@ -643,4 +594,126 @@ fn refresh_tickets_are_incarnation_fenced_across_drop_and_recreate() {
     ));
     // Active refresh on new_ticket must still succeed cleanly.
     assert!(mgr2.abort_refresh(new_ticket).unwrap());
+}
+
+#[test]
+fn verify_oauth_callback_canonicalizes_artifacts_and_preserves_safe_static_reasons() {
+    let env = test_env("test.oauth_callback_reasons");
+    let store = Arc::new(MockSecretBridge::default());
+    let signer = Arc::new(MockDpopBridge::default());
+    let mgr = manager(&env, &store, &signer);
+
+    let expected_redirect = "goat2://oauth/callback";
+    let expected_state = "FFI_STATE_SECRET_0123456789ab";
+    let secret_code = "FFI_HANDOFF_SECRET_776655";
+    let secret_frag = "FFI_FRAG_SECRET_443322";
+    let secret_err = "FFI_ERR_SECRET_112233";
+
+    // Benign bare `#` and trailing `/callback/` pass across UniFFI.
+    for valid_url in [
+        format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code}#"),
+        format!("goat2://oauth/callback/?state={expected_state}&handoff={secret_code}"),
+        format!("GOAT2://OAUTH/callback/?state={expected_state}&handoff={secret_code}#"),
+    ] {
+        let verified = mgr
+            .verify_oauth_callback(
+                valid_url.clone(),
+                expected_redirect.into(),
+                expected_state.into(),
+            )
+            .unwrap_or_else(|err| panic!("expected {valid_url:?} to succeed, got {err:?}"));
+        assert_eq!(verified.code(), secret_code);
+        assert_eq!(verified.state(), expected_state);
+        assert!(!format!("{verified}").contains(secret_code));
+        assert!(!format!("{verified:?}").contains(expected_state));
+    }
+
+    // Distinct safe static reason categories across FFI with zero secret leakage.
+    let check = |expected_reason: &str, url: String, redirect: &str| {
+        let err = mgr
+            .verify_oauth_callback(url.clone(), redirect.into(), expected_state.into())
+            .expect_err(&format!("expected {url:?} to fail with {expected_reason}"));
+        match &err {
+            FfiCloudAuthError::InvalidCallback { reason } => {
+                assert_eq!(reason, expected_reason, "unexpected FFI reason for {url:?}");
+            }
+            other => panic!("expected FfiCloudAuthError::InvalidCallback, got {other:?}"),
+        }
+        let rendered = format!("{err} | {err:?}");
+        for secret in [
+            expected_state,
+            secret_code,
+            secret_frag,
+            secret_err,
+            "WRONG_FFI_STATE_999",
+        ] {
+            assert!(
+                !rendered.contains(secret),
+                "FFI error leaked secret {secret:?}: {rendered}"
+            );
+        }
+    };
+    let query = format!("?state={expected_state}&handoff={secret_code}");
+    let callback = format!("goat2://oauth/callback{query}");
+    check(
+        "invalid OAuth callback URL: invalid_session_params",
+        callback.clone(),
+        "https://evil.example/callback",
+    );
+    let reject = |reason: &str, url: String| {
+        check(
+            &format!("invalid OAuth callback URL: {reason}"),
+            url,
+            expected_redirect,
+        )
+    };
+    reject("malformed_url", format!("{callback}\n"));
+    reject(
+        "redirect_mismatch",
+        format!("goat2://oauth/callback/extra{query}"),
+    );
+    reject(
+        "redirect_mismatch",
+        format!("goat2://oauth/callback/.{query}"),
+    );
+    reject("unexpected_fragment", format!("{callback}#{secret_frag}"));
+    reject("unexpected_fragment", format!("{callback}# "));
+    reject(
+        "duplicate_param",
+        format!("goat2://oauth/callback?state={expected_state}&state=dup&handoff={secret_code}"),
+    );
+    reject(
+        "missing_state",
+        format!("goat2://oauth/callback?handoff={secret_code}"),
+    );
+    reject(
+        "state_mismatch",
+        format!("goat2://oauth/callback?state=WRONG_FFI_STATE_999&handoff={secret_code}"),
+    );
+    reject(
+        "provider_denied",
+        format!(
+            "goat2://oauth/callback?state={expected_state}&error={secret_err}&handoff={secret_code}"
+        ),
+    );
+    reject(
+        "missing_code",
+        format!("goat2://oauth/callback?state={expected_state}"),
+    );
+    reject("invalid_code_format", format!("{callback}%0D"));
+
+    // Fail-closed allowlist check: arbitrary unrecognized core InvalidCallback reasons NEVER cross FFI.
+    let untrusted = goat2_client_core::cloud_auth::CloudAuthError::InvalidCallback {
+        reason: format!("leaked raw query state={expected_state} {SENTINEL_FOREIGN_ERR}"),
+    };
+    let mapped = FfiCloudAuthError::from(untrusted);
+    assert_eq!(
+        mapped,
+        FfiCloudAuthError::InvalidCallback {
+            reason: "invalid OAuth callback URL".into(),
+        }
+    );
+    let rendered = format!("{mapped} | {mapped:?}");
+    assert!(!rendered.contains(expected_state));
+    assert!(!rendered.contains(SENTINEL_FOREIGN_ERR));
 }

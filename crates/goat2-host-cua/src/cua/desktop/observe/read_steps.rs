@@ -200,10 +200,8 @@ pub(super) async fn resolve_sheet(
     })
 }
 
-/// CUA-N1: detect hidden/closed ghost windows (`ax_window_unresolved` or an empty unfiltered
-/// tree on an off-screen/absent window). Implicit read-only handles safely rebind to a single live
-/// replacement window (the sheet is re-read from it); explicit windowId binds or ambiguous
-/// replacements fail closed.
+/// Only implicit reads may follow a single live replacement after confirmed closure. Re-read the
+/// sheet there. Explicit binds and ambiguous replacements fail closed.
 pub(super) async fn replace_ghost_window(
     driver: &dyn ObserveDriver,
     observations: &mut ScreenObservations,
@@ -220,10 +218,8 @@ pub(super) async fn replace_ghost_window(
         return Ok(None);
     }
     let mut windows = listed_windows(driver, bound.pid, reader.call.deadline_ms).await?;
-    // NEW-P2-CUA-N1-RACE: during AppKit's ~500ms `orderOut:` fade, AX detaches before
-    // `CGWindowListCopyWindowInfo` drops `is_on_screen`. Re-poll briefly (bounded by deadline)
-    // for an authoritative `!is_on_screen` / absent closure signal; never rebind or evict
-    // while `bound.window_id` remains live on-screen.
+    // AX detaches before AppKit's `orderOut:` fade completes. Poll within the deadline and never
+    // evict or rebind while CoreGraphics still lists the window on screen.
     for &step_ms in GHOST_FADE_POLL_STEPS_MS {
         if !should_poll_fading_ghost(bound, &sheet.state, windows.as_deref(), driver.now_ms()) {
             break;

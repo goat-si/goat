@@ -176,7 +176,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                     }
                 }
             } else {
-                itemsIndexed(branches, key = { _, branch -> (if (branch.isRemote) "remote:" else "local:") + branch.name + ":" + branch.worktreePath.orEmpty() }) { index, branch ->
+                itemsIndexed(branches, key = { _, branch -> "branch:" + (if (branch.isRemote) "remote:" else "local:") + branch.name + ":" + branch.worktreePath.orEmpty() }) { index, branch ->
                     // RN onEndReached: the last row asks for the next page while there is one.
                     if (index == branches.lastIndex && search?.nextCursor != null) {
                         LaunchedEffect(search.nextCursor) {

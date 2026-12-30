@@ -1,5 +1,3 @@
-// Unified Fleet -> Devices tab (#260 Section 2): composes Physical iOS & Android Devices + Agent Device Access
-// (shared DeviceSettingsScreen) and Paired Mobile Devices (shared DevicesSection) without duplicating logic.
 import { Suspense, useLayoutEffect, type CSSProperties } from "react";
 import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { DeviceSettingsScreen, setV1Location, V1Boundary } from "../surfaces.ts";

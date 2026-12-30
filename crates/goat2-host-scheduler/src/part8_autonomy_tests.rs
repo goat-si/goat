@@ -5,76 +5,19 @@
 //! - Declarative team routines (`goat-team-routine/v1` + `<dataDir>/team-routines/<id>.toml`)
 //!   with DAG ordering, 0-token routine gate skip, and bounded step execution.
 
+use crate::tests::{open_test_host, start_target};
+use goat2_contracts::{ClientFrame, RuntimeMode, ThreadId};
 use std::collections::BTreeMap;
-use std::sync::Arc;
-
-use goat2_contracts::{ClientFrame, ModelSelection, RuntimeMode, ThreadId, ThreadKind};
 
 use crate::api::WsHost as _;
-use crate::core::{Host, HostOptions};
-use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::core::Host;
 use crate::runner::ServiceRunnerTestExt as _;
 use crate::scheduled_tasks::{
     CreateTaskRequest, LastRunStatus, StoredNotificationPolicy, StoredSchedule,
 };
-use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
-
-async fn open_test_host(auto_finish: bool) -> (tempfile::TempDir, Host, FakeEngine) {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish,
-        ..FakeScript::default()
-    });
-    let host = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "tok".into(),
-            dir.path().display().to_string(),
-        )
-        .with_scheduler_runner(Arc::new(crate::SchedulerDispatch)),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    (dir, host, fake)
-}
 
 async fn start_thread(host: &Host, key: &str, mode: RuntimeMode, cwd: &str) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: format!("req-{key}"),
-        client_request_id: format!("cid-{key}"),
-        kind: ThreadKind::User,
-        title: Some(format!("Target {key}")),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6-astra".into(),
-            options: None,
-        }),
-        runtime_mode: Some(mode),
-        cwd: Some(cwd.to_owned()),
-        text: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
-    .await
-    .unwrap()
-    .thread_id
-    .unwrap()
+    start_target(host, key, format!("Target {key}"), mode, cwd).await
 }
 
 #[tokio::test]

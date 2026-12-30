@@ -1,8 +1,5 @@
-// Answers to another machine whose outcome is unknown (no reply, or the link dropped while one was awaited). The answer
-// may have arrived, so sending the same one again uses the same command key and that machine takes it once. A different
-// answer waits while the card that sent the first is still open, as in the composer dock (requests/useDock.tsx). Once
-// the person has left that card, another answer may go: a request that did take the first one
-// is closed by then, and its machine refuses the second.
+// A lost reply may hide a successful answer. Retry with the same key and block different answers until the user
+// leaves the card, after which the remote host rejects any second answer to a closed request.
 import { newId } from "@goat2/client";
 
 interface UncertainAnswer {
@@ -29,7 +26,6 @@ export function settleAnswer(threadId: string, requestId: string, fingerprint: s
   else uncertain.delete(idOf(threadId, requestId));
 }
 
-/** Forgets the answers of a thread whose requests are no longer open: they settled one way or the other. */
 export function forgetClosedAnswers(threadId: string, openRequestIds: ReadonlySet<string>): void {
   for (const [id, held] of uncertain) if (held.threadId === threadId && !openRequestIds.has(held.requestId)) uncertain.delete(id);
 }

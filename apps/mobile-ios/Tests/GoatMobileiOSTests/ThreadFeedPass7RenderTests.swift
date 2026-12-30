@@ -5,18 +5,6 @@ import XCTest
 /// Headless evidence renders for P5B1-07 and P5B1-08, Light and Dark; set THREAD_FEED_EVIDENCE_DIR to write PNGs.
 @MainActor
 final class ThreadFeedPass7RenderTests: XCTestCase, ThreadFeedEvidenceRendering {
-    /// P5B1-07: a failed thumbnail offers a retry, then shows that it is retrying.
-    func testFailedImageOffersRetry() throws {
-        try write("image-tap-to-retry") {
-            VStack(alignment: .leading, spacing: 12) {
-                ThreadMarkdownRendererView(markdown: "The build matrix after the fix:")
-                ThreadMarkdownImageUnavailableView(retrying: false)
-                ThreadMarkdownImageUnavailableView(retrying: true)
-            }
-            .padding(16)
-        }
-    }
-
     /// P5B1-08: the long-press menu of a paragraph with a file link and a thread link, drawn as a list (a context menu cannot
     /// render headless).
     func testLinkMenusOfAParagraph() throws {

@@ -1,4 +1,3 @@
-// Runtime ENOSPC / EDQUOT graceful write fallback for desktop settings/state persistence (PRD Part 6).
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -6,7 +5,6 @@ const DISK_FULL_CODES: ReadonlySet<string> = new Set(["ENOSPC", "EDQUOT"]);
 const LOG_COOLDOWN_MS = 60_000;
 let lastLoggedAt = 0;
 
-/** Returns true when an fs error indicates the disk or user quota is full. */
 export function isDiskFullError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const rec = error as { readonly code?: unknown; readonly message?: unknown };
@@ -32,11 +30,7 @@ export interface GracefulWriteResult {
   readonly error?: unknown;
 }
 
-/**
- * Writes a file atomically via `<file>.<pid>.tmp` + rename.
- * On `ENOSPC`/`EDQUOT`, removes the partial temp file best-effort and returns `{ ok: false, diskFull: true }`
- * instead of throwing an uncaught exception into Electron's event loop.
- */
+// Return disk-full errors to keep them out of Electron's event loop. Rethrow other failures.
 export function writeFileAtomicGraceful(
   filePath: string,
   content: string,

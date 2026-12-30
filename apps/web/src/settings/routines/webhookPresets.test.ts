@@ -28,87 +28,26 @@ const BULLETS_8 = "\u2022".repeat(8);
 const FIXTURE_TOKEN = "fixture-token-1234";
 
 function row(path: string, op: WebhookFilterOp, value = ""): WebhookFilterDraft {
-  return { id: "row-" + path + "-" + op + "-" + value, path, op, value };
+  return { id: `row-${path}-${op}-${value}`, path, op, value };
 }
 
 describe("webhook preset catalog", () => {
   it("lists the six presets in order with their signature defaults", () => {
     expect(WEBHOOK_PRESETS).toEqual([
-      {
-        id: "simple_url",
-        scheme: "BearerOrPathSecret",
-        requiresSignature: false,
-        defaultHeader: null,
-        defaultPrefix: null,
-        defaultEncoding: null,
-        timestampHeader: null,
-        editableSignatureFields: false,
-      },
-      {
-        id: "bearer_token",
-        scheme: "BearerOrPathSecret",
-        requiresSignature: true,
-        defaultHeader: "Authorization",
-        defaultPrefix: "Bearer ",
-        defaultEncoding: "hex",
-        timestampHeader: null,
-        editableSignatureFields: false,
-      },
-      {
-        id: "github",
-        scheme: "HmacSha256",
-        requiresSignature: true,
-        defaultHeader: "X-Hub-Signature-256",
-        defaultPrefix: "sha256=",
-        defaultEncoding: "hex",
-        timestampHeader: null,
-        editableSignatureFields: false,
-      },
-      {
-        id: "slack",
-        scheme: "HmacSha256",
-        requiresSignature: true,
-        defaultHeader: "X-Slack-Signature",
-        defaultPrefix: "v0=",
-        defaultEncoding: "hex",
-        timestampHeader: "X-Slack-Request-Timestamp",
-        editableSignatureFields: false,
-      },
-      {
-        id: "standard_webhooks",
-        scheme: "StandardWebhooksSvix",
-        requiresSignature: true,
-        defaultHeader: "webhook-signature",
-        defaultPrefix: "v1,",
-        defaultEncoding: "base64",
-        timestampHeader: "webhook-timestamp",
-        editableSignatureFields: false,
-      },
-      {
-        id: "custom_hmac",
-        scheme: "HmacSha256",
-        requiresSignature: true,
-        defaultHeader: "X-Signature-256",
-        defaultPrefix: "sha256=",
-        defaultEncoding: "hex",
-        timestampHeader: null,
-        editableSignatureFields: true,
-      },
+      { id: "simple_url", scheme: "BearerOrPathSecret", requiresSignature: false, defaultHeader: null, defaultPrefix: null, defaultEncoding: null, timestampHeader: null, editableSignatureFields: false },
+      { id: "bearer_token", scheme: "BearerOrPathSecret", requiresSignature: true, defaultHeader: "Authorization", defaultPrefix: "Bearer ", defaultEncoding: "hex", timestampHeader: null, editableSignatureFields: false },
+      { id: "github", scheme: "HmacSha256", requiresSignature: true, defaultHeader: "X-Hub-Signature-256", defaultPrefix: "sha256=", defaultEncoding: "hex", timestampHeader: null, editableSignatureFields: false },
+      { id: "slack", scheme: "HmacSha256", requiresSignature: true, defaultHeader: "X-Slack-Signature", defaultPrefix: "v0=", defaultEncoding: "hex", timestampHeader: "X-Slack-Request-Timestamp", editableSignatureFields: false },
+      { id: "standard_webhooks", scheme: "StandardWebhooksSvix", requiresSignature: true, defaultHeader: "webhook-signature", defaultPrefix: "v1,", defaultEncoding: "base64", timestampHeader: "webhook-timestamp", editableSignatureFields: false },
+      { id: "custom_hmac", scheme: "HmacSha256", requiresSignature: true, defaultHeader: "X-Signature-256", defaultPrefix: "sha256=", defaultEncoding: "hex", timestampHeader: null, editableSignatureFields: true },
     ]);
-    expect(WEBHOOK_PRESETS.filter((preset) => preset.editableSignatureFields).map((preset) => preset.id)).toEqual([
-      "custom_hmac",
-    ]);
-    expect(WEBHOOK_PRESETS.filter((preset) => !preset.requiresSignature).map((preset) => preset.id)).toEqual([
-      "simple_url",
-    ]);
+    expect(WEBHOOK_PRESETS.filter((p) => p.editableSignatureFields).map((p) => p.id)).toEqual(["custom_hmac"]);
+    expect(WEBHOOK_PRESETS.filter((p) => !p.requiresSignature).map((p) => p.id)).toEqual(["simple_url"]);
   });
 
   it("returns the catalog entry for a known id and rejects an unknown one", () => {
-    for (const preset of WEBHOOK_PRESETS) {
-      expect(getWebhookPreset(preset.id)).toBe(preset);
-    }
-    const read = (id: string) => getWebhookPreset(id as WebhookPresetId);
-    expect(() => read("nope")).toThrow(/Unknown webhook preset: nope/);
+    for (const preset of WEBHOOK_PRESETS) expect(getWebhookPreset(preset.id)).toBe(preset);
+    expect(() => getWebhookPreset("nope" as WebhookPresetId)).toThrow(/Unknown webhook preset: nope/);
   });
 });
 
@@ -122,12 +61,7 @@ describe("inferWebhookPreset", () => {
     [{ signaturePrefix: "Bearer " }, "bearer_token"],
     [{ signatureSet: false, signatureHeader: "Authorization" }, "bearer_token"],
     [{ signatureHeader: "X-Hub-Signature-256" }, "github"],
-    [{
-      scheme: "hmac_sha256",
-      signatureHeader: "x-hub-signature-256",
-      signaturePrefix: "sha256=",
-      signatureEncoding: "HEX",
-    }, "github"],
+    [{ scheme: "hmac_sha256", signatureHeader: "x-hub-signature-256", signaturePrefix: "sha256=", signatureEncoding: "HEX" }, "github"],
     [{ signatureHeader: "X-Slack-Signature", timestampHeader: "X-Slack-Request-Timestamp" }, "slack"],
     [{ signaturePrefix: "v0=" }, "slack"],
     [{ scheme: "StandardWebhooksSvix" }, "standard_webhooks"],
@@ -160,15 +94,16 @@ describe("webhook filter drafts", () => {
   });
 
   it("parses comparison, list, and exists rows and preserves scalar whitespace like GOAT 1", () => {
-    const parsed = parseWebhookFilterDraftRows([
-      row("  body.event_type  ", "equals", "  push  "),
-      row("headers.x-event", "notEquals", "ping"),
-      row("query.source", "startsWith", "  git "),
-      row("body.action", "in", " opened, closed , merged "),
-      row("headers.x-github-event", "exists", "ignored"),
-      row("body", "equals", "ok"),
-    ]);
-    expect(parsed).toEqual({
+    expect(
+      parseWebhookFilterDraftRows([
+        row("  body.event_type  ", "equals", "  push  "),
+        row("headers.x-event", "notEquals", "ping"),
+        row("query.source", "startsWith", "  git "),
+        row("body.action", "in", " opened, closed , merged "),
+        row("headers.x-github-event", "exists", "ignored"),
+        row("body", "equals", "ok"),
+      ]),
+    ).toEqual({
       ok: true,
       filters: [
         { path: "body.event_type", op: "equals", value: "  push  " },
@@ -182,40 +117,25 @@ describe("webhook filter drafts", () => {
   });
 
   it("names the first invalid row and stops at 16", () => {
-    expect(parseWebhookFilterDraftRows([row("cookie", "equals", "a")])).toEqual({
-      ok: false,
-      rowIndex: 0,
-      reason: "path",
-    });
-    expect(parseWebhookFilterDraftRows([row("body.event type", "equals", "a")])).toEqual({
-      ok: false,
-      rowIndex: 0,
-      reason: "path",
-    });
-    expect(parseWebhookFilterDraftRows([row("body.a", "equals", "")])).toEqual({
-      ok: false,
-      rowIndex: 0,
-      reason: "value",
-    });
-    expect(parseWebhookFilterDraftRows([row("body.a", "in", " , ")])).toEqual({
-      ok: false,
-      rowIndex: 0,
-      reason: "in_values",
-    });
-    const badOp = { id: "bad", path: "body.a", op: "contains", value: "x" } as unknown as WebhookFilterDraft;
-    expect(parseWebhookFilterDraftRows([badOp])).toEqual({ ok: false, rowIndex: 0, reason: "value" });
+    const badRows: Array<[WebhookFilterDraft, string]> = [
+      [row("cookie", "equals", "a"), "path"],
+      [row("body.event type", "equals", "a"), "path"],
+      [row("body.a", "equals", ""), "value"],
+      [row("body.a", "in", " , "), "in_values"],
+      [{ id: "bad", path: "body.a", op: "contains", value: "x" } as unknown as WebhookFilterDraft, "value"],
+    ];
+    for (const [draft, reason] of badRows) {
+      expect(parseWebhookFilterDraftRows([draft])).toEqual({ ok: false, rowIndex: 0, reason });
+    }
 
-    const sixteen = Array.from({ length: 16 }, (_, index) => row("body.n" + String(index), "equals", "v"));
-    const full = parseWebhookFilterDraftRows(sixteen);
+    const mkMany = (n: number) => Array.from({ length: n }, (_, i) => row(`body.n${i}`, "equals", "v"));
+    const full = parseWebhookFilterDraftRows(mkMany(16));
     expect(full.ok).toBe(true);
     if (full.ok) expect(full.filters).toHaveLength(16);
 
-    const seventeen = Array.from({ length: 17 }, (_, index) => row("body.n" + String(index), "equals", "v"));
-    expect(parseWebhookFilterDraftRows(seventeen)).toEqual({ ok: false, rowIndex: 16, reason: "limit" });
-
-    const earlyBad = Array.from({ length: 20 }, (_, index) =>
-      row(index === 0 ? "nope" : "body.n" + String(index), "equals", "v"),
-    );
+    expect(parseWebhookFilterDraftRows(mkMany(17))).toEqual({ ok: false, rowIndex: 16, reason: "limit" });
+    const earlyBad = mkMany(20);
+    earlyBad[0] = row("nope", "equals", "v");
     expect(parseWebhookFilterDraftRows(earlyBad)).toEqual({ ok: false, rowIndex: 0, reason: "path" });
   });
 
@@ -228,7 +148,7 @@ describe("webhook filter drafts", () => {
         { path: "body.event_type", op: "equals", value: "push" },
         { path: "headers.x-event", op: "in", value: ["push", "ping"] },
         { path: "query.ok", op: "exists" },
-      ]).map((draft) => ({ path: draft.path, op: draft.op, value: draft.value })),
+      ]).map(({ path, op, value }) => ({ path, op, value })),
     ).toEqual([
       { path: "body.event_type", op: "equals", value: "push" },
       { path: "headers.x-event", op: "in", value: "push, ping" },
@@ -244,46 +164,41 @@ describe("webhook secret display", () => {
     expect(maskWebhookSecret(FIXTURE_TOKEN)).not.toBe(FIXTURE_TOKEN);
     expect(maskWebhookSecret("12345678")).toBe(BULLETS_8 + "5678");
     expect(maskWebhookSecret("12345678")).not.toBe("12345678");
-    expect(maskWebhookSecret("1234567")).toBe(BULLETS_12);
-    expect(maskWebhookSecret("short")).toBe(BULLETS_12);
-    expect(maskWebhookSecret("")).toBe(BULLETS_12);
-    expect(maskWebhookSecret(null)).toBe(BULLETS_12);
-    expect(maskWebhookSecret(undefined)).toBe(BULLETS_12);
+    for (const short of ["1234567", "short", "", null, undefined]) {
+      expect(maskWebhookSecret(short)).toBe(BULLETS_12);
+    }
   });
 
   it("formats a bearer header, a masked header, or a placeholder", () => {
-    expect(formatBearerAuthHeader(FIXTURE_TOKEN)).toBe("Authorization: Bearer " + FIXTURE_TOKEN);
-    expect(formatBearerAuthHeader(FIXTURE_TOKEN, true)).toBe("Authorization: Bearer " + BULLETS_8 + "1234");
-    expect(formatBearerAuthHeader("short", true)).toBe("Authorization: Bearer " + BULLETS_12);
-    expect(formatBearerAuthHeader(null)).toBe("Authorization: Bearer <token>");
-    expect(formatBearerAuthHeader(undefined)).toBe("Authorization: Bearer <token>");
-    expect(formatBearerAuthHeader("   ")).toBe("Authorization: Bearer <token>");
+    expect(formatBearerAuthHeader(FIXTURE_TOKEN)).toBe(`Authorization: Bearer ${FIXTURE_TOKEN}`);
+    expect(formatBearerAuthHeader(FIXTURE_TOKEN, true)).toBe(`Authorization: Bearer ${BULLETS_8}1234`);
+    expect(formatBearerAuthHeader("short", true)).toBe(`Authorization: Bearer ${BULLETS_12}`);
+    for (const empty of [null, undefined, "   "]) {
+      expect(formatBearerAuthHeader(empty)).toBe("Authorization: Bearer <token>");
+    }
   });
 
   it("masks private webhook URL path tokens and sensitive query params", () => {
-    expect(maskWebhookUrl("https://hooks.goat.dev/v1/wh_prod_94f2a8c1")).toBe(
-      "https://hooks.goat.dev/v1/" + BULLETS_8 + "a8c1",
-    );
-    expect(maskWebhookUrl("https://hooks.goat.dev/hooks/abc?token=secret_token_4321&env=prod")).toContain(
-      "https://hooks.goat.dev/hooks/" + BULLETS_12,
-    );
-    expect(maskWebhookUrl("https://hooks.goat.dev/hooks/abc?token=secret_token_4321&env=prod")).not.toContain(
-      "secret_token",
-    );
+    expect(maskWebhookUrl("https://hooks.goat.dev/v1/wh_prod_94f2a8c1")).toBe(`https://hooks.goat.dev/v1/${BULLETS_8}a8c1`);
+    const maskedQuery = maskWebhookUrl("https://hooks.goat.dev/hooks/abc?token=secret_token_4321&env=prod");
+    expect(maskedQuery).toContain(`https://hooks.goat.dev/hooks/${BULLETS_12}`);
+    expect(maskedQuery).not.toContain("secret_token");
     expect(maskWebhookUrl("")).toBe("");
   });
 });
 
 describe("webhook wire parsers", () => {
   it("reads a captured sample from camelCase or snake_case", () => {
-    expect(parseWebhookCapturedSample({
-      received_at: "2026-12-18T01:02:03Z",
-      signature_verified: true,
-      event_type: "push",
-      headers: { "X-GitHub-Event": "push", "Content-Length": 12 },
-      body: { ref: "refs/heads/goat2" },
-      error: "none",
-    })).toEqual({
+    expect(
+      parseWebhookCapturedSample({
+        received_at: "2026-12-18T01:02:03Z",
+        signature_verified: true,
+        event_type: "push",
+        headers: { "X-GitHub-Event": "push", "Content-Length": 12 },
+        body: { ref: "refs/heads/goat2" },
+        error: "none",
+      }),
+    ).toEqual({
       receivedAt: "2026-12-18T01:02:03Z",
       verified: true,
       reason: "none",
@@ -291,13 +206,11 @@ describe("webhook wire parsers", () => {
       headers: { "X-GitHub-Event": "push", "Content-Length": "12" },
       payload: JSON.stringify({ ref: "refs/heads/goat2" }),
     });
-    expect(parseWebhookCapturedSample({
-      captured_sample: {
-        receivedAt: "2026-12-18T00:00:00.000Z",
-        verified: false,
-        payload: "{}",
-      },
-    })).toEqual({
+    expect(
+      parseWebhookCapturedSample({
+        captured_sample: { receivedAt: "2026-12-18T00:00:00.000Z", verified: false, payload: "{}" },
+      }),
+    ).toEqual({
       receivedAt: "2026-12-18T00:00:00.000Z",
       verified: false,
       reason: null,
@@ -310,16 +223,18 @@ describe("webhook wire parsers", () => {
   });
 
   it("reads delivery records from the UI shape and the existing outcome list", () => {
-    expect(parseWebhookDeliveryRecord({
-      delivery_id: "del-1",
-      received_at: "2026-12-18T00:00:00Z",
-      status: "verified",
-      ok: true,
-      payload_preview: "hi",
-      event_type: "push",
-      replayed_from_delivery_id: "del-0",
-      run_thread_id: "thr_1",
-    })).toEqual({
+    expect(
+      parseWebhookDeliveryRecord({
+        delivery_id: "del-1",
+        received_at: "2026-12-18T00:00:00Z",
+        status: "verified",
+        ok: true,
+        payload_preview: "hi",
+        event_type: "push",
+        replayed_from_delivery_id: "del-0",
+        run_thread_id: "thr_1",
+      }),
+    ).toEqual({
       deliveryId: "del-1",
       receivedAt: "2026-12-18T00:00:00Z",
       status: "verified",
@@ -332,95 +247,48 @@ describe("webhook wire parsers", () => {
       replayedFromDeliveryId: "del-0",
       runThreadId: "thr_1",
     });
-    expect(parseWebhookDeliveryRecord({
-      id: "del-2",
-      receivedAt: "2026-12-18T00:00:00.000Z",
-      outcome: "filtered",
-      signatureVerified: true,
-      error: "no match",
-      body: "{\"kind\":\"push\"}",
-    })).toMatchObject({
-      deliveryId: "del-2",
-      status: "filtered",
-      ok: false,
-      reason: "no match",
-      payloadPreview: "{\"kind\":\"push\"}",
-    });
-    expect(parseWebhookDeliveryRecord({
-      id: "del-3",
-      received_at_ms: 0,
-      outcome: "rejected_signature",
-    })).toMatchObject({ deliveryId: "del-3", receivedAt: "1970-01-01T00:00:00.000Z", status: "failed", ok: false });
-    expect(parseWebhookDeliveryRecord({
-      id: "del-4",
-      receivedAt: "2026-12-18T00:00:00Z",
-      outcome: "accepted",
-    })).toMatchObject({ status: "verified", ok: true });
-    expect(parseWebhookDeliveryRecord({
-      id: "del-5",
-      receivedAt: "2026-12-18T00:00:00Z",
-      outcome: "pending",
-    })).toMatchObject({ status: "verified", ok: true });
-    expect(parseWebhookDeliveryRecord({
-      id: "del-6",
-      receivedAt: "2026-12-18T00:00:00Z",
-      capture_mode: true,
-    })).toMatchObject({ status: "captured", ok: true });
-    expect(parseWebhookDeliveryRecord({
-      id: "del-7",
-      receivedAt: "2026-12-18T00:00:00Z",
-      status: "failed",
-      outcome: "accepted",
-    })).toMatchObject({ status: "failed", ok: false });
-    expect(parseWebhookDeliveryRecord({
-      id: "del-8",
-      receivedAt: "2026-12-18T00:00:00Z",
-      status: "verified",
-      ok: false,
-    })).toMatchObject({ status: "verified", ok: false });
-    expect(parseWebhookDeliveryRecord({ id: "del-9" })).toBeNull();
-    expect(parseWebhookDeliveryRecord({ delivery: {
-      id: "del-10",
-      receivedAt: "2026-12-18T00:00:00Z",
-      outcome: "duplicate",
-    }})).toMatchObject({ deliveryId: "del-10", status: "verified" });
+
+    const ts = "2026-12-18T00:00:00Z";
+    const cases: Array<[unknown, Record<string, unknown> | null]> = [
+      [{ id: "del-2", receivedAt: "2026-12-18T00:00:00.000Z", outcome: "filtered", signatureVerified: true, error: "no match", body: '{"kind":"push"}' }, { deliveryId: "del-2", status: "filtered", ok: false, reason: "no match", payloadPreview: '{"kind":"push"}' }],
+      [{ id: "del-3", received_at_ms: 0, outcome: "rejected_signature" }, { deliveryId: "del-3", receivedAt: "1970-01-01T00:00:00.000Z", status: "failed", ok: false }],
+      [{ id: "del-4", receivedAt: ts, outcome: "accepted" }, { status: "verified", ok: true }],
+      [{ id: "del-5", receivedAt: ts, outcome: "pending" }, { status: "verified", ok: true }],
+      [{ id: "del-6", receivedAt: ts, capture_mode: true }, { status: "captured", ok: true }],
+      [{ id: "del-7", receivedAt: ts, status: "failed", outcome: "accepted" }, { status: "failed", ok: false }],
+      [{ id: "del-8", receivedAt: ts, status: "verified", ok: false }, { status: "verified", ok: false }],
+      [{ id: "del-9" }, null],
+      [{ delivery: { id: "del-10", receivedAt: ts, outcome: "duplicate" } }, { deliveryId: "del-10", status: "verified" }],
+    ];
+    for (const [input, expected] of cases) {
+      if (expected === null) expect(parseWebhookDeliveryRecord(input)).toBeNull();
+      else expect(parseWebhookDeliveryRecord(input)).toMatchObject(expected);
+    }
   });
 
   it("reads an unsigned URL-token delivery by its outcome and keeps the signature flag", () => {
-    const row = (outcome: string, extra: Record<string, unknown> = {}) =>
-      parseWebhookDeliveryRecord({
-        id: "whdel-1",
-        receivedAt: "2026-12-18T00:00:00Z",
-        outcome,
-        signatureVerified: false,
-        ...extra,
-      });
+    const parse = (outcome: string, extra: Record<string, unknown> = {}) =>
+      parseWebhookDeliveryRecord({ id: "whdel-1", receivedAt: "2026-12-18T00:00:00Z", outcome, signatureVerified: false, ...extra });
     for (const outcome of ["accepted", "dispatched", "posted", "duplicate", "coalesced", "pending"]) {
-      expect(row(outcome), outcome).toMatchObject({ status: "verified", ok: true, signatureVerified: false });
+      expect(parse(outcome), outcome).toMatchObject({ status: "verified", ok: true, signatureVerified: false });
     }
-    expect(row("captured")).toMatchObject({ status: "captured", ok: true, signatureVerified: false });
-    expect(row("filtered")).toMatchObject({ status: "filtered", ok: false, signatureVerified: false });
+    expect(parse("captured")).toMatchObject({ status: "captured", ok: true, signatureVerified: false });
+    expect(parse("filtered")).toMatchObject({ status: "filtered", ok: false, signatureVerified: false });
     for (const outcome of ["rejected_signature", "dispatch_failed", "expired", "unknown"]) {
-      expect(row(outcome), outcome).toMatchObject({ status: "failed", ok: false });
+      expect(parse(outcome), outcome).toMatchObject({ status: "failed", ok: false });
     }
-    // An explicit failure still wins over the outcome.
-    expect(row("accepted", { status: "failed" })).toMatchObject({ status: "failed", ok: false });
-    expect(row("accepted", { verified: false })).toMatchObject({ status: "failed", ok: false });
-    expect(row("accepted", { ok: false })).toMatchObject({ ok: false });
+    expect(parse("accepted", { status: "failed" })).toMatchObject({ status: "failed", ok: false });
+    expect(parse("accepted", { verified: false })).toMatchObject({ status: "failed", ok: false });
+    expect(parse("accepted", { ok: false })).toMatchObject({ ok: false });
   });
 
   it("collects deliveries from an array or a wrapped payload and skips bad rows", () => {
-    const row = {
-      delivery_id: "d1",
-      received_at: "2026-12-18T00:00:00Z",
-      status: "verified",
-      ok: true,
-    };
-    expect(parseWebhookDeliveriesPayload({ webhook_deliveries: [row, { nope: true }] })).toEqual([
-      parseWebhookDeliveryRecord(row),
+    const entry = { delivery_id: "d1", received_at: "2026-12-18T00:00:00Z", status: "verified", ok: true };
+    expect(parseWebhookDeliveriesPayload({ webhook_deliveries: [entry, { nope: true }] })).toEqual([
+      parseWebhookDeliveryRecord(entry),
     ]);
-    expect(parseWebhookDeliveriesPayload({ data: { deliveries: [row] } })).toHaveLength(1);
-    expect(parseWebhookDeliveriesPayload([row])).toHaveLength(1);
+    expect(parseWebhookDeliveriesPayload({ data: { deliveries: [entry] } })).toHaveLength(1);
+    expect(parseWebhookDeliveriesPayload([entry])).toHaveLength(1);
     expect(parseWebhookDeliveriesPayload(null)).toEqual([]);
   });
 
@@ -431,36 +299,26 @@ describe("webhook wire parsers", () => {
       webhook_url: "https://example.test/hooks/routine",
       rotated_at: "2026-12-18T03:04:05Z",
     });
-    expect(rotated.secret).toBe(FIXTURE_TOKEN);
-    expect(rotated.secretPreview).toBe(BULLETS_8 + "1234");
-    expect(rotated.secretPreview).not.toBe(FIXTURE_TOKEN);
-    expect(rotated.bearerToken).toBe(FIXTURE_TOKEN);
-    expect(rotated.webhookUrl).toBe("https://example.test/hooks/routine");
-    expect(rotated.rotatedAt).toBe("2026-12-18T03:04:05Z");
-
-    expect(parseWebhookSecretRotatePayload({
+    expect(rotated).toEqual({
       secret: FIXTURE_TOKEN,
-      secret_preview: FIXTURE_TOKEN,
-    }).secretPreview).toBe(BULLETS_8 + "1234");
-    expect(parseWebhookSecretRotatePayload({
-      secret: FIXTURE_TOKEN,
-      secretPreview: "stored-preview",
-    }).secretPreview).toBe("stored-preview");
-    expect(parseWebhookSecretRotatePayload({
-      task: { webhookUrl: "https://example.test/hooks/routine" },
-    })).toEqual({
-      secretPreview: null,
-      secret: null,
-      bearerToken: null,
+      secretPreview: BULLETS_8 + "1234",
+      bearerToken: FIXTURE_TOKEN,
       webhookUrl: "https://example.test/hooks/routine",
-      rotatedAt: null,
+      rotatedAt: "2026-12-18T03:04:05Z",
+    });
+    expect(rotated.secretPreview).not.toBe(FIXTURE_TOKEN);
+
+    expect(parseWebhookSecretRotatePayload({ secret: FIXTURE_TOKEN, secret_preview: FIXTURE_TOKEN }).secretPreview).toBe(
+      BULLETS_8 + "1234",
+    );
+    expect(parseWebhookSecretRotatePayload({ secret: FIXTURE_TOKEN, secretPreview: "stored-preview" }).secretPreview).toBe(
+      "stored-preview",
+    );
+    expect(parseWebhookSecretRotatePayload({ task: { webhookUrl: "https://example.test/hooks/routine" } })).toEqual({
+      secretPreview: null, secret: null, bearerToken: null, webhookUrl: "https://example.test/hooks/routine", rotatedAt: null,
     });
     expect(parseWebhookSecretRotatePayload(null)).toEqual({
-      secretPreview: null,
-      secret: null,
-      bearerToken: null,
-      webhookUrl: null,
-      rotatedAt: null,
+      secretPreview: null, secret: null, bearerToken: null, webhookUrl: null, rotatedAt: null,
     });
     expect(
       parseWebhookSecretRotatePayload({
@@ -481,146 +339,59 @@ describe("webhook wire parsers", () => {
   });
 
   it("reads a test event, fails when delivery or sample verification failed, and keeps nested error message", () => {
-    expect(parseWebhookTestEventPayload({
-      ok: true,
-      delivery_record: { id: "d1", received_at: "2026-12-18T00:00:00Z", outcome: "accepted" },
-      captured_sample: {
-        receivedAt: "2026-12-18T00:00:01Z",
-        verified: false,
-        payload: "{\"a\":1}",
-        reason: "mismatch",
-      },
-      error: { message: "check failed" },
-    })).toEqual({
+    expect(
+      parseWebhookTestEventPayload({
+        ok: true,
+        delivery_record: { id: "d1", received_at: "2026-12-18T00:00:00Z", outcome: "accepted" },
+        captured_sample: { receivedAt: "2026-12-18T00:00:01Z", verified: false, payload: '{"a":1}', reason: "mismatch" },
+        error: { message: "check failed" },
+      }),
+    ).toEqual({
       ok: false,
       delivery: {
-        deliveryId: "d1",
-        receivedAt: "2026-12-18T00:00:00Z",
-        status: "verified",
-        ok: true,
-        source: "external",
-        signatureVerified: true,
-        reason: null,
-        payloadPreview: null,
-        eventType: null,
-        replayedFromDeliveryId: null,
-        runThreadId: null,
+        deliveryId: "d1", receivedAt: "2026-12-18T00:00:00Z", status: "verified", ok: true,
+        source: "external", signatureVerified: true, reason: null, payloadPreview: null,
+        eventType: null, replayedFromDeliveryId: null, runThreadId: null,
       },
-      capturedSample: {
-        receivedAt: "2026-12-18T00:00:01Z",
-        verified: false,
-        reason: "mismatch",
-        eventType: null,
-        headers: null,
-        payload: "{\"a\":1}",
-      },
+      capturedSample: { receivedAt: "2026-12-18T00:00:01Z", verified: false, reason: "mismatch", eventType: null, headers: null, payload: '{"a":1}' },
       message: "check failed",
     });
-    expect(parseWebhookTestEventPayload({
-      ok: true,
-      delivery: {
-        id: "d-bad-sig",
-        received_at: "2026-12-18T00:00:00Z",
-        outcome: "rejected_signature",
-        reason: "Bad HMAC",
-      },
-    })).toMatchObject({
-      ok: false,
-      message: "Bad HMAC",
-      delivery: { deliveryId: "d-bad-sig", status: "failed", ok: false },
-    });
-    // Minimal nested failure objects without display metadata must still fail the test event.
+
+    const failClosedTestCases: Array<[unknown, Record<string, unknown>]> = [
+      [{ ok: true, delivery: { id: "d-bad-sig", received_at: "2026-12-18T00:00:00Z", outcome: "rejected_signature", reason: "Bad HMAC" } }, { ok: false, message: "Bad HMAC", delivery: { deliveryId: "d-bad-sig", status: "failed", ok: false } }],
+      [{ ok: true, delivery: { ok: false, signatureVerified: false, outcome: "rejected_signature" } }, { ok: false, delivery: null }],
+      [{ ok: true, capturedSample: { verified: false, reason: "Signature mismatch" } }, { ok: false, capturedSample: null, message: "Signature mismatch" }],
+      [{ ok: true, outcome: "rejected_signature", reason: "Bad top-level signature" }, { ok: false, message: "Bad top-level signature" }],
+      [{ ok: true, status: "failed" }, { ok: false }],
+      [{ ok: true, verified: true, signatureVerified: false }, { ok: false }],
+      [{ ok: true, success: false, verified: true }, { ok: false }],
+    ];
+    for (const [payload, expected] of failClosedTestCases) {
+      expect(parseWebhookTestEventPayload(payload)).toMatchObject(expected);
+    }
+
     expect(
-      parseWebhookTestEventPayload({
-        ok: true,
-        delivery: { ok: false, signatureVerified: false, outcome: "rejected_signature" },
-      }),
-    ).toMatchObject({ ok: false, delivery: null });
-    expect(
-      parseWebhookTestEventPayload({
-        ok: true,
-        capturedSample: { verified: false, reason: "Signature mismatch" },
-      }),
-    ).toMatchObject({ ok: false, capturedSample: null, message: "Signature mismatch" });
-    // Top-level failure/rejection signals must fail closed consistently with nested objects.
-    expect(
-      parseWebhookTestEventPayload({
-        ok: true,
-        outcome: "rejected_signature",
-        reason: "Bad top-level signature",
-      }),
-    ).toMatchObject({ ok: false, message: "Bad top-level signature" });
-    expect(
-      parseWebhookTestEventPayload({
-        ok: true,
-        status: "failed",
-      }),
-    ).toMatchObject({ ok: false });
-    // Conflicting boolean verification flags must honor ANY explicit negative flag fail-closed.
-    expect(
-      parseWebhookTestEventPayload({
-        ok: true,
-        verified: true,
-        signatureVerified: false,
-      }),
-    ).toMatchObject({ ok: false });
-    expect(
-      parseWebhookTestEventPayload({
-        ok: true,
-        success: false,
-        verified: true,
-      }),
-    ).toMatchObject({ ok: false });
-    expect(
-      parseWebhookDeliveryRecord({
-        deliveryId: "d-conflict",
-        receivedAt: "2026-12-18T10:00:00Z",
-        verified: true,
-        signatureVerified: false,
-      }),
+      parseWebhookDeliveryRecord({ deliveryId: "d-conflict", receivedAt: "2026-12-18T10:00:00Z", verified: true, signatureVerified: false }),
     ).toMatchObject({ deliveryId: "d-conflict", status: "failed", ok: false });
     expect(
-      parseWebhookCapturedSample({
-        receivedAt: "2026-12-18T10:00:00Z",
-        payload: "{}",
-        verified: true,
-        signatureVerified: false,
-      }),
+      parseWebhookCapturedSample({ receivedAt: "2026-12-18T10:00:00Z", payload: "{}", verified: true, signatureVerified: false }),
     ).toMatchObject({ verified: false });
-    // Explicit negative replay acknowledgments must fail closed even alongside positive aliases or delivery records.
-    expect(parseWebhookReplayPayload({ ok: true, queued: false })).toMatchObject({ ok: false });
-    expect(parseWebhookReplayPayload({ ok: true, accepted: false })).toMatchObject({ ok: false });
-    expect(parseWebhookReplayPayload({ ok: true, replayed: false })).toMatchObject({ ok: false });
-    expect(
-      parseWebhookReplayPayload({
-        queued: false,
-        delivery: {
-          id: "d-ok",
-          receivedAt: "2026-12-18T10:00:00Z",
-          outcome: "accepted",
-          signatureVerified: true,
-        },
-      }),
-    ).toMatchObject({ ok: false });
-    expect(parseWebhookReplayPayload({ webhookDeliveryId: "whreplay-1" })).toMatchObject({ ok: true });
-    expect(parseWebhookReplayPayload({ webhookDeliveryId: "whreplay-1", queued: false })).toMatchObject({
-      ok: false,
-    });
-    expect(parseWebhookTestEventPayload({
-      captured_sample: { received_at: "2026-12-18T00:00:00Z", verified: true, payload: "{}" },
-    }).ok).toBe(true);
-    expect(parseWebhookTestEventPayload({ error: "nope" })).toEqual({
-      ok: false,
-      delivery: null,
-      capturedSample: null,
-      message: "nope",
-    });
-    expect(parseWebhookTestEventPayload("nope")).toEqual({
-      ok: false,
-      delivery: null,
-      capturedSample: null,
-      message: null,
-    });
+
+    const replayCases: Array<[unknown, boolean]> = [
+      [{ ok: true, queued: false }, false],
+      [{ ok: true, accepted: false }, false],
+      [{ ok: true, replayed: false }, false],
+      [{ queued: false, delivery: { id: "d-ok", receivedAt: "2026-12-18T10:00:00Z", outcome: "accepted", signatureVerified: true } }, false],
+      [{ webhookDeliveryId: "whreplay-1" }, true],
+      [{ webhookDeliveryId: "whreplay-1", queued: false }, false],
+    ];
+    for (const [payload, ok] of replayCases) {
+      expect(parseWebhookReplayPayload(payload)).toMatchObject({ ok });
+    }
+
+    expect(parseWebhookTestEventPayload({ captured_sample: { received_at: "2026-12-18T00:00:00Z", verified: true, payload: "{}" } }).ok).toBe(true);
+    expect(parseWebhookTestEventPayload({ error: "nope" })).toEqual({ ok: false, delivery: null, capturedSample: null, message: "nope" });
+    expect(parseWebhookTestEventPayload("nope")).toEqual({ ok: false, delivery: null, capturedSample: null, message: null });
   });
 
   it("pretty-prints JSON and leaves other text unchanged", () => {
@@ -637,105 +408,19 @@ describe("webhook wire parsers", () => {
   });
 
   it("handles W1-A owner-initiated whtest-/whreplay- deliveries with signatureVerified:false honestly and an accepted external one by its outcome", () => {
-    const ownerTestAccepted = parseWebhookDeliveryRecord({
-      id: "whtest-abc123",
-      taskId: "sched-1",
-      receivedAt: "2026-12-18T14:00:00Z",
-      outcome: "accepted",
-      signatureVerified: false,
-      firingAccepted: true,
-      body: '{"event_type":"test"}',
-    });
-    expect(ownerTestAccepted).toMatchObject({
-      deliveryId: "whtest-abc123",
-      status: "owner",
-      ok: true,
-      source: "owner_test",
-      signatureVerified: false,
-    });
-
-    const ownerReplayAccepted = parseWebhookDeliveryRecord({
-      id: "whreplay-def456",
-      taskId: "sched-1",
-      receivedAt: "2026-12-18T14:01:00Z",
-      outcome: "accepted",
-      signatureVerified: false,
-      firingAccepted: true,
-      headers: { "x-goat-replay-of": "whdel-orig" },
-    });
-    expect(ownerReplayAccepted).toMatchObject({
-      deliveryId: "whreplay-def456",
-      status: "owner",
-      ok: true,
-      source: "owner_replay",
-      signatureVerified: false,
-      replayedFromDeliveryId: "whdel-orig",
-    });
-
-    const ownerCaptured = parseWebhookDeliveryRecord({
-      id: "whtest-cap1",
-      taskId: "sched-1",
-      receivedAt: "2026-12-18T14:02:00Z",
-      outcome: "captured",
-      signatureVerified: false,
-      firingAccepted: false,
-      body: '{"event_type":"deploy.sample"}',
-    });
-    expect(ownerCaptured).toMatchObject({
-      deliveryId: "whtest-cap1",
-      status: "captured",
-      ok: true,
-      source: "owner_test",
-      signatureVerified: false,
-    });
-
-    const ownerFailed = parseWebhookDeliveryRecord({
-      id: "whtest-fail1",
-      taskId: "sched-1",
-      receivedAt: "2026-12-18T14:03:00Z",
-      outcome: "dispatch_failed",
-      signatureVerified: false,
-      firingAccepted: false,
-      error: "team routines cannot be triggered by webhooks yet",
-    });
-    expect(ownerFailed).toMatchObject({
-      status: "failed",
-      ok: false,
-      source: "owner_test",
-      signatureVerified: false,
-      reason: "team routines cannot be triggered by webhooks yet",
-    });
-
-    const ownerRefusedFiring = parseWebhookDeliveryRecord({
-      id: "whtest-refused",
-      taskId: "sched-1",
-      receivedAt: "2026-12-18T14:03:30Z",
-      outcome: "accepted",
-      signatureVerified: false,
-      firingAccepted: false,
-    });
-    expect(ownerRefusedFiring).toMatchObject({ status: "failed", ok: false });
-
-    const externalUnverified = parseWebhookDeliveryRecord({
-      id: "whdel-ext1",
-      taskId: "sched-1",
-      receivedAt: "2026-12-18T14:04:00Z",
-      outcome: "accepted",
-      signatureVerified: false,
-      firingAccepted: true,
-    });
-    expect(externalUnverified).toMatchObject({
-      status: "verified",
-      ok: true,
-      source: "external",
-      signatureVerified: false,
-    });
-
-    expect(parseWebhookReplayPayload({ webhookDeliveryId: "whreplay-1", accepted: false })).toMatchObject({
-      ok: false,
-    });
-    expect(parseWebhookReplayPayload({ webhookDeliveryId: "whreplay-1", replayed: false })).toMatchObject({
-      ok: false,
-    });
+    const base = { taskId: "sched-1", receivedAt: "2026-12-18T14:00:00Z", signatureVerified: false };
+    const cases: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+      [{ ...base, id: "whtest-abc123", outcome: "accepted", firingAccepted: true, body: '{"event_type":"test"}' }, { deliveryId: "whtest-abc123", status: "owner", ok: true, source: "owner_test", signatureVerified: false }],
+      [{ ...base, id: "whreplay-def456", outcome: "accepted", firingAccepted: true, headers: { "x-goat-replay-of": "whdel-orig" } }, { deliveryId: "whreplay-def456", status: "owner", ok: true, source: "owner_replay", signatureVerified: false, replayedFromDeliveryId: "whdel-orig" }],
+      [{ ...base, id: "whtest-cap1", outcome: "captured", firingAccepted: false, body: '{"event_type":"deploy.sample"}' }, { deliveryId: "whtest-cap1", status: "captured", ok: true, source: "owner_test", signatureVerified: false }],
+      [{ ...base, id: "whtest-fail1", outcome: "dispatch_failed", firingAccepted: false, error: "team routines cannot be triggered by webhooks yet" }, { status: "failed", ok: false, source: "owner_test", signatureVerified: false, reason: "team routines cannot be triggered by webhooks yet" }],
+      [{ ...base, id: "whtest-refused", outcome: "accepted", firingAccepted: false }, { status: "failed", ok: false }],
+      [{ ...base, id: "whdel-ext1", outcome: "accepted", firingAccepted: true }, { status: "verified", ok: true, source: "external", signatureVerified: false }],
+    ];
+    for (const [input, expected] of cases) {
+      expect(parseWebhookDeliveryRecord(input)).toMatchObject(expected);
+    }
+    expect(parseWebhookReplayPayload({ webhookDeliveryId: "whreplay-1", accepted: false })).toMatchObject({ ok: false });
+    expect(parseWebhookReplayPayload({ webhookDeliveryId: "whreplay-1", replayed: false })).toMatchObject({ ok: false });
   });
 });

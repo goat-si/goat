@@ -14,7 +14,7 @@ import {
   verifyDeltaManifest, type DeltaDescriptor, type DeltaTrust, type SignedDeltaManifest,
 } from "./deltaManifest.ts";
 import { applyLegacyDelta } from "./legacyDeltaG2d1.ts";
-import { compareSemverVersions } from "./semver.ts";
+import { compareSemverVersions } from "@goat2/client/semver";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { validateFeedUrl, validateSafeFileName, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
 import type { PendingOffer } from "./updateFeedOffer.ts";

@@ -1,11 +1,7 @@
-// Seam (lane P3-D): replaces v1 apps/web/src/components/pullRequest/PullRequestMarkdownTextarea.tsx @916b5ccc1b2 for the
-// lifted DiffCommentAnnotation. GOAT 2 has no forge completions yet (P3-G), so a review comment is v1's textarea without
-// the @ / # suggestion list: v1 draws the same textarea when its completion scope is null (:186-260).
-// Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { Textarea, type TextareaProps } from "../ui/textarea";
 
-/** v1 PullRequestCompletionScope (:33-40); GOAT 2 never builds one yet. */
+/** Accepted for compatibility with diff comments. This textarea has no mention or issue suggestions. */
 export interface PullRequestCompletionScope {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;

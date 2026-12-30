@@ -2,15 +2,13 @@ use super::*;
 
 fn send(s: &Setup, key: &str, mode: InputMode) -> ThreadSendArgs {
     ThreadSendArgs {
-        thread_id: s.lane_id.clone(),
-        host: s.remote.then(|| "peer-b".to_owned()),
-        text: format!("instruction {key}"),
         mode: Some(mode),
         client_request_id: Some(key.to_owned()),
-        wait_for_reply: None,
-        wait_timeout_ms: None,
-        reply_to: None,
-        attachments: None,
+        ..send_request(
+            s.lane_id.clone(),
+            s.remote.then_some("peer-b"),
+            format!("instruction {key}"),
+        )
     }
 }
 
@@ -181,7 +179,7 @@ async fn pending_origin_report_survives_worker_restart_and_preserves_correlation
     connect(&peer_a, &reopened);
     reopened.host.start(&settled).await.unwrap();
     unwrap_ok(peer_a.host.mcp().thread_send(&coord_caller, next).await);
-    let caller = wait_for_active_caller(&reopened.host, &reopened.fake, &lane_id).await;
+    let caller = reopened.active_caller(&lane_id).await;
     let mcp = reopened.host.mcp();
     let mut changed = report.clone();
     changed.summary = "different checkpoint".into();
@@ -206,15 +204,10 @@ async fn pending_origin_report_survives_worker_restart_and_preserves_correlation
 #[tokio::test]
 async fn a_remote_wait_replays_the_terminal_event_after_reconnect() {
     let s = Setup::new(true, "wait-reconnect").await;
-    let args = goat2_host::api::ThreadWaitArgs {
-        thread_id: s.lane_id.clone(),
+    let args = ThreadWaitArgs {
         host: Some("peer-b".into()),
         run_id: Some(s.lane_caller.run_id.clone()),
-        timeout_ms: Some(30000),
-        after_seq: None,
-        input_id: None,
-        return_reply: None,
-        until_delegated_work_settled: None,
+        ..wait_request(s.lane_id.clone(), 30000)
     };
     let mcp = s.peer_a.host.mcp();
     let wait = mcp.thread_wait(&s.coord_caller, args.clone());
@@ -238,7 +231,7 @@ struct ReceiptPeer(Option<serde_json::Value>, Option<Host>);
 impl PeerDialer for ReceiptPeer {
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         use futures_util::{SinkExt, StreamExt};
-        use goat2_contracts::{HostFrame, MeshHello};
+
         use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE};
         use tokio_tungstenite::tungstenite::Message;
         let (client, server) = tokio::io::duplex(1 << 16);
@@ -246,23 +239,17 @@ impl PeerDialer for ReceiptPeer {
         let origin = self.1.clone();
         let node = host.to_owned();
         tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-            let hello = HostFrame::MeshHello {
-                hello: MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities: vec![
-                        MESH_CAP_REMOTE_DISPATCH.into(),
-                        MESH_CAP_REMOTE_SEND_MODE.into(),
-                    ],
-                    host_version: "test".into(),
-                },
-                machine: serde_json::from_value(serde_json::json!({"nodeId":node,"name":node}))
-                    .unwrap(),
-            };
-            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                .await
-                .unwrap();
+            let mut ws = accept_peer(
+                server,
+                &node,
+                &node,
+                "test",
+                vec![
+                    MESH_CAP_REMOTE_DISPATCH.into(),
+                    MESH_CAP_REMOTE_SEND_MODE.into(),
+                ],
+            )
+            .await;
             let frame = ws.next().await.unwrap().unwrap();
             let request: PeerRpcRequest = serde_json::from_str(frame.to_text().unwrap()).unwrap();
             assert!(matches!(
@@ -288,12 +275,7 @@ impl PeerDialer for ReceiptPeer {
             }
             ws.close(None).await.unwrap();
         });
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: host.into(),
-            peer_name: host.into(),
-            expect_device: Some(host.into()),
-        })
+        Ok(scripted_stream(client, host))
     }
 }
 

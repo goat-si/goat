@@ -85,38 +85,3 @@ public enum McpAppBridgeMessage: Sendable, Equatable {
     case sendPrompt(String)
     case teardownRequested
 }
-
-/// Main-actor controller enabling hosts to push JSON-RPC responses/tool results into a live `McpApp` WebView.
-/// Supports token-scoped attachment stacking so opening and closing a fullscreen sheet never severs the
-/// still-mounted inline WebView's delivery channel.
-@MainActor
-public final class LiveHtmlMcpChannel: ObservableObject {
-    private var attachments: [(id: UUID, sender: (String) -> Void)] = []
-    private let legacyAttachmentID = UUID()
-
-    public init() {}
-
-    func attach(_ sender: ((String) -> Void)?) {
-        if let sender {
-            attach(id: legacyAttachmentID, sender: sender)
-        } else {
-            detach(id: legacyAttachmentID)
-        }
-    }
-
-    func attach(id: UUID, sender: @escaping (String) -> Void) {
-        attachments.removeAll { $0.id == id }
-        attachments.append((id: id, sender: sender))
-    }
-
-    func detach(id: UUID) {
-        attachments.removeAll { $0.id == id }
-    }
-
-    /// Delivers a JSON-RPC object (`result` / `error` / notification) into the active mounted WebView.
-    public func sendJSONRPC(_ object: [String: Any]) {
-        let script = LiveHtmlDocumentBuilder.buildMcpAppDeliveryScript(jsonRPCObject: object)
-        attachments.last?.sender(script)
-    }
-}
-

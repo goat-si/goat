@@ -2,7 +2,6 @@ import type { PhrasingContent, Root, RootContent } from "mdast";
 import type { Processor } from "unified";
 import { trimEndChars } from "@goat2/client/linear-text";
 
-/** Where an insight block's rewritten line came from, to map positions back to the source. */
 interface InsightLineOffset {
   readonly original: number;
   readonly rewritten: number;
@@ -17,10 +16,7 @@ export interface AssistantInsightSource {
   readonly offsets: ReadonlyArray<InsightLineOffset>;
 }
 
-/**
- * Rewrites Claude's `★ Insight ───` blocks as blockquotes, skipping code, lists and quotes in
- * `tree` (the parse of `source`). Null when the source has no insight block.
- */
+/** Only Claude Insight blocks outside code, lists and quotes are eligible for conversion. */
 export function rewriteAssistantInsights(
   source: string,
   tree: Root,

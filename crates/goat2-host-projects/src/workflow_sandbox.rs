@@ -38,7 +38,6 @@ use goat2_sandbox::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 use crate::sandbox::{
@@ -210,21 +209,13 @@ impl WorkflowError {
 
 /// Compute lowercase hexadecimal SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    goat2_host_kit::primitives::sha256_hex(bytes)
 }
 
 /// Validate and normalize a 64-character hex SHA-256 digest.
 pub fn parse_sha256_hex(raw: &str) -> Result<String, WorkflowError> {
     let trimmed = raw.trim();
-    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !goat2_host_kit::primitives::is_sha256_hex(trimmed) {
         return Err(WorkflowError::InvalidInput(
             "expectedSha256 must be a 64-character hexadecimal SHA-256 digest".into(),
         ));

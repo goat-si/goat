@@ -1,6 +1,7 @@
 // Live mirroring action-verb localization & per-run active model resolution for <AgentCursor />.
 // Zero useEffect hooks: subscribes reactively to HostClient via useSyncExternalStore.
 import type { AgentCursorAction } from "@goat2/contracts-rs";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard } from "../host/threadIdentity.ts";
@@ -39,87 +40,82 @@ export function formatCursorModelLabel(rawModel: string | null | undefined): str
   return `${chars.slice(0, MAX_MODEL_LABEL_CHARS - 1).join("")}…`;
 }
 
-/**
- * Resolves the active model for `(threadId, runId)` from live host state:
- *   1. `run.accepted` matching `runId`: confirmed `actualExecution.model.value`, else `actualExecution.requested.model`.
- *   2. `run.started` matching `runId` -> linked `input.accepted` `modelOverride.selection.model`.
- *   3. Fallback: `findThreadCard(cards, threadId)?.engine.modelSelection.model`.
- */
-export function resolveActiveCursorModel(
-  client: HostClient | null,
-  threadId: string,
-  runId: string | null | undefined,
-): string | null {
-  if (!client || !threadId || typeof client.getSnapshot !== "function") return null;
-  const state = client.getSnapshot().state;
-  const lines: ReadonlyArray<LogLine> = state.threads?.[threadId]?.lines ?? [];
+function runModel(client: HostClient, threadId: string, runId: string): string | null {
+  if (typeof client.getSnapshot !== "function") return null;
+  const lines: ReadonlyArray<LogLine> = client.getSnapshot().state.threads?.[threadId]?.lines ?? [];
+  let clientCache = confirmedRunModelCache.get(client);
+  const cacheKey = `${threadId}\0${runId}`;
+  const cached = clientCache?.get(cacheKey);
+  if (cached !== undefined) return cached;
 
-  if (runId) {
-    let clientCache = confirmedRunModelCache.get(client);
-    const cacheKey = `${threadId}\0${runId}`;
-    const cached = clientCache?.get(cacheKey);
-    if (cached !== undefined) return cached;
-
-    // 1. Authoritative `run.accepted` actualExecution for this exact runId.
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i];
-      if (!line || line.type !== "run.accepted" || line.runId !== runId) continue;
-      const exec = line.actualExecution;
-      if (exec) {
-        const confirmedModel =
-          exec.model && exec.model.status === "confirmed" && typeof exec.model.value === "string"
-            ? exec.model.value
-            : null;
-        const chosen = confirmedModel ?? exec.requested?.model ?? null;
-        const formatted = formatCursorModelLabel(chosen);
-        if (formatted) {
-          if (confirmedModel) {
-            if (!clientCache) {
-              clientCache = new Map();
-              confirmedRunModelCache.set(client, clientCache);
-            }
-            if (clientCache.size > 512) clientCache.clear();
-            clientCache.set(cacheKey, formatted);
+  // 1. Authoritative `run.accepted` actualExecution for this exact runId.
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (!line || line.type !== "run.accepted" || line.runId !== runId) continue;
+    const exec = line.actualExecution;
+    if (exec) {
+      const confirmedModel =
+        exec.model && exec.model.status === "confirmed" && typeof exec.model.value === "string"
+          ? exec.model.value
+          : null;
+      const chosen = confirmedModel ?? exec.requested?.model ?? null;
+      const formatted = formatCursorModelLabel(chosen);
+      if (formatted) {
+        if (confirmedModel) {
+          if (!clientCache) {
+            clientCache = new Map();
+            confirmedRunModelCache.set(client, clientCache);
           }
-          return formatted;
+          if (clientCache.size > 512) clientCache.clear();
+          clientCache.set(cacheKey, formatted);
         }
-      }
-    }
-
-    // 2. Pre-`run.accepted` fallback: join `run.started.inputIds` to `input.accepted.modelOverride`.
-    let runInputIds: ReadonlySet<string> | null = null;
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i];
-      if (line && line.type === "run.started" && line.runId === runId && Array.isArray(line.inputIds)) {
-        runInputIds = new Set(line.inputIds);
-        break;
-      }
-    }
-    if (runInputIds && runInputIds.size > 0) {
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const line = lines[i];
-        if (line && line.type === "input.accepted" && runInputIds.has(line.inputId)) {
-          const formatted = formatCursorModelLabel(line.modelOverride?.selection?.model);
-          if (formatted) return formatted;
-        }
+        return formatted;
       }
     }
   }
 
-  // 3. Thread card's configured modelSelection.
-  const card = findThreadCard(state.cards ?? {}, threadId);
-  return formatCursorModelLabel(card?.engine?.modelSelection?.model);
+  // 2. Pre-`run.accepted` fallback: join `run.started.inputIds` to `input.accepted.modelOverride`.
+  let runInputIds: ReadonlySet<string> | null = null;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (line && line.type === "run.started" && line.runId === runId && Array.isArray(line.inputIds)) {
+      runInputIds = new Set(line.inputIds);
+      break;
+    }
+  }
+  if (runInputIds && runInputIds.size > 0) {
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i];
+      if (line && line.type === "input.accepted" && runInputIds.has(line.inputId)) {
+        const formatted = formatCursorModelLabel(line.modelOverride?.selection?.model);
+        if (formatted) return formatted;
+      }
+    }
+  }
+  return null;
 }
 
-/** Reactively subscribes to the active model label for `(threadId, runId)` (0 useEffect hooks). */
 export function useAgentCursorModelLabel(
   client: HostClient | null,
   threadId: string,
   runId: string | null | undefined,
 ): string | null {
+  const subscribeRun = (changed: () => void) => {
+    if (!client || !threadId || !runId) return noopSubscribe();
+    return client.subscribeThread?.(threadId, changed) ?? client.subscribe?.(changed) ?? noopSubscribe();
+  };
+  const model = useSyncExternalStore(
+    subscribeRun,
+    () => client && threadId && runId ? runModel(client, threadId, runId) : null,
+    () => null,
+  );
   return useSyncExternalStore(
-    client && typeof client.subscribe === "function" ? client.subscribe : noopSubscribe,
-    () => resolveActiveCursorModel(client, threadId, runId),
+    client && !model ? cardsSubscribeOf(client) : noopSubscribe,
+    () => {
+      if (model || !client || !threadId || typeof client.getSnapshot !== "function") return model;
+      const card = findThreadCard(client.getSnapshot().state.cards ?? {}, threadId);
+      return formatCursorModelLabel(card?.engine?.modelSelection?.model);
+    },
     () => null,
   );
 }

@@ -289,10 +289,7 @@ function frameStyle(item: MediaLibraryItem): CSSProperties {
   } as CSSProperties;
 }
 
-/**
- * An image on the stage: the preview the grid already loaded fills the box at once, the original loads (never a
- * neighbour's) and replaces it in place only after it decoded, so nothing moves. Zoom to 1:1 waits for the original.
- */
+/** Keep the preview in place until the current original decodes to avoid a layout shift. Full-size zoom waits for it. */
 function LightboxImage({
   item,
   dir,

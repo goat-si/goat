@@ -87,23 +87,45 @@ pub enum UsageProvider {
     Other,
 }
 
-impl UsageProvider {
-    /// Canonical lowercase identifier string used in grouped reports.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::Gemini => "gemini",
-            Self::Antigravity => "antigravity",
-            Self::OpenCode => "opencode",
-            Self::Cursor => "cursor",
-            Self::Grok => "grok",
-            Self::Pi => "pi",
-            Self::Omo => "omo",
-            Self::Other => "other",
+macro_rules! impl_usage_provider_stored {
+    ($( $variant:ident => $stored:literal ),+ $(,)?) => {
+        impl UsageProvider {
+            /// All `UsageProvider` variants in declaration order.
+            pub const ALL: &'static [Self] = &[$( Self::$variant ),+];
+
+            /// Canonical lowercase identifier string used in grouped reports and SQLite storage.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $stored, )+
+                }
+            }
+
+            /// Parses the canonical lowercase string written by [`Self::as_str`] in SQLite ledger tables.
+            pub fn from_stored(raw: &str) -> Option<Self> {
+                match raw {
+                    $( $stored => Some(Self::$variant), )+
+                    _ => None,
+                }
+            }
         }
-    }
+    };
 }
+
+// Single source of truth for `ALL`, `as_str`, and `from_stored`: adding a new `UsageProvider`
+// variant fails to compile inside `as_str`'s exhaustive match until added here, which keeps
+// `ALL`, `as_str`, and `from_stored` synchronized automatically.
+impl_usage_provider_stored!(
+    Codex => "codex",
+    Claude => "claude",
+    Gemini => "gemini",
+    Antigravity => "antigravity",
+    OpenCode => "opencode",
+    Cursor => "cursor",
+    Grok => "grok",
+    Pi => "pi",
+    Omo => "omo",
+    Other => "other",
+);
 
 /// Non-overlapping token counts for a single event or an aggregated total.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -807,4 +829,35 @@ fn omo_settings_session_dir(agent_dir: &std::path::Path) -> Option<String> {
         .and_then(serde_json::Value::as_str)
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::UsageProvider;
+
+    #[test]
+    fn usage_provider_stored_round_trip_is_exhaustive() {
+        // `impl_usage_provider_stored!` generates `ALL`, `as_str`, and `from_stored` from one
+        // list and enforces exhaustiveness via `as_str`'s `match self`, so adding any variant
+        // fails compilation until all three are updated together.
+        let mut seen = HashSet::new();
+        for &provider in UsageProvider::ALL {
+            let stored = provider.as_str();
+            assert!(
+                seen.insert(stored),
+                "duplicate UsageProvider::as_str() value: {stored}"
+            );
+            assert_eq!(
+                UsageProvider::from_stored(stored),
+                Some(provider),
+                "UsageProvider::from_stored({stored:?}) did not round-trip"
+            );
+        }
+        assert_eq!(UsageProvider::from_stored(""), None);
+        assert_eq!(UsageProvider::from_stored("unknown"), None);
+        assert_eq!(UsageProvider::from_stored("Codex"), None);
+        assert_eq!(UsageProvider::from_stored("openCode"), None);
+    }
 }

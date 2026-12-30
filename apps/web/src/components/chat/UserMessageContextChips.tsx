@@ -1,10 +1,5 @@
 import { useWebT } from "../../i18n/index.ts";
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/components/chat/UserMessageContextChips.tsx @916b5cc. GOAT 2 user messages carry no composer context references yet,
-// except P3-D's line comments: a message the composer sent with Changes tab comments carries them as v1's legacy
-// <review_comment> blocks, which the lifted TimelineUserMessageRow upgrades to review-comment references; those show
-// as a chip (v1's review-comment registry entry, UserMessageContextChips.tsx:503-545: icon, reviewCommentContextLabel,
-// "Review comment, <label>"), with the file, range and comment on hover. Other kinds still render nothing.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Legacy <review_comment> blocks reach these chips as review-comment records.
 import type { KnownComposerContextRecord } from "@goat2/contracts";
 
 import {

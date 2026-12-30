@@ -51,7 +51,11 @@ impl CuaAppEngine {
         let mask_policy = DisplayMaskPolicy::default_security(is_private_mode_enabled_from_env())
             .with_allowed_pids(u32::try_from(pid).ok());
         let (bound_secure_rects, bound_focused_secure, bound_basis_unknown) =
-            collect_bound_window_secure_state(inner.bound.get(&key), shot_basis);
+            collect_bound_window_secure_state(
+                inner.bound.get(&key),
+                &inner.secure_fields,
+                shot_basis,
+            );
         match evaluate_capture_privacy(
             &mask_policy,
             pid,

@@ -10,6 +10,11 @@ export function asRecord(value: unknown): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
 }
 
+/** The value when it is a plain object (not null, not an array), else undefined. */
+export function recordOrUndefined(value: unknown): Record<string, unknown> | undefined {
+  return isRecord(value) ? value : undefined;
+}
+
 /** The trimmed string when the value is a string with any non-space character, else undefined. */
 export function nonEmptyString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;

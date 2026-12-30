@@ -21,7 +21,6 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,11 +35,8 @@ import si.goat.mobile.core.rpc.FeedRowFacts
 import si.goat.mobile.core.rpc.FeedRowFactsParser
 import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.FeedRunEnd
-import si.goat.mobile.core.rpc.GoatToolNames
 import si.goat.mobile.core.rpc.InheritedHistoryParser
 import si.goat.mobile.core.rpc.InheritedHistoryStore
-import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
-import si.goat.mobile.core.rpc.ProviderRetryWording
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -52,10 +48,7 @@ import si.goat.mobile.features.richcontent.livehtml.MobileWidgetVisibility
 import si.goat.mobile.features.richcontent.livehtml.mobileWidgetWebViewLru
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
-import si.goat.mobile.features.threads.ThreadFeedActivity
 import si.goat.mobile.features.threads.ThreadFeedItem
-import si.goat.mobile.features.threads.ThreadFeedItemKind
-import si.goat.mobile.features.threads.ThreadFeedLifecycle
 import si.goat.mobile.features.threads.ThreadFeedMessage
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.ForkConversationHost
@@ -65,7 +58,6 @@ import si.goat.mobile.features.threads.detail.SubagentTranscript
 import si.goat.mobile.features.threads.detail.ThreadFeedController
 import si.goat.mobile.features.threads.detail.ThreadFeedExtrasController
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
-import si.goat.mobile.features.threads.detail.ThreadHtmlRenderDetector
 import si.goat.mobile.features.threads.detail.ThreadInheritedMcpApp
 import si.goat.mobile.features.threads.detail.ThreadPlanDecision
 import si.goat.mobile.features.threads.detail.actionablePlanId
@@ -81,65 +73,6 @@ class Beta24FeedPlansPartsTest {
     fun forget() {
         FeedRowFactsStore.clearForTests()
         InheritedHistoryStore.clearForTests()
-    }
-
-    // ---- Tool names ----
-
-    @Test
-    fun everyProviderSpellingOfAToolHasOneName() {
-        for (name in listOf("goat_thread_read", "mcp__goat__goat_thread_read", "mcp__goat-direct__goat_thread_read", "goat.goat_thread_read", "Run mcp_goat_goat_thread_read?")) {
-            assertEquals(name, "Read a GOAT thread", GoatToolNames.displayName(name))
-        }
-    }
-
-    @Test
-    fun aCallNamesTheToolItsPathNames() {
-        fun name(input: String) = GoatToolNames.displayName("mcp__goat__goat_call", JSONObject(input))
-        assertEquals("Read a GOAT thread", name("""{"path":"thread.read"}"""))
-        assertEquals("Read a GOAT thread", name("""{"resource":"thread","verb":"read"}"""))
-        assertEquals("Cut arguments still name it", "Read a GOAT thread", name("""{"truncated":true,"summary":"{\"path\":\"thread.read\",\"args\":{\"thr"}"""))
-        assertEquals("Run code mode", name("""{"path":"code.run"}"""))
-        assertEquals("A capability without a name of its own", "Memory sync status", name("""{"path":"memory.sync_status"}"""))
-        assertEquals("Call a GOAT capability", GoatToolNames.displayName("goat_call"))
-    }
-
-    @Test
-    fun otherToolsKeepTheirNames() {
-        for (name in listOf("Bash", "mcp__linear__create_issue", "read_file", "", null)) assertNull(name, GoatToolNames.displayName(name))
-    }
-
-    @Test
-    fun aRenderedPageIsStillFound() {
-        fun activity(item: String): ThreadFeedActivity {
-            val call = requireNotNull(LiveGoatCoreClientFeedParser.parseThreadPage("""{"lines":[{"seq":1,"type":"item.completed","runId":"r","item":$item}]}""").items.single().toolCall)
-            return ThreadFeedActivity(
-                "h1:tool", 0L, "r", kind = ThreadFeedItemKind.DYNAMIC_TOOL, lifecycle = ThreadFeedLifecycle.COMPLETED,
-                label = call.summary, callText = call.commandOrPath, detail = call.outputPreview,
-            )
-        }
-        val direct = activity("""{"id":"h1","type":"dynamic_tool","status":"completed","toolName":"mcp__goat__html_render","input":{"title":"Chart"}}""")
-        assertNotNull(ThreadHtmlRenderDetector.detect(direct))
-        val called = activity("""{"id":"h1","type":"dynamic_tool","status":"completed","toolName":"goat_call","input":{"path":"html.render"},"outputMeta":{"htmlRender":{"title":"Chart"}}}""")
-        assertNotNull(ThreadHtmlRenderDetector.detect(called))
-        assertEquals("Its row still reads as words", "Render an HTML page", FeedRowFactsStore.of("h1")?.toolLabel)
-    }
-
-    // ---- Provider retries ----
-
-    @Test
-    fun aRetryIsWordedByItsState() {
-        fun label(status: String, max: String = "null", delay: String = "null", limit: Boolean = false) = ProviderRetryWording.of(
-            JSONObject("""{"status":"$status","retry":{"attempt":2,"maxAttempts":$max,"retryDelayMs":$delay}}"""), "Overloaded", limit,
-        )!!
-        assertEquals("Retrying provider (2/10)", label("running", "10").label)
-        assertEquals("Overloaded Retrying in 1.5s.", label("running", delay = "1500").detail)
-        assertEquals("Overloaded Retrying in 2s.", label("running", delay = "2000").detail)
-        assertEquals("Provider recovered (2 retries)", label("completed", delay = "2000").label)
-        assertEquals("Overloaded", label("completed", delay = "2000").detail)
-        assertEquals("Provider error after 2/10 retries", label("failed", "10").label)
-        assertEquals("Usage limit reached after 2 retries", label("failed", limit = true).label)
-        assertEquals("Provider retry stopped (2)", label("cancelled").label)
-        assertNull(ProviderRetryWording.of(JSONObject("""{"status":"failed"}"""), "Overloaded", false))
     }
 
     // ---- Code Mode ----

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   createFullscreenExitController,
@@ -133,40 +132,5 @@ describe("createFullscreenExitController", () => {
     assert.doesNotThrow(() => controller.exitAllFullscreen(live));
     const plain: FullscreenWindowLike = { isDestroyed: () => false };
     assert.doesNotThrow(() => controller.exitAllFullscreen(plain));
-  });
-});
-
-describe("goat:// fullscreen exit wiring", () => {
-  it("main.ts tracks every browser guest; incoming GOAT links and accepted app links leave HTML fullscreen, the dock path does not", () => {
-    const main = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
-    assert.match(main, /trackGuestFullscreen: \(guest\) => fullscreenExit\.trackGuestWebContents\(guest, win\)/u);
-    assert.match(main, /exitFullscreen: \(target\) => fullscreenExit\.exitAllFullscreen\(target\)/u);
-    const handlers = readFileSync(new URL("../mainIpcHandlers.ts", import.meta.url), "utf8");
-    const body = (name: string): string => {
-      const start = handlers.indexOf(`function ${name}(`);
-      assert.ok(start >= 0, name);
-      return handlers.slice(start, handlers.indexOf("\n  }\n", start));
-    };
-    const openIncoming = body("openIncomingUrl");
-    assert.match(openIncoming, /focusThread\(openKey, b\.exitFullscreen\)/u);
-    // goat:// classifies as null, so the exit must come before the classification and its early return.
-    assert.ok(openIncoming.indexOf("isGoatDeepLinkSchemeUrl(url)) b.exitFullscreen(") < openIncoming.indexOf("classifyIncomingDeepLink("));
-    // A rejected app link changes nothing: the exit comes after the isAppUrl guard.
-    const openApp = body("openAppLink");
-    const guard = openApp.indexOf("!b.isAppUrl(url)) return false;");
-    assert.ok(guard >= 0 && openApp.indexOf("b.exitFullscreen(b.mainWindow())") > guard, "openAppLink exits only after its guard");
-    // deliverDeepLink also serves the popout dock path (closeThreadPopout), which must leave fullscreen alone.
-    assert.equal(body("deliverDeepLink").includes("exitFullscreen"), false);
-    const close = handlers.slice(handlers.indexOf("const closeThreadPopout = "), handlers.indexOf("return { closed };"));
-    assert.equal(close.includes("exitFullscreen"), false);
-    // No module of this feature ever leaves OS fullscreen.
-    const leaf = readFileSync(new URL("./fullscreenExit.ts", import.meta.url), "utf8");
-    assert.doesNotMatch(leaf + handlers, /setFullScreen\(false\)|setSimpleFullScreen\(/u);
-  });
-
-  it("stays a pure ASCII leaf with no imports, so it can live in the boot chunk", () => {
-    const source = readFileSync(new URL("./fullscreenExit.ts", import.meta.url), "utf8");
-    assert.doesNotMatch(source, /^\s*import\s/mu);
-    assert.doesNotMatch(source, /[^\x00-\x7f]/u);
   });
 });

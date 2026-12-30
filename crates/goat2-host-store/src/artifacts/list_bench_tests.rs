@@ -1,6 +1,5 @@
 //! Perf-R8: `list` over 10,000 artifacts. Every filter combination pages through exactly the
-//! artifacts a reference sort gives, its SQL uses an index with no sort step, and the benchmark
-//! (run with `--ignored`) times the pages.
+//! artifacts a reference sort gives, and its SQL uses an index with no sort step.
 
 use super::tests::open;
 use super::*;
@@ -69,12 +68,11 @@ fn query(thread: Option<&str>, project: Option<&str>, kind: Option<&str>) -> Lis
     }
 }
 
-/// Every page of `query`: the ids in order and the number of pages.
-fn page_all(store: &ArtifactStore, mut query: ListArtifacts) -> (Vec<String>, usize) {
-    let (mut ids, mut pages) = (Vec::new(), 0);
+/// The ids of every page of `query`, in order.
+fn page_all(store: &ArtifactStore, mut query: ListArtifacts) -> Vec<String> {
+    let mut ids = Vec::new();
     loop {
         let page = store.list(&query).unwrap();
-        pages += 1;
         ids.extend(
             page.artifacts
                 .iter()
@@ -82,7 +80,7 @@ fn page_all(store: &ArtifactStore, mut query: ListArtifacts) -> (Vec<String>, us
         );
         match page.next_cursor {
             Some(cursor) => query.cursor = Some(cursor),
-            None => return (ids, pages),
+            None => return ids,
         }
     }
 }
@@ -118,7 +116,7 @@ fn every_filter_pages_through_exactly_the_sorted_artifacts() {
             .collect();
         expected.sort_by(|a, b| (b.created, &b.id).cmp(&(a.created, &a.id)));
         let expected: Vec<String> = expected.into_iter().map(|r| r.id.clone()).collect();
-        let (ids, _) = page_all(&store, query(thread, project, kind));
+        let ids = page_all(&store, query(thread, project, kind));
         assert_eq!(
             ids, expected,
             "thread {thread:?} project {project:?} kind {kind:?}"
@@ -156,61 +154,4 @@ fn every_list_query_reads_an_index_in_order() {
             );
         }
     }
-}
-
-/// Median of `runs` timings of `f`, in microseconds.
-fn median_us(runs: usize, mut f: impl FnMut()) -> f64 {
-    let mut times: Vec<u128> = (0..runs)
-        .map(|_| {
-            let start = std::time::Instant::now();
-            f();
-            start.elapsed().as_nanos()
-        })
-        .collect();
-    times.sort_unstable();
-    times[runs / 2] as f64 / 1e3
-}
-
-#[test]
-#[ignore = "benchmark: cargo test --release -p goat2-host-store --lib list_bench -- --ignored --nocapture"]
-fn list_bench() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
-    seed(&store);
-    let first = |q: ListArtifacts| {
-        let store = &store;
-        move || {
-            store.list(&q).unwrap();
-        }
-    };
-    println!(
-        "list over {ROWS} artifacts ({THREADS} threads, {PROJECTS} projects), {LIST_MAX_LIMIT} per page, median us:"
-    );
-    for (name, q) in [
-        ("first page, no filter", query(None, None, None)),
-        ("first page, thread", query(Some("thr_7"), None, None)),
-        ("first page, project", query(None, Some("proj_3"), None)),
-        ("first page, kind", query(None, None, Some("markdown"))),
-        (
-            "first page, project + kind",
-            query(None, Some("proj_3"), Some("markdown")),
-        ),
-    ] {
-        println!("  {name:32} {:10.1}", median_us(101, first(q)));
-    }
-    let mut pages = 0;
-    let all = median_us(11, || pages = page_all(&store, query(None, None, None)).1);
-    println!(
-        "  {:32} {:10.1} ({pages} pages, {:.1} per page)",
-        "every page, no filter",
-        all,
-        all / pages as f64
-    );
-    let thread = median_us(11, || {
-        pages = page_all(&store, query(Some("thr_7"), None, None)).1
-    });
-    println!(
-        "  {:32} {:10.1} ({pages} pages)",
-        "every page, thread", thread
-    );
 }

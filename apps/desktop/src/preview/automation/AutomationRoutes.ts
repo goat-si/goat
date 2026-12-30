@@ -1,15 +1,5 @@
-// tab.route / tab.unroute (Browser 4.1, 2026-12-09): request interception on the agent tab's OWN debugger session
-// (CDP Fetch, Request stage). Never session.webRequest, never another tab: the routes live on the agent tab record and
-// die with its guest.
-//
-// Fail-open: a paused request is always let go. Any handler error continues it; a request whose host is an IdP or
-// payment host (the passkey blocklist, hosts and subdomains) continues untouched; clear() continues every held request
-// and then disables Fetch. clear() runs on unroute, at the cell end (host), when a person takes the tab, at the cell's
-// deadline (a lost host clear never outlives the cell), and it is retried on every state event until it lands. A new
-// guest, a closed tab, a debugger detach or DevTools drop the routes without rebinding them anywhere.
-//
-// No url is ever rewritten and every continued request passes the agent egress check again (private addresses, DNS
-// rebinding and the SOCKS5 lookup rules stay in front of it); a denied one fails with BlockedByClient.
+// Per-tab CDP Fetch request interception (never session.webRequest).
+// Fail-open on errors/untouchable hosts/takeover/expiry; every continued request re-runs agent egress checks.
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPortsContract.ts";
 import type { AutomationController, AutomationRefusal } from "./AutomationPort.ts";
 import { liveOriginOf, type DocIdentityReader, type SecretFence } from "./AutomationSecretFence.ts";
@@ -17,12 +7,9 @@ import type { createDeliverySessions } from "./DeliverySession.ts";
 import { checkAgentEgressUrlWithDns, type AgentEgressOptions } from "./egressGuard.ts";
 
 export const ROUTE_MAX_PER_TAB = 32;
-/** A route never outlives this, whatever deadline it was given. */
 export const ROUTE_MAX_LIFETIME_MS = 10 * 60_000;
-/** Grace after the cell's deadline before the desktop drops the routes itself. */
 export const ROUTE_DEADLINE_GRACE_MS = 1_000;
 const MAX_HELD = 256;
-/** How long a clear waits for answers already in flight, how often and how many times a failed clear is retried. */
 const CLEAR_SETTLE_MS = 2_000;
 const CLEAR_RETRY_MS = 500;
 const CLEAR_MAX_RETRIES = 40;
@@ -39,7 +26,6 @@ export interface RouteSpec {
   readonly times?: number;
 }
 
-/** Thrown inside an effect that was refused before anything reached the page: its receipt is this refusal, not unknown. */
 export class EffectRefusedError extends Error {
   readonly refusal: AutomationRefusal;
   constructor(refused: AutomationRefusal) {
@@ -54,7 +40,6 @@ interface ActiveRoute {
   remaining: number | null;
 }
 
-/** A paused request this keeper still owes an answer; exactly one claimant answers it. */
 interface HeldRequest {
   readonly url: string;
   timer: ReturnType<typeof setTimeout> | null;
@@ -62,17 +47,15 @@ interface HeldRequest {
   claimed: boolean;
 }
 
-/** The interception a tab carries; all of it goes away with the guest. */
 export interface TabRoutes {
   readonly runtimeTabId: string;
   readonly session: AutomationCdpSession;
   readonly webContentsId: number | null;
   routes: ActiveRoute[];
   readonly held: Map<string, HeldRequest>;
-  /** Event listener removers; they run only once Fetch is disabled, so a request paused meanwhile is still answered. */
+  /** Listener removers run only after Fetch.disable succeeds so paused requests are still answered. */
   readonly off: Array<() => void>;
   expiry: ReturnType<typeof setTimeout> | null;
-  /** Set once a clear was asked for; retried until it lands. */
   mustClear: boolean;
   clearing: boolean;
   clearRetries: number;
@@ -80,7 +63,7 @@ export interface TabRoutes {
 
 export interface AgentRouteFields {
   routes?: TabRoutes | undefined;
-  /** A route may have answered this tab with content of the agent's, which can be a script: no secret is filled here again. */
+  /** True once a fulfill route answered this tab (could inject script): blocks future secret fills on it. */
   routeServed?: boolean;
 }
 
@@ -101,12 +84,7 @@ const ERROR_REASONS: Readonly<Record<string, string>> = {
   blocked_by_client: "BlockedByClient", blocked_by_response: "BlockedByResponse",
 };
 
-/**
- * The fence, which also refuses a fill the agent's routes could reach: on a tab with a route or on another of the thread's
- * tabs on the secret's origin (a route could answer with a script, or test an address for the secret), and until the tab
- * closes once a route may have answered it with the agent's own content. The counterpart, no route on a page that may hold
- * a filled secret, is routeTab's (AutomationLeapfrogActions.ts). Both run under the origin's gate, so neither slips between.
- */
+/** Taints origins/tabs with active or previously fulfilled routes so secret fills are refused where routes could intercept or inject script. */
 export function fenceWithRoutes(
   fence: SecretFence,
   agentTabs: () => Iterable<readonly [string, AgentRouteFields & { readonly threadKey: string; readonly closed: boolean; readonly url: string | null }]>,
@@ -128,13 +106,11 @@ export function fenceWithRoutes(
   };
 }
 
-/** A url as the thread's agent may see it, or null when the thread's masking memory is lost. */
 export function maskAgentUrl(sessions: Pick<ReturnType<typeof createDeliverySessions>, "masking">, threadKey: string | undefined, url: string): string | null {
   const masking = threadKey === undefined ? null : sessions.masking(threadKey);
   return masking === null || "kind" in masking ? null : masking.redactText(masking.maskDynamic(url));
 }
 
-/** CDP urlPattern semantics: * spans anything, ? is one character, a backslash escapes the next one. */
 export function routeGlob(pattern: string): RegExp {
   const source: string[] = [];
   for (let i = 0; i < pattern.length; i += 1) {
@@ -147,18 +123,16 @@ export function routeGlob(pattern: string): RegExp {
   return new RegExp("^" + source.join("") + "$", "s");
 }
 
-/** The passkey blocklist module, loaded on first use (it stays out of the startup and subsystem chunks). */
 let policyModule: Promise<typeof import("../../passkeys/policy.ts")> | undefined;
 
-/** Whether a request url's host is an identity-provider or payment host (or under one): routes never touch it.
- *  Fails closed: an unparseable url, or a blocklist that cannot load, counts as untouchable. */
+/** Fails closed: IdP/payment hosts, unparseable URLs, or blocklist load failures are never intercepted by routes. */
 export async function isUntouchableHost(url: string): Promise<boolean> {
   let host: string;
   try { host = new URL(url).hostname.toLowerCase().replace(/\.$/, ""); } catch { return true; }
   if (host === "") return false;
   try {
     policyModule ??= import("../../passkeys/policy.ts");
-    // Parent domains too (google.com above accounts.google.com): a wildcard route never reaches them.
+    // Match parent domains too so wildcard routes never reach auth/payment subdomains.
     return (await policyModule).findBlockedPasskeyRule(host, true) !== null;
   } catch {
     policyModule = undefined;
@@ -166,7 +140,6 @@ export async function isUntouchableHost(url: string): Promise<boolean> {
   }
 }
 
-/** The newest live route whose glob matches the url (Playwright order: the last route added wins). */
 export function pickRoute(routes: ReadonlyArray<ActiveRoute>, url: string): ActiveRoute | null {
   for (let i = routes.length - 1; i >= 0; i -= 1) {
     const route = routes[i] as ActiveRoute;
@@ -175,7 +148,6 @@ export function pickRoute(routes: ReadonlyArray<ActiveRoute>, url: string): Acti
   return null;
 }
 
-/** Request headers after a continue route: removals first, then the set headers replace any same-named header. */
 export function mergeHeaders(original: Readonly<Record<string, unknown>>, action: Extract<RouteAction, { kind: "continue" }>): Array<{ name: string; value: string }> {
   const removed = new Set((action.removeHeaders ?? []).map((name) => name.toLowerCase()));
   const set = new Map((action.setHeaders ?? []).map((h) => [h.name.toLowerCase(), h] as const));
@@ -203,7 +175,6 @@ export interface RoutePrivacy {
   readonly maskUrl: (runtimeTabId: string, url: string) => string | null;
 }
 
-/** Keeps every agent tab's routes from outliving the agent's hold (see the header). */
 export function createAgentRouteKeeper(deps: RoutePrivacy & {
   readonly tabs: Pick<AutomationTabSource, "cdp" | "state">;
   readonly tabOf: (runtimeTabId: string) => RoutedTab | undefined;
@@ -238,7 +209,6 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
     }
   };
 
-  /** Claims a held request for its answer; false when it is gone or another answer owns it. */
   const claim = (state: TabRoutes, requestId: string): boolean => {
     const entry = state.held.get(requestId);
     if (!entry || entry.claimed) return false;
@@ -247,7 +217,6 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
     return true;
   };
 
-  /** After the claimant answered: an answered request is forgotten; a failed answer is unclaimed for the retry. */
   const settle = (state: TabRoutes, requestId: string, answered: boolean): boolean => {
     if (answered) state.held.delete(requestId);
     else {
@@ -257,7 +226,6 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
     return answered;
   };
 
-  /** The one way a claimed request goes on: the egress check, then continue (or fail it with BlockedByClient). */
   const releaseClaimed = async (tab: RoutedTab, state: TabRoutes, requestId: string, headers?: Array<{ name: string; value: string }>): Promise<boolean> => {
     const entry = state.held.get(requestId);
     if (!entry) return true;
@@ -349,7 +317,6 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
     }
   };
 
-  /** Lets every held request go (each through the egress check); true when none is left unanswered. */
   const drain = async (tab: RoutedTab, state: TabRoutes): Promise<boolean> => {
     for (const entry of state.held.values()) entry.wake?.();
     const until = clock() + CLEAR_SETTLE_MS;
@@ -357,7 +324,7 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
       if (clock() >= until) return false;
       const mine = [...state.held.keys()].filter((requestId) => claim(state, requestId));
       if (mine.length > 0) await Promise.all(mine.map((requestId) => releaseClaimed(tab, state, requestId)));
-      else await new Promise((resolve) => setTimeout(resolve, 10)); // an answer already in flight settles first
+      else await new Promise((resolve) => setTimeout(resolve, 10));
     }
     return true;
   };
@@ -369,7 +336,6 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
     (timer as { unref?: () => void }).unref?.();
   };
 
-  /** True when the tab has no routes left: every held request answered, then Fetch disabled. Otherwise retried. */
   async function clear(runtimeTabId: string): Promise<boolean> {
     const tab = deps.tabOf(runtimeTabId);
     const state = tab?.routes;
@@ -380,7 +346,6 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
     state.clearing = true;
     try {
       if (!(await drain(tab, state)) || !(await sendOk(state, "Fetch.disable", {}))) {
-        // The debugger is busy or gone (a detached debugger lets Chromium release paused requests itself).
         scheduleRetry(runtimeTabId, state);
         return false;
       }
@@ -393,7 +358,6 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
     }
   }
 
-  /** Forget a guest's routes (closed, replaced, detached): held requests are still let go through egress, best effort. */
   const drop = (tab: RoutedTab): void => {
     const state = tab.routes;
     if (!state) return;
@@ -401,7 +365,6 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
     state.mustClear = true;
     state.routes = [];
     if (state.expiry) clearTimeout(state.expiry);
-    // Disabled only once every held request was answered (as in clear); a guest that is gone released them itself.
     void drain(tab, state)
       .then((drained) => (drained ? sendOk(state, "Fetch.disable", {}) : false))
       .finally(() => { for (const off of state.off.splice(0)) { try { off(); } catch { /* listener gone */ } } });
@@ -412,18 +375,15 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
     const untilDeadline = deadlineAt === undefined ? ROUTE_MAX_LIFETIME_MS : deadlineAt - clock() + ROUTE_DEADLINE_GRACE_MS;
     const ms = Math.max(0, Math.min(ROUTE_MAX_LIFETIME_MS, untilDeadline));
     state.expiry = setTimeout(() => { void clear(runtimeTabId); }, ms);
-    // The expiry never keeps the process alive on its own (app quit, tests).
     (state.expiry as { unref?: () => void }).unref?.();
   };
 
   return {
     drop,
     clear,
-    /** Every routed tab of a thread (a disposed port). */
     clearAll(runtimeTabIds: Iterable<string>): void {
       for (const id of runtimeTabIds) void clear(id);
     },
-    /** After every state event: a real takeover, DevTools or a pending clear clears the routes. */
     afterState(runtimeTabId: string, tab: RoutedTab): void {
       const state = tab.routes;
       if (!state) return;
@@ -432,7 +392,6 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
       if ((tab.controller === "human" && tab.incidentalHumanGesture !== true) || state.session.devtoolsOpen()) state.mustClear = true;
       if (state.mustClear) void clear(runtimeTabId);
     },
-    /** Adds a route (newest wins), re-arming Fetch with the union of patterns and the expiry at the cell deadline. */
     async add(runtimeTabId: string, spec: RouteSpec, deadlineAt: number | undefined): Promise<"ok" | "devtools_open" | "unavailable" | "too_many"> {
       const tab = deps.tabOf(runtimeTabId);
       if (!tab || tab.closed) return "unavailable";
@@ -440,7 +399,7 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
       if (session === "devtools_open") return "devtools_open";
       if (session === null || session === "unavailable") return "unavailable";
       if (session.devtoolsOpen()) return "devtools_open";
-      // A pending clear finishes first on the same session (its held requests are answered there), never dropped.
+      // Drain a pending clear on the same session before adding new routes so held requests are answered first.
       if (tab.routes?.mustClear && tab.routes.session === session && !(await clear(runtimeTabId))) return "unavailable";
       let state = tab.routes;
       if (state && state.session !== session) { drop(tab); state = undefined; }
@@ -467,7 +426,6 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
       armExpiry(runtimeTabId, state, deadlineAt);
       return "ok";
     },
-    /** Removes the routes with this pattern (all of them when none is given). */
     async remove(runtimeTabId: string, pattern: string | undefined): Promise<boolean> {
       const tab = deps.tabOf(runtimeTabId);
       const state = tab?.routes;

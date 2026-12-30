@@ -1,7 +1,7 @@
 package si.goat.mobile.features.notes
 
+import si.goat.mobile.core.rpc.freshCid
 import java.util.Locale
-import java.util.UUID
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.RustNotesStoreBackend
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
@@ -30,8 +30,6 @@ internal class LiveNotesHostCalls(
         onShellOpen = onShellOpen,
         onShellReopen = onShellReopen,
     )
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun hasBotNotesWireCollision(method: String): Boolean {
         val mapped = runtime.bridge.canonicalHostWsMethod(method)

@@ -14,13 +14,45 @@ use crate::thread_session_ffi::{
     FfiActivityItemKind, FfiActivityTab, FfiClientSurface,
 };
 
-fn test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
-    let conv = dir.path().join("conversations.sqlite");
+pub(super) fn test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
+    test_handle_at(&dir.path().join("conversations.sqlite"))
+}
+
+pub(super) fn test_handle_at(conv: &std::path::Path) -> Arc<NativeClientHandle> {
     let mut cfg: FfiNativeClientConfig =
         default_native_client_config(conv.to_string_lossy().into_owned());
     cfg.conversation_cache = default_conversation_cache_config();
     cfg.shell_cache = default_cache_shell_config();
     NativeClientHandle::new(cfg).expect("new handle")
+}
+
+fn attached_handle(dir: &tempfile::TempDir) -> (Arc<NativeClientHandle>, u64) {
+    let handle = test_handle(dir);
+    let epoch = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+    (handle, epoch)
+}
+
+#[track_caller]
+pub(super) fn stored_cards(
+    handle: &NativeClientHandle,
+    generation: u64,
+    machine: &str,
+    thread: &str,
+) -> Vec<crate::shell_store_ffi::FfiShellCardRecord> {
+    handle
+        .conversation_cache()
+        .get_shell_cards(
+            generation,
+            CacheReadClass::Required,
+            vec![crate::shell_store_ffi::FfiCacheShellCardKey {
+                machine_id: machine.into(),
+                thread_id: thread.into(),
+            }],
+        )
+        .expect("get_shell_cards")
 }
 
 #[test]
@@ -124,33 +156,11 @@ fn shell_frames_persist_atomically_per_env_and_feed_shell_cards_summary() {
     let conv_gen = handle.conversation_cache().generation();
     let shell_gen = handle.shell_cache().generation();
     assert!(
-        handle
-            .conversation_cache()
-            .get_shell_cards(
-                conv_gen,
-                CacheReadClass::Required,
-                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
-                    machine_id: "env-1".into(),
-                    thread_id: "t-stale".into(),
-                }],
-            )
-            .expect("get_shell_cards")
-            .is_empty(),
+        stored_cards(&handle, conv_gen, "env-1", "t-stale").is_empty(),
         "stale env-1 card must be pruned by atomic env sync"
     );
     assert_eq!(
-        handle
-            .conversation_cache()
-            .get_shell_cards(
-                conv_gen,
-                CacheReadClass::Required,
-                vec![crate::shell_store_ffi::FfiCacheShellCardKey {
-                    machine_id: "env-2".into(),
-                    thread_id: "off-1".into(),
-                }],
-            )
-            .expect("get_shell_cards")
-            .len(),
+        stored_cards(&handle, conv_gen, "env-2", "off-1").len(),
         1,
         "offline env-2 cards must NEVER be wiped by env-1 sync"
     );
@@ -264,11 +274,7 @@ fn a_reset_keeps_saved_cards_when_the_app_asks_for_it() {
 #[test]
 fn r_p0_1_preserves_activity_user_metadata_and_suppresses_unchanged_inbox_wakes() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let handle = test_handle(&dir);
-    let epoch = handle
-        .attach_socket("env-1".into(), "sock-1".into(), 100)
-        .expect("attach")
-        .attachment_epoch;
+    let (handle, epoch) = attached_handle(&dir);
 
     // Pre-seed a pinned, snoozed, read Priority Inbox item.
     handle
@@ -521,11 +527,7 @@ fn p0_08_tags_stream_kind_replace_and_remote_machine_without_leaking_to_markdown
 #[test]
 fn p1_22_rpc_rejection_preserves_structured_host_error_code_and_message() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let handle = test_handle(&dir);
-    let epoch = handle
-        .attach_socket("env-1".into(), "sock-1".into(), 100)
-        .expect("attach")
-        .attachment_epoch;
+    let (handle, epoch) = attached_handle(&dir);
 
     let outbound = handle
         .send_rpc_request(
@@ -585,11 +587,7 @@ fn p1_22_rpc_rejection_preserves_structured_host_error_code_and_message() {
 #[test]
 fn p1_1_live_streaming_and_caught_up_never_clobber_authoritative_shell_cards() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let handle = test_handle(&dir);
-    let epoch = handle
-        .attach_socket("env-1".into(), "sock-1".into(), 100)
-        .expect("attach")
-        .attachment_epoch;
+    let (handle, epoch) = attached_handle(&dir);
 
     // 1. Seed an authoritative read ThreadCard with real project_id, unread=false, pinnedAt, effectiveCwd.
     handle
@@ -650,17 +648,7 @@ fn p1_1_live_streaming_and_caught_up_never_clobber_authoritative_shell_cards() {
 
     let _ = handle.shell_cards_summary().expect("drain shell queue");
     let conv_gen = handle.conversation_cache().generation();
-    let after_live = handle
-        .conversation_cache()
-        .get_shell_cards(
-            conv_gen,
-            CacheReadClass::Required,
-            vec![crate::shell_store_ffi::FfiCacheShellCardKey {
-                machine_id: "env-1".into(),
-                thread_id: "thr-auth".into(),
-            }],
-        )
-        .expect("get_shell_cards")
+    let after_live = stored_cards(&handle, conv_gen, "env-1", "thr-auth")
         .into_iter()
         .next()
         .expect("card present");
@@ -696,17 +684,7 @@ fn p1_1_live_streaming_and_caught_up_never_clobber_authoritative_shell_cards() {
         )
         .expect("thread_caught_up");
     let _ = handle.shell_cards_summary().expect("drain shell queue");
-    let after_caught = handle
-        .conversation_cache()
-        .get_shell_cards(
-            conv_gen,
-            CacheReadClass::Required,
-            vec![crate::shell_store_ffi::FfiCacheShellCardKey {
-                machine_id: "env-1".into(),
-                thread_id: "thr-auth".into(),
-            }],
-        )
-        .expect("get_shell_cards")
+    let after_caught = stored_cards(&handle, conv_gen, "env-1", "thr-auth")
         .into_iter()
         .next()
         .expect("card present");
@@ -718,11 +696,7 @@ fn p1_1_live_streaming_and_caught_up_never_clobber_authoritative_shell_cards() {
 #[test]
 fn p1_3_tokio_offload_serializes_dirty_flushes_and_cards_reset_without_resurrection() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let handle = test_handle(&dir);
-    let epoch = handle
-        .attach_socket("env-1".into(), "sock-1".into(), 100)
-        .expect("attach")
-        .attachment_epoch;
+    let (handle, epoch) = attached_handle(&dir);
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -794,33 +768,11 @@ fn p1_3_tokio_offload_serializes_dirty_flushes_and_cards_reset_without_resurrect
         );
         let conv_gen = handle.conversation_cache().generation();
         assert!(
-            handle
-                .conversation_cache()
-                .get_shell_cards(
-                    conv_gen,
-                    CacheReadClass::Required,
-                    vec![crate::shell_store_ffi::FfiCacheShellCardKey {
-                        machine_id: "env-1".into(),
-                        thread_id: format!("thr-del-{iter}"),
-                    }],
-                )
-                .expect("get_shell_cards del")
-                .is_empty(),
+            stored_cards(&handle, conv_gen, "env-1", &format!("thr-del-{iter}")).is_empty(),
             "deleted card must never resurrect"
         );
         assert_eq!(
-            handle
-                .conversation_cache()
-                .get_shell_cards(
-                    conv_gen,
-                    CacheReadClass::Required,
-                    vec![crate::shell_store_ffi::FfiCacheShellCardKey {
-                        machine_id: "env-1".into(),
-                        thread_id: format!("thr-after-{iter}"),
-                    }],
-                )
-                .expect("get_shell_cards after")
-                .len(),
+            stored_cards(&handle, conv_gen, "env-1", &format!("thr-after-{iter}")).len(),
             1,
             "post-reset card must survive queued cards_reset"
         );
@@ -830,11 +782,7 @@ fn p1_3_tokio_offload_serializes_dirty_flushes_and_cards_reset_without_resurrect
 #[test]
 fn p1_7_same_item_id_with_mismatched_stream_kind_never_coalesces_into_markdown() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let handle = test_handle(&dir);
-    let epoch = handle
-        .attach_socket("env-1".into(), "sock-1".into(), 100)
-        .expect("attach")
-        .attachment_epoch;
+    let (handle, epoch) = attached_handle(&dir);
 
     handle
         .set_active_surface(
@@ -902,11 +850,7 @@ fn p1_7_same_item_id_with_mismatched_stream_kind_never_coalesces_into_markdown()
 #[test]
 fn p1_6_fencing_fails_closed_on_empty_ids_detached_direct_rpc_and_poisoned_rpc() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let handle = test_handle(&dir);
-    let epoch = handle
-        .attach_socket("env-1".into(), "sock-1".into(), 100)
-        .expect("attach")
-        .attachment_epoch;
+    let (handle, epoch) = attached_handle(&dir);
     let _ = handle.drain_changes(0).expect("drain setup");
 
     // 1. Empty environment_id or socket_id MUST fail closed (suppressed, zero card/SQLite mutation).
@@ -1005,11 +949,7 @@ fn p1_6_fencing_fails_closed_on_empty_ids_detached_direct_rpc_and_poisoned_rpc()
 #[test]
 fn p1_6_rpc_ingress_error_propagates_without_mutating_state_or_sqlite() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let handle = test_handle(&dir);
-    let epoch = handle
-        .attach_socket("env-1".into(), "sock-1".into(), 100)
-        .expect("attach")
-        .attachment_epoch;
+    let (handle, epoch) = attached_handle(&dir);
     let _ = handle.drain_changes(0).expect("drain setup");
 
     // Malformed `reqId` (integer instead of string) routes to `RpcPeekRoute::FullFrame` and fails
@@ -1088,11 +1028,7 @@ fn p1_6_oversized_skip_and_cursor_only_frames_rejected_pre_peek_without_mutation
     use goat2_client_core::rpc::MAX_RPC_FRAME_BYTES;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let handle = test_handle(&dir);
-    let epoch = handle
-        .attach_socket("env-1".into(), "sock-1".into(), 100)
-        .expect("attach")
-        .attachment_epoch;
+    let (handle, epoch) = attached_handle(&dir);
     let _ = handle.drain_changes(0).expect("drain setup");
     handle.reset_ffi_metrics();
 

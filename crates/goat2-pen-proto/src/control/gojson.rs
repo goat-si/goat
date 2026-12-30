@@ -1,7 +1,4 @@
-//! JSON scanner matching the wire grammar of Go's encoding/json.
-//!
-//! Go reference: `encoding/json/scanner.go` (max depth 10000),
-//! `encoding/json/decode.go` (unquoteBytes).
+//! Go JSON scanner (`encoding/json/scanner.go`, depth 10,000) and `encoding/json/decode.go` string unquoting.
 
 use zeroize::Zeroize as _;
 
@@ -16,8 +13,7 @@ pub enum Value {
     Object(Vec<(String, Value)>),
 }
 
-/// Drops children iteratively (no recursion at any depth) and wipes every string and member name, since a control
-/// line can carry credentials (tokens, PSKs, codes).
+/// Drop iteratively at any depth and wipe strings and member names that may contain credentials.
 impl Drop for Value {
     fn drop(&mut self) {
         fn drain(value: &mut Value, pending: &mut Vec<Value>) {
@@ -69,8 +65,7 @@ fn hex4(bytes: &[u8], i: usize) -> Result<u16, Error> {
     Ok(n)
 }
 
-/// The first UTF-8 character of bytes, looking at no more than its 4 bytes (so a long non-ASCII line costs linear
-/// time); None when it is not a complete, valid character.
+/// Inspect at most four bytes to keep scanning linear. An invalid or incomplete first rune yields `None`.
 fn decode_rune(bytes: &[u8]) -> Option<char> {
     let window = &bytes[..bytes.len().min(4)];
     let valid = match std::str::from_utf8(window) {
@@ -98,8 +93,7 @@ fn string(bytes: &[u8], i: &mut usize) -> Result<String, Error> {
         return Err(Error);
     }
     *i += 1;
-    // Sized up front so the text never moves to a larger buffer and leaves a copy behind: each input byte yields at
-    // most 3 output bytes (one invalid byte becomes U+FFFD), and the string ends at the first unescaped quote.
+    // Reserve up to three bytes per input byte (U+FFFD) so growth never leaves credential copies.
     let mut out = String::with_capacity(3 * raw_len(&bytes[*i..]));
     while let Some(&b) = bytes.get(*i) {
         *i += 1;

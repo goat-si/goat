@@ -1,5 +1,6 @@
 package si.goat.mobile.features.liveview.overlay
 
+import si.goat.mobile.core.rpc.freshCid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +21,6 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import java.util.Locale
-import java.util.UUID
 import si.goat.mobile.features.threads.board.BOARD_PLAN_CONFLICT_CODE
 import si.goat.mobile.features.threads.board.BoardChannel
 import si.goat.mobile.features.threads.board.BoardEvent
@@ -166,8 +166,6 @@ internal class RustProjectedThreadBoardBinding(
         target.add(lo, event)
     }
 
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
-
     private fun boardActionParams(actionBody: JSONObject): JSONObject = JSONObject().apply {
         put("action", actionBody)
         target.machineRefJson?.let { put("machine", it) }
@@ -239,7 +237,7 @@ internal class RustProjectedThreadBoardBinding(
                                 val nextEvents = upsertEventInSnapshotLocked(posted)
                                 snapshot = snapshot.copy(events = nextEvents, highWater = maxOf(snapshot.highWater, posted.seq))
                             }
-                            pushIncrementalEventToViewModels(posted, isResolved = false)
+                            pushIncrementalEventToViewModels(posted)
                         }
                     BoardWriteResult.Ok
                 }
@@ -385,14 +383,8 @@ internal class RustProjectedThreadBoardBinding(
             when (update) {
                 is ProjectedBoardUpdate.Event -> {
                     val nextEvents = upsertEventInSnapshotLocked(update.event)
-                    val nextReceipts = if (update.isResolved) {
-                        snapshot.receipts + (update.event.eventId to advanceBoardReceipt(snapshot.receipts[update.event.eventId], BoardReceiptState.RESOLVED))
-                    } else {
-                        snapshot.receipts
-                    }
                     snapshot = snapshot.copy(
                         events = nextEvents,
-                        receipts = nextReceipts,
                         highWater = maxOf(snapshot.highWater, update.event.seq),
                     )
                     incrementalEvent = update
@@ -447,8 +439,7 @@ internal class RustProjectedThreadBoardBinding(
         if (needsReload) {
             activeScopes.firstOrNull()?.launch { loadAndSubscribe(connectedViewModels.copyWhileShared()) }
         } else if (incrementalEvent != null) {
-            val ev = incrementalEvent!!
-            pushIncrementalEventToViewModels(ev.event, ev.isResolved)
+            pushIncrementalEventToViewModels(incrementalEvent!!.event)
         } else {
             pushSnapshotToViewModels()
         }
@@ -615,12 +606,12 @@ internal class RustProjectedThreadBoardBinding(
         if (ok) runCatching { subscribeBoardOnHost() }
     }
 
-    private fun pushIncrementalEventToViewModels(event: BoardEvent, isResolved: Boolean) {
+    private fun pushIncrementalEventToViewModels(event: BoardEvent) {
         val snap = synchronized(lock) { snapshot }
         _summary.value = snap.summary()
         for (vm in connectedViewModels) {
             if (vm.uiState.value.isReady) {
-                vm.upsertEvent(event, isResolved = isResolved)
+                vm.upsertEvent(event)
             }
         }
     }

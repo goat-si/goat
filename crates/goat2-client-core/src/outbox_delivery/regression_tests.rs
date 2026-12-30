@@ -1,28 +1,9 @@
 use crate::contracts::CoreContractError;
 use crate::outbox_delivery::{
-    OutboxDeliveryEngine, OutboxDeliveryError, OutboxEnqueueRequest, OutboxEntryKind,
-    OutboxEntryStatus,
+    OutboxDeliveryEngine, OutboxDeliveryError, OutboxEntryKind, OutboxEntryStatus,
 };
 
-fn req(
-    entry_id: &str,
-    client_req_id: &str,
-    env: &str,
-    scope: &str,
-    kind: OutboxEntryKind,
-    text: &str,
-) -> OutboxEnqueueRequest {
-    OutboxEnqueueRequest {
-        entry_id: entry_id.into(),
-        client_request_id: client_req_id.into(),
-        environment_id: env.into(),
-        scope_id: scope.into(),
-        kind,
-        payload_json: format!("{{\"text\":\"{text}\"}}"),
-        attachment_paths: Vec::new(),
-        tombstone_epoch: None,
-    }
-}
+use super::tests::{req, thread_message};
 
 #[test]
 fn tombstone_floor_cannot_be_bypassed_via_retry_replace_or_dispatch() {
@@ -72,17 +53,7 @@ fn tombstone_floor_cannot_be_bypassed_via_retry_replace_or_dispatch() {
 fn manual_retry_preserves_lifetime_attempts_and_blocks_edit_before_send() {
     let mut engine = OutboxDeliveryEngine::default();
     engine
-        .enqueue(
-            req(
-                "e1",
-                "req-1",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "orig",
-            ),
-            1_000,
-        )
+        .enqueue(thread_message("e1", "req-1", "thr-1", "orig"), 1_000)
         .unwrap();
 
     engine
@@ -109,17 +80,7 @@ fn manual_retry_preserves_lifetime_attempts_and_blocks_edit_before_send() {
 fn retired_attempted_request_ids_are_fenced_and_unsent_acks_are_rejected() {
     let mut engine = OutboxDeliveryEngine::default();
     engine
-        .enqueue(
-            req(
-                "eA",
-                "req-A",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "msg A",
-            ),
-            1_000,
-        )
+        .enqueue(thread_message("eA", "req-A", "thr-1", "msg A"), 1_000)
         .unwrap();
     engine
         .take_ready_for_dispatch("env-1", 1, 1_100, 4)
@@ -129,17 +90,7 @@ fn retired_attempted_request_ids_are_fenced_and_unsent_acks_are_rejected() {
 
     // Reusing retired attempted request ID for a new message MUST be rejected.
     assert!(matches!(
-        engine.enqueue(
-            req(
-                "eB",
-                "req-A",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "msg B",
-            ),
-            1_300,
-        ),
+        engine.enqueue(thread_message("eB", "req-A", "thr-1", "msg B"), 1_300,),
         Err(OutboxDeliveryError::Contract(
             CoreContractError::Conflict { .. }
         ))
@@ -150,17 +101,7 @@ fn retired_attempted_request_ids_are_fenced_and_unsent_acks_are_rejected() {
 
     // An unsent Queued entry MUST NOT be silently deleted by a stray ACK.
     engine
-        .enqueue(
-            req(
-                "eC",
-                "req-C",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "msg C",
-            ),
-            1_400,
-        )
+        .enqueue(thread_message("eC", "req-C", "thr-1", "msg C"), 1_400)
         .unwrap();
     assert!(matches!(
         engine.ack_delivered("req-C", 1_450),
@@ -175,30 +116,10 @@ fn retired_attempted_request_ids_are_fenced_and_unsent_acks_are_rejected() {
 fn editing_reservation_blocks_dispatch_and_fifo_followers_until_committed_or_cancelled() {
     let mut engine = OutboxDeliveryEngine::default();
     engine
-        .enqueue(
-            req(
-                "e1",
-                "req-1",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "v1",
-            ),
-            1_000,
-        )
+        .enqueue(thread_message("e1", "req-1", "thr-1", "v1"), 1_000)
         .unwrap();
     engine
-        .enqueue(
-            req(
-                "e2",
-                "req-2",
-                "env-1",
-                "thr-1",
-                OutboxEntryKind::ThreadMessage,
-                "second",
-            ),
-            1_010,
-        )
+        .enqueue(thread_message("e2", "req-2", "thr-1", "second"), 1_010)
         .unwrap();
 
     // Cross-environment or cross-scope edit reservation MUST be rejected.
@@ -290,17 +211,7 @@ fn editing_reservation_blocks_dispatch_and_fifo_followers_until_committed_or_can
 fn take_ready_reaps_40s_in_flight_lease_and_older_gen_and_filters_retry_deadlines_by_fifo_head() {
     let mut engine = OutboxDeliveryEngine::default();
     engine
-        .enqueue(
-            req(
-                "e1",
-                "req-1",
-                "env-1",
-                "scope-a",
-                OutboxEntryKind::ThreadMessage,
-                "first",
-            ),
-            1_000,
-        )
+        .enqueue(thread_message("e1", "req-1", "scope-a", "first"), 1_000)
         .unwrap();
 
     // Dispatch on gen 1 at t=1_000.
@@ -338,26 +249,12 @@ fn take_ready_reaps_40s_in_flight_lease_and_older_gen_and_filters_retry_deadline
     // Next retry deadline must ignore non-head-of-line and is_editing entries.
     let mut fifo = OutboxDeliveryEngine::default();
     fifo.enqueue(
-        req(
-            "head-edit",
-            "req-he",
-            "env-1",
-            "scope-1",
-            OutboxEntryKind::ThreadMessage,
-            "editing head",
-        ),
+        thread_message("head-edit", "req-he", "scope-1", "editing head"),
         1_000,
     )
     .unwrap();
     fifo.enqueue(
-        req(
-            "behind-retry",
-            "req-br",
-            "env-1",
-            "scope-1",
-            OutboxEntryKind::ThreadMessage,
-            "behind",
-        ),
+        thread_message("behind-retry", "req-br", "scope-1", "behind"),
         1_010,
     )
     .unwrap();
@@ -365,14 +262,7 @@ fn take_ready_reaps_40s_in_flight_lease_and_older_gen_and_filters_retry_deadline
     let mut head_in_flight = OutboxDeliveryEngine::default();
     head_in_flight
         .enqueue(
-            req(
-                "s1-e1",
-                "req-s1-1",
-                "env-1",
-                "scope-1",
-                OutboxEntryKind::ThreadMessage,
-                "first",
-            ),
+            thread_message("s1-e1", "req-s1-1", "scope-1", "first"),
             1_000,
         )
         .unwrap();
@@ -407,14 +297,7 @@ fn take_ready_reaps_40s_in_flight_lease_and_older_gen_and_filters_retry_deadline
     // Another scope with a head-of-line non-editing RetryScheduled entry still reports its deadline.
     restored
         .enqueue(
-            req(
-                "s2-e1",
-                "req-s2-1",
-                "env-1",
-                "scope-2",
-                OutboxEntryKind::ThreadMessage,
-                "scope 2 msg",
-            ),
+            thread_message("s2-e1", "req-s2-1", "scope-2", "scope 2 msg"),
             1_310,
         )
         .unwrap();
@@ -431,30 +314,10 @@ fn take_ready_reaps_40s_in_flight_lease_and_older_gen_and_filters_retry_deadline
 fn on_socket_disconnected_and_requeue_cancelled_in_flight_recover_and_fence_stale_gens() {
     let mut engine = OutboxDeliveryEngine::default();
     engine
-        .enqueue(
-            req(
-                "e1",
-                "req-1",
-                "env-1",
-                "scope-a",
-                OutboxEntryKind::ThreadMessage,
-                "hello",
-            ),
-            1_000,
-        )
+        .enqueue(thread_message("e1", "req-1", "scope-a", "hello"), 1_000)
         .unwrap();
     engine
-        .enqueue(
-            req(
-                "e2",
-                "req-2",
-                "env-1",
-                "scope-b",
-                OutboxEntryKind::ThreadMessage,
-                "world",
-            ),
-            1_010,
-        )
+        .enqueue(thread_message("e2", "req-2", "scope-b", "world"), 1_010)
         .unwrap();
 
     let dispatched = engine

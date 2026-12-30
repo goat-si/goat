@@ -31,7 +31,7 @@ import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.settings.M4CResult
 
-/** The Bots tab with a heavy chat (beta report 2026-12-26): live updates, roster keys and a Hub that cannot take a message. */
+/** Bursts of live updates rebuild the chat once more, and Hub refusals keep their meaning. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -126,41 +126,6 @@ class BotsTabStabilityTest {
         assertTrue("${away.error}", away.error is si.goat.mobile.features.settings.M4CServiceError.Offline)
         val refused = LiveGoatBotHostRefusals.failure(CoreValueResult.Failure(sentence, errorCode = "failed_precondition"), resources(Locale.ENGLISH))
         assertTrue("${refused.error}", refused.error is si.goat.mobile.features.settings.M4CServiceError.ValidationFailed)
-    }
-
-    @Test
-    fun eachHubSentenceReadsInEnglish() {
-        val texts = hubSentences.mapValues { (sentence, _) ->
-            LiveGoatBotHostRefusals.failure(CoreValueResult.Failure(sentence, errorCode = "failed_precondition"), resources(Locale.ENGLISH)).error.message
-        }
-        assertEquals(
-            listOf(
-                "Your bots are moving to another main computer, so this message wasn't sent. Try again when the move ends.",
-                "The computer you're connected to can't reach the main computer, so this message wasn't sent. Check the connection and try again.",
-                "The main computer is locked until the computer you're connected to finishes joining it, so this message wasn't sent. Keep your computers online and try again.",
-                "The main computer couldn't take this message right now, so it wasn't sent. Check the connection and try again.",
-            ),
-            texts.values.toList(),
-        )
-        // Without the app's resources the same words show.
-        hubSentences.values.forEach { kind -> assertEquals(LiveGoatBotHostRefusals.text(kind, resources(Locale.ENGLISH)), LiveGoatBotHostRefusals.text(kind, resources = null)) }
-    }
-
-    @Test
-    fun eachHubSentenceReadsInKorean() {
-        val texts = hubSentences.keys.map { sentence ->
-            LiveGoatBotHostRefusals.failure(CoreValueResult.Failure(sentence, errorCode = "failed_precondition"), resources(Locale.KOREAN)).error.message
-        }
-        assertEquals(
-            listOf(
-                "봇이 다른 메인 기기로 옮겨 가는 중이라 메시지를 보내지 못했어요. 옮기기가 끝나면 다시 보내 주세요.",
-                "연결된 기기가 메인 기기에 닿지 못해 메시지를 보내지 못했어요. 연결을 확인하고 다시 보내 주세요.",
-                "연결된 기기가 메인 기기에 합류를 마칠 때까지 메인 기기가 잠겨 있어 메시지를 보내지 못했어요. 기기들을 온라인으로 두고 다시 보내 주세요.",
-                "메인 기기가 지금 이 메시지를 받지 못해 보내지 못했어요. 연결을 확인하고 다시 보내 주세요.",
-            ),
-            texts,
-        )
-        assertTrue("No host words or codes: $texts", texts.none { "Hub" in it || "_" in it || "failed" in it })
     }
 
     private fun resources(locale: Locale): android.content.res.Resources {

@@ -1,10 +1,5 @@
-//! Which address a request counts against (per-source caps and the WS ticket rate): the TCP peer, or, only when the
-//! peer is a trusted proxy, the forwarded client (`CF-Connecting-IP` when trusted, else the right-most
-//! `X-Forwarded-For` entry that is not itself a trusted proxy). An IPv4 address counts alone, an IPv6 address by its
-//! /64.
-//!
-//! Ports: `pen/internal/relayserver/relayserver.go` (`parseRemoteAddrIP`, `addrSourceKey`, `isTrustedProxy`,
-//! `clientSourceKey`).
+//! Charge IPv4 addresses or IPv6 /64s (`pen/internal/relayserver/relayserver.go`). Only trusted TCP peers may
+//! forward a source. Prefer trusted `CF-Connecting-IP`, then the rightmost untrusted `X-Forwarded-For` address.
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 

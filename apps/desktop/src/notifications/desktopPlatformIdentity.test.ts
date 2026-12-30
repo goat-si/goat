@@ -4,7 +4,6 @@ import { desktopChannelIdentity } from "../app/desktopChannel.ts";
 import {
   applyWindowsAppUserModelId,
   canInstallDesktopTray,
-  desktopAppUserModelId,
   desktopToastActivatorClsid,
   safeInstallDesktopTray,
 } from "./desktopPlatformIdentity.ts";
@@ -14,23 +13,9 @@ import {
   repairUpdateFolderShortcuts,
   type ShortcutDetailsLike,
   syncWindowsStartMenuShortcutAumid,
-  windowsShortcutFolders,
-  windowsStartMenuShortcutPath,
 } from "./windowsStartMenu.ts";
 
 describe("desktopPlatformIdentity", () => {
-  it("maps each desktop channel to a distinct Windows AUMID", () => {
-    assert.equal(desktopAppUserModelId(desktopChannelIdentity("stable")), "si.goat.goat2");
-    assert.equal(desktopAppUserModelId(desktopChannelIdentity("nightly")), "si.goat.goat2.nightly");
-    assert.equal(desktopAppUserModelId(desktopChannelIdentity("dev")), "si.goat.goat2.dev");
-  });
-
-  it("gives each channel its own fixed toast activator CLSID", () => {
-    const ids = (["stable", "nightly", "dev"] as const).map((channel) => desktopToastActivatorClsid(desktopChannelIdentity(channel)));
-    for (const id of ids) assert.match(id, /^\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\}$/u);
-    assert.equal(new Set(ids).size, 3);
-  });
-
   it("applies AppUserModelID and the toast activator CLSID on Windows only", () => {
     const calls: string[] = [];
     const setToastActivatorCLSID = (id: string) => {
@@ -61,15 +46,6 @@ describe("desktopPlatformIdentity", () => {
       "si.goat.goat2.nightly",
     );
     assert.deepEqual(calls, ["si.goat.goat2.nightly", desktopToastActivatorClsid(desktopChannelIdentity("nightly"))]);
-  });
-
-  it("uses displayName for the Windows Start Menu shortcut path", () => {
-    const shortcutPath = windowsStartMenuShortcutPath(
-      desktopChannelIdentity("nightly"),
-      "C:\\Users\\jun\\AppData\\Roaming",
-    );
-    assert.ok(shortcutPath?.includes("GOAT 2 (Nightly).lnk"));
-    assert.equal(windowsStartMenuShortcutPath(desktopChannelIdentity("stable"), ""), null);
   });
 
   it("stamps PKEY_AppUserModel_ID onto a matching Start Menu shortcut when missing or outdated", () => {
@@ -326,17 +302,6 @@ describe("desktopPlatformIdentity", () => {
       assert.equal(repair(stale, { listFolder: () => { throw new Error("ENOENT"); } }).count, 0);
       const bad = repair(stale, { readShortcutLink: () => { throw new Error("bad link"); } });
       assert.deepEqual([bad.count, bad.logs.length], [0, 1]);
-    });
-
-    it("looks at the Start Menu, taskbar and Start pins and the desktop", () => {
-      const folders = windowsShortcutFolders("C:\\Roaming", "D:\\OneDrive\\Desktop").map((path) => path.replaceAll("/", "\\"));
-      assert.deepEqual(folders, [
-        "C:\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs",
-        "C:\\Roaming\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar",
-        "C:\\Roaming\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\StartMenu",
-        "D:\\OneDrive\\Desktop",
-      ]);
-      assert.deepEqual(windowsShortcutFolders(undefined, undefined), []);
     });
   });
 

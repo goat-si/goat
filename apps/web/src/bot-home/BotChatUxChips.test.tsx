@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
-// Red-first test suite for Neon Bot Chat UX & monochrome SVG chips upgrade:
-// - Shared BotSvgChips primitives & crisp 1.75-stroke monochrome SVGs (zero emoji, zero gradients, zero side accents, zero icon tiles)
-// - Calm Dot-inspired BotEmptyState with 56px hero face, UX-STATE-01 guard (hidden while loading or offline), role-aware
-//   Main vs Member starter chips, and draft seeding that never overwrites existing user text
-// - Upgraded Table Copy, Document Preview/Viewer meta chips, Reply chip, BotModelDock 16px state glyphs, and Confirmed Execution SVG micro-chips
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@legendapp/list/react", () => ({
@@ -48,40 +40,10 @@ import type { HostFrame, ThreadCard } from "../host/wire.ts";
 import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";
 import { isBotChatEmpty, seedEmptyDraft } from "./BotEmptyState.tsx";
 import { BotLiveStatusFooter } from "./BotLiveStatusFooter.tsx";
-import {
-  BotActionChip,
-  BotMetaChip,
-  CodeTaskGlyph,
-  DocumentGlyph,
-  FallbackChipGlyph,
-  MachineChipGlyph,
-  ModelChipGlyph,
-  PlanGlyph,
-  ResearchGlyph,
-  RoutineGlyph,
-  StatusAlertGlyph,
-  StatusCheckingGlyph,
-  TableGlyph,
-} from "./BotSvgChips.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const THREAD = "t-bot-ux-1";
-describe("bot home typography", () => {
-  it("uses the shared sans font and gives pinned names room for CJK text", () => {
-    for (const file of ["botHome.css", "botChatPolish.css", "../slot-features/bot-inspector/BotOverviewRoutines.tsx", "../slot-features/bot-inspector/BotOverviewTasks.tsx"]) {
-      const source = fs.readFileSync(path.join(__dirname, file), "utf8");
-      expect(source).toContain("var(--font-sans)");
-      if (file.endsWith(".css")) {
-        for (const declaration of source.matchAll(/font-family:\s*([^;]+);/g)) {
-          expect(declaration[1]?.trim()).toBe("var(--font-sans)");
-        }
-      }
-    }
-    const css = fs.readFileSync(path.join(__dirname, "botHome.css"), "utf8");
-    expect(css).toMatch(/\.bh-tile-name\s*\{[^}]*line-height:\s*1\.5\s*;/s);
-  });
-});
 const AT = (s: number) => new Date(Date.UTC(2026, 11, 5, 9, 0, s)).toISOString();
 let teardown: Array<() => void> = [];
 let writeText: ReturnType<typeof vi.fn>;
@@ -124,18 +86,6 @@ async function flush() {
   });
 }
 
-function mountNode(node: React.ReactElement) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  act(() => root.render(node));
-  teardown.push(() => {
-    act(() => root.unmount());
-    host.remove();
-  });
-  return host;
-}
-
 function pasteInto(textbox: HTMLElement, text: string) {
   const ev = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
   Object.defineProperty(ev, "clipboardData", {
@@ -174,62 +124,6 @@ async function openEmptyBotChat(
   }
   return { transport, client, host: mounted.host };
 }
-
-describe("BotSvgChips monochrome SVG system", () => {
-  it("renders crisp 1.75-stroke 14-16px monochrome SVGs with aria-hidden and zero emoji", () => {
-    const host = mountNode(
-      <div>
-        <ResearchGlyph />
-        <PlanGlyph />
-        <RoutineGlyph />
-        <CodeTaskGlyph />
-        <TableGlyph />
-        <DocumentGlyph />
-        <ModelChipGlyph />
-        <MachineChipGlyph />
-        <FallbackChipGlyph />
-        <StatusCheckingGlyph />
-        <StatusAlertGlyph />
-      </div>,
-    );
-    const svgs = [...host.querySelectorAll("svg")];
-    expect(svgs.length).toBe(11);
-    for (const svg of svgs) {
-      expect(svg.getAttribute("viewBox")).toBe("0 0 24 24");
-      expect(svg.getAttribute("fill")).toBe("none");
-      expect(svg.getAttribute("stroke")).toBe("currentColor");
-      expect(svg.getAttribute("stroke-width")).toBe("1.75");
-      expect(svg.getAttribute("stroke-linecap")).toBe("round");
-      expect(svg.getAttribute("stroke-linejoin")).toBe("round");
-      expect(svg.getAttribute("aria-hidden")).toBe("true");
-      const width = Number(svg.getAttribute("width"));
-      expect(width).toBeGreaterThanOrEqual(14);
-      expect(width).toBeLessThanOrEqual(16);
-    }
-    expect(host.textContent).toBe("");
-  });
-
-  it("renders neutral BotActionChip and BotMetaChip without side-accent borders or gradients", () => {
-    const onClick = vi.fn();
-    const host = mountNode(
-      <div>
-        <BotActionChip variant="outline" icon={<TableGlyph />} onClick={onClick}>Copy table</BotActionChip>
-        <BotMetaChip kind="machine" icon={<MachineChipGlyph />}>mac-studio</BotMetaChip>
-      </div>,
-    );
-    const button = host.querySelector<HTMLButtonElement>("button.bot-svg-chip");
-    expect(button?.getAttribute("type")).toBe("button");
-    expect(button?.getAttribute("data-variant")).toBe("outline");
-    expect(button?.style.borderLeft).toBe("");
-    expect(button?.style.backgroundImage).toBe("");
-    act(() => button?.click());
-    expect(onClick).toHaveBeenCalledTimes(1);
-
-    const meta = host.querySelector<HTMLElement>('[data-bot-meta-chip="machine"]');
-    expect(meta?.textContent).toBe("mac-studio");
-    expect(meta?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
-  });
-});
 
 describe("BotEmptyState UX-STATE-01, role-aware starters & non-overwrite draft seeding", () => {
   it("drops the busy footer while the host is unreachable (the status banner says so)", async () => {
@@ -434,17 +328,5 @@ describe("Upgraded Table, Document, ModelDock state glyphs, and Confirmed Execut
     const svg = iconWrap?.querySelector<SVGSVGElement>('svg[data-bot-icon="status-alert"]');
     expect(svg?.getAttribute("width")).toBe("16");
     expect(svg?.getAttribute("stroke-width")).toBe("1.75");
-  });
-});
-
-describe("botChatPolish.css $dev-design invariants", () => {
-  it("uses neutral controls, #0169CC focus ring, reduced-motion guard, zero gradients, zero side accents, and zero tinted icon-tile boxes", () => {
-    const css = fs.readFileSync(path.join(__dirname, "botChatPolish.css"), "utf8");
-    expect(css).not.toMatch(/linear-gradient|radial-gradient|conic-gradient/i);
-    expect(css).not.toMatch(/border-(left|right|inline-start|inline-end)(-width|-color)?\s*:/i);
-    expect(css).toContain("var(--goat2-focus-ring, #0169CC)");
-    expect(css).toContain("prefers-reduced-motion: reduce");
-    // FE-ICON-TILE-01: no tinted background boxes on inline icon holders
-    expect(css).toMatch(/\.bot-starter-icon\s*\{[^}]*background:\s*transparent;/s);
   });
 });

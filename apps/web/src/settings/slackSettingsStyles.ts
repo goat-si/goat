@@ -39,7 +39,6 @@ export const choicePillStyle = (selected: boolean, disabled?: boolean): CSSPrope
   border: "1px solid " + (selected ? INK : BORDER_STRONG), backgroundColor: selected ? SURFACE_MUTED : SURFACE,
   cursor: disabled ? "default" : "pointer", ...text(13, INK, selected ? 600 : 500),
 });
-/** The ink primary action drawn on a link (Create Slack App opens Slack in a new tab). */
 export const primaryLinkStyle: CSSProperties = {
   boxSizing: "border-box", display: "inline-flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   backgroundColor: INK, textDecoration: "none", ...text(13, PRIMARY_INK, 500), lineHeight: "16px", whiteSpace: "nowrap",

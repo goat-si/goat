@@ -1,13 +1,4 @@
-//! `relay add|rm <url>`, `relay ls` and `relay download [url]`: change or list this node's relays. `relay serve`
-//! (`serve.rs`, lane P3-D) and `relay check` (`check.rs`) have their own files, and share Go's flag package (`goflag.rs`).
-//!
-//! Each verb writes to the given streams and opens the home only after its arguments passed, as Go's, so the tests
-//! drive them on scratch homes. A running daemon is reached over a checked connection: a Go daemon is refused
-//! (exit 1, nothing changed), as every goat2-pen-rust client verb does.
-//!
-//! Owner: lane P2-C (links), except `serve.rs` and `check.rs`. Ports: `pen/internal/cli/relaycmd.go:37-185,761-825`
-//! (`RunRelay`, `runRelayEdit`, `runRelayLs`, `runRelayDownload`, `downloadOrigin`, `dnsName`).
-//! Scaffolded by P2-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 2", "Phase 3").
+//! Validate relay arguments before opening state. Reject Go daemons before any mutation.
 
 use std::io::Write;
 
@@ -27,7 +18,6 @@ mod serve;
 #[cfg(all(test, unix))]
 mod tests;
 
-/// What a verb needs: the channel, a way to open the home, and the output streams.
 pub(super) struct Io<'a> {
     pub channel: ChannelTag,
     pub open: &'a dyn Fn() -> Result<Home, String>,
@@ -36,7 +26,6 @@ pub(super) struct Io<'a> {
 }
 
 impl Io<'_> {
-    /// `fail`: `pen: <err>` on stderr, exit 1.
     fn fail(&mut self, e: impl std::fmt::Display) -> i32 {
         let _ = writeln!(self.err, "pen: {e}");
         1
@@ -56,7 +45,6 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     dispatch(inv.args, &mut io)
 }
 
-/// `RunRelay`.
 pub(super) fn dispatch(args: &[String], io: &mut Io<'_>) -> i32 {
     let Some((sub, rest)) = args.split_first() else {
         let _ = writeln!(

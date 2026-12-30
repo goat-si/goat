@@ -4,24 +4,11 @@ import SQLite3
 import GoatClientCore
 #endif
 
-/// Reads the authoritative local connection catalog metadata envelope written by RN's `catalog-store.ts`
-/// so cutover discovers sharded secrets and respects authoritative deletions without merging stale monolith blobs.
-///
-/// Storage locations across RN versions (in strict authoritative precedence order):
-/// 1. Post-`#6443` RN unified Rust store: `Application Support/goat-conversation-cache/conversations.sqlite`,
-///    table `kv_entries` (`key = 'goat.catalog.metadata.v2'`, `value` stored as UTF-8 `BLOB`).
-/// 2. Sibling Rust shell store (post-`legacy_import`): `Application Support/goat-conversation-cache/shell-store.sqlite`,
-///    table `kv_entries` (`namespace = 'catalog'`, `key = 'goat.catalog.metadata.v2'`, `value` stored as `TEXT`).
-/// 3. Pre-`#6443` legacy `expo-sqlite` store: `Documents/SQLite/goat-hot-shell.db`,
-///    table `hot_shell_kv` (`key = 'goat.catalog.metadata.v2'`, `value` stored as `TEXT`),
-///    consulted ONLY when neither Rust DB has the key AND no `#6443` migration sentinel marks the legacy DB superseded.
+/// Read the first authoritative catalog. A completed migration prevents restoring deleted legacy entries.
 public protocol LocalCatalogMetadataProvider: Sendable {
     func readCatalogMetadataEnvelopeJSON() throws -> String?
 }
 
-/// Production read-only SQLite reader opening RN's Rust store (`conversations.sqlite` / `shell-store.sqlite`)
-/// and legacy `goat-hot-shell.db` briefly via `SQLITE_OPEN_READONLY` and closing immediately in `defer`
-/// (zero persistent handles across suspension).
 public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvider {
     public static let databaseName = "goat-hot-shell.db"
     public static let conversationsDatabaseName = "conversations.sqlite"
@@ -41,12 +28,7 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
     private let queryOnlyPragmaSQL: String
     private let onQueryOnlyVerificationFallback: (@Sendable () -> Void)?
 
-    /// Initializes the metadata provider.
-    /// - When all path arguments are `nil` (production default), resolves all three app-container paths:
-    ///   `Application Support/goat-conversation-cache/{conversations,shell-store}.sqlite` and
-    ///   `Documents/SQLite/goat-hot-shell.db`.
-    /// - When any path argument is explicitly supplied (tests / custom containers), only the supplied
-    ///   non-nil path(s) are queried so tests remain isolated from host directories.
+    /// Supplying any path restricts lookups to the supplied databases.
     public init(
         conversationsDatabasePath: String? = nil,
         shellStoreDatabasePath: String? = nil,
@@ -93,17 +75,13 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
             return bestRust.value
         }
 
-        // If `#6443` migration already committed its completion sentinel in `conversations.sqlite`,
-        // `goat-hot-shell.db` is superseded — an absent row in Rust means authoritative absence
-        // (e.g. user cleared/signed out), so NEVER resurrect stale pre-`#6443` rows.
+        // After migration a missing row can mean the user signed out.
         if convResult.migrationSentinelPresent {
             return nil
         }
 
         return try readLegacyHotShellEntry()
     }
-
-    // MARK: - Private SQLite Readers
 
     private struct TimestampedEntry {
         let value: String
@@ -211,8 +189,6 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
         let db = try openReadOnly(path: resolvedPath, label: Self.databaseName)
         defer { sqlite3_close_v2(db) }
 
-        // If RN's `#6443` migration already stamped `goat2:legacy-migrated-to-rust:v1` into
-        // `hot_shell_kv`, this legacy DB is superseded and must not be resurrected.
         let markerSQL = "SELECT value FROM hot_shell_kv WHERE key = ?1 LIMIT 1;"
         let marker = try querySingleValue(
             db: db,
@@ -250,12 +226,7 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
     }
 
     internal func openReadOnly(path: String, label: String) throws -> OpaquePointer {
-        // Apple's iOS libsqlite3 fails with `SQLITE_CANTOPEN` ("open(...-wal) - No such file or directory")
-        // when opening a cleanly closed WAL-mode DB (`0x02 0x02` header, no `-wal`/`-shm` sidecars) with
-        // `SQLITE_OPEN_READONLY`. Open existing files with `SQLITE_OPEN_READWRITE` (no `SQLITE_OPEN_CREATE`)
-        // plus `PRAGMA query_only = ON` so WAL sidecars initialize cleanly while forbidding writes, read
-        // `PRAGMA query_only` back and require `1`, and otherwise close the RW handle and fall back to
-        // `SQLITE_OPEN_READONLY` (failing closed if read-only open also fails).
+        // iOS may need to create WAL sidecars for an existing database. Verify query_only before using the writable handle.
         var db: OpaquePointer?
         let rwFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX
         let rwResult = sqlite3_open_v2(path, &db, rwFlags, nil)
@@ -438,8 +409,6 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
             errMsg.localizedCaseInsensitiveContains("no such column")
     }
 
-    // MARK: - Path Resolution
-
     private func resolveConversationsDatabasePath() -> String? {
         if let conversationsDatabasePath {
             return conversationsDatabasePath
@@ -501,8 +470,6 @@ public struct SQLiteHotShellCatalogMetadataProvider: LocalCatalogMetadataProvide
         #endif
     }
 
-    /// Resolves legacy RN SQLite + post-`#6443` `conversations.sqlite` source paths for Rust
-    /// `CacheShellHandle::legacy_import_run` (`FfiLegacyImportSources.conversations_db_path`).
     public func legacyImportDescriptor(
         conversationsDBPathOverride: String? = nil,
         fileManager: FileManager = .default

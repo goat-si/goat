@@ -3,46 +3,13 @@
 //! settings.json and broadcast on subscribe_settings, and a malformed or over-full change is refused without
 //! changing the list.
 
-// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use futures_util::{SinkExt, StreamExt};
-use goat2_host::config::{EngineChoice, HostConfig};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
 
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-async fn next_frame(ws: &mut Ws) -> Value {
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
-            .await
-            .expect("frame in time")
-            .expect("open")
-            .expect("ok");
-        if let Message::Text(text) = msg {
-            return serde_json::from_str(&text).unwrap();
-        }
-    }
-}
-
-async fn until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
-    loop {
-        let frame = next_frame(ws).await;
-        if pred(&frame) {
-            return frame;
-        }
-    }
-}
-
-async fn send(ws: &mut Ws, frame: Value) {
-    ws.send(Message::text(frame.to_string())).await.unwrap();
-}
+#[path = "support/settings_ws.rs"]
+mod settings_ws;
+use settings_ws::*;
 
 fn change(provider: &str, model: &str, favorite: bool) -> Value {
     json!({"provider": provider, "model": model, "favorite": favorite})
@@ -51,28 +18,8 @@ fn change(provider: &str, model: &str, favorite: bool) -> Value {
 #[tokio::test]
 async fn model_favorites_save_broadcast_and_refuse_bad_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    };
-    let running = goat2_host::server::start_with_engine(
-        cfg,
-        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
-    )
-    .await
-    .unwrap();
-    let url = format!("{}?token=ui-secret", running.ready.ws_url);
-    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let running = start(dir.path()).await;
+    let mut ws = connect(&running).await;
 
     send(
         &mut ws,

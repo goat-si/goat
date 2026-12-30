@@ -33,7 +33,6 @@ export interface ExternalJobRowProps {
   readonly onMenu: (position: { x: number; y: number }) => void;
 }
 
-/** Under an open fold bar while its first threads are on their way, or did not come. */
 function FirstThreads({ client, jobId }: { readonly client: JobsHost; readonly jobId: string }) {
   const t = useWebT();
   const { detail, loading, error } = useJobThreads(client, jobId);
@@ -51,14 +50,12 @@ export function ExternalJobRow(props: ExternalJobRowProps) {
   const t = useWebT();
   const { job, active, slim } = props;
   const origin = [props.projectName, job.client.label].filter(Boolean).join(" · ");
-  // As a thread's title: 600, and 400 in muted ink while it runs and asks nothing.
   const quiet = job.counts.needsYou === 0;
   const title = (
     <span dir={textDirection(job.title)} className={cn("min-w-0 flex-1 truncate text-start text-sm", quiet ? "font-normal" : "font-semibold",
       quiet && !active ? "text-muted-foreground group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground" : "text-foreground")}>{job.title}</span>
   );
   const badge = <span data-job-badge="" className="shrink-0 text-muted-foreground text-xs">{t("externalJobs.badge")}</span>;
-  // The question mark in ink, as in a thread's row.
   const status = (
     <span className="inline-flex shrink-0 empty:hidden [&>[data-top-status=input]]:text-foreground">
       <TopSectionRowStatus thread={props.thread} card={props.card} threadKey={props.rowKey} childAttention={props.childAttention} />

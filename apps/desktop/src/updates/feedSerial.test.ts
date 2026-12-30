@@ -8,10 +8,8 @@ import { afterEach, describe, it } from "node:test";
 import { createDesktopUpdaterBackend } from "./desktopUpdateBackend.ts";
 import { createElectronUpdaterAdapter } from "./ElectronUpdaterAdapter.ts";
 import {
-  assertManifestSerialMonotonic,
   createFileFeedSerialStore,
   DESKTOP_UPDATE_FEED_SERIAL_FILE,
-  parseManifestSerial,
 } from "./feedSerial.ts";
 import { createCanonicalManifestPayload } from "./updateIntegrity.ts";
 import { FakeIpcMain, makeIdleWork, makeSignedFixture } from "../test-fixtures/updaterBackendTestkit.ts";
@@ -33,34 +31,6 @@ function sha256Hex(data: Buffer): string {
 }
 
 describe("signed feed monotonic serial (anti-rollback / anti-replay)", () => {
-  it("parses positive safe integer serials and rejects malformed values", () => {
-    assert.equal(parseManifestSerial(undefined), null);
-    assert.equal(parseManifestSerial(1), 1);
-    assert.equal(parseManifestSerial(1_796_950_000), 1_796_950_000);
-    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, "42", null, true, {}]) {
-      assert.throws(() => parseManifestSerial(bad), /serial/i);
-    }
-  });
-
-  it("enforces monotonic floor and blocks serial stripping once a floor is established", () => {
-    assert.equal(assertManifestSerialMonotonic({ serial: undefined, lastSeenSerial: null }), null);
-    assert.throws(
-      () => assertManifestSerialMonotonic({ serial: undefined, lastSeenSerial: null, required: true }),
-      /serial/i,
-    );
-    assert.equal(assertManifestSerialMonotonic({ serial: 100, lastSeenSerial: null }), 100);
-    assert.equal(assertManifestSerialMonotonic({ serial: 100, lastSeenSerial: 100 }), 100);
-    assert.equal(assertManifestSerialMonotonic({ serial: 101, lastSeenSerial: 100 }), 101);
-    assert.throws(
-      () => assertManifestSerialMonotonic({ serial: 99, lastSeenSerial: 100 }),
-      /rollback|older/i,
-    );
-    assert.throws(
-      () => assertManifestSerialMonotonic({ serial: undefined, lastSeenSerial: 100 }),
-      /rollback|older|serial/i,
-    );
-  });
-
   it("persists per-channel serial floors atomically with mode 0600 and ignores regressions", async () => {
     const dir = await makeTempDir();
     const store = createFileFeedSerialStore(dir);

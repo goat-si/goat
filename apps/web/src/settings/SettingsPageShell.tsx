@@ -1,4 +1,3 @@
-// Shared single-column (720px) Settings shell, segmented tabs, drill-down rows, and UX-STATE-01 skeletons (IA-RULE-03).
 import { useRef, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { CARD_SURFACE } from "../cardSurface.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -54,7 +53,6 @@ export function SettingsPageShell({
   );
 }
 
-/** Calm structural loading skeleton for UX-STATE-01 Settings states (forwards data-* markers & keeps label accessible). */
 export function SettingsSkeleton({
   label,
   rows = 3,

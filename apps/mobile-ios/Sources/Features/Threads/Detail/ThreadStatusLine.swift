@@ -173,7 +173,7 @@ struct ThreadStatusCopy {
     func running(_ name: String) -> String { text("task_running", "Running: %@", name) }
     func tasks(_ count: Int) -> String { text("tasks", "Tasks: %lld", count) }
     func tabs(_ count: Int) -> String {
-        count == 1 ? GoatL10n.sourceText("One tab open", locale: locale) : GoatL10n.sourceText("\(count) tabs open", locale: locale)
+        RemoteBrowserL10n.browserOpenStatus(count, locale: locale)
     }
     func devices(_ count: Int) -> String {
         count == 1 ? GoatL10n.sourceText("One device open", locale: locale) : GoatL10n.sourceText("\(count) devices open", locale: locale)

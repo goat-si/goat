@@ -1,6 +1,4 @@
-// Internal CDP helpers for Manager.ts -> AutomationTabSource (Wave A-2): selector lookup, file upload,
-// select option, text selection, and bounded expression evaluation. Every call runs through Manager.sessionFor,
-// so DevTools refusal and live-guest checks apply identically to observe() and cdp().
+// Use Manager.sessionFor so DevTools ownership and live-guest checks apply to DOM helpers too.
 import { createHmac, randomBytes } from "node:crypto";
 import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
 import { createCredentialFillHelpers } from "./AutomationCredentialFill.ts";
@@ -78,7 +76,6 @@ function stripBlockedHtmlBlocks(html: string): string {
   return out;
 }
 
-/** Renders HTML to structured markdown or plain text, stripping script/style/noscript blocks. */
 export function renderFetchedHtml(html: string, format: "markdown" | "text"): string {
   let body = stripBlockedHtmlBlocks(html);
   if (format === "markdown") {
@@ -212,7 +209,6 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         if (!isFileInput) {
           return await uploadViaFileChooserIntercept(found, backendNodeId, files, { tabId, directory, sendForFrame: frameSendLookup(tabId), ...(frameId !== undefined ? { triggerFrameId: frameId } : {}), ...(deadlineAt !== undefined ? { deadlineAt } : {}) });
         }
-        // Chromium enumerates one directory for a webkitdirectory input and takes plain files for any other.
         if ((getAttr(node.attributes, "webkitdirectory") !== null) !== directory) return "params_not_allowed";
         if (files.length > 1 && getAttr(node.attributes, "multiple") === null) return "params_not_allowed";
         await found.send("DOM.setFileInputFiles", { backendNodeId, files: [...files] });
@@ -637,7 +633,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           if (el.getAttribute("aria-selected") === "true" || el.selected === true) states.push("selected");
           if (el.getAttribute("aria-expanded") === "true") states.push("expanded");
           if (el.getAttribute("aria-pressed") === "true") states.push("pressed");
-          if (el.ownerDocument && el.ownerDocument.activeElement === el) states.push("focused");
+          const at = (el.getRootNode?.() ?? el.ownerDocument)?.activeElement; if (at && (at === el || (el.isContentEditable && (el.contains(at) || (at.isContentEditable && at.contains(el)))))) states.push("focused");
           const out = { exists: true, states };
           if (type === "checkbox" || type === "radio" || el.getAttribute("aria-checked") !== null) {
             out.checked = el.checked === true || el.getAttribute("aria-checked") === "true";
@@ -699,7 +695,6 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       }
     },
 
-    /** Read-only hit test before a click at point (top-level coordinates), in every document down to the target's. */
     async probeClickTarget(
       tabId: string,
       backendNodeId: number,
@@ -714,7 +709,6 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       }
     },
 
-    /** Scrolls a target out from under a sticky bar of its own document; false when no such bar covers it. */
     async scrollClearOfSticky(tabId: string, backendNodeId: number, frameId?: string): Promise<boolean | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;

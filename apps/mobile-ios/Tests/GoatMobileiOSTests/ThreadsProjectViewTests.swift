@@ -5,26 +5,10 @@ import XCTest
 import GoatClientCore
 #endif
 
-/// The list by project, with a scripted rule. Which project a thread belongs to is the core's part, and ThreadsProjectViewCoreTests runs it.
+/// The list by project.
 @MainActor
 final class ThreadsProjectViewTests: XCTestCase {
     private static let day: TimeInterval = 1_798_000_000
-
-    /// A project's threads by its id, and the others without a project.
-    private static let rule: ProjectSectionsRule = { projects, threads, _, _, _ in
-        var sections = projects.map { project in
-            FfiProjectSection(
-                key: "k-\(project.id)", kind: .project, label: project.title, machineName: nil, pathHint: nil,
-                projects: [FfiSectionProjectRef(nodeId: project.nodeId, projectId: project.id)],
-                threadIds: threads.filter { $0.projectId == project.id && !$0.isSnoozed }.map(\.id)
-            )
-        }
-        let others = threads.filter { $0.projectId == nil && !$0.isSnoozed }.map(\.id)
-        if !others.isEmpty {
-            sections.append(FfiProjectSection(key: "folder:none", kind: .noProject, label: "", machineName: nil, pathHint: nil, projects: [], threadIds: others))
-        }
-        return sections
-    }
 
     private func thread(_ id: String, project: String, status: ThreadListStatus = .ready, unread: Int = 0, pinned: Bool = false, minutesAgo: Double = 0) -> ThreadSummary {
         ThreadSummary(
@@ -55,11 +39,14 @@ final class ThreadsProjectViewTests: XCTestCase {
     private func build(_ threads: [ThreadSummary], _ view: ThreadProjectView, edit: (inout ThreadListPartitionInput) -> Void = { _ in }) -> ThreadListLayout {
         var input = ThreadListPartitionInput(threads: threads)
         input.lifecycle.capabilities = ["m": [.settlement, .snooze]]
-        (input.projectView, input.projectSectionsRule) = (view, Self.rule)
+        input.projectView = view
         input.now = Date(timeIntervalSince1970: Self.day)
         edit(&input)
         return ThreadListPartition.build(input)
     }
+
+    /// The core's key of a project on the home machine.
+    private func key(_ project: String) -> String { "goat2-local:/\(project)" }
 
     /// The list as words: a project by its name and number, a thread by its id.
     private func words(_ layout: ThreadListLayout) -> [String] {
@@ -91,7 +78,7 @@ final class ThreadsProjectViewTests: XCTestCase {
 
     func testAClosedProjectKeepsItsRunningAndWaitingThreadsInSight() throws {
         var view = view(["a"])
-        view.closedKeys = ["k-a"]
+        view.closedKeys = [key("a")]
         let layout = build([
             thread("idle", project: "a"), thread("news", project: "a", unread: 1), thread("run", project: "a", status: .working), thread("ask", project: "a", status: .input),
         ], view)
@@ -115,7 +102,7 @@ final class ThreadsProjectViewTests: XCTestCase {
             + [thread("run", project: "a", status: .working), thread("news", project: "a", unread: 1)]
         for (total, state, limit) in [(480, FfiFillState.open, nil), (480, .open, 290), (480, .open, 310), (302, .done, nil)] as [(UInt64, FfiFillState, Int?)] {
             var view = view(["a"], [group("a", total: total, state)])
-            view.limits = limit.map { ["k-a": $0] } ?? [:]
+            view.limits = limit.map { [key("a"): $0] } ?? [:]
             let layout = build(threads, view)
             guard case .projectHeader(let header) = layout.items[0], case .projectMore(let more) = layout.items.last else { return XCTFail("no numbers") }
             let left = header.count - layout.rows.count
@@ -130,6 +117,13 @@ final class ThreadsProjectViewTests: XCTestCase {
         guard case .projectHeader(let header) = layout.items[0], case .projectMore(let more) = layout.items.last else { return XCTFail("no numbers") }
         XCTAssertTrue(layout.rows.contains { $0.id == "t200" })
         XCTAssertEqual(more.paging.remainingLabel, "\(header.count - layout.rows.count) left")
+    }
+
+    /// A thread without a project can still belong to one by its folder, so no number is final before those were read.
+    func testAnUnreadGroupWithoutAProjectLeavesEveryNumberOpen() {
+        let threads = [thread("one", project: "a")]
+        XCTAssertEqual(words(build(threads, view(["a"], [group("a", total: 1), group(nil, total: 5, .open)]))), ["v A 1+", "one"])
+        XCTAssertEqual(words(build(threads, view(["a"], [group("a", total: 1), group(nil, total: 5)]))), ["v A 1", "one"])
     }
 
     func testAFailedPageShowsInItsOwnProjectOnly() {
@@ -149,16 +143,16 @@ final class ThreadsProjectViewTests: XCTestCase {
         let threads = ids.flatMap { id in (0..<8).map { thread("\(id)\($0)", project: id, minutesAgo: Double($0)) } }
         let layout = build(threads, view(ids))
         XCTAssertEqual(words(layout).filter { $0.hasPrefix("v") || $0.hasPrefix(">") }, ["v A 8", "v B 8", "v C 8", "> D 8", "> E 8"])
-        XCTAssertEqual(layout.projects?.closedKeys, ["k-d", "k-e"])
+        XCTAssertEqual(layout.projects?.closedKeys, [key("d"), key("e")])
         XCTAssertEqual(build(Array(threads.prefix(24)), view(ids)).projects?.closedKeys, [], "a short list is all open")
         var chosen = view(ids)
-        chosen.closedKeys = ["k-a"]
-        XCTAssertEqual(build(threads, chosen).projects?.closedKeys, ["k-a"], "the person's choice counts")
+        chosen.closedKeys = [key("a")]
+        XCTAssertEqual(build(threads, chosen).projects?.closedKeys, [key("a")], "the person's choice counts")
     }
 
     func testTheOpenThreadStaysInAClosedProject() {
         var view = view(["a"])
-        view.closedKeys = ["k-a"]
+        view.closedKeys = [key("a")]
         XCTAssertEqual(words(build([thread("one", project: "a"), thread("two", project: "a")], view) { $0.selectedThreadID = "two" }), ["> A 2", "two"])
     }
 
@@ -173,7 +167,6 @@ final class ThreadsProjectViewTests: XCTestCase {
 
     private func makeViewModel(_ defaults: UserDefaults) -> ThreadsViewModel {
         let viewModel = ThreadsViewModel(preferences: ThreadListPreferencesStore(defaults: defaults), tabFilter: ThreadsTabFilterStore())
-        viewModel.projectSectionsRule = Self.rule
         viewModel.projectFacts = view(["a"]).facts
         return viewModel
     }
@@ -203,9 +196,9 @@ final class ThreadsProjectViewTests: XCTestCase {
 
         let restarted = makeViewModel(defaults)
         XCTAssertEqual(restarted.byProject, true)
-        XCTAssertEqual(restarted.layout(threads: threads, selectedThreadID: nil).projects?.closedKeys, ["k-a"])
+        XCTAssertEqual(restarted.layout(threads: threads, selectedThreadID: nil).projects?.closedKeys, [key("a")])
 
-        viewModel.toggleProject(try header(), closedKeys: ["k-a"], client: client)
+        viewModel.toggleProject(try header(), closedKeys: [key("a")], client: client)
         XCTAssertEqual(rows().count, 10, "a project starts short again")
         viewModel.byProject = false
         XCTAssertEqual(viewModel.layout(threads: threads, selectedThreadID: nil), before)
@@ -220,16 +213,6 @@ final class ThreadsProjectViewTests: XCTestCase {
         viewModel.noteClosedProjects(["k-d"])
         viewModel.noteClosedProjects(["k-e"])
         XCTAssertEqual(viewModel.preferences.closedProjects, ["k-d"])
-    }
-
-    func testWithoutTheRuleThereIsNoChoice() throws {
-        let name = "ThreadsProjectViewTests-\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let viewModel = makeViewModel(defaults)
-        viewModel.byProject = true
-        viewModel.projectSectionsRule = nil
-        XCTAssertNil(viewModel.byProject)
-        XCTAssertNil(viewModel.projectView)
     }
 
     func testJobsStandAboveTheProjectsWithoutATitle() {

@@ -1,5 +1,3 @@
-// HostClient layer 1: the published snapshot, card publishing and card watchers, change notification, the local cache write
-// and the raw frame send. The card draft, the card watcher clock and the cache payload live in @goat2/client snapshotCache.ts.
 import { publishCardRevision } from "../cardSync.ts";
 import type { ChunkedCowWrite, TextAppendHostFrame } from "../chunkedCow.ts";
 import { clearEndedThreadTransient, type HostState, type ThreadView } from "../hostStore.ts";
@@ -11,6 +9,19 @@ import { CACHE_CARDS_MAX, CACHE_THREADS_MAX } from "../snapshotCache.ts";
 import { HostClientState } from "./state.ts";
 
 type Timer = HostTimer;
+
+/** Runs a listener Set safely without allocating a copy array in the common single-listener case. */
+function invokeListeners(cbs: Set<() => void>): void {
+  if (cbs.size === 1) {
+    // Extract before invoking so unsubscribe+resubscribe or adding a sibling during callback never loops or double-fires.
+    const cb = cbs.values().next().value;
+    if (cb !== undefined) cb();
+    return;
+  }
+  for (const cb of [...cbs]) {
+    if (cbs.has(cb)) cb();
+  }
+}
 
 export abstract class HostClientSnapshot extends HostClientState {
   protected readonly transientPageCards = new Set<string>();
@@ -39,14 +50,16 @@ export abstract class HostClientSnapshot extends HostClientState {
    */
   protected flushStreamDrafts(): boolean {
     if (!this.streamDraft.hasPending()) return false;
+    const prevThreads = this.snapshot.state.threads;
     const flushed = this.streamDraft.flush(this.snapshot.state);
     if (flushed.state === this.snapshot.state) return false;
-    if (flushed.changedThreads.size > 0) {
+    if (this.threadChunksSyncedRef === prevThreads && flushed.changedThreads.size > 0) {
       const writes: ChunkedCowWrite<ThreadView>[] = [];
       for (const id of flushed.changedThreads) {
         writes.push({ key: id, value: flushed.state.threads[id] });
       }
       this.threadChunks = this.threadChunks.applyBatch(writes);
+      this.threadChunksSyncedRef = flushed.state.threads;
     }
     this.snapshot = { ...this.snapshot, state: flushed.state };
     return true;
@@ -75,6 +88,7 @@ export abstract class HostClientSnapshot extends HostClientState {
       this.scheduleToolOutput();
       return;
     }
+    if (this.listeners.size === 0 && !this.threadListeners.has(frame.threadId)) return;
     if (!this.platform.hasAnimationFrames()) {
       this.flushStreamDrafts();
       this.notify();
@@ -82,18 +96,27 @@ export abstract class HostClientSnapshot extends HostClientState {
     }
     if (this.notifyScheduled) return;
     this.notifyScheduled = true;
-    this.platform.requestAnimationFrame(() => this.notifyNow());
+    if (this.platform.documentHidden()) {
+      this.platform.queueMicrotask(() => this.notifyNow());
+    } else {
+      this.platform.requestAnimationFrame(() => this.notifyNow());
+    }
   }
-  private syncThreadChunks(before: Readonly<Record<string, ThreadView>>, after: Readonly<Record<string, ThreadView>>): void {
-    if (before === after) return;
+  private syncThreadChunks(
+    before: Readonly<Record<string, ThreadView>>,
+    after: Readonly<Record<string, ThreadView>>,
+  ): void {
+    const synced = this.threadChunksSyncedRef ?? before;
+    if (synced === after) return;
     const writes: ChunkedCowWrite<ThreadView>[] = [];
     for (const id in after) {
-      if (after[id] !== before[id]) writes.push({ key: id, value: after[id] });
+      if (after[id] !== synced[id]) writes.push({ key: id, value: after[id] });
     }
-    for (const id in before) {
+    for (const id in synced) {
       if (!(id in after)) writes.push({ key: id, value: undefined });
     }
     if (writes.length > 0) this.threadChunks = this.threadChunks.applyBatch(writes);
+    this.threadChunksSyncedRef = after;
   }
   protected writeCard(id: string, card: ThreadCard | null) {
     // Always copy on the first write of a new cardDraft batch: getSnapshot() no longer flushes cardDraft, so mutating
@@ -199,19 +222,78 @@ export abstract class HostClientSnapshot extends HostClientState {
       this.clock,
     );
 
+  private hasInterestedListeners(before: HostSnapshot, after: HostSnapshot): boolean {
+    if (this.listeners.size > 0) return true;
+    if (this.threadListeners.size === 0 && this.toolOutputListeners.size === 0 && this.cardsListeners.size === 0) {
+      return false;
+    }
+    const globalChanged =
+      before.connection !== after.connection ||
+      before.everConnected !== after.everConnected ||
+      before.disconnectCount !== after.disconnectCount ||
+      before.intentionallyClosed !== after.intentionallyClosed ||
+      before.fromCache !== after.fromCache ||
+      before.accessRefused !== after.accessRefused;
+    if (globalChanged) return true;
+    if (this.threadListeners.size > 0 && before.state.threads !== after.state.threads) return true;
+    if (this.toolOutputListeners.size > 0 && before.state.toolOutput !== after.state.toolOutput) return true;
+    if (
+      this.cardsListeners.size > 0 &&
+      (before.computerUseState !== after.computerUseState ||
+        this.lastNotifiedCardsPublishVersion !== this.cardsPublishVersion ||
+        before.state.cards !== after.state.cards ||
+        before.state.bots !== after.state.bots ||
+        before.state.cardsCaughtUp !== after.state.cardsCaughtUp ||
+        before.state.cardsSubId !== after.state.cardsSubId ||
+        before.state.cardsResets !== after.state.cardsResets ||
+        before.state.machinesReplaying !== after.state.machinesReplaying ||
+        before.state.botWork !== after.state.botWork ||
+        before.state.proactiveStatus !== after.state.proactiveStatus)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private advanceNotifiedBaseline(before: HostSnapshot, after: HostSnapshot): void {
+    this.lastNotifiedSnapshot = after;
+    this.lastNotifiedCardsPublishVersion = this.cardsPublishVersion;
+    this.syncThreadChunks(before.state.threads, after.state.threads);
+    this.lastNotifiedThreadChunks = this.threadChunks;
+  }
+
   protected set(patch: Partial<HostSnapshot>) {
     const before = this.snapshot;
+    let changed = false;
+    for (const key of Object.keys(patch) as Array<keyof HostSnapshot>) {
+      if (!Object.is(before[key], patch[key])) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
     this.snapshot = { ...this.snapshot, ...patch };
     if (this.cardWatchers.size > 0 && shouldWakeAllCardWatchers(before, this.snapshot, this.cardChangeIds !== undefined)) {
       markCardWatchers(this.cardClock, null, this.clock);
     }
+    const baseline = this.lastNotifiedSnapshot ?? before;
+    if (!this.hasInterestedListeners(baseline, this.snapshot)) {
+      // Keep diff baselines current so future subscribers never see stale pre-subscription diffs,
+      // while avoiding any rAF / CVDisplayLink wakeup when nobody cares about this change.
+      if (!this.notifyScheduled) this.advanceNotifiedBaseline(baseline, this.snapshot);
+      return;
+    }
     // At most one wake-up per animation frame (perf budget: a streamed answer sends many deltas per frame).
     // getSnapshot always returns the latest state; only the listeners wait. Without animation frames (tests), listeners
-    // run at once.
+    // run at once. When hidden, coalesce via microtask so we never poke rAF / CVDisplayLink in a hidden window.
     if (!this.platform.hasAnimationFrames()) { this.notify(); return; }
     if (this.notifyScheduled) return;
     this.notifyScheduled = true;
-    this.platform.requestAnimationFrame(() => this.notifyNow());
+    if (this.platform.documentHidden()) {
+      this.platform.queueMicrotask(() => this.notifyNow());
+    } else {
+      this.platform.requestAnimationFrame(() => this.notifyNow());
+    }
   }
   /** Run a scheduled notify now (an animation frame that just published cards); the scheduled one then does nothing. */
   private notifyNow() {
@@ -246,20 +328,36 @@ export abstract class HostClientSnapshot extends HostClientState {
       before.accessRefused !== after.accessRefused;
 
     if (this.threadListeners.size > 0 && (globalChanged || changedThreadChunks.length > 0)) {
-      for (const [threadId, cbs] of [...this.threadListeners]) {
-        if (globalChanged || before.state.threads[threadId] !== after.state.threads[threadId]) {
-          for (const cb of [...cbs]) {
-            if (cbs.has(cb)) cb();
+      if (this.threadListeners.size === 1) {
+        const only = this.threadListeners.entries().next().value;
+        if (only !== undefined) {
+          const [threadId, cbs] = only;
+          if (globalChanged || before.state.threads[threadId] !== after.state.threads[threadId]) {
+            invokeListeners(cbs);
+          }
+        }
+      } else {
+        for (const [threadId, cbs] of [...this.threadListeners]) {
+          if (globalChanged || before.state.threads[threadId] !== after.state.threads[threadId]) {
+            invokeListeners(cbs);
           }
         }
       }
     }
 
     if (this.toolOutputListeners.size > 0 && (globalChanged || before.state.toolOutput !== after.state.toolOutput)) {
-      for (const [threadId, cbs] of [...this.toolOutputListeners]) {
-        if (globalChanged || before.state.toolOutput[threadId] !== after.state.toolOutput[threadId]) {
-          for (const cb of [...cbs]) {
-            if (cbs.has(cb)) cb();
+      if (this.toolOutputListeners.size === 1) {
+        const only = this.toolOutputListeners.entries().next().value;
+        if (only !== undefined) {
+          const [threadId, cbs] = only;
+          if (globalChanged || before.state.toolOutput[threadId] !== after.state.toolOutput[threadId]) {
+            invokeListeners(cbs);
+          }
+        }
+      } else {
+        for (const [threadId, cbs] of [...this.toolOutputListeners]) {
+          if (globalChanged || before.state.toolOutput[threadId] !== after.state.toolOutput[threadId]) {
+            invokeListeners(cbs);
           }
         }
       }
@@ -279,9 +377,7 @@ export abstract class HostClientSnapshot extends HostClientState {
         before.state.botWork !== after.state.botWork ||
         before.state.proactiveStatus !== after.state.proactiveStatus)
     ) {
-      for (const cb of [...this.cardsListeners]) {
-        if (this.cardsListeners.has(cb)) cb();
-      }
+      invokeListeners(this.cardsListeners);
     }
 
     // mesh-30: how long the listeners (React's store reads and the renders they trigger) took.
@@ -299,6 +395,10 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (this.notifyScheduled || this.toolOutputTimer !== null) return;
     this.toolOutputTimer = this.platform.timers.setTimeout(() => {
       this.toolOutputTimer = null;
+      if (this.listeners.size === 0 && this.toolOutputListeners.size === 0) {
+        this.notify();
+        return;
+      }
       if (!this.platform.hasAnimationFrames() || this.platform.documentHidden()) { this.notify(); return; }
       // The batch joins the next frame, so output and text that arrive around it wake the listeners once in that frame.
       // A window that hides before the frame runs has no frames: then the same timer, armed once more, tells them.

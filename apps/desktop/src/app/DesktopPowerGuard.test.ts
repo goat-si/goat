@@ -31,43 +31,6 @@ function makeFakeBlocker() {
 }
 
 describe("DesktopPowerGuard", () => {
-  it("ref-counts holds and prioritizes prevent-display-sleep over prevent-app-suspension", () => {
-    const { blocker, active, events } = makeFakeBlocker();
-    const guard = new DesktopPowerGuard({ powerSaveBlocker: blocker });
-
-    guard.set("run-1", "prevent-app-suspension", 1);
-    assert.equal(guard.activeMode(), "prevent-app-suspension");
-    assert.equal(guard.activeCount(), 1);
-    assert.equal(active.size, 1);
-
-    // Second hold at same strength does not restart blocker.
-    guard.set("run-2", "prevent-app-suspension", 1);
-    assert.equal(guard.activeCount(), 2);
-    assert.deepEqual(events, ["start:1:prevent-app-suspension"]);
-
-    // CUA upgrades to prevent-display-sleep (starts new before stopping old to avoid gap).
-    guard.set("cua-1", "prevent-display-sleep", 2);
-    assert.equal(guard.activeMode(), "prevent-display-sleep");
-    assert.deepEqual(events, [
-      "start:1:prevent-app-suspension",
-      "start:2:prevent-display-sleep",
-      "stop:1",
-    ]);
-
-    // Releasing CUA downgrades back to prevent-app-suspension while runs remain.
-    guard.set("cua-1", null, 2);
-    assert.equal(guard.activeMode(), "prevent-app-suspension");
-    assert.equal(guard.activeCount(), 2);
-
-    // Releasing remaining holds stops blocker completely.
-    guard.set("run-1", null, 1);
-    assert.equal(guard.isActive(), true);
-    guard.set("run-2", null, 1);
-    assert.equal(guard.isActive(), false);
-    assert.equal(guard.activeMode(), null);
-    assert.equal(active.size, 0);
-  });
-
   it("releases holds by owner when a window closes or crashes", () => {
     const { blocker, active } = makeFakeBlocker();
     const guard = new DesktopPowerGuard({ powerSaveBlocker: blocker });

@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
-/// Result of attempting to push a PCM16 audio chunk into [PcmBackpressureQueue].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnqueueOutcome {
     Accepted {
@@ -19,7 +18,6 @@ pub enum EnqueueOutcome {
     SessionEnding,
 }
 
-/// Next work item popped by the transcription consumer.
 pub(super) enum QueueWork {
     Chunk {
         data: Vec<u8>,
@@ -31,8 +29,7 @@ pub(super) enum QueueWork {
 
 struct QueueInner {
     chunks: VecDeque<Vec<u8>>,
-    /// Exact total PCM16 bytes currently buffered (queued + currently processing in-flight).
-    /// Invariant: `buffered_bytes <= limit_bytes` at all times.
+    /// Queued plus in-flight PCM16 bytes must never exceed `limit_bytes`.
     buffered_bytes: usize,
     high_water_bytes: usize,
     dropped_bytes_total: u64,
@@ -40,7 +37,6 @@ struct QueueInner {
     cancelled: bool,
 }
 
-/// Strictly bounded byte-accounting queue enforcing the 128 KiB PCM16 backpressure invariant.
 pub struct PcmBackpressureQueue {
     limit_bytes: usize,
     inner: Mutex<QueueInner>,
@@ -100,7 +96,6 @@ impl PcmBackpressureQueue {
             .dropped_bytes_total
     }
 
-    /// Attempts to enqueue a PCM16 chunk without ever exceeding `limit_bytes`.
     pub fn try_push(&self, chunk: Vec<u8>) -> EnqueueOutcome {
         let len = chunk.len();
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -137,8 +132,7 @@ impl PcmBackpressureQueue {
         self.notify.notify_waiters();
     }
 
-    /// Signals an immediate finish (e.g. on VAD end-of-speech), discarding any unread later audio
-    /// already buffered in the queue so the next work item is `QueueWork::Finish`.
+    /// Discard unread audio at the boundary so the next item is `QueueWork::Finish`.
     pub fn request_finish_now(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         inner.finish_requested = true;
@@ -170,8 +164,7 @@ impl PcmBackpressureQueue {
                 }
                 if let Some(chunk) = inner.chunks.pop_front() {
                     let len = chunk.len();
-                    // Keep `len` accounted in `buffered_bytes` until `InFlightChunkGuard` drops
-                    // after transcription finishes so queued + in-flight never exceeds limit_bytes.
+                    // Count the chunk until InFlightChunkGuard drops after transcription.
                     return QueueWork::Chunk {
                         data: chunk,
                         guard: InFlightChunkGuard {

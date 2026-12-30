@@ -26,14 +26,11 @@ import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
-import si.goat.mobile.core.transport.PairingLinkParser
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPairingHttpResponse
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
-import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import si.goat.mobile.app.CutoverMigrationState
@@ -115,6 +112,7 @@ class M3IntAndroidE2EFixesTest {
         runTest(UnconfinedTestDispatcher()) {
             val nowSec = 1_800_000_000L
             val qrLink = buildPenQrV2Link(
+                scheme = "goat2-native-dev",
                 relay = "wss://158-180-76-7.sslip.io",
                 directIpv4 = byteArrayOf(100, 64, 1, 22),
                 directPort = 47021,
@@ -387,6 +385,7 @@ class M3IntAndroidE2EFixesTest {
     ): Pair<FakeNativeClientBridge, LiveGoatCoreClient> {
         val nowSec = 1_800_000_000L
         val qrLink = buildPenQrV2Link(
+            scheme = "goat2-native-dev",
             relay = "wss://158-180-76-7.sslip.io",
             directIpv4 = byteArrayOf(100, 64, 1, 22),
             directPort = 47021,
@@ -423,33 +422,5 @@ class M3IntAndroidE2EFixesTest {
             client.workspace.value.connectionState is CoreConnectionState.Connected,
         )
         return bridge to client
-    }
-
-    private fun buildPenQrV2Link(
-        relay: String,
-        directIpv4: ByteArray,
-        directPort: Int,
-        expiresAtSeconds: Long,
-    ): String {
-        val out = ByteArrayOutputStream()
-        out.write(2)
-        out.write(ByteArray(16) { (it + 1).toByte() })
-        out.write(ByteArray(32) { (it + 17).toByte() })
-        out.write(ByteArray(32) { (it + 49).toByte() })
-        out.write(((expiresAtSeconds ushr 24) and 0xFF).toInt())
-        out.write(((expiresAtSeconds ushr 16) and 0xFF).toInt())
-        out.write(((expiresAtSeconds ushr 8) and 0xFF).toInt())
-        out.write((expiresAtSeconds and 0xFF).toInt())
-        out.write(1)
-        val relayBytes = relay.toByteArray(StandardCharsets.US_ASCII)
-        out.write(relayBytes.size)
-        out.write(relayBytes)
-        out.write(1)
-        out.write(4)
-        out.write(directIpv4)
-        out.write((directPort ushr 8) and 0xFF)
-        out.write(directPort and 0xFF)
-        val encoded = PairingLinkParser.encodeBase64Url(out.toByteArray())
-        return "goat2-native-dev://pair?pen=$encoded"
     }
 }

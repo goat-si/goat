@@ -1,13 +1,6 @@
-//! Strictly linear O(N) `<details><summary>...</summary>...</details>` fold splitter.
-//!
-//! Matches `apps/mobile-android/.../MarkdownDetailsParser.kt` and RN `markdownDetails.ts`:
-//! - Only block-level `<details>` at the start of a line (0..=3 leading spaces) opens a fold.
-//! - Ignores tags inside fenced code blocks, HTML comments (`<!-- ... -->`), and inline code spans.
-//! - Tracks nested `<details>` depth (capped at [MAX_DETAILS_NESTING]) so inner `</details>` does
-//!   not prematurely close an outer fold.
-//! - Detects boolean `open` attribute safely (ignoring `open` inside quoted attribute values).
-//! - Extracts and entity-decodes `<summary>...</summary>` while preserving exact source byte
-//!   offsets for both the summary and the fold body.
+//! Split block-level `<details>` folds outside code and HTML comments. Track nesting up to
+//! [MAX_DETAILS_NESTING] so inner tags cannot close an outer fold. Decoded summaries
+//! and fold bodies retain their original byte offsets.
 
 use crate::entities::decode_html_entity;
 use std::collections::HashMap;

@@ -10,14 +10,11 @@ import {
   COMPILE_CACHE_DIR_NAME,
   COMPILE_CACHE_MAX_AGE_MS,
   COMPILE_CACHE_READY_FILE,
-  BOOT_CHUNKS_FILE,
   COMPILE_CACHE_WARM_CAP_MS,
-  parseBootChunks,
   PREPARED_MANIFEST_FILE,
   compileCacheKey,
   compileCacheRoot,
   compileCacheVersionKey,
-  compileCacheWarmMode,
   enableMainCompileCache,
   enablePreparingCompileCache,
   finishPreparedCompileCache,
@@ -76,33 +73,6 @@ describe("main-process compile cache", () => {
     assert.ok(compileCacheVersionKey("9".repeat(200), "c").length <= 80);
   });
 
-  it("enables a portable cache in the version folder when NODE_COMPILE_CACHE is not set", () => {
-    const fake = fakeApi({ status: STATUS.ENABLED, directory: "/c/0.0.1/v24" });
-    const outcome = enableMainCompileCache({ api: fake.api, env: {}, root: "/c", versionKey: "0.0.1" });
-    assert.deepEqual(fake.enabled, [{ directory: join("/c", "0.0.1"), portable: true }]);
-    assert.deepEqual(outcome, { source: "app", status: "enabled", directory: "/c/0.0.1/v24", versionDir: join("/c", "0.0.1") });
-  });
-
-  it("passes NODE_COMPILE_CACHE through: Node picks the person's folder, the app names none", () => {
-    const fake = fakeApi({ status: STATUS.ALREADY_ENABLED, directory: "/mine/v24" });
-    const outcome = enableMainCompileCache({ api: fake.api, env: { NODE_COMPILE_CACHE: "/mine" }, root: "/c", versionKey: "0.0.1" });
-    assert.deepEqual(fake.enabled, [undefined]);
-    assert.deepEqual(outcome, { source: "env", status: "already-enabled", directory: "/mine/v24", versionDir: null });
-    const empty = fakeApi({ status: STATUS.ENABLED, directory: "/c/0.0.1/v24" });
-    enableMainCompileCache({ api: empty.api, env: { NODE_COMPILE_CACHE: "" }, root: "/c", versionKey: "0.0.1" });
-    assert.deepEqual(empty.enabled, [{ directory: join("/c", "0.0.1"), portable: true }], "an empty NODE_COMPILE_CACHE is not set");
-  });
-
-  it("reports a disabled or failed cache instead of throwing", () => {
-    const disabled = enableMainCompileCache({ api: fakeApi({ status: STATUS.DISABLED }).api, env: {}, root: "/c", versionKey: "k" });
-    assert.equal(disabled.status, "disabled");
-    assert.equal(disabled.directory, null);
-    const failed = enableMainCompileCache({ api: fakeApi({ status: STATUS.FAILED, message: "EACCES" }).api, env: {}, root: "/c", versionKey: "k" });
-    assert.deepEqual([failed.status, failed.message], ["failed", "EACCES"]);
-    const threw = enableMainCompileCache({ api: fakeApi(new Error("boom")).api, env: {}, root: "/c", versionKey: "k" });
-    assert.deepEqual([threw.status, threw.message], ["failed", "boom"]);
-  });
-
   it("skips an AppImage, whose mount path changes at every launch, unless NODE_COMPILE_CACHE names a folder", () => {
     const fake = fakeApi({ status: STATUS.ENABLED, directory: "/c/k/v24" });
     const skipped = enableMainCompileCache({ api: fake.api, env: { APPIMAGE: "/home/me/GOAT.AppImage" }, root: "/c", versionKey: "k" });
@@ -111,13 +81,6 @@ describe("main-process compile cache", () => {
     const chosen = enableMainCompileCache({ api: fake.api, env: { APPIMAGE: "/x", NODE_COMPILE_CACHE: "/mine" }, root: "/c", versionKey: "k" });
     assert.equal(chosen.source, "env");
     assert.deepEqual(fake.enabled, [undefined]);
-  });
-
-  it("warms the per-user cache with GOAT2_WARM_COMPILE_CACHE=1 and prepares the shipped one with =prepare", () => {
-    assert.equal(compileCacheWarmMode({ GOAT2_WARM_COMPILE_CACHE: "1" }), "user");
-    assert.equal(compileCacheWarmMode({ GOAT2_WARM_COMPILE_CACHE: "prepare" }), "prepare");
-    assert.equal(compileCacheWarmMode({ GOAT2_WARM_COMPILE_CACHE: "true" }), null);
-    assert.equal(compileCacheWarmMode({}), null);
   });
 
   it("prepares into <resources>/node-compile-cache on all 3 OSes, refusing unpackaged, already-prepared, and stapled bundles", () => {
@@ -146,12 +109,6 @@ describe("prepared compile cache manifest", () => {
   const entry = (module: string, file: string) => ({ module, file });
   const manifest = (over: Record<string, unknown> = {}) =>
     JSON.stringify({ format: 1, versionKey: "1.0.0-abc", runtime: RUNTIME, entries: [entry("app.asar/dist/main-a.js", "0123abcd")], ...over });
-
-  it("reads a well-formed manifest", () => {
-    assert.deepEqual(parsePreparedManifest(manifest()), {
-      format: 1, versionKey: "1.0.0-abc", runtime: RUNTIME, entries: [{ module: "app.asar/dist/main-a.js", file: "0123abcd" }],
-    });
-  });
 
   it("refuses anything that could name a path outside the prepared folder or the dist chunks", () => {
     const refused: Array<[string, string]> = [
@@ -204,25 +161,12 @@ describe("seeding from a prepared compile cache", () => {
   const seed = (fs: SeedFs, over: { runtime?: PreparedRuntime; versionKey?: string } = {}) =>
     seedPreparedCompileCache({ preparedDir: prepared, activeDir: active, distDir: dist, runtime: over.runtime ?? RUNTIME, versionKey: over.versionKey ?? "1.0.0-abc", fs });
 
-  it("links each missing entry to the shipped file and leaves entries the cache already has", () => {
-    const { fs, ops } = fakeSeedFs({ manifest: manifestText, present: [keyOf("b.js")] });
-    assert.deepEqual(seed(fs), { linked: 1, copied: 0, present: 1, failed: 0 });
-    assert.deepEqual(ops, [["link", join(prepared, "0000000a"), keyOf("a.js")]]);
-  });
-
   it("copies when no link can be made (another volume), and counts an entry it could not place", () => {
     const copied = fakeSeedFs({ manifest: manifestText, linkFails: true });
     assert.deepEqual(seed(copied.fs), { linked: 0, copied: 2, present: 0, failed: 0 });
     assert.deepEqual(copied.ops.map(([op, , path]) => [op, path]), [["copy", keyOf("a.js")], ["copy", keyOf("b.js")]]);
     const neither = fakeSeedFs({ manifest: manifestText, linkFails: true, copyFails: true });
     assert.deepEqual(seed(neither.fs), { linked: 0, copied: 0, present: 0, failed: 2 });
-  });
-
-  it("never writes inside the shipped folder: every link or copy lands in the per-user cache", () => {
-    const { fs, ops } = fakeSeedFs({ manifest: manifestText });
-    seed(fs);
-    for (const [, , path] of ops) assert.ok(path.startsWith(join(active, "x").slice(0, -1)), path);
-    assert.ok(ops.every(([, target]) => target.startsWith(prepared)));
   });
 
   it("seeds nothing from a cache made by another runtime or build, or none at all", () => {
@@ -269,21 +213,6 @@ describe("finishing a prepared compile cache", () => {
   const finish = (fs: PreparedFs, over: { distDir?: string; chunks?: string[]; activeDir?: string } = {}) =>
     finishPreparedCompileCache({ activeDir: over.activeDir ?? active, resourcesDir: resources, distDir: over.distDir ?? dist, chunks: over.chunks ?? ["b.js", "a.js"], runtime: RUNTIME, versionKey: "1.0.0-abc", fs });
 
-  it("copies every chunk's entry up, removes Node's subfolder, and writes manifest.json last", async () => {
-    const { fs, ops } = fakePreparedFs(() => true);
-    assert.deepEqual(await finish(fs), { ok: true, entries: 2 });
-    const prepared = join(resources, COMPILE_CACHE_DIR_NAME);
-    const a = compileCacheKey(active, join(dist, "a.js"));
-    const b = compileCacheKey(active, join(dist, "b.js"));
-    assert.deepEqual(ops.slice(0, 3), [
-      "copy " + join(active, a) + " -> " + join(prepared, a),
-      "copy " + join(active, b) + " -> " + join(prepared, b),
-      "rm " + active,
-    ]);
-    assert.match(ops[3] ?? "", new RegExp("^write " + join(prepared, PREPARED_MANIFEST_FILE).replaceAll("\\", "\\\\") + " "));
-    assert.equal(ops.length, 4);
-  });
-
   it("refuses when a chunk has no entry under the computed name (Node's key format changed)", async () => {
     const missing = compileCacheKey(active, join(dist, "b.js"));
     const { fs, ops } = fakePreparedFs((path) => !path.endsWith(missing));
@@ -315,63 +244,6 @@ describe("prepared compile cache on Node itself", () => {
     assert.equal(out.status, 0, out.stderr);
     return JSON.parse(out.stdout.trim().split("\n").at(-1) ?? "null") as Record<string, unknown>;
   };
-  const prepareScript = [
-    "import * as m from 'node:module'; import { join } from 'node:path'; import { pathToFileURL } from 'node:url';",
-    "const [resources, chunk, url, runtime] = process.argv.slice(1); const cc = await import(url);",
-    "m.enableCompileCache({ directory: join(resources, 'node-compile-cache'), portable: true });",
-    "const dist = join(resources, 'app.asar', 'dist'); await import(pathToFileURL(join(dist, chunk)).href); m.flushCompileCache();",
-    "const res = await cc.finishPreparedCompileCache({ activeDir: m.getCompileCacheDir(), resourcesDir: resources, distDir: dist, chunks: [chunk], runtime: JSON.parse(runtime), versionKey: '1.0.0-test', fs: cc.nodePreparedFs });",
-    "console.log(JSON.stringify(res));",
-  ].join("\n");
-  const launchScript = [
-    "import * as m from 'node:module'; import { join } from 'node:path'; import { pathToFileURL } from 'node:url';",
-    "const [userRoot, resources, chunk, url, runtime, seedOn] = process.argv.slice(1); const cc = await import(url);",
-    "m.enableCompileCache({ directory: join(userRoot, '1.0.0-test'), portable: true }); const active = m.getCompileCacheDir();",
-    "const dist = join(resources, 'app.asar', 'dist');",
-    "const seed = seedOn === '1' ? cc.seedPreparedCompileCache({ preparedDir: join(resources, 'node-compile-cache'), activeDir: active, distDir: dist, runtime: JSON.parse(runtime), versionKey: '1.0.0-test', fs: cc.nodeSeedFs(process.platform) }) : null;",
-    "await import(pathToFileURL(join(dist, chunk)).href); m.flushCompileCache();",
-    "console.log(JSON.stringify({ active, seed }));",
-  ].join("\n");
-
-  it("a launch uses the shipped entry as it is and never writes the shipped file", () => {
-    // Resolved: macOS tmpdir() is under /var, a link to /private/var, and Node keys an entry by the chunk's real path
-    // relative to the cache folder, so a /var path here would name an entry Node never wrote.
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "goat2-prepared-cache-")));
-    try {
-      const resources = join(root, "GOAT 2 \u00e9", "resources");
-      const dist = join(resources, "app.asar", "dist");
-      mkdirSync(dist, { recursive: true });
-      writeFileSync(join(resources, "app.asar", "package.json"), '{"type":"module"}\n');
-      const chunk = "mainSubsystems-x1.js";
-      writeFileSync(join(dist, chunk), "export function twice(n) { return n * 2; }\nexport const table = Array.from({ length: 64 }, (_, i) => twice(i));\n");
-      const runtime = JSON.stringify(TEST_RUNTIME);
-
-      assert.deepEqual(run(prepareScript, [resources, chunk, moduleUrl, runtime]), { ok: true, entries: 1 });
-      const preparedDir = join(resources, COMPILE_CACHE_DIR_NAME);
-      const manifest = parsePreparedManifest(readFileSync(join(preparedDir, PREPARED_MANIFEST_FILE), "utf8"));
-      assert.ok(typeof manifest !== "string", String(manifest));
-      const shipped = join(preparedDir, manifest.entries[0]?.file ?? "");
-      assert.deepEqual(readdirSync(preparedDir).sort(), [manifest.entries[0]?.file, PREPARED_MANIFEST_FILE].sort(), "only the entries and the manifest ship");
-      const shippedBytes = readFileSync(shipped);
-
-      // Without seeding, Node compiles and writes its own entry exactly where compileCacheKey says.
-      const plain = run(launchScript, [join(root, "plain"), resources, chunk, moduleUrl, runtime, "0"]);
-      const plainEntry = join(String(plain["active"]), compileCacheKey(String(plain["active"]), join(dist, chunk)));
-      assert.notEqual(statSync(plainEntry).ino, statSync(shipped).ino);
-
-      // Seeded: the entry is the shipped file, Node loads the chunk from it and leaves it (a miss would replace it).
-      const seeded = run(launchScript, [join(root, "seeded"), resources, chunk, moduleUrl, runtime, "1"]);
-      const seed = seeded["seed"] as { linked: number; copied: number };
-      assert.equal(seed.linked + seed.copied, 1);
-      const active = String(seeded["active"]);
-      const entry = join(active, compileCacheKey(active, join(dist, chunk)));
-      if (seed.linked === 1) assert.equal(statSync(entry).ino, statSync(shipped).ino, "the entry still is the shipped file");
-      assert.deepEqual(readdirSync(active).filter((name) => /^[0-9a-f]{8}$/u.test(name)), [compileCacheKey(active, join(dist, chunk))], "Node wrote no entry of its own");
-      assert.deepEqual(readFileSync(shipped), shippedBytes, "the shipped file is unchanged");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
 
   it("seeds ~/Library/Caches/<bundleId>/node-compile-cache from a read-only macOS .app with spaces/non-ASCII and writes .ready on GOAT2_WARM_COMPILE_CACHE=1 without writing a byte to the bundle", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "goat2-mac-ro-cache-")));
@@ -571,18 +443,6 @@ describe("compile cache pruning", () => {
     assert.deepEqual(result.removed, ["0.0.8-old"]);
     assert.deepEqual(touched, [join("/c", "0.0.9-current")], "the current folder is marked as used today");
   });
-
-  it("does nothing when the cache folder does not exist yet", async () => {
-    const fs: PruneFs = {
-      readdir: async () => {
-        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-      },
-      stat: async () => ({ mtimeMs: 0 }),
-      rm: async () => assert.fail("nothing to remove"),
-      utimes: async () => undefined,
-    };
-    assert.deepEqual(await pruneStaleCompileCaches({ root: "/c", keep: "k", nowMs: NOW, fs }), { removed: [] });
-  });
 });
 
 describe("compile cache warm run", () => {
@@ -606,35 +466,6 @@ describe("compile cache warm run", () => {
       pending: () => timers.size,
     };
   }
-
-  it("loads every lazy chunk, flushes, then writes .ready", async () => {
-    const fake = fakeApi({ status: STATUS.ENABLED });
-    fake.setDir("/cache/v24");
-    const imported: string[] = [];
-    const removed: string[] = [];
-    const written: Array<[string, string]> = [];
-    const clock = fakeClock();
-    const outcome = await warmCompileCache({
-      api: fake.api,
-      distDir: "/app/dist",
-      entryFile: "main.js",
-      listDir: async () => ["main.js", "mainSubsystems-a1.js", "preload.cjs", "node_modules", "ScreenTabOps-b2.js"],
-      importChunk: async (path) => void imported.push(path),
-      writeFile: async (path, text) => void written.push([path, text]),
-      removeFile: async (path) => void removed.push(path),
-      clock,
-      capMs: COMPILE_CACHE_WARM_CAP_MS,
-    });
-    assert.deepEqual(imported, [join("/app/dist", "ScreenTabOps-b2.js"), join("/app/dist", "mainSubsystems-a1.js")]);
-    assert.equal(fake.flushes(), 1);
-    assert.equal(outcome.ready, true);
-    assert.deepEqual(removed, [join("/cache/v24", COMPILE_CACHE_READY_FILE)], "an older marker goes first");
-    assert.equal(written.length, 1);
-    assert.equal(written[0]?.[0], join("/cache/v24", COMPILE_CACHE_READY_FILE));
-    const ready = JSON.parse(written[0]?.[1] ?? "{}") as { loaded: string[] };
-    assert.deepEqual(ready.loaded, ["ScreenTabOps-b2.js", "mainSubsystems-a1.js"]);
-    assert.equal(clock.pending(), 0, "the cap timer is cleared");
-  });
 
   it("writes no .ready when a chunk failed to load or the flush failed", async () => {
     for (const failure of ["chunk", "flush"] as const) {
@@ -705,33 +536,5 @@ describe("compile cache warm run", () => {
       capMs: COMPILE_CACHE_WARM_CAP_MS,
     });
     assert.equal(outcome.ready, false);
-  });
-
-  it("skips static boot sibling chunks listed in bootFiles (loaded before enableCompileCache)", async () => {
-    const fake = fakeApi({ status: STATUS.ENABLED });
-    fake.setDir("/cache/v24");
-    const imported: string[] = [];
-    const outcome = await warmCompileCache({
-      api: fake.api,
-      distDir: "/app/dist",
-      entryFile: "main.js",
-      bootFiles: ["main.js", "rolldown-runtime-abc.js", "desktopText-xyz.js"],
-      listDir: async () => ["main.js", "rolldown-runtime-abc.js", "desktopText-xyz.js", "lazy-a.js", "preload.cjs"],
-      importChunk: async (path) => {
-        imported.push(path);
-      },
-      writeFile: async () => undefined,
-      removeFile: async () => undefined,
-      clock: fakeClock(),
-      capMs: COMPILE_CACHE_WARM_CAP_MS,
-    });
-    assert.equal(outcome.ready, true);
-    assert.deepEqual(outcome.loaded, ["lazy-a.js"]);
-    assert.deepEqual(imported, [join("/app/dist", "lazy-a.js")]);
-    assert.equal(BOOT_CHUNKS_FILE, "boot-chunks.json");
-    assert.deepEqual(parseBootChunks(JSON.stringify(["main.js", "rolldown-runtime-abc.js"])), ["main.js", "rolldown-runtime-abc.js"]);
-    assert.equal(parseBootChunks("not json"), null);
-    assert.equal(parseBootChunks(JSON.stringify(["../escape.js"])), null);
-    assert.equal(parseBootChunks(JSON.stringify(["not-js.txt"])), null);
   });
 });

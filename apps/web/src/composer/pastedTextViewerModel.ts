@@ -1,8 +1,5 @@
-// The pasted-text viewer's main-thread side: an external store (useSyncExternalStore) over its worker. The worker, the
-// resize observer and the wheel listener live exactly as long as the viewer's scroll element: attachScroller is a stable
-// React 19 ref callback whose cleanup terminates the worker and clears the one timer it can hold (the Copied flash), so a
-// closed viewer leaves no worker and no timer behind. Every request to the worker comes from an event (scroll, resize,
-// typing, a key, a worker answer), never from render. Rows are the index's rows: a line, or one part of a long line.
+// Only events send worker requests. The scroller ref owns the worker, observers and
+// timers. On close, the worker may briefly outlive the scroller to finish a pending edit.
 import type { PastedTextChipMeta } from "@goat2/client/composer-paste";
 import { observeResize } from "../lib/observeResize.ts";
 import {
@@ -43,7 +40,6 @@ export interface PastedTextViewerState {
   readonly viewportWidth: number;
   readonly query: string;
   readonly search: PastedTextSearchState;
-  /** The row being edited and its text. */
   readonly editing: { readonly row: number; readonly text: string } | null;
   /** An edit is being applied: editing waits. */
   readonly busy: boolean;
@@ -122,7 +118,6 @@ export class PastedTextViewerModel {
 
   readonly getSnapshot = (): PastedTextViewerState => this.#state;
 
-  /** Ref callback of the scroll element: starts the worker and returns the cleanup that ends it. */
   readonly attachScroller = (node: HTMLElement | null): (() => void) | undefined => {
     if (!node) return undefined;
     this.#endWorker();
@@ -194,7 +189,6 @@ export class PastedTextViewerModel {
     this.#post({ type: "match", doc: this.#state.doc, generation: search.generation, at });
   }
 
-  /** Opens the editor on a row whose text the worker has given for the current body. */
   beginEdit(row: number): void {
     if (this.#state.busy || row < 0 || row >= this.#state.rowCount) return;
     const chunk = Math.floor(row / PASTED_TEXT_CHUNK_LINES);
@@ -282,7 +276,6 @@ export class PastedTextViewerModel {
     }, COPIED_FLASH_MS);
   }
 
-  /** Workers and timers this viewer holds now (0 and 0 once its scroll element is gone). */
   liveResources(): { readonly workers: number; readonly timers: number } {
     return {
       workers: this.#worker ? 1 : 0,

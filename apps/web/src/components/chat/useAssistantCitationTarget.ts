@@ -45,9 +45,7 @@ export function useAssistantCitationTarget({
   const [listLoaded, setListLoaded] = useState(false);
   const onListLoad = () => setListLoaded(true);
 
-  // Rows and listeners mutate the activation, so it lives as long as its
-  // request; a target belongs to one request, so returning to an earlier key
-  // never reuses it.
+  // Rows and listeners mutate each activation. Returning to a previous key needs a fresh target.
   const [navigation, setNavigation] = useState<CitationNavigation | null>(null);
   let current = navigation;
   if ((request?.key ?? null) !== (navigation?.target.key ?? null)) {
@@ -120,9 +118,8 @@ export function useAssistantCitationTarget({
     return { target, activate, retire, attachDismissal };
   }
 
-  // Retiring is one-way, so it runs when the activation is replaced rather than
-  // in a cleanup: StrictMode and <Activity> replay cleanups on a live activation.
-  // Unmounting needs no retire; the rows observing it unmount with the list.
+  // Retirement is permanent. Retire only on replacement because StrictMode and Activity replay
+  // cleanups while the activation is live. Rows unmount with the list.
   const activatedRef = useRef<CitationNavigation | null>(null);
   useEffect(() => {
     if (activatedRef.current === current) return;

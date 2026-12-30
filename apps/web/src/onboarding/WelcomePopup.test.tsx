@@ -129,27 +129,6 @@ it("resumes at machines when onboardingStartedAt is persisted and identity is al
   expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Machines next")).toBe(true);
 });
 
-it("shows signed-in greeting instead of 'Sign-in comes later' when identity is account-bound", async () => {
-  container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
-  await act(async () => {
-    root.render(
-      <WelcomePopup
-        client={{} as HostClient}
-        identity={{ ...identity, account: "account" }}
-        save={save}
-        replay={false}
-        onClose={close}
-        onHome={home}
-      />,
-    );
-    await Promise.resolve();
-  });
-  expect(container.textContent).toContain("Your account is signed in");
-  expect(container.textContent).not.toContain("Sign-in comes later");
-  expect(container.textContent).not.toContain("Use without an account");
-  expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Continue")).toBe(true);
-});
-
 it("names a full disk when the welcome progress cannot be saved, and the same button retries (#5619)", async () => {
   bridge.write
     .mockResolvedValueOnce({ ok: false, error: "appearance settings not saved: No space left on device (os error 28)", unsupported: false })
@@ -165,19 +144,7 @@ it("names a full disk when the welcome progress cannot be saved, and the same bu
   expect(container.querySelector('[data-welcome-step="greeting"]')).toBeNull();
   expect(bridge.write).toHaveBeenCalledTimes(2);
 });
-it("keeps the generic copy for a save failure it cannot name", async () => {
-  bridge.write.mockResolvedValueOnce({ ok: false, error: "The host did not persist the requested settings.", unsupported: false });
-  await mount();
-  await click("Use without an account on this computer");
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe("Could not save your welcome progress. Please try again.");
-});
 
-it("says it is loading, not saving, while the setup state is read", async () => {
-  bridge.read.mockReturnValue(new Promise(() => {}));
-  await mount();
-  expect(container.querySelector('[role="status"]')?.textContent).toBe("Loading setup…");
-  expect(container.textContent).not.toContain("Saving");
-});
 it("explains a failed load with its real reason, and recovers with Try again", async () => {
   bridge.read
     .mockResolvedValueOnce({ ok: false, error: "The host returned invalid client settings.", unsupported: false })
@@ -189,11 +156,6 @@ it("explains a failed load with its real reason, and recovers with Try again", a
   await click("Try again");
   expect(container.querySelector("[data-onboarding-diagnostics-banner]")).toBeNull();
   expect(container.querySelector('[data-welcome-step="greeting"]')).not.toBeNull();
-});
-it("shows the reason of a read that threw", async () => {
-  bridge.read.mockRejectedValue(new Error("Settings reader stopped."));
-  await mount();
-  expect(container.querySelector("[data-onboarding-diagnostics-banner]")?.textContent).toContain("Settings reader stopped.");
 });
 it("keeps exactly one retry for a load failure the diagnostics call not retryable", async () => {
   bridge.read

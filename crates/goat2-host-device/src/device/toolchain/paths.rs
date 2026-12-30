@@ -1,5 +1,3 @@
-//! Pinned device tool metadata, directory paths, and `.install-complete` sentinel checks.
-
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 

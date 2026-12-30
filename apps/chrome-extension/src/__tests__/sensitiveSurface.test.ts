@@ -1,8 +1,10 @@
 // Runs the page probe of sensitiveSurface.ts on small documents, and checks the world it is sent to.
+import { readFileSync } from "node:fs";
 import * as vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import { SENSITIVE_FIELD_LABEL_PATTERN as SHARED_LABEL_PATTERN } from "../../../../packages/secret-redaction/src/sensitiveLabels.ts";
-import { ISOLATED_WORLD_NAME } from "../humanYield.ts";
+import { ISOLATED_WORLD_NAME } from "../controlBar.ts";
+import { parseCommandEffect } from "../protocol.ts";
 import {
   SENSITIVE_FIELD_LABEL_PATTERN,
   assertSensitiveSurfaceAllowed,
@@ -77,14 +79,29 @@ function page(specs: readonly Spec[]) {
   return Object.assign(root(specs), { title: "", location: { pathname: "/", search: "" } });
 }
 
-function probe(specs: readonly Spec[], method = "Runtime.evaluate", params?: Record<string, unknown>): SensitiveSurfaceProbe {
-  const context = vm.createContext({ document: page(specs), URLSearchParams });
+function probe(specs: readonly Spec[], method = "Runtime.evaluate", params?: Record<string, unknown>, bar = false): SensitiveSurfaceProbe {
+  const document = page(specs);
+  // GOAT's control bar is the first element, on top of the rest.
+  const context = vm.createContext({ document, URLSearchParams, __goat2OverlayHost: bar ? document.all()[0] : undefined });
+  if (bar) document["elementsFromPoint"] = () => document.all();
   return vm.runInContext(buildSensitiveSurfaceProbeExpression(method, params), context) as SensitiveSurfaceProbe;
 }
 
 describe("sensitive fields the probe finds", () => {
   it("uses the label rules the rest of the app uses", () => {
     expect([SENSITIVE_FIELD_LABEL_PATTERN.source, SENSITIVE_FIELD_LABEL_PATTERN.flags]).toEqual([SHARED_LABEL_PATTERN.source, SHARED_LABEL_PATTERN.flags]);
+  });
+
+  it("finds no label the host's page scripts would show", () => {
+    const labels = ["비밀 번호", "인증번호", "주민등록번호", "카드 번호", "계좌번호", "보안 카드", "보안문자", "보안코드", "유효기간", "생년월일", "암호", "패스워드", "패스 코드", "비번", "密码", "验证码", "身份证", "银行卡", "パスワード", "暗証番号", "パスコード",
+      "Pass", "Password", "Passphrase", "Passcode", "One-time code", "one time passcode", "CVV", "CVC", "csc", "OTP", "TOTP", "2FA", "MFA", "SSN", "PIN code", "Verification code", "Security code", "API key", "Private key", "Credit card", "Card number", "Token", "Secret"];
+    for (const script of ["observe", "sensitive_values", "match_value_by_id"]) {
+      // discipline-allow: test-source-oracle the pattern lives inside a page script that exports nothing, and must match this one
+      const source = readFileSync(new URL(`../../../../packages/browser-core/src/page-scripts/${script}.js`, import.meta.url), "utf8");
+      const hint = new RegExp(/var SENSITIVE_HINT = \/(.*)\/i;/u.exec(source)?.[1] ?? "$^", "i");
+      expect(labels.filter((label) => probe([{ label }]).hasSecretInputs && !hint.test(label)), script).toEqual([]);
+    }
+    expect(labels.filter((label) => !probe([{ label }]).hasSecretInputs)).toEqual([]);
   });
 
   it("finds Korean, Chinese and Japanese labels wherever a field carries them", () => {
@@ -131,6 +148,7 @@ describe("sensitive fields the probe finds", () => {
     const params = { type: "mousePressed", x: 5, y: 5 };
     expect(probe([{ tag: "x-host", shadow: [{ attrs: { type: "password" } }] }], "Input.dispatchMouseEvent", params).targetKind).toBe("secret_input");
     expect(probe([{ tag: "x-host", shadow: [{ tag: "button" }] }], "Input.dispatchMouseEvent", params).targetKind).toBe(null);
+    expect(probe([{ tag: "div" }, { tag: "iframe" }], "Input.dispatchMouseEvent", params, true).targetKind).toBe("unverifiable_frame");
   });
 });
 
@@ -175,6 +193,16 @@ describe("where the probe runs", () => {
     };
     await check("main");
     expect(state.sent.at(-1)?.[1]["contextId"]).toBe(2);
+  });
+
+  it("lets the host's reading scripts through, and no other command that names an effect", async () => {
+    const send = async () => Promise.reject(new Error("probed"));
+    const check = (method: string, effect: unknown) => assertSensitiveSurfaceAllowed(send, "https://shop.test/checkout", method, {}, "main", parseCommandEffect(method, effect));
+    for (const effect of ["read", "observe", "hit_test"]) {
+      await check("Runtime.callFunctionOn", effect);
+      for (const method of ["Input.insertText", "Runtime.evaluate", "DOM.setAttributeValue"]) await expect(check(method, effect), method).rejects.toMatchObject({ code: "sensitive_surface" });
+    }
+    for (const effect of [undefined, "act", "write"]) await expect(check("Runtime.callFunctionOn", effect)).rejects.toMatchObject({ code: "sensitive_surface" });
   });
 
   it("refuses with nothing sent when there is no such world", async () => {

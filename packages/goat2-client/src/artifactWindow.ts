@@ -17,7 +17,6 @@ export interface ArtifactListRequest {
   readonly machine?: MachineRef;
 }
 
-/** The commands a page can come from. */
 export type ArtifactPageRequest = ArtifactListRequest | ArtifactQueryRequest;
 
 export interface ArtifactPage {
@@ -35,7 +34,6 @@ export interface ArtifactPageSource {
   page(result: CommandResult): ArtifactPage;
   /** Whether the record belongs to the window. listed: the window has it, or a page since the first one had it. */
   matches(artifact: ArtifactRecord, listed: boolean): boolean;
-  /** The order the pages come in. */
   compare(a: ArtifactRecord, b: ArtifactRecord): number;
 }
 
@@ -43,7 +41,6 @@ export interface ArtifactWindowView {
   readonly status: "loading" | "ready" | "unavailable";
   /** The loaded records in the source's order; they stay while the window is read again or cannot be read. */
   readonly artifacts: readonly ArtifactRecord[];
-  /** Another page follows the loaded ones. */
   readonly hasMore: boolean;
   /** Where the loaded range ends while another page follows: what sorts after it may have unread records before it. */
   readonly end: ArtifactRecord | null;
@@ -68,7 +65,6 @@ export function newestFirst(a: ArtifactRecord, b: ArtifactRecord): number {
   return b.createdAtMs - a.createdAtMs || (a.artifactId < b.artifactId ? 1 : a.artifactId > b.artifactId ? -1 : 0);
 }
 
-/** The page an artifact_list answered. */
 export function artifactListPage(result: CommandResult): ArtifactPage {
   const value = result.value as { readonly artifactList?: { readonly artifacts?: readonly ArtifactRecord[]; readonly nextCursor?: string | null } } | undefined;
   return { artifacts: value?.artifactList?.artifacts ?? [], nextCursor: value?.artifactList?.nextCursor || null };

@@ -96,6 +96,8 @@ async function performMockHandshake(
   port: MockPort,
   clock: FakeClock,
   authenticatedPromise: Promise<void>,
+  /** Frames the host sends right behind auth.ok. */
+  behindOk: readonly unknown[] = [],
 ): Promise<void> {
   await port.waitForSentCount(1);
   const hello = port.sent[0];
@@ -144,6 +146,7 @@ async function performMockHandshake(
     chunkThresholdBytes: 786_432,
   };
   port.emitMessage(okFrame);
+  for (const frame of behindOk) port.emitMessage(frame);
   await authenticatedPromise;
 }
 
@@ -152,8 +155,8 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const start = 1_000_000;
     const hb = new HeartbeatMonitor(start);
 
-    // Normal 30 s tick stays alive
-    expect(hb.checkLiveness(start + HEARTBEAT_INTERVAL_MS)).toBe(true);
+    // Normal ticks stay alive
+    expect(hb.checkLiveness(start + 2 * HEARTBEAT_INTERVAL_MS)).toBe(true);
     // 89 s without pong stays alive
     expect(hb.checkLiveness(start + HEARTBEAT_TIMEOUT_MS - 1_000)).toBe(true);
     // > 90 s without pong times out
@@ -309,6 +312,53 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     await clock.advanceAsync(16_000);
     ports[5]?.emitDisconnect();
     expect(mgr.getReconnectDelayMs()).toBe(RECONNECT_MAX_MS);
+  });
+
+  it("pairs with a host that reports itself running, answers its first request, and leaves an instance whose key was lost", async () => {
+    const clock = new FakeClock();
+    const identityStore = new PersistentIdentityStore(new MemoryStorage());
+    const ports: MockPort[] = [];
+    let authenticated: () => void = () => {};
+    const whenAuthenticated = new Promise<void>((resolve) => (authenticated = resolve));
+    const mgr = new NativePortManager(
+      {
+        connectNative: (name) => ports[ports.push(new MockPort(name)) - 1]!,
+        getExtensionId: () => VALID_EXT_ID,
+        getExtensionVersion: () => "0.1.0",
+        getUserAgent: () => "Chrome/125.0.0.0",
+        identityStore,
+        clock,
+      },
+      { onLifecycleReq: async () => ({ tabs: [] }), onCdpCall: async () => ({}), getAttachedTabIds: () => [], onAuthenticated: () => authenticated() },
+    );
+    const connectedPort = async (index: number) => {
+      const port = ports[index]!;
+      await port.waitForSentCount(1);
+      return port;
+    };
+
+    // An id the host paired, but whose key never arrived: the challenge offers no key, so another id is used.
+    await mgr.connect();
+    const lost = await connectedPort(0);
+    const lostId = (await identityStore.loadOrCreate()).instanceId;
+    lost.emitMessage({ v: PROTOCOL_VERSION, t: "auth.challenge", hostVersion: "0.2.0", epoch: "e1", serverNonce: "n".repeat(32), issuedAtMs: clock.wallNow(), expiresInMs: 10_000, negotiatedCapabilities: [] });
+    await vi.waitFor(() => expect(lost.disconnected).toBe(true));
+    expect(mgr.getLastError().code).toBe("invalid_proof");
+    await clock.advanceAsync(RECONNECT_BASE_MS);
+
+    const port = await connectedPort(1);
+    port.emitMessage({ v: PROTOCOL_VERSION, t: "host_status", running: true });
+    const request = { v: PROTOCOL_VERSION, t: "lifecycle.req", reqId: "first", deadlineMs: clock.wallNow() + 5_000, budgetMs: 5_000, op: "list_tabs" };
+    await performMockHandshake(port, clock, whenAuthenticated, [request]);
+    await port.waitForSentCount(3);
+    expect(port.sent.map((frame) => (frame as { t: string }).t)).toEqual(["hello", "auth.response", "lifecycle.res"]);
+    const paired = await identityStore.loadOrCreate();
+    expect(paired.instanceId).not.toBe(lostId);
+    expect(paired.pairKey).toBe(PAIR_KEY_B64);
+
+    // A stored key is never given up.
+    await identityStore.replaceUnpairedInstance();
+    expect(await identityStore.loadOrCreate()).toEqual(paired);
   });
 
   it("handles replaced_by_newer_connection and extension_update_required without reconnect thrashing", async () => {

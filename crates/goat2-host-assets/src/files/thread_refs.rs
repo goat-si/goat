@@ -228,7 +228,10 @@ pub fn percent_decoded(text: &str) -> Option<String> {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+            && let (Some(hi), Some(lo)) = (
+                goat2_host_kit::primitives::hex_nibble(bytes[i + 1]),
+                goat2_host_kit::primitives::hex_nibble(bytes[i + 2]),
+            )
         {
             out.push(hi * 16 + lo);
             i += 3;
@@ -242,15 +245,6 @@ pub fn percent_decoded(text: &str) -> Option<String> {
         return None;
     }
     String::from_utf8(out).ok()
-}
-
-fn hex(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 /// The deepest of `roots` (from [candidate_roots]) that `text` names as a complete reference.

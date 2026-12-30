@@ -31,7 +31,7 @@ final class ThreadsRowStatusTests: XCTestCase {
 
     func testOnlyApprovalAndInputAskThePersonAndWorkingAndWaitingRun() {
         let rank = { (status: ThreadListStatus) in
-            ThreadListPartition.priorityRank(self.thread(status), settled: false, heldSettled: nil)
+            ThreadListFixtures.priorityRank(self.thread(status))
         }
         XCTAssertEqual(rank(.approval), 0)
         XCTAssertEqual(rank(.input), 0)

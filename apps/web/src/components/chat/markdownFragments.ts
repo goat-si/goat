@@ -76,10 +76,7 @@ export function githubHeadingSlug(text: string): string {
     .replace(/ /g, "-");
 }
 
-/**
- * Like the sanitizer's ids, they carry the `user-content-` prefix so they cannot clobber app
- * element ids; fragment lookup strips it.
- */
+/** Match the sanitizer's user-content- prefix to avoid clobbering app IDs. Lookup strips it. */
 export function rehypeHeadingIds() {
   return (tree: HeadingHastNode) => {
     const taken = new Set<string>();

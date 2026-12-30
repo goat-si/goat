@@ -131,6 +131,49 @@ public final class ApprovalAlertReceiptLedger: @unchecked Sendable {
         } ?? false
     }
 
+    /// Non-consuming validation of EVERY bound delivery field, single-use status, and expiry.
+    /// Allows callers to reject forged/expired alerts before dialing on cold wake without burning
+    /// the single-use receipt if the background dial fails or times out.
+    public func validate(
+        receiptID: String?,
+        expectedSource: ApprovalAlertSource,
+        notificationIdentifier: String,
+        eventID: String?,
+        environmentID: String?,
+        threadID: String?,
+        requestID: String,
+        categoryIdentifier: String,
+        shownTitle: String,
+        shownSubtitle: String,
+        shownBody: String,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> ApprovalAlertReceiptClaimResult {
+        guard let receiptID, !receiptID.isEmpty else {
+            return .rejected("Missing approval notification receipt.")
+        }
+        guard let eventID, !eventID.isEmpty else {
+            return .rejected("Missing eventId for approval notification receipt.")
+        }
+        let outcome: ApprovalAlertReceiptClaimResult? = readOnly { receipts in
+            Self.verifyReceipt(
+                in: receipts,
+                receiptID: receiptID,
+                expectedSource: expectedSource,
+                notificationIdentifier: notificationIdentifier,
+                eventID: eventID,
+                environmentID: environmentID,
+                threadID: threadID,
+                requestID: requestID,
+                categoryIdentifier: categoryIdentifier,
+                shownTitle: shownTitle,
+                shownSubtitle: shownSubtitle,
+                shownBody: shownBody,
+                nowMs: nowMs
+            ).result
+        }
+        return outcome ?? .rejected("Approval notification receipt store unavailable.")
+    }
+
     /// Atomically verifies EVERY bound delivery field, checks single-use & expiry, and marks the
     /// receipt consumed before returning `.claimed`. Fails closed on any mismatch or storage failure.
     public func claim(
@@ -154,47 +197,99 @@ public final class ApprovalAlertReceiptLedger: @unchecked Sendable {
             return .rejected("Missing eventId for approval notification receipt.")
         }
         let outcome: ApprovalAlertReceiptClaimResult? = mutate { receipts in
-            guard let idx = receipts.firstIndex(where: { $0.receiptID == receiptID }) else {
-                return .rejected("Approval notification receipt not found.")
-            }
-            let r = receipts[idx]
-            guard !r.consumed else {
-                return .rejected("Approval notification receipt already consumed.")
-            }
-            guard r.source == expectedSource else {
-                return .rejected("Approval notification provenance mismatch.")
-            }
-            guard r.notificationIdentifier == notificationIdentifier else {
-                return .rejected("Approval notification identifier mismatch.")
-            }
-            guard r.eventID == eventID else {
-                return .rejected("Approval notification eventId mismatch.")
-            }
-            if let env = environmentID, !env.isEmpty, r.environmentID != env {
-                return .rejected("Approval notification environment mismatch.")
-            }
-            if let thr = threadID, !thr.isEmpty, r.threadID != thr {
-                return .rejected("Approval notification thread mismatch.")
-            }
-            guard r.requestID == requestID else {
-                return .rejected("Approval notification requestId mismatch.")
-            }
-            guard r.categoryIdentifier == categoryIdentifier else {
-                return .rejected("Approval notification category mismatch.")
-            }
-            guard r.shownTitle == shownTitle,
-                  r.shownSubtitle == shownSubtitle,
-                  r.shownBody == shownBody else {
-                return .rejected("Approval notification content mismatch.")
-            }
-            guard nowMs <= r.expiresAtMs else {
+            let check = Self.verifyReceipt(
+                in: receipts,
+                receiptID: receiptID,
+                expectedSource: expectedSource,
+                notificationIdentifier: notificationIdentifier,
+                eventID: eventID,
+                environmentID: environmentID,
+                threadID: threadID,
+                requestID: requestID,
+                categoryIdentifier: categoryIdentifier,
+                shownTitle: shownTitle,
+                shownSubtitle: shownSubtitle,
+                shownBody: shownBody,
+                nowMs: nowMs
+            )
+            if let idx = check.consumeIndex {
                 receipts[idx].consumed = true
-                return .rejected("Approval notification expired.")
             }
-            receipts[idx].consumed = true
-            return .claimed(r)
+            return check.result
         }
         return outcome ?? .rejected("Approval notification receipt store unavailable.")
+    }
+
+    private static func verifyReceipt(
+        in receipts: [ApprovalAlertReceipt],
+        receiptID: String,
+        expectedSource: ApprovalAlertSource,
+        notificationIdentifier: String,
+        eventID: String,
+        environmentID: String?,
+        threadID: String?,
+        requestID: String,
+        categoryIdentifier: String,
+        shownTitle: String,
+        shownSubtitle: String,
+        shownBody: String,
+        nowMs: Int64
+    ) -> (result: ApprovalAlertReceiptClaimResult, consumeIndex: Int?) {
+        guard let idx = receipts.firstIndex(where: { $0.receiptID == receiptID }) else {
+            return (.rejected("Approval notification receipt not found."), nil)
+        }
+        let r = receipts[idx]
+        guard !r.consumed else {
+            return (.rejected("Approval notification receipt already consumed."), nil)
+        }
+        guard r.source == expectedSource else {
+            return (.rejected("Approval notification provenance mismatch."), nil)
+        }
+        guard r.notificationIdentifier == notificationIdentifier else {
+            return (.rejected("Approval notification identifier mismatch."), nil)
+        }
+        guard r.eventID == eventID else {
+            return (.rejected("Approval notification eventId mismatch."), nil)
+        }
+        if let env = environmentID, !env.isEmpty, r.environmentID != env {
+            return (.rejected("Approval notification environment mismatch."), nil)
+        }
+        if let thr = threadID, !thr.isEmpty, r.threadID != thr {
+            return (.rejected("Approval notification thread mismatch."), nil)
+        }
+        guard r.requestID == requestID else {
+            return (.rejected("Approval notification requestId mismatch."), nil)
+        }
+        guard r.categoryIdentifier == categoryIdentifier else {
+            return (.rejected("Approval notification category mismatch."), nil)
+        }
+        guard r.shownTitle == shownTitle,
+              r.shownSubtitle == shownSubtitle,
+              r.shownBody == shownBody else {
+            return (.rejected("Approval notification content mismatch."), nil)
+        }
+        guard nowMs <= r.expiresAtMs else {
+            return (.rejected("Approval notification expired."), idx)
+        }
+        return (.claimed(r), idx)
+    }
+
+    private func readOnly<T>(_ body: ([ApprovalAlertReceipt]) -> T) -> T? {
+        switch backing {
+        case .memory(let lock, let box):
+            return lock.withLock { body(box.receipts) }
+        case .file(let directory, let lockTimeout):
+            return exclusively(directory: directory, lockTimeout: lockTimeout) {
+                let file = directory.appendingPathComponent("approval_receipts.json")
+                if FileManager.default.fileExists(atPath: file.path) {
+                    guard let data = try? Data(contentsOf: file),
+                          let decoded = try? JSONDecoder().decode([ApprovalAlertReceipt].self, from: data)
+                    else { return nil }
+                    return body(decoded)
+                }
+                return body([])
+            }
+        }
     }
 
     private func mutate<T>(_ body: (inout [ApprovalAlertReceipt]) -> T) -> T? {

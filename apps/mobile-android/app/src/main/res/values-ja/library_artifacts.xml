@@ -127,4 +127,6 @@
     <string name="library_rn_b10e0ade06466967" formatted="false">タイトルでアーティファクトを絞り込む</string>
     <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">このマシンではアーティファクトを利用できません。</string>
     <string name="library_rn_e64bb3c15cedadda" formatted="false">マシンをペアリングすると、エージェントがそこに保存したページ、図、レポートを読めます。</string>
+
+    <string name="b34_artifact_unavailable">もう利用できません</string>
 </resources>

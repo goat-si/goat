@@ -1,9 +1,5 @@
-// TERMINALS (Part 7 P1-26, MUX-2): the sidebar drawer under Priority, behind the SidebarSplit handle (snap-fold to a
-// 28px bar under 76px, open again from 96px, at least 112px). A drag only rewrites --sidebar-terminals-height on the
-// drawer element (no React commit); the release commits and persists it. Rows group under machine headers when more
-// than one machine has terminals; quiet ones fold into "Idle terminals" (MUX-3 §3.4 classifyTerminalRow), those of
-// offline machines into "Offline machines". A row whose terminal needs the person shows a dot. Every row is an
-// embedded libghostty-vt terminal of a thread: a click opens it, a drag puts it in a pane.
+// During a drag, write only --sidebar-terminals-height to avoid React commits on pointer moves.
+// Commit and persist the drawer height on release.
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { terminalRuntimeOf, useTerminalRuntimeRevision, type MuxTerminalRow } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";

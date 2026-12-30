@@ -15,6 +15,7 @@ import { __resetThemeStoreForTests } from "../hooks/useTheme.ts";
 import { getAppearancePaletteState, sendAppearanceThemeAction } from "../appearanceHostSync.ts";
 import { __resetThemePaletteForTests } from "../appearanceThemeImport.ts";
 import { mountAppearanceGuard, presetId } from "./AppearanceGuard.tsx";
+import { reachableEnvironmentTheme } from "./paletteSnapshot.ts";
 import { resetAppearanceToDefault } from "./appearanceRecovery.ts";
 import { buildAppearancePrompt, STARTER_MOODS } from "./appearancePrompt.ts";
 import { startAppearanceCustomization } from "./AppearanceCustomizeRows.tsx";
@@ -108,40 +109,6 @@ describe("agent theme with layout slots", () => {
     expect(resolveChatWidthAttribute("comfortable", "standard")).toBeNull();
   });
 
-  it("applies composer layout and typography (local fonts quoted before the default stack), and reset clears them", async () => {
-    const { fake } = await connected();
-    const sizeBefore = parseFloat(root().style.fontSize);
-    let review!: ReturnType<FakeHost["agentAppearanceWrite"]>;
-    act(() => {
-      review = fake.agentAppearanceWrite({
-        theme: WARM,
-        layout: {
-          composerLayout: "compact-bar",
-          sidebarRowLayout: "slim",
-          typography: { uiFont: "serif", uiFontFamily: "Paperlogy", monoFontFamily: "D2Coding", fontScale: 1.1 },
-        },
-      });
-    });
-    await vi.waitFor(() => expect(root().getAttribute("data-composer-layout")).toBe("compact-bar"));
-    const sans = root().style.getPropertyValue("--font-sans");
-    expect(sans.startsWith('"Paperlogy", ui-serif')).toBe(true);
-    expect(sans).toContain("system-ui");
-    const mono = root().style.getPropertyValue("--font-mono");
-    expect(mono.startsWith('"D2Coding", ')).toBe(true);
-    expect(mono).toContain("monospace");
-    expect(parseFloat(root().style.fontSize)).toBeCloseTo(sizeBefore * 1.1, 0);
-    await act(async () => {
-      await sendAppearanceThemeAction({ kind: "keep", generation: review.generation });
-    });
-    await act(async () => {
-      expect(await resetAppearanceToDefault()).toBe("host");
-    });
-    await vi.waitFor(() => expect(root().hasAttribute("data-composer-layout")).toBe(false));
-    expect(root().style.getPropertyValue("--font-sans")).toBe("");
-    expect(root().style.getPropertyValue("--font-mono")).toBe("");
-    expect(parseFloat(root().style.fontSize)).toBe(sizeBefore);
-  });
-
   it("never renders an unsafe local font name a host sends", () => {
     for (const name of ['Evil"; } body { display: none', "x/*y", "url(https://example.invalid/f.woff2)", "@import x", "a\nb", "x;y", "a".repeat(65)]) {
       expect(sanitizeLocalFontFamily(name)).toBeNull();
@@ -204,15 +171,21 @@ describe("protected review bar", () => {
     await vi.waitFor(() => expect(getAppearancePaletteState().activePaletteId).toBe("ocean"));
     expect(root().hasAttribute("data-composer-style")).toBe(false);
 
-    act(() => {
-      fake.agentAppearanceWrite({ theme: WARM });
-    });
-    await vi.waitFor(() => expect(guard().querySelector('[data-guard-action="save"]')).not.toBeNull());
-    await act(async () => {
-      guard().querySelector<HTMLButtonElement>('[data-guard-action="save"]')!.click();
-    });
-    await vi.waitFor(() => expect(getAppearancePaletteState().themeReview).toBeNull());
-    expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toContain(presetId("warm-paper"));
+    const save = async (theme: EnvironmentThemeRecord) => {
+      act(() => { fake.agentAppearanceWrite({ theme }); });
+      await vi.waitFor(() => expect(guard().querySelector('[data-guard-action="save"]')).not.toBeNull());
+      await act(async () => { guard().querySelector<HTMLButtonElement>('[data-guard-action="save"]')!.click(); });
+      await vi.waitFor(() => expect(getAppearancePaletteState().themeReview).toBeNull());
+      return fake.getAppearance().customThemes?.map(({ id }) => id);
+    };
+    expect(presetId("a".repeat(128), new Set(["custom-" + "a".repeat(121)]))).toBe("custom-" + "a".repeat(119) + "-2");
+    expect(await save(WARM)).toEqual([presetId("warm-paper")]);
+    expect(reachableEnvironmentTheme(getAppearancePaletteState())?.id).toBe("warm-paper");
+    // An agent theme already named like a preset never shares its id with one, and saving it again replaces its copy.
+    const named = { ...WARM, id: presetId("warm-paper"), label: "Named" };
+    expect(await save(named)).toEqual([named.id, named.id + "-2"]);
+    expect(await save(named)).toEqual([named.id, named.id + "-2"]);
+    expect(reachableEnvironmentTheme(getAppearancePaletteState())).toBeNull();
   });
 
   it("a late answer for an older review changes nothing", async () => {

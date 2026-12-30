@@ -48,31 +48,55 @@ export interface Transport {
   readonly state: ConnectionState;
   /** Optional: the host refused this device. Told before the state turns closed; reconnecting goes on as before. */
   onRefusal?(cb: (reason: AccessRefusal) => void): () => void;
-  /** Optional: reset backoff and reconnect immediately (H-41). */
+  /** Reset backoff and reconnect immediately. */
   reconnectNow?(): void;
   /** Optional: the smoothed round trip to the host (ms), or null before the first sample. */
   getSmoothedRttMs?(): number | null;
   close(): void;
 }
 
-/** Without an address, why the transport waits: the host is on its way, or it is down. */
 export type EndpointWait = "pending" | "down";
-/** An endpoint handed over in place (the desktop preload's goat2Host.onHostEndpointChanged, P4-A). */
 export interface TransportEndpoint {
   readonly wsUrl: string | null;
   readonly token: string | null;
   readonly status?: "pending" | "ready" | "down";
 }
 
-/** Reconnect ladder: 500 ms doubling to 8 s, no jitter (one local host per page), back to 500 ms on every open. */
+/** Reconnect ladder: 500 ms doubling to 8 s, back to 500 ms on every open. Each wait is 50 to 100% of its step. */
 const WEB_RECONNECT_POLICY: BackoffPolicy = { baseMs: 500, maxMs: 8_000 };
-/** How often the page checks that its own event loop kept running, and how late a tick may be. */
 const HEARTBEAT_MS = 5_000;
 const HEARTBEAT_LATE_MS = 2_000;
-/** Close code of a socket that did not answer the wake probe. */
+const SILENCE_BUDGET_MS = 3 * PING_INTERVAL_SECS * 1000;
+const TICKET_DEADLINE_MS = 15_000;
 const WAKE_PROBE_CLOSE_CODE = 4008;
 /** Without client-ping/1: after a wake, an open socket must show a frame within one ping interval plus the v1 resume budget of 3 s. */
 const WAKE_PROBE_MS = PING_INTERVAL_SECS * 1000 + 3_000;
+
+/** Skip client_ws.zstd/1 on loopback to spare host CPU and synchronous main-thread decompression.
+ * Remote links still benefit from compression. */
+export function isLoopbackWsUrl(url: string | null): boolean {
+  if (!url) return false;
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "[::1]" ||
+    hostname === "::1" ||
+    hostname === "[0:0:0:0:0:0:0:1]"
+  ) {
+    return true;
+  }
+  const parts = hostname.split(".");
+  if (parts.length === 4 && parts[0] === "127") {
+    return parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+  }
+  return false;
+}
 
 function deriveWsTicketUrl(wsUrl: string): string | null {
   try {
@@ -93,12 +117,8 @@ function deriveWsTicketUrl(wsUrl: string): string | null {
   }
 }
 
-/**
- * Real host: `{wsUrl, token}` from preload `window.goat2Host` or `?host=&token=`. Reconnects with backoff.
- * In the desktop app the page loads before the local host is ready (P4-A): the transport starts without an address
- * (closed, connecting nowhere) and `setEndpoint` binds it in place when the host comes up or starts again with a new
- * token, so the page is never reloaded for the host.
- */
+/** Desktop can load before the host starts. Wait for setEndpoint to supply the address
+ * or rotate the token on restart without reloading the page. */
 export class WebSocketTransport implements Transport {
   state: ConnectionState = "connecting";
   private ws: WebSocket | null = null;
@@ -118,6 +138,7 @@ export class WebSocketTransport implements Transport {
   });
   private activeProbe: ReturnType<typeof setTimeout> | null = null;
   private probeStartedAt = 0;
+  private lastInboundAt = 0;
   private pingGranted = false;
   private readonly rtt = new SmoothedRtt();
   private heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -169,11 +190,8 @@ export class WebSocketTransport implements Transport {
     }
   }
 
-  /**
-   * Points the transport at a new endpoint without a page reload. The same endpoint changes nothing; a new one drops
-   * the current socket (and any ticket in flight) and connects at once; null drops it and waits for the next one,
-   * "connecting" while the host is on its way (waiting "pending") and "closed" when it is down.
-   */
+  /** A changed endpoint cancels the socket and any pending ticket. With no URL, report
+   * "connecting" for a pending host and "closed" for a down host. */
   setEndpoint(url: string | null, token: string | null, waiting: EndpointWait = "pending") {
     const nextToken = token ?? "";
     if (this.closed) return;
@@ -221,7 +239,22 @@ export class WebSocketTransport implements Transport {
   private scheduleReconnect() {
     if (this.closed || this.suspended || this.url === null) return;
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.open(), this.backoff.nextDelayMs());
+    this.timer = setTimeout(() => this.open(), this.backoff.nextDelayMs() * (0.5 + Math.random() * 0.5));
+  }
+
+  private disconnected() {
+    const gen = this.connectGen;
+    this.setState("closed");
+    if (gen === this.connectGen) this.scheduleReconnect();
+  }
+
+  /** Replaces the socket or pending ticket at once. An open connection ends as "closed" first, for the client's cleanup. */
+  private redial(code?: number, reason?: string) {
+    const gen = ++this.connectGen;
+    this.cancelPendingTicket();
+    this.dropSocket(code, reason);
+    if (this.state === "open") this.setState("closed");
+    if (!this.closed && gen === this.connectGen) this.open();
   }
 
   private open() {
@@ -233,13 +266,12 @@ export class WebSocketTransport implements Transport {
       this.timer = null;
     }
     this.setState("connecting");
+    if (gen !== this.connectGen) return;
 
     if (this.token.length > 0 && typeof fetch === "function") {
       const ticketUrl = deriveWsTicketUrl(this.url);
       if (ticketUrl !== null) {
-        const abort = typeof AbortController === "function" ? new AbortController() : null;
-        this.ticketAbort = abort;
-        void this.mintAndOpen(gen, ticketUrl, abort);
+        void this.mintAndOpen(gen, ticketUrl);
         return;
       }
     }
@@ -247,18 +279,16 @@ export class WebSocketTransport implements Transport {
     this.openSocket(gen, { token: this.token });
   }
 
-  private async mintAndOpen(gen: number, ticketUrl: string, abort: AbortController | null) {
+  private async mintAndOpen(gen: number, ticketUrl: string) {
+    const abort = new AbortController();
+    this.ticketAbort = abort;
+    const deadline = setTimeout(() => abort.abort(), TICKET_DEADLINE_MS);
     try {
       const response = await fetch(ticketUrl, {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-        },
-        ...(abort ? { signal: abort.signal } : {}),
+        headers: { Authorization: `Bearer ${this.token}` },
+        signal: abort.signal,
       });
-      if (this.ticketAbort === abort) {
-        this.ticketAbort = null;
-      }
       if (this.closed || this.suspended || gen !== this.connectGen) return;
 
       if (response.ok) {
@@ -268,8 +298,7 @@ export class WebSocketTransport implements Transport {
           this.openSocket(gen, { ticket: payload.ticket });
           return;
         }
-        this.setState("closed");
-        this.scheduleReconnect();
+        this.disconnected();
         return;
       }
 
@@ -287,16 +316,15 @@ export class WebSocketTransport implements Transport {
         for (const cb of this.refusalCbs) cb(reason);
       }
       // The answer can have retired this transport (the window went on with another client).
-      if (this.closed) return;
-      this.setState("closed");
-      this.scheduleReconnect();
+      if (this.closed || gen !== this.connectGen) return;
+      this.disconnected();
     } catch {
-      if (this.ticketAbort === abort) {
-        this.ticketAbort = null;
-      }
+      // Whoever retires a ticket moves connectGen, so an abort in this generation is the deadline.
       if (this.closed || this.suspended || gen !== this.connectGen) return;
-      this.setState("closed");
-      this.scheduleReconnect();
+      this.disconnected();
+    } finally {
+      clearTimeout(deadline);
+      if (this.ticketAbort === abort) this.ticketAbort = null;
     }
   }
 
@@ -318,12 +346,13 @@ export class WebSocketTransport implements Transport {
     this.transportOfferedForWs = null;
     this.zstdOfferedForWs = null;
     this.terminalBinaryOfferedForWs = null;
-    if (!this.zstdDisabled && !this.zstdLoadSettled) {
+    if (!this.zstdDisabled && !this.zstdLoadSettled && !isLoopbackWsUrl(this.url)) {
       void this.warmZstdCodec(ws);
     }
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.backoff.reset();
+      this.lastInboundAt = performance.now();
       // Host latches on the first valid `transport_negotiate` frame; send one combined
       // offer as soon as the lazy zstd codec load has settled (or immediately if settled).
       this.maybeOfferTransportCapabilities(ws);
@@ -334,6 +363,7 @@ export class WebSocketTransport implements Transport {
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
+      this.lastInboundAt = performance.now();
       if (this.activeProbe !== null) recordTransportTrace("wake_probe_answered", performance.now() - this.probeStartedAt);
       this.stopProbe();
       const isBinary = typeof ev.data !== "string";
@@ -414,8 +444,7 @@ export class WebSocketTransport implements Transport {
       this.transportOfferedForWs = null;
       this.zstdOfferedForWs = null;
       this.terminalBinaryOfferedForWs = null;
-      this.setState("closed");
-      this.scheduleReconnect();
+      this.disconnected();
     };
   }
 
@@ -439,12 +468,13 @@ export class WebSocketTransport implements Transport {
   private maybeOfferTransportCapabilities(ws: WebSocket) {
     if (this.transportOfferedForWs === ws) return;
     if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-    if (!this.zstdDisabled && !this.zstdLoadSettled) return;
+    const loopback = isLoopbackWsUrl(this.url);
+    if (!loopback && !this.zstdDisabled && !this.zstdLoadSettled) return;
 
     const offer: string[] = [];
     let offeredZstd = false;
     let offeredTerminalBinary = false;
-    if (!this.zstdDisabled && this.zstdCodec !== null) {
+    if (!loopback && !this.zstdDisabled && this.zstdCodec !== null) {
       const zstdOffer = JSON.parse(this.zstdCodec.offerFrame()) as { offer?: unknown };
       if (Array.isArray(zstdOffer.offer)) {
         for (const token of zstdOffer.offer) {
@@ -483,11 +513,9 @@ export class WebSocketTransport implements Transport {
     }
     this.suspended = false;
     this.backoff.reset();
-    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     const ws = this.ws;
     if (ws?.readyState !== WebSocket.OPEN) {
-      this.dropSocket();
-      this.open();
+      this.redial();
       return;
     }
     this.startProbe(ws);
@@ -497,23 +525,14 @@ export class WebSocketTransport implements Transport {
     return this.rtt.ms;
   }
 
-  /** Resets backoff and immediately reconnects when disconnected or waiting on a timer (H-41). */
   reconnectNow() {
     if (this.closed || this.url === null) return;
     this.suspended = false;
     this.backoff.reset();
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
     if (this.ws?.readyState === WebSocket.OPEN) return;
-    this.connectGen++;
-    this.cancelPendingTicket();
-    this.dropSocket();
-    this.open();
+    this.redial();
   }
 
-  /** Lets go of the current socket, whatever its state, with everything that belongs to it. */
   private dropSocket(code?: number, reason?: string) {
     this.stopProbe();
     this.stopHeartbeat();
@@ -540,7 +559,7 @@ export class WebSocketTransport implements Transport {
 
   /** Is this socket still alive? Any frame from the host answers. A probe that already runs keeps its deadline. */
   private startProbe(ws: WebSocket) {
-    if (this.activeProbe !== null && this.probedWs === ws) return;
+    if (this.probedWs === ws && (this.activeProbe !== null || this.probe.active())) return;
     this.probedWs = ws;
     if (!this.pingGranted) {
       this.probe.start();
@@ -571,16 +590,15 @@ export class WebSocketTransport implements Transport {
     if (!ws || this.ws !== ws || this.closed) return;
     if (active) {
       recordTransportTrace("wake_probe_timeout", performance.now() - this.probeStartedAt);
-      this.dropSocket(WAKE_PROBE_CLOSE_CODE, "wake_probe_timeout");
       this.backoff.reset();
+      this.redial(WAKE_PROBE_CLOSE_CODE, "wake_probe_timeout");
     } else {
-      this.dropSocket();
+      this.redial();
     }
-    this.setState("closed");
-    this.open();
   }
 
-  /** A tick that comes late means the page was frozen (a throttled tab, App Nap, a sleep nobody announced). */
+  /** A late tick means the page was frozen (a throttled tab, App Nap, a sleep nobody announced). An on-time one asks
+   * a host that missed three of its own pings. */
   private startHeartbeat(ws: WebSocket) {
     this.stopHeartbeat();
     let monotonic = performance.now();
@@ -590,7 +608,8 @@ export class WebSocketTransport implements Transport {
       const elapsed = Math.max(performance.now() - monotonic, Date.now() - wall);
       monotonic = performance.now();
       wall = Date.now();
-      if (elapsed > HEARTBEAT_MS + HEARTBEAT_LATE_MS && !this.suspended && this.ws === ws && ws.readyState === WebSocket.OPEN) this.startProbe(ws);
+      const silent = monotonic - this.lastInboundAt >= SILENCE_BUDGET_MS;
+      if ((silent || elapsed > HEARTBEAT_MS + HEARTBEAT_LATE_MS) && !this.suspended && this.ws === ws && ws.readyState === WebSocket.OPEN) this.startProbe(ws);
     }, HEARTBEAT_MS);
   }
 
@@ -632,7 +651,6 @@ export class WebSocketTransport implements Transport {
   }
 }
 
-/** No host configured: always closed, sends nothing. */
 export class OfflineTransport implements Transport {
   readonly state: ConnectionState = "closed";
   send() { /* nowhere to send */ }

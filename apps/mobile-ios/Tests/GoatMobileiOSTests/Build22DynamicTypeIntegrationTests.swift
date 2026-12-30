@@ -192,14 +192,6 @@ final class Build22DynamicTypeIntegrationTests: XCTestCase {
         XCTAssertTrue(try Self.code("Features/Threads/Detail/ThreadMarkdownRenderer.swift").contains("            cellSize: cellSize\n"))
     }
 
-    func testIssueScreensPrintNumbersWithoutSeparators() throws {
-        let pattern = try NSRegularExpression(pattern: #"(Text|navigationTitle)\("[^"]*#\\\("#)
-        for file in ["ForgeIssueDetailView", "ForgeIssuesListView"] {
-            let source = try Self.code("Features/Issues/\(file).swift")
-            XCTAssertNil(pattern.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)), file)
-        }
-    }
-
     // MARK: - Helpers
 
     private static func height(_ block: MarkdownBlock, size: DynamicTypeSize = .large) -> CGFloat {

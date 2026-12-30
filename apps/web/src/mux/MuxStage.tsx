@@ -1,7 +1,5 @@
-// GOAT View Multiplexer stage (Part 7 P1-26, MUX-2): the main well's single view or the active Space's split panes.
-// Drag targets follow the Composer-First Drop Precedence (dropPrecedence.ts): a composer under the pointer wins before any
-// split zone, entering it clears the split preview, and a composer drop only inserts. A zoomed pane hides its siblings
-// with display: none + inert, never unmounting them, so their scroll, drafts and terminals stay exactly as they were.
+// Composer drops only insert content.
+// Zoom hides sibling panes without unmounting them so drafts, scroll positions and terminals survive.
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { adjacentPaneId, MUX_MIN_CHILD_WEIGHT, type MuxNode, type MuxPaneNode, type MuxSplitNode } from "@goat2/client";
 import { HintTooltip } from "../HintTooltip.tsx";
@@ -48,11 +46,9 @@ export interface MuxStageProps {
   readonly onShowSingle: (entity: MuxEntity) => void;
   /** Inserts text into a chat's composer (a terminal dropped on it); false when that composer is not on screen. */
   readonly insertIntoComposer: (threadKey: string, text: string) => boolean;
-  /** MUX-3: extra header controls of a terminal pane (Needs-you dot, alert mute). */
   readonly terminalHeaderExtras?: (entity: TerminalEntity, paneId: string) => ReactNode;
   /** MUX-3: a sticky rename of a terminal pane (double-click its title); null clears it. */
   readonly onRenameTerminal?: (entity: TerminalEntity, title: string | null) => void;
-  /** Renames the thread a chat pane shows (the pane menu's Rename). */
   readonly onRenameChat?: (threadKey: string, title: string) => void;
   /** Opens a terminal right of or below a pane (a terminal pane's own folder, a chat pane's thread). */
   readonly onSplitPane?: (paneId: string, zone: "right" | "bottom") => void;
@@ -87,7 +83,6 @@ function relative(stage: HTMLElement, rect: MuxRect): MuxRect {
   return { left: rect.left - box.left, top: rect.top - box.top, width: rect.width, height: rect.height };
 }
 
-/** The DOM resolvers of one stage: a visible composer ([data-chat-composer-drop-target]) or a pane's 5 zones. */
 export function stageDropResolvers(stage: HTMLElement, context: {
   readonly previous: SplitDropTarget | null;
   readonly incoming: MuxPaneKind;
@@ -130,7 +125,6 @@ function paneRect(stage: HTMLElement, paneId: string): MuxRect {
   return { left, top, width, height };
 }
 
-/** A thread drag ref (v1 environment + thread id) as a GOAT 2 thread key. */
 export function threadKeyOfRef(ref: { readonly threadId: string; readonly environmentId?: string | undefined }): string {
   const env = ref.environmentId ?? LOCAL_HOST_ENVIRONMENT_ID;
   return LOCAL_ENVIRONMENTS.has(env) ? ref.threadId : makeThreadKey(ref.threadId, { nodeId: env });

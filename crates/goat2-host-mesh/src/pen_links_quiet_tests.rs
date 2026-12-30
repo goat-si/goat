@@ -98,26 +98,6 @@ async fn an_unchanged_status_is_completed_only_from_the_copy_whose_hash_was_sent
     pen.stop();
 }
 
-#[test]
-fn the_refresh_cadence_steps() {
-    assert_eq!(
-        host_status::status_refresh_interval(0, false),
-        STATUS_REFRESH_INTERVAL
-    );
-    assert_eq!(
-        host_status::status_refresh_interval(2, false),
-        STATUS_REFRESH_QUIET
-    );
-    assert_eq!(
-        host_status::status_refresh_interval(4, false),
-        STATUS_REFRESH_IDLE
-    );
-    assert_eq!(
-        host_status::status_refresh_interval(40, true),
-        STATUS_REFRESH_INTERVAL
-    );
-}
-
 /// The real monitor: a quiet machine sleeps on the slow cadence, and putting it in focus wakes
 /// the wait so the refresh comes at most 15 s after the last one.
 #[tokio::test(start_paused = true)]

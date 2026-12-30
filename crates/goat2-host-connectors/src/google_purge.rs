@@ -6,8 +6,7 @@
 //! (docs/design/devlog/2026-12-23-google-disconnect-data-purge.md).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -363,17 +362,10 @@ impl PurgeJournals {
     }
 
     fn write(&self, name: &str, value: &impl Serialize) -> Result<(), String> {
-        let write = || -> std::io::Result<()> {
-            let path = self.dir.join(name);
-            let partial = path.with_extension("partial");
-            let mut file = File::create(&partial)?;
-            file.write_all(&serde_json::to_vec(value)?)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&partial, &path)?;
-            self.sync_dir()
-        };
-        write().map_err(|e| format!("connector purge record: {e}"))
+        let bytes =
+            serde_json::to_vec(value).map_err(|e| format!("connector purge record: {e}"))?;
+        goat2_host_kit::durable_fs::write_file_atomic(&self.dir.join(name), &bytes)
+            .map_err(|e| format!("connector purge record: {e}"))
     }
 
     fn remove(&self, name: &str) -> Result<(), String> {
@@ -381,16 +373,9 @@ impl PurgeJournals {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(format!("connector purge record: {e}"))
             }
-            _ => self
-                .sync_dir()
+            _ => goat2_host_kit::durable_fs::sync_parent_dir(&self.dir)
                 .map_err(|e| format!("connector purge record: {e}")),
         }
-    }
-
-    fn sync_dir(&self) -> std::io::Result<()> {
-        #[cfg(unix)]
-        File::open(&self.dir)?.sync_all()?;
-        Ok(())
     }
 }
 

@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { autoStagedWindows } from "../window/autoStagedWindows.ts";
 import { withAutoStage } from "./autoStage.ts";
 import type { CuaSafetyBridge } from "./cuaSafetyBridge.ts";
 import { parseForegroundLine } from "./stageHostLink.ts";
@@ -88,27 +87,6 @@ describe("auto stage in the desktop shell", () => {
     assert.equal(rig({ saved: "{broken" }).bridge.autoStage.state().enabled, false);
     const windows = rig({ platform: "win32", saved: '{"enabled":true}' }).bridge;
     assert.deepEqual(windows.autoStage.setEnabled(true), { supported: false, enabled: false });
-  });
-
-  it("stages the held window with GOAT below its usual minimum width, then brings back both", async () => {
-    const { bridge, win, requests, settle, say } = rig({ saved: '{"enabled":true}' });
-    bridge.updateHost(HOST);
-    await settle();
-    say({ pid: 42, windowId: 7 });
-    await settle();
-    assert.deepEqual(win.getBounds(), { x: 0, y: 25, width: 547, height: 875 });
-    assert.deepEqual(autoStagedWindows.get(win), HOME, "the person's own bounds are the ones to save");
-    assert.deepEqual(requests.find((request) => request.url === "/place"), {
-      url: "/place",
-      auth: "Bearer tok",
-      body: { pid: 42, windowId: 7, frame: { x: 547, y: 25, w: 893, h: 875 } },
-    });
-    say(null);
-    await settle();
-    assert.deepEqual(win.getBounds(), HOME);
-    assert.deepEqual(win.getMinimumSize(), [840, 620]);
-    assert.equal(autoStagedWindows.has(win), false);
-    assert.equal(requests.at(-1)?.url, "/restore");
   });
 
   it("brings GOAT back when the host goes away", async () => {

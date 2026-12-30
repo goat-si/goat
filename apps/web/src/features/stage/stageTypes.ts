@@ -1,5 +1,3 @@
-// Stage Mode (Part 15 P15-4) types. The feature is an L3 unit (scripts/frontend-layers.json): the shell adapter
-// (preview-sessions/StageModeHost.tsx) maps preview cards, device state, thread lines and copy onto these shapes.
 import type { ReactNode } from "react";
 
 export type StageSurfaceKind = "desktop" | "browser" | "device";
@@ -13,7 +11,6 @@ export interface StageDeviceInfo {
   readonly physical: boolean;
 }
 
-/** One live surface the agent drives: an app window, a browser tab, or a phone or simulator. */
 export interface StageSurface {
   readonly id: string;
   readonly kind: StageSurfaceKind;
@@ -21,11 +18,8 @@ export interface StageSurface {
   readonly status: StageSurfaceStatus;
   /** The agent is held off this surface now, as the host reports it (a granted live-view lease, a paused device). */
   readonly yielded: boolean;
-  /**
-   * How the person's press yields it. hold: the stage takes the surface (live-view lease, or a simulator's pause) and
-   * the person hands it back with Resume. codrive: the press goes straight to the surface and the host yields the agent
-   * on the person's input itself (a physical phone: pausing one would also refuse the person's own touches).
-   */
+  /** A physical phone must receive the press so the host can yield the agent.
+   * Pausing the phone would also block the user's touches. */
   readonly yieldMode: "hold" | "codrive";
   readonly device?: StageDeviceInfo | undefined;
   /** Where the surface runs when that is not this machine: another machine, or another device host. */
@@ -56,10 +50,8 @@ export interface StageActionRow {
   readonly state: "running" | "done" | "failed";
 }
 
-/** What the last screen operation pressed, for the HUD's keystroke chip. */
 export type StageKeystroke = { readonly kind: "shortcut"; readonly text: string } | { readonly kind: "typing" };
 
-/** The agent's action as the HUD draws it over the stage picture. */
 export interface StageHudState {
   /** The cursor's place as a fraction of the target's width and height; null when the host sent none. */
   readonly point: { readonly fx: number; readonly fy: number } | null;
@@ -82,7 +74,6 @@ export interface StageCopy {
   readonly stop: string;
   readonly stopHint: string;
   readonly inControl: string;
-  /** While the host has not answered the yield yet. */
   readonly yielding: string;
   readonly bootedByYou: string;
   readonly yourDevice: string;
@@ -99,7 +90,6 @@ export interface StageCopy {
   readonly tileRight?: string;
   readonly tileRestore?: string;
   readonly status: Readonly<Record<StageSurfaceStatus, string>>;
-  /** The localized verb for an action row ("Clicked", "Typing", ...). */
   readonly action: (row: StageActionRow) => string;
 }
 

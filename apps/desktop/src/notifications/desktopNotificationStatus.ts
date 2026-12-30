@@ -1,14 +1,5 @@
-// N-3: what the OS says about GOAT's notifications, and the one-click way to its notification settings.
-// Electron's renderer Notification.permission comes from the session permission handler, never from the OS, so it is
-// not read here. Each platform reports only what it measured:
-// - Windows asks the OS itself: ToastNotificationManager.CreateToastNotifier(<AppUserModelID>).Setting, the value
-//   Windows uses to decide whether this app's toasts show (Enabled, DisabledForApplication, DisabledForUser,
-//   DisabledByGroupPolicy, DisabledByManifest).
-// - Linux reports only what rules banners out: no notification server on the session bus, or GNOME's Do Not Disturb.
-//   Nothing on Linux tells GOAT that its own banners are allowed, so it never reports "granted".
-// - macOS answers through the packaged app's add-on (macNotificationSettings.ts). "unknown" when nobody was asked yet, or when
-//   there is no answer (a dev run). A Focus is reported only where macOS already lets GOAT read it: GOAT never asks for that.
-// Loaded on demand (desktopNotificationIpc.ts) so the boot chunk does not carry it.
+// Renderer permission reflects Electron's session policy. Query the OS for actual notification settings.
+// Linux can rule out banners but cannot confirm that this app's notifications are allowed.
 import { execFile, spawn } from "node:child_process";
 import type { MacNotificationReading, ReadMacNotifications } from "./macNotificationSettings.ts";
 
@@ -19,21 +10,15 @@ export interface DesktopNotificationStatus {
   readonly reason: DesktopNotificationReason | null;
   readonly canOpenSettings: boolean;
 }
-/** The finished run (exit code and output), or null when the program did not start or timed out. */
 export type ProbeRun = (file: string, args: readonly string[]) => Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string } | null>;
-/** Starts a settings program; true when it started and did not fail right away. */
 export type Launch = (file: string, args: readonly string[]) => Promise<boolean>;
 
 export interface StatusDeps {
   readonly platform: NodeJS.Platform;
-  /** Electron's Notification.isSupported(). */
   readonly supported: boolean;
-  /** The Windows AppUserModelID the process runs under. */
   readonly appUserModelId: string;
-  /** XDG_CURRENT_DESKTOP on Linux. */
   readonly currentDesktop: string | undefined;
   readonly run: ProbeRun;
-  /** macOS: this app's settings, or null when macOS gave none. */
   readonly readMac?: ReadMacNotifications;
 }
 
@@ -51,7 +36,6 @@ const WINDOWS_SETTING: Readonly<Record<string, DesktopNotificationStatus>> = {
 const status = (state: DesktopNotificationState, reason: DesktopNotificationReason | null, canOpenSettings: boolean): DesktopNotificationStatus =>
   ({ state, reason, canOpenSettings });
 
-/** The PowerShell line that prints the toast setting for an AppUserModelID already checked against AUMID. */
 export function windowsToastSettingScript(appUserModelId: string): string {
   return (
     "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; " +
@@ -102,7 +86,6 @@ export const NOTIFICATION_SETTINGS_URLS = Object.freeze({
 
 type Command = readonly [string, ...string[]];
 
-/** The current Linux desktop's notification settings programs (XDG_CURRENT_DESKTOP is a colon list); none when unknown. */
 export function linuxNotificationSettingsCommands(currentDesktop: string | undefined): readonly Command[] {
   const desktops = desktopsOf(currentDesktop);
   if (desktops.includes("KDE")) return [["systemsettings", "kcm_notifications"], ["systemsettings5", "kcm_notifications"]];
@@ -119,7 +102,6 @@ export interface OpenDeps {
   readonly launch: Launch;
 }
 
-/** Opens the OS notification settings; false when none could be opened. */
 export async function openDesktopNotificationSettings(d: OpenDeps): Promise<boolean> {
   if (d.platform === "darwin" || d.platform === "win32") {
     try {

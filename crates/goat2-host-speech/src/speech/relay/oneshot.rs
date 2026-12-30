@@ -10,7 +10,6 @@ use crate::speech::{SPEECH_PCM_BACKPRESSURE_MAX_BYTES, SpeechService, SpeechSess
 use super::session::{ConsumerStop, finish_with_fallback, transcribe_with_fallback};
 use super::{MAX_SAMPLE_RATE_HZ, MIN_SAMPLE_RATE_HZ, wait_opt_true, wait_true};
 
-/// Errors returned by [`transcribe_pcm16_oneshot`].
 #[derive(Debug)]
 pub enum OneshotTranscribeError {
     Cancelled,
@@ -136,9 +135,7 @@ impl Drop for CancelSessionOnDrop {
     }
 }
 
-/// Runs a one-shot HTTP transcription over a registered [`SpeechService`] session, chunking
-/// PCM16 payloads and applying the same GPU-to-CPU fallback and cancellation semantics as
-/// `/ws/speech/{session_id}`.
+/// Chunk PCM16 in a registered session with the WebSocket relay's fallback and cancellation rules.
 pub async fn transcribe_pcm16_oneshot(
     service: &Arc<SpeechService>,
     session_id: &str,

@@ -298,11 +298,7 @@ impl std::fmt::Debug for OutboundWebhookDispatcher {
 
 /// The system clock in Unix milliseconds.
 pub fn system_clock() -> Clock {
-    Arc::new(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-    })
+    Arc::new(goat2_host_kit::primitives::now_ms)
 }
 
 impl OutboundWebhookDispatcher {

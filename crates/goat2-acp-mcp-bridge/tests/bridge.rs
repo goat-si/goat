@@ -241,8 +241,7 @@ fn transport_failure_replies_to_request() {
     );
 }
 
-/// A non-SSE response body is bounded like an input line (final review finding 18): an
-/// oversized body fails the request instead of growing the bridge without limit.
+/// A non-SSE response body is bounded like an input line.
 #[test]
 fn oversized_json_response_fails_the_request() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -293,9 +292,7 @@ enum Event {
     Refused,
 }
 
-/// At most MAX_CONCURRENT_REQUESTS requests are in flight; one more is refused at once, and a
-/// finished request frees its slot without waiting for end of input (v1
-/// AcpMcpStdioBridge.ts:500-510 drops finished work; final review finding 18).
+/// At most MAX_CONCURRENT_REQUESTS requests are in flight, and finished work frees its slot.
 #[test]
 fn in_flight_requests_are_bounded_and_finished_ones_are_reaped() {
     // goat2_acp_mcp_bridge::MAX_CONCURRENT_REQUESTS
@@ -314,9 +311,7 @@ fn in_flight_requests_are_bounded_and_finished_ones_are_reaped() {
         }
     });
     let server = thread::spawn(move || {
-        // Hold requests until all LIMIT have arrived AND the test saw the refusal, or until one
-        // more than the limit arrived (a broken bound). Waiting for both matters: under load the
-        // refusal can be seen before every held request has connected.
+        // Wait for all held requests and the refusal, since either can arrive first under load.
         let mut held = Vec::new();
         let mut refused = false;
         while held.len() <= LIMIT && !(refused && held.len() == LIMIT) {
@@ -391,15 +386,13 @@ fn in_flight_requests_are_bounded_and_finished_ones_are_reaped() {
     drop(input);
     assert!(child.wait().unwrap().success());
     assert_eq!(server.join().unwrap(), LIMIT);
-    // The server is gone, so the acceptor's next hand-off fails and it returns: wake it once and
-    // join it, closing the listener.
+    // Wake and join the acceptor after the server closes.
     drop(events);
     let _ = std::net::TcpStream::connect(addr);
     acceptor.join().unwrap();
 }
 
-/// A wedged MCP HTTP server that accepts and reads the request but never replies must not hang
-/// the ACP bridge indefinitely; the per-request timeout fails the JSON-RPC call cleanly.
+/// A wedged MCP HTTP server fails the JSON-RPC call at the per-request timeout.
 #[test]
 fn stalled_http_server_fails_within_configured_request_timeout() {
     use std::sync::mpsc;

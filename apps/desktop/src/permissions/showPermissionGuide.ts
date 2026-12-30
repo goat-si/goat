@@ -1,4 +1,3 @@
-// Desktop entrypoint wiring MacPermissionHelper to Electron for macOS TCC permission setup.
 import * as Electron from "electron";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

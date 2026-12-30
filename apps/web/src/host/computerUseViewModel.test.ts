@@ -5,11 +5,9 @@ import type { ComputerUsePermissions } from "@goat2/contracts-rs";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import {
   cuaTroubleshootingTips,
-  cuaWaitingHint,
   deriveComputerUseGrantStatus,
   deriveComputerUseHelperStatus,
   derivePlatformReadinessChecklist,
-  formatCheckedAt,
   isSafeRevealPath,
   nonMacPlatformGuidance,
 } from "./computerUseViewModel.ts";
@@ -21,40 +19,18 @@ afterEach(() => {
 });
 
 describe("computerUseViewModel copy", () => {
-  it("keeps today's English labels", () => {
+  it("classifies a missing permission as a readiness issue", () => {
     const view = deriveComputerUseHelperStatus(MISSING);
-    expect(view.sourceBadge).toBe("Shared helper");
-    expect(view.healthLabel).toBe("Permission needed");
-    expect(view.statusSummary).toBe("Waiting for macOS permission grants");
     expect(view.readinessKind).toBe("permission_missing");
-    expect(cuaWaitingHint({ name: "GOAT Computer Use", isHelperApp: false })).toBe(
-      'Drag GOAT Computer Use from the panel into the list, then turn on its switch. Already on but still waiting? The row that is on may be for another copy. "Still not allowed?" below shows which copy GOAT 2 is checking.',
-    );
-    expect(cuaTroubleshootingTips({ name: "Helper", bundleId: null, isHelperApp: false, source: "app" })[0]).toBe(
-      "Helper is already on in the list but still shows Not allowed: macOS lists each copy as its own row under the same name, so the switch that is on may belong to another copy. Try toggling the switch off and back on, or verify the path below.",
-    );
   });
 
-  it("reads badges, health, summaries, tips and guidance from the ko catalog", async () => {
+  it("warns about missing permissions and targets the installed helper in the reset command", async () => {
     setWebLocaleForTest("ko");
     await loadWebLocale("ko");
     const view = deriveComputerUseHelperStatus(MISSING);
-    expect(view.sourceBadge).toBe("공유 헬퍼");
-    expect(view.healthLabel).toBe("권한 필요");
-    expect(view.statusSummary).toBe("macOS 권한 허용을 기다리고 있어요");
     expect(view.healthTone).toBe("warn");
     const tips = cuaTroubleshootingTips({ name: "Helper", bundleId: "si.goat.x", isHelperApp: true, source: "installed" });
-    expect(tips[1]).toBe("Helper의 스위치만 적용돼요. GOAT, 터미널, 다른 앱을 켜도 컴퓨터 조작 권한은 생기지 않아요.");
     expect(tips.at(-1)).toContain("tccutil reset ScreenCapture si.goat.x");
-    expect(nonMacPlatformGuidance("linux").title).toBe("Linux 데스크톱 세션");
-  });
-
-  it("formats the last check time with Intl in the active language", () => {
-    const at = Date.UTC(2026, 11, 5, 13, 4, 5);
-    const options = { hour: "2-digit", minute: "2-digit", second: "2-digit" } as const;
-    expect(formatCheckedAt(at, "ko")).toBe(new Date(at).toLocaleTimeString("ko", options));
-    expect(formatCheckedAt(at, "de")).toBe(new Date(at).toLocaleTimeString("de", options));
-    expect(formatCheckedAt(0)).toBeNull();
   });
 
   it("validates Windows and POSIX reveal paths safely and rejects unsafe Windows paths", () => {

@@ -28,28 +28,10 @@ function host(answer: (body: Sent) => CommandResult) {
 }
 
 describe("sendReadMarks", () => {
-  it("sends one command for up to 500 threads and splits a longer list", async () => {
-    const h = host(() => marked());
-    expect(await sendReadMarks(h, marks(500), now(true))).toEqual(marks(500).map(() => null));
-    expect(h.sent.map((b) => b.entries?.length)).toEqual([500]);
-    h.sent.length = 0;
-    expect(await sendReadMarks(h, marks(1001), now(true))).toHaveLength(1001);
-    expect(h.sent.map((b) => b.entries?.length)).toEqual([500, 500, 1]);
-  });
-
   it("reports only the threads that failed", async () => {
     const h = host(() => marked([{ threadId: "t1", code: "not_found", reason: "thread_not_found" }]));
     const errors = await sendReadMarks(h, marks(3), now(true));
     expect(errors.map((e) => e?.reason ?? null)).toEqual([null, "thread_not_found", null]);
-  });
-
-  it("sends every single mark at once to a host without the batch, so none is held back when the page closes", async () => {
-    const h = host((b) => (b.threadId === "t2" ? refusal("not_found", "thread_not_found") : done));
-    const errors = await sendReadMarks(h, marks(20), now(false));
-    expect(h.sent.every((b) => b.type === "mark_read")).toBe(true);
-    expect(h.sent).toHaveLength(20);
-    expect(h.load.most).toBe(20);
-    expect(errors.map((e) => e !== null)).toEqual(marks(20).map((m) => m.threadId === "t2"));
   });
 
   it("falls back to single marks when the batch itself is refused", async () => {

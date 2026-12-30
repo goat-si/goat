@@ -1,7 +1,4 @@
-// SB-02 (P4-A2): everything main.ts builds after Electron is ready, loaded from its own chunk so the boot chunk
-// (dist/main.js) stays small. main.ts starts import("./mainSubsystems.ts") at its first line and awaits it in whenReady
-// before installSubsystems(), the tray, the menu and the first window. Add a module here only when main.ts first needs
-// it after ready; what must run before ready (scheme privileges, single-instance lock, app name and paths) stays in main.ts.
+// Keep pre-ready work in main.ts. This chunk loads asynchronously to keep the boot bundle small.
 export { syncCliShimsAtStartup } from "./cliShim.ts";
 export { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 export { installDesktopTray } from "./tray/DesktopTray.ts";
@@ -32,7 +29,6 @@ export { handleChromiumSandboxStatus } from "./app/chromiumSandbox.ts";
 export { chromiumSandbox, createChromiumSandboxPageGate } from "./app/chromiumSandboxRuntime.ts";
 export { requestComputerUsePermissionPrompt } from "./permissions/requestPermissionPrompt.ts";
 export { installAppWindowContextMenu, installGuestContextMenu } from "./window/guestContextMenu.ts";
-// The application menu is built after the first window, and a window's DevTools shortcut with the window.
 export { attachDevToolsCloseShortcut, configureApplicationMenu } from "./window/DesktopApplicationMenu.ts";
 export { idleReclaimEnabled } from "./window/idleMemoryReclaim.ts";
 export { createIdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
@@ -67,11 +63,9 @@ export {
 export { installDesktopPasskeyIpc } from "./passkeys/DesktopPasskeyIpc.ts";
 export { MacPasskeyExecutor } from "./passkeys/MacPasskeyExecutor.ts";
 export { PasskeyBridgeServer } from "./passkeys/PasskeyBridgeServer.ts";
-// Served only through the installed tray and by renderer IPC (no window exists before install): kept out of the boot chunk.
 export { handleTrayStopComputerUse, resolveHostEmergencyStopTarget, stopComputerUseOnHost } from "./tray/stopComputerUse.ts";
 export { parseTrayMenuPayload } from "./tray/trayMenuPayload.ts";
 export { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.ts";
-// P15: thread popout windows open only on a renderer's request.
 export { attachMainWindowNavigation, isAllowedDesktopSubframeUrl } from "./window/subframeNavigationPolicy.ts";
 export { installThreadPopouts } from "./window/threadPopouts.ts";
 export { parsePopoutDock, parseThreadPopoutRef, parseThreadPopoutRequest, threadOpenKey } from "./window/threadPopoutWindow.ts";

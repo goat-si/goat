@@ -67,7 +67,6 @@ export class SwitchableTransport implements Transport {
     return this.generationValue;
   }
 
-  /** How many send_input frames wait for the current generation to open. */
   get heldCount(): number {
     return this.held.size;
   }

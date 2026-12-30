@@ -3,15 +3,15 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FleetUsageFeed } from "@goat2/client";
-import type { BotProfile, FleetMachineUsage, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
+import type { BotProfile, FleetMachineUsage, ServerProviderEntry } from "@goat2/contracts-rs";
 import { BotChat } from "../app/BotChat.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { BotRowData } from "../host/store.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame } from "../host/wire.ts";
+import { BotChatTestTransport, makeBotCard } from "./botChatTestHarness.tsx";
+import type { HostFrame } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
 
@@ -23,16 +23,9 @@ vi.mock("@legendapp/list/react", () => ({
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "open";
+class ScriptedTransport extends BotChatTestTransport {
   uploadHttpBase: string | null = null;
-  sent: ClientFrame[] = [];
-  private frameCbs = new Set<(f: HostFrame) => void>();
-  send(frame: ClientFrame) { this.sent.push(frame); }
-  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-  onState() { return () => {}; }
-  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  close() {}
+  override onState() { return () => {}; }
 }
 
 const origMatchMedia = window.matchMedia;
@@ -177,13 +170,9 @@ describe("BotChat multi-account & remote usage isolation", () => {
 
   it("never leaks local primary exhausted quota onto a remote bot", () => {
     const remoteMachine = { nodeId: "node-studio", name: "Mac Studio" };
-    const remoteCard = {
-      id: "t-remote-bot",
-      kind: "bot",
+    const remoteCard = makeBotCard("t-remote-bot", {
       title: "Studio Bot",
-      projectId: null,
       botId: "bot-remote",
-      parent: null,
       machine: remoteMachine,
       engine: {
         providerInstanceId: "codex",
@@ -192,18 +181,12 @@ describe("BotChat multi-account & remote usage isolation", () => {
         cwd: "/tmp/remote",
       },
       engineRef: { driver: "codex", id: "sess-1" },
-      status: "idle",
-      needsYou: null,
       latestAnswerExcerpt: "Ready.",
       latestRunCompletedAt: "2026-12-13T11:59:00.000Z",
       children: { running: 0, total: 0 },
       followUpMode: "steer",
-      archivedAt: null,
       updatedAt: "2026-12-13T12:00:00.000Z",
-      epoch: "e1",
-      appliedSeq: 1,
-      cardSeq: 1,
-    } as unknown as ThreadCard;
+    });
     const remoteHealthyRow: FleetMachineUsage = {
       machine: remoteMachine,
       state: "online",

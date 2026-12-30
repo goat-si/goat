@@ -1,6 +1,3 @@
-// Seam (P3-S / code-mode & screen-run decorations, owner exception 2026-12-01):
-// renders Universal Code Mode inner calls, Screen Run safe metadata strip, and screen-cell
-// thumbnails beneath the adapted v1 TimelineWorkEntryRow without editing the lifted row file.
 import { ScreenCellThumbnails as ScreenCellThumbnailStrip } from "../../timeline/screenCellThumbnails.tsx";
 import { CodeModeInnerCallsCard } from "./CodeModeInnerCallsCard.tsx";
 import { ScreenRunMetaStrip } from "./ScreenRunMetaStrip.tsx";

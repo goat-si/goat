@@ -51,7 +51,6 @@ const OFFERED: ReadonlyArray<DesktopUpdateState["status"]> = [
   "relaunching",
 ];
 
-/** The version the app is moving to, while it has one. */
 function offeredVersion(state: DesktopUpdateState): string | null {
   if (OFFERED.includes(state.status) || ((state.status === "error" || state.status === "error_retryable") && state.errorContext === "download")) {
     return state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
@@ -59,7 +58,6 @@ function offeredVersion(state: DesktopUpdateState): string | null {
   return null;
 }
 
-/** What the row says for each state of the desktop updater, and the one action it offers. */
 export function describeDesktopAppRow(
   state: DesktopUpdateState | null,
   t: WebT,

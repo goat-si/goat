@@ -83,16 +83,18 @@ impl Utf8Stream {
     fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.pending.extend_from_slice(bytes);
         let mut out = Vec::with_capacity(self.pending.len());
-        loop {
-            match std::str::from_utf8(&self.pending) {
+        let mut cursor = 0usize;
+        while cursor < self.pending.len() {
+            match std::str::from_utf8(&self.pending[cursor..]) {
                 Ok(text) => {
                     out.extend_from_slice(text.as_bytes());
-                    self.pending.clear();
-                    return out;
+                    cursor = self.pending.len();
+                    break;
                 }
                 Err(error) => {
                     let valid = error.valid_up_to();
-                    out.extend_from_slice(&self.pending[..valid]);
+                    out.extend_from_slice(&self.pending[cursor..cursor + valid]);
+                    cursor += valid;
                     match error.error_len() {
                         Some(bad) => {
                             let mut replacement = [0u8; 4];
@@ -101,16 +103,19 @@ impl Utf8Stream {
                                     .encode_utf8(&mut replacement)
                                     .as_bytes(),
                             );
-                            self.pending.drain(..valid + bad);
+                            cursor += bad;
                         }
-                        None => {
-                            self.pending.drain(..valid);
-                            return out;
-                        }
+                        None => break,
                     }
                 }
             }
         }
+        if cursor == self.pending.len() {
+            self.pending.clear();
+        } else if cursor > 0 {
+            self.pending.drain(..cursor);
+        }
+        out
     }
 
     /// End of the pipe: an unfinished character becomes U+FFFD.

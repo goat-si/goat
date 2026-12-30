@@ -1,14 +1,6 @@
-//! The plan of a checkpoint file restore (part 2-02 §3.1), computed without writing a byte: not in
-//! the working tree, its git dir (no index refresh, no objects, no refs) or the host's data dir.
-//! Every git call sets `GIT_OPTIONAL_LOCKS=0`, and a folder whose files name a clean or smudge
-//! filter driver is refused before anything is hashed (a driver is an outside program).
-//!
-//! The file set follows the existing restore (`restore.rs` `restore_worktree_to_commit`): every
-//! tracked file, every untracked file, and every file of the checkpoint. Ignored files the
-//! checkpoint does not name stay, and so does an untracked file the checkpoint's own `.gitignore`
-//! files ignore (`git clean -fd` runs after `.gitignore` was restored). Gitlinks (submodules)
-//! and embedded repositories are skipped. A link or a file on the way to a planned path, and a
-//! folder where the checkpoint has a file, are refused unless they are themselves deleted.
+//! Plan without writing to the worktree, repository or host data. Reject external filters
+//! before hashing. Match restore followed by `git clean -fd`, preserving untracked files
+//! ignored by the restored rules. Skip gitlinks and nested repositories.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,11 +20,8 @@ pub(crate) const MODE_FILE: u32 = 0o100_644;
 pub(crate) const MODE_EXEC: u32 = 0o100_755;
 pub(crate) const MODE_LINK: u32 = 0o120_000;
 const MODE_GITLINK: u32 = 0o160_000;
-/// Largest listing git may print for one scan.
 pub(crate) const LIST_MAX_BYTES: usize = 64 * 1024 * 1024;
-/// Largest file side shown in the preview diff.
 pub(crate) const DIFF_SIDE_MAX: usize = 256 * 1024;
-/// Largest preview diff.
 pub(crate) const DIFF_TOTAL_MAX: usize = 1024 * 1024;
 /// File bytes read for the preview in all (past it, files are only checked for binary content).
 const PREVIEW_READ_MAX: usize = 16 * 1024 * 1024;
@@ -49,7 +38,6 @@ pub enum CheckpointPlanError {
 }
 
 impl CheckpointPlanError {
-    /// A refusal (nothing in the workspace changed).
     pub fn refused(refusal: CheckpointRestoreRefusal) -> Self {
         Self::Refused(Box::new(refusal))
     }
@@ -74,7 +62,6 @@ pub(crate) fn unsupported(message: &str) -> CheckpointPlanError {
     ))
 }
 
-/// A file as git names it: its mode and blob id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Blob {
     pub mode: u32,
@@ -89,15 +76,13 @@ pub(crate) struct Entry {
     pub target: Option<Blob>,
 }
 
-/// The changed paths and how this checkout compares modes.
 #[derive(Debug, Clone)]
 pub(crate) struct Scan {
     pub entries: Vec<Entry>,
     pub file_mode: bool,
 }
 
-/// A read-only git call (`GIT_OPTIONAL_LOCKS=0`: no opportunistic index refresh;
-/// `core.fsmonitor=false`: never run a configured fsmonitor hook or start the built-in daemon).
+/// Suppress optional index refreshes and fsmonitor hooks or daemons.
 pub(crate) fn read_only<I, S>(cwd: &Path, args: I) -> Git
 where
     I: IntoIterator<Item = S>,
@@ -182,9 +167,7 @@ pub(crate) fn working_mode(meta: &std::fs::Metadata) -> Option<u32> {
     Some(MODE_FILE)
 }
 
-/// Whether `path` exists under `root` with exactly this spelling in every component, without
-/// following a link on the way (a case-insensitive disk answers `lstat` for `README.md` when
-/// asked for `Readme.md`).
+/// Require exact spelling at every component without following links, even on case-folding disks.
 pub(crate) fn exact_exists(root: &Path, path: &str) -> bool {
     let mut at = root.to_path_buf();
     let parts: Vec<&str> = path.split('/').collect();
@@ -350,7 +333,6 @@ impl TargetIgnores {
         None
     }
 
-    /// The checkpoint's rules ignore `path` or a folder holding it.
     fn ignores(&self, path: &str) -> bool {
         if self.uncertain {
             return true;
@@ -421,8 +403,7 @@ async fn current_files(
                 conflicted,
             ));
     }
-    // Skip-worktree (S/s) and assume-unchanged (lower case) entries: diff-files does not look at
-    // them, so they are read from disk like changed ones.
+    // Read skipped and assume-unchanged files directly because `diff-files` omits them.
     let tags = read_only(cwd, ["ls-files", "-v", "-z"])
         .max_output(LIST_MAX_BYTES, Overflow::Error)
         .run()
@@ -457,8 +438,7 @@ async fn current_files(
     .await
     .map_err(std::io::Error::other)?;
 
-    // Include target-only paths (deleted since the checkpoint) so a smudge filter driver on a
-    // restored file is refused before `cat-file --batch --filters` can ever run it.
+    // Check target-only paths too so checkout cannot invoke a smudge driver.
     let candidates: Vec<String> = tracked
         .keys()
         .chain(untracked.iter())
@@ -574,7 +554,6 @@ pub(crate) async fn scan(cwd: &Path, target_commit: &str) -> Result<Scan, Checkp
         if same(c, t, file_mode) {
             continue;
         }
-        // An untracked file the checkpoint's own rules ignore stays (as `git clean` keeps it).
         if t.is_none() && untracked.contains(path) && ignores.ignores(path) {
             continue;
         }
@@ -623,9 +602,7 @@ pub(crate) fn plan_hash(checkpoint_id: &str, target_commit: &str, entries: &[Ent
     hex(&hasher.finalize())
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+pub(crate) use goat2_host_kit::primitives::hex_encode as hex;
 
 async fn resolve_rev_read_only(
     cwd: &Path,
@@ -638,8 +615,7 @@ async fn resolve_rev_read_only(
     Ok((out.code == 0 && !out.line().is_empty()).then(|| out.line()))
 }
 
-/// The thread's baseline for "edited outside GOAT": the commit last restored, else its latest turn
-/// checkpoint, else HEAD (as `restore_safety`, read from refs only).
+/// Prefer the restored commit, then the latest turn, then HEAD, using refs only.
 async fn baseline_commit(
     cwd: &Path,
     refs_prefix: &str,
@@ -699,8 +675,7 @@ pub(crate) async fn read_blobs(
     Ok(out)
 }
 
-/// Raw blob bytes for the preview: whole blobs up to [DIFF_SIDE_MAX] within the read budget, else
-/// only the first [BINARY_PROBE] bytes (flag false).
+/// Read complete blobs within both limits, otherwise only a binary probe with flag false.
 async fn blob_previews(
     cwd: &Path,
     oids: &[String],
@@ -744,7 +719,6 @@ async fn blob_previews(
     Ok(out)
 }
 
-/// `cat-file --batch` output as (id, bytes) pairs.
 pub(crate) fn parse_batch(mut out: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut objects = Vec::new();
     while let Some(nl) = out.iter().position(|b| *b == b'\n') {
@@ -767,8 +741,7 @@ pub(crate) fn parse_batch(mut out: &[u8]) -> Vec<(String, Vec<u8>)> {
     objects
 }
 
-/// Working file bytes for the preview: whole up to [DIFF_SIDE_MAX] within the read budget, else
-/// the first [BINARY_PROBE] bytes; a symlink's target text.
+/// Read working bytes or symlink target, falling back to a binary probe beyond preview limits.
 fn working_previews(root: &Path, entries: &[(String, u32)]) -> HashMap<String, (Vec<u8>, bool)> {
     use std::io::Read;
     let mut budget = PREVIEW_READ_MAX;
@@ -803,7 +776,6 @@ fn working_previews(root: &Path, entries: &[(String, u32)]) -> HashMap<String, (
     out
 }
 
-/// The dry-run answer for `scan` (without the gate's verdict).
 pub(crate) async fn build_plan(
     cwd: &Path,
     checkpoint_id: &str,
@@ -885,8 +857,7 @@ pub(crate) async fn build_plan(
     Ok(plan)
 }
 
-/// One side of a preview diff: `Some(None)` when the file is absent on that side, `None` when
-/// only part of it was read.
+/// `Some(None)` means absent. `None` means partially read.
 fn whole_side(side: Option<&(Vec<u8>, bool)>, present: bool) -> Option<Option<&[u8]>> {
     match (side, present) {
         (_, false) => Some(None),

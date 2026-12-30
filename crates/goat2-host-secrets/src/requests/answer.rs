@@ -198,6 +198,10 @@ impl SecretRequests {
                     })
                     .map_err(|_| Reason::StoreFailed)?
                 }
+                // No request kind accepts it above, because this host stores no cards in its Vault yet.
+                SecretRequestAnswer::UseSavedCard { .. } => {
+                    return Err(Reason::AnswerMismatch.into());
+                }
                 SecretRequestAnswer::Decline => unreachable!("declined above"),
             };
             let is_login = matches!(item.kind, SecretRequestKind::Login);

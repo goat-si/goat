@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { accountCredits, accountResetCredits, duplicateAccountOf, editLanded, nextOpenAccount, orderWithDefault, orderWithMove, withAccountEdits, withoutRefused } from "./accountChanges.ts";
-import { accountIndexOf, accountRemaining, accountsOf } from "./accounts.ts";
+import { accountFull, accountIndexOf, accountRemaining, accountsOf, modelLimited } from "./accounts.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const NOW = Date.parse("2026-12-23T00:00:00.000Z");
@@ -62,6 +62,41 @@ describe("the room left on an Antigravity account", () => {
     expect(can([...fiveHoursOut, agyWindow("gemini-carbon-weekly", 20)], "gemini-4-carbon")).toBe(true);
     expect(can([agyWindow("gemini-5h", 100, { resetsAt: "2026-12-22T03:00:00.000Z" })], "gemini-4-neon")).toBe(true);
   });
+
+  it("honors explicit modelIds in modelLimited even when window id family differs from the model family", () => {
+    // Per-model window whose id does not start with "gemini" (quotaFamily -> "shared") still limits gemini-4-neon.
+    const mismatchedGemini = agy([
+      agyWindow("gemini-weekly", 10),
+      agyWindow("model-quota-1", 100, { exhausted: true, modelIds: ["gemini-4-neon"] }),
+    ]);
+    expect(modelLimited(mismatchedGemini, "gemini-4-neon", NOW)).toBe(true);
+    expect(modelLimited(mismatchedGemini, "gemini-4-carbon", NOW)).toBe(false);
+
+    // Per-model window whose id is in the "gemini" family still limits an explicitly named 3P model,
+    // and never falsely limits an unlisted Gemini model.
+    const geminiIdForClaude = agy([
+      agyWindow("gemini-weekly", 100, { exhausted: true, modelIds: ["claude-opus-5-5"] }),
+    ]);
+    expect(modelLimited(geminiIdForClaude, "claude-opus-5-5", NOW)).toBe(true);
+    expect(modelLimited(geminiIdForClaude, "gemini-4-neon", NOW)).toBe(false);
+
+    // Carbon account with its own account-level carbon window + a per-model window under a different family id.
+    const carbonPerModel = agy([
+      agyWindow("gemini-carbon-weekly", 20),
+      agyWindow("gemini-weekly", 100, { exhausted: true, modelIds: ["gemini-4-carbon"] }),
+    ]);
+    expect(modelLimited(carbonPerModel, "gemini-4-carbon", NOW)).toBe(true);
+
+    // Expired reset clears the limit.
+    const expired = agy([
+      agyWindow("model-quota-1", 100, {
+        exhausted: true,
+        modelIds: ["gemini-4-neon"],
+        resetsAt: "2026-12-22T03:00:00.000Z",
+      }),
+    ]);
+    expect(modelLimited(expired, "gemini-4-neon", NOW)).toBe(false);
+  });
 });
 
 describe("accounts of a provider", () => {
@@ -108,6 +143,27 @@ describe("accounts of a provider", () => {
     expect(accountRemaining({ ...e, usage: usage(16, 40) }, NOW)).toBe(60);
     expect(accountRemaining({ ...e, usage: { ...usage(16), status: "stale" } }, NOW)).toBeNull();
     expect(accountRemaining({ ...e, usage: usage(100) }, Date.parse("2026-12-23T04:00:00.000Z"))).toBeNull();
+    for (const instanceId of ["aside", "aside-2", "aside-work"]) {
+      const asideExhausted = {
+        ...e,
+        instanceId,
+        driver: "aside",
+        usage: {
+          providerInstanceId: instanceId,
+          checkedAt: "2026-12-22T11:55:00.000Z",
+          windows: [{ id: "weekly", kind: "weekly", label: "Free · Weekly", usedPercent: 100, exhausted: true, resetsAt: "2027-01-01T00:00:00.000Z" }],
+        },
+      };
+      expect(accountRemaining(asideExhausted, NOW)).toBeNull();
+      expect(accountFull(asideExhausted, "anthropic/claude-opus-5-6", NOW)).toBe(false);
+      expect(modelLimited({
+        ...asideExhausted,
+        usage: {
+          ...asideExhausted.usage,
+          windows: [{ ...asideExhausted.usage.windows[0]!, modelIds: ["anthropic/claude-opus-5-6"] }],
+        },
+      }, "anthropic/claude-opus-5-6", NOW)).toBe(false);
+    }
   });
 
   it("offers the next account only when it is ready, has room and has the model", () => {

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 extension LiveGoatCoreClient: GoatBotClientCalls {
     struct ConfirmedBotTarget {
@@ -604,9 +607,10 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
         let botTarget = GoatBotPendingSendTargetBridge.shared.peek(clientKey: requestID)
         let targetEnvID = confirmed.botEnvironmentID
-        let payload = Self.buildGoatBotSendPayload(
+        let payload = try Self.buildGoatBotSendPayload(
             chatID: chatID,
             text: trimmed,
+            target: targetEnvID,
             remoteMachine: confirmed.remoteMachine?.wireObject,
             expectedPoolOwner: confirmed.expectedPoolOwner,
             uploadedAttachments: uploadedWire,
@@ -614,22 +618,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             quote: quote,
             // Another bot starts its own turn, so there is nothing to steer.
             mode: botTarget == nil ? mode ?? "followup" : "followup",
-            remoteMachineForThread: { rawThreadID in
-                for (_, card) in self.frames.threadList.allLifecycleRecords() where card.rawThreadID == rawThreadID {
-                    let transportLabel = self.frames.hostLabel(for: card.transportEnvironmentID)
-                        ?? self.lock.withLock { self.pairedMachines[card.transportEnvironmentID]?.displayName }
-                    if let resolved = ComposerContextWireSerializer.resolveRemoteMachine(
-                        remoteMachineNodeID: card.remoteMachineNodeID,
-                        remoteMachineName: card.remoteMachineName,
-                        transportEnvironmentID: card.transportEnvironmentID,
-                        transportLabel: transportLabel,
-                        targetEnvironmentID: targetEnvID
-                    ) {
-                        return resolved
-                    }
-                }
-                return nil
-            }
+            machineOfThread: { self.remoteMachineForMentionedThread(rawThreadID: $0, targetEnvironmentID: targetEnvID) }
         )
 
         _ = try await sendInput(
@@ -644,21 +633,21 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
     /// Builds the canonical `send_input` payload for a bot chat turn with structured `contextRecords`
     /// (`kind: "bot"` for `@<bot>` addressing, `kind: "thread"` for `goat-thread://v1/...` links).
-    public static func buildGoatBotSendPayload(
+    static func buildGoatBotSendPayload(
         chatID: String,
         text: String,
+        target: String? = nil,
         remoteMachine: [String: Any]?,
         expectedPoolOwner: [String: Any]?,
         uploadedAttachments: [[String: Any]],
         botTarget: GoatBotComposerTarget?,
         quote: GoatQuotedMessage? = nil,
         mode: String = "followup",
-        remoteMachineForThread: (String) -> ComposerContextWireMachine? = { _ in nil }
-    ) -> [String: Any] {
-        let prepared = ComposerContextWireSerializer.prepareForSend(
-            text: text,
-            remoteMachineForThread: remoteMachineForThread,
-            botTarget: botTarget
+        machineOfThread: @escaping ComposerContextWire.MachineOfThread = { _ in nil }
+    ) throws -> [String: Any] {
+        let prepared = try ComposerContextWire.prepare(
+            text, for: .goatBotSend, target: target, records: botTarget.map { [botRecipientContextRecord(botId: $0.botID, name: $0.name)] } ?? [],
+            machineOfThread: machineOfThread
         )
         var payload: [String: Any] = [
             "threadId": chatID,

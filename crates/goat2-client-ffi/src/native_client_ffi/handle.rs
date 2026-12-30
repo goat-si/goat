@@ -257,6 +257,7 @@ impl NativeClientHandle {
             let _ = self.inner.rpc.expire_deadlines(now_ms);
             spec.method =
                 goat2_client_core::pipeline::canonical_host_ws_method(&spec.method).to_owned();
+            let timeout_ms = spec.timeout_ms;
             let outbound = self
                 .inner
                 .rpc
@@ -271,15 +272,20 @@ impl NativeClientHandle {
                     subsystem: "rpc".into(),
                     reason: e.to_string(),
                 })?;
-            if send_via_pen
-                && let Err(e) = self
+            if send_via_pen {
+                if let Err(e) = self
                     .inner
-                    .send_managed_text_internal(socket_id, outbound.payload_json.clone())
-            {
-                if let Some(req_id) = outbound.request_id.clone() {
-                    let _ = self.inner.rpc.cancel_request(req_id);
+                    .send_managed_text_internal(socket_id.clone(), outbound.payload_json.clone())
+                {
+                    if let Some(req_id) = outbound.request_id.clone() {
+                        let _ = self.inner.rpc.cancel_request(req_id);
+                    }
+                    return Err(e);
                 }
-                return Err(e);
+                if let (Some(id), Some(ms)) = (&outbound.request_id, timeout_ms) {
+                    let timeout = std::time::Duration::from_millis(ms);
+                    self.inner.pen.set_request_timeout(&socket_id, id, timeout);
+                }
             }
             Ok(outbound)
         })
@@ -614,5 +620,12 @@ impl NativeClientHandle {
     /// Reset atomic FFI boundary telemetry counters at the start of a benchmark window.
     pub fn reset_ffi_metrics(&self) {
         self.inner.metrics.reset();
+    }
+}
+
+#[cfg(test)]
+impl NativeClientHandle {
+    pub(super) fn megazord(&self) -> &MegazordInner {
+        &self.inner
     }
 }

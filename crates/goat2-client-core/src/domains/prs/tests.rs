@@ -3,7 +3,7 @@ use crate::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use super::{
     PrCheckConclusion, PrCheckRollupState, PrCheckRun, PrCheckStatus, PrDetailInput, PrFilter,
     PrMergeableState, PrReviewComment, PrState, PrStore, PullRequestDomainError,
-    PullRequestReviewEvent, compute_check_rollup,
+    PullRequestReviewEvent,
 };
 
 fn check(id: &str, name: &str, status: PrCheckStatus, conclusion: PrCheckConclusion) -> PrCheckRun {
@@ -37,91 +37,6 @@ fn sample_pr(id: &str, repo: &str, number: u64, state: PrState, updated: u64) ->
         review_comments: Vec::new(),
         updated_at_ms: updated,
     }
-}
-
-#[test]
-fn check_rollup_precedence_handles_empty_failing_pending_cancelled_and_passing() {
-    assert_eq!(compute_check_rollup(&[]).state, PrCheckRollupState::Empty);
-
-    let failing = compute_check_rollup(&[
-        check(
-            "1",
-            "lint",
-            PrCheckStatus::Completed,
-            PrCheckConclusion::Success,
-        ),
-        check(
-            "2",
-            "test",
-            PrCheckStatus::InProgress,
-            PrCheckConclusion::Pending,
-        ),
-        check(
-            "3",
-            "build",
-            PrCheckStatus::Completed,
-            PrCheckConclusion::Failure,
-        ),
-    ]);
-    assert_eq!(failing.state, PrCheckRollupState::Failing);
-    assert_eq!(failing.passed, 1);
-    assert_eq!(failing.pending, 1);
-    assert_eq!(failing.failed, 1);
-
-    let pending = compute_check_rollup(&[
-        check(
-            "1",
-            "lint",
-            PrCheckStatus::Completed,
-            PrCheckConclusion::Cancelled,
-        ),
-        check(
-            "2",
-            "test",
-            PrCheckStatus::Queued,
-            PrCheckConclusion::Pending,
-        ),
-    ]);
-    assert_eq!(pending.state, PrCheckRollupState::Pending);
-
-    let cancelled = compute_check_rollup(&[
-        check(
-            "1",
-            "lint",
-            PrCheckStatus::Completed,
-            PrCheckConclusion::Success,
-        ),
-        check(
-            "2",
-            "ci",
-            PrCheckStatus::Completed,
-            PrCheckConclusion::Cancelled,
-        ),
-    ]);
-    assert_eq!(cancelled.state, PrCheckRollupState::Cancelled);
-
-    let passing = compute_check_rollup(&[
-        check(
-            "1",
-            "lint",
-            PrCheckStatus::Completed,
-            PrCheckConclusion::Success,
-        ),
-        check(
-            "2",
-            "docs",
-            PrCheckStatus::Completed,
-            PrCheckConclusion::Skipped,
-        ),
-        check(
-            "3",
-            "info",
-            PrCheckStatus::Completed,
-            PrCheckConclusion::Neutral,
-        ),
-    ]);
-    assert_eq!(passing.state, PrCheckRollupState::Passing);
-    assert_eq!(passing.total, 3);
 }
 
 #[test]

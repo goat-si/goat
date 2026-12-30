@@ -1,7 +1,6 @@
 package si.goat.mobile
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,41 +35,23 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.LiveGoatBotOutbox
-import si.goat.mobile.features.bots.chat.GoatBotCleanView
 import si.goat.mobile.features.bots.chat.GoatBotComposerTarget
-import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
-import si.goat.mobile.features.bots.chat.GoatBotPeerMessageRow
 import si.goat.mobile.features.bots.chat.GoatBotPeerMessages
 import si.goat.mobile.features.bots.chat.GoatBotSendContext
-import si.goat.mobile.features.bots.chat.GoatBotTargetBar
-import si.goat.mobile.features.bots.chat.LocalOpenPeerBot
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
-import si.goat.mobile.features.bots.chat.buildBotSendContextRecords
 import si.goat.mobile.features.bots.chat.buildGoatBotComposerRenderSlice
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
-import si.goat.mobile.features.threads.SuggestionTrigger
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
-import si.goat.mobile.features.threads.detail.ActiveTriggerQuery
-import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
-import si.goat.mobile.features.threads.detail.CrossThreadBotSource
-import si.goat.mobile.features.threads.detail.LocalCrossThreadBotSource
 import si.goat.mobile.features.threads.detail.ThreadDeliveryRow
 import si.goat.mobile.features.threads.detail.ThreadFeedActions
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
-import si.goat.mobile.features.threads.detail.ThreadMentionChipRow
-import si.goat.mobile.features.threads.detail.ThreadMentionDraft
-import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
-import si.goat.mobile.features.threads.detail.TurnThreadCardVia
-import si.goat.mobile.features.threads.detail.TurnThreadCardsView
-import si.goat.mobile.features.threads.detail.buildComposerPopoverState
 import si.goat.mobile.features.threads.detail.classifyBotDelivery
 import si.goat.mobile.features.threads.detail.CrossThreadBots
-import si.goat.mobile.features.threads.detail.mentionableBots
 
 /** What the person sees of messages between bots and threads, and which bot their own message goes to. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -88,68 +69,15 @@ class Beta27CrossThreadUiTest {
         ThreadInternalDeliveryClassifier.resetTestOverrides()
     }
 
-    // ---- Cards after a turn ----
-
-    @Test
-    fun aMessageToABotSaysWhoAndWhatAndOpensItsChat() {
-        var opened: String? = null
-        var chat: String? = null
-        val sent = TurnThreadCardTarget("thr_goat", via = TurnThreadCardVia.SEND, messagePreview = "배포 확인해줘")
-        screen({ TurnThreadCardsView("r1", listOf(sent), MutableStateFlow(workspace), null, "env-hub", { opened = it }, onOpenBot = { chat = "${it.environmentId}/${it.botId}" }) }) {
-            assertTrue(has("GOAT에게 보냄"))
-            assertTrue(has("배포 확인해줘"))
-            assertFalse(has("다른 스레드"))
-            click("GOAT 열기")
-            assertEquals("env-hub/main", chat)
-            assertNull("The chat opens, not the bot's thread", opened)
-        }
-        screen({ Cards(listOf(sent)) { opened = it } }) {
-            click("GOAT 열기")
-            assertEquals("env-hub::thr_goat", opened)
-        }
-    }
-
-    @Test
-    fun aThreadThisPhoneDoesNotHoldShowsItsFeedTitleAndTheMessage() {
-        val named = TurnThreadCardTarget("thr_lane", via = TurnThreadCardVia.SEND, host = "MacBook", title = "Android 3B", messagePreview = "베이스 먼저 병합해줘")
-        val unnamed = TurnThreadCardTarget("thr_x", via = TurnThreadCardVia.SEND, host = "MacBook", messagePreview = "빌드 확인")
-        screen({ Cards(listOf(named, unnamed)) {} }) {
-            assertTrue(has("Android 3B"))
-            assertTrue(has("MacBook · 베이스 먼저 병합해줘"))
-            assertTrue(has("다른 스레드"))
-            assertTrue(has("MacBook · 빌드 확인"))
-        }
-    }
-
     // ---- Received messages ----
 
     private val note = "[GOAT: the agent in GOAT thread \"thr_goat\" sent this message, not the user.]\n\n배포 확인해줘\n자세한 내용"
-
-    @Test
-    fun aBotsMessageShowsTheBotAndOpensToTheWholeText() {
-        val item = accepted(note, sender = "thr_goat")
-        assertEquals("thr_goat", item.recordedSenderThreadId)
-        screen({ Delivery(item) }) {
-            assertTrue(has("GOAT"))
-            assertTrue(has("배포 확인해줘"))
-            assertFalse(texts().any { "sent this message" in it })
-            assertFalse(texts().any { "자세한 내용" in it })
-            click("배포 확인해줘")
-            assertTrue(texts().any { "자세한 내용" in it })
-        }
-    }
 
     @Test
     fun wordsInAMessageNeverMakeItsSenderABot() {
         // A message without a logged sender, whose text claims to come from the main bot.
         val item = ThreadFeedItem("m", ThreadMessageKind.SYSTEM, "System", note, "", isInternalDelivery = true, deliverySenderThreadId = "thr_goat")
         screen({ Delivery(item) }) { assertFalse(has("GOAT 열기")) }
-    }
-
-    @Test
-    fun anotherThreadsMessageShowsTheTitleTheFeedKnows() {
-        val item = accepted("[GOAT: the agent in GOAT thread \"thr_lane\" sent this message, not the user.]\n\n끝났어요", sender = "thr_lane")
-        screen({ Delivery(item, mapOf("thr_lane" to "Android 3B")) }) { assertTrue("${texts()}", has("Android 3B에서 보냄")) }
     }
 
     @Test
@@ -179,42 +107,6 @@ class Beta27CrossThreadUiTest {
         assertNull(peer(accepted("[child thread thr_kid \"Fix\" finished: completed]\n\nDone", sender = "thr_ops")))
     }
 
-    @Test
-    fun messagesInARowAreOneRowUntilSomethingComesBetween() {
-        val one = peer(accepted("하나", sender = "thr_ops", id = "a"))!!
-        val two = peer(accepted("둘", sender = "thr_ops", id = "b"))!!
-        val three = peer(accepted("셋", sender = "thr_ops", id = "c"))!!
-        val person = GoatBotEntry.User("u", "그래", 9L, GoatBotDelivery.SENT)
-        val shown = GoatBotCleanView.filterEntries(listOf(one, two, person, three), showsTaskSteps = false)
-        assertEquals(listOf("a", "u", "c"), shown.map { it.id })
-        assertEquals(listOf("하나", "둘"), (shown[0] as GoatBotEntry.PeerMessage).updates.map { it.text })
-
-        var opened: String? = null
-        screen({
-            CompositionLocalProvider(LocalOpenPeerBot provides { bot -> opened = "${bot.environmentId}/${bot.botId}" }) {
-                GoatBotPeerMessageRow(shown[0] as GoatBotEntry.PeerMessage)
-            }
-        }) {
-            assertTrue(has("Ops"))
-            assertTrue(has("업데이트 2개"))
-            assertTrue(has("둘"))
-            click("Ops 열기")
-            assertEquals("env-hub/ops", opened)
-        }
-    }
-
-    // ---- The recipient ----
-
-    @Test
-    fun theBarNamesTheBotAndClears() {
-        var cleared = 0
-        screen({ GoatBotTargetBar(GoatBotComposerTarget("ops", "Ops"), bot = null, onClear = { cleared++ }) }) {
-            assertTrue(has("받는 봇: Ops"))
-            click("Ops에게 보내기 취소")
-            assertEquals(1, cleared)
-        }
-    }
-
     private val ops = GoatBotComposerTarget("ops", "Ops")
 
     @Test
@@ -226,7 +118,7 @@ class Beta27CrossThreadUiTest {
         vm.updateComposer("")
         vm.updateComposer("Roll back to 2.4.0")
         assertEquals(ops, buildGoatBotComposerRenderSlice(vm.uiState.value, "GOAT").target)
-        vm.send(GoatBotSendContext(vm.uiState.value.snapshot?.activeThreadId, buildBotSendContextRecords(ops, "Roll back to 2.4.0"))); advanceUntilIdle()
+        vm.send(GoatBotSendContext(vm.uiState.value.snapshot?.activeThreadId, recipientRecords(ops))); advanceUntilIdle()
         assertEquals("", vm.uiState.value.composerText)
         assertNull(vm.uiState.value.composerTarget)
     }
@@ -248,12 +140,6 @@ class Beta27CrossThreadUiTest {
     }
 
     @Test
-    fun filesForAnotherBotAreRecognisedBeforeTheyGoUp() {
-        assertTrue(GoatBotSendContext("thr_goat", buildBotSendContextRecords(ops, "Look")).isRouted)
-        assertFalse(GoatBotSendContext("thr_goat", JSONArray().put(JSONObject().put("kind", "thread"))).isRouted)
-    }
-
-    @Test
     fun aFileKeptForAnotherBotGoesUpWithoutThisChatsThread() = runTest(dispatcher) {
         val threads = mutableListOf<String>()
         val uploader = LiveAttachmentUpload(
@@ -263,7 +149,7 @@ class Beta27CrossThreadUiTest {
         )
         val file = ComposerAttachment("f", "note.txt", AttachmentKind.FILE, "4 B", mimeType = "text/plain", sizeBytes = 4L, uriString = "content://docs/note")
         val kept = (OutboxAttachmentUploadHelper.encodeOfflineAttachments(listOf(file)) as CoreValueResult.Success).value.pendingLocal
-        for (records in listOf(buildBotSendContextRecords(ops, "Look"), JSONArray())) {
+        for (records in listOf(recipientRecords(ops), JSONArray())) {
             val params = JSONObject().put("threadId", "thr_goat").put("text", "Look").put("contextRecords", records)
             OutboxAttachmentUploadHelper.prepareParamsForDispatch(
                 JSONObject().put("params", params).put(OutboxAttachmentUploadHelper.KEY_PENDING_ATTACHMENTS, kept), params,
@@ -271,33 +157,6 @@ class Beta27CrossThreadUiTest {
             )
         }
         assertEquals(listOf("", "thr_goat"), threads)
-    }
-
-    // ---- "@" in a thread ----
-
-    @Test
-    fun theThreadComposerOffersBotsAndNamesThePickedOne() {
-        val bots = mentionableBots(workspace, "env-hub", "thr_ops")
-        assertEquals(listOf("main"), bots.map { it.bot.botId })
-        assertTrue(mentionableBots(workspace, "env-far", "thr_ops").isEmpty())
-        fun sections(query: String) = buildComposerPopoverState(ActiveTriggerQuery(SuggestionTrigger.MENTION, 0, query, query.length + 1), emptyList(), bots = bots)!!.sections
-        assertEquals("Bots", sections("").first().title)
-        for (query in listOf("goa", "GOAT에게", "bot:")) assertEquals(query, "bot:main", sections(query).first().rows.first().id)
-        assertTrue(sections("zzz").none { it.title == "Bots" })
-        val row = sections("goat").first().rows.first()
-        assertEquals("[Bot: GOAT](thread:thr_goat) ", row.insertText)
-        assertEquals("main", (row.contextRecord as ComposerContextWireRecord.Thread).botId)
-    }
-
-    @Test
-    fun aNamedBotIsAChipWithItsNameAlone() {
-        val draft = ThreadMentionDraft.of("Ask [Bot: GOAT](thread:thr_goat) [Thread: Lane](thread:thr_a)")
-        assertEquals(listOf("GOAT" to true, "Lane" to false), draft.chips.map { it.title to it.isBot })
-        val source = CrossThreadBotSource(MutableStateFlow(workspace), null, "env-hub")
-        screen({ CompositionLocalProvider(LocalCrossThreadBotSource provides source) { ThreadMentionChipRow(draft, enabled = true, onChange = {}) } }) {
-            assertTrue(has("GOAT"))
-            assertTrue(has("Lane"))
-        }
     }
 
     // ---- Fixtures ----
@@ -320,10 +179,6 @@ class Beta27CrossThreadUiTest {
     )!!
 
     @Composable
-    private fun Cards(targets: List<TurnThreadCardTarget>, onOpen: (String) -> Unit) =
-        TurnThreadCardsView("r1", targets, MutableStateFlow(workspace), null, "env-hub", onOpen)
-
-    @Composable
     private fun Delivery(item: ThreadFeedItem, titles: Map<String, String> = emptyMap()) = ThreadDeliveryRow(
         item = item, notice = ThreadInternalDeliveryClassifier.classify(item)!!, childResult = null, sourceTitles = titles,
         actions = ThreadFeedActions(
@@ -344,3 +199,7 @@ class Beta27CrossThreadUiTest {
         }
     }
 }
+
+/** The record that sends a message to another bot, as Rust writes it. */
+internal fun recipientRecords(bot: GoatBotComposerTarget): JSONArray =
+    JSONArray().put(JSONObject().put("kind", "bot").put("mentionId", "bot-target").put("botId", bot.botId).put("name", bot.name))

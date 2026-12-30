@@ -10,7 +10,7 @@ use super::create::{
     release_worktree, resolve_worktree_base_remote,
 };
 use super::directory::*;
-use super::git::{Git, GitFailureReason};
+use super::git::{Git, GitFailureReason, GitOptions, GitOutput};
 use super::list::list_worktrees;
 use super::names::*;
 use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
@@ -82,6 +82,67 @@ fn collect() -> (Arc<Mutex<PreparationLog>>, impl Fn(&str) + Send + Sync) {
         move |l: &str| log.lock().unwrap().append(l)
     };
     (log, sink)
+}
+
+fn through_log(lines: &[&str]) -> String {
+    let mut log = PreparationLog::new();
+    for line in lines {
+        log.append(line);
+    }
+    log.render().unwrap()
+}
+
+fn logged_line(line: &str) -> String {
+    through_log(&[line])
+}
+
+fn fake_git(dir: &Path, body: &str) -> Git {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("git");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Git::new(path)
+}
+
+async fn logged_git(
+    git: &Git,
+    dir: &Path,
+    env: Vec<(String, String)>,
+) -> (GitOutput, Arc<Mutex<PreparationLog>>) {
+    let (log, sink) = collect();
+    let out = git
+        .run(
+            "t",
+            dir,
+            &["x"],
+            GitOptions {
+                env,
+                allow_non_zero_exit: true,
+                on_line: Some(&sink),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    (out, log)
+}
+
+async fn failure_outputs(git: &Git, dir: &Path, env: Vec<(String, String)>) -> [String; 3] {
+    let (out, log) = logged_git(git, dir, env.clone()).await;
+    let err = git
+        .run(
+            "t",
+            dir,
+            &["x"],
+            GitOptions {
+                env,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    let text = log.lock().unwrap().render().unwrap_or_default();
+    [text, out.stderr, err.detail]
 }
 
 /// A stop while git makes the checkout lets creation finish: the checkout is recorded and
@@ -1774,11 +1835,8 @@ mod review_round_3 {
             run_on_worktree_create: true,
             run_async: Some(false),
         };
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            Arc::new(move |l: &str| log.lock().unwrap().append(l))
-        };
+        let (log, sink) = collect();
+        let sink = Arc::new(sink);
         run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
             .await
             .unwrap();
@@ -2269,14 +2327,6 @@ mod review_round_7 {
     //! The findings of review round 7 on 9474e6129e.
     use super::*;
     use crate::worktree::git::{GitOptions, stderr_summary};
-    use std::os::unix::fs::PermissionsExt;
-
-    fn fake(dir: &Path, body: &str) -> PathBuf {
-        let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        p
-    }
 
     #[tokio::test]
     async fn finding_1_interleaved_streams_keep_their_own_folds() {
@@ -2288,7 +2338,7 @@ mod review_round_7 {
             "echo 'Authorization: Bearer' >&2; {}; echo 'stdout progress'; printf '\\tfoldsecretvalue\\n' >&2",
             wait_for(&dir.path().join("seen-1")),
         );
-        let git = Git::new(fake(dir.path(), &format!("{body}; exit 1")));
+        let git = fake_git(dir.path(), &format!("{body}; exit 1"));
         let log = Arc::new(Mutex::new(PreparationLog::new()));
         let sink = handshake_sink(log.clone(), dir.path());
         let err = git
@@ -2365,11 +2415,7 @@ mod review_round_7 {
             " b=cookiesecretvalue",
             "after",
         ];
-        let mut log = PreparationLog::new();
-        for l in lines {
-            log.append(l);
-        }
-        let text = log.render().unwrap();
+        let text = through_log(&lines);
         assert!(!text.contains("cookiesecretvalue"), "{text}");
         assert!(text.ends_with("***") && !text.contains("after"), "{text}");
         let joined = lines.join("\n");
@@ -2379,10 +2425,10 @@ mod review_round_7 {
                 .contains("cookiesecretvalue")
         );
         let dir = tempfile::tempdir().unwrap();
-        let git = Git::new(fake(
+        let git = fake_git(
             dir.path(),
             &format!("printf '{}\\n' >&2; exit 1", lines.join("\\n")),
-        ));
+        );
         let out = git
             .run(
                 "t",
@@ -2401,10 +2447,10 @@ mod review_round_7 {
     #[tokio::test]
     async fn finding_3_a_streamed_blank_line_ends_a_fold() {
         let dir = tempfile::tempdir().unwrap();
-        let git = Git::new(fake(
+        let git = fake_git(
             dir.path(),
             "printf 'Authorization: Bearer abcdefghijklmnop\\r\\n\\r\\n  indented and harmless\\r\\n' >&2; exit 1",
-        ));
+        );
         let out = git
             .run(
                 "t",
@@ -2429,16 +2475,7 @@ mod review_round_7 {
 mod review_round_8 {
     //! The findings of review round 8 on d7f4418e2d.
     use super::*;
-    use crate::worktree::git::{GitOptions, stderr_summary};
-    use std::os::unix::fs::PermissionsExt;
-
-    fn through_log(lines: &[&str]) -> String {
-        let mut log = PreparationLog::new();
-        for l in lines {
-            log.append(l);
-        }
-        log.render().unwrap()
-    }
+    use crate::worktree::git::stderr_summary;
 
     #[test]
     fn finding_1_a_masked_continuation_can_leave_a_value_pending() {
@@ -2464,38 +2501,6 @@ mod review_round_8 {
         }
     }
 
-    fn fake(dir: &Path, body: &str) -> PathBuf {
-        let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        p
-    }
-
-    /// Runs a fake git; answers its stderr and the preparation log of both streams.
-    async fn git_stream(dir: &Path, body: &str) -> (String, String) {
-        let git = Git::new(fake(dir, body));
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            move |l: &str| log.lock().unwrap().append(l)
-        };
-        let out = git
-            .run(
-                "t",
-                dir,
-                &["x"],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    on_line: Some(&sink),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        let text = log.lock().unwrap().render().unwrap_or_default();
-        (out.stderr, text)
-    }
-
     #[tokio::test]
     async fn finding_2_a_header_in_the_dropped_part_of_a_long_line_stays_hidden() {
         let dir = tempfile::tempdir().unwrap();
@@ -2511,7 +2516,10 @@ mod review_round_8 {
                 let body = format!(
                     "{{ head -c 70000 /dev/zero | tr '\\0' x; printf '{tail}'; echo more; echo after; }}{stream}; exit 1"
                 );
-                let (stderr, log) = git_stream(dir.path(), &body).await;
+                let git = fake_git(dir.path(), &body);
+                let (out, log) = logged_git(&git, dir.path(), vec![]).await;
+                let log = log.lock().unwrap().render().unwrap_or_default();
+                let stderr = out.stderr;
                 assert!(!log.contains(secret), "{stream}: {log}");
                 if stream.is_empty() {
                     // stdout never reaches the log
@@ -2536,11 +2544,8 @@ mod review_round_8 {
                 run_on_worktree_create: true,
                 run_async: Some(false),
             };
-            let log = Arc::new(Mutex::new(PreparationLog::new()));
-            let sink = {
-                let log = log.clone();
-                Arc::new(move |l: &str| log.lock().unwrap().append(l))
-            };
+            let (log, sink) = collect();
+            let sink = Arc::new(sink);
             run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
                 .await
                 .unwrap();
@@ -2559,17 +2564,8 @@ mod review_round_9 {
     //! values kept missing cases, so a log now hides everything after a line naming an
     //! authorization or a cookie, and a stream everything after a line cut for length.
     use super::*;
-    use crate::worktree::git::{GitOptions, LineSplitter, stderr_summary};
+    use crate::worktree::git::{LineSplitter, stderr_summary};
     use crate::worktree::redact::{LineState, redact_log_line};
-    use std::os::unix::fs::PermissionsExt;
-
-    fn through_log(lines: &[&str]) -> String {
-        let mut log = PreparationLog::new();
-        for l in lines {
-            log.append(l);
-        }
-        log.render().unwrap()
-    }
 
     async fn setup_log(dir: &Path, command: String) -> String {
         let script = ProjectScriptSpec {
@@ -2579,11 +2575,8 @@ mod review_round_9 {
             run_on_worktree_create: true,
             run_async: Some(false),
         };
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            Arc::new(move |l: &str| log.lock().unwrap().append(l))
-        };
+        let (log, sink) = collect();
+        let sink = Arc::new(sink);
         let done = run_setup_script(Path::new("/bin/sh"), &script, dir, dir, sink)
             .await
             .unwrap();
@@ -2592,27 +2585,7 @@ mod review_round_9 {
     }
 
     async fn git_log(dir: &Path, body: &str) -> (String, String) {
-        let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            move |l: &str| log.lock().unwrap().append(l)
-        };
-        let out = Git::new(p)
-            .run(
-                "t",
-                dir,
-                &["x"],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    on_line: Some(&sink),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
+        let (out, log) = logged_git(&fake_git(dir, body), dir, vec![]).await;
         let text = log.lock().unwrap().render().unwrap();
         (out.stderr, text)
     }
@@ -2727,48 +2700,13 @@ mod review_round_9 {
 mod review_round_10 {
     //! The findings of review round 10 on c12689b42c.
     use super::*;
-    use crate::worktree::git::{GitOptions, stderr_summary};
-    use std::os::unix::fs::PermissionsExt;
-
-    fn through_log(lines: &[&str]) -> String {
-        let mut log = PreparationLog::new();
-        for l in lines {
-            log.append(l);
-        }
-        log.render().unwrap()
-    }
+    use crate::worktree::git::stderr_summary;
 
     /// A fake git printing `body` to stderr and failing: the log, the kept stderr of a run that
     /// accepts the failure, and the error detail of one that does not.
     async fn git_outputs(dir: &Path, body: &str) -> [String; 3] {
-        let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\nprintf '{body}' >&2; exit 1\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let git = Git::new(p);
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            move |l: &str| log.lock().unwrap().append(l)
-        };
-        let out = git
-            .run(
-                "t",
-                dir,
-                &["x"],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    on_line: Some(&sink),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        let err = git
-            .run("t", dir, &["x"], GitOptions::default())
-            .await
-            .unwrap_err();
-        let text = log.lock().unwrap().render().unwrap_or_default();
-        [text, out.stderr, err.detail]
+        let git = fake_git(dir, &format!("printf '{body}' >&2; exit 1"));
+        failure_outputs(&git, dir, vec![]).await
     }
 
     #[tokio::test]
@@ -2809,11 +2747,8 @@ mod review_round_10 {
             run_on_worktree_create: true,
             run_async: Some(false),
         };
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            Arc::new(move |l: &str| log.lock().unwrap().append(l))
-        };
+        let (log, sink) = collect();
+        let sink = Arc::new(sink);
         run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
             .await
             .unwrap();
@@ -2885,14 +2820,6 @@ mod review_round_11 {
     use super::*;
     use crate::worktree::git::GitOptions;
     use std::os::unix::fs::PermissionsExt;
-
-    fn through_log(lines: &[&str]) -> String {
-        let mut log = PreparationLog::new();
-        for l in lines {
-            log.append(l);
-        }
-        log.render().unwrap()
-    }
 
     #[test]
     fn finding_1_a_sign_in_failure_keeps_only_the_url_origin() {
@@ -3023,38 +2950,10 @@ mod review_round_11 {
 mod review_round_12 {
     //! The findings of review round 12 on 501718ca23.
     use super::*;
-    use crate::worktree::git::GitOptions;
-    use std::os::unix::fs::PermissionsExt;
 
     async fn git_outputs(dir: &Path, script: &str) -> [String; 3] {
-        let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{script}\nexit 1\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let git = Git::new(p);
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            move |l: &str| log.lock().unwrap().append(l)
-        };
-        let out = git
-            .run(
-                "t",
-                dir,
-                &["x"],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    on_line: Some(&sink),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        let err = git
-            .run("t", dir, &["x"], GitOptions::default())
-            .await
-            .unwrap_err();
-        let text = log.lock().unwrap().render().unwrap_or_default();
-        [text, out.stderr, err.detail]
+        let git = fake_git(dir, &format!("{script}\nexit 1"));
+        failure_outputs(&git, dir, vec![]).await
     }
 
     #[tokio::test]
@@ -3070,9 +2969,7 @@ mod review_round_12 {
                 "fatal: could not read Username for 'https://example.invalid': terminal prompts disabled",
             ),
         ] {
-            let mut log = PreparationLog::new();
-            log.append(line);
-            assert_eq!(log.render().unwrap(), kept);
+            assert_eq!(logged_line(line), kept);
             for got in git_outputs(dir.path(), &format!("echo \"{line}\" >&2")).await {
                 assert!(!got.contains("zq7opaque"), "{got}");
             }
@@ -3106,11 +3003,8 @@ mod review_round_12 {
                     run_on_worktree_create: true,
                     run_async: Some(false),
                 };
-                let log = Arc::new(Mutex::new(PreparationLog::new()));
-                let sink = {
-                    let log = log.clone();
-                    Arc::new(move |l: &str| log.lock().unwrap().append(l))
-                };
+                let (log, sink) = collect();
+                let sink = Arc::new(sink);
                 let done =
                     run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
                         .await
@@ -3129,12 +3023,6 @@ mod review_round_13 {
     use super::*;
     use crate::worktree::git::GitOptions;
     use std::os::unix::fs::PermissionsExt;
-
-    fn through_log(line: &str) -> String {
-        let mut log = PreparationLog::new();
-        log.append(line);
-        log.render().unwrap()
-    }
 
     #[test]
     fn finding_1_the_origin_ends_at_the_authority() {
@@ -3155,7 +3043,7 @@ mod review_round_13 {
             ("https://exa mple.invalid/", "<url>"),
         ] {
             assert_eq!(
-                through_log(&format!("fatal: Authentication failed for '{url}'")),
+                logged_line(&format!("fatal: Authentication failed for '{url}'")),
                 format!("fatal: Authentication failed for '{origin}'")
             );
         }
@@ -3173,24 +3061,7 @@ mod review_round_13 {
         .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let git = Git::new(p);
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            move |l: &str| log.lock().unwrap().append(l)
-        };
-        let out = git
-            .run(
-                "t",
-                dir.path(),
-                &["x"],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    on_line: Some(&sink),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
+        let (out, log) = logged_git(&git, dir.path(), vec![]).await;
         assert_eq!(
             out.stdout.trim(),
             "zq7opaque",
@@ -3224,11 +3095,8 @@ mod review_round_13 {
             run_on_worktree_create: true,
             run_async: Some(false),
         };
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            Arc::new(move |l: &str| log.lock().unwrap().append(l))
-        };
+        let (log, sink) = collect();
+        let sink = Arc::new(sink);
         let done = run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
             .await
             .unwrap();
@@ -3248,7 +3116,7 @@ mod review_round_13 {
     #[test]
     fn p2_only_known_reasons_are_kept() {
         assert_eq!(
-            through_log(
+            logged_line(
                 "fatal: could not read Password for 'https://example.invalid': opaque reason words"
             ),
             "***"
@@ -3262,38 +3130,14 @@ mod review_round_14 {
     use crate::worktree::git::GitOptions;
     use std::os::unix::fs::PermissionsExt;
 
-    fn fake(dir: &Path, body: &str) -> Git {
-        let p = dir.join("git");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Git::new(p)
-    }
-
     #[tokio::test]
     async fn finding_1_every_url_is_cut_to_its_origin() {
         let dir = tempfile::tempdir().unwrap();
-        let git = fake(
+        let git = fake_git(
             dir.path(),
             "echo \"fatal: unable to access 'http://127.0.0.1:1/repo?sig=zq7opaque/'\" >&2; exit 128",
         );
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            move |l: &str| log.lock().unwrap().append(l)
-        };
-        let out = git
-            .run(
-                "t",
-                dir.path(),
-                &["x"],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    on_line: Some(&sink),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
+        let (out, log) = logged_git(&git, dir.path(), vec![]).await;
         let err = git
             .run("t", dir.path(), &["x"], GitOptions::default())
             .await
@@ -3316,11 +3160,7 @@ mod review_round_14 {
         let hook = root.join(".git/hooks/post-checkout");
         std::fs::write(&hook, "#!/bin/sh\necho 'password:'\necho zq7opaque\n").unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            move |l: &str| log.lock().unwrap().append(l)
-        };
+        let (log, sink) = collect();
         let out = Git::default()
             .run(
                 "t",
@@ -3346,7 +3186,7 @@ mod review_round_14 {
     async fn finding_3_stdout_not_read_to_its_end_is_incomplete() {
         let dir = tempfile::tempdir().unwrap();
         // git exits; something it started holds stdout open past the drain window
-        let git = fake(dir.path(), "( sleep 4; echo late ) & echo partial; exit 0");
+        let git = fake_git(dir.path(), "( sleep 4; echo late ) & echo partial; exit 0");
         let err = git.stdout("t", dir.path(), &["x"]).await.unwrap_err();
         assert_eq!(err.reason, GitFailureReason::OutputIncomplete, "{err:?}");
     }
@@ -3355,7 +3195,7 @@ mod review_round_14 {
     async fn finding_4_a_child_git_left_running_never_gets_sigpipe() {
         let dir = tempfile::tempdir().unwrap();
         let alive = dir.path().join("alive");
-        let git = fake(
+        let git = fake_git(
             dir.path(),
             &format!(
                 "( sleep 3; echo late; echo late >&2; sleep 1; touch '{}' ) & exit 0",
@@ -3387,44 +3227,8 @@ mod review_round_15 {
     use std::task::{Context, Poll};
 
     async fn outputs(dir: &Path, line: &str) -> [String; 3] {
-        let p = dir.join("git");
-        std::fs::write(&p, "#!/bin/sh\nprintf '%s\\n' \"$LINE\" >&2\nexit 128\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let git = Git::new(p);
-        let env = vec![("LINE".to_string(), line.to_string())];
-        let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            move |l: &str| log.lock().unwrap().append(l)
-        };
-        let out = git
-            .run(
-                "t",
-                dir,
-                &["x"],
-                GitOptions {
-                    env: env.clone(),
-                    allow_non_zero_exit: true,
-                    on_line: Some(&sink),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        let err = git
-            .run(
-                "t",
-                dir,
-                &["x"],
-                GitOptions {
-                    env,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap_err();
-        let text = log.lock().unwrap().render().unwrap_or_default();
-        [text, out.stderr, err.detail]
+        let git = fake_git(dir, "printf '%s\\n' \"$LINE\" >&2\nexit 128");
+        failure_outputs(&git, dir, vec![("LINE".to_string(), line.to_string())]).await
     }
 
     #[tokio::test]
@@ -3502,9 +3306,7 @@ mod review_round_15 {
             "fatal: could not read Username for 'https://example.invalid/zq7opaque': something odd",
             "fatal: could not read Password for 'https://example.invalid': zq7opaque",
         ] {
-            let mut log = PreparationLog::new();
-            log.append(line);
-            assert_eq!(log.render().unwrap(), "***", "{line}");
+            assert_eq!(logged_line(line), "***", "{line}");
         }
     }
 
@@ -3538,12 +3340,6 @@ mod review_round_16 {
     //! The findings of review round 16 on 852f5f2698.
     use super::*;
 
-    fn through_log(line: &str) -> String {
-        let mut log = PreparationLog::new();
-        log.append(line);
-        log.render().unwrap()
-    }
-
     #[test]
     fn finding_1_quoted_or_spaced_query_values_keep_nothing() {
         for line in [
@@ -3553,7 +3349,7 @@ mod review_round_16 {
             "fatal: unable to access https://example.invalid/repo sig= zq7opaque",
             "fatal: unable to access https://example.invalid/repo#frag zq7opaque",
         ] {
-            let text = through_log(line);
+            let text = logged_line(line);
             assert!(!text.contains("zq7opaque"), "{line}: {text}");
             assert!(
                 !crate::worktree::git::stderr_summary(line)
@@ -3566,11 +3362,11 @@ mod review_round_16 {
     #[test]
     fn a_plain_url_line_keeps_its_words_and_key_names() {
         assert_eq!(
-            through_log("remote ref=main at https://example.invalid/x.git is gone"),
+            logged_line("remote ref=main at https://example.invalid/x.git is gone"),
             "https://example.invalid …"
         );
         assert_eq!(
-            through_log("cloning https://example.invalid into place"),
+            logged_line("cloning https://example.invalid into place"),
             "https://example.invalid …"
         );
     }
@@ -3582,12 +3378,6 @@ mod review_round_17 {
     use crate::worktree::git::stderr_summary;
     use crate::worktree::redact::{LineState, redact_log_line};
 
-    fn through_log(line: &str) -> String {
-        let mut log = PreparationLog::new();
-        log.append(line);
-        log.render().unwrap()
-    }
-
     #[test]
     fn finding_1_and_2_values_before_or_inside_a_url_keep_nothing() {
         for line in [
@@ -3597,7 +3387,7 @@ mod review_round_17 {
             "fatal: unable to access 'https://u: zq7opaque@example.invalid/repo'",
             "zq7opaque ://broken then https://example.invalid/",
         ] {
-            let text = through_log(line);
+            let text = logged_line(line);
             assert!(!text.contains("zq7opaque"), "{line}: {text}");
             assert!(
                 !stderr_summary(line).unwrap().contains("zq7opaque"),
@@ -3611,7 +3401,7 @@ mod review_round_17 {
         let line = "https://x ".repeat(6_000);
         assert!(line.len() < 64 * 1024);
         let started = std::time::Instant::now();
-        let text = through_log(&line);
+        let text = logged_line(&line);
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(text, "https://x https://x https://x https://x …");
     }
@@ -3635,12 +3425,6 @@ mod review_round_18 {
     use crate::worktree::git::stderr_summary;
     use crate::worktree::redact::{LineState, redact_log_line};
 
-    fn through_log(line: &str) -> String {
-        let mut log = PreparationLog::new();
-        log.append(line);
-        log.render().unwrap()
-    }
-
     #[test]
     fn finding_1_a_url_line_keeps_only_fixed_words() {
         for line in [
@@ -3648,20 +3432,20 @@ mod review_round_18 {
             "correcthorse https://example.invalid",
             "fatal: correcthorse https://example.invalid",
         ] {
-            assert!(!through_log(line).contains("correcthorse"), "{line}");
+            assert!(!logged_line(line).contains("correcthorse"), "{line}");
             assert!(
                 !stderr_summary(line).unwrap().contains("correcthorse"),
                 "{line}"
             );
         }
         assert_eq!(
-            through_log(
+            logged_line(
                 "fatal: unable to access 'https://example.invalid/x.git/': Could not resolve host"
             ),
             "fatal: unable to access https://example.invalid …"
         );
         assert_eq!(
-            through_log("fatal: repository 'https://example.invalid/x/' not found"),
+            logged_line("fatal: repository 'https://example.invalid/x/' not found"),
             "fatal: repository https://example.invalid …"
         );
     }
@@ -5322,6 +5106,7 @@ mod removal_tests {
                 &format!("160000,{head},vendor/lib"),
             ],
         );
+        let spawns_before = crate::worktree::git::spawn_log::under_by(&wt).len();
         let reason = kept(
             remove(
                 &f.git,
@@ -5335,6 +5120,11 @@ mod removal_tests {
         assert_eq!(
             reason,
             "it has submodules, which cleanup does not remove yet"
+        );
+        let removal_spawns = &crate::worktree::git::spawn_log::under_by(&wt)[spawns_before..];
+        assert!(
+            !removal_spawns.iter().any(|(_, sub)| sub == "submodule"),
+            "removal must skip `git submodule status --recursive` when no nested .gitmodules exists: {removal_spawns:?}"
         );
         assert!(wt.exists() && listed(&f, &wt));
     }

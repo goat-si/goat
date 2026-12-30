@@ -1,9 +1,5 @@
-//! Structured crash classification for abnormal main, renderer, child, or host exits.
-//!
-//! Order is fixed: an out-of-memory line is also a Node FATAL ERROR, a V8 check failure is also
-//! a V8 fatal block, and a Rust panic can also mention SIGABRT. The first match wins.
-//! A bare kill signal (SIGKILL / SIGTERM / signal 9 / exit 137) is intentionally NOT classified:
-//! GOAT itself sends SIGKILL/SIGTERM when it cancels a command or stops a child.
+//! First match wins. OOM precedes Node fatal errors, V8 checks precede V8 fatal blocks and
+//! panics precede SIGABRT. Bare SIGKILL, SIGTERM and exit 137 can be ordinary cancellations.
 
 use std::collections::BTreeMap;
 
@@ -85,9 +81,8 @@ impl CrashSummary {
     }
 }
 
-/// Authoritative structured exit classification from OS exit code, Unix signal number, and/or
-/// Electron process-gone `reason`. Bare cancellation signals (SIGKILL=9, SIGTERM=15, SIGINT=2,
-/// SIGHUP=1) and Electron `"clean-exit"` / `"killed"` stay `None`.
+/// Electron reasons take precedence over signals and exit codes. `clean-exit`, `killed`
+/// and bare SIGHUP, SIGINT, SIGKILL or SIGTERM yield `None`.
 pub fn classify_exit(
     exit_code: Option<i32>,
     signal: Option<i32>,
@@ -132,8 +127,7 @@ const fn is_fatal_crash_signal(sig: i32) -> bool {
     matches!(sig, 4 | 5 | 6 | 7 | 8 | 10 | 11)
 }
 
-/// Classifies free-form diagnostic text. `None` when it is not one of the known crash patterns.
-/// Anchored to avoid false positives on routine operational logs (e.g. `"low-memory watchdog [warning]"`).
+/// Returns `None` for unrecognized text, including routine low-memory warnings.
 pub fn classify_crash(text: &str) -> Option<CrashClass> {
     let lower = text.to_ascii_lowercase();
     if let Some(structured) = classify_structured_log_line(&lower) {
@@ -174,9 +168,7 @@ pub fn classify_crash(text: &str) -> Option<CrashClass> {
     None
 }
 
-/// Parses structured desktop renderer/child-process-gone log lines (`render process gone: <reason>`,
-/// `crashclass=<class>`) so `clean-exit` and `killed` stay `None` and `oom`/`crashed`/`unresponsive`
-/// map to their authoritative crash class instead of `IpcDisconnect`.
+/// A process-gone reason, even a clean exit, takes precedence over IPC text matches.
 fn classify_structured_log_line(lower: &str) -> Option<Option<CrashClass>> {
     if let Some(idx) = lower.find("crashclass=") {
         let token = lower[idx + "crashclass=".len()..]

@@ -1,6 +1,4 @@
-// What the person asked of a heavy agent in the machine warning (RailHostPressureWarning.tsx): stopping it, or moving it
-// to a healthier machine. Kept outside the popover, since a move takes minutes and the popover closes: the outcome is
-// then a toast. The host owns the move and answers with its phase, so the same request is sent again until it ends.
+// Moves can outlast the popover. Repeat the same request to track the host's phase and report the outcome in a toast.
 import "./i18n/groups/hostPressureAgents.ts";
 import type { HostAgentLoad, HostOffloadRecommendation, ThreadOffloadResult } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";

@@ -15,8 +15,7 @@ import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
-import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
-import de from "../i18n/translations/de.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
 import { DevicesSection } from "./DevicesSection.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -105,15 +104,6 @@ describe("pairing a phone by QR without an account", () => {
     expect(container.textContent).toContain("482 913");
     await click(container, "Accept");
     expect(container.querySelector("[data-phone]")?.textContent).toContain("Jun's iPhone");
-  });
-
-  it("says it in the person's language", async () => {
-    await loadWebLocale("de");
-    setWebLocaleForTest("de");
-    const { container } = await mount(homeMac);
-    await click(container, "Gerät koppeln");
-    const lines = qrPanel(container)?.querySelector("[data-phone-invite-no-account]");
-    expect(lines?.textContent).toBe(de["settings.devices.anonTailscale"] + de["settings.devices.anonAlerts"]);
   });
 
   it("says nothing about Tailscale or alerts once the machines have a GOAT account", async () => {

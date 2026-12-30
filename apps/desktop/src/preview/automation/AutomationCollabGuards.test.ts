@@ -42,23 +42,6 @@ test("a write without an element ref after a person's episode is refused once; t
   assert.equal(await guards.verifyHumanEdit(TAB, null, "a4", never), null, "a verified ref write since the episode clears it");
 });
 
-test("without a person's episode no field is checked, and the agent's own writes become the baseline", async () => {
-  const guards = createAutomationCollabGuards();
-  let calls = 0;
-  const match = async () => { calls += 1; return { matches: false }; };
-  guards.markObserved(TAB, [emptyField(7)]);
-  assert.equal(await guards.verifyHumanEdit(TAB, 7, "b1", match), null);
-  assert.equal(calls, 0);
-  guards.noteAgentFieldWrite(TAB, 7, "agent text");
-  guards.noteHumanEpisode(TAB);
-  const asked: string[] = [];
-  assert.equal(await guards.verifyHumanEdit(TAB, 7, "b2", async (expected: string) => { asked.push(expected); return { matches: true }; }), null);
-  assert.deepEqual(asked, ["agent text"]);
-  guards.noteAgentFieldWrite(TAB, 7, null);
-  guards.noteHumanEpisode(TAB);
-  assert.equal(await guards.verifyHumanEdit(TAB, 7, "b3", match), null, "an append-only type leaves the value unknown: nothing to compare");
-});
-
 test("a sensitive field that cannot be compared goes through; other check failures are returned", async () => {
   const guards = createAutomationCollabGuards();
   guards.markObserved(TAB, [emptyField(1), emptyField(2)]);

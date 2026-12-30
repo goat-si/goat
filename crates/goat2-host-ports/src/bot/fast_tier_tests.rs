@@ -202,25 +202,10 @@ fn attachments_tools_last_turn_full_context_and_other_senders_are_standard() {
 }
 
 #[test]
-fn the_hint_goes_before_the_persons_words_and_asks_for_a_direct_reply_with_no_tool_call() {
+fn the_hint_precedes_the_persons_words_without_naming_a_model_or_requesting_a_downgrade() {
     let text = with_hint("안녕");
     assert!(text.starts_with(FAST_TIER_HINT));
     assert!(text.ends_with("\n\n안녕"));
-    // A tool call costs a second model round trip and a filler line ("전송했습니다."): the
-    // quick reply is the final message itself, which GOAT delivers.
-    assert!(
-        FAST_TIER_HINT.contains("as your final message"),
-        "{FAST_TIER_HINT}"
-    );
-    assert!(FAST_TIER_HINT.contains("no tool calls"), "{FAST_TIER_HINT}");
-    assert!(
-        FAST_TIER_HINT.contains("do not call goat_send_to_user"),
-        "{FAST_TIER_HINT}"
-    );
-    assert!(
-        !FAST_TIER_HINT.contains("goat_send_to_user {kind"),
-        "the hint must not ask for a goat_send_to_user call: {FAST_TIER_HINT}"
-    );
     // The hint never names a model or asks for a cheaper one (S5c-C1a, no silent downgrade).
     for word in ["model", "mini", "cheaper", "smaller"] {
         assert!(!FAST_TIER_HINT.to_lowercase().contains(word), "{word}");

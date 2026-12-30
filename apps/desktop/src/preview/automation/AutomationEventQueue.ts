@@ -1,6 +1,5 @@
 import type { AutomationEvent } from "./AutomationPort.ts";
 
-/** Subscriber queue bounds: a requested size outside 1..MAX_QUEUED uses DEFAULT_QUEUED (review P2 on c29c7e5). */
 const DEFAULT_QUEUED = 256;
 const MAX_QUEUED = 4096;
 
@@ -14,7 +13,6 @@ export function createBoundedQueue(requested: number, deliver: (event: Automatio
     push(event: AutomationEvent): void {
       if (ended) return;
       if (queue.length >= maxQueued) {
-        // Everything not delivered: the queued events and this one.
         dropped += queue.length + 1;
         ended = true;
         queue.length = 0;

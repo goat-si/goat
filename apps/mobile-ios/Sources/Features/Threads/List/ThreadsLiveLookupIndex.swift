@@ -6,6 +6,9 @@ extension ThreadsViewModel {
     /// precomputing `parentByChildID`, `byScopedKey`, `nonRootActiveChildIndices`, and
     /// `botSessionThreadIDs` so `listedThreads` never rebuilds secondary 9,630-entry hash maps.
     struct LiveThreadsLookupIndex: Sendable {
+        /// Quiet children of one coordinator that the list takes in. The counts cover the others.
+        static let quietChildCap = 8
+
         let sourceThreads: [ThreadSummary]
         let indexByID: [String: Int]
         let byScopedKey: [String: Int]
@@ -16,10 +19,6 @@ extension ThreadsViewModel {
         let liveCandidateIDs: Set<String>
         let parentByChildID: [String: String]
         let childrenByParentID: [String: [Int]]
-        /// Local `parent.threadId` subagents that were idle on `ThreadSummary` at index-build time;
-        /// checked against `lifecycle` in `lazyFoldableDescendants` so lifecycle-only active subagents
-        /// materialize without rebuilding the index on lifecycle refreshes (C-Gate R1 P1-4).
-        let idleLocalSubagentParentByID: [String: String]
 
         init(threads: [ThreadSummary]) {
             self.sourceThreads = threads
@@ -31,11 +30,8 @@ extension ThreadsViewModel {
             var nonRootChildren: [Int] = []
             var unreadNonRoots: [Int] = []
             var botIDs = Set<String>()
-            var liveCandidates: [ThreadSummary] = []
-            liveCandidates.reserveCapacity(threads.count)
             var candidateIDs = Set<String>()
             candidateIDs.reserveCapacity(threads.count)
-            var idleLocalSubs: [ThreadSummary] = []
 
             for (offset, thread) in threads.enumerated() {
                 if idxMap[thread.id] == nil {
@@ -62,19 +58,8 @@ extension ThreadsViewModel {
                     if !thread.isTopLevelRoot && thread.unreadCount > 0 {
                         unreadNonRoots.append(offset)
                     }
-                    // Exclude idle/finished hidden lineage subagents (`isHiddenLineageChild`) from foldable
-                    // `liveCandidates` / `childrenByParentID` so they never fabricate phantom launch groups,
-                    // while keeping ACTIVE local `parent.threadId` subagents so running grandchildren under
-                    // `v 1 thread · 1 running` materialize cleanly at depth 2+.
-                    if thread.sideChatOfThreadID == nil {
-                        if !thread.isHiddenLineageChild || ThreadListPartition.isActiveLocalSubagent(thread) {
-                            liveCandidates.append(thread)
-                            candidateIDs.insert(thread.id)
-                        } else if let directParent = thread.parentThreadID,
-                                  !directParent.isEmpty,
-                                  thread.lineageRelationship?.lowercased() == "subagent" {
-                            idleLocalSubs.append(thread)
-                        }
+                    if thread.sideChatOfThreadID == nil && !thread.isHiddenLineageChild {
+                        candidateIDs.insert(thread.id)
                     }
                 }
             }
@@ -86,36 +71,15 @@ extension ThreadsViewModel {
             self.botSessionThreadIDs = botIDs
             self.liveCandidateIDs = candidateIDs
 
-            let hiddenSubagentOwners = ThreadListPartition.hiddenSubagentOwnerMap(
-                from: threads,
-                visibleIDs: candidateIDs
-            )
-            // Single-pass parent -> foldable children + child -> parent adjacency using ThreadLookupIndex.
-            let lookup = ThreadListPartition.ThreadLookupIndex(
-                liveCandidates,
-                hiddenSubagentOwners: hiddenSubagentOwners
-            )
             var childrenMap: [String: [Int]] = [:]
             var parentMap: [String: String] = [:]
-            for thread in liveCandidates {
-                if let parentID = lookup.resolveCandidateParentID(for: thread),
-                   let childOffset = idxMap[thread.id] {
-                    parentMap[thread.id] = parentID
-                    childrenMap[parentID, default: []].append(childOffset)
-                }
-            }
-            var idleSubParentMap: [String: String] = [:]
-            if !idleLocalSubs.isEmpty {
-                idleSubParentMap.reserveCapacity(idleLocalSubs.count)
-                for sub in idleLocalSubs {
-                    if let parentID = lookup.resolveCandidateParentID(for: sub) {
-                        idleSubParentMap[sub.id] = parentID
-                    }
-                }
+            for link in ThreadListPartition.parentLinks(threads) {
+                guard let childOffset = idxMap[link.childID] else { continue }
+                parentMap[link.childID] = link.parentID
+                childrenMap[link.parentID, default: []].append(childOffset)
             }
             self.parentByChildID = parentMap
             self.childrenByParentID = childrenMap
-            self.idleLocalSubagentParentByID = idleSubParentMap
         }
 
         func thread(for id: String) -> ThreadSummary? {
@@ -175,7 +139,7 @@ extension ThreadsViewModel {
 
         /// Lazily materializes foldable descendants for `roots` while computing exact per-launcher
         /// `ThreadLauncherCountRollup` totals (PR #6838 + PR #6404 OPT-19):
-        /// quiet finished children stop at `collapsedQuietPreviewCap`, while all urgent, unseen and selected-path children stay, so
+        /// quiet finished children stop at `quietChildCap`, while all urgent, unseen and selected-path children stay, so
         /// Priority lift and unread clear stay exact. The sheet of a group lists the others.
         func lazyFoldableDescendants(
             of roots: [ThreadSummary],
@@ -185,35 +149,14 @@ extension ThreadsViewModel {
         ) -> (descendants: [ThreadSummary], rollups: [String: ThreadLauncherCountRollup]) {
             guard !roots.isEmpty else { return ([], [:]) }
 
-            // Dynamically admit local `parent.threadId` subagents that are active strictly via
-            // `lifecycle` (`isWorking` / `needsInput` / `hasChildAttention` / `isWaiting`) without
-            // rebuilding the cached index (C-Gate R1 P1-4).
-            var dynamicChildrenByParent: [String: [Int]] = [:]
-            var dynamicParentByChild: [String: String] = [:]
-            if !idleLocalSubagentParentByID.isEmpty && !lifecycle.lifecycles.isEmpty {
-                for (subID, _) in lifecycle.lifecycles {
-                    guard let parentID = idleLocalSubagentParentByID[subID],
-                          let offset = indexByID[subID],
-                          !hiddenThreadIDs.contains(subID),
-                          ThreadListPartition.isActiveLocalSubagent(sourceThreads[offset], lifecycle: lifecycle) else {
-                        continue
-                    }
-                    dynamicParentByChild[subID] = parentID
-                    dynamicChildrenByParent[parentID, default: []].append(offset)
-                }
-            }
-            guard !childrenByParentID.isEmpty || !dynamicChildrenByParent.isEmpty else { return ([], [:]) }
-
-            func parentOf(_ childID: String) -> String? {
-                parentByChildID[childID] ?? dynamicParentByChild[childID]
-            }
+            guard !childrenByParentID.isEmpty else { return ([], [:]) }
 
             var selectedPathIDs = Set<String>()
             if let selectedThreadID {
                 selectedPathIDs.insert(selectedThreadID)
-                var cursorID = parentOf(selectedThreadID)
+                var cursorID = parentByChildID[selectedThreadID]
                 while let parentID = cursorID, selectedPathIDs.insert(parentID).inserted {
-                    cursorID = parentOf(parentID)
+                    cursorID = parentByChildID[parentID]
                 }
             }
 
@@ -234,7 +177,7 @@ extension ThreadsViewModel {
                 return 3
             }
 
-            /// Matches `foldChildren` lift rules (RN `launchFold.ts:226`): remote `delegate_task`
+            /// As the shared core lifts (RN `launchFold.ts:226`): remote `delegate_task`
             /// grandchildren only lift attention (rank 0) into ancestor rollups, and local subagents
             /// never lift unseen (rank 2). Both still keep their ancestor path alive past caps.
             func propagatedLiftRank(of child: ThreadSummary, rawRank: Int) -> Int {
@@ -255,20 +198,20 @@ extension ThreadsViewModel {
                 return rawRank
             }
 
-            // Propagate urgency upward along `parentOf` in O((active + unread) * depth) so an idle
+            // Propagate urgency upward along `parentByChildID` in O((active + unread) * depth) so an idle
             // depth-1 child hosting a running/attention/unread depth-2+ grandchild survives caps
             // while respecting RN attention-only lift for remote `delegate_task` children (P2-1).
             var propagatedRollupRankByID: [String: Int] = [:]
             var keepAliveAncestors = Set<String>()
             func propagateUpward(from startOffset: Int) {
                 let child = sourceThreads[startOffset]
-                guard !hiddenThreadIDs.contains(child.id), parentOf(child.id) != nil else { return }
+                guard !hiddenThreadIDs.contains(child.id), parentByChildID[child.id] != nil else { return }
                 let rawRank = ownUrgencyRank(child)
                 guard rawRank < 3 else { return }
                 var visited = Set<String>([child.id])
                 var currentChild = child
                 var currentLift = propagatedLiftRank(of: child, rawRank: rawRank)
-                var ancestor = parentOf(child.id)
+                var ancestor = parentByChildID[child.id]
                 while let parentID = ancestor, visited.insert(parentID).inserted {
                     keepAliveAncestors.insert(parentID)
                     if currentLift < 3 {
@@ -280,7 +223,7 @@ extension ThreadsViewModel {
                     guard let parentOffset = indexByID[parentID] else { break }
                     currentChild = sourceThreads[parentOffset]
                     currentLift = propagatedLiftRank(of: currentChild, rawRank: currentLift)
-                    ancestor = parentOf(parentID)
+                    ancestor = parentByChildID[parentID]
                 }
             }
             for offset in nonRootActiveChildIndices { propagateUpward(from: offset) }
@@ -314,10 +257,7 @@ extension ThreadsViewModel {
             while cursor < queue.count {
                 let parentID = queue[cursor]
                 cursor += 1
-                let staticOffsets = childrenByParentID[parentID] ?? []
-                let extraOffsets = dynamicChildrenByParent[parentID] ?? []
-                guard !staticOffsets.isEmpty || !extraOffsets.isEmpty else { continue }
-                let rawChildOffsets = extraOffsets.isEmpty ? staticOffsets : (staticOffsets + extraOffsets)
+                guard let rawChildOffsets = childrenByParentID[parentID] else { continue }
                 let childOffsets: [Int] = hiddenThreadIDs.isEmpty
                     ? rawChildOffsets
                     : rawChildOffsets.filter { !hiddenThreadIDs.contains(sourceThreads[$0].id) }
@@ -330,8 +270,7 @@ extension ThreadsViewModel {
                     if rank == 0 { attention += 1 }
                     else if rank == 1 { running += 1 }
                 }
-                // `childrenByParentID` is built from `resolveCandidateParentID`, which already excludes
-                // pinned and detached rows -> set `includesPinnedOrDetached: false` (C-Gate R1 P1-1).
+                // A pinned or detached thread has no parent link, so it is not in these counts.
                 rollups[parentID] = ThreadLauncherCountRollup(
                     totalCards: childOffsets.count,
                     runningCards: running,
@@ -339,7 +278,7 @@ extension ThreadsViewModel {
                     includesPinnedOrDetached: false
                 )
 
-                let cap = ThreadLaunchPageResolver.collapsedQuietPreviewCap
+                let cap = Self.quietChildCap
                 let parentSettled = lifecycle.lifecycle(for: parentID).settled
 
                 let chosenOffsets: [Int]

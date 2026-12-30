@@ -4,7 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.rpc.FleetPeerMachineRecord
 import si.goat.mobile.core.rpc.LiveGoatCoreClientHostConnector
+import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.git.LiveGitHostCalls
 import si.goat.mobile.features.settings.machines.DirectDiagnosisInput
@@ -44,13 +46,14 @@ import java.util.Locale
 
 internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: String): M4CResult<EnvironmentDetailData?> {
     val ws = runtime.workspaceFlow.value
-    val host = ws.hosts.firstOrNull { it.id == environmentId } ?: return M4CResult.Success(null)
+    val effectiveHosts = effectiveWorkspaceHosts(ws)
+    val host = effectiveHosts.firstOrNull { it.id == environmentId } ?: return M4CResult.Success(null)
     val connected = host.isOnline || runtime.isConnected(host.id)
     val hostSettings = runtime.frames.hostSettingsFor(environmentId)
     val hostStatus = runtime.frames.fleetState.hostStatus(environmentId)
     val meta = cachedServerMetaByEnv[environmentId]
     val providers = environmentProviders(environmentId)
-    val currentHub = ws.hosts.firstOrNull { it.isActive }?.let { hub ->
+    val currentHub = effectiveHosts.firstOrNull { it.isActive }?.let { hub ->
         val hubEnabled = pairedHostLookup(hub.id)?.isEnabled ?: machineEnabledOverrides[hub.id] ?: true
         EnvironmentDetailSummary(hub.id, hub.name, hub.isOnline || runtime.isConnected(hub.id), hubEnabled)
     }
@@ -93,7 +96,7 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
             environmentId = host.id, label = persisted?.label?.takeIf { it.isNotBlank() } ?: host.name, displayUrl = displayUrl,
             connected = connected, enabled = persisted?.isEnabled ?: machineEnabledOverrides[host.id] ?: true,
             machineKind = meta?.platform,
-            localEnvironmentCount = ws.hosts.size, currentHub = currentHub,
+            localEnvironmentCount = effectiveHosts.size, currentHub = currentHub,
             // phone_policy.rs:34 allows local fleet_update_check (`orchestration:read`), while
             // worktree_cleanup, update_provider, and fleet_update_apply remain strictly LocalUiOnly.
             canMaintain = connected, canManageProviders = false, canUpdateSettings = false,
@@ -105,6 +108,39 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
             updateReport = lastUpdateReportByEnv[environmentId],
         ),
     )
+}
+
+/** Fleet peers reachable only through [hubEnvironmentId] (excluding peers also paired directly or via another hub). */
+internal fun LiveSettingsSuiteService.dependentFleetLabelsForHub(hubEnvironmentId: String): List<String> =
+    computeDependentFleetLabelsForHub(
+        hubEnvironmentId = hubEnvironmentId,
+        allPairedHosts = runtime.allHostsProvider(),
+        allFleetMachines = runtime.frames.fleetState.allMachines(),
+    )
+
+internal fun computeDependentFleetLabelsForHub(
+    hubEnvironmentId: String,
+    allPairedHosts: List<PersistedPairedHost>,
+    allFleetMachines: List<FleetPeerMachineRecord>,
+): List<String> {
+    val otherPairedIds = allPairedHosts
+        .filter { it.environmentId != hubEnvironmentId }
+        .flatMapTo(HashSet()) { host -> listOfNotNull(host.environmentId, host.nodeId.takeIf { it.isNotBlank() }) }
+    val allFleet = allFleetMachines.filterNot { it.isLocalHub }
+    val reachableElsewhere = allFleet
+        .filter { it.hubEnvironmentId != hubEnvironmentId }
+        .flatMapTo(HashSet()) { rec -> listOfNotNull(rec.nodeId, rec.penNodeId.takeIf { it.isNotBlank() }) }
+    val seen = LinkedHashSet<String>()
+    val labels = mutableListOf<String>()
+    for (peer in allFleet) {
+        if (peer.hubEnvironmentId != hubEnvironmentId) continue
+        val peerIds = listOfNotNull(peer.nodeId, peer.penNodeId.takeIf { it.isNotBlank() })
+        if (peerIds.any { it in otherPairedIds || it in reachableElsewhere }) continue
+        if (seen.add(peer.nodeId)) {
+            labels.add(peer.name.trim().ifBlank { peer.nodeId })
+        }
+    }
+    return labels
 }
 
 /** Real install and sign-in state from the computer's provider list. */

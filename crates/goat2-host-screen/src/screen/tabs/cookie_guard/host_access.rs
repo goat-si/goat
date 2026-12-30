@@ -3,7 +3,7 @@
 //! navigator or performance object. They judge code only: text that mentions `fetch` stays readable.
 
 use super::aliases::{
-    SensitiveAliases, Toks, find_matching_brace_end, find_matching_bracket_end,
+    GLOBAL_HOSTS, SensitiveAliases, Toks, find_matching_brace_end, find_matching_bracket_end,
     find_matching_paren_end, is_dot, match_method_after, match_simple_member_name, skip_opt_dot,
     split_top_level_args, walk_host_chain,
 };
@@ -78,7 +78,7 @@ fn binds_or_carries(tokens: &Toks, pos: usize) -> bool {
 }
 
 /// Whether the token before `pos` puts it at the start of an object key.
-fn at_key(tokens: &Toks, pos: usize) -> bool {
+pub(super) fn at_key(tokens: &Toks, pos: usize) -> bool {
     pos > 0 && matches!(tokens.get(pos - 1), Some(EvalTok::LBrace | EvalTok::Comma))
 }
 
@@ -343,7 +343,7 @@ fn collect_locals(tokens: &Toks) -> Vec<Local<'_>> {
 /// Where the code uses a host object as a value of its own, as prefix counts over the tokens. A member read
 /// from one (`window.__STATE__`, `document.querySelectorAll('a')`) is not such a use, and neither is `typeof`, a
 /// comparison, or an everyday name the code declares itself from something else.
-struct HostValues {
+pub(super) struct HostValues {
     prefix: Vec<u32>,
 }
 
@@ -352,7 +352,7 @@ impl HostValues {
     /// (`const w = window ?? self`), which the alias analysis reads only when it is the whole expression.
     const NAME_ROUNDS: usize = 8;
 
-    fn find(tokens: &Toks, aliases: &SensitiveAliases) -> Self {
+    pub(super) fn find(tokens: &Toks, aliases: &SensitiveAliases) -> Self {
         let base: Vec<bool> = (0..tokens.len())
             .map(|i| is_host_value(tokens, i, aliases))
             .collect();
@@ -470,7 +470,7 @@ impl HostValues {
         Self { prefix }
     }
 
-    fn within(&self, start: usize, end: usize) -> bool {
+    pub(super) fn within(&self, start: usize, end: usize) -> bool {
         let end = end.min(self.prefix.len() - 1);
         start < end && self.prefix[end] > self.prefix[start]
     }
@@ -518,7 +518,7 @@ fn in_for_head(tokens: &Toks, at: usize) -> bool {
 
 /// Whether the value in `[start, end)` is used itself: not a member name, key or arrow parameter, not under
 /// `typeof`, not compared, and not read from or called.
-fn stands_alone(tokens: &Toks, start: usize, end: usize) -> bool {
+pub(super) fn stands_alone(tokens: &Toks, start: usize, end: usize) -> bool {
     let before = start.checked_sub(1);
     let next = tokens.get(end);
     !(before.is_some_and(|p| is_dot(tokens.get(p)) && !is_spread_end(tokens, p))
@@ -538,18 +538,75 @@ fn is_spread_end(tokens: &Toks, pos: usize) -> bool {
     pos >= 2 && (pos - 2..=pos).all(|p| tokens.get(p) == Some(&EvalTok::Dot))
 }
 
+/// The member named at `i` (`.name` or `['name']`): its name, the position after it and the last token of what it is read
+/// from. A number indexes the frames of a window, which are windows.
+fn member_at(tokens: &Toks, i: usize) -> Option<(&str, usize, usize)> {
+    let before = i.checked_sub(1)?;
+    match &tokens[i] {
+        EvalTok::Ident(name)
+            if is_dot(tokens.get(before)) && !is_spread_end(tokens, before) && before > 0 =>
+        {
+            Some((name, i + 1, before - 1))
+        }
+        tok @ (EvalTok::Str(_) | EvalTok::Num)
+            if tokens[before] == EvalTok::LBracket
+                && tokens.get(i + 1) == Some(&EvalTok::RBracket) =>
+        {
+            let name = match tok {
+                EvalTok::Str(name) => name.as_str(),
+                _ => "frames",
+            };
+            let optional = before > 0 && tokens[before - 1] == EvalTok::OptDot;
+            let access = before - usize::from(optional);
+            (access > 0 && reads_member(tokens, access)).then(|| (name, i + 2, access - 1))
+        }
+        _ => None,
+    }
+}
+
+/// What a window's own members hold.
+pub(super) const WINDOW_KEYS: &[&str] = &["document", "navigator", "performance"];
+
+/// Whether the member at `i` is a host object whatever it is read from: `f.contentWindow`,
+/// `f.contentWindow.self.document`.
+fn is_host_member(tokens: &Toks, i: usize, aliases: &SensitiveAliases) -> bool {
+    const MAX_WINDOW_HOPS: usize = 32;
+    let mut at = i;
+    for _ in 0..MAX_WINDOW_HOPS {
+        let Some((name, _, base)) = member_at(tokens, at) else {
+            return false;
+        };
+        let holds_host = if at == i {
+            aliases.is_host_prop(name)
+        } else {
+            aliases.global_props.contains(name)
+        };
+        if holds_host {
+            return true;
+        }
+        let window_member = at == i && WINDOW_KEYS.contains(&name);
+        if !window_member && !GLOBAL_HOSTS.contains(&name) {
+            return false;
+        }
+        at = if tokens[base] == EvalTok::RBracket {
+            base.saturating_sub(1)
+        } else {
+            base
+        };
+    }
+    true
+}
+
 /// Whether the expression that starts at `i`, or the member named there, is a host object used itself.
 fn is_host_value(tokens: &Toks, i: usize, aliases: &SensitiveAliases) -> bool {
-    let member = i > 0 && is_dot(tokens.get(i - 1)) && !is_spread_end(tokens, i - 1);
-    if member {
-        // `frame.contentWindow`, whatever `frame` is.
-        let next = tokens.get(i + 1);
-        return ident_at(tokens, i).is_some_and(|name| aliases.is_host_prop(name))
-            && !is_dot(next)
+    if let Some((_, after, _)) = member_at(tokens, i) {
+        let next = tokens.get(after);
+        return !is_dot(next)
             && !matches!(
                 next,
                 Some(EvalTok::LParen | EvalTok::LBracket | EvalTok::Eq)
-            );
+            )
+            && is_host_member(tokens, i, aliases);
     }
     // A group or array that holds a host object holds the name of one too.
     if ident_at(tokens, i).is_none() {
@@ -561,7 +618,7 @@ fn is_host_value(tokens: &Toks, i: usize, aliases: &SensitiveAliases) -> bool {
 
 /// The end of the expression at `start` with all its operators (`a ?? b`, `c ? a : b`): the first `,`, `;`, `=`,
 /// `=>` or closer, or the first value that follows another one, which starts the next statement.
-fn operand_end(tokens: &Toks, start: usize) -> usize {
+pub(super) fn operand_end(tokens: &Toks, start: usize) -> usize {
     let mut i = start;
     let mut after_value = false;
     while let Some(tok) = tokens.get(i) {
@@ -616,12 +673,7 @@ fn operand_end(tokens: &Toks, start: usize) -> usize {
 /// whose name is computed (`Object[m](window)`), spreads one into an object literal or makes one a prototype.
 /// `names_host` says whether a host object is named anywhere: then such a method used as a value, or
 /// `Object` / `Reflect` under another name or read by a computed key, counts too.
-pub(super) fn reads_host_wholesale(
-    tokens: &Toks,
-    aliases: &SensitiveAliases,
-    names_host: bool,
-) -> bool {
-    let hosts = HostValues::find(tokens, aliases);
+pub(super) fn reads_host_wholesale(tokens: &Toks, hosts: &HostValues, names_host: bool) -> bool {
     // The `__proto__` values already checked end here.
     let mut proto_end = 0;
     // Whether each group open at this point is a brace.

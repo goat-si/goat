@@ -68,11 +68,7 @@ pub enum RolloutStep {
     Dropped(String),
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+use goat2_host_kit::primitives::now_ms;
 
 /// Writes the journal (flushed, atomic).
 pub fn save(path: &Path, rollout: &Rollout) -> Result<(), String> {

@@ -13,6 +13,21 @@
     var r = el.getBoundingClientRect();
     return r.width > 0 || r.height > 0;
   }
+  // The <iframe> around the document an element is in; null in the page itself.
+  function hostFrame(el) {
+    var win = el.ownerDocument && el.ownerDocument !== document ? el.ownerDocument.defaultView : null;
+    return win ? win.frameElement : null;
+  }
+  // An element of a frame shows only while every frame around it does.
+  function shows(el) {
+    for (var at = el; at; at = hostFrame(at)) if (!visible(at)) return false;
+    return true;
+  }
+  // A frame that lost the focus still names its last focused element, so each frame around must have it too.
+  function hasFocus(el) {
+    for (var at = el; at; at = hostFrame(at)) if (at.getRootNode().activeElement !== at) return false;
+    return true;
+  }
   function attr(el, name) { return typeof el.getAttribute === "function" ? el.getAttribute(name) : null; }
   function isEnabled(el) { return !(el.disabled === true || attr(el, "aria-disabled") === "true"); }
   function isChecked(el) { return el.checked === true || attr(el, "aria-checked") === "true"; }
@@ -22,7 +37,7 @@
     if (name === "disabled") return !isEnabled(el);
     if (name === "checked") return isChecked(el);
     if (name === "selected") return isSelected(el);
-    if (name === "focused") return el.ownerDocument && el.ownerDocument.activeElement === el;
+    if (name === "focused") return hasFocus(el);
     if (name === "expanded") return attr(el, "aria-expanded") === "true" || el.open === true;
     if (name === "collapsed") return attr(el, "aria-expanded") === "false";
     if (name === "pressed") return attr(el, "aria-pressed") === "true";
@@ -69,6 +84,31 @@
       for (var c = 0; c < from.length; c += 1) kids.push(from[c]);
       for (var k = kids.length - 1; k >= 0; k -= 1) stack.push(kids[k]);
     }
+  }
+  // What a selector matches: elements of the page, else those in open shadow roots and in frames of the page's own
+  // origin, as query_selector.js finds them. "hidden" asks about all of them together. partial: the page is too large
+  // to look at every element, so what was not found may still be there.
+  function matchesOf(selector, want) {
+    var list = Array.from(document.querySelectorAll(selector));
+    if (list.length > 0 && (want !== "hidden" || list.some(shows))) return { list: list, partial: false };
+    var roots = [{ root: document, frames: 0 }];
+    for (var r = 0, looked = 0; r < roots.length; r += 1) {
+      var all = roots[r].root.querySelectorAll("*");
+      for (var e = 0; e < all.length; e += 1) {
+        looked += 1;
+        if (looked > 200000) return { list: list, partial: true };
+        var doc = null;
+        if (!all[e].shadowRoot && (all[e].tagName === "IFRAME" || all[e].tagName === "FRAME") && roots[r].frames < 5) {
+          try { doc = all[e].contentDocument; } catch (err) { doc = null; }
+          if (doc && !(doc.defaultView && doc.defaultView.origin === window.origin)) doc = null;
+        }
+        var inside = all[e].shadowRoot || doc;
+        if (!inside) continue;
+        list.push.apply(list, inside.querySelectorAll(selector));
+        roots.push({ root: inside, frames: roots[r].frames + (doc ? 1 : 0) });
+      }
+    }
+    return { list: list, partial: false };
   }
   // The document and every open shadow root under it (nested ones too).
   function openRoots() {
@@ -210,10 +250,12 @@
   function check() {
     var matched;
     if (typeof args.selector === "string") {
-      var all;
-      try { all = document.querySelectorAll(args.selector); } catch (e) { return { met: false, final: true, selectorMatched: false, reason: "invalid_selector" }; }
       var want = args.state;
+      var found;
+      try { found = matchesOf(args.selector, want); } catch (e) { return { met: false, final: true, selectorMatched: false, reason: "invalid_selector" }; }
+      var all = found.list;
       matched = all.length > 0;
+      if (found.partial && (want === "hidden" || (want === "detached" && !matched))) return { met: false, selectorMatched: matched, reason: "state_mismatch" };
       if (!matched) {
         if (want !== "hidden" && want !== "detached") return { met: false, selectorMatched: false, reason: "selector_not_found" };
       } else {
@@ -222,7 +264,7 @@
         var anyState = false;
         for (var k = 0; k < all.length && k < 1000; k += 1) {
           var el = all[k];
-          var vis = visible(el);
+          var vis = shows(el);
           if (vis) anyVisible = true;
           if (want === "visible" && !vis) continue;
           if (typeof want === "string" && want !== "visible" && want !== "hidden" && want !== "attached" && !hasState(el, want)) continue;
@@ -302,11 +344,9 @@
     }
     mo = new MutationObserver(schedule);
     mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-    // A document observer does not see inside shadow trees: observe the open roots there now (the poll covers later ones).
-    if (needle !== null) {
-      var shadowRoots = openRoots();
-      for (var o = 1; o < shadowRoots.length; o += 1) mo.observe(shadowRoots[o], { subtree: true, childList: true, attributes: true, characterData: true });
-    }
+    // A document observer does not see inside shadow trees: observe the open roots there now (the poll covers later ones and frames).
+    var shadowRoots = openRoots();
+    for (var o = 1; o < shadowRoots.length; o += 1) mo.observe(shadowRoots[o], { subtree: true, childList: true, attributes: true, characterData: true });
     poll = setInterval(schedule, 100);
     timer = setTimeout(function () { finish(check()); }, Math.min(args.timeoutMs, 120000));
   });

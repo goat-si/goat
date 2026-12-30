@@ -1,15 +1,9 @@
-//! When a thread that runs work on several machines is told that one of them is critically overloaded.
-//! Pure: the host feeds what it sees and delivers what is due (goat2-host-mcp-dispatch `overload_alerts`).
-//!
-//! A machine must stay critical for [HOLD_MS], so a single spike tells nobody. A coordinator hears once per
-//! critical stretch of a machine, and not again about that machine within [QUIET_MS], however often the
-//! level flaps. One that could not be told yet stays due while the stretch lasts.
+//! Alert each coordinator once per critical stretch after [HOLD_MS], respecting [QUIET_MS]
+//! per machine across stretches. Failed deliveries stay due while the stretch lasts.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// How long a machine is critical before anyone is told.
 pub const HOLD_MS: u64 = 10_000;
-/// The least time between two alerts to one coordinator about one machine.
 pub const QUIET_MS: u64 = 15 * 60_000;
 
 /// A thread with active children, and the machines it depends on: its own and theirs.
@@ -28,7 +22,6 @@ pub struct DueAlert {
 
 #[derive(Debug, Default)]
 pub struct OverloadAlerts {
-    /// The machines critical now, with when that began.
     critical_since: BTreeMap<String, u64>,
     /// When each coordinator was last told about a machine, and for which stretch.
     told: BTreeMap<(String, String), Told>,
@@ -54,7 +47,6 @@ impl OverloadAlerts {
         });
     }
 
-    /// Whether any machine has been critical long enough to tell someone.
     pub fn any_held(&self, now: u64) -> bool {
         self.critical_since
             .values()
@@ -75,7 +67,6 @@ impl OverloadAlerts {
                             return None;
                         }
                         let key = (coordinator.thread_id.clone(), machine.clone());
-                        // Within the quiet time, and for the stretch it was told about, it knows.
                         self.told
                             .get(&key)
                             .is_none_or(|told| {

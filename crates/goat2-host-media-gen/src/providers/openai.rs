@@ -1,5 +1,4 @@
-//! Official OpenAI BYOK Images adapter (`/v1/images/generations` & `/v1/images/edits`).
-//! Note: OpenAI Videos API (Sora) is permanently sunset; this adapter is image-only.
+//! OpenAI BYOK image generation and editing.
 
 use std::time::Duration;
 

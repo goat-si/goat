@@ -1,15 +1,10 @@
-//! Judges a shell command before it runs. The result can only be stricter than what the caller started with.
+//! [ShellPolicy::judge] takes the strictest caller or rule decision across all commands found by
+//! `parse`, including substitutions, pipes, groups, `sh -c` and known wrappers. Rules may ask or
+//! deny. An allow rule invalidates the file. Unknown commands, arguments or shell effects and
+//! unreadable scripts get at least [ShellPolicy::unresolved].
 //!
-//! A policy has rules that ask or deny. It has no way to say "allow": a rule file with that word does not load.
-//! [ShellPolicy::judge] parses the command ([parse]) and returns the strictest of the caller's own decision and
-//! every rule that matches any command in it, also in substitutions, pipes, groups, "sh -c" scripts and behind
-//! wrappers such as env or xargs. A script the parser does not read, and a command whose program, arguments or effect
-//! on the shell it cannot know, gets at least [ShellPolicy::unresolved].
-//!
-//! This is no sandbox. It judges the commands a shell starts by name. What a program then does or starts by
-//! itself stays out of sight, unless the program is a wrapper this module knows: python, make, git with an alias,
-//! an editor, a script file, or a copy or link with another name. (A link is followed
-//! where the path is absolute or the folder is known, but a script can change either.) The operating system's sandbox stays the boundary.
+//! Name checks cannot predict arbitrary child processes, aliases or scripts that change paths.
+//! Follow links when absolute or the directory is known. The OS sandbox remains the boundary.
 
 mod eval;
 mod parse;
@@ -247,8 +242,7 @@ impl ShellPolicy {
 }
 
 impl SandboxPolicy {
-    /// This policy with a person's approval for exactly one command. None unless a person approved it, or when
-    /// the policy denies it, which nobody can approve.
+    /// Record approval for exactly one command. Return `None` for missing approval or a denial.
     pub fn with_shell_approval(
         &self,
         invocation: &ShellInvocation<'_>,

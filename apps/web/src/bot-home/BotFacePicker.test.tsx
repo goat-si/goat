@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotFace, MediaCapabilitiesResponse } from "@goat2/contracts-rs";
@@ -41,12 +41,12 @@ vi.mock("./botAvatarApi.ts", () => ({
   BOT_AVATAR_ALLOWED_TYPES: ["image/png", "image/jpeg", "image/webp", "image/gif"],
 }));
 
-import { BotFacePicker } from "./BotFacePicker.tsx";
+import { BotFacePicker, type BotFacePickerProps } from "./BotFacePicker.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-let teardown: Array<() => void> = [];
+const teardown = new Set<() => void>();
 
 beforeEach(() => {
   setWebLocaleForTest("en");
@@ -61,35 +61,64 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const fn of teardown.reverse()) fn();
-  teardown = [];
+  for (const fn of [...teardown].reverse()) fn();
   setWebLocaleForTest(null);
 });
 
-function render(node: ReactNode) {
+function renderPicker(props: Partial<Omit<BotFacePickerProps, "onChange">> = {}) {
+  const onChange = vi.fn<BotFacePickerProps["onChange"]>();
+  const face: BotFace = { shape: "goat", color: "zinc", goat: false };
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => root.render(node));
-  teardown.push(() => {
+  act(() => root.render(
+    <BotFacePicker face={face} isMain={false} botName="Scout" {...props} onChange={onChange} />,
+  ));
+  const unmount = () => {
+    teardown.delete(unmount);
     act(() => root.unmount());
     host.remove();
-  });
-  return host;
+  };
+  teardown.add(unmount);
+  return { host, onChange, unmount };
 }
 
-const DEFAULT_FACE: BotFace = {
-  shape: "goat",
-  color: "zinc",
-  goat: false,
-};
+type ImageModel = Pick<
+  MediaCapabilitiesResponse["models"][number],
+  "provider" | "modelId" | "displayName" | "kind" | "operations" | "configured"
+>;
+
+function imageModel(provider: string, modelId: string, displayName: string): ImageModel {
+  return { provider, modelId, displayName, kind: "image", operations: ["generate_image"], configured: true };
+}
+
+function mockGeneration(
+  models: [ImageModel, ...ImageModel[]],
+  id: string,
+  url: string,
+  avatarPath: string,
+  sizeBytes: number,
+) {
+  mediaApi.fetchMediaCapabilities.mockResolvedValue({ models });
+  const { provider, modelId } = models[0];
+  mediaApi.generateImageViaApi.mockResolvedValue({ libraryItemId: id, provider, model: modelId });
+  mediaApi.fetchMediaLibraryViaApi.mockResolvedValue({ items: [{ id, kind: "image", url, thumbUrl: url }] });
+  avatarApi.adoptMediaItemAsBotAvatar.mockResolvedValue({ avatarPath, mimeType: "image/png", sizeBytes });
+}
+
+async function clickAndFlush(host: HTMLElement, selector: string) {
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>(selector)!.click();
+  });
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
 
 describe("BotFacePicker", () => {
   it("renders all 16 shapes plus classic goat for the main bot and lets users preview animation states", () => {
-    const onChange = vi.fn();
-    const host = render(
-      <BotFacePicker face={DEFAULT_FACE} isMain botName="GOAT" onChange={onChange} />,
-    );
+    const { host, onChange } = renderPicker({ isMain: true, botName: "GOAT" });
     const shapes = [...host.querySelectorAll<HTMLButtonElement>("button[data-shape]")].map(
       (b) => b.dataset.shape,
     );
@@ -118,72 +147,21 @@ describe("BotFacePicker", () => {
   });
 
   it("supports AI avatar generation with BYOS (local_cli) and BYOK models and adopts generated image on Apply", async () => {
-    const caps = {
-      models: [
-        {
-          provider: "local_cli",
-          modelId: "nano-banana",
-          displayName: "Nano Banana",
-          kind: "image",
-          operations: ["generate_image"],
-          configured: true,
-        },
-        {
-          provider: "openai",
-          modelId: "gpt-image-1.5",
-          displayName: "GPT Image 1.5",
-          kind: "image",
-          operations: ["generate_image"],
-          configured: true,
-        },
-      ],
-    } as unknown as MediaCapabilitiesResponse;
-    mediaApi.fetchMediaCapabilities.mockResolvedValue(caps);
-    mediaApi.generateImageViaApi.mockResolvedValue({
-      libraryItemId: "gen_item_42",
-      provider: "local_cli",
-      model: "nano-banana",
-    });
-    mediaApi.fetchMediaLibraryViaApi.mockResolvedValue({
-      items: [
-        {
-          id: "gen_item_42",
-          kind: "image",
-          url: "/api/media-gen/files/gen_item_42.png",
-          thumbUrl: "/api/media-gen/files/gen_item_42.png",
-        },
-      ],
-    });
-    avatarApi.adoptMediaItemAsBotAvatar.mockResolvedValue({
-      avatarPath: "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png",
-      mimeType: "image/png",
-      sizeBytes: 2048,
-    });
-
-    const onChange = vi.fn();
-    const host = render(
-      <BotFacePicker face={DEFAULT_FACE} isMain={false} botName="Scout" onChange={onChange} />,
+    mockGeneration(
+      [imageModel("local_cli", "nano-banana", "Nano Banana"), imageModel("openai", "gpt-image-1.5", "GPT Image 1.5")],
+      "gen_item_42",
+      "/api/media-gen/files/gen_item_42.png",
+      "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png",
+      2048,
     );
-
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('button[data-face-tab="generate"]')!.click();
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    const { host, onChange } = renderPicker();
+    await clickAndFlush(host, 'button[data-face-tab="generate"]');
     expect(mediaApi.fetchMediaCapabilities).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain("Nano Banana (BYOS)");
     expect(host.textContent).toContain("GPT Image 1.5");
 
     // Generate preview
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>("[data-face-ai-generate]")!.click();
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await clickAndFlush(host, "[data-face-ai-generate]");
     expect(mediaApi.generateImageViaApi).toHaveBeenCalledWith(
       null,
       expect.objectContaining({
@@ -212,27 +190,10 @@ describe("BotFacePicker", () => {
   });
 
   it("shows a non-dead-end setup hint when no image generator is configured", async () => {
-    mediaApi.fetchMediaCapabilities.mockResolvedValue({
-      models: [],
-    } as unknown as MediaCapabilitiesResponse);
+    mediaApi.fetchMediaCapabilities.mockResolvedValue({ models: [] });
     const onOpenMediaSettings = vi.fn();
-    const host = render(
-      <BotFacePicker
-        face={DEFAULT_FACE}
-        isMain
-        botName="GOAT"
-        onChange={vi.fn()}
-        onOpenMediaSettings={onOpenMediaSettings}
-      />,
-    );
-
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('button[data-face-tab="generate"]')!.click();
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    const { host } = renderPicker({ isMain: true, botName: "GOAT", onOpenMediaSettings });
+    await clickAndFlush(host, 'button[data-face-tab="generate"]');
     expect(host.textContent).toContain("No image generator is configured yet");
     const setupBtn = host.querySelector<HTMLButtonElement>("[data-face-ai-open-settings]");
     expect(setupBtn).not.toBeNull();
@@ -241,7 +202,6 @@ describe("BotFacePicker", () => {
   });
 
   it("switches crop frame and resets back to animated face", () => {
-    const onChange = vi.fn();
     const withPhoto: BotFace = {
       shape: "cat",
       color: "sage",
@@ -249,9 +209,7 @@ describe("BotFacePicker", () => {
       imageUrl: "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png",
       imageCrop: "circle",
     };
-    const host = render(
-      <BotFacePicker face={withPhoto} isMain={false} botName="Scout" onChange={onChange} />,
-    );
+    const { host, onChange } = renderPicker({ face: withPhoto });
     // Opens on Upload tab when a custom image is already active
     expect(host.querySelector<HTMLButtonElement>('button[data-face-tab="upload"]')?.getAttribute("aria-selected")).toBe("true");
 
@@ -279,19 +237,9 @@ describe("BotFacePicker", () => {
   });
 
   it("opens Media Studio by default when no image model is configured and no custom handler is passed", async () => {
-    mediaApi.fetchMediaCapabilities.mockResolvedValue({
-      models: [],
-    } as unknown as MediaCapabilitiesResponse);
-    const host = render(
-      <BotFacePicker face={DEFAULT_FACE} isMain={false} botName="Scout" onChange={vi.fn()} />,
-    );
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('button[data-face-tab="generate"]')!.click();
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    mediaApi.fetchMediaCapabilities.mockResolvedValue({ models: [] });
+    const { host } = renderPicker();
+    await clickAndFlush(host, 'button[data-face-tab="generate"]');
     const setupBtn = host.querySelector<HTMLButtonElement>("[data-face-ai-open-settings]");
     expect(setupBtn).not.toBeNull();
     act(() => setupBtn!.click());
@@ -299,67 +247,20 @@ describe("BotFacePicker", () => {
   });
 
   it("routes upload and AI avatar generation through the owning remote machineId", async () => {
-    mediaApi.fetchMediaCapabilities.mockResolvedValue({
-      models: [
-        {
-          provider: "openai",
-          modelId: "gpt-image-1.5",
-          displayName: "GPT Image 1.5",
-          kind: "image",
-          operations: ["generate_image"],
-          configured: true,
-        },
-      ],
-    } as unknown as MediaCapabilitiesResponse);
-    mediaApi.generateImageViaApi.mockResolvedValue({
-      libraryItemId: "remote_gen_9",
-      provider: "openai",
-      model: "gpt-image-1.5",
-    });
-    mediaApi.fetchMediaLibraryViaApi.mockResolvedValue({
-      items: [
-        {
-          id: "remote_gen_9",
-          kind: "image",
-          url: "/api/media-gen/file/tok9",
-          thumbUrl: "/api/media-gen/file/tok9",
-        },
-      ],
-    });
-    avatarApi.adoptMediaItemAsBotAvatar.mockResolvedValue({
-      avatarPath: "/api/bots/avatars/av_abcdef0123456789abcdef0123456789.png",
-      mimeType: "image/png",
-      sizeBytes: 512,
-    });
-
-    const onChange = vi.fn();
-    const host = render(
-      <BotFacePicker
-        face={DEFAULT_FACE}
-        isMain={false}
-        botName="RemoteScout"
-        machineId="peer-studio"
-        onChange={onChange}
-      />,
+    mockGeneration(
+      [imageModel("openai", "gpt-image-1.5", "GPT Image 1.5")],
+      "remote_gen_9",
+      "/api/media-gen/file/tok9",
+      "/api/bots/avatars/av_abcdef0123456789abcdef0123456789.png",
+      512,
     );
+    const { host, onChange } = renderPicker({ botName: "RemoteScout", machineId: "peer-studio" });
 
     // Generate tab queries capabilities, generates, reads library, previews, and adopts on "peer-studio"
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('button[data-face-tab="generate"]')!.click();
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await clickAndFlush(host, 'button[data-face-tab="generate"]');
     expect(mediaApi.fetchMediaCapabilities).toHaveBeenCalledWith(expect.any(AbortSignal), "peer-studio");
 
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>("[data-face-ai-generate]")!.click();
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await clickAndFlush(host, "[data-face-ai-generate]");
     expect(mediaApi.generateImageViaApi).toHaveBeenCalledWith(
       null,
       expect.objectContaining({ model: "gpt-image-1.5" }),
@@ -400,11 +301,7 @@ describe("BotFacePicker", () => {
       });
     });
 
-    const onChange = vi.fn();
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    act(() => root.render(<BotFacePicker face={DEFAULT_FACE} isMain={false} botName="Scout" onChange={onChange} />));
+    const { host, onChange, unmount } = renderPicker();
     act(() => host.querySelector<HTMLButtonElement>('button[data-face-tab="upload"]')!.click());
 
     const input = host.querySelector<HTMLInputElement>("[data-face-upload-input]")!;
@@ -417,8 +314,7 @@ describe("BotFacePicker", () => {
     expect(capturedSignal?.aborted).toBe(false);
 
     // Close / unmount picker while upload is still in flight
-    act(() => root.unmount());
-    host.remove();
+    unmount();
     expect(capturedSignal?.aborted).toBe(true);
 
     // Late resolution must not mutate the bot

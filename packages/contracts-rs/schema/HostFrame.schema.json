@@ -10721,6 +10721,17 @@
           "$ref": "#/$defs/UsageLedgerScopeReport",
           "description": "Result of `query_usage` with `machine` or `fleet`: the machines `usageLedger` covers, each with\nits own totals or why it did not answer. Absent-only; null is invalid."
         },
+        "vault": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of the Vault commands, except update_secret_metadata."
+        },
         "webhookDeliveries": {
           "description": "Result of `list_webhook_deliveries`.",
           "items": {
@@ -16831,6 +16842,24 @@
       ],
       "type": "object"
     },
+    "HandoffNeed": {
+      "anyOf": [
+        {
+          "enum": [
+            "captcha",
+            "auth_wall",
+            "oauth",
+            "two_factor",
+            "payment",
+            "custom"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "HandoffPending": {
       "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
       "properties": {
@@ -20783,6 +20812,19 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SecretScrubbed",
+          "properties": {
+            "type": {
+              "const": "secret.scrubbed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -21324,6 +21366,17 @@
         },
         "source": {
           "$ref": "#/$defs/SecretSourceKind"
+        },
+        "vault": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultItemMetadataSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the Vault knows about the item beyond this entry. Absent on an item saved before this field, and on every item\nafter an older build rewrote the list."
         }
       },
       "required": [
@@ -24792,6 +24845,56 @@
       ],
       "type": "object"
     },
+    "PendingPhoneSignKeyBind": {
+      "additionalProperties": false,
+      "description": "A paired owner phone waiting for explicit LocalUiOnly confirmation to pin its biometric approval signing key.",
+      "properties": {
+        "bindId": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "noisePub": {
+          "type": "string"
+        },
+        "pairingGen": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phoneId": {
+          "type": "string"
+        },
+        "phoneName": {
+          "type": "string"
+        },
+        "signPub": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "bindId",
+        "phoneId",
+        "phoneName",
+        "noisePub",
+        "signPub",
+        "pairingGen",
+        "createdAtMs",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
     "PendingPublishStage": {
       "enum": [
         "prepared",
@@ -24875,6 +24978,55 @@
       "required": [
         "bundlePath",
         "name"
+      ],
+      "type": "object"
+    },
+    "PhoneAccountAdmitRequest": {
+      "additionalProperties": false,
+      "description": "A phone signed into the same GOAT account waiting for 1-click LocalUiOnly approval with a 6-digit SAS code.",
+      "properties": {
+        "at": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "code": {
+          "type": "string"
+        },
+        "deviceName": {
+          "type": "string"
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "deviceName",
+        "platform",
+        "code",
+        "fingerprint",
+        "at",
+        "expiresAt"
       ],
       "type": "object"
     },
@@ -32615,6 +32767,17 @@
           "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
           "type": "string"
         },
+        "need": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandoffNeed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the host does not know it, and on requests written before this field."
+        },
         "target": {
           "$ref": "#/$defs/HandoffTarget"
         },
@@ -37412,6 +37575,10 @@
       ],
       "type": "object"
     },
+    "SecretPlaintext": {
+      "description": "Secret plaintext on the wire. Clients send it, and a host returns it only in [VaultReply].\nNever printed in `Debug` output and never echoed in deserialization errors.",
+      "type": "string"
+    },
     "SecretProviderTestResult": {
       "anyOf": [
         {
@@ -37614,6 +37781,34 @@
         "webhook"
       ],
       "type": "string"
+    },
+    "SecretScrubbed": {
+      "description": "secret.scrubbed: a secret was taken out of earlier lines of this thread. It names neither the value nor the Vault item,\nbecause agents can read a thread's log. A copy of the named items and inputs from before this line is out of date.",
+      "properties": {
+        "inputIds": {
+          "items": {
+            "$ref": "#/$defs/InputId"
+          },
+          "type": "array"
+        },
+        "itemIds": {
+          "items": {
+            "$ref": "#/$defs/ItemId"
+          },
+          "type": "array"
+        },
+        "replacements": {
+          "description": "How many places were replaced.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "replacements"
+      ],
+      "type": "object"
     },
     "SecretSourceKind": {
       "description": "Origin kind for a host-managed secret entry.",
@@ -45863,6 +46058,81 @@
       ],
       "type": "object"
     },
+    "VaultAgentAccessPolicy": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto_use",
+            "ask_every_time",
+            "always_ask_once",
+            "never_share"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "VaultAuditAction": {
+      "anyOf": [
+        {
+          "enum": [
+            "created",
+            "changed",
+            "revealed",
+            "filled",
+            "code_shown",
+            "refused",
+            "deleted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "VaultAuditEntry": {
+      "description": "One line of the Vault's history. It has no value.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/VaultAuditAction"
+        },
+        "at": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "description": "The site the value went to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread whose agent used the item."
+        }
+      },
+      "required": [
+        "at",
+        "action"
+      ],
+      "type": "object"
+    },
     "VaultChoiceSummary": {
       "description": "A saved item the person can choose. It never holds the value.",
       "properties": {
@@ -45944,6 +46214,195 @@
         "enforced"
       ],
       "type": "object"
+    },
+    "VaultItemKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "login",
+            "payment_card",
+            "api_key",
+            "totp_only",
+            "secret",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "VaultItemMetadataSummary": {
+      "description": "What a person sees about a Vault item. Every field can be missing.",
+      "properties": {
+        "agentAccess": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultAgentAccessPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allowedHosts": {
+          "description": "Hosts the value may be filled into besides [ManagedSecretEntry::domain].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hasPreviousPassword": {
+          "description": "The Vault keeps the password this one replaced.",
+          "type": "boolean"
+        },
+        "hasTotp": {
+          "description": "The item can produce sign-in codes.",
+          "type": "boolean"
+        },
+        "itemKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultItemKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastUsedAt": {
+          "description": "RFC 3339. Left out inside a [ManagedSecretEntry], which has its own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "VaultReply": {
+      "description": "Result of a Vault command. Only revealed and totp_code carry a value, and Debug never prints it.",
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "revealed",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/SecretPlaintext"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            "expiresAt": {
+              "description": "RFC 3339.",
+              "type": "string"
+            },
+            "type": {
+              "const": "totp_code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "code",
+            "expiresAt"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The host keeps the value and the message carries only this id.",
+          "properties": {
+            "expiresAt": {
+              "type": "string"
+            },
+            "heldId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "held",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "heldId",
+            "expiresAt"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "entries": {
+              "items": {
+                "$ref": "#/$defs/VaultAuditEntry"
+              },
+              "type": "array"
+            },
+            "nextCursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "audit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "locked": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "lock_state",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "locked"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "replacements": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "scrubbed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "replacements"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "VaultSkipReason": {
       "anyOf": [
@@ -48525,6 +48984,30 @@
         },
         "multiFolderThreads": {
           "description": "Local chats can include additional workspace folders for Codex and Claude.",
+          "type": "boolean"
+        },
+        "phoneAccountAdmits": {
+          "description": "Pending phone account-admit requests (local desktop UI only; omitted when empty).",
+          "items": {
+            "$ref": "#/$defs/PhoneAccountAdmitRequest"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "phoneAccountAdmitsPush": {
+          "description": "True when this host pushes pending phone account-admit requests over `host_status`\n(local desktop UI only; stripped for phones). Lets the UI eliminate 3s blind HTTP polling.",
+          "type": "boolean"
+        },
+        "phoneSignKeyBinds": {
+          "description": "Pending phone approval signing-key confirmations (local desktop UI only; omitted when empty).",
+          "items": {
+            "$ref": "#/$defs/PendingPhoneSignKeyBind"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "phoneSignKeyBindsPush": {
+          "description": "True when this host pushes pending phone sign-key bind confirmations over `host_status`\n(local desktop UI only; stripped for phones). Lets the UI eliminate 3s blind HTTP polling.",
           "type": "boolean"
         },
         "phones": {

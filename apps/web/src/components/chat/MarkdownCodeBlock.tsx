@@ -32,7 +32,7 @@ import "../../i18n/groups/threadView.ts";
 import { useWebT } from "../../i18n/index.ts";
 
 const MAX_HIGHLIGHT_CACHE_ENTRIES = 500;
-// GOAT 2 Perf #10: cap syntax-highlight LRU memory at 16 MB (down from v1's 50 MB).
+// Large highlighted blocks can exhaust memory well before 500 entries. Keep the cap below v1's 50 MiB.
 const MAX_HIGHLIGHT_CACHE_MEMORY_BYTES = 16 * 1024 * 1024;
 
 const highlightedCodeCache = new LRUCache<string>(
@@ -312,10 +312,8 @@ export function SuspenseShikiCodeBlock({
   if (isStreaming && !hasStreamed) setHasStreamed(true);
   const language = extractFenceLanguage(className);
   const cacheKey = createHighlightCacheKey(code, language, themeName);
-  // Once lines are mounted individually, keep that renderer when streaming
-  // finishes so switching to cached HTML cannot clear an existing selection.
-  // The HTML it shows is its own: with the cache cleared under it, a render would fall back to plain text while the
-  // highlighter loads, and drop a selection.
+  // Keep the line renderer after streaming and retain its HTML across cache evictions.
+  // Switching renderers or falling back to plain text while reloading would clear the selection.
   const [shown, setShown] = useState<{ readonly key: string; readonly html: string } | null>(null);
   const ownHtml = shown?.key === cacheKey ? shown.html : null;
   const cachedHighlightedHtml =
@@ -385,7 +383,6 @@ function UncachedShikiCodeBlock({
           : highlighter.codeToHtml(code, { lang: "text", theme: themeName });
       }
     })();
-    // A finished block is cached for the next mount; a streaming one is still changing.
     if (!isStreaming) {
       const highlightedHtml = typeof result === "string" ? result : toHtml(result);
       highlightedCodeCache.set(

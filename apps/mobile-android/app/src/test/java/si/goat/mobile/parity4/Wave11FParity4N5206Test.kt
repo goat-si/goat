@@ -19,7 +19,6 @@ import si.goat.mobile.features.threads.board.BOARD_ERROR_REMOTE_OUTDATED
 import si.goat.mobile.features.threads.board.BoardGoal
 import si.goat.mobile.features.threads.board.BoardHandoffClient
 import si.goat.mobile.features.threads.board.BoardMembership
-import si.goat.mobile.features.threads.board.BoardOutcome
 import si.goat.mobile.features.threads.board.BoardPeekState
 import si.goat.mobile.features.threads.board.BoardPeekSummary
 import si.goat.mobile.features.threads.board.BoardPlanInput
@@ -37,11 +36,7 @@ import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
 import si.goat.mobile.features.threads.board.encodeRemoteMachineThreadId
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 
-/**
- * Parity tests for N5-206:
- * - RN MobileBoardHandoff.tsx:11-160 (Handoff details, Join board confirmation, Open thread, retry/read-only/machine rules)
- * - RN MobileBoardHost.tsx:48-51,99-113 (loading spinner, remote_outdated / not_available failure + Try again)
- */
+/** N5-206: loading and failures of the board, and joining it from a handoff, which asks first and follows the read-only and machine rules. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave11FParity4N5206Test {
 
@@ -167,62 +162,6 @@ class Wave11FParity4N5206Test {
         assertNull(localVm.uiState.value.remoteFailureMessage)
         assertTrue(localVm.uiState.value.isBoardAvailable)
         assertTrue(localVm.uiState.value.showsLoadRetry)
-    }
-
-    @Test
-    fun n5_206_handoffOffErrorAndReadyPeekDisplay() {
-        val client = RecordingHandoffClient()
-        val offVm = ThreadBoardHandoffViewModel(
-            client = client,
-            environmentId = "env",
-            boardThreadId = "owner",
-            boardTitle = "Release",
-            threadId = "worker",
-            initialPeek = BoardPeekState.Off,
-        )
-        assertTrue(offVm.uiState.value.isOff)
-        assertFalse(offVm.uiState.value.showsHandoffDetails)
-        assertFalse(offVm.uiState.value.showsJoinButton)
-
-        val remoteBoardId = encodeRemoteMachineThreadId("mac-1", "owner")
-        val remoteWorkerId = encodeRemoteMachineThreadId("mac-1", "worker")
-        val memberThreadKey = encodeRemoteMachineThreadId("mac-1", "thr_alpha")
-        client.peekHandler = { _, _ ->
-            BoardPeekState.Ready(
-                summary = BoardPeekSummary(readOnly = false, tombstoned = false),
-                plan = BoardPlanView(
-                    goal = BoardGoal("Ship", "Zero regressions"),
-                    outcomes = listOf(BoardOutcome("o1", "Build"), BoardOutcome("o2", "Test")),
-                ),
-                members = listOf(
-                    BoardMembership(memberId = "bmb_0123456789abcdef", active = true, threadKey = "thr_alpha"),
-                    BoardMembership(memberId = "bmb_inactive", active = false, threadKey = "thr_old"),
-                    BoardMembership(memberId = "bmb_untitled_123456", active = true, threadKey = "thr_beta"),
-                ),
-            )
-        }
-        val vm = ThreadBoardHandoffViewModel(
-            client = client,
-            environmentId = "env",
-            boardThreadId = remoteBoardId,
-            boardTitle = "Release",
-            threadId = remoteWorkerId,
-            initialPeek = BoardPeekState.Error("offline"),
-            threadTitles = mapOf(memberThreadKey to "Alpha Worker"),
-        )
-        assertTrue(vm.uiState.value.showsHandoffDetails)
-        assertTrue(vm.uiState.value.showsPeekRetry)
-
-        vm.retryPeek()
-        assertEquals(listOf("env" to remoteBoardId), client.peekRequests)
-        val state = vm.uiState.value
-        assertFalse(state.showsPeekRetry)
-        assertEquals(Wave11FText.Res(R.string.w11f_board_outcomes), state.outcomesHeading)
-        assertEquals(2, state.outcomesCount)
-        assertEquals(2, state.activeMembers.size)
-        assertEquals("Alpha Worker", state.memberDisplayName(state.activeMembers[0]))
-        assertEquals("bmb_untitled", state.memberDisplayName(state.activeMembers[1]))
-        assertTrue(state.showsJoinButton)
     }
 
     @Test

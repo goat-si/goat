@@ -110,20 +110,13 @@ async fn judged(peer: &PeerNodeHarness, run: &Caller) -> (bool, bool) {
 }
 
 async fn admitted(peer: &PeerNodeHarness, thread: &ThreadId) -> (bool, bool) {
-    let run = wait_for_active_caller(&peer.host, &peer.fake, thread).await;
+    let run = peer.active_caller(thread).await;
     judged(peer, &run).await
 }
 
 #[tokio::test]
 async fn a_bots_full_access_work_on_another_machine_needs_no_app_card() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
+    let (peer_a, peer_b) = linked_pair().await;
 
     let bot = create_bot_thread(&peer_a.host, &peer_a.fake, "vouch").await;
     let card = peer_a.host.store().card(&bot.thread_id).unwrap();
@@ -139,7 +132,7 @@ async fn a_bots_full_access_work_on_another_machine_needs_no_app_card() {
     );
 
     // The bot's next message is vouched for on its own.
-    let run = wait_for_active_caller(&peer_b.host, &peer_b.fake, &launched).await;
+    let run = peer_b.active_caller(&launched).await;
     finish(&peer_b, &launched, &run).await;
     unwrap_ok(remote_send(&peer_a, &bot, &launched, "vouched-send").await);
     let sent = next_run(&peer_b, &launched, &run).await;

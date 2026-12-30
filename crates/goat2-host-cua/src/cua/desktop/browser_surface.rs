@@ -2,13 +2,14 @@
 use super::bound::BoundWindow;
 use super::observe_depth::{strip_partial_note, structure_problem};
 use super::observe_read::listed_of;
-use super::tree_text::parse_tree;
+use super::tree_text::{parse_tree, repeated_indexes};
 use crate::screen::app_port::{AppError, Effect};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const NEXT: &str =
     "Use screen.tab() or screen.openTab({ url }) to navigate and interact with web pages over CDP.";
+const NEXT_ELEMENT: &str = "Observe the window and pass the element with the call, such as app.type(text, n) with an edit field or app.press(key, n).";
 #[derive(Debug, Clone)]
 struct Node {
     role: String,
@@ -56,6 +57,29 @@ fn native(n: &Node) -> bool {
         || (bare(&n.role) == "window"
             && matches!(bare(&n.subrole).as_str(), "dialog" | "systemdialog"))
 }
+fn edit_field(role: &str) -> bool {
+    matches!(role, "textfield" | "combobox" | "searchfield" | "edit")
+}
+const WINDOWS_BROWSERS: [&str; 6] = ["arc", "brave", "chrome", "chromium", "firefox", "msedge"];
+/// The program of a Windows app, which the driver names by the path of its exe.
+fn windows_program(b: &BoundWindow) -> Option<String> {
+    let id = b.bundle_id.as_deref().unwrap_or(&b.app_id);
+    let name = id.trim().rsplit(['\\', '/']).next()?.to_lowercase();
+    name.strip_suffix(".exe").map(str::to_owned)
+}
+/// A row of a Windows tree in the terms of the rules below. A Document shows a page, and a window
+/// inside the browser window is one of its dialogs.
+fn windows_node(role: &str, nested: bool) -> Node {
+    let (role, subrole) = match bare(role).as_str() {
+        "document" => ("AXWebArea", ""),
+        "window" if nested => ("AXWindow", "dialog"),
+        _ => (role, ""),
+    };
+    Node {
+        role: role.into(),
+        subrole: subrole.into(),
+    }
+}
 pub fn is_browser(b: &BoundWindow) -> bool {
     // A web app shim shows web pages too; it is refused before binding, and if one ever slips
     // through it gets the browser surface rules as well.
@@ -72,18 +96,19 @@ pub fn is_browser(b: &BoundWindow) -> bool {
         .trim()
         .to_lowercase();
     let name = b.app_id.trim().to_lowercase();
-    [
-        "com.google.chrome",
-        "com.google.chrome.canary",
-        "com.brave.browser",
-        "com.microsoft.edgemac",
-        "company.thebrowser.browser",
-        "com.apple.safari",
-        "com.apple.safaritechnologypreview",
-        "org.mozilla.firefox",
-        "org.chromium.chromium",
-    ]
-    .contains(&id.as_str())
+    windows_program(b).is_some_and(|p| WINDOWS_BROWSERS.contains(&p.as_str()))
+        || [
+            "com.google.chrome",
+            "com.google.chrome.canary",
+            "com.brave.browser",
+            "com.microsoft.edgemac",
+            "company.thebrowser.browser",
+            "com.apple.safari",
+            "com.apple.safaritechnologypreview",
+            "org.mozilla.firefox",
+            "org.chromium.chromium",
+        ]
+        .contains(&id.as_str())
         || [
             "google chrome",
             "google chrome canary",
@@ -138,7 +163,7 @@ pub fn guarded(method: &str) -> bool {
             | "select_option"
     )
 }
-fn read(state: &Map<String, Value>, whole: bool) -> Read {
+fn read(state: &Map<String, Value>, whole: bool, windows: bool) -> Read {
     let entries: Vec<Map<String, Value>> = state
         .get("elements")
         .and_then(Value::as_array)
@@ -158,7 +183,9 @@ fn read(state: &Map<String, Value>, whole: bool) -> Read {
         && structure_problem(&raw, &listed_of(&entries)).is_none();
     let mut chains = HashMap::new();
     let mut stack: Vec<super::tree_text::TreeLine> = Vec::new();
-    for line in parse_tree(&raw) {
+    let lines = parse_tree(&raw);
+    let repeated = repeated_indexes(&lines);
+    for line in lines {
         while stack.last().is_some_and(|x| x.depth >= line.depth) {
             stack.pop();
         }
@@ -186,12 +213,21 @@ fn read(state: &Map<String, Value>, whole: bool) -> Read {
         stack.push(line);
     }
     let mut targets = HashMap::new();
+    // The tabs come after the page, so a read that was cut may miss them.
+    let tabbed = state.get("truncated") == Some(&Value::Bool(true))
+        || entries.iter().any(|e| {
+            bare(text(e, "role")) == "tabitem"
+                && e.get("in_web_content") != Some(&Value::Bool(true))
+        });
     for entry in &entries {
         let Some(token) = entry.get("element_token").and_then(Value::as_str) else {
             continue;
         };
         let idx = index(entry, "element_index");
-        let chain = idx.and_then(|i| chains.get(&i));
+        // Windows names are written with their line breaks, so page text can look like another row.
+        let chain = idx
+            .filter(|i| !windows || !repeated.contains(i))
+            .and_then(|i| chains.get(&i));
         let mut seen = HashSet::new();
         if let Some(i) = idx {
             seen.insert(i);
@@ -232,16 +268,41 @@ fn read(state: &Map<String, Value>, whole: bool) -> Read {
                 subrole: String::new(),
             });
         }
-        targets.insert(
-            token.into(),
-            Target {
-                node: node(entry),
-                label: text(entry, "label").into(),
-                identifier: text(entry, "identifier").into(),
-                ancestors,
-                complete,
-            },
-        );
+        let mut target = Target {
+            node: node(entry),
+            label: text(entry, "label").into(),
+            identifier: text(entry, "identifier").into(),
+            ancestors,
+            complete,
+        };
+        if windows {
+            // The Windows driver leaves unnamed containers out of its tree, so depth proves nothing
+            // there. It marks every element that lies in a page instead.
+            target.node = windows_node(&target.node.role, false);
+            // Chromium calls its own controls view_<n>. Of its edit fields, only the address bar
+            // lies right in the main pane of a window with tabs. The find bar has a pane of its
+            // own, and a dialog has a window.
+            let id = text(entry, "automation_id");
+            let main_pane = chain.is_some_and(|c| {
+                let pane = |l: &&super::tree_text::TreeLine| bare(&l.role) == "pane";
+                c.0.iter().filter(pane).count() == 1
+            });
+            let address = tabbed && main_pane && id.starts_with("view_");
+            target.identifier = if address { "omnibox" } else { id }.into();
+            target.ancestors = chain
+                .into_iter()
+                .flat_map(|c| c.0.iter().enumerate())
+                .map(|(at, line)| windows_node(&line.role, at > 0))
+                .collect();
+            if entry.get("in_web_content") == Some(&Value::Bool(true)) {
+                target.ancestors.push(windows_node("Document", false));
+            }
+            target.complete = whole
+                && chain.is_some()
+                && state.get("degraded") != Some(&Value::Bool(true))
+                && !target.label.is_empty();
+        }
+        targets.insert(token.into(), target);
     }
     let focused: Vec<_> = entries
         .iter()
@@ -282,6 +343,7 @@ pub fn record(bound: &mut BoundWindow, args: &Value, value: Option<&Value>) {
             args.get("query").is_none()
                 && args.get("since").is_none()
                 && args.get("diff_from_snapshot_id").is_none(),
+            windows_program(bound).is_some(),
         ),
     ));
     if bound.browser_surface.len() > 4 {
@@ -290,6 +352,8 @@ pub fn record(bound: &mut BoundWindow, args: &Value, value: Option<&Value>) {
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reason {
+    Unnamed,
+    NotAField,
     Unverified,
     Address,
     Web,
@@ -306,7 +370,7 @@ fn reason(target: Option<&Target>) -> Option<Reason> {
         return Some(Reason::Web);
     }
     let boundary = t.ancestors.iter().any(native);
-    let address = matches!(role.as_str(), "textfield" | "combobox" | "searchfield")
+    let address = edit_field(&role)
         && ([
             "web_browser_address_and_search_field",
             "urlbar-input",
@@ -319,6 +383,8 @@ fn reason(target: Option<&Target>) -> Option<Reason> {
                 "search or enter website",
                 "smart search field",
                 "주소 및 검색창",
+                "주소창 및 검색창",
+                "주소 표시줄 및 검색 창",
             ]
             .iter()
             .any(|s| t.label.trim().to_lowercase().contains(s)));
@@ -339,11 +405,21 @@ fn refusal(r: Reason) -> AppError {
         Reason::Address => {
             "That is the browser's address bar; screen.app() does not navigate pages."
         }
+        Reason::Unnamed => {
+            "Name the element that gets this input. The driver does not report which element of a browser window has the focus."
+        }
+        Reason::NotAField => {
+            "That browser element is not an edit field, so the text could end up in the web page. Name the edit field."
+        }
         Reason::Unverified => {
             "GOAT could not tell whether this browser element is part of a web page. Observe a browser dialog again before acting on it."
         }
     };
-    AppError::new("browser_surface_required", message, Effect::NotSent).with_next_step(NEXT)
+    let next = match r {
+        Reason::Unnamed | Reason::NotAField => NEXT_ELEMENT,
+        _ => NEXT,
+    };
+    AppError::new("browser_surface_required", message, Effect::NotSent).with_next_step(next)
 }
 /// Group admission in the cell does not supply the other members to the host. Refuse browser
 /// groups until the host can inspect all members before any of them is sent.
@@ -351,13 +427,9 @@ pub fn group_refusal(bound: &BoundWindow) -> Option<AppError> {
     is_browser(bound).then(|| refusal(Reason::Unverified))
 }
 
-/// Refined single-call browser group refusal (`DF-410`):
-/// - Non-browser windows and non-guarded methods (such as native menu bar `invoke_menu`) are not
-///   refused as web content.
-/// - If this member itself targets web content, the address bar, or invalid mixed targets, report
-///   that exact refusal reason instead of generic `Reason::Unverified`.
-/// - Otherwise (when sibling members were not preflighted together), refuse `Reason::Unverified`
-///   so an unverified sibling cannot ride along.
+/// Skip non-browser windows and unguarded methods. Report specific web, address bar or
+/// mixed-target errors first. Without joint preflight, refuse otherwise valid members as
+/// `Unverified` because siblings remain unchecked.
 pub fn group_refusal_for(
     bound: &BoundWindow,
     method: &str,
@@ -373,10 +445,8 @@ pub fn group_refusal_for(
     }
 }
 
-/// Full-batch browser surface inspection used by `preflight_batch` (`DF-410`):
-/// inspects every guarded member before any of them is sent. Allows batches where EVERY member is
-/// verified native browser chrome/dialog/sheet, and returns `(offending_index, exact_error)` if
-/// any member targets web content, the address bar, or an unverified browser element.
+/// Before dispatch, verify every guarded step targets native chrome, a dialog or sheet. Return
+/// the offending index and exact error on failure.
 #[allow(clippy::type_complexity)] // Internal batch member tuple slice.
 pub fn group_refusal_batch<'a, F>(
     members: &[(
@@ -420,6 +490,7 @@ pub fn guard(
     });
     let mut candidates = Vec::new();
     let mut stale = false;
+    let windows = windows_program(bound).is_some();
     let mut add = |raw: Option<&Value>| {
         if let Some(el) = raw.and_then(Value::as_object) {
             if let Some(token) = resolve(el, bound) {
@@ -438,14 +509,25 @@ pub fn guard(
     } else if let Some(el) = args.get("elementRef").filter(|v| v.is_object()) {
         add(Some(el));
     } else if matches!(method, "type_text" | "type_secret" | "press_key") {
-        candidates.push(read.and_then(|r| r.focused.as_ref().and_then(|t| r.targets.get(t))));
+        let focused = read.and_then(|r| r.focused.as_ref());
+        if windows && read.is_some() && focused.is_none() {
+            return Err(refusal(Reason::Unnamed));
+        }
+        candidates.push(read.and_then(|r| focused.and_then(|t| r.targets.get(t))));
     } else {
         candidates.push(None);
     }
     if stale && candidates.is_empty() {
         return Ok(());
     }
-    if let Some(r) = candidates.into_iter().filter_map(reason).max() {
+    // The Windows driver posts text to whatever has the focus, which can be the page.
+    let types = windows && matches!(method, "type_text" | "type_secret");
+    let misses_field = |t: Option<&Target>| {
+        let role = bare(&t?.node.role);
+        (types && !edit_field(&role)).then_some(Reason::NotAField)
+    };
+    let judge = |t: Option<&Target>| reason(t).or_else(|| misses_field(t));
+    if let Some(r) = candidates.into_iter().filter_map(judge).max() {
         return Err(refusal(r));
     }
     if args.get("elementRef").is_some_and(Value::is_object)

@@ -1,0 +1,6 @@
+{
+  "type": "unlock_vault",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "passphrase": "fixture-placeholder-not-a-secret"
+}

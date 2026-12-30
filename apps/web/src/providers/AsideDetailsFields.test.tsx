@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { act } from "react";
+import { ProviderView, defaultInstanceConfig } from "./__tests__/providerFixtures.tsx";
 import { afterEach, describe, expect, it, vi } from "vitest";
 const confirmDialogMock = vi.fn<(message: string, options?: unknown) => Promise<boolean>>();
 vi.mock("../surfaces.ts", () => ({
@@ -20,7 +20,8 @@ import type { ServerProviderEntry } from "./wire.ts";
 
 const AT = "2026-12-27T10:00:00.000Z";
 
-function makePort(callImpl: (method: string, payload: unknown) => Promise<unknown>): HostProviderPort {
+type ProviderCall = (method: string, payload: unknown) => Promise<unknown>;
+function makePort(callImpl: ProviderCall): HostProviderPort {
   return {
     subscribe: () => () => {},
     onRefused: () => () => {},
@@ -54,37 +55,33 @@ function asideEntry(
   } as unknown as ServerProviderEntry;
 }
 
-let activeRoot: Root | null = null;
-let activeHost: HTMLDivElement | null = null;
+const view = new ProviderView();
 
 afterEach(() => {
-  if (activeRoot) {
-    act(() => activeRoot!.unmount());
-    activeRoot = null;
-  }
-  if (activeHost) {
-    activeHost.remove();
-    activeHost = null;
-  }
+  view.cleanup();
   setProvidersOpener(null);
   confirmDialogMock.mockReset();
   vi.restoreAllMocks();
   delete (window as { goat2Host?: unknown }).goat2Host;
 });
 
-function mount(node: ReactNode) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  activeHost = container;
-  activeRoot = root;
-  const render = (next: ReactNode) => {
-    act(() => {
-      root.render(next);
-    });
-  };
-  render(node);
-  return { container, render };
+function details(call: ProviderCall, entry = asideEntry(), open = true) {
+  return (
+    <ProvidersProvider port={makePort(call)}>
+      <ProviderDetailsSection e={entry} open={open} onToggle={() => {}} />
+    </ProvidersProvider>
+  );
+}
+
+function mountDiagnostics(instanceId: string, config: ServerProviderEntry["config"] = ["apiToken"]) {
+  const entry = asideEntry({ instanceId, config });
+  return view.mount(details(vi.fn().mockResolvedValue(undefined), entry));
+}
+
+async function toggleDiagnostics(container: HTMLElement) {
+  const toggle = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Diagnostics & folder grants"));
+  expect(toggle).toBeDefined();
+  await act(async () => toggle!.click());
 }
 
 function setInputValue(input: HTMLInputElement, value: string) {
@@ -116,15 +113,7 @@ function rowByLabel(container: HTMLElement, label: string): HTMLElement {
 describe("AsideDetailsFields", () => {
   it("renders masked API token, API URL, and CLI override inputs with summary chips in ProviderDetailsSection", () => {
     const call = vi.fn().mockResolvedValue(undefined);
-    const { container } = mount(
-      <ProvidersProvider port={makePort(call)}>
-        <ProviderDetailsSection
-          e={asideEntry({ config: ["apiToken", "apiUrl", "asideAccount", "asideProfile", "asideHost"] })}
-          open={false}
-          onToggle={() => {}}
-        />
-      </ProvidersProvider>,
-    );
+    const { container } = view.mount(details(call, asideEntry({ config: ["apiToken", "apiUrl", "asideAccount", "asideProfile", "asideHost"] }), false));
     const summaryText = container.textContent ?? "";
     expect(summaryText).toContain("API token");
     expect(summaryText).toContain("API URL");
@@ -135,215 +124,103 @@ describe("AsideDetailsFields", () => {
 
   it("rejects < 6 character apiToken client-side without calling host, then saves valid masked apiToken", async () => {
     const call = vi.fn().mockResolvedValue(undefined);
-    const { container } = mount(
-      <ProvidersProvider port={makePort(call)}>
-        <ProviderDetailsSection e={asideEntry()} open onToggle={() => {}} />
-      </ProvidersProvider>,
-    );
+    const { container } = view.mount(details(call));
     const tokenInput = container.querySelector<HTMLInputElement>('input[aria-label="API token"]')!;
     expect(tokenInput).not.toBeNull();
     expect(tokenInput.type).toBe("password");
 
-    act(() => {
-      setInputValue(tokenInput, "12345");
-    });
-    await act(async () => {
-      rowButton(tokenInput, "Set").click();
-    });
+    act(() => setInputValue(tokenInput, "12345"));
+    await act(async () => rowButton(tokenInput, "Set").click());
     expect(call).not.toHaveBeenCalled();
     expect(container.textContent).toContain("API token must be at least 6 characters.");
     expect(tokenInput.getAttribute("aria-invalid")).toBe("true");
 
-    act(() => {
-      setInputValue(tokenInput, "aside_tok_123456");
-    });
+    act(() => setInputValue(tokenInput, "aside_tok_123456"));
     expect(container.textContent).not.toContain("API token must be at least 6 characters.");
 
-    await act(async () => {
-      rowButton(tokenInput, "Set").click();
-    });
+    await act(async () => rowButton(tokenInput, "Set").click());
     expect(tokenInput.value).toBe("");
     expect(call).toHaveBeenCalledTimes(1);
-    expect(call).toHaveBeenCalledWith(
-      "goat2.setProviderInstance",
-      expect.objectContaining({
-        instanceId: "aside",
-        driver: "aside",
-        config: { apiToken: "aside_tok_123456" },
-      }),
-    );
+    expect(call).toHaveBeenCalledWith("goat2.setProviderInstance", defaultInstanceConfig("aside", { apiToken: "aside_tok_123456" }));
   });
 
   it("clears apiToken via { apiToken: null } when configured without echoing its value", async () => {
     const call = vi.fn().mockResolvedValue(undefined);
-    const { container } = mount(
-      <ProvidersProvider port={makePort(call)}>
-        <ProviderDetailsSection e={asideEntry({ config: ["apiToken"] })} open onToggle={() => {}} />
-      </ProvidersProvider>,
-    );
+    const { container } = view.mount(details(call, asideEntry({ config: ["apiToken"] })));
     expect(container.querySelector('input[aria-label="API token"]')).toBeNull();
     const tokenRow = rowByLabel(container, "API token");
     expect(tokenRow.textContent).toContain("Configured");
 
-    await act(async () => {
-      rowButton(tokenRow, "Clear").click();
-    });
-    expect(call).toHaveBeenCalledWith(
-      "goat2.setProviderInstance",
-      expect.objectContaining({
-        instanceId: "aside",
-        driver: "aside",
-        config: { apiToken: null },
-      }),
-    );
+    await act(async () => rowButton(tokenRow, "Clear").click());
+    expect(call).toHaveBeenCalledWith("goat2.setProviderInstance", defaultInstanceConfig("aside", { apiToken: null }));
   });
 
   it("validates apiUrl with validateOpenCodeServerUrl and saves valid URLs", async () => {
     const call = vi.fn().mockResolvedValue(undefined);
-    const { container } = mount(
-      <ProvidersProvider port={makePort(call)}>
-        <ProviderDetailsSection e={asideEntry()} open onToggle={() => {}} />
-      </ProvidersProvider>,
-    );
+    const { container } = view.mount(details(call));
     const urlInput = container.querySelector<HTMLInputElement>('input[aria-label="API URL"]')!;
     expect(urlInput.type).toBe("text");
 
-    act(() => {
-      setInputValue(urlInput, "ftp://api.aside.com");
-    });
+    act(() => setInputValue(urlInput, "ftp://api.aside.com"));
     expect(container.textContent).toContain("Server URL must start with http:// or https://.");
-    await act(async () => {
-      rowButton(urlInput, "Set").click();
-    });
+    await act(async () => rowButton(urlInput, "Set").click());
     expect(call).not.toHaveBeenCalled();
 
-    act(() => {
-      setInputValue(urlInput, "https://user:secret@api.aside.com");
-    });
-    await act(async () => {
-      rowButton(urlInput, "Set").click();
-    });
+    act(() => setInputValue(urlInput, "https://user:secret@api.aside.com"));
+    await act(async () => rowButton(urlInput, "Set").click());
     expect(call).not.toHaveBeenCalled();
 
-    act(() => {
-      setInputValue(urlInput, "https://api.aside.example/v1");
-    });
-    await act(async () => {
-      rowButton(urlInput, "Set").click();
-    });
+    act(() => setInputValue(urlInput, "https://api.aside.example/v1"));
+    await act(async () => rowButton(urlInput, "Set").click());
     expect(urlInput.value).toBe("");
     expect(call).toHaveBeenCalledTimes(1);
-    expect(call).toHaveBeenCalledWith(
-      "goat2.setProviderInstance",
-      expect.objectContaining({
-        instanceId: "aside",
-        driver: "aside",
-        config: { apiUrl: "https://api.aside.example/v1" },
-      }),
-    );
+    expect(call).toHaveBeenCalledWith("goat2.setProviderInstance", defaultInstanceConfig("aside", { apiUrl: "https://api.aside.example/v1" }));
   });
 
   it("saves and clears asideAccount, asideProfile, and asideHost", async () => {
     const call = vi.fn().mockResolvedValue(undefined);
-    const { container, render } = mount(
-      <ProvidersProvider port={makePort(call)}>
-        <ProviderDetailsSection e={asideEntry()} open onToggle={() => {}} />
-      </ProvidersProvider>,
-    );
+    const { container, render } = view.mount(details(call));
 
-    const accountInput = container.querySelector<HTMLInputElement>('input[aria-label="Account"]')!;
-    const profileInput = container.querySelector<HTMLInputElement>('input[aria-label="Profile"]')!;
-    const hostInput = container.querySelector<HTMLInputElement>('input[aria-label="Host"]')!;
-
+    const fields = [
+      ["Account", "asideAccount", "work"],
+      ["Profile", "asideProfile", "default"],
+      ["Host", "asideHost", "studio.local"],
+    ] as const;
+    const inputs = fields.map(([label]) => container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!);
     act(() => {
-      setInputValue(accountInput, "work");
-      setInputValue(profileInput, "default");
-      setInputValue(hostInput, "studio.local");
+      fields.forEach(([, , value], index) => setInputValue(inputs[index]!, value));
+    });
+    for (const input of inputs) await act(async () => rowButton(input, "Set").click());
+    fields.forEach(([, key, value], index) => {
+      expect(call).toHaveBeenNthCalledWith(index + 1, "goat2.setProviderInstance",
+        expect.objectContaining({ instanceId: "aside", config: { [key]: value } }));
     });
 
-    await act(async () => {
-      rowButton(accountInput, "Set").click();
+    render(details(call, asideEntry({ config: fields.map(([, key]) => key) })));
+    for (const [label] of fields) await act(async () => rowButton(rowByLabel(container, label), "Clear").click());
+    fields.forEach(([, key], index) => {
+      expect(call).toHaveBeenNthCalledWith(index + 4, "goat2.setProviderInstance",
+        expect.objectContaining({ instanceId: "aside", config: { [key]: null } }));
     });
-    await act(async () => {
-      rowButton(profileInput, "Set").click();
-    });
-    await act(async () => {
-      rowButton(hostInput, "Set").click();
-    });
-
-    expect(call).toHaveBeenNthCalledWith(
-      1,
-      "goat2.setProviderInstance",
-      expect.objectContaining({ instanceId: "aside", config: { asideAccount: "work" } }),
-    );
-    expect(call).toHaveBeenNthCalledWith(
-      2,
-      "goat2.setProviderInstance",
-      expect.objectContaining({ instanceId: "aside", config: { asideProfile: "default" } }),
-    );
-    expect(call).toHaveBeenNthCalledWith(
-      3,
-      "goat2.setProviderInstance",
-      expect.objectContaining({ instanceId: "aside", config: { asideHost: "studio.local" } }),
-    );
-
-    render(
-      <ProvidersProvider port={makePort(call)}>
-        <ProviderDetailsSection
-          e={asideEntry({ config: ["asideAccount", "asideProfile", "asideHost"] })}
-          open
-          onToggle={() => {}}
-        />
-      </ProvidersProvider>,
-    );
-    await act(async () => {
-      rowButton(rowByLabel(container, "Account"), "Clear").click();
-    });
-    await act(async () => {
-      rowButton(rowByLabel(container, "Profile"), "Clear").click();
-    });
-    await act(async () => {
-      rowButton(rowByLabel(container, "Host"), "Clear").click();
-    });
-    expect(call).toHaveBeenNthCalledWith(
-      4,
-      "goat2.setProviderInstance",
-      expect.objectContaining({ instanceId: "aside", config: { asideAccount: null } }),
-    );
-    expect(call).toHaveBeenNthCalledWith(
-      5,
-      "goat2.setProviderInstance",
-      expect.objectContaining({ instanceId: "aside", config: { asideProfile: null } }),
-    );
-    expect(call).toHaveBeenNthCalledWith(
-      6,
-      "goat2.setProviderInstance",
-      expect.objectContaining({ instanceId: "aside", config: { asideHost: null } }),
-    );
   });
 
-  it("shares the active thread only when the host says so, and turns it on and off", async () => {
+  it("shares the active thread when the host says so, and persists 'false' when turned off and 'true' when turned on", async () => {
     const call = vi.fn().mockResolvedValue(undefined);
-    const details = (entry: ServerProviderEntry, open: boolean) => (
-      <ProvidersProvider port={makePort(call)}>
-        <ProviderDetailsSection e={entry} open={open} onToggle={() => {}} />
-      </ProvidersProvider>
-    );
-    const { container, render } = mount(details(asideEntry(), true));
+    const { container, render } = view.mount(details(call));
     const toggle = () => rowByLabel(container, "Share active GOAT thread").querySelector<HTMLButtonElement>('[role="switch"]')!;
     expect(toggle().getAttribute("aria-checked")).toBe("false");
     await act(async () => toggle().click());
     expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "aside", config: { shareActiveThreadMcp: "true" } }));
 
-    render(details(asideEntry({ config: ["shareActiveThreadMcp"], shareActiveThreadMcp: true }), true));
+    render(details(call, asideEntry({ config: ["shareActiveThreadMcp"], shareActiveThreadMcp: true }), true));
     expect(toggle().getAttribute("aria-checked")).toBe("true");
     await act(async () => toggle().click());
-    expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "aside", config: { shareActiveThreadMcp: null } }));
+    expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "aside", config: { shareActiveThreadMcp: "false" } }));
 
     // The closed row names it only while it is on.
-    render(details(asideEntry({ shareActiveThreadMcp: true }), false));
+    render(details(call, asideEntry({ shareActiveThreadMcp: true }), false));
     expect(container.textContent).toContain("Share active GOAT thread");
-    render(details(asideEntry(), false));
+    render(details(call, asideEntry(), false));
     expect(container.textContent).not.toContain("Share active GOAT thread");
   });
 
@@ -352,37 +229,19 @@ describe("AsideDetailsFields", () => {
     const field = (label: string, value: string, set: (v: string) => void, placeholder: string, secret = false) => (
       <input aria-label={label} value={value} placeholder={placeholder} type={secret ? "password" : "text"} onChange={(ev) => set(ev.target.value)} />
     );
-    const { container, render } = mount(
+    const editor = (instanceId: string) => (
       <AsideDetailsFields
-        instanceId="aside"
-        config={[]}
-        sharesActiveThread={false}
-        busy={false}
-        patch={patch}
-        field={field}
-        validateUrl={validateOpenCodeServerUrl}
-      />,
+        instanceId={instanceId} config={[]} sharesActiveThread={false} busy={false}
+        patch={patch} field={field} validateUrl={validateOpenCodeServerUrl}
+      />
     );
+    const { container, render } = view.mount(editor("aside"));
     const tokenInput = container.querySelector<HTMLInputElement>('input[aria-label="API token"]')!;
-    act(() => {
-      setInputValue(tokenInput, "abc");
-    });
-    act(() => {
-      rowButton(tokenInput, "Set").click();
-    });
+    act(() => setInputValue(tokenInput, "abc"));
+    act(() => rowButton(tokenInput, "Set").click());
     expect(container.textContent).toContain("API token must be at least 6 characters.");
 
-    render(
-      <AsideDetailsFields
-        instanceId="aside-2"
-        config={[]}
-        sharesActiveThread={false}
-        busy={false}
-        patch={patch}
-        field={field}
-        validateUrl={validateOpenCodeServerUrl}
-      />,
-    );
+    render(editor("aside-2"));
     expect(container.querySelector<HTMLInputElement>('input[aria-label="API token"]')!.value).toBe("");
     expect(container.textContent).not.toContain("API token must be at least 6 characters.");
   });
@@ -391,7 +250,7 @@ describe("AsideDetailsFields", () => {
 describe("Aside setup guidance surfaces", () => {
   it("shows CLI/token guidance and host probe message in AccountSection when Aside is unauthenticated", () => {
     const probeMessage = "Aside is installed, but no active model source could be verified.";
-    const { container } = mount(
+    const { container } = view.mount(
       <ProvidersProvider port={makePort(vi.fn().mockResolvedValue({}))}>
         <AccountSection
           e={asideEntry({}, { status: "warning", auth: { status: "unauthenticated" }, message: probeMessage })}
@@ -405,7 +264,7 @@ describe("Aside setup guidance surfaces", () => {
 
   it("shows host probe message in InstallCard when Aside is not installed and cannot auto-install", () => {
     const probeMessage = "Install the Aside desktop app and CLI from https://aside.com, or paste an Aside Remote Control API token in Settings > Providers > Aside.";
-    const { container } = mount(
+    const { container } = view.mount(
       <InstallCard
         e={asideEntry({}, { installed: false, status: "warning", auth: { status: "unauthenticated" }, message: probeMessage })}
         onInstall={null}
@@ -418,7 +277,7 @@ describe("Aside setup guidance surfaces", () => {
   it("shows host probe message in ModelPickerSetup for Aside when sign-in or install is manual", () => {
     setProvidersOpener(() => {});
     const probeMessage = "Enable Remote Control in Aside Settings > Developers and set ASIDE_API_TOKEN, or sign in via `aside login`.";
-    const { container } = mount(
+    const { container } = view.mount(
       <ProvidersProvider port={makePort(vi.fn().mockResolvedValue({}))}>
         <ModelPickerSetup
           entry={asideEntry({}, { status: "warning", auth: { status: "unauthenticated" }, message: probeMessage })}
@@ -493,31 +352,16 @@ describe("Aside diagnostics & folder grants panel", () => {
     });
 
     const call = vi.fn().mockResolvedValue(undefined);
-    const { container } = mount(
-      <ProvidersProvider port={makePort(call)}>
-        <ProviderDetailsSection
-          e={asideEntry({
-            instanceId: "aside-diag",
-            config: ["apiToken", "apiUrl", "asideAccount", "asideProfile", "asideHost"],
-          })}
-          open
-          onToggle={() => {}}
-        />
-      </ProvidersProvider>,
-    );
+    const { container } = view.mount(details(call, asideEntry({
+      instanceId: "aside-diag",
+      config: ["apiToken", "apiUrl", "asideAccount", "asideProfile", "asideHost"],
+    })));
 
     // Silent by default: collapsed until opened.
     expect(container.querySelector("[data-aside-diag-api-url]")).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    const toggle = Array.from(container.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Diagnostics & folder grants"),
-    );
-    expect(toggle).toBeDefined();
-
-    await act(async () => {
-      toggle!.click();
-    });
+    await toggleDiagnostics(container);
 
     expect(fetchSpy).toHaveBeenCalledWith(
       expect.stringContaining("/api/providers/aside/diagnostics?instanceId=aside-diag"),
@@ -613,22 +457,9 @@ describe("Aside diagnostics & folder grants panel", () => {
       ),
     );
 
-    const { container } = mount(
-      <ProvidersProvider port={makePort(vi.fn().mockResolvedValue(undefined))}>
-        <ProviderDetailsSection
-          e={asideEntry({ instanceId: "aside-cli-only", config: [] })}
-          open
-          onToggle={() => {}}
-        />
-      </ProvidersProvider>,
-    );
+    const { container } = mountDiagnostics("aside-cli-only", []);
 
-    const toggle = Array.from(container.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Diagnostics & folder grants"),
-    );
-    await act(async () => {
-      toggle!.click();
-    });
+    await toggleDiagnostics(container);
     expect(container.textContent).toContain("Local CLI");
     expect(container.textContent).toContain(
       "Set an API token above to inspect and revoke Remote Control folder grants.",
@@ -678,30 +509,12 @@ describe("Aside diagnostics & folder grants panel", () => {
       );
     });
 
-    const { container } = mount(
-      <ProvidersProvider port={makePort(vi.fn().mockResolvedValue(undefined))}>
-        <ProviderDetailsSection e={asideEntry({ instanceId: "aside-abort", config: ["apiToken"] })} open onToggle={() => {}} />
-      </ProvidersProvider>,
-    );
+    const { container } = mountDiagnostics("aside-abort");
 
-    const toggle = () =>
-      Array.from(container.querySelectorAll("button")).find((b) =>
-        b.textContent?.includes("Diagnostics & folder grants"),
-      )!;
-
-    // Open -> loading -> close (aborts in-flight fetch) -> reopen -> must refetch and resolve!
-    await act(async () => {
-      toggle().click();
-    });
+    await toggleDiagnostics(container);
     expect(container.textContent).toContain("Reading Aside diagnostics");
-
-    await act(async () => {
-      toggle().click();
-    });
-
-    await act(async () => {
-      toggle().click();
-    });
+    await toggleDiagnostics(container);
+    await toggleDiagnostics(container);
     expect(attempts).toBe(2);
     expect(container.querySelector('[data-aside-folder-grant="/Users/dev/recovered"]')).not.toBeNull();
     expect(container.querySelector("[data-aside-folder-grants-omitted]")?.textContent).toContain("2");
@@ -756,18 +569,9 @@ describe("Aside diagnostics & folder grants panel", () => {
       return new Response("not found", { status: 404 });
     });
 
-    const { container } = mount(
-      <ProvidersProvider port={makePort(vi.fn().mockResolvedValue(undefined))}>
-        <ProviderDetailsSection e={asideEntry({ instanceId: "aside-504", config: ["apiToken"] })} open onToggle={() => {}} />
-      </ProvidersProvider>,
-    );
+    const { container } = mountDiagnostics("aside-504");
 
-    const toggle = Array.from(container.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Diagnostics & folder grants"),
-    )!;
-    await act(async () => {
-      toggle.click();
-    });
+    await toggleDiagnostics(container);
 
     confirmDialogMock.mockResolvedValueOnce(true);
     const revokeA = container.querySelector<HTMLButtonElement>('button[aria-label="Revoke folder grant for /Users/dev/a"]')!;
@@ -816,22 +620,9 @@ describe("Aside diagnostics & folder grants panel", () => {
       ),
     );
 
-    const { container } = mount(
-      <ProvidersProvider port={makePort(vi.fn().mockResolvedValue(undefined))}>
-        <ProviderDetailsSection
-          e={asideEntry({ instanceId: "aside-omitted-only", config: ["apiToken"] })}
-          open
-          onToggle={() => {}}
-        />
-      </ProvidersProvider>,
-    );
+    const { container } = mountDiagnostics("aside-omitted-only");
 
-    const toggle = Array.from(container.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Diagnostics & folder grants"),
-    )!;
-    await act(async () => {
-      toggle.click();
-    });
+    await toggleDiagnostics(container);
 
     expect(container.textContent).not.toContain("No granted folders.");
     expect(container.textContent).toContain("3 granted");

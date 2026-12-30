@@ -1116,5 +1116,12 @@
         <item>자동 승인</item>
         <item>자동 거부</item>
         <item>검토 요청</item>
+        <item>유효한 Pen 페어링 초대 QR 코드가 아닙니다.</item>
+        <item>이 QR 코드는 다른 컴퓨터의 코드입니다.</item>
+        <item>페어링 링크에 Pen QR 데이터가 없습니다. 컴퓨터 화면의 QR 코드를 스캔하세요.</item>
+        <item>직접 HTTP/HTTPS 페어링에는 컴퓨터의 GOAT2 Pen QR 코드가 필요합니다.</item>
+        <item>컴퓨터에서 확인을 기다리는 동안 페어링 시간이 초과되었습니다.</item>
+        <item>컴퓨터가 불완전한 페어링 응답을 반환했습니다.</item>
+        <item>클립보드에서 링크를 읽지 못했습니다. 페어링 링크를 다시 복사하거나 고급에서 직접 붙여넣으세요.</item>
     </string-array>
 </resources>

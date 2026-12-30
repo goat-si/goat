@@ -14,6 +14,20 @@ use crate::{
     Goat2PhoneAdapter, ObservedElement, PhoneCommand, PrivacyCurtainGate, SnapshotId,
 };
 
+async fn controlled_phone(
+    owner: &str,
+) -> (
+    Goat2PhoneAdapter,
+    Arc<crate::MockPhoneDriver>,
+    CommandTarget,
+) {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let lease = adapter.claim_control("mock-ios-01", owner).await.unwrap();
+    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    (adapter, driver, target)
+}
+
 fn element(snapshot: &str, ref_id: &str, label: &str) -> ObservedElement {
     ObservedElement {
         element_ref: ElementRef::new(SnapshotId::new(snapshot).unwrap(), ref_id).unwrap(),
@@ -88,24 +102,6 @@ async fn a_wait_looks_again_soon_and_then_every_quarter_second() {
     // The deadline cuts a pause short, and nothing is observed at or after it.
     assert_eq!(observation_times(60).await, [0, 50]);
     assert_eq!(observation_times(40).await, [0]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn wait_for_returns_the_matching_ref_and_snapshot() {
-    let gate = curtain();
-    let out = wait_for_text(
-        "phone.waitFor",
-        "  continue ",
-        WaitMode::Appear,
-        2_000,
-        || async { observation(labelled("Tap to Continue")) },
-        || gate.snapshot("d1"),
-    )
-    .await;
-    assert_eq!(out.verdict, CommandVerdict::Confirmed, "{out:?}");
-    assert_eq!(out.detail["refId"], json!("@e4"));
-    assert_eq!(out.detail["snapshotId"], json!("snap-w1"));
-    assert_eq!(out.detail["polls"], json!(1));
 }
 
 #[tokio::test(start_paused = true)]
@@ -576,13 +572,7 @@ async fn wait_gone_never_confirms_with_unreadable_elements() {
 /// reported as nothing sent.
 #[tokio::test]
 async fn release_hid_failure_after_dispatch_is_unknown_and_taints() {
-    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
-    driver.set_locked(false);
-    let lease = adapter
-        .claim_control("mock-ios-01", "release-test")
-        .await
-        .unwrap();
-    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    let (adapter, driver, target) = controlled_phone("release-test").await;
     driver.arm_release_hid_transport_fault();
     let out = adapter.act(target.clone(), PhoneCommand::ReleaseHid).await;
     assert_eq!(out.verdict, CommandVerdict::Unverifiable, "{out:?}");
@@ -603,13 +593,7 @@ async fn release_hid_failure_after_dispatch_is_unknown_and_taints() {
 /// refuse later input until a clean observation clears it.
 #[tokio::test]
 async fn engine_release_hid_unknown_taints_direct_calls_and_batches() {
-    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
-    driver.set_locked(false);
-    let lease = adapter
-        .claim_control("mock-ios-01", "release-engine")
-        .await
-        .unwrap();
-    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    let (adapter, driver, target) = controlled_phone("release-engine").await;
     let engine = adapter.command_engine();
     driver.arm_release_hid_transport_fault();
     let released = engine
@@ -629,13 +613,7 @@ async fn engine_release_hid_unknown_taints_direct_calls_and_batches() {
     assert_eq!(direct.error_code.as_deref(), Some("tainted_session"));
 
     // In-process batch: an unknown release halts the batch and taints what follows.
-    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
-    driver.set_locked(false);
-    let lease = adapter
-        .claim_control("mock-ios-01", "release-batch")
-        .await
-        .unwrap();
-    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    let (adapter, driver, target) = controlled_phone("release-batch").await;
     driver.arm_release_hid_transport_fault();
     let mut request = crate::BatchActionRequest::new(vec![PhoneCommand::ReleaseHid, home()]);
     request.stop_on_failure = false;
@@ -656,13 +634,7 @@ async fn engine_release_hid_unknown_taints_direct_calls_and_batches() {
 /// can.
 #[tokio::test]
 async fn release_hid_taint_clears_only_with_an_observation_taken_after_it() {
-    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
-    driver.set_locked(false);
-    let lease = adapter
-        .claim_control("mock-ios-01", "release-boundary")
-        .await
-        .unwrap();
-    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    let (adapter, driver, target) = controlled_phone("release-boundary").await;
     let engine = adapter.command_engine();
     let before = engine
         .execute_one(target.clone(), PhoneCommand::Observe)
@@ -957,13 +929,7 @@ async fn wait_until_stable_requires_consecutive_clear_frames_and_resets_on_trans
 /// neither the snapshot observed between the two failures nor an older one clears it.
 #[tokio::test]
 async fn release_hid_on_a_tainted_session_moves_the_recovery_boundary() {
-    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
-    driver.set_locked(false);
-    let lease = adapter
-        .claim_control("mock-ios-01", "release-retaint")
-        .await
-        .unwrap();
-    let target = CommandTarget::with_epoch("mock-ios-01", lease.control_epoch);
+    let (adapter, driver, target) = controlled_phone("release-retaint").await;
     let engine = adapter.command_engine();
     let s1 = engine
         .execute_one(target.clone(), PhoneCommand::Observe)

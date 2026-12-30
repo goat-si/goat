@@ -1,12 +1,5 @@
-// Seam (P3-B slice 1): replaces v1 apps/web/src/components/preview/usePreviewBridge.ts @916b5ccc1b2 (200 lines).
-// v1's hook, called by HostedBrowserWebview for each hosted tab, listens to the desktop's tab state and (1) clears the
-// agent pointer on navigation, (2) keeps a hidden guest painting while the desktop captures it, (3) applies the state to
-// previewStateStore and records the favicon, (4) reports navigation to v1's preview server (previewEnvironment.
-// reportStatus). GOAT 2 keeps (2) and (3) with v1's code: createCaptureActivity, projectDesktopState and
-// projectDesktopNavStatus are verbatim (usePreviewBridge.ts:19-42, 124-158), applying into the local tab registry
-// (seam/previewStateStore.ts, which also holds the favicon v1 kept in browserFaviconStore). There is no preview server
-// to report to and no agent pointer stream in slice 1 (plan D2: agent pointer = P3-S/P3-K wiring), so (1) and (4) are
-// not carried. docs/PROVENANCE.md bridge table.
+// The local tab registry holds navigation state and the favicon together.
+// Capture and state projection derive from v1 usePreviewBridge.ts at 916b5ccc1b2.
 import type { DesktopPreviewTabState, PreviewSessionSnapshot, ScopedThreadRef } from "@goat2/contracts";
 import { useEffect, useEffectEvent } from "react";
 
@@ -22,10 +15,7 @@ function originOf(url: string): string | null {
   }
 }
 
-/**
- * Keeps a hidden guest painting behind the app while the desktop host captures it; Electron
- * composites no offscreen guest, so its screenshot or stream would otherwise never finish.
- */
+/** Keep hidden guests painting during capture. Electron skips offscreen guests, stalling capture. */
 export function createCaptureActivity(tabId: string) {
   let release: (() => void) | null = null;
   const update = (capturing: boolean) => {

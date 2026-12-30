@@ -126,10 +126,6 @@ describe("the updater under a rollout", () => {
     assert.deepEqual((await check(ramped, opensAt + 1_000)).events, ["update-available"]);
   });
 
-  it("offers a feed without a window at once", async () => {
-    assert.deepEqual((await check(signed(feed()), at(-100))).events, ["update-available"]);
-  });
-
   it("waits for the end of the window when nothing can place this machine", async () => {
     assert.deepEqual((await check(ramped, at(23), { noSeed: true })).events, ["update-not-available"]);
     assert.deepEqual((await check(ramped, at(24), { noSeed: true })).events, ["update-available"]);

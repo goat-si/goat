@@ -40,9 +40,8 @@ const recordStates = (manager: ReturnType<typeof makeTestManager>["manager"], no
 };
 
 describe("PreviewManager", () => {
-  // v1 :358 (parseKeybindingShortcut(chord) written out). v1's row ["win32", "ctrl+alt+k", "K", "KeyK", false] is
-  // left out: v1's own matcher at 916b5ccc1b2 (lifted verbatim in keybindings.ts) forwards that chord, so the row
-  // contradicts the code it tests; reported to the lane coordinator.
+  // The v1 matcher at 916b5ccc1b2, now in @goat2/client/keybinding-shortcut, forwards Ctrl+Alt+K
+  // on Windows. The v1 row at :358 expected the opposite, so it is omitted here.
   for (const [platform, chord, eventKey, code, expected] of [
     ["linux", shortcut("[", { ctrlKey: true, altKey: true }), "[", "BracketLeft", false],
     ["win32", shortcut("8", { ctrlKey: true, altKey: true }), "[", "Digit8", false],

@@ -402,3 +402,69 @@ async fn a_planned_worktree_is_walked_once_for_several_reports() {
     assert_eq!(now.files, first.files + 1);
     assert_eq!(test_hooks::walks(&root), 2);
 }
+
+#[tokio::test]
+async fn measure_for_report_reuses_complete_cache_until_dir_or_reclaim_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let wt = data_dir.join("worktrees/repo/wt-a");
+    let outside = dir.path().join("other-wt");
+    std::fs::create_dir_all(wt.join("target")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(wt.join("a.txt"), b"hello").unwrap();
+    std::fs::write(wt.join("target/artifact.bin"), vec![1u8; 4096]).unwrap();
+    std::fs::write(outside.join("b.txt"), b"world").unwrap();
+
+    let reclaim_file = data_dir.join("build-output-reclaim.json");
+    watch_reclaim_file(data_dir.clone(), reclaim_file.clone());
+
+    let first = measure_for_report(wt.clone()).await.unwrap();
+    let second = measure_for_report(wt.clone()).await.unwrap();
+    assert_eq!(first, second);
+    assert_eq!(
+        test_hooks::walks(&wt),
+        1,
+        "unchanged worktree must reuse Complete cache in measure_for_report"
+    );
+
+    // Measure an unrelated worktree outside `data_dir` too.
+    let outside_first = measure_for_report(outside.clone()).await.unwrap();
+    assert_eq!(test_hooks::walks(&outside), 1);
+
+    // Creating a new file in `wt` invalidates its cached Complete entry.
+    std::fs::write(wt.join("added.txt"), b"changed").unwrap();
+    let after_dir_edit = measure_for_report(wt.clone()).await.unwrap();
+    assert_eq!(after_dir_edit.files, first.files + 1);
+    assert_eq!(test_hooks::walks(&wt), 2);
+
+    // Updating scoped `build-output-reclaim.json` invalidates worktrees under `data_dir`,
+    // without invalidating unrelated worktrees outside that scope.
+    std::fs::write(&reclaim_file, b"{\"reclaimed\":1}").unwrap();
+    let after_reclaim = measure_for_report(wt.clone()).await.unwrap();
+    assert_eq!(after_reclaim, after_dir_edit);
+    assert_eq!(
+        test_hooks::walks(&wt),
+        3,
+        "build-output-reclaim.json change must invalidate cached worktrees in its scope"
+    );
+    assert_eq!(
+        measure_for_report(outside.clone()).await.unwrap(),
+        outside_first
+    );
+    assert_eq!(
+        test_hooks::walks(&outside),
+        1,
+        "reclaim file in another scope must not invalidate unrelated worktrees"
+    );
+}
+
+#[test]
+fn heavy_walk_paces_periodically_without_losing_accuracy() {
+    let (_dir, root) = tree(2_200);
+    let usage = measure(&root, &big(), "test.pace").unwrap();
+    assert_eq!(usage.files, 2_200);
+    assert!(
+        test_hooks::paces(&root) >= 1,
+        "heavy walk (>2048 entries) must hit pacing checkpoints"
+    );
+}

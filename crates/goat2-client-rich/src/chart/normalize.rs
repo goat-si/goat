@@ -1,6 +1,7 @@
 //! Series extraction, pie/donut tail merging, color sanitization, and axis projection
 //! for `chart-json` payloads.
 
+use super::extension::{extension_kind, normalize_extension};
 use super::{
     AxisRange, ChartOrientation, ChartParseError, ChartType, MAX_LABEL_CHARS, MAX_PIE_SLICES,
     MAX_POINTS, MAX_REPRESENTABLE_MAGNITUDE, MAX_SERIES, MAX_TITLE_CHARS, MAX_TOTAL_PRIMITIVES,
@@ -24,6 +25,7 @@ pub(crate) fn normalize_chart_value(value: &Value) -> Result<NormalizedChartSpec
         get_own(obj, "layout"),
         get_own(obj, "horizontal"),
     )
+    .or_else(|| Some((extension_kind(obj)?, ChartOrientation::Vertical)))
     .ok_or_else(|| ChartParseError::new("Unsupported or missing chart type"))?;
 
     let title = clamp_string(
@@ -48,6 +50,10 @@ pub(crate) fn normalize_chart_value(value: &Value) -> Result<NormalizedChartSpec
             .or_else(|| meta.and_then(|m| get_own(m, "unit"))),
         MAX_LABEL_CHARS,
     );
+    let format = clamp_string(
+        get_own(obj, "format").or_else(|| meta.and_then(|m| get_own(m, "format"))),
+        MAX_LABEL_CHARS,
+    );
     let x_label = clamp_string(
         get_own(obj, "xLabel")
             .or_else(|| get_own(obj, "xAxisLabel"))
@@ -63,6 +69,31 @@ pub(crate) fn normalize_chart_value(value: &Value) -> Result<NormalizedChartSpec
 
     let show_values = get_own(obj, "showValues").and_then(Value::as_bool) == Some(true);
     let explicit_legend = get_own(obj, "showLegend").and_then(Value::as_bool);
+
+    let mut spec = NormalizedChartSpec {
+        chart_type,
+        orientation,
+        title,
+        subtitle,
+        footer,
+        unit,
+        format,
+        x_label,
+        y_label,
+        show_values,
+        show_legend: false,
+        labels: Vec::new(),
+        series: Vec::new(),
+        kpi_items: Vec::new(),
+        table: None,
+        y_axis: None,
+        x_axis: None,
+    };
+    if matches!(chart_type, ChartType::Kpi | ChartType::Table) {
+        normalize_extension(obj, &mut spec)?;
+        return Ok(spec);
+    }
+    let (title, y_label) = (spec.title.as_deref(), spec.y_label.as_deref());
 
     let raw_data: Option<Vec<&Map<String, Value>>> = get_own(obj, "data")
         .and_then(Value::as_array)
@@ -91,16 +122,7 @@ pub(crate) fn normalize_chart_value(value: &Value) -> Result<NormalizedChartSpec
             arr.iter()
                 .take(MAX_POINTS)
                 .enumerate()
-                .map(|(i, item)| match item {
-                    Value::String(_) => clamp_string(Some(item), MAX_LABEL_CHARS)
-                        .unwrap_or_else(|| format!("#{}", i + 1)),
-                    Value::Number(n) => n
-                        .as_f64()
-                        .filter(|v| v.is_finite())
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| format!("#{}", i + 1)),
-                    _ => format!("#{}", i + 1),
-                })
+                .map(|(i, item)| read_label(Some(item), i))
                 .collect()
         })
         .unwrap_or_default();
@@ -113,7 +135,7 @@ pub(crate) fn normalize_chart_value(value: &Value) -> Result<NormalizedChartSpec
             raw_data.as_deref(),
             x_key.as_deref(),
             value_key.as_deref(),
-            y_label.as_deref().or(title.as_deref()),
+            y_label.or(title),
             &mut series,
         );
     } else if let Some(rows) = raw_data.as_deref().filter(|r| !r.is_empty()) {
@@ -122,10 +144,15 @@ pub(crate) fn normalize_chart_value(value: &Value) -> Result<NormalizedChartSpec
             raw_series.as_deref(),
             x_key.as_deref(),
             value_key.as_deref(),
-            y_label.as_deref(),
+            y_label,
             &mut labels,
             &mut series,
         );
+        if raw_series.as_deref().is_none_or(<[_]>::is_empty)
+            && let Some(only) = series.first_mut()
+        {
+            only.color = sanitize_hex_color(get_own(obj, "color"));
+        }
     } else if let Some(slices) = raw_slices
         .as_deref()
         .filter(|s| !s.is_empty() && matches!(chart_type, ChartType::Pie | ChartType::Donut))
@@ -142,7 +169,7 @@ pub(crate) fn normalize_chart_value(value: &Value) -> Result<NormalizedChartSpec
             vals.push(read_finite_number(get_own(slice, "value")));
         }
         series.push(NormalizedChartSeries {
-            name: title.clone().unwrap_or_else(|| "Share".to_owned()),
+            name: title.unwrap_or("Share").to_owned(),
             values: vals,
             points: None,
             color: None,
@@ -161,12 +188,11 @@ pub(crate) fn normalize_chart_value(value: &Value) -> Result<NormalizedChartSpec
             .unwrap_or_else(|| format!("Series {}", s_idx + 1));
             let vals = get_own(entry, "values")
                 .or_else(|| get_own(entry, "data"))
+                .or_else(|| get_own(entry, "points"))
                 .and_then(Value::as_array)
                 .map(|arr| {
-                    arr.iter()
-                        .take(max_pts)
-                        .map(|v| read_finite_number(Some(v)))
-                        .collect()
+                    let raw = &arr[..arr.len().min(max_pts)];
+                    read_values(raw, x_key.as_deref(), value_key.as_deref(), &mut labels)
                 })
                 .unwrap_or_default();
             series.push(NormalizedChartSeries {
@@ -180,18 +206,19 @@ pub(crate) fn normalize_chart_value(value: &Value) -> Result<NormalizedChartSpec
             });
         }
         labels.truncate(max_pts);
-    } else if let Some(raw_vals) = get_own(obj, "values").and_then(Value::as_array) {
+    } else if let Some(raw_vals) = ["values", "points", "data"]
+        .iter()
+        .find_map(|key| get_own(obj, key).and_then(Value::as_array))
+    {
         let max_pts = raw_vals.len().min(MAX_POINTS);
-        let vals: Vec<Option<f64>> = raw_vals
-            .iter()
-            .take(max_pts)
-            .map(|v| read_finite_number(Some(v)))
-            .collect();
+        let vals = read_values(
+            &raw_vals[..max_pts],
+            x_key.as_deref(),
+            value_key.as_deref(),
+            &mut labels,
+        );
         series.push(NormalizedChartSeries {
-            name: y_label
-                .clone()
-                .or_else(|| title.clone())
-                .unwrap_or_else(|| "Value".to_owned()),
+            name: y_label.or(title).unwrap_or("Value").to_owned(),
             values: vals,
             points: None,
             color: sanitize_hex_color(get_own(obj, "color")),
@@ -237,24 +264,48 @@ pub(crate) fn normalize_chart_value(value: &Value) -> Result<NormalizedChartSpec
     let (x_axis, y_axis) = compute_axes(chart_type, &series);
     let default_legend =
         matches!(chart_type, ChartType::Pie | ChartType::Donut) || series.len() > 1;
-    let show_legend = explicit_legend.unwrap_or(default_legend);
+    spec.show_legend = explicit_legend.unwrap_or(default_legend);
+    spec.labels = labels;
+    spec.series = series;
+    spec.y_axis = y_axis;
+    spec.x_axis = x_axis;
+    Ok(spec)
+}
 
-    Ok(NormalizedChartSpec {
-        chart_type,
-        orientation,
-        title,
-        subtitle,
-        footer,
-        unit,
-        x_label,
-        y_label,
-        show_values,
-        show_legend,
-        labels,
-        series,
-        y_axis,
-        x_axis,
-    })
+/// Reads the numbers of one series. An entry can also be an object such as `{"label": "Mon", "value": 3}`, and its label names
+/// the point when the chart has no labels of its own.
+fn read_values(
+    raw: &[Value],
+    x_key: Option<&str>,
+    value_key: Option<&str>,
+    labels: &mut Vec<String>,
+) -> Vec<Option<f64>> {
+    let name_points = labels.is_empty();
+    raw.iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let Some(point) = entry.as_object() else {
+                return read_finite_number(Some(entry));
+            };
+            if name_points {
+                let label = get_own(point, x_key.unwrap_or("label"))
+                    .or_else(|| get_own(point, "x"))
+                    .or_else(|| get_own(point, "name"));
+                labels.extend((labels.len()..i).map(|gap| read_label(None, gap)));
+                labels.push(read_label(label, i));
+            }
+            let value = get_own(point, value_key.unwrap_or("y"));
+            read_finite_number(value.or_else(|| get_own(point, "value")))
+        })
+        .collect()
+}
+
+fn read_label(value: Option<&Value>, index: usize) -> String {
+    match value {
+        Some(Value::Number(n)) => n.as_f64().filter(|v| v.is_finite()).map(|v| v.to_string()),
+        other => clamp_string(other, MAX_LABEL_CHARS),
+    }
+    .unwrap_or_else(|| format!("#{}", index + 1))
 }
 
 fn extract_scatter_series(
@@ -381,17 +432,7 @@ fn extract_table_data_series(
         *labels = slice_rows
             .iter()
             .enumerate()
-            .map(|(i, row)| match get_own(row, xk) {
-                Some(v @ Value::String(_)) => {
-                    clamp_string(Some(v), MAX_LABEL_CHARS).unwrap_or_else(|| format!("#{}", i + 1))
-                }
-                Some(Value::Number(n)) => n
-                    .as_f64()
-                    .filter(|v| v.is_finite())
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| format!("#{}", i + 1)),
-                _ => format!("#{}", i + 1),
-            })
+            .map(|(i, row)| read_label(get_own(row, xk), i))
             .collect();
     }
 
@@ -404,7 +445,9 @@ fn extract_table_data_series(
         labels.truncate(max_pts);
         for (s_idx, entry) in limited.iter().enumerate() {
             let data_key = clamp_string(
-                get_own(entry, "dataKey").or_else(|| get_own(entry, "key")),
+                get_own(entry, "dataKey")
+                    .or_else(|| get_own(entry, "key"))
+                    .or_else(|| get_own(entry, "yKey")),
                 MAX_LABEL_CHARS,
             );
             let name = clamp_string(
@@ -503,7 +546,7 @@ fn compute_axes(
     series: &[NormalizedChartSeries],
 ) -> (Option<AxisRange>, Option<AxisRange>) {
     match chart_type {
-        ChartType::Pie | ChartType::Donut => (None, None),
+        ChartType::Pie | ChartType::Donut | ChartType::Kpi | ChartType::Table => (None, None),
         ChartType::Scatter => {
             let mut min_x = f64::INFINITY;
             let mut max_x = f64::NEG_INFINITY;
@@ -588,12 +631,16 @@ fn normalize_chart_type(
     let mut orientation = ChartOrientation::Vertical;
     let chart_type = match key.as_str() {
         "bar" | "column" => ChartType::Bar,
-        "horizontal-bar" | "hbar" => {
+        "horizontal-bar" | "horizontalbar" | "hbar" => {
             orientation = ChartOrientation::Horizontal;
             ChartType::Bar
         }
-        "grouped-bar" | "grouped-column" => ChartType::GroupedBar,
-        "stacked-bar" | "stacked-column" => ChartType::StackedBar,
+        "grouped-bar" | "groupedbar" | "grouped-column" | "groupedcolumn" | "grouped" => {
+            ChartType::GroupedBar
+        }
+        "stacked-bar" | "stackedbar" | "stacked-column" | "stackedcolumn" | "stacked" => {
+            ChartType::StackedBar
+        }
         "line" => ChartType::Line,
         "area" => ChartType::Area,
         "pie" => ChartType::Pie,
@@ -623,18 +670,18 @@ fn normalize_chart_type(
     Some((chart_type, orientation))
 }
 
-fn is_banned_key(key: &str) -> bool {
+pub(super) fn is_banned_key(key: &str) -> bool {
     BANNED_KEYS.contains(&key)
 }
 
-fn get_own<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+pub(super) fn get_own<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     if is_banned_key(key) {
         return None;
     }
     obj.get(key)
 }
 
-fn read_finite_number(value: Option<&Value>) -> Option<f64> {
+pub(super) fn read_finite_number(value: Option<&Value>) -> Option<f64> {
     let num = match value? {
         Value::Number(n) => n.as_f64()?,
         Value::String(s) if !s.trim().is_empty() => s.trim().parse::<f64>().ok()?,
@@ -653,7 +700,7 @@ fn sanitize_hex_color(value: Option<&Value>) -> Option<String> {
     }
 }
 
-fn clamp_string(value: Option<&Value>, max_chars: usize) -> Option<String> {
+pub(super) fn clamp_string(value: Option<&Value>, max_chars: usize) -> Option<String> {
     let raw = value?.as_str()?;
     let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {

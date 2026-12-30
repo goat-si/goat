@@ -1,7 +1,4 @@
-// Media Studio: the rail's Media destination (mode "media"). One page holds the whole studio: the sidebar keeps the
-// library filters and the create options, the well is the gallery edge to edge with the prompt bar floating over it,
-// and any item opens full size in the lightbox. Generations run without a chat thread and land in the host's library.
-// It renders in the workspace's thread.stage slot (slot-features/media-studio/manifest.ts), which hands it the frame.
+// Generations run independently of chat threads and belong to the host library.
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MEDIA_LIBRARY_FILTERS, type MediaLibraryFilter, type MediaLibraryItem } from "@goat2/client";
 import * as P from "../../paper/parts.tsx";
@@ -44,7 +41,6 @@ const lightbox = onDemand(() => import("../../media-gen/MediaLightbox.tsx").then
 const preloadLightbox = () => {
   lightbox.load().catch(() => undefined);
 };
-/** A pointer or focus on the stage (a tile, the prompt): fetch the lightbox, the running-job cards and the on-demand parts before they are needed. */
 const preloadStage = () => {
   preloadLightbox();
   preloadMediaPendingTile();

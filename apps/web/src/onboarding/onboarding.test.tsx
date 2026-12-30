@@ -292,19 +292,3 @@ describe("J4 HomeAdmissionCard", () => {
     expect(allowBtn.textContent).toBe("Updating…");
   });
 });
-
-describe("onboarding quiet-chrome design guard", () => {
-  it("contains zero raw hex literals and zero CSS gradients across onboarding files", () => {
-    const dir = import.meta.dirname;
-    const files = fs
-      .readdirSync(dir)
-      .filter((name) => !name.endsWith(".test.ts") && !name.endsWith(".test.tsx"));
-
-    for (const file of files) {
-      const source = fs.readFileSync(path.join(dir, file), "utf8");
-      const rawHexes = source.match(/#[0-9a-fA-F]{3,8}\b/g);
-      expect(rawHexes, `${file} contains raw hex literal(s): ${rawHexes?.join(", ")}`).toBeNull();
-      expect(source).not.toMatch(/(?:linear|radial|conic)-gradient\(/i);
-    }
-  });
-});

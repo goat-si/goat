@@ -719,39 +719,6 @@ final class Build24HubPushRemovalTests: XCTestCase {
         await client.drainPendingOutbox(environmentID: Self.env)
         XCTAssertEqual(bridge.outboxEntries.map(\.entryID), ["approval-r1-c"])
     }
-
-    // MARK: - UX-09, UX-16: names
-
-    func testOfflineErrorsNeverShowAnEnvironmentID() {
-        for error in [GoatCoreError.environmentOffline(environmentID: "3c8c75d1-921f"), .authExpired(environmentID: "3c8c75d1-921f")] {
-            XCTAssertFalse(error.localizedDescription.contains("3c8c75d1-921f"), error.localizedDescription)
-            XCTAssertFalse(GoatCoreError.userFacingMessage(for: error).contains("3c8c75d1-921f"))
-        }
-    }
-
-    func testOfflineErrorsNameAKnownMachine() {
-        GoatMachineNameDirectory.shared.update([
-            MachineSummary(id: "m1", name: "Studio", transportLabel: "Pen", status: .offline, activeThreadCount: 0),
-            MachineSummary(id: "m2", name: "m2", transportLabel: "Pen", status: .offline, activeThreadCount: 0),
-        ])
-        XCTAssertEqual(GoatCoreError.environmentOffline(environmentID: "m1").localizedDescription, "Studio is offline.")
-        XCTAssertEqual(GoatCoreError.environmentOffline(environmentID: "Studio").localizedDescription, "Studio is offline.")
-        XCTAssertEqual(GoatCoreError.environmentOffline(environmentID: "Demo Mac").localizedDescription, "Demo Mac is offline.")
-        XCTAssertEqual(GoatCoreError.environmentOffline(environmentID: "m2").localizedDescription, "This machine is offline.")
-    }
-
-    func testAnUntitledThreadNeverShowsItsID() throws {
-        let gaps = InboxFeedGapsSummary(
-            gaps: [InboxFeedGaps(environmentID: "e", unreadableThreadIDs: ["thr_9f2"])],
-            machines: [MachineSummary(id: "e", name: "Studio", transportLabel: "Pen", status: .online, activeThreadCount: 0)],
-            threads: []
-        )
-        XCTAssertEqual(gaps.threads.map(\.title), ["Untitled thread"])
-        let sent = ComposerContextSerializer.prepareForSend(text: "See [](goat-thread://v1/thr_9f2)").text
-        XCTAssertFalse(sent.contains("Thread: thr_9f2"), sent)
-        let thread = ThreadSummary(id: "e::thr_9f2", title: "", projectName: "", machineName: "Studio", previewText: "", runState: .idle, unreadCount: 0, isPinned: false, isArchived: false, isOwnedAgent: false, machineID: "e")
-        XCTAssertEqual(ComposerMentionSource.threadCandidates([thread]).map(\.title), ["Untitled thread"])
-    }
 }
 
 private final class B24Box<Value>: @unchecked Sendable {

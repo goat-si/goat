@@ -1,4 +1,3 @@
-// GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { getFilesystemBrowseTabCompletion } from "@goat2/client/filesystem-browse";
 import { openThreadFind } from "../../components/chat/threadFindStore";
 import { type KeyboardEvent } from "react";
@@ -21,7 +20,6 @@ import type { PaletteInputStateBag } from "./usePaletteInputState";
 import "../../i18n/groups/palette.ts";
 import { webT } from "../../i18n/index.ts";
 
-/** Input keyboard handling and item execution. */
 type PaletteKeyboardInput = Pick<
   PaletteSessionBag &
     PaletteAddProjectStateBag &

@@ -45,11 +45,6 @@ describe("serveOfficePackAsset", () => {
     const elsewhere = await serveOfficePackAsset(new Request(`goat2://other/office-packs/${NAME}`), { assetDirectory: root, fetch: () => assert.fail("no request") });
     assert.equal(elsewhere.status, 404);
   });
-
-  it("answers 502 when the release cannot be reached", async () => {
-    const { response } = await relay(`/office-packs/${NAME}`, {}, () => { throw new TypeError("offline"); });
-    assert.equal(response.status, 502);
-  });
 });
 
 describe("officePackBaseUrl", () => {

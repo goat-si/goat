@@ -3,7 +3,6 @@
 // The fold only decides; the caller owns the subscription, the stall timer and the resync backoff.
 import type { DecisionItem, HostFrame } from "@goat2/contracts-rs";
 
-/** At most this many parts in one split snapshot. */
 export const MAX_INBOX_PARTS = 256;
 /** At most this many items in one inbox list, whole or split. */
 export const MAX_INBOX_ITEMS = 50_000;

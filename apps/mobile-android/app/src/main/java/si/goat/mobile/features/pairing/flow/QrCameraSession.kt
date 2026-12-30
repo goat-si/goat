@@ -163,31 +163,78 @@ internal class Camera2PreviewSessionHolder {
         close()
 
         val generation = coordinator.beginOpen()
-        var createdThread: HandlerThread? = null
+        val appContext = context.applicationContext ?: context
+        val workerThread = runCatching {
+            HandlerThread("GoatQrCameraPreview-$generation").apply { start() }
+        }.getOrNull() ?: run {
+            close()
+            return false
+        }
+        val workerHandler = Handler(workerThread.looper)
+        val adoptedThread = synchronized(lock) {
+            if (!coordinator.isCurrentActiveLocked(generation)) {
+                false
+            } else {
+                thread = workerThread
+                bgHandler = workerHandler
+                desiredTorchOn = torchOn
+                true
+            }
+        }
+        if (!adoptedThread) {
+            runCatching { workerThread.quitSafely() }
+            return false
+        }
+
+        // Offload Camera2 enumeration, ImageReader allocation, and openCamera binder IPC off the main thread.
+        val posted = workerHandler.post {
+            openRearCameraOnWorker(
+                context = appContext,
+                surfaceTexture = surfaceTexture,
+                frameDecoder = frameDecoder,
+                workerHandler = workerHandler,
+                generation = generation,
+                onFrameDecoded = onFrameDecoded,
+                onUnavailable = onUnavailable,
+            )
+        }
+        if (!posted) {
+            handleOpenFailure(generation, onUnavailable)
+            return false
+        }
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openRearCameraOnWorker(
+        context: Context,
+        surfaceTexture: SurfaceTexture,
+        frameDecoder: QrFrameDecoder,
+        workerHandler: Handler,
+        generation: Long,
+        onFrameDecoded: (String) -> Unit,
+        onUnavailable: () -> Unit,
+    ) {
+        if (!synchronized(lock) { coordinator.isCurrentActiveLocked(generation) }) return
         var createdSurface: AndroidSurface? = null
         var createdReader: ImageReader? = null
         var adopted = false
-        return runCatching {
+        val opened = runCatching {
             val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-                ?: run {
-                    close()
-                    return false
-                }
+                ?: return@runCatching false
             val cameraId = manager.cameraIdList.firstOrNull { id ->
                 manager.getCameraCharacteristics(id)
                     .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-            } ?: manager.cameraIdList.firstOrNull() ?: run {
-                close()
-                return false
-            }
+            } ?: manager.cameraIdList.firstOrNull() ?: return@runCatching false
 
             val characteristics = manager.getCameraCharacteristics(cameraId)
             val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
             val hasFlash = characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
-            val workerThread = HandlerThread("GoatQrCameraPreview-$generation").apply { start() }
-            createdThread = workerThread
-            val workerHandler = Handler(workerThread.looper)
+            if (!synchronized(lock) { coordinator.isCurrentActiveLocked(generation) }) {
+                return@runCatching true
+            }
+
             val surface = AndroidSurface(surfaceTexture)
             createdSurface = surface
             val reader = ImageReader.newInstance(
@@ -247,18 +294,15 @@ internal class Camera2PreviewSessionHolder {
                 if (!coordinator.isCurrentActiveLocked(generation)) {
                     false
                 } else {
-                    thread = workerThread
-                    bgHandler = workerHandler
                     previewSurface = surface
                     imageReader = reader
                     flashAvailable = hasFlash
-                    desiredTorchOn = torchOn
                     true
                 }
             }
             if (!adopted) {
-                DetachedResources(null, null, reader, surface, workerThread).closeAll()
-                return false
+                DetachedResources(null, null, reader, surface, null).closeAll()
+                return@runCatching true
             }
 
             manager.openCamera(
@@ -299,11 +343,29 @@ internal class Camera2PreviewSessionHolder {
             )
             true
         }.getOrElse {
-            if (!adopted) {
-                DetachedResources(null, null, createdReader, createdSurface, createdThread).closeAll()
-            }
-            close()
             false
+        }
+        if (!opened) {
+            if (!adopted) {
+                DetachedResources(null, null, createdReader, createdSurface, null).closeAll()
+            }
+            handleOpenFailure(generation, onUnavailable)
+        }
+    }
+
+    private fun handleOpenFailure(generation: Long, onUnavailable: () -> Unit) {
+        val (decision, detached) = synchronized(lock) {
+            val d = coordinator.onDeviceErrorOrDisconnect(generation)
+            val resources = if (d.notifyUnavailable) detachResourcesLocked() else null
+            d to resources
+        }
+        detached?.closeAll()
+        if (decision.notifyUnavailable) {
+            mainHandler.post {
+                if (coordinator.shouldNotifyUnavailable(generation)) {
+                    onUnavailable()
+                }
+            }
         }
     }
 

@@ -3,7 +3,7 @@ import Foundation
 /// Scrolling up: the pages before the ones on screen.
 extension ThreadDetailViewModel {
     /// Pages read in one go while none of them shows a row. The next scroll goes on from there.
-    static let maxPagesWithoutRows = 12
+    static let maxPagesWithoutRows = 24
     private static let largestPage = 500
     private static let smallestPage = 10
 

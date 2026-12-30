@@ -1,90 +1,8 @@
 {
   "baselineCommit": "cc9d2b17b8b",
   "guards": {
-    "sqlite-wal-missing-pragmas": [
-      {
-        "file": "crates/goat2-host-memory/src/memory/bot_notes/index.rs",
-        "site": "crates/goat2-host-memory/src/memory/bot_notes/index.rs#wal:open_and_init_db:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_and_init_db missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-host-mesh/src/offline_trust/store.rs",
-        "site": "crates/goat2-host-mesh/src/offline_trust/store.rs#wal:open_connection:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_connection missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-host-mesh/src/offline_trust/store.rs",
-        "site": "crates/goat2-host-mesh/src/offline_trust/store.rs#wal:open_connection:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_connection missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-host-ports/src/mcp/keys.rs",
-        "site": "crates/goat2-host-ports/src/mcp/keys.rs#wal:open_with:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_with missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-host-ports/src/scheduled_tasks/store.rs",
-        "site": "crates/goat2-host-ports/src/scheduled_tasks/store.rs#wal:open:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-host-screen/src/screen/site_notes.rs",
-        "site": "crates/goat2-host-screen/src/screen/site_notes.rs#wal:init_conn:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn init_conn missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-host-screen/src/screen/site_notes.rs",
-        "site": "crates/goat2-host-screen/src/screen/site_notes.rs#wal:init_conn:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn init_conn missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-host-store/src/artifacts/sqlite.rs",
-        "site": "crates/goat2-host-store/src/artifacts/sqlite.rs#wal:configure:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn configure missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-memory/src/index.rs",
-        "site": "crates/goat2-memory/src/index.rs#wal:open_and_init:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_and_init missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-memory/src/sync_db/state.rs",
-        "site": "crates/goat2-memory/src/sync_db/state.rs#wal:open:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-thread-store/src/limit_auto_resume.rs",
-        "site": "crates/goat2-thread-store/src/limit_auto_resume.rs#wal:open:auto_vacuum",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-thread-store/src/limit_auto_resume.rs",
-        "site": "crates/goat2-thread-store/src/limit_auto_resume.rs#wal:open:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA journal_size_limit write)"
-      }
-    ],
-    "sqlite-length-cast-blob": [
-      {
-        "file": "crates/goat2-host-screen/src/screen/journal/steps.rs",
-        "site": "crates/goat2-host-screen/src/screen/journal/steps.rs#blob:length(cast(key as blob))#1",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of length(CAST(key AS BLOB)))"
-      },
-      {
-        "file": "crates/goat2-host-store/src/artifacts/kv.rs",
-        "site": "crates/goat2-host-store/src/artifacts/kv.rs#blob:length(cast(key as blob))#1",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of length(CAST(key AS BLOB)))"
-      },
-      {
-        "file": "crates/goat2-host-store/src/artifacts/kv.rs",
-        "site": "crates/goat2-host-store/src/artifacts/kv.rs#blob:length(cast(value as blob))#1",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of length(CAST(value AS BLOB)))"
-      },
-      {
-        "file": "crates/goat2-memory/src/external.rs",
-        "site": "crates/goat2-memory/src/external.rs#blob:length(cast(content as blob))#1",
-        "reason": "Pre-existing baseline (Use octet_length(...) instead of LENGTH(CAST(content AS BLOB)))"
-      }
-    ],
+    "sqlite-wal-missing-pragmas": [],
+    "sqlite-length-cast-blob": [],
     "sort-comparator-date-parse": [
       {
         "file": "apps/web/src/agents/V1AgentsDetailsSection.tsx",
@@ -140,34 +58,9 @@
         "file": "apps/web/src/sidebar/ThreadSidebarProjectsView.tsx",
         "site": "apps/web/src/sidebar/ThreadSidebarProjectsView.tsx#sort:ThreadSidebarProjectsView:sort#1",
         "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/web/src/ui-state/shortcuts.ts",
-        "site": "apps/web/src/ui-state/shortcuts.ts#sort:deriveSidebarThreadIds:sort#1",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/web/src/ui-state/shortcuts.ts",
-        "site": "apps/web/src/ui-state/shortcuts.ts#sort:deriveSidebarThreadIds:sort#2",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/web/src/ui-state/shortcuts.ts",
-        "site": "apps/web/src/ui-state/shortcuts.ts#sort:deriveSidebarThreadIds:sort#3",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
-      },
-      {
-        "file": "apps/web/src/ui-state/shortcuts.ts",
-        "site": "apps/web/src/ui-state/shortcuts.ts#sort:deriveSidebarThreadIds:sort#4",
-        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
       }
     ],
     "sync-callback-cards-scan": [
-      {
-        "file": "apps/web/src/features/board/boardClient.ts",
-        "site": "apps/web/src/features/board/boardClient.ts#sync:useMemberCard:useSyncExternalStore#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
-      },
       {
         "file": "apps/web/src/preview-sessions/useComputerUseSessions.ts",
         "site": "apps/web/src/preview-sessions/useComputerUseSessions.ts#sync:useComputerUseSessions:useSyncExternalStore#1",
@@ -179,11 +72,6 @@
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
       },
       {
-        "file": "apps/web/src/sidebar/sidebarPartitionCache.ts",
-        "site": "apps/web/src/sidebar/sidebarPartitionCache.ts#sync:<top>:delta:shellsDelta#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside incremental delta function (shellsDelta))"
-      },
-      {
         "file": "apps/web/src/state/decisionInbox.ts",
         "site": "apps/web/src/state/decisionInbox.ts#sync:threadShellsAtom:Atom.make#1",
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (Atom.make))"
@@ -192,11 +80,6 @@
         "file": "apps/web/src/state/pullRequests.ts",
         "site": "apps/web/src/state/pullRequests.ts#sync:detailAtomFamily:Atom.make#1",
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (Atom.make))"
-      },
-      {
-        "file": "apps/web/src/timeline/childSubagentRows.ts",
-        "site": "apps/web/src/timeline/childSubagentRows.ts#sync:useChildCardsForThread:useSyncExternalStore#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
       },
       {
         "file": "apps/web/src/voice/liveVoiceContext.ts",
@@ -232,11 +115,6 @@
         "reason": "Sign-in status. The approving browser is in front, so this page is hidden. Ends with the sign-in."
       },
       {
-        "file": "apps/web/src/cloud-agents/cloudSessions.ts",
-        "site": "apps/web/src/cloud-agents/cloudSessions.ts#interval:watchSessions:setInterval#1",
-        "reason": "Skips the read while hidden and has its own catch-up on show."
-      },
-      {
         "file": "apps/web/src/device/stream.ts",
         "site": "apps/web/src/device/stream.ts#interval:createDeviceStreamClient>readWebRtc>presentFrame:setInterval#1",
         "reason": "Video stall watchdog of an open device stream. Skips its check while hidden."
@@ -250,16 +128,6 @@
         "file": "apps/web/src/hooks/useLiveRefresh.ts",
         "site": "apps/web/src/hooks/useLiveRefresh.ts#interval:useLiveRefresh>useEffect>syncTimer:setInterval#1",
         "reason": "Stops while hidden through its own visibility check."
-      },
-      {
-        "file": "apps/web/src/host/demoMeshLoad.ts",
-        "site": "apps/web/src/host/demoMeshLoad.ts#interval:meshChurn:setInterval#1",
-        "reason": "Demo host load generator, never part of a real connection."
-      },
-      {
-        "file": "apps/web/src/host/demoPerfSubagents.ts",
-        "site": "apps/web/src/host/demoPerfSubagents.ts#interval:streamSwarm:setInterval#1",
-        "reason": "Demo host load generator, never part of a real connection."
       },
       {
         "file": "apps/web/src/host/transport.ts",
@@ -292,24 +160,9 @@
         "reason": "Countdown of a revealed secret. Hiding the page conceals the secret, which ends it."
       },
       {
-        "file": "apps/web/src/notifications/clientPresence.ts",
-        "site": "apps/web/src/notifications/clientPresence.ts#interval:startClientPresence:setInterval#1",
-        "reason": "Presence heartbeat. Sends only while the page is focused and visible."
-      },
-      {
-        "file": "apps/web/src/settings/PermissionsPage.tsx",
-        "site": "apps/web/src/settings/PermissionsPage.tsx#interval:watchVisiblePermissions:setInterval#1",
-        "reason": "Skips the read while hidden or unfocused. Lives with the permissions page."
-      },
-      {
         "file": "apps/web/src/terminal/ghostty/surfacePointer.ts",
         "site": "apps/web/src/terminal/ghostty/surfacePointer.ts#interval:SurfacePointer>setSelectionAutoscroll:setInterval#1",
         "reason": "Runs only during a pointer drag past the edge of the terminal."
-      },
-      {
-        "file": "apps/web/src/threads/useRemoteReadSync.ts",
-        "site": "apps/web/src/threads/useRemoteReadSync.ts#interval:useRemoteReadSync>useEffect:setInterval#1",
-        "reason": "Resends read marks another machine has not confirmed, which has to finish after the page is hidden."
       },
       {
         "file": "apps/web/src/timeline/proofTimelineStore.ts",
@@ -323,12 +176,6 @@
       }
     ],
     "whole-snapshot-subscription": [],
-    "stream-frame-card-walk": [
-      {
-        "file": "apps/web/src/browser/agentCursorActionLabel.ts",
-        "site": "apps/web/src/browser/agentCursorActionLabel.ts#walk:useAgentCursorModelLabel:useSyncExternalStore#1",
-        "reason": "Reads the running thread's lines, so it follows the stream. The card lookup is the last fallback and walks only for a thread without a card."
-      }
-    ]
+    "stream-frame-card-walk": []
   }
 }

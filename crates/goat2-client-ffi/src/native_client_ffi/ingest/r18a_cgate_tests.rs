@@ -6,8 +6,6 @@
 //! - P1-5: Orphaned chunked-cursor nonce discovery & purge on next write.
 //! - P2-2 / P2-3: Explicit `hydrate_card_indexes()` queue drain + `pinnedAt` & compound `running`/`needs_you`.
 
-use std::sync::Arc;
-
 use goat2_client_core::pipeline::types::ParsedShellCard;
 use serde_json::json;
 
@@ -15,22 +13,13 @@ use crate::cache::{
     CacheReadClass, CacheWriteClass, ConversationCache, default_conversation_cache_config,
 };
 use crate::cache_shell_ffi::{CacheShellHandle, FfiShellCard, default_cache_shell_config};
-use crate::native_client_ffi::{
-    FfiNativeClientConfig, NativeClientHandle, default_native_client_config,
-    default_root_cards_page_query,
-};
+use crate::native_client_ffi::{default_native_client_config, default_root_cards_page_query};
 use crate::shell_store_ffi::{FfiCacheKvEntry, FfiCardQueryFilter, FfiShellCardRecord};
 
 use super::super::pipeline::MegazordInner;
 use super::v3_store::prepare_sync_env_v3_records;
 
-fn test_handle_at(conv_path: &std::path::Path) -> Arc<NativeClientHandle> {
-    let mut cfg: FfiNativeClientConfig =
-        default_native_client_config(conv_path.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.shell_cache = default_cache_shell_config();
-    NativeClientHandle::new(cfg).expect("new handle")
-}
+use super::tests::test_handle_at;
 
 #[test]
 fn r18a_cgate_p0_1_cursor_refused_during_resign_and_after_dropped_card_persist() {

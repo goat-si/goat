@@ -57,9 +57,9 @@ final class ThreadsRowReviewTests: XCTestCase {
         let waiting = ThreadListLifecycle(isWaiting: true)
         let request = ThreadSummary(id: "r", title: "R", projectName: "", machineName: "", previewText: "",
                                     runState: .idle, unreadCount: 0, isPinned: false, status: .request)
-        XCTAssertNil(ThreadListPartition.priorityRank(request, lifecycle: waiting, settled: false, heldSettled: nil))
+        XCTAssertNil(ThreadListFixtures.priorityRank(request, lifecycle: waiting))
         let ready = ThreadSummary(id: "d", title: "D", projectName: "", machineName: "", previewText: "",
                                   runState: .idle, unreadCount: 0, isPinned: false, status: .ready)
-        XCTAssertEqual(ThreadListPartition.priorityRank(ready, lifecycle: waiting, settled: false, heldSettled: nil), 1)
+        XCTAssertEqual(ThreadListFixtures.priorityRank(ready, lifecycle: waiting), 1)
     }
 }

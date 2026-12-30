@@ -1,10 +1,5 @@
-//! The APNs provider (`push_apns.go`): the HTTP/2 provider API with token-based authentication. Each request carries
-//! an ES256 provider token (signed with the team's .p8 key, cached for 45 minutes, re-signed once when APNs says it
-//! expired or is invalid), goes to the production or sandbox gateway by the device's environment, and maps Apple's
-//! answer onto [`PushOutcome`] (410, and 400 `BadDeviceToken` / `Unregistered`, mean the token is gone).
-//!
-//! Error texts are Go's and name the HTTP status and the APNs reason only, never the device token, the provider
-//! token, the key or the payload.
+//! APNs over HTTP/2 (`push_apns.go`). Select the device's gateway and renew rejected ES256 tokens once. Treat
+//! 410 and 400 `BadDeviceToken` or `Unregistered` as gone. Errors expose only status and APNs reason.
 
 use std::fmt;
 use std::path::Path;
@@ -39,8 +34,7 @@ pub(crate) mod tests;
 pub const APNS_DEFAULT_PRODUCTION_URL: &str = "https://api.push.apple.com";
 /// `apnsDefaultSandboxURL`.
 pub const APNS_DEFAULT_SANDBOX_URL: &str = "https://api.sandbox.push.apple.com";
-/// `apnsJWTMaxAge`: Apple rejects provider tokens older than an hour and throttles refreshes more often than every
-/// 20 minutes, so a token is reused for 45 minutes.
+/// Reuse for 45 minutes to stay between Apple's 20-minute refresh floor and one-hour expiry.
 pub const APNS_JWT_MAX_AGE: Duration = Duration::from_secs(45 * 60);
 /// `apnsMaxKeyFile`: a .p8 key file is at most 16 KiB (a real one is about 250 bytes).
 pub const APNS_MAX_KEY_FILE: usize = 16 << 10;
@@ -52,8 +46,7 @@ pub const APNS_MAX_PAYLOAD: usize = 4096;
 /// Configures an [`ApnsProvider`] (Go's `APNsConfig`).
 #[derive(Clone, Default)]
 pub struct ApnsConfig {
-    /// The .p8 signing key: PEM `PRIVATE KEY` (PKCS#8) holding an EC P-256 key with its public key, as Apple
-    /// issues it ([`load_apns_key_file`]). Zeroed when dropped.
+    /// Apple .p8 P-256 PKCS#8 PEM including the public key, zeroed on drop ([`load_apns_key_file`]).
     pub key_pem: Zeroizing<Vec<u8>>,
     /// The key's id and the developer team id (10 alphanumerics from Apple).
     pub key_id: String,
@@ -172,8 +165,7 @@ impl ApnsProvider {
         &self.sandbox_url
     }
 
-    /// `providerToken`: the cached ES256 provider token, signing a new one when none is cached or the cached one is
-    /// 45 minutes old. A clock that stepped back keeps the cached token, as Go's negative age does.
+    /// Reuse ES256 tokens younger than 45 minutes, including across clock rollback.
     pub(crate) fn provider_token(&self) -> Result<String, PushProviderError> {
         let mut cached = self.jwt.lock().unwrap_or_else(|p| p.into_inner());
         let now = self.clock.now();
@@ -188,8 +180,7 @@ impl ApnsProvider {
         Ok(tok)
     }
 
-    /// `invalidate`: drops the cached token if it is still the one the gateway rejected, so concurrent senders that
-    /// hit the same rejection sign only one replacement.
+    /// Invalidate only the rejected token so concurrent failures trigger a single replacement.
     pub(crate) fn invalidate(&self, rejected: &str) {
         let mut cached = self.jwt.lock().unwrap_or_else(|p| p.into_inner());
         if cached.as_ref().is_some_and(|(tok, _)| tok == rejected) {
@@ -327,9 +318,8 @@ impl PushProvider for ApnsProvider {
     }
 }
 
-/// `apnsParseKey` with Go's texts. ring needs the public key inside the PKCS#8 document (Apple's .p8 files and
-/// Go's `MarshalPKCS8PrivateKey` include it); Go would also accept a key without one, which is refused here with its
-/// own message.
+/// Unlike Go, ring requires a public key in PKCS#8. Apple .p8 files and Go's `MarshalPKCS8PrivateKey` include
+/// it.
 fn parse_key(key_pem: &[u8], rng: &SystemRandom) -> Result<EcdsaKeyPair, PushConfigError> {
     let der = match first_pem_block(key_pem) {
         Some((SectionKind::PrivateKey, der)) => der,
@@ -372,8 +362,7 @@ fn valid_token(s: &str) -> bool {
     !s.is_empty() && s.len() <= APNS_MAX_TOKEN && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-/// `apnsInterruptionLevel`: time-sensitive for needs_you, active for other alerts. Without the app's time-sensitive
-/// entitlement iOS delivers time-sensitive as active.
+/// iOS treats time-sensitive needs_you alerts as active without the app entitlement.
 fn interruption_level(kind: &str) -> &'static str {
     if kind == PUSH_KIND_NEEDS_YOU {
         "time-sensitive"
@@ -437,9 +426,8 @@ struct SealedPayload<'a> {
     goat_seal: Seal<'a>,
 }
 
-/// `apnsSealedPayload`. An alert shows the neutral copy until the app's notification service extension replaces it
-/// (mutable-content). A clear has no alert, so iOS shows nothing: it sets the badge itself and wakes the app
-/// (content-available) to drop the delivered alerts. An extension cannot hide an alert, so a clear never has one.
+/// The extension replaces neutral alerts but cannot hide them. Clears omit the alert, set the badge and wake the
+/// app to remove delivered notifications.
 fn sealed_payload(m: &PushMessage, e: &SealedEnvelope) -> Result<Vec<u8>, ()> {
     let clear = e.is_clear();
     go_json(&SealedPayload {
@@ -482,9 +470,8 @@ struct Payload<'a> {
     environment_id: &'a str,
 }
 
-/// The notification body (`push_apns.go:263-288`). A dismiss is badge-only: aps holds just the badge (no alert, sound
-/// or content-available), so iOS updates the icon without showing anything. Alerts group by
-/// `<environment>:<thread>` when both are set.
+/// Dismissals contain only the badge. Alerts group by `<environment>:<thread>` when both exist
+/// (`push_apns.go:263-288`).
 fn payload(m: &PushMessage) -> Result<Vec<u8>, ()> {
     if let Some(e) = &m.sealed {
         return sealed_payload(m, e);

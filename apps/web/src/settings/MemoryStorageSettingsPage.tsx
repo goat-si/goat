@@ -1,4 +1,3 @@
-// Settings › Memory & Storage (Workspace group): 3-tab surface uniting Memory, Storage, and Archived Threads.
 import { useState } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { ArchivedThreadsMain } from "./ArchivedThreadsPage.tsx";

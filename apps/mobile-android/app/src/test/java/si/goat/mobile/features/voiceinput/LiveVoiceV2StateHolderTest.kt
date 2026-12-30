@@ -1,5 +1,6 @@
 package si.goat.mobile.features.voiceinput
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -20,7 +21,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.voice.live.LiveVoiceWebRtcPeer
 import si.goat.mobile.features.voice.live.LiveMediaEvent
 import si.goat.mobile.features.voice.live.LiveMediaCommand
@@ -43,19 +43,6 @@ import si.goat.mobile.features.voice.live.LiveVoiceWsFrame
 @Config(sdk = [34])
 class LiveVoiceV2StateHolderTest {
 
-    private class MemorySecretStore : SecureSecretStore {
-        private val map = linkedMapOf<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean {
-            map.remove(key)
-            return true
-        }
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private class FakeAudioBridge : LiveVoiceAudioBridge {
         var captureStartedCount = 0
@@ -210,7 +197,7 @@ class LiveVoiceV2StateHolderTest {
             eventIdGenerator = { "evt-1" },
         )
 
-        val byokStore = LiveVoiceV2ByokStore(MemorySecretStore())
+        val byokStore = LiveVoiceV2ByokStore(InMemorySecretStore())
         val holder = LiveVoiceV2StateHolder(
             wireClient = wireClient,
             byokStore = byokStore,
@@ -529,7 +516,7 @@ class LiveVoiceV2StateHolderTest {
             override fun send(command: LiveMediaCommand) = Unit
             override fun close() = Unit
         }
-        val holder = LiveVoiceV2StateHolder(wireClient, LiveVoiceV2ByokStore(MemorySecretStore()), audio, this, webRtc = { peer })
+        val holder = LiveVoiceV2StateHolder(wireClient, LiveVoiceV2ByokStore(InMemorySecretStore()), audio, this, webRtc = { peer })
         try {
             holder.start("thread:thr_1", LiveV2Transport.CODEX_WEBRTC)
             advanceUntilIdle()

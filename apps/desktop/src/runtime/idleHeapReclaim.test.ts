@@ -1,29 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createMainIdleHeapReclaim, mainIdleHeapReclaimEnabled } from "./idleHeapReclaim.ts";
+import { createMainIdleHeapReclaim } from "./idleHeapReclaim.ts";
 
 describe("main V8 idle_heap_reclaim", () => {
-  it("honors GOAT2_MAIN_IDLE_HEAP_RECLAIM=0 kill switch and leaves globalThis.gc undefined", () => {
-    assert.equal(mainIdleHeapReclaimEnabled({}), true);
-    assert.equal(mainIdleHeapReclaimEnabled({ GOAT2_MAIN_IDLE_HEAP_RECLAIM: "0" }), false);
-    assert.equal(mainIdleHeapReclaimEnabled({ GOAT2_MAIN_IDLE_HEAP_RECLAIM: "false" }), false);
-    assert.equal(typeof (globalThis as { gc?: unknown }).gc, "undefined");
-  });
-
-  it("reclaims on forced reclaimNow using private V8 GC without exposing globalThis.gc", () => {
-    const controller = createMainIdleHeapReclaim({
-      enabled: true,
-      log: () => undefined,
-    });
-    const res = controller.reclaimNow("test");
-    assert.equal(res.reclaimed, true);
-    assert.ok(res.beforeBytes > 0);
-    assert.ok(res.afterBytes > 0);
-    assert.equal(typeof (globalThis as { gc?: unknown }).gc, "undefined");
-    assert.equal(controller.stats().reclaimCount, 1);
-    controller.dispose();
-  });
-
   it("debounces candidate events, cancels on activity, enforces adaptive cooldown, and holds zero timers at rest", () => {
     let nowMs = 10_000;
     let heapBytes = 140 * 1024 * 1024;

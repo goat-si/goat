@@ -1,5 +1,3 @@
-// BD-201: Per-child-frame AX collection, safe OOPIF observation stitching (collectSafeOopifObservations),
-// and frameId -> flattened CDP sessionId routing with viewport coordinate translation.
 import { redactAxTreePasswords } from "@goat2/browser-core";
 import { isSensitiveField } from "@goat2/secret-redaction";
 import { autoAttachCoordinatorFor, type AttachedFrameTarget, type AutoAttachLease } from "../AutoAttachCoordinator.ts";
@@ -25,10 +23,9 @@ import type { Cookie } from "./pageSecrets.ts";
 import { rootScrollOf, snapshotInCssPixels } from "./snapshotGeometry.ts";
 
 const MAX_INPROC_CHILD_AX_FRAMES = 32;
-/** One cross-process frame may take this long to answer, and all of them together: a stuck one is left out, not waited for. */
 export const OOPIF_FRAME_TIMEOUT_MS = 2_000;
 export const OOPIF_STITCH_BUDGET_MS = 6_000;
-/** Every Accessibility.* answer routed here leaves with password glyph runs collapsed to the fixed mask (Part 4-2 2.7). */
+/** Collapses password glyph runs on every routed Accessibility.* response. */
 const redactAx = (method: string, res: unknown): unknown => (method.startsWith("Accessibility.") ? redactAxTreePasswords(res) : res);
 
 export interface FlattenedDebugger {
@@ -48,7 +45,6 @@ export interface OopifFrameRoute {
   readonly depth?: number;
   readonly offsetX: number;
   readonly offsetY: number;
-  /** Tab CSS pixels per CSS pixel inside the frame (CSS transforms on the iframes around it). */
   readonly scaleX?: number;
   readonly scaleY?: number;
 }
@@ -67,7 +63,6 @@ function isBlankOrSrcdoc(url: string): boolean {
   return t === "" || t === "about:blank" || t.startsWith("about:blank?") || t.startsWith("about:blank#") || t === "about:srcdoc" || t.startsWith("about:srcdoc?") || t.startsWith("about:srcdoc#");
 }
 
-/** A sign-in, payment or opaque frame: observation never keeps a debugger session on one. */
 function isPrivateFrame(url: string): boolean {
   return !isBlankOrSrcdoc(url) && (originOfUrl(url) === null || isSensitiveOopifOrigin(url));
 }
@@ -94,7 +89,6 @@ function getAttr(attributes: ReadonlyArray<string> | undefined, name: string): s
   return undefined;
 }
 
-/** Where a frame's viewport is in the viewport around it: a point p of the frame is at x + p.x * scaleX, y + p.y * scaleY. */
 interface FramePlace {
   readonly x: number;
   readonly y: number;
@@ -105,7 +99,6 @@ interface FramePlace {
 const UNMOVED: FramePlace = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
 const isUnmoved = (place: FramePlace): boolean => place.x === 0 && place.y === 0 && place.scaleX === 1 && place.scaleY === 1;
 
-/** inner, given in a frame's viewport, in the viewport around that frame. */
 const placeWithin = (outer: FramePlace, inner: FramePlace): FramePlace => ({
   x: outer.x + inner.x * outer.scaleX,
   y: outer.y + inner.y * outer.scaleY,
@@ -113,11 +106,7 @@ const placeWithin = (outer: FramePlace, inner: FramePlace): FramePlace => ({
   scaleY: outer.scaleY * inner.scaleY,
 });
 
-/**
- * Where an iframe shows its document, and how large, from DOM.getBoxModel of the iframe: the quads are drawn sizes, width
- * and height are layout sizes in whole pixels, so a difference below one pixel is rounding. A turned or skewed iframe
- * has no plain scale and keeps 1.
- */
+// Sub-pixel drawn/layout differences are rounding; rotated/skewed iframes keep scale 1.
 function placeOfOwner(raw: unknown): { readonly bounds: Rect; readonly place: FramePlace } | null {
   const model = (raw as { model?: { content?: unknown; border?: unknown; width?: unknown; height?: unknown } } | null)?.model;
   const bounds = rectFromQuad(model?.content);
@@ -249,10 +238,6 @@ function resolveSafeTreeFrameOrigin(
   return effectiveOrigin;
 }
 
-/**
- * Collects the set of safe in-process frameIds (main frame + non-sensitive, non-opaque in-process children
- * whose entire ancestor chain is safe) so OopifRouting can fail closed on unknown/detached/sensitive frameIds.
- */
 export function collectSafeInProcessFrameIds(
   snapshot: DomSnapshot | undefined,
   frameTree: FrameTreeNode | undefined,
@@ -274,10 +259,6 @@ export function collectSafeInProcessFrameIds(
   return safe;
 }
 
-/**
- * Collects concrete http(s) URLs of all safe non-sensitive in-process frames (top + safe child frames)
- * so observeSources can include cross-origin in-process frame cookies in dynamic masking (BD-201).
- */
 export function collectSafeInProcessFrameUrls(
   snapshot: DomSnapshot | undefined,
   frameTree: FrameTreeNode | undefined,
@@ -301,11 +282,6 @@ export function collectSafeInProcessFrameUrls(
   return [...urls];
 }
 
-/**
- * Fetches Accessibility.getFullAXTree({ frameId }) for every in-process non-sensitive child frame
- * (walking full ancestor chains so about:blank/srcdoc children of sensitive/opaque parents are skipped)
- * so child-frame elements receive real ARIA roles & names instead of falling back to "generic".
- */
 export async function collectChildFrameAxNodes(
   send: (method: string, params?: Record<string, unknown>) => Promise<unknown>,
   snapshot: DomSnapshot,
@@ -338,10 +314,7 @@ export async function collectChildFrameAxNodes(
   return results.flat();
 }
 
-/**
- * True when the page shows a frame that runs in another process. Chromium leaves those out of the tab's own frame tree
- * and snapshot alike: what remains of one is a laid-out iframe element without a content document.
- */
+// Chromium omits OOPIFs from the tab's frame tree and snapshot, leaving laid-out iframes with no contentDocument.
 export function hasOutOfProcessFrames(snapshot: DomSnapshot | undefined, frameTree: FrameTreeNode | undefined): boolean {
   for (const { nodes, layout } of snapshot?.documents ?? []) {
     const hosted = new Set(nodes.contentDocumentIndex?.index);
@@ -362,18 +335,11 @@ function isSessionDetachedError(err: unknown): boolean {
   return /session.*not found|session with given id|target closed|detached|no target with given id|session closed/i.test(msg);
 }
 
-/** Per-tab registry of safe in-process frames + OOPIF routes + cached flattened CDP sessionIds. */
 export function createOopifRouter(timeouts: { readonly frameMs?: number; readonly stitchMs?: number } = {}) {
   const inProcessFramesByTab = new Map<string, Set<string>>();
   const routesByTab = new Map<string, Map<string, OopifFrameRoute>>();
   const sessionsByTab = new Map<string, Map<string, string>>();
-  /**
-   * Each tab's hold on its debugger's auto-attach (AutoAttachCoordinator.ts), from its first cross-process frame until
-   * clearTab: a screenshot or a recording that ends meanwhile leaves these sessions attached.
-   */
   const leaseByTab = new Map<string, { readonly debuggerOf: FlattenedDebugger; readonly lease: AutoAttachLease }>();
-
-  /** Observes reading cross-process frames right now, per tab. */
   const stitching = new Map<string, number>();
 
   const leaseFor = (tabId: string, debuggerOf: FlattenedDebugger): AutoAttachLease => {
@@ -381,8 +347,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     if (held?.debuggerOf === debuggerOf && held.lease.active()) return held.lease;
     void held?.lease.release().catch(() => undefined);
     const lease = autoAttachCoordinatorFor(debuggerOf).acquire({
-      // Between observes a sign-in or payment frame is let go as soon as it attaches or navigates there; an observe
-      // running now lists it as left out first and then does the same.
+      // Drop sensitive/opaque OOPIFs immediately when idle; active observes omit them first, then drop.
       onTarget: (target) => {
         if (!stitching.has(tabId) && isPrivateFrame(target.url)) lease.dropSession(target.sessionId);
       },
@@ -390,7 +355,6 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
         const perTab = sessionsByTab.get(tabId);
         for (const [frameId, sid] of [...(perTab ?? [])]) if (sid === sessionId) perTab?.delete(frameId);
       },
-      // The debugger detached: every cached session id is dead. The next observe takes a new lease and attaches again.
       onLost: () => {
         if (leaseByTab.get(tabId)?.lease === lease) leaseByTab.delete(tabId);
         sessionsByTab.delete(tabId);
@@ -506,7 +470,6 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     return attached.sessionId;
   };
 
-  /** Walks the OOPIF ancestor chain from root-child down to `route` (skipping in-process aliases, cycle-guarded). */
   const routeChain = (tabId: string, route: OopifFrameRoute): OopifFrameRoute[] => {
     const routes = routesByTab.get(tabId);
     const chain: OopifFrameRoute[] = [];
@@ -630,11 +593,6 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     }
   };
 
-  /**
-   * Builds a stitch callback wired to collectSafeOopifObservations for a tab's observe() pass.
-   * Safe OOPIFs are recorded in this router for subsequent frameId -> sessionId node actions.
-   * page: how far the tab's document was scrolled in the snapshot baseDraft was built from, and that snapshot's scale.
-   */
   const createOopifStitcher = (
     tabId: string,
     debuggerOf: FlattenedDebugger,
@@ -958,7 +916,6 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     };
   };
 
-  /** Where a frame's viewport starts in the tab's. A caller that maps a point into the frame divides by the scale too. */
   const frameOffset = async (
     tabId: string,
     debuggerOf: FlattenedDebugger,

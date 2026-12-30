@@ -4,7 +4,6 @@ use thiserror::Error;
 
 use crate::circuit_breaker::ByokCircuitOpen;
 
-/// Structured error returned by the Layer 2 media generation engine.
 #[derive(Debug, Error)]
 pub enum MediaGenError {
     #[error("{0}")]
@@ -72,9 +71,7 @@ impl MediaGenError {
         )
     }
 
-    /// Whether an error returned by an upstream BYOK vendor call should count toward tripping the
-    /// provider's circuit breaker. Client/content errors (`InvalidRequest`, `SafetyBlocked`,
-    /// `SsrfBlocked`, `Cancelled`, `Storage`) never trip the breaker.
+    /// Count upstream failures only. Client, content, cancellation and storage errors stay neutral.
     pub fn trips_byok_circuit(&self) -> bool {
         matches!(
             self,

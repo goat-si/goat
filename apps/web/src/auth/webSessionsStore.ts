@@ -1,10 +1,12 @@
 // External reactive store for Active Temporary Web Sessions (`GET /api/account/web-sessions`,
 // `POST /api/account/web-sessions/revoke`) + real-time `HostClient.subscribeTemporaryWebSessionAlert`.
 // ZERO React useEffect hooks; uses useSyncExternalStore + WeakMap client subscription adapter.
+import { authHeaders } from "../host/authHeaders.ts";
 import { useSyncExternalStore } from "react";
 import type { TemporaryWebSessionAlert, TemporaryWebSessionRow } from "@goat2/contracts-rs";
 import { visibleInterval } from "../lib/visibleInterval.ts";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { createHostHttpSource } from "../fleet/fleetStatusStore.ts";
 import type { HostClient } from "../host/client.ts";
 import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
 import type { FetchLike } from "./cloudAccountApi.ts";
@@ -52,24 +54,7 @@ const listeners = new Set<() => void>();
 let stopTick: (() => void) | null = null;
 let hydratedKey: string | null = null;
 let inFlight = false;
-let testConfigOverride: FleetHostHttpConfig | null | undefined;
-let testFetchOverride: FetchLike | undefined;
-
-function activeConfig(): FleetHostHttpConfig | null {
-  if (testConfigOverride !== undefined) return testConfigOverride;
-  return resolveHostHttpConfig();
-}
-
-function activeFetch(): FetchLike {
-  return testFetchOverride ?? globalThis.fetch;
-}
-
-function authHeaders(token: string, jsonBody = false): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (token.length > 0) headers.Authorization = `Bearer ${token}`;
-  if (jsonBody) headers["Content-Type"] = "application/json";
-  return headers;
-}
+const { activeConfig, activeFetch, resetHttpForTests } = createHostHttpSource();
 
 function emit(next: WebSessionsSnapshot): void {
   state = next;
@@ -411,8 +396,7 @@ export const webSessionsStore = {
     stopTick = null;
     hydratedKey = null;
     inFlight = false;
-    testConfigOverride = opts?.config;
-    testFetchOverride = opts?.fetchImpl;
+    resetHttpForTests(opts);
     state = { ...makeInitialSnapshot(), ...opts?.snapshot };
     for (const listener of listeners) listener();
   },

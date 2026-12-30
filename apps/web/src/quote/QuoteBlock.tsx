@@ -8,7 +8,6 @@ import { cn } from "~/lib/utils";
 export interface QuoteBlockProps {
   readonly author: string;
   readonly excerpt: string;
-  /** Lines of the excerpt shown before it is cut. */
   readonly lines?: 1 | 3 | undefined;
   /** Shows the original; without it the block is plain text. */
   readonly open?: { readonly label: string; readonly onOpen: () => void } | undefined;
@@ -16,7 +15,6 @@ export interface QuoteBlockProps {
   readonly className?: string | undefined;
 }
 
-// Quieter than the text around it, whatever that is: a bubble's ink or the composer's.
 const QUIET = "text-current/70";
 
 export function QuoteBlock({ author, excerpt, lines = 3, open, remove, className }: QuoteBlockProps) {

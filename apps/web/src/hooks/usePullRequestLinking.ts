@@ -144,7 +144,6 @@ function hydrateThreadPullRequests(client: HostClient, threadId: string): void {
     });
 }
 
-/** Updates the reactive linked-PR cache from a host `ThreadPullRequestStatus` response. */
 export function syncThreadPullRequests(
   threadId: string,
   status: ThreadPullRequestStatus,
@@ -157,8 +156,6 @@ export function resetLinkedPullRequestsForTests(): void {
   useLinkedPullRequestsStore.getState().resetForTests();
   clientHydrationTrackers = new WeakMap<HostClient, ClientHydrationTracker>();
 }
-
-export const resetPullRequestLinkingForTests = resetLinkedPullRequestsForTests;
 
 export function usePullRequestLinking(_environmentId: EnvironmentId | null | undefined) {
   const client = useOptionalHostClient();

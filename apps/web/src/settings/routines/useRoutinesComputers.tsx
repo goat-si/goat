@@ -1,5 +1,3 @@
-// Which computers' routines the page shows (#7636): the Settings computer picker with this page's words, the store behind
-// the choice, and, for an empty computer, the ones that do have routines.
 import { useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../../host/client.ts";
 import { useWebT } from "../../i18n/index.ts";

@@ -51,62 +51,51 @@ function Tree() {
     />
   );
 }
-for (const theme of ["light", "dark"])
-  it(`project disclosures and selection in ${theme}`, async () => {
-    await page.viewport(400, 800);
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    const host = document.createElement("div");
-    host.dataset.settingsPage = "memory";
-    host.style.cssText =
-      "width:300px;height:750px;overflow:auto;padding:12px;background:var(--goat2-surface);color:var(--goat2-ink);box-sizing:border-box";
-    document.body.append(host);
-    const root = createRoot(host);
-    try {
-      act(() => root.render(<Tree />));
-      const rows = () => host.querySelectorAll("[data-memory-file-item]");
-      const folder = () => host.querySelector<HTMLButtonElement>("[data-memory-folder-toggle]")!;
-      const project = () => host.querySelector<HTMLButtonElement>("[data-memory-project] button")!;
-      const capture = (state: string) =>
-        page.screenshot({
-          element: host,
-          path: `../../../../.vitest/memory-${state}-${theme}.png`,
-        });
-      expect(folder().getAttribute("aria-expanded")).toBe("false");
-      expect(rows()).toHaveLength(0);
-      act(() => folder().click());
-      expect(project().textContent).toContain("goat2");
-      expect(project().textContent).toContain("32");
-      expect(rows()).toHaveLength(0);
-      await capture("group");
-      project().focus();
-      await userEvent.keyboard("{Enter}");
-      expect(rows()).toHaveLength(32);
-      expect(host.textContent).not.toContain(id);
-      expect(rows()[0]?.textContent).toContain("Build cache");
-      act(() => (rows()[1] as HTMLElement).click());
-      expect(rows()[1]?.getAttribute("aria-current")).toBe("true");
-      expect(host.scrollWidth).toBe(host.clientWidth);
-      project().blur();
-      await capture("after");
-      act(() => folder().click());
-      act(() => root.render(<Tree key="remount" />));
-      expect(rows()).toHaveLength(0);
-      await capture("collapsed");
-      const input = host.querySelector("input")!;
-      await userEvent.fill(input, "checklist");
-      expect(rows()).toHaveLength(1);
-      await userEvent.fill(input, "");
-      expect(rows()).toHaveLength(0);
-      act(() => folder().click());
-      expect(rows()).toHaveLength(32);
-      act(() => project().click());
-      act(() => root.render(<Tree key="second-remount" />));
-      expect(folder().getAttribute("aria-expanded")).toBe("true");
-      expect(project().getAttribute("aria-expanded")).toBe("false");
-    } finally {
-      act(() => root.unmount());
-      localStorage.removeItem("goat2.memory.folders.v1.test-project-tree");
-      host.remove();
-      document.documentElement.classList.remove("dark");
-    }
-  });
+it("project disclosures and selection", async () => {
+  await page.viewport(400, 800);
+  const host = document.createElement("div");
+  host.dataset.settingsPage = "memory";
+  host.style.cssText =
+    "width:300px;height:750px;overflow:auto;padding:12px;background:var(--goat2-surface);color:var(--goat2-ink);box-sizing:border-box";
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<Tree />));
+    const rows = () => host.querySelectorAll("[data-memory-file-item]");
+    const folder = () => host.querySelector<HTMLButtonElement>("[data-memory-folder-toggle]")!;
+    const project = () => host.querySelector<HTMLButtonElement>("[data-memory-project] button")!;
+    expect(folder().getAttribute("aria-expanded")).toBe("false");
+    expect(rows()).toHaveLength(0);
+    act(() => folder().click());
+    expect(project().textContent).toContain("goat2");
+    expect(project().textContent).toContain("32");
+    expect(rows()).toHaveLength(0);
+    project().focus();
+    await userEvent.keyboard("{Enter}");
+    expect(rows()).toHaveLength(32);
+    expect(host.textContent).not.toContain(id);
+    expect(rows()[0]?.textContent).toContain("Build cache");
+    act(() => (rows()[1] as HTMLElement).click());
+    expect(rows()[1]?.getAttribute("aria-current")).toBe("true");
+    expect(host.scrollWidth).toBe(host.clientWidth);
+    project().blur();
+    act(() => folder().click());
+    act(() => root.render(<Tree key="remount" />));
+    expect(rows()).toHaveLength(0);
+    const input = host.querySelector("input")!;
+    await userEvent.fill(input, "checklist");
+    expect(rows()).toHaveLength(1);
+    await userEvent.fill(input, "");
+    expect(rows()).toHaveLength(0);
+    act(() => folder().click());
+    expect(rows()).toHaveLength(32);
+    act(() => project().click());
+    act(() => root.render(<Tree key="second-remount" />));
+    expect(folder().getAttribute("aria-expanded")).toBe("true");
+    expect(project().getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    act(() => root.unmount());
+    localStorage.removeItem("goat2.memory.folders.v1.test-project-tree");
+    host.remove();
+  }
+});

@@ -1,27 +1,5 @@
-// GOAT 2 (new, lane P3-B plan 2b, Revision A1 and A2): the capture-time mask of slice 2a held live for the whole of a
-// recording. Secrets are decided ONLY by @goat2/secret-redaction (isSensitiveField, redactText, through decideFrame and
-// decideLive); this file keeps the mask on every frame the recording can show, re-checks it and reports when it cannot.
-//
-// Start (Recording.ts, fail closed from the first frame): prepareRecordingRedaction installs and verifies, the caller
-// confirms paint, calls verify() again and only then arms the display-media handler; any failure before arming
-// refuses the recording. While recording (startHold):
-// (a) every frame's isolated-world helper runs a requestAnimationFrame loop that puts the mask sheet back on every
-//     known root before each paint (captureRedactionPage live mode);
-// (b) a MAIN-world hook (recordingMainWorld.ts) runs in every existing frame before the first verify (DOM.resolveNode
-//     of the frame's document + Runtime.callFunctionOn) and in every later document (Page.addScriptToEvaluateOnNewDocument
-//     without a world name): script-made shadow roots get the sheets at creation and are reported through a Runtime
-//     binding, and the adoptedStyleSheets setters keep our sheets on any list the page assigns;
-// (c) DOM.shadowRootPushed or a binding report makes main scan for new roots; a root found without our sheets makes
-//     the frame unverified;
-// (d) every 250 ms each frame's masks are verified (computed styles, inline fallback);
-// (e) new documents get the isolated helper before they run (Page.addScriptToEvaluateOnNewDocument with the world
-//     name), new cross-process frames attach paused (AutoAttachCoordinator.ts, waitForDebuggerOnStart) and get the scripts
-//     first; Runtime.runIfWaitingForDebugger runs on every path (success, failure, 2 s timeout); a frame that could
-//     not be set up keeps its owner element hidden;
-// every 500 ms a clear-only decision loop asks each frame for masked fields and texts that changed and takes masks off
-// only where the ruleset finds nothing; page events can only add masks. Any unverified state (a navigated top frame,
-// a navigated frame whose element is shown, a failed verification, a bare shadow root, a lost control session) sets
-// the tab private (onPrivate(true)) until it is verified again. cleanup() runs after stopScreencast and undoes all.
+// Fail-closed live recording redaction over CDP; delegates secret classification solely to @goat2/secret-redaction
+// and marks the tab private (onPrivate(true)) whenever any visible frame or shadow root is unverified.
 import { isSensitiveField, redactText } from "@goat2/secret-redaction";
 import { AsyncLock } from "./asyncLock.ts";
 import { autoAttachCoordinatorFor, type AutoAttachLease } from "./AutoAttachCoordinator.ts";
@@ -51,19 +29,14 @@ import type { PreviewPort } from "./previewPort.ts";
 import { recordingMainWorldHook } from "./recordingMainWorld.ts";
 
 export const RECORDING_VERIFY_INTERVAL_MS = 250;
-/** The clear-only decision loop runs every second verify tick. */
 export const RECORDING_DECISION_INTERVAL_MS = 500;
 export const RECORDING_FRAME_SETUP_TIMEOUT_MS = 2_000;
-/** Text and values offered to main per frame per decision round, in UTF-8 bytes. */
 export const RECORDING_CANDIDATE_BUDGET_BYTES = 64 * 1024;
-/** Full shadow-root scans run every 4th tick (1 s) besides the event-driven ones. */
 const SCAN_EVERY_TICKS = 4;
-/** A child frame that failed admission this often stays hidden until it navigates again. */
 const MAX_FRAME_FAILURES = 3;
 const WORLD_NAME = "goat2-recording-redaction";
 const OBJECT_GROUP = "goat2-recording-redaction";
 
-/** Main's clear-only decision for the live candidates of one frame, from the shared ruleset plus any filled secrets. */
 export const decideLive = (
   candidates: LiveCandidates,
   options?: { readonly filledSecrets?: ReadonlyArray<string> },
@@ -115,12 +88,9 @@ export const decideLive = (
 });
 
 export interface RecordingRedaction {
-  /** Scans for new shadow roots and verifies every frame; throws PreviewCaptureRedactionError if anything is unverified. */
   readonly verify: () => Promise<void>;
-  /** Starts the 250 ms verification and 500 ms decision loops (after the stream is armed). */
   readonly startHold: () => void;
   readonly isPrivate: () => boolean;
-  /** Stops the loops and undoes everything (sheets, attributes, hooks, scripts, bindings, sessions). Never throws. */
   readonly cleanup: () => Promise<void>;
 }
 
@@ -141,7 +111,6 @@ interface DomNode {
 interface SessionRecord {
   readonly sessionId: string | undefined;
   readonly parentSessionId: string | undefined;
-  /** A cross-process frame's target id, which is also its frame id. */
   readonly targetId: string | undefined;
   readonly parentFrameId: string | undefined;
   readonly scripts: string[];
@@ -155,10 +124,8 @@ interface FrameRecord {
   readonly isTop: boolean;
   contextId: number | undefined;
   state: "pending" | "verified" | "failed";
-  /** The element hosting this frame in its parent shows it (it carries the show attribute). */
   ownerShown: boolean;
   failures: number;
-  /** window.origin of its document as last read, and whether it is shown as it is (exemption). */
   origin?: string | undefined;
   exempt?: boolean;
 }
@@ -175,21 +142,13 @@ export const prepareRecordingRedaction = async (input: {
   readonly webContentsId: number;
   readonly log: (line: string) => void;
   readonly timers: Pick<PreviewPort, "setTimeout" | "clearTimeout">;
-  /** The tab's private flag changed (onPrivate). */
   readonly onPrivate: (isPrivate: boolean) => void;
-  /** False once the control session this redaction runs on is gone (DevTools, a replaced guest). */
   readonly isCurrent?: () => boolean;
-  /** Secrets previously filled on this thread; fields/text echoing them stay masked in live recordings. */
   readonly filledSecrets?: ReadonlyArray<string>;
-  /** Frames the person's setting leaves unscreened, asked again on every tick. */
   readonly exemption?: CaptureExemption | undefined;
-  /** Live provider for filled secrets so secrets filled mid-recording are also masked immediately. */
   readonly getFilledSecrets?: () => ReadonlyArray<string>;
-  /** Synchronous change notifier fired when a new filled secret is registered; holds private until re-masked. */
   readonly subscribeFilledSecrets?: (listener: () => void) => () => void;
-  /** Test seam: command deadlines (defaults CAPTURE_REDACTION_COMMAND_TIMEOUT_MS / _DOCUMENT_TIMEOUT_MS). */
   readonly timeouts?: { readonly commandMs?: number; readonly documentMs?: number };
-  /** Test seam: the per-recording random token. */
   readonly token?: string;
 }): Promise<RecordingRedaction> => {
   const { debuggee, tabId, webContentsId, log, timers } = input;
@@ -325,7 +284,6 @@ export const prepareRecordingRedaction = async (input: {
     if (typeof objectId !== "string") throw new Error(`node ${backendNodeId} not resolved`);
     return objectId;
   };
-  /** Calls a helper method with a node of the frame (in the frame's isolated world). */
   const callOnNode = async <A>(frame: FrameRecord, backendNodeId: number, method: string): Promise<A | undefined> => {
     const objectId = await resolveObject(frame.sessionId, backendNodeId, frame.contextId);
     const response = await send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
@@ -340,7 +298,6 @@ export const prepareRecordingRedaction = async (input: {
     );
     return response?.exceptionDetails ? undefined : (response?.result?.value as A);
   };
-  /** Runs a function in the MAIN world of the document node's frame (DOM.resolveNode without a context). */
   const callInMainWorld = async (sessionId: string | undefined, documentNodeId: number, body: string): Promise<boolean> => {
     const objectId = await resolveObject(sessionId, documentNodeId);
     const response = await send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
@@ -354,7 +311,6 @@ export const prepareRecordingRedaction = async (input: {
     sessionId === undefined
       ? [...frames.values()].find((frame) => frame.isTop)?.frameId
       : sessions.get(sessionId)?.targetId;
-  /** Every document of a session (its root frame and same-process child frames) with its frame id. */
   const sessionDocuments = async (sessionId: string | undefined, reuse = false) => {
     let root = reuse ? setupSnapshots.get(sessionId) : undefined;
     if (!root) {
@@ -409,7 +365,6 @@ export const prepareRecordingRedaction = async (input: {
     if (installed?.exceptionDetails || installed?.result?.value !== true) throw new Error("mask not installed");
   };
 
-  /** Adopts every shadow root of a session; "adopt" mode reports roots found without our sheets (bare). */
   const scanSession = async (sessionId: string | undefined, mode: "addRoot" | "adopt", reuse = false): Promise<void> => {
     let roots: ReadonlyArray<{ readonly frameId: string; readonly backendNodeId: number }>;
     try {
@@ -511,7 +466,6 @@ export const prepareRecordingRedaction = async (input: {
     for (const child of [...frames.values()]) if (child.parentId === parentId) await showOwner(child);
   };
 
-  /** A document of a frame that came or changed during the recording: install, decide, verify, show its element. */
   const admit = async (frameId: string): Promise<void> => {
     const frame = frames.get(frameId);
     if (!frame || frame.state === "verified") return;
@@ -580,7 +534,7 @@ export const prepareRecordingRedaction = async (input: {
     await lease?.enable(sessionId);
   };
 
-  /** A cross-process frame's session: scripts first, then it may run (on every path). */
+  // Always resume paused cross-process frames so failed setup cannot hang the target.
   const attachSession = (session: SessionRecord): Promise<void> => {
     const attached = (async () => {
       try {
@@ -840,7 +794,6 @@ export const prepareRecordingRedaction = async (input: {
   sessions.set(undefined, top);
   try {
     await work.run(async () => {
-      // The top document and its same-process frames.
       const tree = await send<{ frameTree?: FrameTreeNode }>("Page.getFrameTree", {}, undefined).catch((cause: unknown) => {
         throw refuse("mask-failed", cause);
       });
@@ -851,7 +804,6 @@ export const prepareRecordingRedaction = async (input: {
         return frame;
       };
       const topFrame = addTree(undefined, tree.frameTree, undefined);
-      // The sheets' text comes from the helper itself, so the main-world hook builds the very same rules.
       try {
         await installIsolated(topFrame);
         const sheets = await callHelper<{ mask?: unknown; pending?: unknown }>(topFrame, "sheets");
@@ -862,7 +814,6 @@ export const prepareRecordingRedaction = async (input: {
         rejectSources(cause);
         throw refuse("mask-failed", cause);
       }
-      // Scripts for later documents, then cross-process frames (existing ones attach now, not paused).
       try {
         lease = autoAttachCoordinatorFor(debuggee).acquire({ paused: true, send });
         await setupSession(top);
@@ -870,7 +821,7 @@ export const prepareRecordingRedaction = async (input: {
       } catch (cause) {
         throw refuse("mask-failed", cause);
       }
-      // Frames observation or a screenshot attached before this recording: Chromium does not report them again.
+      // Chromium won't re-emit targets already attached by earlier leases.
       for (const target of lease?.targets() ?? []) {
         if (sessions.has(target.sessionId)) continue;
         const targetInfo = { type: "iframe", targetId: target.targetId, parentFrameId: target.parentFrameId };
@@ -886,7 +837,6 @@ export const prepareRecordingRedaction = async (input: {
           log(`recording redaction: a cross-process frame stays hidden (Page.getFrameTree: ${String(cause)})`);
         }
       }
-      // Revision A2: the main-world hook in every existing frame before the first verification.
       const hook = `(${mainSource})`;
       for (const [sessionId, session] of sessions) {
         if (session.state !== "ready") continue;

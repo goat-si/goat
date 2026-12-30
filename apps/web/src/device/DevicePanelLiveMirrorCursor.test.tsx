@@ -11,6 +11,8 @@ import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DeviceStreamSession } from "../components/device/deviceStreamSession";
+import type { DeviceStreamViewProps } from "../components/device/DeviceStreamView";
 import {
   resetAgentCursorSettingsForTests,
   updateAgentCursorSettings,
@@ -56,44 +58,7 @@ if (typeof window.matchMedia !== "function") {
 const mockEnv = vi.hoisted(() => ({
   hostClient: null as unknown,
   deviceState: null as DeviceServiceState | null,
-  streamSession: null as {
-    stream: {
-      start: ReturnType<typeof vi.fn>;
-      stop: ReturnType<typeof vi.fn>;
-      setMjpegImage: ReturnType<typeof vi.fn>;
-      sendTouch: ReturnType<typeof vi.fn>;
-      sendKey: ReturnType<typeof vi.fn>;
-      sendText: ReturnType<typeof vi.fn>;
-      pressButton: ReturnType<typeof vi.fn>;
-      rotate: ReturnType<typeof vi.fn>;
-      setOrientation: ReturnType<typeof vi.fn>;
-      controlDuo: ReturnType<typeof vi.fn>;
-      setDuoPanels: ReturnType<typeof vi.fn>;
-      sendRawTouch: ReturnType<typeof vi.fn>;
-    };
-    canvas: HTMLCanvasElement;
-    setFrameListener: ReturnType<typeof vi.fn>;
-    setDirectFrameSink: ReturnType<typeof vi.fn>;
-    setControlRejectedListener: ReturnType<typeof vi.fn>;
-    markPhoneUnavailable: ReturnType<typeof vi.fn>;
-    reconnect: ReturnType<typeof vi.fn>;
-    state: {
-      status: "connecting" | "streaming" | "error";
-      detail: string | undefined;
-      hasFrame: boolean;
-      screen: {
-        width: number;
-        height: number;
-        orientation: "portrait" | "portrait_upside_down" | "landscape_left" | "landscape_right";
-      } | null;
-      mjpegUrl: string | null;
-      mjpegGeneration: number;
-      input: { connected: boolean; detail?: string };
-      duoControl: { pending: boolean; requested: null; error: null };
-      phoneUnavailable: boolean;
-      secureScreen: boolean;
-    };
-  } | null,
+  streamSession: null as DeviceStreamSession | null,
   access: {
     httpBase: "http://127.0.0.1:49201/api/device-hub",
     wsBase: "ws://127.0.0.1:49201/api/device-hub",
@@ -163,7 +128,7 @@ const ENV_ID = EnvironmentId.make("goat2-local");
 const HOST_ID = DeviceHostId.make("local");
 const studio: MachineRef = { nodeId: "mac-studio", name: "Mac Studio" };
 
-function makeStreamSession(overrides: Partial<NonNullable<typeof mockEnv.streamSession>["state"]> = {}) {
+function makeStreamSession(overrides: Partial<DeviceStreamSession["state"]> = {}): DeviceStreamSession {
   const canvas = document.createElement("canvas");
   canvas.width = 390;
   canvas.height = 844;
@@ -259,6 +224,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function createCursorRoot() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  function renderStream(props: Omit<DeviceStreamViewProps, "environmentId" | "platform" | "hostId" | "visible">) {
+    return act(async () => {
+      root.render(
+        <AppAtomRegistryProvider>
+          <DeviceStreamView environmentId={ENV_ID} platform="ios" hostId={HOST_ID} visible {...props} />
+        </AppAtomRegistryProvider>,
+      );
+    });
+  }
+  return { container, root, renderStream };
+}
+
+function tapCenter(screen: HTMLElement, options: PointerEventInit = {}) {
+  act(() => {
+    const init = { bubbles: true, button: 0, clientX: 195, clientY: 422, ...options };
+    screen.dispatchEvent(new PointerEvent("pointerdown", init));
+    screen.dispatchEvent(new PointerEvent("pointerup", init));
+  });
+}
+
+function showCursor(showAgentCursor: boolean) {
+  act(() => {
+    updateAgentCursorSettings({ showAgentCursor });
+  });
+}
+
 async function flushMicrotasks() {
   for (let i = 0; i < 6; i += 1) {
     await act(async () => {
@@ -272,6 +272,12 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
     const threadId = ThreadId.make("thr-device-panel");
     const udid = "00008130-ABCD";
     mockEnv.streamSession = makeStreamSession({ phoneUnavailable: true });
+    const target = {
+      hostId: HOST_ID,
+      deviceId: DeviceId.make(udid.toLowerCase()),
+      platform: "ios" as const,
+      name: "Jun iPhone",
+    };
     mockEnv.deviceState = {
       hosts: [
         {
@@ -285,26 +291,22 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
       ],
       hostStatus: "ready",
       hostStatuses: { [HOST_ID]: { status: "ready" } },
-      devices: [
-        {
-          hostId: HOST_ID,
-          id: DeviceId.make(udid.toLowerCase()),
-          platform: "ios",
-          name: "Jun iPhone",
-          version: "18.4",
-          booted: true,
-          physical: true,
-        },
-      ],
-      sessions: [
-        {
-          threadId,
-          hostId: HOST_ID,
-          deviceId: DeviceId.make(udid.toLowerCase()),
-          platform: "ios",
-          openedAt: "2026-01-01T00:00:00Z",
-        },
-      ],
+      devices: [{
+        hostId: target.hostId,
+        id: target.deviceId,
+        platform: target.platform,
+        name: target.name,
+        version: "18.4",
+        booted: true,
+        physical: true,
+      }],
+      sessions: [{
+        threadId,
+        hostId: target.hostId,
+        deviceId: target.deviceId,
+        platform: target.platform,
+        openedAt: "2026-01-01T00:00:00Z",
+      }],
       onboardingCompleted: true,
       agentAccessEnabled: true,
       hubBasePath: "/api/device-hub",
@@ -314,40 +316,20 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
     // Host emits uppercase UDID while device list stores lowercase UDID.
     applyAgentCursorFrame(threadId, phoneSnap(udid, 2));
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
-
+    const { container, root } = createCursorRoot();
     await act(async () => {
       root.render(
-        createElement(
-          V1Boundary,
-          null,
-          createElement(
-            AppAtomRegistryProvider,
-            null,
-            createElement(DevicePanel, {
-              mode: "embedded",
-              threadRef: scopeThreadRef(ENV_ID, threadId),
-              surface: {
-                id: "device:1",
-                kind: "device",
-                target: {
-                  hostId: HOST_ID,
-                  deviceId: DeviceId.make(udid.toLowerCase()),
-                  platform: "ios",
-                  name: "Jun iPhone",
-                },
-              },
-              visible: true,
-              onDismissSetup: () => {},
-            }),
-          ),
-        ),
+        <V1Boundary>
+          <AppAtomRegistryProvider>
+            <DevicePanel
+              mode="embedded"
+              threadRef={scopeThreadRef(ENV_ID, threadId)}
+              surface={{ id: "device:1", kind: "device", target }}
+              visible
+              onDismissSetup={() => {}}
+            />
+          </AppAtomRegistryProvider>
+        </V1Boundary>,
       );
     });
 
@@ -364,10 +346,7 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
     if (screen && typeof screen.setPointerCapture !== "function") {
       screen.setPointerCapture = () => undefined;
     }
-    act(() => {
-      screen!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: 195, clientY: 422 }));
-      screen!.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 1, clientX: 195, clientY: 422 }));
-    });
+    tapCenter(screen!, { pointerId: 1 });
     expect(mockEnv.streamSession.stream.sendTouch).toHaveBeenCalledWith("begin", 0.5, 0.5);
     expect(mockEnv.streamSession.stream.sendTouch).toHaveBeenCalledWith("end", 0.5, 0.5);
   });
@@ -391,33 +370,14 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
       action: "clicking",
     });
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
-
-    const renderView = (secure = false) => {
-      mockEnv.streamSession = makeStreamSession({ phoneUnavailable: true, secureScreen: secure });
-      return act(async () => {
-        root.render(
-          createElement(
-            AppAtomRegistryProvider,
-            null,
-            createElement(DeviceStreamView, {
-              environmentId: ENV_ID,
-              platform: "ios",
-              deviceId: "sim-1",
-              deviceName: "iPhone 17",
-              hostId: HOST_ID,
-              threadId: "thr-active",
-              visible: true,
-              allowPhoneView: false,
-            }),
-          ),
-        );
+    const { container, renderStream } = createCursorRoot();
+    const renderView = (secureScreen: boolean) => {
+      mockEnv.streamSession = makeStreamSession({ phoneUnavailable: true, secureScreen });
+      return renderStream({
+        deviceId: "sim-1",
+        deviceName: "iPhone 17",
+        threadId: "thr-active",
+        allowPhoneView: false,
       });
     };
 
@@ -433,16 +393,12 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
     expect(container.querySelector("[data-agent-cursor-action-badge]")?.textContent).toContain("Clicking");
 
     // showAgentCursor: false hides the entire overlay cleanly.
-    act(() => {
-      updateAgentCursorSettings({ showAgentCursor: false });
-    });
+    showCursor(false);
     expect(container.querySelector("[data-phone-live-mirror-cursor]")).toBeNull();
     expect(container.querySelector("[data-agent-cursor]")).toBeNull();
 
     // Re-enabling restores cursor; secureScreen: true hides fail-closed.
-    act(() => {
-      updateAgentCursorSettings({ showAgentCursor: true });
-    });
+    showCursor(true);
     expect(container.querySelector("[data-agent-cursor]")).not.toBeNull();
 
     await renderView(true);
@@ -451,41 +407,30 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
   });
 
   it("renders PhoneLiveMirrorCursor in RemoteDeviceView scoped to threadKey(threadId, machine) and keeps clicks/taps passing through", async () => {
+    const reply = (deviceSettings: unknown) => ({ ok: true, value: { deviceSettings } });
     const command = vi.fn(async (body: { request: { kind: string } }) => {
       if (body.request.kind === "state") {
-        return {
-          ok: true,
-          value: {
-            deviceSettings: {
-              hostStatus: "ready",
-              devices: [
-                {
-                  id: "remote-ios-1",
-                  hostId: "local",
-                  name: "Remote iPhone",
-                  platform: "ios",
-                  physical: true,
-                  booted: true,
-                  version: "18.4",
-                },
-              ],
-              sessions: [{ threadId: "thr_remote", hostId: "local", deviceId: "remote-ios-1", platform: "ios" }],
-            },
-          },
-        };
+        return reply({
+          hostStatus: "ready",
+          devices: [{
+            id: "remote-ios-1",
+            hostId: "local",
+            name: "Remote iPhone",
+            platform: "ios",
+            physical: true,
+            booted: true,
+            version: "18.4",
+          }],
+          sessions: [{ threadId: "thr_remote", hostId: "local", deviceId: "remote-ios-1", platform: "ios" }],
+        });
       }
       if (body.request.kind === "phoneFrame") {
-        return {
-          ok: true,
-          value: {
-            deviceSettings: {
-              secureScreen: false,
-              frame: { mimeType: "image/jpeg", width: 390, height: 844, dataBase64: "/9j/4AAQ" },
-            },
-          },
-        };
+        return reply({
+          secureScreen: false,
+          frame: { mimeType: "image/jpeg", width: 390, height: 844, dataBase64: "/9j/4AAQ" },
+        });
       }
-      return { ok: true, value: { deviceSettings: { accepted: true } } };
+      return reply({ accepted: true });
     });
     mockEnv.hostClient = { command };
 
@@ -494,13 +439,7 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
     applyAgentCursorFrame(threadKey("thr_other", studio), phoneSnap("remote-ios-1", 1));
     applyAgentCursorFrame(scopedKey, phoneSnap("remote-ios-2", 1));
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const { container, root } = createCursorRoot();
 
     act(() => {
       root.render(createElement(RemoteDeviceView, { machine: studio, threadId: "thr_remote", visible: true }));
@@ -521,21 +460,14 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
     expect(container.querySelector("[data-agent-cursor-swipe-trail]")).not.toBeNull();
 
     // showAgentCursor: false hides remote cursor cleanly.
-    act(() => {
-      updateAgentCursorSettings({ showAgentCursor: false });
-    });
+    showCursor(false);
     expect(container.querySelector("[data-agent-cursor]")).toBeNull();
-    act(() => {
-      updateAgentCursorSettings({ showAgentCursor: true });
-    });
+    showCursor(true);
     expect(container.querySelector("[data-agent-cursor]")).not.toBeNull();
 
     // Taps still relay over Pen 2 with cursor active.
     const screen = container.querySelector<HTMLElement>("[data-remote-device-screen]")!;
-    act(() => {
-      screen.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 195, clientY: 422 }));
-      screen.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: 195, clientY: 422 }));
-    });
+    tapCenter(screen);
     await flushMicrotasks();
     expect(command).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -553,19 +485,17 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
   it("mounts a single projected cursor overlay in 3D phone mode and hands off cleanly to flat mode", async () => {
     mockEnv.streamSession = makeStreamSession({ phoneUnavailable: false });
     applyAgentCursorFrame("thr-3d", phoneSnap("sim-3d", 1, { action: "clicking" }, false));
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => { act(() => root.unmount()); container.remove(); });
+    const { container, renderStream } = createCursorRoot();
     let controls: { showFlat: () => void } | null = null;
-    await act(async () => {
-      root.render(
-        createElement(AppAtomRegistryProvider, null, createElement(DeviceStreamView, {
-          environmentId: ENV_ID, platform: "ios", deviceId: "sim-3d", deviceName: "iPhone 17e",
-          hostId: HOST_ID, threadId: "thr-3d", visible: true, allowPhoneView: true,
-          renderControls: (view) => { controls = view; return null; },
-        })),
-      );
+    await renderStream({
+      deviceId: "sim-3d",
+      deviceName: "iPhone 17e",
+      threadId: "thr-3d",
+      allowPhoneView: true,
+      renderControls(view) {
+        controls = view;
+        return null;
+      },
     });
     const stage3d = container.querySelector<HTMLElement>("[data-device-3d-cursor-stage]");
     expect(stage3d).not.toBeNull();

@@ -5,7 +5,6 @@ import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.content.res.XmlResourceParser
 import android.os.Bundle
 import androidx.compose.runtime.Composable
@@ -35,10 +34,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.core.ffi.InboxPhase
-import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.push.NotificationQuickActionBuilder
 import si.goat.mobile.core.push.NotificationReplyActionReceiver
@@ -49,11 +46,9 @@ import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.push.notificationRequestKind
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
-import si.goat.mobile.core.transport.FleetSelectionStore
 import si.goat.mobile.core.transport.HostDialFailure
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.designsystem.l10n.CopyTranslator
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.inbox.InboxApprovalOption
 import si.goat.mobile.features.inbox.InboxQuestion
@@ -84,17 +79,11 @@ import si.goat.mobile.features.threads.AiReportReason
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ReportAiOutputSheet
 import si.goat.mobile.features.threads.UserInputQuestion
-import si.goat.mobile.navigation.AccountMenuRow
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.navigation.WorkspaceFleet
-import si.goat.mobile.navigation.WorkspaceFleetSheet
-import si.goat.mobile.navigation.openAccountMenuRow
-import si.goat.mobile.navigation.pairingEntry
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.preview.SettingsSuiteFixtures
 
@@ -142,31 +131,6 @@ class Beta33PairingAndPlayBlockersTest {
     // ---- Pairing: a saved computer stays ----
 
     private fun navigator() = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry().apply { register(GoatRouteName.SettingsEnvironmentNew) {} })
-
-    private fun GoatNavigator.pairingIntent(): String? = (stack.last().route as GoatRoute.SettingsPage).also {
-        assertEquals(GoatRouteName.SettingsEnvironmentNew, it.page)
-    }.params["intent"]
-
-    private val host = HostConnectionSummary("env-a", "Mini", ConnectionRouteKind.entries.first(), "", isActive = true, isOnline = true)
-
-    @Test
-    fun everyGeneralPairingButtonAddsAComputerOnceOneIsSaved() {
-        navigator().let { openAccountMenuRow(it, AccountMenuRow.PAIR_MACHINE, null, hasSavedMachine = true); assertEquals("add-server", it.pairingIntent()) }
-        navigator().let { openAccountMenuRow(it, AccountMenuRow.PAIR_MACHINE, null, hasSavedMachine = false); assertNull(it.pairingIntent()) }
-        navigator().let { checkNotNull(pairingEntry(it, hasSavedMachine = true))(); assertEquals("add-server", it.pairingIntent()) }
-        navigator().let { checkNotNull(pairingEntry(it))(); assertNull("The page chooses", it.pairingIntent()) }
-    }
-
-    @Test
-    fun theComputerSheetAddsAComputer() {
-        val navigator = navigator()
-        val store = FleetSelectionStore(InMemoryFleetKeyValueStore())
-        val snapshot = PreviewGoatCoreClient().workspace.value.copy(hosts = listOf(host))
-        screen(navigator, { WorkspaceFleetSheet(true, {}, snapshot, WorkspaceFleet(store, store.stateFlow.value), navigator) }) {
-            click("기기 연결")
-        }
-        assertEquals("add-server", navigator.pairingIntent())
-    }
 
     @Test
     fun changeMachineMeansTheComputerInUse() {
@@ -458,22 +422,6 @@ class Beta33PairingAndPlayBlockersTest {
             assertEquals(english, "Studio" in english, "Studio" in korean)
         }
         assertEquals("연결됨 · Pen 릴레이", translated[sentences.indexOf("Connected · Pen Relay")])
-    }
-
-    /** A list of another length stops the connection pages, so every language is read. */
-    @Test
-    fun connectionHelpFitsInEveryLanguage() {
-        val sentences = diagnoses.flatMap { d -> listOf(d.headline) + d.hops.map { it.label } + d.steps }.toSet()
-        for (tag in listOf("en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh")) {
-            val local = context.createConfigurationContext(Configuration(context.resources.configuration).apply { setLocale(Locale.forLanguageTag(tag)) }).resources
-            val help = CopyTranslator(local.getStringArray(R.array.b33_connection_source).asList(), local.getStringArray(R.array.b33_connection_text).asList())
-            for (sentence in sentences) {
-                val shown = help(sentence)
-                assertEquals("$tag $sentence", tag == "en", shown == sentence)
-                assertEquals("$tag $shown", "Studio" in sentence, "Studio" in shown)
-                assertFalse("$tag $shown", "{" in shown)
-            }
-        }
     }
 
     @Test

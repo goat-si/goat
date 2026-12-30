@@ -589,16 +589,79 @@ fn ws_ticket_and_speech_ws_routes_are_labeled_and_guarded() {
 }
 
 #[test]
-fn log_route_label_recognizes_lifecycle_cua_routes() {
-    for path in [
-        "/lifecycle/cua/session-lock",
-        "/lifecycle/cua/invalidate-readiness",
-        "/lifecycle/cua/emergency-stop",
-        "/lifecycle/cua/status",
-        "/lifecycle/cua/events",
-        "/lifecycle/cua/permissions",
+fn lifecycle_audit_labels_distinguish_cua_operations_and_redact_unknown_paths() {
+    for operation in [
+        "session-lock",
+        "invalidate-readiness",
+        "emergency-stop",
+        "status",
+        "events",
+        "permissions",
     ] {
-        assert_eq!(log_route_label(path), path);
+        let path = format!("/lifecycle/cua/{operation}");
+        assert_eq!(log_route_label(&path), path);
+    }
+    assert_eq!(
+        log_route_label("/lifecycle/cua/private-id"),
+        "/lifecycle/<other>"
+    );
+}
+
+fn assert_device_ws(guard: &HttpGuard, uri: &Uri, origin: &str) {
+    assert!(is_ws_path(uri.path()), "expected WS path for {uri}");
+    for (site, rejection) in [
+        ("none", GuardRejection::FetchMetadataRejected),
+        ("cross-site", GuardRejection::CrossSiteRejected),
+    ] {
+        let headers = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", site)]);
+        assert_eq!(
+            guard.check_request(&Method::GET, uri, &headers),
+            Err(rejection),
+            "{uri} {site}"
+        );
+    }
+    for (origin, expected) in [
+        (
+            "https://evil.example",
+            Err(GuardRejection::OriginNotAllowed),
+        ),
+        (origin, Ok(())),
+    ] {
+        let headers = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("origin", origin),
+            ("sec-fetch-site", "cross-site"),
+            ("upgrade", "websocket"),
+        ]);
+        assert_eq!(
+            guard.check_request(&Method::GET, uri, &headers),
+            expected,
+            "{uri} {origin}"
+        );
+    }
+}
+
+fn assert_read_only_embed(guard: &HttpGuard, get: &Uri, head: &Uri) {
+    for (sfs, expected_err) in [
+        ("cross-site", GuardRejection::CrossSiteRejected),
+        ("same-site", GuardRejection::SameSiteRejected),
+    ] {
+        let h = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", sfs)]);
+        assert_eq!(guard.check_request(&Method::GET, get, &h), Ok(()));
+        assert_eq!(guard.check_request(&Method::HEAD, head, &h), Ok(()));
+        assert_eq!(
+            guard.check_request(&Method::POST, get, &h),
+            Err(expected_err)
+        );
+        let ws_upgrade = req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("sec-fetch-site", sfs),
+            ("upgrade", "websocket"),
+        ]);
+        assert_eq!(
+            guard.check_request(&Method::GET, get, &ws_upgrade),
+            Err(expected_err)
+        );
     }
 }
 
@@ -631,63 +694,14 @@ fn device_hub_routes_redact_logs_guard_ws_and_reject_traversal_and_cross_site_po
     // Both device-hub WebSocket paths are detected as WS paths even without Upgrade header:
     // Sec-Fetch-Site: none and cross-site without Origin are rejected, bad Origin rejected,
     // and allowlisted Origin passes.
-    let sfs_none = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "none")]);
     let sfs_cross = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "cross-site")]);
-    let ws_bad_origin = req_headers(&[
-        ("host", "127.0.0.1:4242"),
-        ("origin", "https://evil.example"),
-        ("sec-fetch-site", "cross-site"),
-        ("upgrade", "websocket"),
-    ]);
-    let ws_good_origin = req_headers(&[
-        ("host", "127.0.0.1:4242"),
-        ("origin", "goat2-dev://app"),
-        ("sec-fetch-site", "cross-site"),
-        ("upgrade", "websocket"),
-    ]);
-    for ws_uri in [&helper_ws, &devices_ws] {
-        assert!(is_ws_path(ws_uri.path()), "expected WS path for {ws_uri}");
-        assert_eq!(
-            guard.check_request(&Method::GET, ws_uri, &sfs_none),
-            Err(GuardRejection::FetchMetadataRejected)
-        );
-        assert_eq!(
-            guard.check_request(&Method::GET, ws_uri, &sfs_cross),
-            Err(GuardRejection::CrossSiteRejected)
-        );
-        assert_eq!(
-            guard.check_request(&Method::GET, ws_uri, &ws_bad_origin),
-            Err(GuardRejection::OriginNotAllowed)
-        );
-        assert_eq!(
-            guard.check_request(&Method::GET, ws_uri, &ws_good_origin),
-            Ok(())
-        );
+    for uri in [&helper_ws, &devices_ws] {
+        assert_device_ws(&guard, uri, "goat2-dev://app");
     }
 
     // Read-only GET/HEAD serve-sim embeds (<img> MJPEG / EventSource SSE) pass cross-site and
     // same-site without Origin when Host is valid, while POST and WS upgrades are rejected.
-    for (sfs, expected_err) in [
-        ("cross-site", GuardRejection::CrossSiteRejected),
-        ("same-site", GuardRejection::SameSiteRejected),
-    ] {
-        let h = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", sfs)]);
-        assert_eq!(guard.check_request(&Method::GET, &mjpeg_uri, &h), Ok(()));
-        assert_eq!(guard.check_request(&Method::HEAD, &sse_uri, &h), Ok(()));
-        assert_eq!(
-            guard.check_request(&Method::POST, &mjpeg_uri, &h),
-            Err(expected_err)
-        );
-        let ws_upgrade = req_headers(&[
-            ("host", "127.0.0.1:4242"),
-            ("sec-fetch-site", sfs),
-            ("upgrade", "websocket"),
-        ]);
-        assert_eq!(
-            guard.check_request(&Method::GET, &mjpeg_uri, &ws_upgrade),
-            Err(expected_err)
-        );
-    }
+    assert_read_only_embed(&guard, &mjpeg_uri, &sse_uri);
 
     // Traversal segments and encoded dots/slashes inside /api/device-hub/vendor/serve-sim/
     // must never bypass the cross-site guard.
@@ -763,79 +777,20 @@ fn physical_ios_guard_allowlists_ws_and_screenshot_and_rejects_traversal() {
         "/api/device/<redacted>"
     );
 
-    let sfs_none = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "none")]);
     let sfs_cross = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "cross-site")]);
     let sfs_same = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "same-site")]);
-    let ws_bad_origin = req_headers(&[
-        ("host", "127.0.0.1:4242"),
-        ("origin", "https://evil.example"),
-        ("sec-fetch-site", "cross-site"),
-        ("upgrade", "websocket"),
-    ]);
-    let ws_good_origin = req_headers(&[
-        ("host", "127.0.0.1:4242"),
-        ("origin", "goat2://app"),
-        ("sec-fetch-site", "cross-site"),
-        ("upgrade", "websocket"),
-    ]);
-
-    // Physical iOS WebSocket routes (`stream.hevc`, `input`) are recognized as WS paths even
-    // without an Upgrade header: require allowlisted Origin on cross-site/same-site and reject
-    // Sec-Fetch-Site: none without Origin.
-    for ws_uri in [&stream_uri, &input_uri] {
-        assert!(is_ws_path(ws_uri.path()), "expected WS path for {ws_uri}");
+    for uri in [&stream_uri, &input_uri] {
+        assert_device_ws(&guard, uri, "goat2://app");
         assert_eq!(
-            guard.check_request(&Method::GET, ws_uri, &sfs_none),
-            Err(GuardRejection::FetchMetadataRejected)
-        );
-        assert_eq!(
-            guard.check_request(&Method::GET, ws_uri, &sfs_cross),
-            Err(GuardRejection::CrossSiteRejected)
-        );
-        assert_eq!(
-            guard.check_request(&Method::GET, ws_uri, &sfs_same),
+            guard.check_request(&Method::GET, uri, &sfs_same),
             Err(GuardRejection::SameSiteRejected)
-        );
-        assert_eq!(
-            guard.check_request(&Method::GET, ws_uri, &ws_bad_origin),
-            Err(GuardRejection::OriginNotAllowed)
-        );
-        assert_eq!(
-            guard.check_request(&Method::GET, ws_uri, &ws_good_origin),
-            Ok(())
         );
     }
 
     // Physical iOS screenshot allows read-only GET/HEAD cross-site/same-site embeds without
     // Origin (<img> with wsTicket), while rejecting mutating methods and WS upgrades.
     assert!(!is_ws_path(screenshot_uri.path()));
-    for (sfs, expected_err) in [
-        ("cross-site", GuardRejection::CrossSiteRejected),
-        ("same-site", GuardRejection::SameSiteRejected),
-    ] {
-        let h = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", sfs)]);
-        assert_eq!(
-            guard.check_request(&Method::GET, &screenshot_uri, &h),
-            Ok(())
-        );
-        assert_eq!(
-            guard.check_request(&Method::HEAD, &screenshot_uri, &h),
-            Ok(())
-        );
-        assert_eq!(
-            guard.check_request(&Method::POST, &screenshot_uri, &h),
-            Err(expected_err)
-        );
-        let ws_upgrade = req_headers(&[
-            ("host", "127.0.0.1:4242"),
-            ("sec-fetch-site", sfs),
-            ("upgrade", "websocket"),
-        ]);
-        assert_eq!(
-            guard.check_request(&Method::GET, &screenshot_uri, &ws_upgrade),
-            Err(expected_err)
-        );
-    }
+    assert_read_only_embed(&guard, &screenshot_uri, &screenshot_uri);
 
     // Non-screenshot physical iOS routes must NOT receive the asset-read exemption.
     for other in [
@@ -928,6 +883,34 @@ fn mcp_oauth_callback_and_gateway_follow_the_guard_rules() {
     );
 }
 
+fn assert_oauth_navigation(guard: &HttpGuard, allowed: &Uri, denied: &Uri) {
+    let headers = |site: &str, mode: &str, dest: &str| {
+        req_headers(&[
+            ("host", "127.0.0.1:4242"),
+            ("sec-fetch-site", site),
+            ("sec-fetch-mode", mode),
+            ("sec-fetch-dest", dest),
+        ])
+    };
+    for site in ["cross-site", "same-site"] {
+        let nav = headers(site, "navigate", "document");
+        assert_eq!(guard.check_request(&Method::GET, allowed, &nav), Ok(()));
+    }
+    for (method, mode, dest) in [
+        (Method::GET, "cors", "empty"),
+        (Method::GET, "no-cors", "image"),
+        (Method::GET, "navigate", "iframe"),
+        (Method::POST, "navigate", "document"),
+    ] {
+        let request = headers("cross-site", mode, dest);
+        assert_eq!(
+            guard.check_request(&method, denied, &request),
+            Err(GuardRejection::CrossSiteRejected),
+            "{method} {denied} {mode} {dest}"
+        );
+    }
+}
+
 #[test]
 fn oauth_callback_allows_only_cross_site_top_level_document_navigation() {
     let guard = HttpGuard::for_server(4242);
@@ -936,113 +919,42 @@ fn oauth_callback_allows_only_cross_site_top_level_document_navigation() {
         .unwrap();
     assert_eq!(log_route_label(uri.path()), "/api/account/oauth/callback");
 
-    // Top-level cross-site and same-site document navigation succeeds.
-    for sfs in ["cross-site", "same-site"] {
-        let nav = req_headers(&[
-            ("host", "127.0.0.1:4242"),
-            ("sec-fetch-site", sfs),
-            ("sec-fetch-mode", "navigate"),
-            ("sec-fetch-dest", "document"),
-        ]);
-        assert_eq!(guard.check_request(&Method::GET, &uri, &nav), Ok(()));
-    }
+    let callback: Uri = "/api/account/oauth/callback?state=a&handoff=b"
+        .parse()
+        .unwrap();
+    assert_oauth_navigation(&guard, &uri, &callback);
 
-    // Non-navigate modes (fetch/cors/no-cors), non-document dests (image/iframe/empty),
-    // missing mode/dest, POST, WS upgrade, untrusted Origin, and sibling paths MUST fail.
-    for (method, path, headers, expected) in [
-        (
-            Method::GET,
-            "/api/account/oauth/callback?state=a&handoff=b",
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "cors"),
-                ("sec-fetch-dest", "empty"),
-            ]),
-            GuardRejection::CrossSiteRejected,
-        ),
-        (
-            Method::GET,
-            "/api/account/oauth/callback?state=a&handoff=b",
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "no-cors"),
-                ("sec-fetch-dest", "image"),
-            ]),
-            GuardRejection::CrossSiteRejected,
-        ),
-        (
-            Method::GET,
-            "/api/account/oauth/callback?state=a&handoff=b",
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "navigate"),
-                ("sec-fetch-dest", "iframe"),
-            ]),
-            GuardRejection::CrossSiteRejected,
-        ),
-        (
-            Method::GET,
-            "/api/account/oauth/callback?state=a&handoff=b",
-            req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "cross-site")]),
-            GuardRejection::CrossSiteRejected,
-        ),
-        (
-            Method::POST,
-            "/api/account/oauth/callback?state=a&handoff=b",
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "navigate"),
-                ("sec-fetch-dest", "document"),
-            ]),
-            GuardRejection::CrossSiteRejected,
-        ),
-        (
-            Method::GET,
-            "/api/account/oauth/callback?state=a&handoff=b",
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "navigate"),
-                ("sec-fetch-dest", "document"),
-                ("upgrade", "websocket"),
-            ]),
-            GuardRejection::CrossSiteRejected,
-        ),
-        (
-            Method::GET,
-            "/api/account/oauth/callback?state=a&handoff=b",
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("origin", "https://evil.example"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "navigate"),
-                ("sec-fetch-dest", "document"),
-            ]),
-            GuardRejection::OriginNotAllowed,
-        ),
-        (
-            Method::GET,
-            "/api/account/status",
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "navigate"),
-                ("sec-fetch-dest", "document"),
-            ]),
-            GuardRejection::CrossSiteRejected,
-        ),
-    ] {
-        let parsed: Uri = path.parse().unwrap();
-        assert_eq!(
-            guard.check_request(&method, &parsed, &headers),
-            Err(expected),
-            "expected {expected:?} for {method} {path}"
-        );
-    }
+    let missing = req_headers(&[("host", "127.0.0.1:4242"), ("sec-fetch-site", "cross-site")]);
+    assert_eq!(
+        guard.check_request(&Method::GET, &callback, &missing),
+        Err(GuardRejection::CrossSiteRejected)
+    );
+
+    let nav = req_headers(&[
+        ("host", "127.0.0.1:4242"),
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+    ]);
+    let mut upgrade = nav.clone();
+    upgrade.insert("upgrade", HeaderValue::from_static("websocket"));
+    assert_eq!(
+        guard.check_request(&Method::GET, &callback, &upgrade),
+        Err(GuardRejection::CrossSiteRejected)
+    );
+
+    let mut untrusted = nav.clone();
+    untrusted.insert("origin", HeaderValue::from_static("https://evil.example"));
+    assert_eq!(
+        guard.check_request(&Method::GET, &callback, &untrusted),
+        Err(GuardRejection::OriginNotAllowed)
+    );
+
+    let sibling: Uri = "/api/account/status".parse().unwrap();
+    assert_eq!(
+        guard.check_request(&Method::GET, &sibling, &nav),
+        Err(GuardRejection::CrossSiteRejected)
+    );
 }
 
 #[test]
@@ -1052,65 +964,7 @@ fn channel_oauth_callback_allows_only_get_top_level_document_navigation() {
         .parse()
         .unwrap();
     assert_eq!(log_route_label(uri.path()), "/api/channels/oauth/callback");
-
-    for sfs in ["cross-site", "same-site"] {
-        let nav = req_headers(&[
-            ("host", "127.0.0.1:4242"),
-            ("sec-fetch-site", sfs),
-            ("sec-fetch-mode", "navigate"),
-            ("sec-fetch-dest", "document"),
-        ]);
-        assert_eq!(guard.check_request(&Method::GET, &uri, &nav), Ok(()));
-    }
-
-    for (method, headers, expected) in [
-        (
-            Method::GET,
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "cors"),
-                ("sec-fetch-dest", "empty"),
-            ]),
-            GuardRejection::CrossSiteRejected,
-        ),
-        (
-            Method::GET,
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "no-cors"),
-                ("sec-fetch-dest", "image"),
-            ]),
-            GuardRejection::CrossSiteRejected,
-        ),
-        (
-            Method::GET,
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "navigate"),
-                ("sec-fetch-dest", "iframe"),
-            ]),
-            GuardRejection::CrossSiteRejected,
-        ),
-        (
-            Method::POST,
-            req_headers(&[
-                ("host", "127.0.0.1:4242"),
-                ("sec-fetch-site", "cross-site"),
-                ("sec-fetch-mode", "navigate"),
-                ("sec-fetch-dest", "document"),
-            ]),
-            GuardRejection::CrossSiteRejected,
-        ),
-    ] {
-        assert_eq!(
-            guard.check_request(&method, &uri, &headers),
-            Err(expected),
-            "expected {expected:?} for {method} {uri}"
-        );
-    }
+    assert_oauth_navigation(&guard, &uri, &uri);
 }
 
 /// The page's own img and CSS send no Origin, so a picture must pass without one; nothing beside it may.

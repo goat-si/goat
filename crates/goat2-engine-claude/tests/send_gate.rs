@@ -14,9 +14,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use goat2_contracts::RuntimeMode;
 use goat2_engine_api::{
-    EngineError, EngineEvent, EngineFactory, EngineInput, Instructions,
-    SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SendPermit, SendRefused, SessionSpec, TurnOutcome,
-    TurnStartResult,
+    EngineError, EngineEvent, EngineFactory, Instructions, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate,
+    SendPermit, SendRefused, SessionSpec, TurnOutcome, TurnStartResult,
 };
 use serde_json::Value;
 use support::*;
@@ -24,19 +23,6 @@ use tokio::sync::{RwLock, Semaphore};
 
 const MODEL: &str = "claude-sonnet-5-5";
 const MEMORY: &str = "<goat_memory>Prefers Rust</goat_memory>";
-
-fn input(text: &str) -> Vec<EngineInput> {
-    vec![EngineInput {
-        kind: goat2_engine_api::EngineInputKind::Prompt,
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        input_id: goat2_contracts::InputId::from("input-1"),
-        text: text.to_string(),
-        attachments: Vec::new(),
-    }]
-}
 
 /// A session whose instructions carry frozen memory (the host gates such a start).
 fn memory_spec(run: &Run) -> SessionSpec {

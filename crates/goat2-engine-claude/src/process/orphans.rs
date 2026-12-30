@@ -16,8 +16,9 @@
 //! ([ProcessRegistry::sweep_others_in_background]). Both hold `<root>/sweep.lock`. Windows needs neither: the CLI's
 //! Job Object ends the whole tree when the host's handle closes.
 
+use goat2_engine_api::private_fs::{create_private_dir_all, create_private_file, restrict_dir};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 #[cfg(unix)]
@@ -130,8 +131,8 @@ impl ProcessRegistry {
     /// Opens `root`, creating it and its `live` folder private to the user.
     pub fn install(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
-        private_dir(&root.join(LIVE_DIR))?;
-        private_dir(&root)?;
+        create_private_dir_all(&root)?;
+        create_private_dir_all(&root.join(LIVE_DIR))?;
         Ok(Self { root })
     }
 
@@ -153,9 +154,13 @@ impl ProcessRegistry {
             ));
         }
         let dir = self.record_dir(marker);
-        create_private_dir(&dir)?;
-        let written = std::fs::write(dir.join(OWNER_FILE), owner_id())
-            .and_then(|()| write_executable(&dir.join(SHELL_PREFIX_FILE), &shell_prefix_script()));
+        // Fails when the record exists, so a used marker never loses its record to the cleanup below. The folder that
+        // holds it is private already.
+        std::fs::create_dir(&dir)?;
+        let written = restrict_dir(&dir)
+            .and_then(|()| create_private_file(&dir.join(OWNER_FILE)))
+            .and_then(|mut file| file.write_all(owner_id().as_bytes()))
+            .and_then(|()| write_shell_prefix(&dir.join(SHELL_PREFIX_FILE)));
         if let Err(error) = written {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(error);
@@ -446,44 +451,14 @@ fn crash_sweep(
     (0, 0)
 }
 
-fn private_dir(path: &Path) -> io::Result<()> {
+/// The private file at `path` that Claude runs its commands through. Closed before it is run: Linux
+/// refuses to run a file that is open for writing.
+fn write_shell_prefix(path: &Path) -> io::Result<()> {
+    let mut file = create_private_file(path)?;
+    file.write_all(shell_prefix_script().as_bytes())?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::create_dir_all(path)
-    }
-}
-
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().mode(0o700).create(path)
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::create_dir(path)
-    }
-}
-
-fn write_executable(path: &Path, text: &str) -> io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o700);
-    }
-    options.open(path)?.write_all(text.as_bytes())
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
 }
 
 /// The reaper command ([enable_reaper]) and the reapers started, one per registry root.

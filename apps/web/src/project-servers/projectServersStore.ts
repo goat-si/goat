@@ -22,7 +22,6 @@ export interface ProjectServersView {
 
 export const LIST_POLL_MS = 10_000;
 export const LOG_POLL_MS = 2_000;
-/** The hash that leads to the servers on the project page. */
 export const PROJECT_SERVERS_ANCHOR = "project-servers";
 const UNREAD: ProjectServersView = { servers: null, error: null, isDenied: false };
 

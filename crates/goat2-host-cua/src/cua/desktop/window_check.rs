@@ -1,9 +1,6 @@
-//! What one read of a window says about a condition of app.waitFor or app.verify.
-//!
-//! The driver's own verify_state judged these until it left the driver (gone in 0.87.0). These are its rules
-//! (cua-driver-core expectation.rs at 0.79.3), over the public list_windows and get_window_state answers. A read answers
-//! [Check::Unknown] whenever it cannot tell, and unknown is never taken for either answer: web content is not trusted,
-//! and an element is absent only from a whole tree whose display-only rows were all listed too.
+//! Apply cua-driver-core expectation.rs 0.79.3 rules for `app.waitFor` and `app.verify` after
+//! `verify_state` removal in 0.87.0. [Check::Unknown] proves neither outcome. Distrust web
+//! content and require a whole tree including display-only rows to establish absence.
 
 use std::collections::HashMap;
 
@@ -185,7 +182,3 @@ fn in_web_content(row: &Value, by_index: &HashMap<u64, &Value>) -> bool {
     }
     false
 }
-
-#[cfg(test)]
-#[path = "window_check_tests.rs"]
-mod tests;

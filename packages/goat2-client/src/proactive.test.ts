@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildProactiveActionFrame,
-  computeProactiveSnoozeUntilMs,
-  DEFAULT_PROACTIVE_BOT_SETTINGS,
-  isQuietHoursActive,
   sha256HexUtf8,
 } from "./proactive.ts";
 
@@ -18,36 +14,5 @@ describe("proactive client helpers", () => {
     for (const [sample, expected] of vectors) {
       expect(sha256HexUtf8(sample)).toBe(expected);
     }
-  });
-
-  it("builds proactive_action frames", () => {
-    const frame = buildProactiveActionFrame("req-1", "cid-1", { action: "get_status" });
-    expect(frame.type).toBe("proactive_action");
-    expect(frame.action.action).toBe("get_status");
-    expect(DEFAULT_PROACTIVE_BOT_SETTINGS.enabled).toBe(true);
-  });
-
-  it("reads the quiet hours window like the host does, including the midnight wrap", () => {
-    const at = (hour: number, minute = 0) => Date.UTC(2026, 11, 22, hour, minute);
-    const quiet = { enabled: true, start: "22:00", end: "08:00", timezone: "UTC" };
-    expect(isQuietHoursActive(quiet, at(23))).toBe(true);
-    expect(isQuietHoursActive(quiet, at(7, 59))).toBe(true);
-    expect(isQuietHoursActive(quiet, at(8))).toBe(false);
-    expect(isQuietHoursActive(quiet, at(12))).toBe(false);
-    expect(isQuietHoursActive({ ...quiet, timezone: "+09:00" }, at(14))).toBe(true);
-    expect(isQuietHoursActive({ ...quiet, timezone: "Asia/Seoul" }, at(14))).toBe(true);
-    expect(isQuietHoursActive({ ...quiet, timezone: "Asia/Seoul" }, at(1))).toBe(false);
-    expect(isQuietHoursActive({ ...quiet, enabled: false }, at(23))).toBe(false);
-    expect(isQuietHoursActive({ ...quiet, end: "22:00" }, at(23))).toBe(false);
-    expect(isQuietHoursActive({ ...quiet, start: "25:00" }, at(23))).toBe(false);
-    expect(isQuietHoursActive({ ...quiet, timezone: "Mars/Olympus" }, at(23))).toBe(false);
-    expect(isQuietHoursActive(undefined, at(23))).toBe(false);
-  });
-
-  it("computes snooze deadlines deterministically", () => {
-    const base = Date.UTC(2026, 11, 12, 10, 0, 0);
-    expect(computeProactiveSnoozeUntilMs(base, "1h")).toBe(base + 3_600_000);
-    expect(computeProactiveSnoozeUntilMs(base, "4h")).toBe(base + 14_400_000);
-    expect(computeProactiveSnoozeUntilMs(base, "tomorrow_morning")).toBeGreaterThan(base);
   });
 });

@@ -53,7 +53,6 @@ export interface UseRoutinesControllerOptions {
   readonly store?: RoutinesStorePort;
   readonly draftBotThreadId?: string | null;
   readonly onDraftDone?: () => void;
-  /** When true (top-level RoutinesMode), creating a routine selects it in the sidebar/detail view. */
   readonly selectOnCreate?: boolean;
 }
 
@@ -392,8 +391,7 @@ export function useRoutinesController({
         const message = error instanceof Error ? error.message : undefined;
         setLoadState({ kind: "error", ...(message ? { message } : {}) });
       });
-    // #5704: the host sends no routine frame, so while a listed routine runs the page asks again, one request at a time;
-    // an answer that was out across a mutation is older than that mutation's and is dropped.
+    // The host sends no routine events. Poll serially while a routine runs and discard responses overtaken by a mutation.
     let refreshing = false;
     const stopRefresh = visibleInterval(() => {
       if (!hasRunning.current || refreshing) return;

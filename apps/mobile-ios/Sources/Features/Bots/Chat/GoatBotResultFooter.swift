@@ -23,13 +23,13 @@ enum GoatBotResultFooter: Equatable {
     /// The report without a footer that asks nothing.
     static func strippingEmpty(_ text: String) -> String {
         guard of(text) == .empty else { return text }
-        let kept = trimmed(text)
+        let kept = TextValue.trimmed(text)
         guard let start = kept.lastIndex(where: \.isNewline) else { return "" }
-        return trimmed(String(kept[..<start]))
+        return TextValue.trimmed(String(kept[..<start]))
     }
 
     private static func lastLine(of text: String) -> String? {
-        text.split(whereSeparator: \.isNewline).last { !trimmed(String($0)).isEmpty }.map(String.init)
+        text.split(whereSeparator: \.isNewline).last { !TextValue.trimmed(String($0)).isEmpty }.map(String.init)
     }
 
     /// What follows the label, in English or Korean. Nil when the line has no label.
@@ -40,13 +40,11 @@ enum GoatBotResultFooter: Equatable {
         if let next = rest.first, !next.isWhitespace, !"*_`:：-".contains(next) { return nil }
         rest = rest.drop { $0.isWhitespace || "*_`".contains($0) }
         if let mark = rest.first, ":：-".contains(mark) { rest = rest.dropFirst() }
-        return trimmed(String(rest))
+        return TextValue.trimmed(String(rest))
     }
 
     private static func normalized(_ value: String) -> String {
         let marks = CharacterSet(charactersIn: "\"'()[]{}“”‘’`*_.。!！~…").union(.whitespacesAndNewlines)
         return value.trimmingCharacters(in: marks).lowercased()
     }
-
-    private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 }

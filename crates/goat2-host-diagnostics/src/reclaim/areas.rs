@@ -1,5 +1,4 @@
-//! What each area offers for removal. Only names and places GOAT or the provider creates are
-//! listed; sign-in files, settings, caches and every other file of a profile are never candidates.
+//! Only known disposable entries qualify. Preserve profile credentials, settings and caches.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -7,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use goat2_engine_api::ONE_OFF_SESSIONS_DIR as ONE_OFF_DIR;
+use goat2_host_kit::primitives::is_hex;
 
 use super::tree::{ASIDE_PREFIX, KEPT_MARK};
 use super::{Area, Context};
 
-/// The first bytes of a `CACHEDIR.TAG` (bford.info/cachedir): the tool that made the folder
-/// declares that it can be made again.
+/// The `CACHEDIR.TAG` signature declares the contents rebuildable (bford.info/cachedir).
 const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 /// How deep below `scratch/` a tagged folder is looked for.
 const CACHE_DEPTH: usize = 8;
@@ -25,11 +24,8 @@ pub(super) enum CandidateKind {
     Conversation(String),
     /// One-off conversation marked by GOAT — no reference scan, goes after `min_idle`.
     OneOff,
-    /// Strictly ephemeral brain sub-artifact of a conversation that stays: one a thread runs in
-    /// ("on_card"), or one only named somewhere (an agent another conversation started)
-    /// (`steps/<n>/output.txt`, `tasks/`, `.tempmediaStorage/<entry>`,
-    /// `logs/transcript_full.jsonl`, `logs/chunks/transcript_full`).
-    /// Never deletes the conversation DB, UI media in `steps/`, or active/`<7d` threads.
+    /// Disposable output of a retained conversation. Protect active threads and those idle
+    /// at most seven days, along with databases and UI media. See [brain_ephemera].
     BrainEphemera {
         profile: PathBuf,
         conversation_id: String,
@@ -97,10 +93,6 @@ fn list(root: &Path, wanted: impl Fn(&fs::FileType) -> bool) -> Vec<(String, Pat
     out
 }
 
-fn is_hex(name: &str, len: usize) -> bool {
-    name.len() == len && name.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 pub(super) fn is_conversation_id(name: &str) -> bool {
     name.len() == 36
         && name.bytes().enumerate().all(|(at, b)| match at {
@@ -109,8 +101,7 @@ pub(super) fn is_conversation_id(name: &str) -> bool {
         })
 }
 
-/// The provider folders of every Antigravity instance of this data folder: the first one's profile and
-/// the homes of added accounts.
+/// Antigravity profiles for the first instance and each added account.
 pub(super) fn profiles(data_dir: &Path) -> Vec<PathBuf> {
     dirs(&data_dir.join("providers").join("antigravity"))
         .into_iter()
@@ -121,7 +112,6 @@ pub(super) fn profiles(data_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The folders agents get as their temp folder.
 fn temp_roots(data_dir: &Path) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = dirs(&data_dir.join("antigravity-tmp"))
         .into_iter()
@@ -138,8 +128,7 @@ fn modified(path: &Path) -> SystemTime {
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-/// A lock file some process holds. The check takes a shared lock for a moment and only when the
-/// file exists.
+/// Probe an existing file with a temporary shared lock.
 #[cfg(unix)]
 fn locked(path: &Path) -> bool {
     use std::os::fd::AsRawFd;
@@ -175,9 +164,8 @@ fn is_real_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
-/// When conversation `id` was last used, and whether it is in use now: its database and the log
-/// SQLite writes beside it, its protobuf record, its brain folder and compact transcript, the
-/// thread that runs in it, and the provider's lock.
+/// Combine database and WAL, protobuf, brain and compact transcript times with thread
+/// activity and the provider's presence lock.
 pub(super) fn conversation_use(profile: &Path, id: &str, ctx: &Context) -> (SystemTime, bool) {
     let db = profile.join("conversations").join(format!("{id}.db"));
     let mut wal = db.clone().into_os_string();
@@ -358,16 +346,10 @@ pub(super) fn candidates(
     }
 }
 
-/// Strictly ephemeral brain sub-artifacts of a conversation that stays:
-/// - `.system_generated/steps/<n>` when it holds ONLY `output.txt` (or `.system_generated/steps/<n>/output.txt`
-///   when other files such as `media_*.png` served by thread media sit beside it),
-/// - `.system_generated/tasks`,
-/// - direct children of `.tempmediaStorage/` (never renaming `.tempmediaStorage` itself so `brain/<id>` mtime stays untouched),
-/// - `.system_generated/logs/transcript_full.jsonl`,
-/// - `.system_generated/logs/chunks/transcript_full`.
-///
-/// Every intermediate directory is verified with `symlink_metadata` (never following symlinks),
-/// and actual renames are anchored via `openat(O_NOFOLLOW)` + `renameat` in [super::tree].
+/// Under `.system_generated`, reclaim tasks, full transcripts and their chunks. Reclaim
+/// `output.txt` alone unless it is the step's only entry, then take the whole step. Move only
+/// children of `.tempmediaStorage` to preserve the brain directory's mtime. Check ancestors
+/// with `symlink_metadata` and anchor renames with `openat(O_NOFOLLOW)` in [super::tree].
 pub(super) fn brain_ephemera(profile: &Path, id: &str, ctx: &Context) -> Vec<Candidate> {
     let brain_root = profile.join("brain");
     if !is_real_dir(&brain_root) {
@@ -475,8 +457,7 @@ pub(super) fn brain_ephemera(profile: &Path, id: &str, ctx: &Context) -> Vec<Can
     out
 }
 
-/// Conversations no thread card names (whole), plus strictly ephemeral brain sub-artifacts for
-/// conversations referenced by thread cards.
+/// Thread cards protect whole conversations but allow stale brain output to expire.
 fn conversations(profile: &Path, ctx: &Context) -> Vec<Candidate> {
     let marked: HashSet<String> = list(&profile.join(ONE_OFF_DIR), |kind| kind.is_file())
         .into_iter()

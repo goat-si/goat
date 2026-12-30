@@ -35,10 +35,7 @@ export function useStableHandoffRuns(
   return value;
 }
 
-/**
- * Rows derived from the previous projection of the same list, so a streamed
- * text update patches its message rows instead of deriving every row again.
- */
+/** Reuse the previous projection of this list so streamed text updates touch only affected message rows. */
 export function useIncrementalTimelineRows(
   identity: string,
   input: MessagesTimelineRowsInput,

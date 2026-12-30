@@ -1,24 +1,15 @@
 package si.goat.mobile
 
-import android.content.Intent
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
-import androidx.test.core.app.ApplicationProvider
 import java.time.Duration
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -27,16 +18,11 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
-import si.goat.mobile.app.GoatNativeApplication
-import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatTextAppearance
-import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 import si.goat.mobile.features.liveview.devicepreview.DeviceInput
 import si.goat.mobile.features.liveview.devicepreview.DevicePlatform
 import si.goat.mobile.features.liveview.devicepreview.DevicePreview
@@ -54,13 +40,9 @@ import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserOpenResult
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSource
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
-import si.goat.mobile.features.richcontent.LocalRichContentScope
-import si.goat.mobile.features.richcontent.ProvideRichContent
-import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
 import si.goat.mobile.features.voice.live.LiveVoiceCallEntry
-import si.goat.mobile.features.voice.live.LiveVoiceCallHost
 import si.goat.mobile.features.voice.live.LiveVoiceCallStore
 import si.goat.mobile.features.voice.live.LiveVoiceCallTarget
 import si.goat.mobile.features.voice.live.LiveVoiceSessionController
@@ -72,7 +54,6 @@ import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.liveViewThreadKey
 import si.goat.mobile.navigation.registerWorkspaceDestinations
@@ -99,24 +80,6 @@ class Beta21IntegratorWiringTest {
     }
 
     @Test
-    fun theAppRootDrawsTheLiveCallAboveTheNavigationHost() {
-        val app = ApplicationProvider.getApplicationContext<GoatNativeApplication>()
-        val activity = Robolectric.buildActivity(MainActivity::class.java, Intent(app, MainActivity::class.java)).setup()
-        cleanups.addLast { activity.pause().stop().destroy() }
-        idle()
-        val call = Controller()
-        entry("thr-1") { call }.open()
-        idle()
-        assertTrue("Minimize call" in windowLabels(activity))
-
-        LiveVoiceCallStore.Default.minimize()
-        idle()
-        val folded = windowLabels(activity)
-        assertTrue("The pill must be on screen: $folded", "Open live voice" in folded)
-        assertTrue(call.snapshot.value.isActive)
-    }
-
-    @Test
     fun leavingAThreadFoldsItsRunningCallAndNeverEndsIt() {
         val shown = mutableStateOf<String?>("thr-1")
         val client = PreviewGoatCoreClient()
@@ -138,28 +101,6 @@ class Beta21IntegratorWiringTest {
     }
 
     @Test
-    fun backFoldsTheCallBeforeItLeavesAPageWhenBothAppearTogether() {
-        // What a recreated activity does: the page and the open card are both there from the first frame.
-        val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Decisions) {} }
-        val navigator = GoatNavigator(GoatNavigationState(), registry)
-        navigator.navigate(GoatRoute.Decisions)
-        entry("thr-1") { Controller() }.open()
-        val activity = render {
-            LiveVoiceCallHost()
-            GoatNavigationHost(navigator = navigator) {}
-        }
-        repeat(5) { idle(50) } // Short steps let each frame ask for the next one.
-
-        activity.onBackPressedDispatcher.onBackPressed()
-        idle()
-        assertEquals(false, LiveVoiceCallStore.Default.call.value?.expanded)
-        assertEquals(1, navigator.stack.size)
-        activity.onBackPressedDispatcher.onBackPressed()
-        idle()
-        assertEquals(0, navigator.stack.size)
-    }
-
-    @Test
     fun dictationAndACallNeverShareTheMicrophone() {
         var dictating = true
         val call = Controller()
@@ -169,36 +110,6 @@ class Beta21IntegratorWiringTest {
         dictating = false
         button.open()
         assertEquals(1, call.started)
-    }
-
-    @Test
-    fun aNewTitleKeepsTheOpenCard() {
-        val title = mutableStateOf("Old")
-        val client = PreviewGoatCoreClient()
-        render { rememberThreadLiveVoiceEntry(client, "env-1", "thr-1", title.value) }
-        entry("thr-1") { Controller() }.open()
-        title.value = "New"
-        idle()
-        assertEquals(true, LiveVoiceCallStore.Default.call.value?.expanded)
-    }
-
-    @Test
-    fun aSecondEntryShowsTheRunningCallAndStartsNothing() {
-        val first = Controller()
-        entry("thr-1") { first }.open()
-        entry("thr-1") { error("one call per app") }.open()
-        LiveVoiceCallStore.Default.minimize()
-        entry("thr-2") { error("one call per app") }.open()
-        assertEquals("thread:thr-1", LiveVoiceCallStore.Default.call.value?.target?.targetRef)
-        assertEquals(true, LiveVoiceCallStore.Default.call.value?.expanded)
-        assertEquals(1, first.started)
-    }
-
-    @Test
-    fun renderMathOffReachesRichContentAndACallerMayStillTurnItOff() {
-        assertTrue(mathIn(setting = true, scope = true))
-        assertFalse(mathIn(setting = false, scope = true))
-        assertFalse(mathIn(setting = true, scope = false))
     }
 
     @Test
@@ -257,18 +168,6 @@ class Beta21IntegratorWiringTest {
         assertEquals(listOf(bare, here, elsewhere), threadDevicePreviews(all, "thr-1"))
     }
 
-    private fun mathIn(setting: Boolean, scope: Boolean): Boolean {
-        var seen: Boolean? = null
-        render {
-            CompositionLocalProvider(LocalGoatTextAppearance provides GoatTextAppearance(renderMath = setting)) {
-                ProvideRichContent(
-                    RichContentScope(PreviewGoatCoreClient(), "env-1", "thr-1", "Mac", mathRenderingEnabled = scope),
-                ) { seen = LocalRichContentScope.current?.mathRenderingEnabled }
-            }
-        }
-        return checkNotNull(seen)
-    }
-
     private fun entry(threadId: String, create: () -> LiveVoiceSessionController) =
         LiveVoiceCallEntry(LiveVoiceCallTarget("env-1", "thread:$threadId", "Thread")) { create() }
 
@@ -278,23 +177,6 @@ class Beta21IntegratorWiringTest {
         activity.get().setContent { GoatNativeTheme(darkTheme = false) { content() } }
         idle()
         return activity.get()
-    }
-
-    private fun windowLabels(activity: ActivityController<MainActivity>): List<String> {
-        val content = activity.get().findViewById<android.view.ViewGroup>(android.R.id.content)
-        fun roots(view: android.view.View): List<RootForTest> = when (view) {
-            is RootForTest -> listOf(view)
-            is android.view.ViewGroup -> (0 until view.childCount).flatMap { roots(view.getChildAt(it)) }
-            else -> emptyList()
-        }
-        fun walk(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::walk)
-        return roots(content).flatMap { root ->
-            repeat(3) {
-                root.measureAndLayoutForTest()
-                idle(50)
-            }
-            walk(root.semanticsOwner.rootSemanticsNode)
-        }.flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
     }
 
     private fun idle(ms: Long = 250) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))

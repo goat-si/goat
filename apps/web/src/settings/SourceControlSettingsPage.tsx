@@ -1,5 +1,3 @@
-// Settings › Source Control: live Git service detection (`forge_providers`), host worktree
-// remote-origin toggle (`newWorktreesStartFromOrigin`), and read-only PR panel pointer.
 import { useEffect, useRef, useState } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import type { ForgeProviderStatus } from "../host/wire.ts";

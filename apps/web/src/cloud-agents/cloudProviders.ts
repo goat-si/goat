@@ -15,7 +15,6 @@ const META: Readonly<Partial<Record<CloudAgentProviderIdKnown, CloudProviderMeta
   antigravityCloud: { label: "Antigravity", driver: "antigravity" },
 };
 
-/** The provider when this version can name it in a request. */
 export function knownCloudProvider(id: string): CloudAgentProviderIdKnown | null {
   return Object.hasOwn(META, id) ? (id as CloudAgentProviderIdKnown) : null;
 }

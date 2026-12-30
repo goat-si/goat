@@ -3,7 +3,7 @@
 //! Accurately decodes `BoardPrincipal` (`person` / `system` / `member.memberId`),
 //! `resolvedReceipts`, `active` / `muted`, `Plan` / `Channels` / `Resync`, and `machine`.
 
-use super::FeedProjectionError;
+use super::{FeedProjectionError, json_string_array, parse_json_object};
 use crate::routing::WireMachineRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,6 +50,8 @@ pub struct ProjectedBoardEvent {
     pub outcome_id: Option<String>,
     pub created_at: String,
     pub system_change_type: Option<String>,
+    /// Set when the text is data from outside (its source, empty when the host names none). `None` for trusted text.
+    pub untrusted_source: Option<String>,
     pub is_resolved: bool,
 }
 
@@ -80,6 +82,7 @@ pub struct ProjectedBoardChannel {
     pub topic: Option<String>,
     pub archived: bool,
     pub subscribers: Vec<String>,
+    pub created_at: Option<String>,
 }
 
 /// Decoded `BoardOutcome`.
@@ -143,8 +146,12 @@ pub enum ProjectedBoardUpdateKind {
     },
     Summary {
         board_id: String,
+        owner_thread_id: Option<String>,
         epoch: Option<String>,
         high_water: Option<u64>,
+        active_member_count: Option<u32>,
+        read_only: Option<bool>,
+        tombstoned: Option<bool>,
     },
     Resync {
         board_id: String,
@@ -228,15 +235,17 @@ fn parse_board_receipt(val: &Value) -> Option<ProjectedBoardReceipt> {
 }
 
 fn str_array(obj: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
-    obj.get(key)
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+    json_string_array(obj, key)
+}
+
+/// Only a provenance the host calls `trusted` counts. A missing, damaged or unknown one marks outside data.
+fn untrusted_source(event: &serde_json::Map<String, Value>) -> Option<String> {
+    let provenance = event.get("provenance");
+    let field = |key: &str| provenance.and_then(|p| p.get(key)).and_then(Value::as_str);
+    if field("kind") == Some("trusted") {
+        return None;
+    }
+    Some(field("source").unwrap_or_default().to_owned())
 }
 
 fn parse_board_event(
@@ -309,6 +318,7 @@ fn parse_board_event(
             .and_then(|s| s.get("type"))
             .and_then(Value::as_str)
             .map(str::to_owned),
+        untrusted_source: untrusted_source(obj),
         is_resolved,
     })
 }
@@ -398,11 +408,7 @@ fn parse_board_plan(val: &Value) -> Option<ProjectedBoardPlan> {
 pub fn project_board_read_result(
     json: &str,
 ) -> Result<ProjectedBoardReadResult, FeedProjectionError> {
-    let val: Value =
-        serde_json::from_str(json).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
+    let obj = parse_json_object(json)?;
 
     let board_id = obj
         .get("boardId")
@@ -465,11 +471,7 @@ pub fn project_board_read_result(
 
 /// Project a `HostFrame::BoardUpdate` or inner `BoardUpdate` JSON payload (`P0-12`).
 pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProjectionError> {
-    let val: Value =
-        serde_json::from_str(json).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
-    let root = val
-        .as_object()
-        .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
+    let root = parse_json_object(json)?;
 
     let machine = parse_machine_ref(root.get("machine"));
     let sub_id = root.get("subId").and_then(Value::as_str).map(str::to_owned);
@@ -483,7 +485,7 @@ pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProj
             .and_then(Value::as_object)
             .ok_or(FeedProjectionError::MissingField("update"))?
     } else {
-        root
+        &root
     };
     let update_type = update_obj
         .get("type")
@@ -537,6 +539,10 @@ pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProj
                                     .and_then(Value::as_bool)
                                     .unwrap_or(false),
                                 subscribers: str_array(co, "subscribers"),
+                                created_at: co
+                                    .get("createdAt")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
                             })
                         })
                         .collect()
@@ -557,12 +563,17 @@ pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProj
         }
         "summary" => {
             let summary = update_obj.get("summary").and_then(Value::as_object);
+            let flag = |key: &str| summary.and_then(|s| s.get(key)).and_then(Value::as_bool);
             ProjectedBoardUpdateKind::Summary {
                 board_id: summary
                     .and_then(|s| s.get("boardId"))
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
+                owner_thread_id: summary
+                    .and_then(|s| s.get("ownerThreadId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 epoch: summary
                     .and_then(|s| s.get("epoch"))
                     .and_then(Value::as_str)
@@ -570,6 +581,12 @@ pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProj
                 high_water: summary
                     .and_then(|s| s.get("highWater"))
                     .and_then(Value::as_u64),
+                active_member_count: summary
+                    .and_then(|s| s.get("activeMemberCount"))
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok()),
+                read_only: flag("readOnly"),
+                tombstoned: flag("tombstoned"),
             }
         }
         "resync" => {

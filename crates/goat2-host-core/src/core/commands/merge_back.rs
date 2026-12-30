@@ -144,7 +144,8 @@ pub(super) async fn handle_merge_back_pre_lock<'a>(
             | Command::AnswerSecretEnvelope { .. }
             | Command::RemoteVault { .. }
             | Command::MachineCheck { .. }
-    ) {
+    ) || frame.is_vault()
+    {
         return Ok(Box::new(Err(command_error(
             Reason::NotAvailable,
             "Secret intake is not available",

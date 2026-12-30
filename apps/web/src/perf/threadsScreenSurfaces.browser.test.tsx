@@ -16,7 +16,7 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost } from '../host/fakeHost'
-import { withPerfThreads } from '../host/demoPerfThreads'
+import { withPerfThreads } from '../test/demoPerfThreads'
 import { UiStore } from '../ui-state/uiState'
 
 const frames = (n: number) => new Promise<void>((resolve) => { const step = (k: number) => k === 0 ? resolve() : requestAnimationFrame(() => step(k - 1)); step(n) })

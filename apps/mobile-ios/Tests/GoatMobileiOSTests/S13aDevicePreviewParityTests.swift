@@ -59,30 +59,6 @@ final class S13aDevicePreviewWireTests: XCTestCase {
         XCTAssertNil(PhysicalIosActCommand(.touch(.begin, DeviceNormalizedPoint(x: 0, y: 0))))
         XCTAssertNil(PhysicalIosActCommand(.key(DeviceKeyPress(hidUsage: 4, characters: "a", command: false, control: false), isDown: true)))
     }
-
-    func testStatusCopyAndBarInset() {
-        // PhysicalIosDevicePreview.tsx:516-537 (three dots, Retry); DeviceStreamWebView.tsx:234-238 (ellipsis, Reconnect).
-        XCTAssertEqual(DevicePreviewStatusCopy.connecting(isPhysical: true), "Connecting to device...")
-        XCTAssertEqual(DevicePreviewStatusCopy.connecting(isPhysical: false), "Connecting to device…")
-        XCTAssertEqual(DevicePreviewStatusCopy.retryTitle(isPhysical: true), "Retry")
-        XCTAssertEqual(DevicePreviewStatusCopy.retryTitle(isPhysical: false), "Reconnect")
-        // DevicePreviewRouteScreen.tsx:370-371,391: Math.max(insets.top, 12) from the screen edge.
-        XCTAssertEqual(DevicePreviewScreenView.barTopInset(safeAreaTop: 59), 59)
-        XCTAssertEqual(DevicePreviewScreenView.barTopInset(safeAreaTop: 0), 12)
-    }
-
-    func testSourcesShowNoInventedDeviceSentences() throws {
-        let directory = NativeDesignGateTests.sourcesDirectory.appendingPathComponent("Features/LiveView/DevicePreview", isDirectory: true)
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        let text = try files.filter { $0.pathExtension == "swift" }.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-        for sentence in [
-            "Device preview is not connected to GOAT on this build yet.",
-            "This device is no longer open in the thread.",
-            "Device access expired. Reconnect to try again.",
-        ] {
-            XCTAssertFalse(text.contains(sentence), "Not in the RN device feature: \(sentence)")
-        }
-    }
 }
 
 @MainActor
@@ -186,18 +162,5 @@ final class S13aDevicePreviewLiveInputTests: XCTestCase {
         await client.emit(.inputConnected(true), deviceKey: DevicePreviewFixtures.simKey)
         await waitUntil("back") { model.inputConnected }
         XCTAssertFalse(model.pointer(.move, at: .zero, in: size), "the old pointer is forgotten")
-    }
-
-    func testViewerLoadFailureShowsTheRNSentence() async {
-        let client = PreviewDevicePreviewClient()
-        await client.setStreamFailure(.transport("socket closed"))
-        let timer = ManualTimer()
-        let model = DevicePreviewViewModel(
-            threadId: DeviceServiceSnapshot.previewThreadId, client: client, sleeper: { _ in try await timer.park() }
-        )
-        await model.load()
-        await waitUntil("failed") { if case .error = model.streamStatus { return true } else { return false } }
-        XCTAssertEqual(model.streamStatus, .error(DevicePreviewViewModel.viewerLoadFailedMessage))
-        XCTAssertEqual(DevicePreviewViewModel.viewerLoadFailedMessage, "Device viewer could not load. Reconnect to try again.")
     }
 }

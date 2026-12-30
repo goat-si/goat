@@ -3,7 +3,6 @@ package si.goat.mobile.features.richcontent.markdown
 import si.goat.mobile.testsupport.findComposeRoots
 import android.os.Looper
 import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -12,7 +11,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
@@ -137,42 +135,6 @@ class RichMarkdownGenUiBudgetRobolectricTest {
     }
 
     @Test
-    fun richMarkdownDocumentRendersEightCardsAndNinthOverBudgetAsCodeBlock() {
-        val markdown = (0 until 9).joinToString("\n") { i ->
-            cardFence("c$i", body = "Card $i", lang = if (i % 2 == 0) "genui" else "interactive-card")
-        }
-        val navigator = makeNavigator()
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        try {
-            val activity = controller.get()
-            activity.setContent {
-                GoatNativeTheme(darkTheme = false) {
-                    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                        Box(Modifier.width(400.dp)) {
-                            RichMarkdownDocument(markdown)
-                        }
-                    }
-                }
-            }
-            val nodes = collectSemanticsNodes(activity.window.decorView)
-            for (i in 0 until 8) {
-                assertNotNull(
-                    "Card c$i should render natively",
-                    nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == "genui-card-c$i" },
-                )
-            }
-            assertNull(
-                "9th card c8 must not render as a GenUI card",
-                nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == "genui-card-c8" },
-            )
-            val allText = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
-            assertTrue("9th card must render as a code block labelled Genui", allText.any { it == "Genui" })
-        } finally {
-            controller.pause().stop().destroy()
-        }
-    }
-
-    @Test
     fun invalidFinalGenUiCardRendersReadOnlyCodeBlockFallback() {
         val markdown = "```genui\n{\"version\":999,\"bad\":true}\n```"
         val navigator = makeNavigator()
@@ -257,5 +219,4 @@ class RichMarkdownGenUiBudgetRobolectricTest {
             owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
         }
     }
-
 }

@@ -17,7 +17,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { cardFolderOf, projectHoldingCard, trimFolder } from "@goat2/contracts-rs";
-import { derivePhysicalProjectKey, type ProjectGroupingSettings } from "../logicalProject";
+import { derivePhysicalProjectKey, type ProjectGroupingSettings } from "@goat2/client/runtime/state/projectGrouping";
 import { buildSidebarProjectSnapshots, type SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import type { Goat2SidebarCard } from "./cardShell";
@@ -113,7 +113,6 @@ function physicalProjectHoldingPaths(
   return bestId;
 }
 
-/** True when a group participates in repository-level grouping rather than being explicitly separated. */
 function isRepoGroupedSnapshot(group: SidebarProjectSnapshot): boolean {
   if (group.repositoryIdentity == null) return true;
   return group.projectKey !== derivePhysicalProjectKey(group);
@@ -186,12 +185,8 @@ export function remoteCardGroupOf(
   return group;
 }
 
-/**
- * Matches a local project-less card (`!card.machine && card.projectId === null`) to a local project group:
- * first by workspace containment (`projectHoldingCard`), else by confirmed `repositoryKey` under the active
- * grouping policy (respecting `separate`, `repository_path`, and per-checkout `separate` overrides on both
- * source and destination checkouts).
- */
+/** For local threads without a project, try workspace containment first.
+ * A confirmed repository key can match only if both checkouts’ grouping rules allow it. */
 export function localCardGroupOf(
   card: Goat2SidebarCard,
   groups: ReadonlyArray<SidebarProjectSnapshot>,
@@ -429,11 +424,7 @@ export function remoteScopedProjectKeysOf<T extends { readonly environmentId: st
   return out ?? scoped;
 }
 
-/**
- * Per-thread scope admissions for local project-less cards (`!card.machine && card.projectId === null`)
- * whose workspace or confirmed `repositoryKey` belongs to a group inside `scoped`. Uses individual
- * thread keys rather than synthetic folder projectIds so unrelated project-less threads never collide.
- */
+/** Admit local threads without a project individually because synthetic folder IDs can include unrelated threads. */
 export function admittedLocalThreadKeysOf<T extends { readonly environmentId: string; readonly projectId: string }>(
   scoped: ReadonlySet<string> | null,
   groups: ReadonlyArray<SidebarProjectSnapshot>,

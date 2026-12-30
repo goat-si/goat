@@ -302,6 +302,10 @@ data class RustComposerContextRecordInput(
 
 data class RustComposerSendSerializeOptions(
     val structuredRecords: Boolean,
+    /** Leaves goat-thread:// links as written, for a new task or a bot. */
+    val keepThreadLinks: Boolean = false,
+    /** The machine the message goes to. Its own threads name no machine. */
+    val targetEnvironmentId: String? = null,
 )
 
 sealed interface RustComposerContextError {

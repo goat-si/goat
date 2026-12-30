@@ -15,22 +15,23 @@ pub use routines::ROUTINE_WRITE_SCOPES;
 mod bot_ops;
 pub use bot_ops::{bot_api_policy, slack_channel_policy};
 
+#[path = "phone_policy_rules.rs"]
+mod rules;
+pub(in crate::ws) use rules::needs_owner_trust;
+use rules::vault_policy;
+pub use rules::{
+    PhoneFramePolicy, phone_frame_allowed, phone_frame_allowed_for_grant,
+    phone_frame_allowed_for_scopes,
+};
+
 #[path = "phone_policy_bot_channel.rs"]
 mod bot_channel;
 pub use bot_channel::bot_channel_policy;
 
-#[path = "phone_policy/grants.rs"]
-mod grants;
 #[path = "phone_policy/projects_and_vcs.rs"]
 mod projects_and_vcs;
 #[path = "phone_policy/settings.rs"]
 mod settings;
-
-pub(in crate::ws) use grants::needs_owner_trust;
-pub use grants::{
-    PhoneFramePolicy, phone_frame_allowed, phone_frame_allowed_for_grant,
-    phone_frame_allowed_for_scopes,
-};
 
 /// Exhaustive frame -> required scope / policy mapping for every [ClientFrame] variant.
 ///
@@ -501,6 +502,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::MachineCheck { .. } => {
             PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
         }
+        ClientFrame::UpdateSecretMetadata { .. }
+        | ClientFrame::RevealSecretField { .. }
+        | ClientFrame::VaultTotpCode { .. }
+        | ClientFrame::HoldComposerSecret { .. }
+        | ClientFrame::ListVaultAudit { .. }
+        | ClientFrame::LockVault { .. }
+        | ClientFrame::UnlockVault { .. }
+        | ClientFrame::ScrubThreadSecret { .. } => vault_policy(frame),
         // Names of 1Password accounts, never a value.
         ClientFrame::SecretProviders { .. } => PhoneFramePolicy::OwnerScopes(&["settings:write"]),
 

@@ -1,5 +1,3 @@
-//! OpenCode legacy JSON and SQLite usage parsers.
-
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};

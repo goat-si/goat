@@ -48,10 +48,8 @@ pub fn is_known_goat_bundle_id(bundle_id: &str) -> bool {
 /// Policy governing whether ad-hoc signatures are permitted for `.dev` GOAT bundles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BundleTrustMode {
-    /// Team signatures only: release/nightly bundles must carry [GOAT_DEVELOPER_ID_TEAM]; dev
-    /// bundles any valid team (dev signed mode: the enclosing Dev app is team signed, by any
-    /// maintainer's certificate, or strict verification is explicitly requested). Refuses all
-    /// ad-hoc bundles.
+    /// Reject ad-hoc signatures. Pin release and nightly to [GOAT_DEVELOPER_ID_TEAM] and Dev to
+    /// its signing team.
     StrictTeamPin,
     /// Local ad-hoc dev/test mode: permits ad-hoc (`team_id: None`) ONLY for `.dev` bundle IDs
     /// ([is_dev_goat_bundle_id]). NEVER permits unsigned bundles, other teams on release bundles, or ad-hoc
@@ -84,14 +82,9 @@ pub enum SignatureRefusal {
     InvalidRequirement { team_id: String, bundle_id: String },
 }
 
-/// Derives the bundle trust mode for helpers/children inside an enclosing GOAT app bundle:
-/// - Release/nightly enclosing apps ALWAYS require [BundleTrustMode::StrictTeamPin].
-/// - Dev enclosing apps signed with a team (`team_id.is_some()`, "dev signed mode", any
-///   maintainer's certificate) ALWAYS require [BundleTrustMode::StrictTeamPin], refusing ad-hoc
-///   helpers; [helper_team_matches_app] then requires the helper's team to be the app's own.
-/// - Unreadable/missing enclosing signatures fail closed to [BundleTrustMode::StrictTeamPin].
-/// - Only an ad-hoc signed `.dev` enclosing app (`is_dev_goat_bundle_id` + `team_id.is_none()`)
-///   uses [BundleTrustMode::AllowAdHocDevOnly].
+/// Only an ad-hoc signed `.dev` app permits [BundleTrustMode::AllowAdHocDevOnly]. Release,
+/// nightly, team-signed Dev and unreadable or missing signatures require
+/// [BundleTrustMode::StrictTeamPin]. [helper_team_matches_app] binds helpers to the app's team.
 pub fn mode_for_enclosing_app(enclosing_sig: Option<&CodeSignatureInfo>) -> BundleTrustMode {
     match enclosing_sig {
         Some(sig) if is_dev_goat_bundle_id(&sig.bundle_id) && sig.team_id.is_none() => {
@@ -101,17 +94,10 @@ pub fn mode_for_enclosing_app(enclosing_sig: Option<&CodeSignatureInfo>) -> Bund
     }
 }
 
-/// Pure cross-platform policy check for a GOAT app or helper code signature:
-/// - Release and nightly GOAT bundles ALWAYS require `team_id == Some("U9ATA49N28")` (even under
-///   [BundleTrustMode::AllowAdHocDevOnly]).
-/// - Dev GOAT bundles (`si.goat.goat2.dev`, `si.goat.goat2.dev.computer-use`):
-///   - If `team_id` is `Some(team)`, any valid team is accepted and pinned: the returned `-R=`
-///     requirement anchors the bundle to that team and its identifier, so every maintainer's own
-///     certificate works (docs/operations/computer-use-dev.md). Whether a helper's team fits the app
-///     that runs it is [helper_team_matches_app].
-///   - If `team_id` is `None` (ad-hoc), refused under [BundleTrustMode::StrictTeamPin] and
-///     allowed ONLY under [BundleTrustMode::AllowAdHocDevOnly].
-/// - Unknown bundle IDs and invalid CDHashes are always refused.
+/// Always require team `U9ATA49N28` for release and nightly. For Dev apps and helpers, pin the
+/// maintainer's team and identifier with `-R=` (docs/operations/computer-use-dev.md). Ad-hoc Dev
+/// requires [BundleTrustMode::AllowAdHocDevOnly]. Reject unknown bundle IDs and invalid CDHashes.
+/// Check app/helper pairing separately with [helper_team_matches_app].
 pub fn evaluate_goat_signature(
     info: &CodeSignatureInfo,
     expected_bundle_id: Option<&str>,
@@ -153,11 +139,9 @@ fn pinned_requirement(team: &str, bundle_id: &str) -> Result<Option<String>, Sig
     })
 }
 
-/// Whether a computer use helper's team fits the GOAT app that runs it: a team-signed app (release,
-/// nightly, or a Dev app signed by any maintainer's certificate) accepts only helpers of its own team,
-/// so one maintainer's Dev app never runs a helper another team signed. An ad-hoc Dev app takes
-/// either kind of `.dev` helper ([required_goat_requirement] already pins a team-signed one to its own
-/// team). Release/nightly apps and helpers are pinned to [GOAT_DEVELOPER_ID_TEAM] there as well.
+/// Team-signed apps require same-team helpers. Ad-hoc Dev accepts either kind of Dev helper.
+/// [required_goat_requirement] still pins signed Dev to its own team and release/nightly to
+/// [GOAT_DEVELOPER_ID_TEAM].
 pub fn helper_team_matches_app(
     app_sig: &CodeSignatureInfo,
     helper_sig: &CodeSignatureInfo,
@@ -297,10 +281,8 @@ pub fn enclosing_app(exe: &std::path::Path) -> Option<std::path::PathBuf> {
 #[cfg(target_os = "macos")]
 pub(super) const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Run a system tool with no input and a deadline; None when it cannot start, fails to be
-/// waited on, or is still running at the deadline (then it is killed and reaped). Output goes to
-/// private temp files, not pipes, so a descendant that inherited them cannot hold the host past
-/// the deadline waiting for end of file.
+/// Run without stdin. Return None on spawn or wait failure or timeout, killing and reaping on
+/// timeout. Private output files prevent inherited pipes from blocking EOF past the deadline.
 #[cfg(target_os = "macos")]
 pub fn run_bounded(
     command: &mut std::process::Command,
@@ -379,10 +361,8 @@ impl CaptureFile {
     }
 }
 
-/// Verified code signature of a running main executable's enclosing app bundle: `exe` must be
-/// the bundle's own CFBundleExecutable (another file in Contents/MacOS is not the app), and the
-/// bundle must pass [signed_bundle_info] (enforcing [GOAT_DEVELOPER_ID_TEAM] for all GOAT
-/// release/nightly bundles and pinning a team-signed dev bundle to its own team).
+/// Require the bundle's own CFBundleExecutable and [signed_bundle_info] verification, including
+/// team pins. Other files in Contents/MacOS cannot establish app identity.
 #[cfg(target_os = "macos")]
 pub fn signature_of_main_executable(exe: &std::path::Path) -> Option<CodeSignatureInfo> {
     let app = enclosing_app(exe)?;
@@ -401,15 +381,10 @@ pub fn bundle_id_of_main_executable(exe: &std::path::Path) -> Option<String> {
     signature_of_main_executable(exe).map(|info| info.bundle_id)
 }
 
-/// Verifies a GOAT app or computer-use helper bundle against GOAT's Team-ID pin policy:
-/// - Reads `CodeSignatureInfo` (`CFBundleIdentifier == Identifier`, valid `CDHash`, `TeamIdentifier`).
-/// - Evaluates [required_goat_requirement] under `mode`.
-/// - Whenever a team applies (ALL release/nightly bundles, pinned to [GOAT_DEVELOPER_ID_TEAM], and
-///   any dev bundle carrying a Team ID, pinned to that team), enforces a strict deep seal and the
-///   `-R=` designated requirement (`anchor apple generic and certificate leaf[subject.OU] =
-///   "<team>" and identifier "<bundle_id>"`).
-/// - Falls back to strict deep seal without `-R=` ONLY when `mode == AllowAdHocDevOnly &&
-///   is_dev_goat_bundle_id(&info.bundle_id) && info.team_id.is_none()`.
+/// Verify matching bundle and signing identifiers, CDHash and [required_goat_requirement] under
+/// `mode`. Require a strict deep seal. The `-R=` requirement pins Apple anchor, leaf OU and
+/// identifier for release/nightly and team-signed Dev. Only ad-hoc Dev under `AllowAdHocDevOnly`
+/// may omit it.
 #[cfg(target_os = "macos")]
 pub fn verify_goat_bundle(
     app: &std::path::Path,
@@ -421,12 +396,9 @@ pub fn verify_goat_bundle(
     verify_bundle_signature_strict_deep(app, requirement.as_deref()).then_some(info)
 }
 
-/// Verifies an app bundle and returns its [CodeSignatureInfo] (at most 2 `codesign` calls).
-/// For known GOAT bundle IDs, enforces [required_goat_requirement] under `mode` (always pinning
-/// [GOAT_DEVELOPER_ID_TEAM] for release/nightly bundles and pinning team-signed dev bundles to their
-/// own team) with `--verify --strict` (without `--deep`, keeping host app checks
-/// bounded within [TOOL_TIMEOUT] on large Electron bundles; helpers use [verify_goat_bundle]
-/// with `--deep`).
+/// Verify strictly with at most two `codesign` calls, applying [required_goat_requirement] to
+/// known GOAT IDs. Omit `--deep` to stay within [TOOL_TIMEOUT] on large Electron apps. Helpers use
+/// deep verification via [verify_goat_bundle].
 #[cfg(target_os = "macos")]
 pub fn signed_bundle_info(
     app: &std::path::Path,
@@ -440,10 +412,8 @@ pub fn signed_bundle_info(
     verify_bundle_signature_strict(app, None).then_some(info)
 }
 
-/// The bundle id of a validly signed app bundle under [BundleTrustMode::AllowAdHocDevOnly]:
-/// GOAT release/nightly bundles ALWAYS require [GOAT_DEVELOPER_ID_TEAM], a strict seal and the
-/// `-R=` designated requirement; GOAT dev bundles signed with a Team ID pass `-R=` pinned to that
-/// team; ad-hoc dev bundles pass the strict seal only.
+/// Verified bundle ID under [BundleTrustMode::AllowAdHocDevOnly]. Strict seals always apply and
+/// only ad-hoc Dev bypasses the GOAT team pin.
 #[cfg(target_os = "macos")]
 pub fn signed_bundle_id(app: &std::path::Path) -> Option<String> {
     signed_bundle_id_with_mode(app, BundleTrustMode::AllowAdHocDevOnly)
@@ -505,10 +475,8 @@ pub fn verify_bundle_signature_strict_deep(
     run_bounded(&mut cmd, TOOL_TIMEOUT).is_some_and(|out| out.status.success())
 }
 
-/// Verifies an app bundle strictly and deeply, checking `CFBundleIdentifier == Identifier`,
-/// optional `expected_bundle_id`, and optional `required_team` (via both `TeamIdentifier` and a
-/// macOS `-R=` designated requirement pinning `anchor apple generic` + `subject.OU` + `identifier`).
-/// Returns `Some(CodeSignatureInfo)` only when every check passes.
+/// Verify the strict deep seal and matching signing, plist and optional expected IDs. Check any
+/// required team via both `TeamIdentifier` and the Apple anchor, OU and identifier in `-R=`.
 #[cfg(target_os = "macos")]
 pub fn verify_signed_bundle(
     app: &std::path::Path,
@@ -545,10 +513,8 @@ pub fn read_bundle_id(app: &std::path::Path) -> Option<String> {
     plist_value(app, "CFBundleIdentifier")
 }
 
-/// CFBundleDisplayName (falling back to CFBundleName) of an app bundle (`DF-703`).
-/// Uses macOS `plutil` (strictly requiring a string JSON value, handling both binary and XML
-/// plists) and falls back to strict XML `Info.plist` parsing so cross-platform tests work
-/// deterministically.
+/// Prefer CFBundleDisplayName over CFBundleName. Accept only strings from macOS `plutil` (binary
+/// or XML), with strict XML fallback elsewhere.
 pub fn read_bundle_display_name(app: &std::path::Path) -> Option<String> {
     #[cfg(target_os = "macos")]
     {

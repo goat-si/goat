@@ -1,7 +1,4 @@
-// UI-01: one live view per device. Two right panels can be on screen together (a thread pane and a bot pane in the
-// workspace) and both can show the same device; each DeviceStreamView would open its own stream and fight over the
-// device's single input connection. The visible view shown last holds the device (seam/goat2/device/deviceLiveViews);
-// the others say where it is and can take it back with Show here.
+// Show here transfers the live stream between panels so they never compete for the device’s single input connection.
 import { useId, useState } from "react";
 
 import { Button } from "~/components/ui/button";

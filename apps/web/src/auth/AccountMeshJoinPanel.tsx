@@ -615,8 +615,7 @@ function MeshJoinState({
   }
 
   if (meshJoin.state === "conflict_non_solo") {
-    // #6233: a fleet of several machines while the account holds another fleet. The way to keep this fleet is a fleet
-    // reset where the login service has it (#7089), else a support request, then signing in again.
+    // To keep the current fleet, reset the account fleet if supported or contact support, then sign in again.
     const canReset = meshJoin.fleetResetSupported === true && meshJoin.blocker !== "multi_member_mesh_bound" && meshJoin.blocker !== "already_account_bound";
     const registeredFleet = meshJoin.blocker === "multi_member_mesh" && !canReset ? meshJoin.targetMeshId : null;
     const unknownBlocker = blockerCopyKey(meshJoin.blocker) === "authGate.meshJoinBlockerGeneric";

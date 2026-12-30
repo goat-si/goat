@@ -35,3 +35,42 @@ async fn a_pending_image_costs_its_pixels() {
     assert!(base64_chars / 4 > 600_000);
     assert!((1_229..1_400).contains(&tokens), "{tokens}");
 }
+
+/// A saved image replaced by a link or a FIFO is refused at once: the turn does not start, nothing
+/// behind the link is sent and the read does not wait for a writer.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_swapped_attachment_is_refused() {
+    let dir = std::env::temp_dir().join(format!("pi-prompt-swap-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).expect("folder");
+    std::fs::write(dir.join("private"), b"SECRET").expect("file");
+    std::os::unix::fs::symlink(dir.join("private"), dir.join("link")).expect("link");
+    let fifo = std::ffi::CString::new(dir.join("fifo").to_str().expect("path")).expect("path");
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let mut errors = Vec::new();
+    for name in ["link", "fifo"] {
+        let attachment = serde_json::from_value(json!({
+            "type": "image", "id": "att-1", "name": name, "mimeType": "image/png", "sizeBytes": 6
+        }))
+        .expect("attachment");
+        let input = EngineInput {
+            authored_text: None,
+            authored_range: None,
+            source_range: None,
+            native_skills: None,
+            kind: goat2_engine_api::EngineInputKind::Prompt,
+            input_id: "input".into(),
+            text: "look".into(),
+            attachments: vec![attachment],
+        };
+        let file = dir.join(name);
+        let resolver: AttachmentResolver = Arc::new(move |_, _| Some(file.clone()));
+        let read = prompt_payload(&[input], &ThreadId::from("t"), &dir, Some(&resolver)).await;
+        errors.push(read.expect_err(name));
+    }
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+    for error in errors {
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+}

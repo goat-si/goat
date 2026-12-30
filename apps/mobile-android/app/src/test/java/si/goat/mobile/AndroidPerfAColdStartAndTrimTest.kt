@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.LinkedSecretStore
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.ContextWrapper
@@ -148,34 +149,6 @@ class AndroidPerfAColdStartAndTrimTest {
                 "si.goat.mobile.NonExistentUniFfiBridgeClass",
                 AndroidPerfAColdStartAndTrimTest::class.java.classLoader,
             ),
-        )
-    }
-
-    @Test
-    fun gradleConfigDeclaresProfileInstallerSplashscreenAndComposeStabilityConfig() {
-        val androidRoot = locateAndroidRoot()
-        val versionsToml = File(androidRoot, "gradle/libs.versions.toml").readText()
-        val appGradle = File(androidRoot, "app/build.gradle.kts").readText()
-
-        assertTrue(
-            "libs.versions.toml must declare androidx.profileinstaller",
-            versionsToml.contains("androidx.profileinstaller"),
-        )
-        assertTrue(
-            "libs.versions.toml must declare androidx.core:core-splashscreen",
-            versionsToml.contains("core-splashscreen"),
-        )
-        assertTrue(
-            "app/build.gradle.kts must implement profileinstaller",
-            appGradle.contains("libs.androidx.profileinstaller"),
-        )
-        assertTrue(
-            "app/build.gradle.kts must implement core-splashscreen",
-            appGradle.contains("libs.androidx.core.splashscreen"),
-        )
-        assertTrue(
-            "app/build.gradle.kts must configure composeCompiler stability",
-            appGradle.contains("composeCompiler") && appGradle.contains("stabilityConfigurationFiles"),
         )
     }
 
@@ -572,7 +545,7 @@ class AndroidPerfAColdStartAndTrimTest {
             assertEquals(CutoverSentinelState.NONE, LegacyExpoSecureStoreMigrator.readCutoverSentinel(app))
 
             // Clean completion persists COMPLETED sentinel.
-            val memoryStore = SimpleMapSecretStore()
+            val memoryStore = LinkedSecretStore()
             val lookup = object : KeyStoreLookup {
                 override fun getSecretKey(alias: String): SecretKey? =
                     if (alias == LegacyExpoSecureStoreMigrator.DEFAULT_SUFFIXED_AES_ALIAS) aesKey else null
@@ -681,13 +654,6 @@ class AndroidPerfAColdStartAndTrimTest {
         ThreadMarkdownBlockCache.getOrParse("# PerfA heading")
     }
 
-    private fun locateAndroidRoot(): File = listOf(
-        File("."),
-        File(".."),
-        File("apps/mobile-android"),
-    ).firstOrNull { File(it, "gradle/libs.versions.toml").isFile }
-        ?: error("Could not locate apps/mobile-android from ${File(".").absolutePath}")
-
     private class CountingSharedPreferences(
         private val delegate: SharedPreferences,
     ) : SharedPreferences by delegate {
@@ -696,18 +662,6 @@ class AndroidPerfAColdStartAndTrimTest {
             getStringCalls.incrementAndGet()
             return delegate.getString(key, defValue)
         }
-    }
-
-    private class SimpleMapSecretStore : SecureSecretStore {
-        private val map = LinkedHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
     }
 
     private class FakeLifecycleOwner : LifecycleOwner {

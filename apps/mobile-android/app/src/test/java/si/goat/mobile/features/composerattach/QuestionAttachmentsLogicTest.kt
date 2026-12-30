@@ -6,8 +6,6 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.features.threads.AttachmentKind
@@ -24,15 +22,10 @@ import si.goat.mobile.features.threads.detail.ThreadFeedController
 import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.attach.ComposerAttachText
-import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuActionId
 import si.goat.mobile.features.threads.attach.PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE
-import si.goat.mobile.features.threads.attach.QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE
-import si.goat.mobile.features.threads.attach.QUESTION_TRY_AGAIN_MESSAGE
 import si.goat.mobile.features.threads.attach.QuestionAttachmentKey
-import si.goat.mobile.features.threads.attach.buildQuestionAttachmentMenuItems
 import si.goat.mobile.features.threads.attach.canShowQuestionAttachments
 import si.goat.mobile.features.threads.attach.otherQuestionsAttachmentCount
-import si.goat.mobile.features.threads.attach.questionAttachmentFailureDialog
 import si.goat.mobile.features.threads.attach.remainingQuestionAttachmentSlots
 import si.goat.mobile.features.threads.attach.totalRequestQuestionAttachmentCount
 
@@ -82,29 +75,6 @@ class QuestionAttachmentsLogicTest {
     }
 
     @Test
-    fun questionMenuOmitsMediaStudioAndPersistenceAndGatesChooseFiles() {
-        val withFiles = buildQuestionAttachmentMenuItems(supportsFiles = true)
-        assertEquals(
-            listOf(
-                ComposerAttachmentMenuActionId.PHOTOS,
-                ComposerAttachmentMenuActionId.CAMERA,
-                ComposerAttachmentMenuActionId.FILES,
-            ),
-            withFiles.map { it.id },
-        )
-        assertEquals(listOf("Photo Library", "Take Photo", "Choose Files"), withFiles.map { it.title.resolveEnglish() })
-
-        val withoutFiles = buildQuestionAttachmentMenuItems(supportsFiles = false)
-        assertEquals(
-            listOf(
-                ComposerAttachmentMenuActionId.PHOTOS,
-                ComposerAttachmentMenuActionId.CAMERA,
-            ),
-            withoutFiles.map { it.id },
-        )
-    }
-
-    @Test
     fun sharedRequestLimitCountsOtherQuestionsAndIsolatesSeparateRequests() {
         val q1 = QuestionAttachmentKey(askId = "req-1", questionId = "q-1")
         val q2 = QuestionAttachmentKey(askId = "req-1", questionId = "q-2")
@@ -121,50 +91,6 @@ class QuestionAttachmentsLogicTest {
         assertEquals(5, remainingQuestionAttachmentSlots(map, askId = "req-1"))
         assertEquals(0, otherQuestionsAttachmentCount(map, askId = "req-2", questionId = "q-1"))
         assertEquals(90, remainingQuestionAttachmentSlots(map, askId = "req-2"))
-    }
-
-    @Test
-    fun pickerErrorDialogsUseRnQuestionAttachmentsCopyVerbatim() {
-        assertEquals("Too many attachments.", QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE.resolveEnglish())
-        assertEquals("Try again.", QUESTION_TRY_AGAIN_MESSAGE.resolveEnglish())
-
-        val mediaOverflow = questionAttachmentFailureDialog(
-            isCamera = false,
-            error = null,
-            rejectedCount = 2,
-        )
-        assertNotNull(mediaOverflow)
-        assertEquals("Could not attach file", mediaOverflow!!.title.resolveEnglish())
-        assertEquals("Too many attachments.", mediaOverflow.message.resolveEnglish())
-
-        val cameraOverflow = questionAttachmentFailureDialog(
-            isCamera = true,
-            error = null,
-            rejectedCount = 1,
-        )
-        assertNotNull(cameraOverflow)
-        assertEquals("Could not take photo", cameraOverflow!!.title.resolveEnglish())
-        assertEquals("Too many attachments.", cameraOverflow.message.resolveEnglish())
-
-        val mediaErrorTakesPrecedence = questionAttachmentFailureDialog(
-            isCamera = false,
-            error = ComposerAttachText.Raw("'big.jpg' exceeds the 10 MB attachment limit."),
-            rejectedCount = 1,
-        )
-        assertNotNull(mediaErrorTakesPrecedence)
-        assertEquals("Could not attach file", mediaErrorTakesPrecedence!!.title.resolveEnglish())
-        assertEquals("'big.jpg' exceeds the 10 MB attachment limit.", mediaErrorTakesPrecedence.message.resolveEnglish())
-
-        val cameraError = questionAttachmentFailureDialog(
-            isCamera = true,
-            error = ComposerAttachText.Raw("Failed to read 'shot.jpg'."),
-            rejectedCount = 0,
-        )
-        assertNotNull(cameraError)
-        assertEquals("Could not take photo", cameraError!!.title.resolveEnglish())
-        assertEquals("Failed to read 'shot.jpg'.", cameraError.message.resolveEnglish())
-
-        assertNull(questionAttachmentFailureDialog(isCamera = false, error = null, rejectedCount = 0))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

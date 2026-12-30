@@ -1,12 +1,6 @@
 import Foundation
 
-/// Build 18 P0 transport bindings (strictly inside `Sources/Features/Bots/`):
-/// 1. `B18-BOT-01` (#6860): Fleet Hub target resolution & CreateBot forwarding / fail-closed guard.
-/// 2. `B18-BOT-02`: `list_bot_proposals` & `resolve_bot_proposal` canonical RPCs.
-/// 3. Real Bot Files: `list_bot_artifacts` / `read_bot_artifact` with real `artifact_list` + `artifact_get`
-///    `rawBytes` hydration and `artifact_read_text` previews on GOAT 2 Rust hosts (never hardcoded `sizeBytes: 0`).
 extension LiveGoatCoreClient {
-    // MARK: - 1. #6860 Fleet Hub Target Resolution for Bots
 
     public func goatBotCreationHubTarget(
         machines: [MachineSummary],
@@ -40,8 +34,7 @@ extension LiveGoatCoreClient {
                 if let ownerNodeID = envSnap.poolOwner?.nodeID ?? frames.catalog.poolOwner(for: envID)?.nodeID {
                     poolReadings[envID] = .ready(ownerNodeID: ownerNodeID)
                 } else if envSnap.poolMembershipObserved {
-                    // P1-1: Auto-Hub host reported `poolOwner` (e.g. `phase: "waiting"` / `"recovering"`) or `poolMain`
-                    // without a ready owner -> NEVER misclassify as `.standalone`.
+                    // A pool without a ready owner is still a pool.
                     poolReadings[envID] = .waiting
                 } else if envSnap.poolBrainSupported {
                     if let primary = envSnap.poolBrainPrimaryNodeID ?? envSnap.poolBrainPrimarySetNodeID {
@@ -55,7 +48,6 @@ extension LiveGoatCoreClient {
             }
         }
 
-        // Also include known remote fleet peers so unpaired Hubs resolve by human name instead of raw nodeId.
         for envID in state.order {
             let peers = frames.botSettings.snapshot(for: envID).fleetPeers
             for peer in peers where seenEnvs.insert("remote::\(envID)::\(peer.nodeID)").inserted {
@@ -107,9 +99,6 @@ extension LiveGoatCoreClient {
         )
     }
 
-    /// Enforces #6860 / #6827 Auto-Hub targeting on `createBotProfile`:
-    /// if `requestedMachineID` is a pooled secondary host, automatically targets the directly paired
-    /// online Fleet Hub, or fails closed with an actionable message if the Hub is waiting/offline/unpaired.
     func resolveCreateBotHubEnvironmentID(requestedMachineID: String) throws -> String {
         let state = botSettingsMachineSnapshot()
         let machines: [MachineSummary] = state.order.compactMap { envID -> MachineSummary? in
@@ -134,13 +123,10 @@ extension LiveGoatCoreClient {
         }
     }
 
-    // MARK: - 2. Bot Chat Proposals (`list_bot_proposals` & `resolve_bot_proposal`)
-
     private func proposalEnvironmentID(for botID: String) throws -> String {
         let target = try confirmedBotTarget(botID, thread: nil)
         let state = botSettingsMachineSnapshot()
-        // `ListBotProposals` / `ResolveBotProposal` are 1-hop frames with no `machine` field; prefer
-        // a directly paired online connection to `target.botEnvironmentID` when available.
+        // Proposal frames have no machine field and must reach the owning host directly.
         if state.records[target.botEnvironmentID] != nil, state.statuses[target.botEnvironmentID] == .online {
             return target.botEnvironmentID
         }
@@ -206,8 +192,6 @@ extension LiveGoatCoreClient {
         )
     }
 
-    // MARK: - 3. Real Bot Files (`list_bot_artifacts` + hydrated `artifact_list`/`artifact_get`)
-
     public func goatBotListFiles(botID: String) async throws -> GoatBotFilesListing {
         let target = try confirmedBotTarget(botID, thread: nil)
         let state = botSettingsMachineSnapshot()
@@ -223,7 +207,6 @@ extension LiveGoatCoreClient {
         _ = try requireConnectedBotSettingsEnvironment(envID)
         let machineLabel = botSettingsDisplayName(for: envID, record: state.records[envID])
 
-        // 1. Try canonical `list_bot_artifacts` first (real bot workspace folder listing).
         do {
             let raw = try await performCanonicalRPC(
                 environmentID: envID,
@@ -244,8 +227,6 @@ extension LiveGoatCoreClient {
             }
         }
 
-        // 2. Fallback for GOAT 2 Rust hosts serving the durable artifact store (`artifact_list` + `artifact_get`):
-        //    hydrates REAL `rawBytes` from `ArtifactVersionRecord` (bounded concurrency, NEVER hardcoded 0).
         return try await listHydratedArtifactFiles(environmentID: envID, machineLabel: machineLabel)
     }
 
@@ -255,8 +236,7 @@ extension LiveGoatCoreClient {
     ) async throws -> GoatBotFilePreview {
         let target = try confirmedBotTarget(botID, thread: nil)
         let state = botSettingsMachineSnapshot()
-        // P1-2: Fail closed on remote relay or when the bot's owning host is not directly online
-        // (never send 1-hop `artifact_read_text` / `read_bot_artifact` to a secondary transport host).
+        // Artifact reads cannot be relayed through a secondary host.
         guard target.remoteMachine == nil,
               state.records[target.botEnvironmentID] != nil,
               state.statuses[target.botEnvironmentID] == .online else {
@@ -365,7 +345,6 @@ extension LiveGoatCoreClient {
             )
         }
 
-        // Hydrate real `rawBytes` from `artifact_get` with bounded concurrency (max 4, cap first 40 newest).
         let sortedStubs = stubs.sorted { $0.updatedAt > $1.updatedAt }
         let hydrateTargets = Array(sortedStubs.prefix(40))
         var rawBytesByArtifactID: [String: Int64] = [:]
@@ -414,7 +393,6 @@ extension LiveGoatCoreClient {
         let files: [GoatBotArtifactFile] = sortedStubs.map { stub in
             let ext = GoatBotFilesFormatting.defaultExtension(forArtifactKind: stub.kind)
             let rawBase = stub.title.isEmpty ? stub.artifactID : stub.title
-            // P2-4: sanitize `/` and `\` in artifact titles so `fileName` never splits/truncates the title.
             let baseName = rawBase
                 .replacingOccurrences(of: "/", with: "-")
                 .replacingOccurrences(of: "\\", with: "-")
@@ -423,7 +401,7 @@ extension LiveGoatCoreClient {
             let path = "\(stub.kind)/\(fileName)"
             return GoatBotArtifactFile(
                 relativePath: path,
-                // P1-3: nil when not hydrated (items > 40 or failed artifact_get) instead of fake `0 B`.
+                // Missing metadata leaves the size unknown.
                 sizeBytes: rawBytesByArtifactID[stub.artifactID],
                 modifiedAt: stub.updatedAt,
                 mimeType: GoatBotFilesFormatting.defaultMimeType(forArtifactKind: stub.kind),
@@ -510,7 +488,6 @@ extension LiveGoatCoreClient {
         return .unavailable(BotL10n.chatPreviewUnsupportedType(GoatL10n.activeLocale))
     }
 
-    /// Client-side path-traversal guard before sending `read_bot_artifact` (`P1-2`).
     static func isSafeBotArtifactRelativePath(_ path: String) -> Bool {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
@@ -523,8 +500,6 @@ extension LiveGoatCoreClient {
         return !segments.contains { $0.isEmpty || $0 == "." || $0 == ".." }
     }
 
-    /// Recognizes unsupported `list_bot_artifacts` / `artifact_list` rejections across both legacy and
-    /// GOAT 2 Rust hosts (`connection.rs` emits `code: "bad_frame", message: "not a valid list_bot_artifacts frame"`, `P0-1`).
     private static func isUnsupportedBotArtifactsError(_ error: any Error) -> Bool {
         let lower = error.englishDescription.lowercased()
         return lower.contains("bad_frame")
@@ -538,10 +513,7 @@ extension LiveGoatCoreClient {
     }
 }
 
-// MARK: - Shipping-app Forwarding (CutoverGatedGoatCoreClient & DeferredLiveGoatCoreClient)
-
-/// P0-2: Unwraps synchronously ONLY through `GoatCoreClientForwarding.readyForwardingTarget` so
-/// `BootstrapCutoverGate` is never bypassed and `DeferredLiveGoatCoreClient` is never lazily booted on MainActor.
+/// Inspect only ready clients to preserve the cutover gate and avoid starting a client on the main actor.
 func unwrapReadySyncLiveBotClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
     if let live = client as? LiveGoatCoreClient { return live }
     if let forwarding = client as? any GoatCoreClientForwarding,

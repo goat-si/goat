@@ -1,8 +1,5 @@
-//! Just enough DER to classify a private key the way Go's `x509.ParsePKCS8PrivateKey` and
-//! `x509.ParsePKCS1PrivateKey` would, so the APNs and FCM providers can give Go's error texts
-//! (`push_apns.go:113-127`, `push_fcm.go:148-178`). ring does the real parsing and signing; this reader only finds
-//! the algorithm, the curve, the RSA modulus size and whether an EC key carries its public key. It reads definite
-//! lengths only and refuses anything malformed or truncated.
+//! Classify definite-length DER for Go-compatible provider errors (`push_apns.go:113-127`,
+//! `push_fcm.go:148-178`). Reject truncation and malformed lengths. ring parses keys and signs.
 
 /// One DER element: its tag byte and its contents.
 struct Tlv<'a> {
@@ -91,15 +88,13 @@ const OID_P521: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x23];
 pub(crate) enum Pkcs8Key {
     /// An RSA key whose modulus has this many bits.
     Rsa { bits: usize },
-    /// An EC P-256 key; `has_public_key` says whether its ECPrivateKey carries the optional public key,
-    /// which ring requires.
+    /// P-256. `has_public_key` records whether the optional public key required by ring is present.
     EcP256 { has_public_key: bool },
     /// A key Go's x509 parses but that is neither RSA nor EC P-256 (P-224, P-384, P-521, Ed25519, X25519).
     OtherSupported,
 }
 
-/// Classifies a PKCS#8 `PrivateKeyInfo`. `None` when it is malformed or holds a key Go's
-/// `ParsePKCS8PrivateKey` refuses (an unknown algorithm or curve): Go's "not valid PKCS#8".
+/// Return `None` for malformed PKCS#8 or an unknown algorithm or curve.
 pub(crate) fn classify_pkcs8(der: &[u8]) -> Option<Pkcs8Key> {
     let mut outer = Reader::new(der);
     let info = outer.read_tag(TAG_SEQUENCE)?;

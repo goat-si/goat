@@ -1,9 +1,52 @@
 //! Claude native skill dispatch through the real driver and fake CLI.
 mod support;
 use goat2_contracts::RuntimeMode;
-use goat2_engine_api::{EngineFactory, EngineInput, TurnStartResult};
-use serde_json::json;
+use goat2_engine_api::{EngineFactory, EngineInput, NativeSkillSnapshot, TurnStartResult};
+use serde_json::{Value, json};
 use support::{Run, settings};
+
+fn skill_prompt(text: &str, snapshot: Option<std::sync::Arc<NativeSkillSnapshot>>) -> EngineInput {
+    EngineInput {
+        kind: goat2_engine_api::EngineInputKind::Prompt,
+        input_id: "one".into(),
+        text: text.into(),
+        authored_text: Some(text.into()),
+        authored_range: Some(0..text.len()),
+        source_range: None,
+        native_skills: snapshot,
+        attachments: vec![],
+    }
+}
+
+fn set_offer(run: &mut Run, path: &str, label: &str, expected: &Value) {
+    let original = std::fs::read_to_string(&run.script).unwrap();
+    let script = original
+        .lines()
+        .map(|line| {
+            let mut value: Value = serde_json::from_str(line).unwrap();
+            if value["label"] == label {
+                value["frame"]["message"]["message"]["content"] = expected.clone();
+            }
+            serde_json::to_string(&value).unwrap()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    run.script = run.dir.join(path);
+    std::fs::write(&run.script, script).unwrap();
+}
+
+async fn user_content(run: &Run) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(frame) = run.stdin_frames().into_iter().find(|f| f["type"] == "user") {
+                break frame["message"]["content"].clone();
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("fake did not receive the user frame")
+}
 
 #[tokio::test]
 async fn private_instance_skill_is_sent_as_native_command() {
@@ -40,31 +83,12 @@ async fn private_instance_skill_is_sent_as_native_command() {
     let result = handle
         .session
         .start_turn(
-            vec![EngineInput {
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: "one".into(),
-                text: "$review".into(),
-                authored_text: Some("$review".into()),
-                authored_range: Some(0..7),
-                source_range: None,
-                native_skills: snapshot,
-                attachments: vec![],
-            }],
+            vec![skill_prompt("$review", snapshot)],
             &settings("claude-sonnet-5-5", RuntimeMode::ApprovalRequired),
         )
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let received = loop {
-        if let Some(frame) = run.stdin_frames().into_iter().find(|f| f["type"] == "user") {
-            break frame["message"]["content"].clone();
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "fake did not receive the user frame"
-        );
-        tokio::task::yield_now().await;
-    };
+    let received = user_content(&run).await;
     handle.session.shutdown().await;
     while handle.events.try_recv().is_ok() {}
     assert_eq!(received, json!([{"type":"text","text":"/review"}]));
@@ -95,20 +119,7 @@ async fn formatted_unicode_and_duplicate_context_dispatch_only_authored_skills()
             .display()
     );
     let expected = json!([{"type":"text","text":leading},{"type":"text","text":"/two"}]);
-    let original = std::fs::read_to_string(&run.script).unwrap();
-    let script = original
-        .lines()
-        .map(|line| {
-            let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
-            if value["label"] == "prompt.offer:1" {
-                value["frame"]["message"]["message"]["content"] = expected.clone();
-            }
-            serde_json::to_string(&value).unwrap()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    run.script = run.dir.join("formatted.ndjson");
-    std::fs::write(&run.script, script).unwrap();
+    set_offer(&mut run, "formatted.ndjson", "prompt.offer:1", &expected);
     let mut spec = run.spec("claude-sonnet-5-5", RuntimeMode::ApprovalRequired, None);
     spec.instance.as_mut().unwrap().home = Some(private);
     let mut handle = run.factory().start(spec).await.unwrap();
@@ -130,17 +141,7 @@ async fn formatted_unicode_and_duplicate_context_dispatch_only_authored_skills()
         )
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let received = loop {
-        if let Some(frame) = run.stdin_frames().into_iter().find(|f| f["type"] == "user") {
-            break frame["message"]["content"].clone();
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "fake did not receive user frame"
-        );
-        tokio::task::yield_now().await;
-    };
+    let received = user_content(&run).await;
     handle.session.shutdown().await;
     while handle.events.try_recv().is_ok() {}
     assert_eq!(received, expected);
@@ -155,20 +156,7 @@ async fn active_steer_delivers_native_skill() {
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(skill.join("SKILL.md"), "---\nname: review\n---\nreview\n").unwrap();
     let expected = json!([{"type":"text","text":"/review"}]);
-    let script = std::fs::read_to_string(&run.script)
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
-            if v["label"] == "prompt.offer:2" {
-                v["frame"]["message"]["message"]["content"] = expected.clone();
-            }
-            serde_json::to_string(&v).unwrap()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    run.script = run.dir.join("steer.ndjson");
-    std::fs::write(&run.script, script).unwrap();
+    set_offer(&mut run, "steer.ndjson", "prompt.offer:2", &expected);
     let mut spec = run.spec("claude-sonnet-5-5", RuntimeMode::FullAccess, None);
     spec.instance.as_mut().unwrap().home = Some(private);
     let mut handle = run.factory().start(spec).await.unwrap();
@@ -176,16 +164,7 @@ async fn active_steer_delivers_native_skill() {
     let turn = handle
         .session
         .start_turn(
-            vec![EngineInput {
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: "first".into(),
-                text: "Count to three.".into(),
-                authored_text: None,
-                authored_range: None,
-                source_range: None,
-                native_skills: None,
-                attachments: vec![],
-            }],
+            support::input_as("first", "Count to three."),
             &settings("claude-sonnet-5-5", RuntimeMode::FullAccess),
         )
         .await;
@@ -239,16 +218,7 @@ async fn live_private_home_is_redacted_from_exit_errors() {
     let result = handle
         .session
         .start_turn(
-            vec![EngineInput {
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: "one".into(),
-                text: "Work.".into(),
-                authored_text: None,
-                authored_range: None,
-                source_range: None,
-                native_skills: None,
-                attachments: vec![],
-            }],
+            support::input_as("one", "Work."),
             &settings("claude-sonnet-5-5", RuntimeMode::FullAccess),
         )
         .await;
@@ -270,20 +240,7 @@ async fn native_skill_keeps_attachment_context_on_wire() {
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(skill.join("SKILL.md"), "---\nname: review\n---\nfixture\n").unwrap();
     let expected = json!([{"type":"text","text":"[Attached file \"notes.txt\" is unavailable: could not resolve a saved path for attachment 'attachment'.]"},{"type":"text","text":"/review"}]);
-    let script = std::fs::read_to_string(&run.script)
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
-            if v["label"] == "prompt.offer:1" {
-                v["frame"]["message"]["message"]["content"] = expected.clone();
-            }
-            serde_json::to_string(&v).unwrap()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    run.script = run.dir.join("attachment.ndjson");
-    std::fs::write(&run.script, script).unwrap();
+    set_offer(&mut run, "attachment.ndjson", "prompt.offer:1", &expected);
     let mut spec = run.spec("claude-sonnet-5-5", RuntimeMode::ApprovalRequired, None);
     spec.instance.as_mut().unwrap().home = Some(private);
     let mut handle = run.factory().start(spec).await.unwrap();
@@ -292,13 +249,6 @@ async fn native_skill_keeps_attachment_context_on_wire() {
         .session
         .start_turn(
             vec![EngineInput {
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: "one".into(),
-                text: "$review".into(),
-                authored_text: Some("$review".into()),
-                authored_range: Some(0..7),
-                source_range: None,
-                native_skills: snapshot,
                 attachments: vec![ChatAttachment {
                     kind: ChatAttachmentType::File,
                     id: "attachment".into(),
@@ -310,19 +260,13 @@ async fn native_skill_keeps_attachment_context_on_wire() {
                     width: None,
                     height: None,
                 }],
+                ..skill_prompt("$review", snapshot)
             }],
             &settings("claude-sonnet-5-5", RuntimeMode::ApprovalRequired),
         )
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let received = loop {
-        if let Some(frame) = run.stdin_frames().into_iter().find(|f| f["type"] == "user") {
-            break frame["message"]["content"].clone();
-        }
-        assert!(std::time::Instant::now() < deadline);
-        tokio::task::yield_now().await;
-    };
+    let received = user_content(&run).await;
     handle.session.shutdown().await;
     while handle.events.try_recv().is_ok() {}
     assert_eq!(received, expected);
@@ -340,20 +284,7 @@ async fn native_skill_preserves_prompt_effort_on_wire() {
     )
     .unwrap();
     let expected = json!([{"type":"text","text":"Ultrathink:\nPlease /review"},{"type":"text","text":"/review"}]);
-    let script = std::fs::read_to_string(&run.script)
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
-            if v["label"] == "prompt.offer:1" {
-                v["frame"]["message"]["message"]["content"] = expected.clone();
-            }
-            serde_json::to_string(&v).unwrap()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    run.script = run.dir.join("effort.ndjson");
-    std::fs::write(&run.script, script).unwrap();
+    set_offer(&mut run, "effort.ndjson", "prompt.offer:1", &expected);
     let mut spec = run.spec("claude-sonnet-5-5", RuntimeMode::ApprovalRequired, None);
     spec.instance.as_mut().unwrap().home = Some(private);
     let options = Some(vec![ProviderOptionSelection {
@@ -368,29 +299,10 @@ async fn native_skill_preserves_prompt_effort_on_wire() {
     let text = "Please $review";
     let result = handle
         .session
-        .start_turn(
-            vec![EngineInput {
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: "one".into(),
-                text: text.into(),
-                authored_text: Some(text.into()),
-                authored_range: Some(0..text.len()),
-                source_range: None,
-                native_skills: snapshot,
-                attachments: vec![],
-            }],
-            &turn_settings,
-        )
+        .start_turn(vec![skill_prompt(text, snapshot)], &turn_settings)
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let received = loop {
-        if let Some(frame) = run.stdin_frames().into_iter().find(|f| f["type"] == "user") {
-            break frame["message"]["content"].clone();
-        }
-        assert!(std::time::Instant::now() < deadline);
-        tokio::task::yield_now().await;
-    };
+    let received = user_content(&run).await;
     handle.session.shutdown().await;
     while handle.events.try_recv().is_ok() {}
     assert_eq!(received, expected);
@@ -407,20 +319,7 @@ async fn goal_with_a_skill_mention_stays_one_leading_block() {
     std::fs::write(skill.join("SKILL.md"), "---\nname: review\n---\nReview.\n").unwrap();
     let authored = "/goal investigate with $review";
     let expected = json!([{"type":"text","text":"/goal investigate with /review"}]);
-    let original = std::fs::read_to_string(&run.script).unwrap();
-    let script = original
-        .lines()
-        .map(|line| {
-            let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
-            if value["label"] == "prompt.offer:1" {
-                value["frame"]["message"]["message"]["content"] = expected.clone();
-            }
-            serde_json::to_string(&value).unwrap()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    run.script = run.dir.join("goal.ndjson");
-    std::fs::write(&run.script, script).unwrap();
+    set_offer(&mut run, "goal.ndjson", "prompt.offer:1", &expected);
     let mut spec = run.spec("claude-sonnet-5-5", RuntimeMode::ApprovalRequired, None);
     spec.instance.as_mut().unwrap().home = Some(private);
     let mut handle = run.factory().start(spec).await.unwrap();
@@ -428,31 +327,12 @@ async fn goal_with_a_skill_mention_stays_one_leading_block() {
     let result = handle
         .session
         .start_turn(
-            vec![EngineInput {
-                kind: goat2_engine_api::EngineInputKind::Prompt,
-                input_id: "one".into(),
-                text: authored.into(),
-                authored_text: Some(authored.into()),
-                authored_range: Some(0..authored.len()),
-                source_range: None,
-                native_skills: snapshot,
-                attachments: vec![],
-            }],
+            vec![skill_prompt(authored, snapshot)],
             &settings("claude-sonnet-5-5", RuntimeMode::ApprovalRequired),
         )
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let received = loop {
-        if let Some(frame) = run.stdin_frames().into_iter().find(|f| f["type"] == "user") {
-            break frame["message"]["content"].clone();
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "fake did not receive the user frame"
-        );
-        tokio::task::yield_now().await;
-    };
+    let received = user_content(&run).await;
     handle.session.shutdown().await;
     while handle.events.try_recv().is_ok() {}
     assert_eq!(received, expected);

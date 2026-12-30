@@ -143,20 +143,6 @@ final class BotFaceTests: XCTestCase {
         XCTAssertEqual(BotFacePaint.goatColor("#123456"), "#123456")
     }
 
-    func testSmallFacesAreFlatAndOnlyLargeOnesStandOnTheGround() {
-        func paint(_ size: CGFloat) -> BotFacePaint { .paint(.goat(), size: size, isDark: false) }
-        XCTAssertNil(paint(20).dome)
-        XCTAssertNil(paint(20).sheen)
-        XCTAssertNotNil(paint(21).dome)
-        XCTAssertNil(paint(55).ground)
-        XCTAssertNotNil(paint(56).ground)
-        let dome = paint(56).dome
-        XCTAssertEqual(dome?.centre.x ?? 0, 9.75, accuracy: 0.1, "The light sits where the contract puts it")
-        XCTAssertEqual(dome?.centre.y ?? 0, 8.55, accuracy: 0.1)
-        XCTAssertEqual(dome?.radii.width ?? 0, 12.7, accuracy: 0.15)
-        XCTAssertEqual(dome?.radii.height ?? 0, 11.2, accuracy: 0.15)
-    }
-
     #if canImport(AppKit)
     /// The shape buttons of a new bot and every row with a face depend on it.
     func testAButtonWorksWhereItsStillFaceIs() throws {

@@ -11,10 +11,6 @@ use goat2_contracts::{ProviderCodeMode, RunId, ThreadId, ThreadKind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
-fn code_cell_helper_path() -> std::path::PathBuf {
-    crate::screen::test_support::ensure_helper()
-}
-
 struct CodeModeMockHost {
     supervisor: Arc<Supervisor>,
     journals: Arc<CellJournalStore>,
@@ -58,152 +54,40 @@ impl CodeModeMockHost {
 
     fn with_journals(journals: Arc<CellJournalStore>) -> Arc<Self> {
         let mut grants = HashMap::new();
-        grants.insert(
-            "claude".to_owned(),
-            McpGrant {
-                thread_id: ThreadId::new("thr_claude"),
-                process_generation: 1,
-                host_generation: 1,
-                model_id: None,
-                screen_capable: true,
-                driver_kind: Some("claudeAgent".to_owned()),
-                provider_instance_id: Some("claude".to_owned()),
-                code_mode_setting: ProviderCodeMode::Auto,
-                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-                client: None,
-                aside_turn: None,
-            },
-        );
-        grants.insert(
-            "claude-off".to_owned(),
-            McpGrant {
-                thread_id: ThreadId::new("thr_claude_off"),
-                process_generation: 1,
-                host_generation: 1,
-                model_id: None,
-                screen_capable: true,
-                driver_kind: Some("claudeAgent".to_owned()),
-                provider_instance_id: Some("claude".to_owned()),
-                code_mode_setting: ProviderCodeMode::Off,
-                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-                client: None,
-                aside_turn: None,
-            },
-        );
-        grants.insert(
-            "codex".to_owned(),
-            McpGrant {
-                thread_id: ThreadId::new("thr_codex"),
-                process_generation: 1,
-                host_generation: 1,
-                model_id: None,
-                screen_capable: true,
-                driver_kind: Some("codex".to_owned()),
-                provider_instance_id: Some("codex".to_owned()),
-                code_mode_setting: ProviderCodeMode::Auto,
-                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-                client: None,
-                aside_turn: None,
-            },
-        );
-        grants.insert(
-            "opencode".to_owned(),
-            McpGrant {
-                thread_id: ThreadId::new("thr_opencode"),
-                process_generation: 1,
-                host_generation: 1,
-                model_id: None,
-                screen_capable: true,
-                driver_kind: Some("opencode".to_owned()),
-                provider_instance_id: Some("opencode".to_owned()),
-                code_mode_setting: ProviderCodeMode::Auto,
-                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-                client: None,
-                aside_turn: None,
-            },
-        );
-        grants.insert(
-            "pi".to_owned(),
-            McpGrant {
-                thread_id: ThreadId::new("thr_pi"),
-                process_generation: 1,
-                host_generation: 1,
-                model_id: None,
-                screen_capable: true,
-                driver_kind: Some("pi".to_owned()),
-                provider_instance_id: Some("pi".to_owned()),
-                code_mode_setting: ProviderCodeMode::Auto,
-                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-                client: None,
-                aside_turn: None,
-            },
-        );
-        grants.insert(
-            "acp".to_owned(),
-            McpGrant {
-                thread_id: ThreadId::new("thr_acp"),
-                process_generation: 1,
-                host_generation: 1,
-                model_id: None,
-                screen_capable: false,
-                driver_kind: Some("acpRegistry".to_owned()),
-                provider_instance_id: Some("acp-custom".to_owned()),
-                code_mode_setting: ProviderCodeMode::Auto,
-                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-                client: None,
-                aside_turn: None,
-            },
-        );
-        grants.insert(
-            "acp-native".to_owned(),
-            McpGrant {
-                thread_id: ThreadId::new("thr_acp_native"),
-                process_generation: 1,
-                host_generation: 1,
-                model_id: None,
-                screen_capable: false,
-                driver_kind: Some("acpRegistry".to_owned()),
-                provider_instance_id: Some("acp-native".to_owned()),
-                code_mode_setting: ProviderCodeMode::Auto,
-                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-                client: None,
-                aside_turn: None,
-            },
-        );
-        grants.insert(
-            "acp-timeout".to_owned(),
-            McpGrant {
-                thread_id: ThreadId::new("thr_acp_timeout"),
-                process_generation: 1,
-                host_generation: 1,
-                model_id: None,
-                screen_capable: false,
-                driver_kind: Some("acpRegistry".to_owned()),
-                provider_instance_id: Some("acp-timeout".to_owned()),
-                code_mode_setting: ProviderCodeMode::Auto,
-                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-                client: None,
-                aside_turn: None,
-            },
-        );
-        grants.insert(
-            "antigravity".to_owned(),
-            McpGrant {
-                thread_id: ThreadId::new("thr_antigravity"),
-                process_generation: 1,
-                host_generation: 1,
-                model_id: None,
-                screen_capable: true,
-                driver_kind: Some("antigravity".to_owned()),
-                provider_instance_id: Some("antigravity".to_owned()),
-                code_mode_setting: ProviderCodeMode::Auto,
-                agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-                client: None,
-                aside_turn: None,
-            },
-        );
+        for (token, driver, provider, screen_capable) in [
+            ("claude", "claudeAgent", "claude", true),
+            ("claude-off", "claudeAgent", "claude", true),
+            ("codex", "codex", "codex", true),
+            ("opencode", "opencode", "opencode", true),
+            ("pi", "pi", "pi", true),
+            ("acp", "acpRegistry", "acp-custom", false),
+            ("acp-native", "acpRegistry", "acp-native", false),
+            ("acp-timeout", "acpRegistry", "acp-timeout", false),
+            ("antigravity", "antigravity", "antigravity", true),
+        ] {
+            grants.insert(
+                token.to_owned(),
+                McpGrant {
+                    thread_id: ThreadId::new(format!("thr_{}", token.replace('-', "_"))),
+                    process_generation: 1,
+                    host_generation: 1,
+                    model_id: None,
+                    screen_capable,
+                    driver_kind: Some(driver.to_owned()),
+                    provider_instance_id: Some(provider.to_owned()),
+                    code_mode_setting: if token == "claude-off" {
+                        ProviderCodeMode::Off
+                    } else {
+                        ProviderCodeMode::Auto
+                    },
+                    agent_tool_listing: goat2_contracts::AgentToolListing::Core,
+                    client: None,
+                    aside_turn: None,
+                },
+            );
+        }
         Arc::new(Self {
-            supervisor: Arc::new(Supervisor::new(code_cell_helper_path())),
+            supervisor: Arc::new(Supervisor::new(crate::screen::test_support::ensure_helper())),
             journals,
             scripts: Arc::new(EphemeralScriptStore::new()),
             probes: Arc::new(CodeModeProbeStore::new()),
@@ -870,7 +754,12 @@ impl McpHost for CodeModeMockHost {
     }
 }
 
-async fn spawn_mcp_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+async fn spawn_mcp_server(host: Arc<CodeModeMockHost>) -> (String, tokio::task::JoinHandle<()>) {
+    let app = router_with_challenge_store(
+        host,
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        false,
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let handle = tokio::spawn(async move {
@@ -896,12 +785,7 @@ async fn code_run_over_mcp(url: &str, wrapped: bool, args: Value) -> Value {
 #[tokio::test]
 async fn code_run_taints_outer_response_after_untrusted_read() {
     let host = CodeModeMockHost::new();
-    let app = router_with_challenge_store(
-        host,
-        Arc::new(crate::http_guard::McpChallengeStore::new()),
-        false,
-    );
-    let (url, server) = spawn_mcp_server(app).await;
+    let (url, server) = spawn_mcp_server(host).await;
     for wrapped in [false, true] {
         let args = json!({"code": "return await goat.call('workspace.read', {path: 'a'});"});
         let (name, args) = if wrapped {
@@ -933,12 +817,7 @@ async fn tainted_code_cell_handoff_remains_unframed() {
     let host = CodeModeMockHost::new();
     host.require_approval_for_terminal_list
         .store(true, Ordering::SeqCst);
-    let app = router_with_challenge_store(
-        host,
-        Arc::new(crate::http_guard::McpChallengeStore::new()),
-        false,
-    );
-    let (url, server) = spawn_mcp_server(app).await;
+    let (url, server) = spawn_mcp_server(host).await;
     let result = rpc(&url, "claude", "tools/call", json!({"name":"goat_run", "arguments":{"code":"await goat.call('workspace.read', {path:'a'}); return await goat.call('terminal.list', {});"}})).await;
     let text = result["result"]["content"][0]["text"].as_str().unwrap();
     let value: Value = serde_json::from_str(text).expect("handoff must be unframed JSON");
@@ -972,14 +851,7 @@ const detail = await goat.call("thread.read", { threadId: list.threads[0].id });
 const mem = await goat.call("memory.search", { query: detail.title });
 return { title: detail.title, hitCount: mem.hits.length };
 "#;
-    let res = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant,
-            "code.run",
-            json!({ "code": script }),
-        )
-        .await;
+    let res = run_code(&svc, grant, json!({ "code": script })).await;
     let SurfaceResult::Ok { value, .. } = res else {
         panic!("expected Ok, got {res:?}");
     };
@@ -1090,14 +962,7 @@ try {
 }
 return { titles: [a.title, b.title, c.title], writeErr };
 "#;
-    let res = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant,
-            "code.run",
-            json!({ "code": script }),
-        )
-        .await;
+    let res = run_code(&svc, grant, json!({ "code": script })).await;
     let SurfaceResult::Ok { value, .. } = res else {
         panic!("expected Ok, got {res:?}");
     };
@@ -1142,14 +1007,8 @@ try {
 }
 return { waitErr, ids, fifthErr };
 "#;
-    let SurfaceResult::Ok { value, .. } = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant.clone(),
-            "code.run",
-            json!({ "code": cell1 }),
-        )
-        .await
+    let SurfaceResult::Ok { value, .. } =
+        run_code(&svc, grant.clone(), json!({ "code": cell1 })).await
     else {
         panic!("cell 1 failed");
     };
@@ -1172,14 +1031,8 @@ for (let i = 0; i < 4; i++) {
 }
 return ids.length;
 "#;
-    let SurfaceResult::Ok { value: v2, .. } = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant.clone(),
-            "code.run",
-            json!({ "code": cell2 }),
-        )
-        .await
+    let SurfaceResult::Ok { value: v2, .. } =
+        run_code(&svc, grant.clone(), json!({ "code": cell2 })).await
     else {
         panic!("cell 2 failed");
     };
@@ -1194,14 +1047,7 @@ try {
   return e.code;
 }
 "#;
-    let SurfaceResult::Ok { value: v3, .. } = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant,
-            "code.run",
-            json!({ "code": cell3 }),
-        )
-        .await
+    let SurfaceResult::Ok { value: v3, .. } = run_code(&svc, grant, json!({ "code": cell3 })).await
     else {
         panic!("cell 3 failed");
     };
@@ -1267,14 +1113,7 @@ const list = await goat.call(\"thread.list\", { limit: 3 });\n\
 const upd = await goat.call(\"provider.update\", { instanceId: \"claude\", codeMode: \"off\" });\n\
 return { count: list.threads.length, upd };";
 
-    let first = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant.clone(),
-            "code.run",
-            json!({ "code": script }),
-        )
-        .await;
+    let first = run_code(&svc, grant.clone(), json!({ "code": script })).await;
     let SurfaceResult::NeedsHuman {
         handoff,
         next,
@@ -1330,14 +1169,12 @@ return { count: list.threads.length, upd };";
     assert!(host.scripts.get("thr_claude", blob_id).is_none());
     host.journals.unpin_for_request("grant_cm_1");
 
-    let resumed = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant.clone(),
-            "code.run",
-            json!({ "code": script, "lineageId": lineage_id }),
-        )
-        .await;
+    let resumed = run_code(
+        &svc,
+        grant.clone(),
+        json!({ "code": script, "lineageId": lineage_id }),
+    )
+    .await;
     let SurfaceResult::Ok { value, .. } = resumed else {
         panic!("expected Ok on resume, got {resumed:?}");
     };
@@ -1357,14 +1194,12 @@ try {
   return e.code;
 }
 "#;
-    let conflict = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant,
-            "code.run",
-            json!({ "code": mutated, "lineageId": lineage_id }),
-        )
-        .await;
+    let conflict = run_code(
+        &svc,
+        grant,
+        json!({ "code": mutated, "lineageId": lineage_id }),
+    )
+    .await;
     let SurfaceResult::Ok { value: cv, .. } = conflict else {
         panic!("expected Ok with caught error, got {conflict:?}");
     };
@@ -1388,12 +1223,7 @@ async fn tools_list_and_describe_follow_two_layer_probe_and_freeze() {
         true,
         "acp_initialize_meta".into(),
     );
-    let app = router_with_challenge_store(
-        host.clone(),
-        Arc::new(crate::http_guard::McpChallengeStore::new()),
-        false,
-    );
-    let (url, server) = spawn_mcp_server(app).await;
+    let (url, server) = spawn_mcp_server(host.clone()).await;
     let client = reqwest::Client::new();
 
     let list_names = |token: &'static str, client: reqwest::Client, url: String| async move {
@@ -1636,14 +1466,7 @@ return {
   seventeenthList,
 };
 "#;
-    let res = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant.clone(),
-            "code.run",
-            json!({ "code": script }),
-        )
-        .await;
+    let res = run_code(&svc, grant.clone(), json!({ "code": script })).await;
     let SurfaceResult::Ok { value, .. } = res else {
         panic!("expected Ok, got {res:?}");
     };
@@ -1677,14 +1500,8 @@ for (let i = 0; i < 4; i++) {
 }
 return "ok";
 "#;
-    let SurfaceResult::Ok { value: v2, .. } = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant.clone(),
-            "code.run",
-            json!({ "code": cell2 }),
-        )
-        .await
+    let SurfaceResult::Ok { value: v2, .. } =
+        run_code(&svc, grant.clone(), json!({ "code": cell2 })).await
     else {
         panic!("cell 2 failed");
     };
@@ -1699,14 +1516,8 @@ try {
   return e.code;
 }
 "#;
-    let SurfaceResult::Ok { value: v3, .. } = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant.clone(),
-            "code.run",
-            json!({ "code": cell3 }),
-        )
-        .await
+    let SurfaceResult::Ok { value: v3, .. } =
+        run_code(&svc, grant.clone(), json!({ "code": cell3 })).await
     else {
         panic!("cell 3 failed");
     };
@@ -1716,14 +1527,7 @@ try {
     // Also verify live `ProviderCodeMode::Off` check immediately refuses `code.run` even after
     // `tools/list` was already frozen to exposed!
     host.live_disabled.store(true, Ordering::SeqCst);
-    let disabled_res = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant,
-            "code.run",
-            json!({ "code": "return 1;" }),
-        )
-        .await;
+    let disabled_res = run_code(&svc, grant, json!({ "code": "return 1;" })).await;
     match disabled_res {
         SurfaceResult::Error { error } => {
             assert_eq!(error.code, ErrorCode::Unavailable);
@@ -1752,14 +1556,7 @@ const upd = await writePromise;
 return { terms, upd };
 "#;
 
-    let first = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant.clone(),
-            "code.run",
-            json!({ "code": script }),
-        )
-        .await;
+    let first = run_code(&svc, grant.clone(), json!({ "code": script })).await;
     let SurfaceResult::NeedsHuman { cell_abort, .. } = first else {
         panic!("expected NeedsHuman from terminal.list, got {first:?}");
     };
@@ -1785,14 +1582,12 @@ return { terms, upd };
     host.require_approval_for_terminal_list
         .store(false, Ordering::SeqCst);
     host.provider_update_delay_ms.store(0, Ordering::SeqCst);
-    let resumed = svc
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant.clone(),
-            "code.run",
-            json!({ "code": script, "lineageId": lineage_id }),
-        )
-        .await;
+    let resumed = run_code(
+        &svc,
+        grant.clone(),
+        json!({ "code": script, "lineageId": lineage_id }),
+    )
+    .await;
     let SurfaceResult::Ok { value, .. } = resumed else {
         panic!("expected Ok on resume, got {resumed:?}");
     };
@@ -1816,14 +1611,12 @@ return { terms, upd };
     let svc2 = host2.service();
     let grant2 = host2.grant("claude").unwrap();
 
-    let first2 = svc2
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant2.clone(),
-            "code.run",
-            json!({ "code": script, "limits": { "cellWallMs": 1_000 } }),
-        )
-        .await;
+    let first2 = run_code(
+        &svc2,
+        grant2.clone(),
+        json!({ "code": script, "limits": { "cellWallMs": 1_000 } }),
+    )
+    .await;
     let SurfaceResult::NeedsHuman {
         cell_abort: abort2, ..
     } = first2
@@ -1843,14 +1636,12 @@ return { terms, upd };
         .require_approval_for_terminal_list
         .store(false, Ordering::SeqCst);
     host2.provider_update_delay_ms.store(0, Ordering::SeqCst);
-    let resumed2 = svc2
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant2,
-            "code.run",
-            json!({ "code": script, "lineageId": lineage_id2 }),
-        )
-        .await;
+    let resumed2 = run_code(
+        &svc2,
+        grant2,
+        json!({ "code": script, "lineageId": lineage_id2 }),
+    )
+    .await;
     match resumed2 {
         SurfaceResult::Error { error } => {
             assert_eq!(error.code, ErrorCode::UnknownOutcome, "{error:?}");
@@ -1885,14 +1676,7 @@ return { count: list.threads.length, upd };
         let svc = host.service();
         let grant = host.grant("claude").unwrap();
 
-        let res = svc
-            .call(
-                &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-                grant,
-                "code.run",
-                json!({ "code": script }),
-            )
-            .await;
+        let res = run_code(&svc, grant, json!({ "code": script })).await;
         let SurfaceResult::NeedsHuman { cell_abort, .. } = res else {
             panic!("expected NeedsHuman, got {res:?}");
         };
@@ -1911,14 +1695,12 @@ return { count: list.threads.length, upd };
     let grant2 = host2.grant("claude").unwrap();
 
     // Unknown / expired lineageId MUST fail closed immediately with `journal_missing`!
-    let missing = svc2
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant2.clone(),
-            "code.run",
-            json!({ "code": script, "lineageId": "lin_unknown_expired_999" }),
-        )
-        .await;
+    let missing = run_code(
+        &svc2,
+        grant2.clone(),
+        json!({ "code": script, "lineageId": "lin_unknown_expired_999" }),
+    )
+    .await;
     match missing {
         SurfaceResult::Error { error } => {
             assert_eq!(error.code, ErrorCode::FailedPrecondition, "{error:?}");
@@ -1930,14 +1712,12 @@ return { count: list.threads.length, upd };
     assert_eq!(host2.provider_update_calls.load(Ordering::SeqCst), 0);
 
     // Resuming with the persisted lineageId replays step 0 from SQLite without calling thread.list!
-    let resumed = svc2
-        .call(
-            &crate::mcp::circuit_breaker::McpCircuitBreaker::default(),
-            grant2,
-            "code.run",
-            json!({ "code": script, "lineageId": lineage_id }),
-        )
-        .await;
+    let resumed = run_code(
+        &svc2,
+        grant2,
+        json!({ "code": script, "lineageId": lineage_id }),
+    )
+    .await;
     let SurfaceResult::Ok { value, .. } = resumed else {
         panic!("expected Ok on durable resume, got {resumed:?}");
     };
@@ -1954,12 +1734,7 @@ return { count: list.threads.length, upd };
 #[tokio::test]
 async fn goat_call_code_run_respects_antigravity_8kib_outbound_cap_and_hides_recursive_tools() {
     let host = CodeModeMockHost::new();
-    let app = router_with_challenge_store(
-        host.clone(),
-        Arc::new(crate::http_guard::McpChallengeStore::new()),
-        false,
-    );
-    let (url, server) = spawn_mcp_server(app).await;
+    let (url, server) = spawn_mcp_server(host.clone()).await;
     let client = reqwest::Client::new();
 
     // 1. Returning ~20 KiB through `goat_call` (`goat_run` and `code.run` spellings) as an
@@ -3062,12 +2837,7 @@ async fn code_run_host_side_rejects_task_create_and_thread_start_mode_wait_insid
 #[tokio::test]
 async fn code_run_direct_and_wrapped_mcp_serialize_notification_tail_and_truncation() {
     let host = CodeModeMockHost::new();
-    let app = router_with_challenge_store(
-        host.clone(),
-        Arc::new(crate::http_guard::McpChallengeStore::new()),
-        false,
-    );
-    let (url, server) = spawn_mcp_server(app).await;
+    let (url, server) = spawn_mcp_server(host.clone()).await;
     for wrapped in [false, true] {
         let result = code_run_over_mcp(
             &url,
@@ -3107,12 +2877,7 @@ async fn code_run_direct_and_wrapped_mcp_serialize_needs_human_notification_trun
     let host = CodeModeMockHost::new();
     host.require_approval_for_update
         .store(true, Ordering::SeqCst);
-    let app = router_with_challenge_store(
-        host.clone(),
-        Arc::new(crate::http_guard::McpChallengeStore::new()),
-        false,
-    );
-    let (url, server) = spawn_mcp_server(app).await;
+    let (url, server) = spawn_mcp_server(host.clone()).await;
     for wrapped in [false, true] {
         let result = code_run_over_mcp(
             &url,
@@ -3146,12 +2911,7 @@ await goat.call("provider.update", {instanceId: "claude", codeMode: "off"});
 #[tokio::test]
 async fn code_run_direct_and_wrapped_mcp_serialize_unknown_outcome_notification_truncation() {
     let host = CodeModeMockHost::new();
-    let app = router_with_challenge_store(
-        host.clone(),
-        Arc::new(crate::http_guard::McpChallengeStore::new()),
-        false,
-    );
-    let (url, server) = spawn_mcp_server(app).await;
+    let (url, server) = spawn_mcp_server(host.clone()).await;
     for wrapped in [false, true] {
         let lineage = if wrapped {
             "lin_notify_wrapped"

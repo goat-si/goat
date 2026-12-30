@@ -282,7 +282,7 @@ public struct PullRequestGuideStopContentView: View {
                     Text(ForgeText.guideExcerptsHidden.string())
                         .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                 } else {
-                    ForEach(stop.excerpts) { excerptCard($0) }
+                    ForEach(Array(stop.excerpts.enumerated()), id: \.offset) { excerptCard($1) }
                 }
                 if let diffError, !diffError.isEmpty {
                     Text(diffError).font(GoatTokens.Typography.caption).foregroundStyle(palette.danger.color)
@@ -408,7 +408,7 @@ public struct PullRequestGuideStopContentView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(ForgeText.guideFiles.string()).font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
+                ForEach(Array(files.enumerated()), id: \.offset) { index, file in
                     if index > 0 { Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth) }
                     Button { onOpenFile?(file.path) } label: {
                         HStack(spacing: 10) {

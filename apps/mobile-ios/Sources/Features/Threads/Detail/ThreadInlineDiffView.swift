@@ -37,10 +37,6 @@ struct ThreadInlineDiffView: View {
         effectiveLineCount > ThreadInlineFileDiffExtractor.inlineDiffMaxLines
     }
 
-    private func localized(_ english: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if displayPath != nil || onOpenFullDiff != nil {
@@ -73,7 +69,7 @@ struct ThreadInlineDiffView: View {
             if let onOpenFullDiff {
                 Button(action: onOpenFullDiff) {
                     HStack(spacing: 6) {
-                        Text(displayPath ?? localized("File diff"))
+                        Text(displayPath ?? locale.sourceText("File diff"))
                             .font(ThreadWorkLogMetrics.detailFont)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
@@ -86,7 +82,7 @@ struct ThreadInlineDiffView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(displayPath.map { localized("Open full diff for \($0)") } ?? localized("Open full diff"))
+                .accessibilityLabel(displayPath.map { locale.sourceText("Open full diff for \($0)") } ?? locale.sourceText("Open full diff"))
             } else if let displayPath {
                 Text(displayPath)
                     .font(ThreadWorkLogMetrics.detailFont)
@@ -110,7 +106,7 @@ struct ThreadInlineDiffView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(copiedDiff ? localized("Copied diff") : localized("Copy diff"))
+            .accessibilityLabel(copiedDiff ? locale.sourceText("Copied diff") : locale.sourceText("Copy diff"))
         }
         .padding(.leading, 10)
         .padding(.trailing, 4)
@@ -118,13 +114,13 @@ struct ThreadInlineDiffView: View {
 
     private var oversizedNotice: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(localized("\(effectiveLineCount.formatted()) lines is too long to show inline."))
+            Text(locale.sourceText("\(effectiveLineCount.formatted()) lines is too long to show inline."))
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
             if let onOpenFullDiff {
                 Button(action: onOpenFullDiff) {
                     HStack(spacing: 4) {
-                        Text(localized("Open full diff"))
+                        Text(locale.sourceText("Open full diff"))
                             .font(.caption.weight(.medium))
                         Image(systemName: "arrow.up.right")
                             .font(.caption.weight(.semibold))
@@ -206,22 +202,18 @@ struct ThreadInlineDiffLoadingView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
 
-    private func localized(_ english: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
-
     var body: some View {
         HStack(spacing: 8) {
             ProgressView()
                 .controlSize(.small)
-            Text(localized("Loading diff…"))
+            Text(locale.sourceText("Loading diff…"))
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
         .padding(.leading, ThreadWorkLogMetrics.detailIndent)
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(localized("Loading diff"))
+        .accessibilityLabel(locale.sourceText("Loading diff"))
     }
 }
 
@@ -233,10 +225,6 @@ struct ThreadInlineDiffNoteView: View {
     let onRetry: (() -> Void)?
     let onOpenFullDiff: (() -> Void)?
 
-    private func localized(_ english: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(ThreadWorkLogL10n.detailState(message, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
@@ -246,7 +234,7 @@ struct ThreadInlineDiffNoteView: View {
             if onRetry != nil || onOpenFullDiff != nil {
                 HStack(spacing: 14) {
                     if let onRetry {
-                        Button(localized("Retry"), action: onRetry)
+                        Button(locale.sourceText("Retry"), action: onRetry)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .buttonStyle(.plain)
@@ -254,7 +242,7 @@ struct ThreadInlineDiffNoteView: View {
                     if let onOpenFullDiff {
                         Button(action: onOpenFullDiff) {
                             HStack(spacing: 4) {
-                                Text(localized("Open full diff"))
+                                Text(locale.sourceText("Open full diff"))
                                     .font(.caption.weight(.medium))
                                 Image(systemName: "arrow.up.right")
                                     .font(.caption.weight(.semibold))

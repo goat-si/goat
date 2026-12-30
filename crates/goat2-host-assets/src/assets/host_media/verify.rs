@@ -1,5 +1,3 @@
-//! MIME verification, SVG/PDF/magic-byte sniffing, and filename normalization for host media.
-
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};

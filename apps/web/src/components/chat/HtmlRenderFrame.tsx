@@ -104,9 +104,8 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
     mimeType: "text/html",
     disposition: "inline" as const,
   };
-  // The frame keeps the URL it loaded, so later mints do not reload a page that is showing. It mints again only when
-  // that URL may be dead: asset tokens live in the host process's memory, so a dropped connection (maybe a restart)
-  // ends them, and a page mounting again from the dehydrated state needs a URL that has not expired.
+  // Keep the loaded URL to avoid reloading a visible page. Reconnects can invalidate in-memory host
+  // tokens, and URLs can expire during dehydration, so mint a fresh URL before remounting.
   const [loaded, setLoaded] = useState<LoadedUrl | null>(null);
   const [seen, setSeen] = useState({ open: connectionOpen, active: isActive });
   if (seen.open !== connectionOpen || seen.active !== isActive) {

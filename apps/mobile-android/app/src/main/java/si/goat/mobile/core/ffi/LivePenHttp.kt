@@ -65,6 +65,7 @@ internal class LivePenHttp private constructor(
     ) : this(channel, hostFor, identityFor, socketFor, ioDispatcher, execute, null, null, transfers)
 
     private val defaultService by lazy { PenMediaService(channel, ioDispatcher) }
+    internal fun evictPool() = defaultService.evict()
     private val proxyRegistry = PenMediaProxyRouteRegistry()
 
     init {
@@ -75,6 +76,19 @@ internal class LivePenHttp private constructor(
         id: String, path: String, mime: String, bytes: ByteArray,
         expectedSocket: String? = socketFor(id),
     ): Pair<Int, String> = send("POST", id, path, mime, bytes, expectedSocket)
+
+    /** Streams [sourceFile] directly via Rust `PenHttpMedia.upload` (`sourcePath`) without heap buffering. */
+    suspend fun postFile(
+        id: String, path: String, mime: String, sourceFile: File,
+        expectedSocket: String? = socketFor(id),
+    ): Pair<Int, String> {
+        val result = request(id, path, null, expectedSocket) {
+            put("method", "POST")
+            put("headers", JSONObject().put("Content-Type", mime).put("Accept", "application/json"))
+            put("sourcePath", sourceFile.absolutePath)
+        }
+        return result.optInt("status", 0) to result.optString("body")
+    }
 
     suspend fun get(
         id: String, path: String, expectedSocket: String? = socketFor(id),
@@ -390,9 +404,10 @@ internal class LivePenHttp private constructor(
                         val transfer: suspend () -> JSONObject = { execute?.invoke(request, body) ?: defaultService.execute(request, body) }
                         // Minutes of waiting for a picture or video are no upload that a check of the connection has to make room for.
                         if (isJob) return@withTimeoutOrNull transfer()
+                        val isUpload = body != null || request.has("sourcePath")
                         // Its result would be thrown away below, and whoever wants the same file next would wait behind it.
-                        transfers.track(id, socket, body != null) {
-                            if (body == null) whileConnected({ socketFor(id) == socket }, transfer) else transfer()
+                        transfers.track(id, socket, isUpload) {
+                            if (!isUpload) whileConnected({ socketFor(id) == socket }, transfer) else transfer()
                         }
                     },
                 )
@@ -470,6 +485,8 @@ internal class LivePenHttp private constructor(
                 activeInstances.add(WeakReference(instance))
             }
         }
+
+        internal fun evictPools() = synchronized(activeInstancesLock) { activeInstances.mapNotNull { it.get() } }.forEach { it.evictPool() }
 
         internal fun resolveMediaProxyClient(environmentId: String): PenMediaProxyClient? {
             synchronized(activeInstancesLock) {
@@ -647,9 +664,11 @@ private class PenMediaProxyRouteRegistry {
 internal interface DirectPenHttpMediaHandle {
     fun fetchToSink(requestJson: String, onSuccess: (String) -> Unit, onFailure: (String) -> Unit)
     fun uploadBytes(requestJson: String, body: ByteArray, onSuccess: (String) -> Unit, onFailure: (String) -> Unit)
+    fun uploadFile(requestJson: String, onSuccess: (String) -> Unit, onFailure: (String) -> Unit)
     fun registerMediaProxyRoute(requestJson: String, onSuccess: (String) -> Unit, onFailure: (String) -> Unit)
     fun unregisterMediaProxyRoute(routeUrl: String)
     fun cancel(requestId: String)
+    fun evict()
 }
 
 private class PenMediaService(
@@ -657,7 +676,10 @@ private class PenMediaService(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val asyncScope = CoroutineScope(SupervisorJob() + ioDispatcher)
-    private val service: DirectPenHttpMediaHandle by lazy { DirectPenHttpMediaUniFfi.open(channel) }
+    private val openedService = lazy { DirectPenHttpMediaUniFfi.open(channel) }
+    private val service: DirectPenHttpMediaHandle by openedService
+
+    fun evict() { if (openedService.isInitialized()) service.evict() }
 
     suspend fun execute(request: JSONObject, body: ByteArray?): JSONObject {
         val transport = service
@@ -674,8 +696,11 @@ private class PenMediaService(
                     continuation.resumeWithException(IllegalStateException("Pen transfer failed."))
                 }
             }
-            if (body == null) transport.fetchToSink(request.toString(), onSuccess, onFailure)
-            else transport.uploadBytes(request.toString(), body, onSuccess, onFailure)
+            when {
+                body != null -> transport.uploadBytes(request.toString(), body, onSuccess, onFailure)
+                request.has("sourcePath") -> transport.uploadFile(request.toString(), onSuccess, onFailure)
+                else -> transport.fetchToSink(request.toString(), onSuccess, onFailure)
+            }
             continuation.invokeOnCancellation {
                 finished.set(true)
                 runCatching { transport.cancel(requestId) }

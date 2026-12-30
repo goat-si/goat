@@ -315,7 +315,7 @@ impl SteerFeed<'_> {
 
     /// What to send to Aside, or None when the steer was a command and is done.
     async fn prepare(&self, params: &Value) -> Result<Option<ExtractedPrompt>, AsideError> {
-        let prompt = ExtractedPrompt::from_params(params)?;
+        let prompt = ExtractedPrompt::for_aside(params, &self.ctx.config)?;
         let new_options = proactive::starts_task(&prompt);
         if new_options && self.transport == TransportMode::CliFallback {
             return Err(AsideError::invalid_selection(

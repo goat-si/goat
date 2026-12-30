@@ -20,31 +20,7 @@ async fn pending_wake_survives_restart_and_is_delivered_once() {
     }
     host.shutdown().await;
     drop(host);
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let fake = Arc::new(crate::engine::fake::FakeEngine::new(
-        crate::engine::fake::FakeScript {
-            auto_finish: false,
-            ..Default::default()
-        },
-    ));
-    let host = Host::open(
-        {
-            let mut opts = crate::core::HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "t".into(),
-                "/tmp".into(),
-            );
-            opts.bot_runtime = Some(crate::BotService::FACTORY);
-            opts
-        },
-        Arc::new(store),
-        fake,
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let (host, _) = open_wait_host(dir.path()).await;
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             if host.bot_services().waits.lock().unwrap().pending.is_empty() {
@@ -596,31 +572,7 @@ async fn legacy_outbox_above_cap_loads_and_delivers_every_wake() {
     file["pendingWakes"][0]["label"] = "x".repeat(150).into();
     file["pendingWakes"][0]["target"] = "y".repeat(200).into();
     fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let fake = Arc::new(crate::engine::fake::FakeEngine::new(
-        crate::engine::fake::FakeScript {
-            auto_finish: false,
-            ..Default::default()
-        },
-    ));
-    let host = Host::open(
-        {
-            let mut opts = crate::core::HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "t".into(),
-                "/tmp".into(),
-            );
-            opts.bot_runtime = Some(crate::BotService::FACTORY);
-            opts
-        },
-        Arc::new(store),
-        fake,
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let (host, _) = open_wait_host(dir.path()).await;
     assert_eq!(
         host.bot_services().waits.lock().unwrap().pending.len(),
         MAX_PENDING_WAKES + 5

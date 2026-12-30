@@ -1,5 +1,3 @@
-// Seam (lane F, wp8 / thread sidebar): replaces v1 apps/web/src/components/sidebar/SidebarThreadUndoNotice.tsx @916b5cc.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useState, type Dispatch, type SetStateAction } from "react";
 import { useWebT } from "../../i18n/index.ts";
 import { cn } from "../../lib/utils";

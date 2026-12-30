@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { Fold, LogLine } from "@goat2/contracts-rs";
 import { createQueueReplay, queueRows } from "@goat2/client";
 import { generateQueueTrace, seedRange } from "@goat2/client/testing";
-import { deriveThread } from "./deriveThread.ts";
+import { deriveThread } from "@goat2/client";
 import { emptyThread } from "./store.ts";
 
 /** The view the web store holds for a trace: its lines and the fold of the newest checkpoint it received. */

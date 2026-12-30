@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
-import { act, createElement, Profiler } from "react";
+import { act, Profiler, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RegistryContext } from "@effect/atom-react";
 import { AtomRegistry } from "effect/reactivity";
 import {
   DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -33,10 +32,10 @@ import type { RightPanelSurface } from "../rightPanelStore";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const commandOutputState = vi.hoisted(() => ({
-  text: "line 1\n",
-  running: true,
-}));
+const noop = () => {};
+const asyncNoop = async () => ({ ok: true as const });
+
+const commandOutputState = vi.hoisted(() => ({ text: "line 1\n", running: true }));
 
 vi.mock("../state/query", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../state/query")>();
@@ -51,10 +50,10 @@ vi.mock("../state/query", async (importOriginal) => {
 
 function makeProviderEntry(
   instanceId: string,
-  driver: string,
   checkedAt: string,
   models: ReadonlyArray<string>,
   displayName?: string,
+  driver = instanceId,
 ): Goat2ProviderEntry {
   return {
     instanceId,
@@ -106,38 +105,53 @@ function createManualHost(initialCards: ReadonlyArray<ThreadCard>) {
   const stateListeners = new Set<(state: ConnectionState) => void>();
   let state: ConnectionState = "open";
   const transport: Transport = {
-    get state() {
-      return state;
-    },
+    get state() { return state; },
     send() {},
-    close() {
-      state = "closed";
-      for (const cb of stateListeners) cb(state);
-    },
-    onState(cb) {
-      stateListeners.add(cb);
-      return () => stateListeners.delete(cb);
-    },
-    onFrame(cb) {
-      frameListeners.add(cb);
-      return () => frameListeners.delete(cb);
-    },
+    close() { state = "closed"; for (const cb of stateListeners) cb(state); },
+    onState(cb) { stateListeners.add(cb); return () => stateListeners.delete(cb); },
+    onFrame(cb) { frameListeners.add(cb); return () => frameListeners.delete(cb); },
   };
   const client = new HostClient(transport, {
     outbox: memoryStorage(),
-    cache: {
-      load: () => ({
-        cards: Object.fromEntries(initialCards.map((c) => [c.id, c])),
-        bots: {},
-      }),
-      save: () => {},
-    },
+    cache: { load: () => ({ cards: Object.fromEntries(initialCards.map((c) => [c.id, c])), bots: {} }), save: noop },
     demo: null,
   });
-  const emit = (frame: HostFrame) => {
-    for (const cb of frameListeners) cb(frame);
+  return { client, emit: (frame: HostFrame) => { for (const cb of frameListeners) cb(frame); } };
+}
+
+function setupProviderPort(initial: ReadonlyArray<Goat2ProviderEntry>) {
+  let push: ((entries: ReadonlyArray<Goat2ProviderEntry>) => void) | null = null;
+  installProviderPort({
+    subscribe: (listener) => {
+      push = listener;
+      listener(initial);
+      return () => { push = null; };
+    },
+    watch: () => noop,
+    call: async () => ({}),
+  });
+  return {
+    get active() { return push !== null; },
+    push: (entries: ReadonlyArray<Goat2ProviderEntry>) => push?.(entries),
   };
-  return { client, emit };
+}
+
+function setupForgePort() {
+  let version = 1;
+  const listeners = new Set<() => void>();
+  installForgePort({
+    isEnabled: () => true,
+    getVersion: () => version,
+    getListVersion: () => version,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  } as unknown as ForgePort);
+  return () => {
+    version += 1;
+    for (const listener of listeners) listener();
+  };
 }
 
 function nextPublish(client: HostClient, timeoutMs = 2_000): Promise<void> {
@@ -157,6 +171,19 @@ function nextPublish(client: HostClient, timeoutMs = 2_000): Promise<void> {
 
 let cleanup: (() => void) | null = null;
 
+function mountRoot(element: ReactElement, onCleanup?: () => void) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  cleanup = () => {
+    onCleanup?.();
+    act(() => root.unmount());
+    container.remove();
+  };
+  act(() => root.render(element));
+  return { container, rerender: (next: ReactElement) => act(() => root.render(next)) };
+}
+
 afterEach(() => {
   cleanup?.();
   cleanup = null;
@@ -175,103 +202,63 @@ describe("web panel re-render elimination", () => {
     const stopWatch = client.watchThread(card.id);
     const cardsSubId = client.getSnapshot().state.cardsSubId!;
     const threadSubId = client.getSnapshot().state.threads[card.id]?.subId ?? "sub-1";
-
-    let pushProviders: ((entries: ReadonlyArray<Goat2ProviderEntry>) => void) | null = null;
-    installProviderPort({
-      subscribe: (listener) => {
-        pushProviders = listener;
-        listener([makeProviderEntry("codex", "codex", "2026-12-18T00:00:00.000Z", ["gpt-6"])]);
-        return () => {
-          pushProviders = null;
-        };
-      },
-      watch: () => () => {},
-      call: async () => ({}),
-    });
+    const providers = setupProviderPort([makeProviderEntry("codex", "2026-12-18T00:00:00.000Z", ["gpt-6"])]);
 
     const registry = AtomRegistry.make();
     const onRender = vi.fn();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      stopWatch();
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-    };
+    const hostCtx = { value: { client, now: () => new Date(0), desktop: false, build: null } } as unknown as Parameters<typeof HostProvider>[0];
 
-    const noop = () => {};
-    const asyncNoop = async () => ({ ok: true as const });
-    const anchor = { current: null };
-    const handle = PopoverCreateHandle();
-
-    act(() => {
-      root.render(
-        createElement(
-          RegistryContext.Provider,
-          { value: registry },
-          createElement(
-            HostProvider,
-            { value: { client, now: () => new Date(), desktop: false, build: null } } as unknown as Parameters<typeof HostProvider>[0],
-            createElement(
-              Profiler,
-              { id: "ThreadDetailsPanel", onRender },
-              createElement(ThreadDetailsPanel, {
-                anchor,
-                handle,
-                onPresentationChange: noop,
-                environmentId: GOAT2_ENVIRONMENT_ID,
-                threadId: ThreadId.make(card.id),
-                projectId: ProjectId.make("p-1"),
-                worktreePath: null,
-                isServerThread: true,
-                activeProjectName: "goat2",
-                activeProjectScripts: undefined,
-                preferredScriptId: null,
-                keybindings: [],
-                availableEditors: [],
-                showOpenInPicker: false,
-                openInShortcutEnabled: false,
-                gitCwd: null,
-                isGitRepo: false,
-                offersWorkspaceModes: false,
-                envLocked: true,
-                availableEnvironments: [],
-                environmentsWithoutProject: [],
-                onEnvModeChange: noop,
-                envMode: "local",
-                startFromOrigin: false,
-                onStartFromOriginChange: noop,
-                onComposerFocusRequest: noop,
-                onRunProjectScript: noop,
-                onAddProjectScript: asyncNoop as never,
-                onUpdateProjectScript: asyncNoop as never,
-                onDeleteProjectScript: asyncNoop as never,
-              }),
-            ),
-          ),
-        ),
-      );
-    });
+    mountRoot(
+      <RegistryContext.Provider value={registry}>
+        <HostProvider {...hostCtx}>
+          <Profiler id="ThreadDetailsPanel" onRender={onRender}>
+            <ThreadDetailsPanel
+              anchor={{ current: null }}
+              handle={PopoverCreateHandle()}
+              onPresentationChange={noop}
+              environmentId={GOAT2_ENVIRONMENT_ID}
+              threadId={ThreadId.make(card.id)}
+              projectId={ProjectId.make("p-1")}
+              worktreePath={null}
+              isServerThread
+              activeProjectName="goat2"
+              activeProjectScripts={undefined}
+              preferredScriptId={null}
+              keybindings={[]}
+              availableEditors={[]}
+              showOpenInPicker={false}
+              openInShortcutEnabled={false}
+              gitCwd={null}
+              isGitRepo={false}
+              offersWorkspaceModes={false}
+              envLocked
+              availableEnvironments={[]}
+              environmentsWithoutProject={[]}
+              onEnvModeChange={noop}
+              envMode="local"
+              startFromOrigin={false}
+              onStartFromOriginChange={noop}
+              onComposerFocusRequest={noop}
+              onRunProjectScript={noop}
+              onAddProjectScript={asyncNoop as never}
+              onUpdateProjectScript={asyncNoop as never}
+              onDeleteProjectScript={asyncNoop as never}
+            />
+          </Profiler>
+        </HostProvider>
+      </RegistryContext.Provider>,
+      () => { stopWatch(); client.close(); },
+    );
 
     const baselineRenders = onRender.mock.calls.length;
     expect(baselineRenders).toBeGreaterThanOrEqual(1);
 
-    // 1. Live streaming text_append deltas + noisy card_changed updates (appliedSeq, updatedAt, latestAnswerExcerpt).
     await act(async () => {
       const published = nextPublish(client);
       emit({
         type: "card_changed",
         subId: cardsSubId,
-        card: {
-          ...card,
-          updatedAt: "2026-12-18T00:00:05.000Z",
-          appliedSeq: 10,
-          cardSeq: 10,
-          latestAnswerExcerpt: "streaming token 1 2 3",
-          openAsks: 1,
-        },
+        card: { ...card, updatedAt: "2026-12-18T00:00:05.000Z", appliedSeq: 10, cardSeq: 10, latestAnswerExcerpt: "streaming token 1 2 3", openAsks: 1 },
       });
       emit({
         type: "text_append",
@@ -285,15 +272,13 @@ describe("web panel re-render elimination", () => {
       await published;
     });
 
-    // 2. checkedAt-only provider ticks.
     act(() => {
-      pushProviders?.([makeProviderEntry("codex", "codex", "2026-12-18T00:05:00.000Z", ["gpt-6"])]);
-      pushProviders?.([makeProviderEntry("codex", "codex", "2026-12-18T00:06:00.000Z", ["gpt-6"])]);
+      providers.push([makeProviderEntry("codex", "2026-12-18T00:05:00.000Z", ["gpt-6"])]);
+      providers.push([makeProviderEntry("codex", "2026-12-18T00:06:00.000Z", ["gpt-6"])]);
     });
-
     expect(onRender.mock.calls.length).toBe(baselineRenders);
 
-    // 3. Semantic change on the thread's providerInstanceId (quiet field) DOES re-render ThreadDetailsPanel.
+    // Semantic change on thread providerInstanceId DOES re-render ThreadDetailsPanel.
     await act(async () => {
       const published = nextPublish(client);
       emit({
@@ -303,11 +288,7 @@ describe("web panel re-render elimination", () => {
           ...card,
           appliedSeq: 11,
           cardSeq: 11,
-          engine: {
-            ...card.engine,
-            providerInstanceId: "claudeAgent",
-            modelSelection: { instanceId: "claudeAgent", model: "opus" },
-          },
+          engine: { ...card.engine, providerInstanceId: "claudeAgent", modelSelection: { instanceId: "claudeAgent", model: "opus" } },
         },
       });
       await published;
@@ -316,143 +297,79 @@ describe("web panel re-render elimination", () => {
   });
 
   it("V2LifecycleRow subagent avatar, provider switch row, and model switch row ignore checkedAt ticks and unrelated provider updates", () => {
-    let pushProviders: ((entries: ReadonlyArray<Goat2ProviderEntry>) => void) | null = null;
-    installProviderPort({
-      subscribe: (listener) => {
-        pushProviders = listener;
-        listener([
-          makeProviderEntry("codex", "codex", "2026-12-18T00:00:00.000Z", ["gpt-6", "gpt-6-mini"], "Codex Main"),
-          makeProviderEntry("claudeAgent", "claudeAgent", "2026-12-18T00:00:00.000Z", ["opus"], "Claude Main"),
-        ]);
-        return () => {
-          pushProviders = null;
-        };
-      },
-      watch: () => () => {},
-      call: async () => ({}),
-    });
+    const providers = setupProviderPort([
+      makeProviderEntry("codex", "2026-12-18T00:00:00.000Z", ["gpt-6", "gpt-6-mini"], "Codex Main"),
+      makeProviderEntry("claudeAgent", "2026-12-18T00:00:00.000Z", ["opus"], "Claude Main"),
+    ]);
 
     const registry = AtomRegistry.make();
     const avatarRender = vi.fn();
     const switchRender = vi.fn();
     const modelRender = vi.fn();
+    const codexId = ProviderInstanceId.make("codex");
+    const handoffItem = { id: "h-1", type: "handoff", status: "completed", toProviderInstanceId: codexId, title: "handed off 2 turns" } as never;
+    const modelSwitch = { from: { instanceId: codexId, model: "gpt-6" }, to: { instanceId: codexId, model: "gpt-6-mini" } } as never;
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container } = mountRoot(
+      <RegistryContext.Provider value={registry}>
+        <Profiler id="avatar" onRender={avatarRender}>
+          <EnvironmentSubagentAvatar
+            environmentId={GOAT2_ENVIRONMENT_ID}
+            providerInstanceId={codexId}
+            driver={ProviderDriverKind.make("codex")}
+            status="running"
+          />
+        </Profiler>
+        <Profiler id="switch" onRender={switchRender}>
+          <V2LifecycleRow
+            item={handoffItem}
+            environmentId={GOAT2_ENVIRONMENT_ID}
+            createdAt="2026-12-18T00:00:00.000Z"
+            timestampFormat="24-hour"
+            runs={[]}
+            onOpenThread={noop}
+          />
+        </Profiler>
+        <Profiler id="model" onRender={modelRender}>
+          <ModelSwitchRow environmentId={GOAT2_ENVIRONMENT_ID} modelSwitch={modelSwitch} />
+        </Profiler>
+      </RegistryContext.Provider>,
+    );
 
-    const handoffItem = {
-      id: "h-1",
-      type: "handoff",
-      status: "completed",
-      toProviderInstanceId: ProviderInstanceId.make("codex"),
-      title: "handed off 2 turns",
-    } as never;
+    const [a0, s0, m0] = [avatarRender.mock.calls.length, switchRender.mock.calls.length, modelRender.mock.calls.length];
 
-    const modelSwitch = {
-      from: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6" },
-      to: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-mini" },
-    } as never;
-
+    // 1. checkedAt-only tick -> zero re-renders.
     act(() => {
-      root.render(
-        createElement(
-          RegistryContext.Provider,
-          { value: registry },
-          createElement(
-            Profiler,
-            { id: "avatar", onRender: avatarRender },
-            createElement(EnvironmentSubagentAvatar, {
-              environmentId: GOAT2_ENVIRONMENT_ID,
-              providerInstanceId: ProviderInstanceId.make("codex"),
-              driver: ProviderDriverKind.make("codex"),
-              status: "running",
-            }),
-          ),
-          createElement(
-            Profiler,
-            { id: "switch", onRender: switchRender },
-            createElement(V2LifecycleRow, {
-              item: handoffItem,
-              environmentId: GOAT2_ENVIRONMENT_ID,
-              createdAt: "2026-12-18T00:00:00.000Z",
-              timestampFormat: "24-hour",
-              runs: [],
-              onOpenThread: () => {},
-            }),
-          ),
-          createElement(
-            Profiler,
-            { id: "model", onRender: modelRender },
-            createElement(ModelSwitchRow, {
-              environmentId: GOAT2_ENVIRONMENT_ID,
-              modelSwitch,
-            }),
-          ),
-        ),
-      );
-    });
-
-    const a0 = avatarRender.mock.calls.length;
-    const s0 = switchRender.mock.calls.length;
-    const m0 = modelRender.mock.calls.length;
-
-    // 1. checkedAt-only tick on both providers -> zero re-renders.
-    act(() => {
-      pushProviders?.([
-        makeProviderEntry("codex", "codex", "2026-12-18T00:05:00.000Z", ["gpt-6", "gpt-6-mini"], "Codex Main"),
-        makeProviderEntry("claudeAgent", "claudeAgent", "2026-12-18T00:05:00.000Z", ["opus"], "Claude Main"),
+      providers.push([
+        makeProviderEntry("codex", "2026-12-18T00:05:00.000Z", ["gpt-6", "gpt-6-mini"], "Codex Main"),
+        makeProviderEntry("claudeAgent", "2026-12-18T00:05:00.000Z", ["opus"], "Claude Main"),
       ]);
     });
-    expect(avatarRender.mock.calls.length).toBe(a0);
-    expect(switchRender.mock.calls.length).toBe(s0);
-    expect(modelRender.mock.calls.length).toBe(m0);
+    expect([avatarRender.mock.calls.length, switchRender.mock.calls.length, modelRender.mock.calls.length]).toEqual([a0, s0, m0]);
 
-    // 2. Semantic update to UNRELATED provider (claudeAgent models) + unrelated setting toggle -> zero re-renders for codex rows.
+    // 2. Unrelated provider + setting toggle -> zero re-renders for codex rows.
     act(() => {
-      pushProviders?.([
-        makeProviderEntry("codex", "codex", "2026-12-18T00:06:00.000Z", ["gpt-6", "gpt-6-mini"], "Codex Main"),
-        makeProviderEntry("claudeAgent", "claudeAgent", "2026-12-18T00:06:00.000Z", ["opus", "sonnet"], "Claude Main"),
+      providers.push([
+        makeProviderEntry("codex", "2026-12-18T00:06:00.000Z", ["gpt-6", "gpt-6-mini"], "Codex Main"),
+        makeProviderEntry("claudeAgent", "2026-12-18T00:06:00.000Z", ["opus", "sonnet"], "Claude Main"),
       ]);
-      registry.set(goat2SettingsAtom, {
-        ...DEFAULT_SERVER_SETTINGS,
-        enableAssistantStreaming: false,
-      });
+      registry.set(goat2SettingsAtom, { ...DEFAULT_SERVER_SETTINGS, enableAssistantStreaming: false });
     });
-    expect(avatarRender.mock.calls.length).toBe(a0);
-    expect(switchRender.mock.calls.length).toBe(s0);
-    expect(modelRender.mock.calls.length).toBe(m0);
+    expect([avatarRender.mock.calls.length, switchRender.mock.calls.length, modelRender.mock.calls.length]).toEqual([a0, s0, m0]);
 
-    // 3. Semantic update to codex's displayName DOES re-render avatar, switch row, and model row.
+    // 3. Semantic update to codex displayName DOES re-render all three.
     act(() => {
-      pushProviders?.([
-        makeProviderEntry("codex", "codex", "2026-12-18T00:07:00.000Z", ["gpt-6", "gpt-6-mini"], "Codex Renamed"),
-        makeProviderEntry("claudeAgent", "claudeAgent", "2026-12-18T00:07:00.000Z", ["opus", "sonnet"], "Claude Main"),
+      providers.push([
+        makeProviderEntry("codex", "2026-12-18T00:07:00.000Z", ["gpt-6", "gpt-6-mini"], "Codex Renamed"),
+        makeProviderEntry("claudeAgent", "2026-12-18T00:07:00.000Z", ["opus", "sonnet"], "Claude Main"),
       ]);
     });
-    expect(avatarRender.mock.calls.length).toBe(a0 + 1);
-    expect(switchRender.mock.calls.length).toBe(s0 + 1);
-    expect(modelRender.mock.calls.length).toBe(m0 + 1);
+    expect([avatarRender.mock.calls.length, switchRender.mock.calls.length, modelRender.mock.calls.length]).toEqual([a0 + 1, s0 + 1, m0 + 1]);
     expect(container.textContent).toContain("Codex Renamed");
   });
 
   it("RightPanelTab pull-request icon ignores forge version bumps and unrelated project updates", () => {
-    let version = 1;
-    const forgeListeners = new Set<() => void>();
-    installForgePort({
-      isEnabled: () => true,
-      getVersion: () => version,
-      getListVersion: () => version,
-      subscribe: (listener: () => void) => {
-        forgeListeners.add(listener);
-        return () => forgeListeners.delete(listener);
-      },
-    } as unknown as ForgePort);
-
+    const bumpForge = setupForgePort();
     const onRender = vi.fn();
     const surface: RightPanelSurface = {
       id: "pull-request:acme/api#42",
@@ -463,227 +380,129 @@ describe("web panel re-render elimination", () => {
       number: 42,
     };
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
-
-    const noop = () => {};
-
-    act(() => {
-      root.render(
-        createElement(
-          Profiler,
-          { id: "RightPanelTab", onRender },
-          createElement(RightPanelTab, {
-            surface,
-            width: 160,
-            dragDisabled: true,
-            active: true,
-            pending: false,
-            title: "PR #42",
-            audio: "none",
-            canToggleAudio: false,
-            audioRuntimeTabId: null,
-            previewUrl: null,
-            previewCapturedUrl: null,
-            theme: "dark",
-            environmentId: GOAT2_ENVIRONMENT_ID,
-            pullRequestStatusSeed: { state: "open", isDraft: false },
-            renaming: false,
-            canRename: false,
-            ownsDesktopTitleBar: false,
-            tabId: "tab-pr",
-            panelId: "panel-pr",
-            onActivate: noop,
-            onClose: noop,
-            onAuxClick: noop,
-            onContextMenu: noop,
-            onStartRename: noop,
-            onFinishRename: noop,
-          }),
-        ),
-      );
-    });
+    mountRoot(
+      <Profiler id="RightPanelTab" onRender={onRender}>
+        <RightPanelTab
+          surface={surface}
+          width={160}
+          dragDisabled
+          active
+          pending={false}
+          title="PR #42"
+          audio="none"
+          canToggleAudio={false}
+          audioRuntimeTabId={null}
+          previewUrl={null}
+          previewCapturedUrl={null}
+          theme="dark"
+          environmentId={GOAT2_ENVIRONMENT_ID}
+          pullRequestStatusSeed={{ state: "open", isDraft: false }}
+          renaming={false}
+          canRename={false}
+          ownsDesktopTitleBar={false}
+          tabId="tab-pr"
+          panelId="panel-pr"
+          onActivate={noop}
+          onClose={noop}
+          onAuxClick={noop}
+          onContextMenu={noop}
+          onStartRename={noop}
+          onFinishRename={noop}
+        />
+      </Profiler>,
+    );
 
     const baseline = onRender.mock.calls.length;
-
     act(() => {
-      version = 2;
-      for (const listener of forgeListeners) listener();
-      setGoat2HostProjects([
-        {
-          id: "proj-other",
-          name: "Other",
-          workspaceRoot: "/tmp/other",
-          defaultBranch: "main",
-          createdAt: "2026-12-18T00:00:00Z",
-          updatedAt: "2026-12-18T00:00:00Z",
-        } as never,
-      ]);
+      bumpForge();
+      setGoat2HostProjects([{
+        id: "proj-other",
+        name: "Other",
+        workspaceRoot: "/tmp/other",
+        defaultBranch: "main",
+        createdAt: "2026-12-18T00:00:00Z",
+        updatedAt: "2026-12-18T00:00:00Z",
+      } as never]);
     });
-
     expect(onRender.mock.calls.length).toBe(baseline);
   });
 
   it("ProjectScriptsControl and HtmlRenderDocument do not re-render on provider or settings changes", () => {
-    const portState: { push: ((entries: ReadonlyArray<Goat2ProviderEntry>) => void) | null } = { push: null };
-    installProviderPort({
-      subscribe: (listener) => {
-        portState.push = listener;
-        listener([makeProviderEntry("codex", "codex", "2026-12-18T00:00:00.000Z", ["gpt-6"])]);
-        return () => {
-          portState.push = null;
-        };
-      },
-      watch: () => () => {},
-      call: async () => ({}),
-    });
-
+    const providers = setupProviderPort([makeProviderEntry("codex", "2026-12-18T00:00:00.000Z", ["gpt-6"])]);
     const registry = AtomRegistry.make();
     const unmountProviders = registry.mount(goat2ProvidersAtom);
     const scriptsRender = vi.fn();
     const htmlRender = vi.fn();
-    const noop = () => {};
-    const asyncNoop = async () => ({ ok: true as const });
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      unmountProviders();
-      container.remove();
-    };
+    mountRoot(
+      <RegistryContext.Provider value={registry}>
+        <Profiler id="ProjectScriptsControl" onRender={scriptsRender}>
+          <ProjectScriptsControl
+            environmentId={GOAT2_ENVIRONMENT_ID}
+            scripts={[]}
+            onRunScript={noop}
+            onAddScript={asyncNoop as never}
+            onUpdateScript={asyncNoop as never}
+            onDeleteScript={asyncNoop as never}
+          />
+        </Profiler>
+        <Profiler id="HtmlRenderDocument" onRender={htmlRender}>
+          <HtmlRenderDocument
+            src="about:blank"
+            title="Visual"
+            threadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: ThreadId.make("t-1") }}
+          />
+        </Profiler>
+      </RegistryContext.Provider>,
+      unmountProviders,
+    );
+
+    expect(providers.active).toBe(true);
+    const [s0, h0] = [scriptsRender.mock.calls.length, htmlRender.mock.calls.length];
 
     act(() => {
-      root.render(
-        createElement(
-          RegistryContext.Provider,
-          { value: registry },
-          createElement(
-            Profiler,
-            { id: "ProjectScriptsControl", onRender: scriptsRender },
-            createElement(ProjectScriptsControl, {
-              environmentId: GOAT2_ENVIRONMENT_ID,
-              scripts: [],
-              onRunScript: noop,
-              onAddScript: asyncNoop as never,
-              onUpdateScript: asyncNoop as never,
-              onDeleteScript: asyncNoop as never,
-            }),
-          ),
-          createElement(
-            Profiler,
-            { id: "HtmlRenderDocument", onRender: htmlRender },
-            createElement(HtmlRenderDocument, {
-              src: "about:blank",
-              title: "Visual",
-              threadRef: { environmentId: GOAT2_ENVIRONMENT_ID, threadId: ThreadId.make("t-1") },
-            }),
-          ),
-        ),
-      );
+      providers.push([makeProviderEntry("codex", "2026-12-18T00:10:00.000Z", ["gpt-6", "gpt-6-pro"])]);
+      registry.set(goat2SettingsAtom, { ...DEFAULT_SERVER_SETTINGS, enableAssistantStreaming: false });
     });
 
-    expect(portState.push).not.toBeNull();
-    const s0 = scriptsRender.mock.calls.length;
-    const h0 = htmlRender.mock.calls.length;
-
-    // Semantic provider update + settings update must land in goat2ProvidersAtom
-    // while not re-rendering either component.
-    act(() => {
-      portState.push!([makeProviderEntry("codex", "codex", "2026-12-18T00:10:00.000Z", ["gpt-6", "gpt-6-pro"])]);
-      registry.set(goat2SettingsAtom, {
-        ...DEFAULT_SERVER_SETTINGS,
-        enableAssistantStreaming: false,
-      });
-    });
-
-    expect(
-      registry.get(goat2ProvidersAtom)?.find((p) => p.instanceId === "codex")?.models,
-    ).toHaveLength(2);
+    expect(registry.get(goat2ProvidersAtom)?.find((p) => p.instanceId === "codex")?.models).toHaveLength(2);
     expect(scriptsRender.mock.calls.length).toBe(s0);
     expect(htmlRender.mock.calls.length).toBe(h0);
   });
 
   it("CommandOutputPanel does not force scrollHeight layout reads when re-rendered with unchanged text, and useCommandOutputStreaming ignores forge version bumps", () => {
-    let version = 1;
-    const forgeListeners = new Set<() => void>();
-    installForgePort({
-      isEnabled: () => true,
-      getVersion: () => version,
-      getListVersion: () => version,
-      subscribe: (listener: () => void) => {
-        forgeListeners.add(listener);
-        return () => forgeListeners.delete(listener);
-      },
-    } as unknown as ForgePort);
-
+    const bumpForge = setupForgePort();
     let streamingRenders = 0;
     function StreamingProbe() {
       streamingRenders += 1;
-      const streaming = useCommandOutputStreaming(GOAT2_ENVIRONMENT_ID);
-      return createElement("span", null, String(streaming));
+      return <span>{String(useCommandOutputStreaming(GOAT2_ENVIRONMENT_ID))}</span>;
     }
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const renderAll = (tick: number) => (
+      <div data-tick={tick}>
+        <StreamingProbe />
+        <CommandOutputPanel environmentId={GOAT2_ENVIRONMENT_ID} threadId={ThreadId.make("t-cmd")} itemId={"item-cmd" as never} />
+      </div>
+    );
 
-    const renderAll = (tick: number) =>
-      createElement(
-        "div",
-        { "data-tick": tick },
-        createElement(StreamingProbe),
-        createElement(CommandOutputPanel, {
-          environmentId: GOAT2_ENVIRONMENT_ID,
-          threadId: ThreadId.make("t-cmd"),
-          itemId: "item-cmd" as never,
-        }),
-      );
-
-    act(() => {
-      root.render(renderAll(1));
-    });
-
+    const { container, rerender } = mountRoot(renderAll(1));
     const scroller = container.querySelector(".scroll-edge-fade") as HTMLDivElement;
     expect(scroller).not.toBeNull();
     let scrollHeightReads = 0;
     Object.defineProperty(scroller, "scrollHeight", {
       configurable: true,
-      get() {
-        scrollHeightReads += 1;
-        return 240;
-      },
+      get() { scrollHeightReads += 1; return 240; },
     });
 
-    // Re-render parent with unchanged text -> useLayoutEffect must not touch scrollHeight.
-    act(() => {
-      root.render(renderAll(2));
-    });
+    rerender(renderAll(2));
     expect(scrollHeightReads).toBe(0);
 
-    // Bump forge version -> useCommandOutputStreaming must not re-render.
     const beforeForge = streamingRenders;
-    act(() => {
-      version = 2;
-      for (const listener of forgeListeners) listener();
-    });
+    act(() => bumpForge());
     expect(streamingRenders).toBe(beforeForge);
 
-    // Update output text -> useLayoutEffect runs and reads scrollHeight once.
     commandOutputState.text = "line 1\nline 2\n";
-    act(() => {
-      root.render(renderAll(3));
-    });
+    rerender(renderAll(3));
     expect(scrollHeightReads).toBe(1);
   });
 });

@@ -1,7 +1,4 @@
 import { useTimelineThreadId } from "~/state/queries";
-// GOAT 2 adaptation (P3-F, owner decision 2026-11-30 "keep GOAT 2's tree", scripts/v1-lift.d/files.txt): the optional
-// hideExplorerBesideFile prop keeps the explorer beside an open file and its toolbar toggle off where the host surface
-// draws its own tree (the Files tab). It also supplies the root switcher and a single header for workspace previews.
 import { createPortal } from "react-dom";
 import { Button } from "~/components/ui/button";
 import { DownloadIcon, CopyIcon, CheckIcon } from "~/components/solar";
@@ -178,8 +175,7 @@ interface FilePreviewPanelProps extends FileBreadcrumbOptions {
   onPendingChange: (relativePath: string, pending: boolean) => void;
   selectedFilePending: boolean;
   workspaceMutationId: string | null;
-  /** GOAT 2 adaptation: the host surface draws its own file tree, so the explorer beside a file and its toggle stay
-   * off (a folder opened from the breadcrumbs still lists in it). */
+  /** The host supplies the tree and toggle. Breadcrumb folders still need a listing. */
   hideExplorerBesideFile?: boolean;
 }
 
@@ -501,8 +497,7 @@ function useFileLineReveal(
       };
       scrollContainer.addEventListener("wheel", cancelGuard, { passive: true });
       scrollContainer.addEventListener("touchstart", cancelGuard, { passive: true });
-      // Capture gutter pointer events before Pierre stops propagation so comments can cancel the reveal
-      // guard.
+      // Capture before Pierre stops propagation so gutter comments can cancel the reveal guard.
       scrollContainer.addEventListener("pointerdown", cancelGuard, {
         passive: true,
         capture: true,
@@ -535,8 +530,7 @@ function useFileLineReveal(
           return;
         }
 
-        // Wait for contents and metrics; missing data would clamp fresh-mount reveals to line 1 and mark them
-        // handled.
+        // Without contents and metrics, fresh reveals would be marked handled at line 1.
         const currentContents = instance.file?.contents;
         const line =
           currentContents === undefined ? null : clampFileLine(currentContents, revealLine);
@@ -590,8 +584,7 @@ function needsWorkerHighlight(workerPool: WorkerPoolManager | undefined, file: F
   return lines <= DEFAULT_TOKENIZE_MAX_LENGTH;
 }
 
-/** Enable editing only after worker highlighting renders; active edit sessions highlight on the main
- * thread. */
+/** Wait for worker highlighting before edits switch highlighting to the main thread. */
 function useEditableAfterHighlight(file: FileContents) {
   const workerPool = useWorkerPool();
   const [highlightedFile, setHighlightedFile] = useState<FileContents | null>(null);
@@ -604,8 +597,7 @@ function useEditableAfterHighlight(file: FileContents) {
   }, [file, ready, workerPool]);
   const onPostRender = (renderedFile: FileContents | undefined, phase: PostRenderPhase) => {
     if (ready || phase === "unmount" || renderedFile?.cacheKey !== file.cacheKey) return;
-    // Cache results arrive just before instance rendering; seeing the cache during render means rows are
-    // highlighted.
+    // The worker caches results just before rendering, so a cache hit means rows are highlighted.
     if (workerPool?.getFileResultCache(file) !== undefined) setHighlightedFile(file);
   };
   return { ready, onPostRender };
@@ -619,8 +611,7 @@ function FileSaveStatus({
   const t = useWebT();
   const { status, canWriteFiles } = coordinator;
   const conflict = status === "changed" || status === "deleted" || status === "reloadFailed";
-  // Routine autosave states stay quiet (the file tab already marks unsaved
-  // edits); only states the user must act on, or is waiting on, take a row.
+  // The tab marks unsaved edits, so only waits and actionable states need a row.
   if (!conflict && status !== "failed" && status !== "reloading") return null;
   return (
     <div
@@ -1125,7 +1116,6 @@ export default function FilePreviewPanel({
   const isImage = relativePath !== null && !isVideo && isWorkspaceImagePreviewPath(relativePath);
   const isMedia = isImage || isVideo || isAudio;
   const [mediaRefreshRequestId, setMediaRefreshRequestId] = useState(0);
-  // PDFs have no text to show; HTML has, and can toggle between page and source.
   const isPdf = relativePath !== null && isPdfPreviewFile(relativePath);
   const isDocument =
     relativePath !== null &&
@@ -1173,7 +1163,6 @@ export default function FilePreviewPanel({
   // folder selects it in its parent instead of opening it, so reveal waits.
   const revealsInFileManager =
     !isFolder && (file.data !== null || file.error !== null) && shellRevealInFileManager;
-  // Everything preview-related keys off previewPath; a folder has no preview.
   const previewPath = isFolder ? null : relativePath;
   const [explorerOpen, setExplorerOpen] = useState(initialExplorerOpen);
   const showExplorer = shouldShowFileExplorer({

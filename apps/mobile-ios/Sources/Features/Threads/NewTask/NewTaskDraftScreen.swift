@@ -173,6 +173,7 @@ public struct NewTaskDraftScreen: View {
 
                 bottomDock(placement: placement)
             }
+            .frame(maxWidth: AdaptiveSplitMetrics.chatContentMaxWidth, maxHeight: .infinity)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

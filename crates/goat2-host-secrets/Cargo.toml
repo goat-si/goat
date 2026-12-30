@@ -18,6 +18,7 @@ layer = 2
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-secret-redaction.workspace = true
+aes-gcm.workspace = true
 # The headless passphrase backend's key derivation.
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 reqwest.workspace = true

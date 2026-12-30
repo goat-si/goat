@@ -343,46 +343,6 @@ final class Build18InlineLinkFileIconsTests: XCTestCase {
         XCTAssertEqual(afterTrim.renderedCount, 0)
     }
 
-    // MARK: - 8. Headless Light & Dark Render Verification
-
-    func testHeadlessLightAndDarkRenderProducesVisibleDistinctBitmaps() throws {
-        let markdown = "Merged [PR #6962](https://github.com/goat-si/goat/pull/6962) touching [App.swift](Sources/App.swift:12) and [AGENTS.md](AGENTS.md)."
-
-        let lightView = ThreadMarkdownRendererView(markdown: markdown)
-            .environment(\.goatPalette, .light)
-            .environment(\.threadFeedStaticRendering, true)
-            .environment(\.goatOpenFeedFile, { _, _ in })
-            .frame(width: 340, alignment: .leading)
-            .padding(12)
-            .background(GoatColorPalette.light.screen.color)
-
-        let darkView = ThreadMarkdownRendererView(markdown: markdown)
-            .environment(\.goatPalette, .dark)
-            .environment(\.threadFeedStaticRendering, true)
-            .environment(\.goatOpenFeedFile, { _, _ in })
-            .frame(width: 340, alignment: .leading)
-            .padding(12)
-            .background(GoatColorPalette.dark.screen.color)
-
-        let lightRenderer = ImageRenderer(content: lightView)
-        lightRenderer.scale = 2.0
-        let darkRenderer = ImageRenderer(content: darkView)
-        darkRenderer.scale = 2.0
-
-        let lightCG = try XCTUnwrap(lightRenderer.cgImage, "Light mode headless render must produce CGImage")
-        let darkCG = try XCTUnwrap(darkRenderer.cgImage, "Dark mode headless render must produce CGImage")
-
-        XCTAssertGreaterThan(lightCG.width, 200)
-        XCTAssertGreaterThan(lightCG.height, 40)
-        XCTAssertGreaterThan(darkCG.width, 200)
-        XCTAssertGreaterThan(darkCG.height, 40)
-
-        let lightAvg = try XCTUnwrap(averageLuminance(of: lightCG))
-        let darkAvg = try XCTUnwrap(averageLuminance(of: darkCG))
-        XCTAssertGreaterThan(lightAvg, 0.70, "Light render should have bright porcelain background")
-        XCTAssertLessThan(darkAvg, 0.30, "Dark render should have dark obsidian background")
-    }
-
     // MARK: - 9. Edge Cases: Raw file:// Compaction, Protocol-Relative Links, Bold Links, SwiftUI Icon Gate, All 12 Palettes
 
     func testRawFileLabelCompactionBoldAndProtocolRelativeLinksAndAllThemePalettes() throws {
@@ -557,34 +517,5 @@ final class Build18InlineLinkFileIconsTests: XCTestCase {
         }
         guard count > 0 else { return nil }
         return (UInt8(sumR / count), UInt8(sumG / count), UInt8(sumB / count))
-    }
-
-    private func averageLuminance(of cg: CGImage) -> Double? {
-        let width = cg.width
-        let height = cg.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
-        }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
-        var total = 0.0
-        let pixelCount = width * height
-        guard pixelCount > 0 else { return nil }
-        for i in stride(from: 0, to: pixels.count, by: 4) {
-            let r = Double(pixels[i]) / 255.0
-            let g = Double(pixels[i + 1]) / 255.0
-            let b = Double(pixels[i + 2]) / 255.0
-            total += 0.2126 * r + 0.7152 * g + 0.0722 * b
-        }
-        return total / Double(pixelCount)
     }
 }

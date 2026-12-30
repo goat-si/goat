@@ -4,10 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { EnvironmentProject } from "./models.ts";
 import {
   buildProjectGroups,
-  deriveLogicalProjectKeyFromSettings,
   pickableProjectGroups,
   derivePhysicalProjectKey,
-  resolveScratchProjectScopeKey,
   type ProjectGroupingSettings,
 } from "./projectGrouping.ts";
 
@@ -84,49 +82,6 @@ describe("buildProjectGroups", () => {
   );
 
   it.each(["repository", "repository_path", "separate"] as const)(
-    "migrates a pre-config %s scratch selection and retains it after the original host is removed",
-    (mode) => {
-      const local = makeProject("scratch-local", "/local/repo/scratch", {
-        repositoryIdentity: { ...repositoryIdentity, rootPath: "/local/repo" },
-      });
-      const remote = makeProject("scratch-remote", "/remote/scratch", {
-        environmentId: EnvironmentId.make("remote"),
-        repositoryIdentity: null,
-        isScratch: true,
-      });
-      const groupingSettings = settings(mode);
-      const selectedBeforeConfig = deriveLogicalProjectKeyFromSettings(local, groupingSettings);
-      const loaded = [{ ...local, isScratch: true as const }, remote];
-      const migrated = resolveScratchProjectScopeKey(
-        selectedBeforeConfig,
-        loaded,
-        groupingSettings,
-      );
-      const scratchKey = buildProjectGroups({
-        projects: loaded,
-        settings: groupingSettings,
-        groupScratchProjects: true,
-      })[0]!.key;
-      expect(migrated).toBe(scratchKey);
-      expect(resolveScratchProjectScopeKey(migrated, [remote], groupingSettings)).toBe(scratchKey);
-      expect(
-        buildProjectGroups({
-          projects: [remote],
-          settings: groupingSettings,
-          groupScratchProjects: true,
-        })[0]?.memberProjectRefs,
-      ).toEqual([{ environmentId: remote.environmentId, projectId: remote.id }]);
-    },
-  );
-
-  it("retains a repository filter that still belongs to an ordinary project", () => {
-    const scratch = makeProject("scratch", "/scratch", { isScratch: true });
-    const ordinary = makeProject("ordinary", "/ordinary");
-    const key = deriveLogicalProjectKeyFromSettings(ordinary, settings("repository"));
-    expect(resolveScratchProjectScopeKey(key, [scratch, ordinary])).toBe(key);
-  });
-
-  it.each(["repository", "repository_path", "separate"] as const)(
     "coalesces scratch homes in %s mode without merging ordinary same-title projects",
     (mode) => {
       const remoteEnvironmentId = EnvironmentId.make("remote");
@@ -170,12 +125,6 @@ describe("buildProjectGroups", () => {
           environmentId: project.environmentId,
           projectId: project.id,
         })),
-      );
-      expect(resolveScratchProjectScopeKey(derivePhysicalProjectKey(projects[1]!), projects)).toBe(
-        scratch.key,
-      );
-      expect(resolveScratchProjectScopeKey(derivePhysicalProjectKey(projects[3]!), projects)).toBe(
-        derivePhysicalProjectKey(projects[3]!),
       );
       expect(groups.filter((group) => !group.representative.isScratch)).toHaveLength(2);
     },

@@ -35,6 +35,7 @@ public final class VoiceInputViewModel {
     private var recorderOwnerToken: UInt64?
     private var pendingTeardownTask: Task<Void, Never>?
     private var recordingSessionTask: Task<Void, Never>?
+    private var activePrewarmTask: Task<Void, Never>?
     private var activeTranscriptionTask: Task<String, any Error>?
     private var activeSessionTranscriber: (any VoiceAudioTranscribing)?
     private var activeDraftReader: (@MainActor () -> VoiceDraftSnapshot?)?
@@ -184,8 +185,17 @@ public final class VoiceInputViewModel {
         }
 
         do {
-            try await transcriber.prepare()
-            guard isCurrent(token) else { return }
+            activePrewarmTask?.cancel()
+            activePrewarmTask = nil
+            if transcriber.preparesInBackground {
+                // Fire remote `/api/voice/prewarm` non-blocking in parallel so mic startup is never stalled up to 10s.
+                activePrewarmTask = Task {
+                    try? await transcriber.prepare()
+                }
+            } else {
+                try await transcriber.prepare()
+                guard isCurrent(token) else { return }
+            }
 
             // Re-serialize if teardown started while transcriber prepared.
             if let teardown = pendingTeardownTask {
@@ -338,6 +348,8 @@ public final class VoiceInputViewModel {
         operationToken &+= 1
         activeRecordingSessionID = nil
         stopRecordingSessionLoop()
+        activePrewarmTask?.cancel()
+        activePrewarmTask = nil
         clearSessionCallbacks()
         capturedDraft = nil
         resetMetering()
@@ -383,6 +395,8 @@ public final class VoiceInputViewModel {
             operationToken &+= 1
             activeRecordingSessionID = nil
             stopRecordingSessionLoop()
+            activePrewarmTask?.cancel()
+            activePrewarmTask = nil
             activeTranscriptionTask?.cancel()
             activeTranscriptionTask = nil
             clearSessionCallbacks()
@@ -417,6 +431,8 @@ public final class VoiceInputViewModel {
             let previousToken = operationToken
             operationToken &+= 1
             stopRecordingSessionLoop()
+            activePrewarmTask?.cancel()
+            activePrewarmTask = nil
             clearSessionCallbacks()
             capturedDraft = nil
             resetMetering()

@@ -403,7 +403,7 @@ internal fun ThreadWorkActivityRow(
                 )
                 if (copied) {
                     Text(
-                        text = "Copied",
+                        text = if (ComposerCopy.isKorean()) "복사됨" else "Copied",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.statusOnline,
                     )
@@ -514,7 +514,7 @@ internal fun ThreadWorkActivityRow(
             )
             if (copied) {
                 Text(
-                    text = "Copied",
+                    text = if (ComposerCopy.isKorean()) "복사됨" else "Copied",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.statusOnline,
                 )

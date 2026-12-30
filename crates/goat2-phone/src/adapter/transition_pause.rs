@@ -1,14 +1,9 @@
-//! Ending a pause that no person made, on an emulator or simulator.
-//!
-//! The sidecar says "paused" without saying why. After a frozen or restarted emulator, a lost
-//! connection or a sidecar restart, that pause has nobody who would end it (#7070). An emulator or
-//! simulator is therefore resumed when it is opened or comes back, unless this host knows of a
-//! person's pause. A physical phone never is: there the same pause stays until a person resumes it.
+//! Reopening or reconnecting a virtual device can clear an unexplained pause left by a restart or
+//! disconnect (#7070). Physical devices always require a person's resume.
 
 use super::*;
 
 impl Goat2PhoneAdapter {
-    /// What a pause is called when the sidecar gives no reason for it.
     pub(super) fn unexplained_source(&self, device_id: &str) -> PauseSource {
         let is_virtual = match self.cached_device_platform(device_id) {
             Some(platform) => is_virtual(platform),
@@ -21,13 +16,9 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Ends the pause of an emulator or simulator that works, when no person made it. True when the
-    /// device is not paused any more.
-    ///
-    /// These stay: a person's pause or takeover, an emergency stop, a raised curtain, a step handed
-    /// to a person, a person using the device, a secure screen, and every pause of a physical phone.
-    /// The sidecar has to list the device as virtual and to read its screen. `may_start` allows
-    /// starting it for that. Every other check of an input stays as it is.
+    /// Return true if unpaused. Require a listed virtual device and a confirmed non-secure screen.
+    /// Preserve human pauses, takeovers, emergency stops, curtains, handoffs and active use.
+    /// `may_start` permits starting the sidecar. All input checks still apply.
     pub async fn recover_transition_pause(
         &self,
         device_id: &str,
@@ -41,7 +32,6 @@ impl Goat2PhoneAdapter {
                 || self.sidecar_wait_auth_challenge(device_id).is_some()
         };
         match self.pause_source(device_id) {
-            // Ended meanwhile, by a person or by the recovery before this one.
             None => return true,
             Some(source) if !source.is_nobodys() => return false,
             Some(_) => {}
@@ -64,7 +54,7 @@ impl Goat2PhoneAdapter {
         let Ok((seen, _)) = self.sidecar.observe_background_with_identity(&target).await else {
             return false;
         };
-        // A frame that does not say so may show one.
+        // Missing secure-screen evidence blocks recovery.
         let secure = seen.detail.get("secureScreenDetected") != Some(&Value::Bool(false));
         if seen.verdict != CommandVerdict::Confirmed || secure || held() {
             return false;

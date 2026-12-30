@@ -1,245 +1,27 @@
 //! Online Fleet Hub move of a bot's busy board (Board W2 C05, P0-04), on the production Fleet Hub
-//! RPC and Raft services of `fleet_auto_hub.rs` (its fixture, copied, and its Pen daemon module).
+//! RPC and Raft services of `fleet_auto_hub.rs` (they share support/desktop_pair.rs).
 
+use goat2_contracts::attachment_upload::AttachmentUploadRequest;
+use goat2_host::bot::runtime::BotService;
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_contracts::{
-    BotProfile, BotRole, ClientFrame, InputMode, LogEvent, MachineRef, PoolMainBot, PoolOwner,
-    PoolOwnerPhase,
-};
+use goat2_contracts::BotRole;
 use goat2_host::api::WsHost;
-use goat2_host::bot::{HostBots as _, registry, runtime::BotService};
-use goat2_host::control_plane::{
-    ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode, SetHubRequest,
-};
+use goat2_host::control_plane::SetHubRequest;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::FakeEngine;
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host_testkit as _;
-use serde_json::{Value, json};
-use tokio::time::{interval, timeout};
 
-#[path = "../fleet_auto_hub/pen.rs"]
-mod pen;
-
-const A: &str = "desktop-a";
-const B: &str = "desktop-b";
-
-async fn wait(what: &str, ready: impl FnMut() -> bool) {
-    wait_for(what, Duration::from_secs(60), ready).await;
-}
-
-async fn wait_for(what: &str, budget: Duration, mut ready: impl FnMut() -> bool) {
-    let mut poll = interval(Duration::from_millis(50));
-    timeout(budget, async {
-        loop {
-            poll.tick().await;
-            if ready() {
-                return;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
-}
-
-struct Desktop {
-    host: Host,
-    cp: Arc<ControlPlaneHandle>,
-    main: BotProfile,
-    planner: Option<BotProfile>,
-    solo: PoolOwner,
-    dir: tempfile::TempDir,
-}
-
-async fn talk(host: &Host, bot: &BotProfile, text: &str) {
-    let thread = &bot.session_thread_id;
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        req_id: "talk".into(),
-        client_request_id: format!("talk-{}", bot.bot_id),
-        context_records: None,
-        thread_id: thread.clone(),
-        text: text.into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
-    wait("the seeded bot turn to finish", || {
-        host.store()
-            .read_after(thread, 0)
-            .unwrap()
-            .iter()
-            .any(|line| matches!(line.event, LogEvent::RunFinished(_)))
-    })
-    .await;
-}
-
-fn owner(host: &Host) -> Option<PoolOwner> {
-    host.host_status()?
-        .pool_owner
-        .filter(|o| o.phase == PoolOwnerPhase::Ready)
-}
-
-impl Desktop {
-    async fn upgrade(device: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path();
-        let id = goat2_fleet::identity::device_id(path, || device.into()).unwrap();
-        let (store, _) = LaneAStore::open(path).unwrap();
-        let mut opts = HostOptions::new(path.into(), 1, "test".into(), path.display().to_string())
-            .with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch))
-            .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch))
-            .with_control_runtime(Arc::new(goat2_host_control_runtime::ControlRuntimeDispatch));
-        opts.bot_runtime = Some(BotService::FACTORY);
-        let host = Host::open(
-            opts,
-            Arc::new(store),
-            Arc::new(FakeEngine::new(Default::default())),
-            StallRecorder::open(path).unwrap(),
-        )
-        .unwrap();
-        host.set_machine_for_test(MachineRef {
-            node_id: id.clone(),
-            name: device.into(),
-        });
-        host.bot_services().pool_switch.set(true).unwrap();
-        host.bot_services().pool_role.set(None).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
-        let main = host
-            .bots_snapshot()
-            .into_iter()
-            .find(|b| b.role == BotRole::Main)
-            .unwrap();
-        talk(
-            &host,
-            &main,
-            if device == A {
-                "Old plan"
-            } else {
-                "Current plan"
-            },
-        )
-        .await;
-        let planner = if device == B {
-            let member = registry::create_bot(
-                &host,
-                "Planner".into(),
-                "Plan".into(),
-                main.face.clone(),
-                main.default_model_selection.clone(),
-                BotRole::Member,
-            )
-            .unwrap();
-            talk(&host, &member, "Latest plan").await;
-            Some(member)
-        } else {
-            None
-        };
-
-        // As in server startup, install the plane after the host has started.
-        let config = ControlPlaneConfig {
-            mode: ControlPlaneMode::Auto,
-            ..ControlPlaneConfig::standalone(path.into(), id)
-        };
-        let cp =
-            ControlPlaneHandle::start_for_host(config, host.pen_links_slot(), host.memory()).await;
-        assert!(cp.is_active() && cp.is_auto());
-        assert!(host.set_control_plane(cp.clone()).is_ok());
-        wait("solo Home and Pool owner", || {
-            owner(&host).is_some_and(|o| o.node_id == device)
-        })
-        .await;
-        let solo = host
-            .host_status_for_feed(true)
-            .await
-            .unwrap()
-            .pool_owner
-            .unwrap();
-        assert_eq!(solo.roster.len(), 1 + usize::from(planner.is_some()));
-        Self {
-            host,
-            cp,
-            main,
-            planner,
-            solo,
-            dir,
-        }
-    }
-
-    async fn list_on(&self, remote: &Desktop) -> Vec<BotProfile> {
-        let machine = remote.host.this_machine().unwrap();
-        let (reply, responder) = self
-            .host
-            .remote_settings_rpc(
-                &machine,
-                ClientFrame::ListBots {
-                    req_id: "list".into(),
-                    client_request_id: "list".into(),
-                    machine: Some(machine.clone()),
-                },
-            )
-            .await
-            .expect("remote list_bots");
-        assert_eq!(responder.node_id, machine.node_id);
-        *serde_json::from_value::<goat2_contracts::CommandValue>(reply)
-            .unwrap()
-            .bots
-            .unwrap()
-    }
-}
-
-async fn assert_projection(local: &Desktop, remote: &Desktop, expected: &str) -> PoolOwner {
-    // Only an explicit transfer waits for the old lease and takeover interval.
-    let limit = Duration::from_secs(if expected == A { 300 } else { 60 });
-    wait_for(
-        &format!("both Pool owners ready on {expected}"),
-        limit,
-        || {
-            owner(&local.host)
-                .is_some_and(|o| o.node_id == expected && Some(o) == owner(&remote.host))
-        },
-    )
-    .await;
-    let here = local.host.host_status_for_feed(true).await.unwrap();
-    let there = remote.host.host_status_for_feed(true).await.unwrap();
-    let applied = here.pool_owner.unwrap();
-    assert_eq!(applied, there.pool_owner.unwrap());
-    assert_eq!(applied.phase, PoolOwnerPhase::Ready);
-    assert_eq!(applied.node_id, expected);
-    assert_eq!(applied.roster.len(), 2);
-    assert_eq!(
-        here.pool_main,
-        PoolMainBot::new(&applied.roster["desktop-b/goat"], expected)
-    );
-    assert!(there.pool_main.is_none());
-    let secondary = local.host.this_machine().unwrap();
-    for cp in [&local.cp, &remote.cp] {
-        let node = cp.node().unwrap();
-        assert_eq!(node.lineage().id, applied.cluster_id);
-        let view = node.metrics_view();
-        assert_eq!(view.voters, [expected]);
-        assert_eq!(view.learners, [secondary.node_id.as_str()]);
-        assert_eq!(
-            node.read(|s| s.home.clone()).await.as_deref(),
-            Some(expected)
-        );
-    }
-    applied
-}
+#[path = "../support/desktop_pair.rs"]
+mod desktop_pair;
+use desktop_pair::*;
 
 use goat2_contracts::{
     BoardAttachmentId, BoardEpoch, BoardEventKind, BoardId, BoardMembersInput, BoardPostInput,
     BoardReadInput, BoardTrustPartition, BoardWaitInput, BoardWaitResult, ThreadId,
-    attachment_upload::AttachmentUploadRequest,
 };
 use goat2_host_ports::board::{
     BoardCaller, BoardEffectiveWakePolicy, BoardService as _, BoardStore as _,

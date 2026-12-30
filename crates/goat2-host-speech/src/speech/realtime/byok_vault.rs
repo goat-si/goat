@@ -1,9 +1,5 @@
-//! Encrypted host vault storage and masked status for Live Voice BYOK API keys.
-//!
-//! All 4 BYOK providers (`elevenlabs`, `openai`, `gemini`, `xai`) store their explicit
-//! API keys exclusively inside `ManagedSecretsVault` (`<data_dir>/secrets/`, `0600` `.bin`)
-//! with environment-variable fallback. Plaintext keys are NEVER persisted in `settings.json`,
-//! NEVER logged, and NEVER echoed back to any client.
+//! Store keys only in ManagedSecretsVault, with host environment fallback. Never put plaintext
+//! in settings, logs or client responses.
 
 use std::path::Path;
 
@@ -31,7 +27,6 @@ pub const SECRET_OPENAI_API_KEY: &str = "OPENAI_API_KEY";
 pub const SECRET_GEMINI_API_KEY: &str = "GEMINI_API_KEY";
 pub const SECRET_XAI_API_KEY: &str = "XAI_API_KEY";
 
-pub const DEFAULT_ELEVENLABS_VOICE_ID: &str = "JBFqnCBsd6RMkjVDRZzb";
 pub const DEFAULT_OPENAI_VOICE_ID: &str = "marin";
 pub const DEFAULT_GEMINI_VOICE_ID: &str = "Kore";
 pub const DEFAULT_XAI_VOICE_ID: &str = "eve";
@@ -77,7 +72,7 @@ pub fn provider_label(provider: LiveVoiceByokProvider) -> &'static str {
 
 pub fn default_voice(provider: LiveVoiceByokProvider) -> &'static str {
     match provider {
-        LiveVoiceByokProvider::Elevenlabs => DEFAULT_ELEVENLABS_VOICE_ID,
+        LiveVoiceByokProvider::Elevenlabs => "",
         LiveVoiceByokProvider::Openai => DEFAULT_OPENAI_VOICE_ID,
         LiveVoiceByokProvider::Gemini => DEFAULT_GEMINI_VOICE_ID,
         LiveVoiceByokProvider::Xai => DEFAULT_XAI_VOICE_ID,
@@ -86,16 +81,7 @@ pub fn default_voice(provider: LiveVoiceByokProvider) -> &'static str {
 
 pub fn curated_voices(provider: LiveVoiceByokProvider) -> Vec<LiveVoiceVoiceOption> {
     match provider {
-        LiveVoiceByokProvider::Elevenlabs => vec![
-            voice("JBFqnCBsd6RMkjVDRZzb", "George", Some("premade")),
-            voice("21m00Tcm4TlvDq8ikWAM", "Rachel", Some("premade")),
-            voice("EXAVITQu4vr4xnSDxMaL", "Sarah", Some("premade")),
-            voice("TX3LPaxmHKxFdv7VOQHJ", "Liam", Some("premade")),
-            voice("pNInz6obpgDQGcFmaJgB", "Adam", Some("premade")),
-            voice("Xb7hH8MSUJpSbSDYk0k2", "Alice", Some("premade")),
-            voice("cgSgspJ2msm6clMCkdW9", "Jessica", Some("premade")),
-            voice("cjVigY5qzO86Huf0OWal", "Eric", Some("premade")),
-        ],
+        LiveVoiceByokProvider::Elevenlabs => Vec::new(),
         LiveVoiceByokProvider::Openai => DEFAULT_REALTIME_VOICES
             .iter()
             .map(|id| {
@@ -302,6 +288,7 @@ mod tests {
         assert!(status.has_stored_key);
         assert_eq!(status.key_source, LiveVoiceKeySource::Vault);
         assert!(status.ready);
+        assert!(status.default_voice.is_empty() && status.voices.is_empty());
 
         // Snapshot JSON must never contain the raw API key.
         let snapshot = build_config_snapshot(tmp.path(), &LiveVoiceSettings::default());

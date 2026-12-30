@@ -1,4 +1,3 @@
-// The sidebar's code for cloud sessions, in one chunk (cloudSidebarCode.ts loads it).
 import { webT } from "../i18n/index.ts";
 import "../i18n/groups/cloudAgents.ts";
 import type { Goat2SidebarProvider } from "../sidebar/ThreadSidebarVirtualList.tsx";
@@ -16,7 +15,6 @@ export { readCloudSessions, subscribeCloudSessions } from "./cloudSessions.ts";
 export const cloudWord = () => webT("cloudAgents.sidebar.title");
 export const cardText = { untitled: (provider: string) => webT("cloudAgents.session.untitled", { provider }) };
 
-/** The rows' icons and names. */
 const cloudProviderEntries: ReadonlyArray<Goat2SidebarProvider> = ["claudeCloud", "codexCloud", "devinCloud", "grokCloud", "antigravityCloud"].map((id) => {
   const { driver, label } = cloudProviderMeta(id);
   return { instanceId: cloudInstanceId(id), driver, displayName: label, enabled: true, plainMark: true };

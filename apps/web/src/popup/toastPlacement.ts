@@ -1,7 +1,6 @@
 import type { ToastPlacement } from "~/components/ui/toast.logic";
 import { observeResize } from "~/lib/observeResize";
 
-/** One gap around a toast: from the top bar, the column edge, the details card and the composer. */
 const GAP = 12;
 const MAX_WIDTH = 360;
 /** Narrower than this a toast with buttons wraps badly. */
@@ -22,7 +21,6 @@ export interface ToastBox {
 
 export interface ToastSurroundings {
   readonly viewport: { readonly width: number; readonly height: number };
-  /** The main column under the top bar. */
   readonly column: ToastBox;
   /** Tabs and toolbars right under the top bar. */
   readonly strips: readonly ToastBox[];
@@ -33,12 +31,8 @@ export interface ToastSurroundings {
 const crosses = (box: ToastBox, left: number, width: number) =>
   box.right > left && box.left < left + width;
 
-/**
- * Toasts stand in the top left corner of the main column. The details card keeps the right side of that column, the
- * composer its lower part, and the width always leaves the card's lane free, so nothing moves when the card opens.
- * Only a column too narrow for both (the right panel open in a small window) sends toasts below an open card, or over
- * the right panel when the card reaches the composer.
- */
+/** Reserve space for the details card so toasts stay put when it opens.
+ * In narrow columns, move them below the card or over the right panel if the card reaches the composer. */
 export function resolveToastPlacement(around: ToastSurroundings): ToastPlacement {
   const { viewport, column, strips, cards, composers } = around;
   const blockers = [...cards, ...composers];

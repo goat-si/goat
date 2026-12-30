@@ -39,17 +39,13 @@ import {
   setComposerDraftChips,
   setComposerDraftText,
 } from "./composerDraftStore.ts";
-import { parseMarkdownToTiptapContent, serializeComposerDoc } from "./composerMarkdown.ts";
+import { parseMarkdownToTiptapContent, serializeComposerDoc, type ParseMarkdownOptions } from "./composerMarkdown.ts";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { useThreadComposerState, type ThreadComposerState } from "./useThreadComposerState.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function createChipEditor(
-  markdown: string,
-  options?: { readonly richText?: boolean; readonly tabRecords?: ReadonlyArray<ComposerContextRecord> },
-): Editor {
-  const richText = options?.richText ?? true;
+function createChipEditor(markdown: string, saved?: Omit<ParseMarkdownOptions, "parseChips">): Editor {
   return new Editor({
     extensions: [
       StarterKit.configure({
@@ -61,29 +57,52 @@ function createChipEditor(
       }),
       ...COMPOSER_CHIP_EXTENSIONS,
     ],
-    content: parseMarkdownToTiptapContent(markdown, richText, {
-      parseChips: true,
-      ...(options?.tabRecords ? { tabRecords: options.tabRecords } : {}),
-    }),
+    content: parseMarkdownToTiptapContent(markdown, true, { parseChips: true, ...saved }),
   });
 }
 
+function tabRecord(tabId: string, title: string, url: string, mentionId = "tab_1"): ComposerContextRecord {
+  return { kind: "tab", mentionId, tabId, title, url };
+}
+
+function savedChips() {
+  return {
+    pr: createTabChipAttrs("pr-12", "#12 Fix", "https://github.com/acme/repo/pull/12", { isPullRequest: true }),
+    skill: createSkillChipAttrs("cxc-loop"),
+    tab: tabRecord("tab-1", "Docs", "https://example.com"),
+  };
+}
+
 describe("composerContextRecords (S4-03)", () => {
+  function mountIdentityEditor() {
+    function Harness({ threadId }: { threadId: string }) {
+      const editorRef = useRef<ComposerEditorHandle | null>(null);
+      const state = useThreadComposerState({ threadId, editorRef });
+      return createElement(ComposerPromptEditor, {
+        ref: editorRef,
+        value: state.draft,
+        draftIdentity: threadId,
+        draftChips: state.draftChips,
+        onDraftChipsChange: state.setDraftChips,
+        placeholder: "Message",
+        onChange: state.setDraft,
+        onSubmit: () => {},
+      });
+    }
+    root = createRoot(hostEl);
+    return (threadId: string) => act(async () => root?.render(createElement(Harness, { threadId })));
+  }
+
   it("retains side-chat chip metadata across unmount and keeps sessions separate", async () => {
     const skill = createSkillChipAttrs("cxc-loop");
     setComposerDraft("side-a", { text: "$cxc-loop" });
     setComposerDraft("side-b", { text: "$cxc-loop" });
-    function Harness({ threadId }: { threadId: string }) {
-      const editorRef = useRef<ComposerEditorHandle | null>(null);
-      const state = useThreadComposerState({ threadId, editorRef });
-      return createElement(ComposerPromptEditor, { ref: editorRef, value: state.draft, draftIdentity: threadId, draftChips: state.draftChips, onDraftChipsChange: state.setDraftChips, placeholder: "Message", onChange: state.setDraft, onSubmit: () => {} });
-    }
-    root = createRoot(hostEl);
-    await act(async () => root?.render(createElement(Harness, { threadId: "side-a" })));
+    const render = mountIdentityEditor();
+    await render("side-a");
     await act(async () => setComposerDraftChips("side-a", { pullRequestChips: [], skillChips: [skill] }));
-    await act(async () => root?.render(createElement(Harness, { threadId: "side-b" })));
+    await render("side-b");
     expect(hostEl.querySelectorAll('[data-composer-skill-chip="true"]')).toHaveLength(0);
-    await act(async () => root?.render(createElement(Harness, { threadId: "side-a" })));
+    await render("side-a");
     expect(hostEl.querySelectorAll('[data-composer-skill-chip="true"]')).toHaveLength(1);
   });
   it("does not leak chip identity between drafts with the same text", async () => {
@@ -91,23 +110,16 @@ describe("composerContextRecords (S4-03)", () => {
     setComposerDraft("identity-a", { text: "$cxc-loop" });
     setComposerDraftChips("identity-a", { pullRequestChips: [], skillChips: [skill] });
     setComposerDraft("identity-b", { text: "$cxc-loop" });
-    function Harness({ threadId }: { threadId: string }) {
-      const editorRef = useRef<ComposerEditorHandle | null>(null);
-      const state = useThreadComposerState({ threadId, editorRef });
-      return createElement(ComposerPromptEditor, { ref: editorRef, value: state.draft, draftIdentity: threadId, draftChips: state.draftChips, onDraftChipsChange: state.setDraftChips, placeholder: "Message", onChange: state.setDraft, onSubmit: () => {} });
-    }
-    root = createRoot(hostEl);
-    await act(async () => root?.render(createElement(Harness, { threadId: "identity-a" })));
+    const render = mountIdentityEditor();
+    await render("identity-a");
     expect(hostEl.querySelectorAll('[data-composer-skill-chip="true"]')).toHaveLength(1);
-    await act(async () => root?.render(createElement(Harness, { threadId: "identity-b" })));
+    await render("identity-b");
     expect(hostEl.querySelectorAll('[data-composer-skill-chip="true"]')).toHaveLength(0);
-    await act(async () => root?.render(createElement(Harness, { threadId: "identity-a" })));
+    await render("identity-a");
     expect(hostEl.querySelectorAll('[data-composer-skill-chip="true"]')).toHaveLength(1);
   });
   it("restores preserved chips across thread switches and editor setValue", async () => {
-    const pr = createTabChipAttrs("pr-12", "#12 Fix", "https://github.com/acme/repo/pull/12", { isPullRequest: true });
-    const skill = createSkillChipAttrs("cxc-loop");
-    const tab: ComposerContextRecord = { kind: "tab", mentionId: "tab_1", tabId: "tab-1", title: "Docs", url: "https://example.com" };
+    const { pr, skill, tab } = savedChips();
     const markdown = `${pr.source} ${skill.source} [Docs](https://example.com) [Google](https://google.com) $unknown`;
     setComposerDraft("chips-a", { text: markdown, contextRecords: [tab] });
     setComposerDraftChips("chips-a", { pullRequestChips: [pr], skillChips: [skill] });
@@ -134,15 +146,13 @@ describe("composerContextRecords (S4-03)", () => {
     expect(handle!.getContextRecords()).toEqual([tab]);
   });
   it("rehydrates only explicitly preserved PR and skill chips beside a saved tab", () => {
-    const pr = createTabChipAttrs("pr-12", "#12 Fix", "https://github.com/acme/repo/pull/12", { isPullRequest: true });
-    const skill = createSkillChipAttrs("cxc-loop");
+    const { pr, skill, tab } = savedChips();
     const markdown = `${pr.source} [Docs](https://example.com) ${skill.source} [Google](https://google.com) $unknown`;
-    const content = parseMarkdownToTiptapContent(markdown, true, {
-      parseChips: true,
-      tabRecords: [{ kind: "tab", mentionId: "tab_1", tabId: "tab-1", title: "Docs", url: "https://example.com" }],
-      pullRequestChips: [pr], skillChips: [skill],
-    } as Parameters<typeof parseMarkdownToTiptapContent>[2]);
-    const editor = new Editor({ extensions: [StarterKit.configure({ link: false, underline: false, dropcursor: false, gapcursor: false, trailingNode: false }), ...COMPOSER_CHIP_EXTENSIONS], content });
+    const editor = createChipEditor(markdown, {
+      tabRecords: [tab],
+      pullRequestChips: [pr],
+      skillChips: [skill],
+    });
     const types: string[] = [];
     editor.state.doc.descendants((node) => { types.push(node.type.name); });
     expect(types.filter((type) => type === "composer-tab")).toHaveLength(2);
@@ -311,13 +321,7 @@ describe("composerContextRecords (S4-03)", () => {
   });
 
   it("extracts from Markdown outside fenced/inline code blocks and merges without conflicting mentionIds", () => {
-    const sidecarTab: ComposerContextRecord = {
-      kind: "tab",
-      mentionId: "tab_7",
-      tabId: "tab-live-7",
-      title: "Billing Dashboard",
-      url: "https://app.example.com/billing",
-    };
+    const sidecarTab = tabRecord("tab-live-7", "Billing Dashboard", "https://app.example.com/billing", "tab_7");
     const markdown = [
       "Check [Billing Dashboard](https://app.example.com/billing)",
       "and [Unrelated](https://example.com/other)",
@@ -361,15 +365,7 @@ describe("composerContextRecords (S4-03)", () => {
   });
 
   it("rehydrates saved @tab chips in parseMarkdownToTiptapContent and prunes stale removed tabs", () => {
-    const savedTabs: ComposerContextRecord[] = [
-      {
-        kind: "tab",
-        mentionId: "tab_1",
-        tabId: "tab-900",
-        title: "API Spec",
-        url: "https://docs.example.com/api",
-      },
-    ];
+    const savedTabs = [tabRecord("tab-900", "API Spec", "https://docs.example.com/api")];
 
     // With tabRecords, [API Spec](https://docs.example.com/api) rehydrates as a composer-tab node with tabId.
     const editor = createChipEditor("Review [API Spec](https://docs.example.com/api) and [Plain](https://plain.example.com)", {
@@ -409,13 +405,7 @@ describe("composerContextRecords (S4-03)", () => {
     expect(getComposerDraft("t-legacy").contextRecords).toBeUndefined();
 
     const keyA = composerDraftKeyForThread("t-thread-a");
-    const savedTab: ComposerContextRecord = {
-      kind: "tab",
-      mentionId: "tab_1",
-      tabId: "tab-55",
-      title: "Metrics",
-      url: "https://metrics.example.com/live",
-    };
+    const savedTab = tabRecord("tab-55", "Metrics", "https://metrics.example.com/live");
     setComposerDraft(keyA, {
       text: "Check [Metrics](https://metrics.example.com/live) ",
       contextRecords: [savedTab],
@@ -493,13 +483,7 @@ describe("composerContextRecords (S4-03)", () => {
     let seq = 0;
     const outbox = new Outbox(memoryStorage(), () => `id-${++seq}`);
     const records: ComposerContextRecord[] = [
-      {
-        kind: "tab",
-        mentionId: "tab_1",
-        tabId: "tab-77",
-        title: "Docs",
-        url: "https://docs.example.com",
-      },
+      tabRecord("tab-77", "Docs", "https://docs.example.com"),
       {
         kind: "app",
         mentionId: "app_1",
@@ -653,15 +637,16 @@ describe("composerContextRecords (S4-03)", () => {
       extensions: [StarterKit, ...COMPOSER_CHIP_EXTENSIONS],
       content: html,
     });
-    expect(extractContextRecordsFromTipTapDoc(pasted.state.doc)).toEqual([
-      {
+    function copiedThread(name: string): ComposerContextRecord {
+      return {
         kind: "thread",
         mentionId: "thread_1",
         threadId: "thr-copy",
         title: "Probe Air Copy",
-        machine: { nodeId: "dev-air-copy", name: "macbookair" },
-      },
-    ]);
+        machine: { nodeId: "dev-air-copy", name },
+      };
+    }
+    expect(extractContextRecordsFromTipTapDoc(pasted.state.doc)).toEqual([copiedThread("macbookair")]);
     pasted.destroy();
 
     const host = document.createElement("div");
@@ -669,59 +654,20 @@ describe("composerContextRecords (S4-03)", () => {
     const root = createRoot(host);
     let handle: ComposerEditorHandle | null = null;
     const markdown = "[Thread: Probe Air Copy](thread:dev-air-copy:thr-copy)";
-    act(() => {
-      root.render(
-        createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            handle = inst;
-          },
-          value: markdown,
-          placeholder: "Message",
-          onChange: () => {},
-          onSubmit: () => {},
-        }),
-      );
-    });
-    expect(handle!.getContextRecords()).toEqual([
-      {
-        kind: "thread",
-        mentionId: "thread_1",
-        threadId: "thr-copy",
-        title: "Probe Air Copy",
-        machine: { nodeId: "dev-air-copy", name: "dev-air-copy" },
-      },
-    ]);
-    act(() => {
-      root.render(
-        createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            handle = inst;
-          },
-          value: markdown,
-          placeholder: "Message",
-          contextRecords: [
-            {
-              kind: "thread",
-              mentionId: "thread_1",
-              threadId: "thr-copy",
-              title: "Probe Air Copy",
-              machine: { nodeId: "dev-air-copy", name: "macbookair" },
-            },
-          ],
-          onChange: () => {},
-          onSubmit: () => {},
-        }),
-      );
-    });
-    expect(handle!.getContextRecords()).toEqual([
-      {
-        kind: "thread",
-        mentionId: "thread_1",
-        threadId: "thr-copy",
-        title: "Probe Air Copy",
-        machine: { nodeId: "dev-air-copy", name: "macbookair" },
-      },
-    ]);
+    function renderThread(contextRecords?: ComposerContextRecord[]) {
+      act(() => root.render(createElement(ComposerPromptEditor, {
+        ref: (inst) => { handle = inst; },
+        value: markdown,
+        placeholder: "Message",
+        ...(contextRecords ? { contextRecords } : {}),
+        onChange: () => {},
+        onSubmit: () => {},
+      })));
+    }
+    renderThread();
+    expect(handle!.getContextRecords()).toEqual([copiedThread("dev-air-copy")]);
+    renderThread([copiedThread("macbookair")]);
+    expect(handle!.getContextRecords()).toEqual([copiedThread("macbookair")]);
 
     // Stale saved thread record (no chip in text) must NOT trigger setContent re-parse or trigger resets while typing.
     let resetCount = 0;

@@ -167,8 +167,7 @@ impl ObserveDriver for ObserveVia<'_> {
     async fn reports_ax_revision(&self) -> bool {
         self.driver.reports_ax_revision().await
     }
-    /// #5973. On Windows a driver window_id is the window's handle: once it names no window,
-    /// the window is closed whatever the driver's refusal says.
+    /// An invalid Windows handle proves closure regardless of driver refusal.
     fn window_gone(&self, window_id: u64) -> Option<bool> {
         #[cfg(windows)]
         {
@@ -268,12 +267,9 @@ impl crate::cua::desktop::launch::LaunchDriver for LaunchVia<'_> {
     }
 }
 
-/// The driver as `app.waitFor` reads it: acquires `engine.inner` only for each individual poll
-/// tick, releases `inner` across every sleep interval, and fails fast if the host
-/// pauses/stops/locks mid-wait or the transport is suspect. After a driver restart
-/// (`connection_generation` changed) it rebinds like v1 `boundRequest`
-/// (`DesktopTargetHost.ts:307-365`): a wait needs nothing of the old driver, so it goes on once the
-/// new driver still lists the bound window, and fails when the window is gone.
+/// Hold `inner` only during each poll. Abort on pause, stop, lock or suspect transport. After
+/// restart continue only if the new driver lists the bound window (v1
+/// DesktopTargetHost.ts:307-365).
 pub(super) struct UnlockedWaitVia<'a> {
     pub(super) engine: &'a CuaAppEngine,
     pub(super) thread: &'a ThreadId,

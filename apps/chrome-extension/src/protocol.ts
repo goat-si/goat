@@ -14,7 +14,7 @@ export const CHUNK_STREAM_TTL_MS = 30_000;
 export const CHALLENGE_TTL_MS = 10_000;
 export const MAX_CLOCK_SKEW_MS = 30_000;
 
-export const HEARTBEAT_INTERVAL_MS = 30_000;
+export const HEARTBEAT_INTERVAL_MS = 20_000;
 export const HEARTBEAT_TIMEOUT_MS = 90_000;
 export const SLEEP_WAKE_JUMP_THRESHOLD_MS = 60_000;
 export const SLEEP_WAKE_GRACE_MS = 15_000;
@@ -177,6 +177,15 @@ export interface LifecycleResFrame {
   readonly error?: BridgeErrorPayload;
 }
 
+/** What a script call does, as the host declares it (crates/goat2-host-screen/src/direct_cdp/script_effect.rs). */
+export type CommandEffect = "act" | "read" | "observe" | "hit_test";
+
+/** Only the host's own scripts are ever declared; anything unknown is an act. */
+export function parseCommandEffect(method: string, effect: unknown): CommandEffect {
+  const declared = method === "Runtime.callFunctionOn" && (effect === "read" || effect === "observe" || effect === "hit_test");
+  return declared ? effect : "act";
+}
+
 export interface CdpCallFrame {
   readonly v: number;
   readonly t: "cdp.call" | "cdp.send";
@@ -187,6 +196,7 @@ export interface CdpCallFrame {
   readonly sessionId?: string;
   readonly method: string;
   readonly params?: Record<string, unknown>;
+  readonly effect: CommandEffect;
 }
 
 export interface CdpResFrame {

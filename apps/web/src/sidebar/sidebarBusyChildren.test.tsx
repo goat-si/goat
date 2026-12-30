@@ -4,16 +4,11 @@
 // thread at runtime idle (client-runtime models.ts:253 @ origin/dev aff016ec4), lists it as "waiting"
 // (threadListPriority.ts:56, server threadListView.ts:233) and its sidebar row shows "Waiting" with a CircleDot icon
 // (SidebarThreadRow.tsx:610-611,1319), not the spinner a running turn shows.
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { act } from "react";
+import { indexedCards, installSidebarDom, offlineSidebarClient, sidebarListProps, sidebarRoot, sidebarTree } from "./__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { OfflineTransport } from "../host/transport.ts";
 import { knowLocalNode } from "../test/localFleet.ts";
-import { V1I18n } from "../i18n.tsx";
 import { clearThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
@@ -26,34 +21,13 @@ vi.mock("../contextMenuFallback.ts", () => ({ showContextMenuFallback: menu }));
 
 const REMOTE = { nodeId: "peer-b", name: "Mac Studio" } as const;
 
-function makeCard(id: string, title: string, index: number, overrides: Partial<Goat2SidebarCard> & Record<string, unknown> = {}): Goat2SidebarCard {
-  const updatedAt = new Date(Date.UTC(2026, 11, 4, 8, 0, 0) - index * 1000).toISOString();
-  return {
-    id,
-    kind: "user",
-    botId: null,
-    title,
-    projectId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6" },
-      runtimeMode: "full-access",
-      cwd: "/Users/dev/goat2",
-    },
-    engineRef: null,
-    status: "idle",
-    needsYou: null,
+const indexed = indexedCards(Date.UTC(2026, 11, 4, 8));
+function makeCard(id: string, title: string, index: number, overrides: Partial<Goat2SidebarCard> & Record<string, unknown> = {}) {
+  return indexed(id, title, index, {
     latestAnswerExcerpt: "Started four risk sweeps.",
     children: { running: 0, total: 0 } as { running: number },
-    followUpMode: "followup",
-    archivedAt: null,
-    updatedAt,
-    epoch: "e1",
-    appliedSeq: 1,
-    cardSeq: 1,
     ...overrides,
-  } as Goat2SidebarCard;
+  });
 }
 
 function subagent(id: string, parent: Goat2SidebarCard, index: number, overrides: Record<string, unknown> = {}): Goat2SidebarCard {
@@ -74,80 +48,15 @@ function keyed(...cards: Goat2SidebarCard[]): Record<string, Goat2SidebarCard> {
 
 let cleanup: (() => void) | null = null;
 
-function installJsdomMocks() {
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: () => ({
-      matches: false,
-      media: "",
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }),
-  });
-  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
-  Element.prototype.getAnimations = () => [];
-  Element.prototype.scrollIntoView = () => {};
-}
-
 function renderSidebar(cards: Record<string, Goat2SidebarCard>, overrides: Partial<ThreadSidebarListProps> = {}) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  const noop = () => {};
-  const hostClient = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  const { container, render, unmount } = sidebarRoot();
+  const hostClient = offlineSidebarClient();
   // "node-a" (Laptop) is this machine: the remote children below name it as their launcher's machine.
   knowLocalNode(hostClient, "node-a");
-  const props: ThreadSidebarListProps = {
-    cards,
-    activeThreadId: null,
-    foldOpen: true,
-    onFoldOpenChange: noop,
-    snoozedOpen: false,
-    onSnoozedOpenChange: noop,
-    onOpenThread: noop,
-    onPin: noop,
-    onUnpin: noop,
-    onReorderPinned: async () => true,
-    onRename: noop,
-    onSettle: noop,
-    onUnsettle: noop,
-    onSnooze: noop,
-    onUnsnooze: noop,
-    onSetAutoSettle: noop,
-    onArchive: noop,
-    onRegenerateTitle: noop,
-    onDelete: noop,
-    onError: noop,
-    onMarkThreadsRead: async () => new Set<string>(),
-    providers: null,
-    ...overrides,
-  };
-  act(() => {
-    root.render(
-      createElement(
-        V1I18n,
-        null,
-        createElement(
-          HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
-          { value: { client: hostClient, now: () => new Date(), desktop: false, build: null } },
-          createElement(ThreadSidebarList, props),
-        ),
-      ),
-    );
-  });
+  const props = sidebarListProps({ cards, ...overrides });
+  render(sidebarTree(hostClient, <ThreadSidebarList {...props} />, () => new Date()));
   cleanup = () => {
-    act(() => root.unmount());
-    hostClient.close();
-    container.remove();
+    unmount(() => hostClient.close());
     cleanup = null;
   };
   return { container, hostClient };
@@ -165,7 +74,7 @@ function rowStatus(view: ReturnType<typeof renderSidebar>, id: string) {
 beforeEach(() => {
   localStorage.clear();
   setSidebarRowLayout("auto");
-  installJsdomMocks();
+  installSidebarDom("replace");
   clearThreadSidebarSearch();
 });
 

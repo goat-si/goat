@@ -1,41 +1,25 @@
-//! Leaving an app with one `phone.press('home')` when the app cannot say what is in front
-//! (#6367), and the refusal other input gets in that state.
-//!
-//! When the foreground app's main thread is saturated, the sidecar's accessibility reads
-//! (`probe_foreground`, `observe { background: true }`) time out or answer with no app. Input
-//! must still refuse then, but a single Home press is the way out of a hung app, so it may go
-//! ahead when every remaining guard still holds:
-//!
-//! - neither the last observation nor the failed read itself showed a locked device or an app the
-//!   sensitive-app policy denies;
-//! - whatever the failed read still reported ([super::live_evidence]) holds no security finding, and
-//!   its curtain, if up, is up only because the tree could not be read;
-//! - the daemon's own `lock_state` (it does not read the app's accessibility tree) says unlocked
-//!   within [`HOME_ESCAPE_LOCK_TIMEOUT`], over the same daemon the dispatch is bound to;
-//! - the host curtain is still down after that answer.
-//!
-//! A locked or unknown lock state, a denied app, a batch, or any other button stays refused.
+//! Only a single `phone.press('home')` may escape an unreadable foreground app (#6367). Neither
+//! cached nor live evidence may show a lock or denied app. [super::live_evidence] must find no
+//! security issue and may accept a device curtain only for an unreadable tree. The dispatch daemon
+//! must independently confirm unlocked via `lock_state` within [`HOME_ESCAPE_LOCK_TIMEOUT`], then
+//! the host privacy curtain must still be inactive. Refuse batches and all other input.
 
 use std::time::{Duration, Instant};
 
 use super::live_evidence::LiveEvidence;
 use super::*;
 
-/// Bound of the daemon `lock_state` query on the home-escape path.
 pub(crate) const HOME_ESCAPE_LOCK_TIMEOUT: Duration = Duration::from_secs(3);
 /// A foreground read that failed or named no app after at least this long reads as a slow app.
 pub(crate) const SLOW_FOREGROUND_READ: Duration = Duration::from_secs(3);
 
-/// Why the live foreground app could not be read before a mutating action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ForegroundUnread {
     /// The read timed out, accessibility was busy, or it took [`SLOW_FOREGROUND_READ`] or more.
     Slow,
-    /// Any other failure.
     Unknown,
 }
 
-/// A foreground read that failed: why, when it started, and what it still reported.
 #[derive(Debug, Clone)]
 pub(crate) struct FailedRead {
     evidence: LiveEvidence,
@@ -44,7 +28,6 @@ pub(crate) struct FailedRead {
 }
 
 impl FailedRead {
-    /// A read that failed without an answer to screen.
     pub(super) fn unanswered(unread: ForegroundUnread, started: Instant) -> Self {
         Self {
             evidence: LiveEvidence::default(),
@@ -53,7 +36,6 @@ impl FailedRead {
         }
     }
 
-    /// A read whose answer, a probe result or an observation detail, did not identify the app.
     pub(super) fn answered(detail: &Value, unread: ForegroundUnread, started: Instant) -> Self {
         Self {
             evidence: LiveEvidence::from_payload(detail),
@@ -64,7 +46,6 @@ impl FailedRead {
 }
 
 impl ForegroundUnread {
-    /// Classifies a failed foreground read from its error code or error and its duration.
     pub(crate) fn classify(
         code: Option<&str>,
         err: Option<&PhoneError>,
@@ -106,9 +87,7 @@ impl ForegroundUnread {
     }
 }
 
-/// The codes of a non-confirmed background observation that only say the app could not be read
-/// (never a lock, secure screen, curtain or policy answer), so a Home press may still try the
-/// escape. A receipt without a code proves nothing and is not one of them.
+/// Only explicit read failures can permit Home. Missing codes and security refusals cannot.
 pub(crate) fn is_unreadable_foreground_code(code: Option<&str>) -> bool {
     code.is_some_and(|code| {
         matches!(
@@ -135,10 +114,8 @@ pub(crate) fn is_accessibility_busy(code: &str) -> bool {
     )
 }
 
-/// A failed foreground read the Home escape may follow: accessibility contention, the request
-/// timing out, or a daemon error whose code (the part before `:` of `"<code>: <message>"`) only
-/// says the app could not be read. The free-form message is never searched. Every typed refusal
-/// (policy, control lock, curtain, secure screen, stale snapshot, missing device) keeps its answer.
+/// Accept AX contention, timeouts or read-only failures identified by daemon code before `:`. Never
+/// search free text or override typed refusals.
 pub(crate) fn escape_eligible_error(err: &PhoneError) -> bool {
     match err {
         PhoneError::Busy { code, .. } => is_accessibility_busy(code),
@@ -179,8 +156,7 @@ fn refusal(method: &str, code: &str, reason: &str, elapsed: Duration) -> Command
     }
 }
 
-/// The refusal for input when the foreground app could not be read: `app_unresponsive` when the
-/// read was slow (the app is likely hung), else `foreground_app_unknown`.
+/// Slow reads yield `app_unresponsive`, others `foreground_app_unknown`.
 pub(crate) fn foreground_unread_refusal(
     method: &str,
     unread: ForegroundUnread,
@@ -203,7 +179,6 @@ pub(crate) fn foreground_unread_refusal(
 }
 
 impl Goat2PhoneAdapter {
-    /// The policy's refusal of input to `bundle`, if any.
     async fn denied_bundle(
         &self,
         device_id: &str,
@@ -225,9 +200,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Finds the first denied app among those a live read named and keeps it as the last known
-    /// foreground, so a later read that names no app still refuses the Home escape. The next
-    /// observation replaces it.
+    /// Keep the first denied app until the next observation so a hung read cannot bypass policy.
     pub(super) async fn remember_denied_bundle(
         &self,
         device_id: &str,
@@ -243,8 +216,7 @@ impl Goat2PhoneAdapter {
         None
     }
 
-    /// [Self::remember_denied_bundle] for the foreground app of a live answer, called before
-    /// anything else in that answer can refuse the input.
+    /// Remember a denied foreground before other checks can refuse input.
     pub(super) async fn remember_denied_foreground(
         &self,
         device_id: &str,
@@ -262,9 +234,7 @@ impl Goat2PhoneAdapter {
             .await;
     }
 
-    /// Decides a single Home press whose live foreground read failed (see the module docs).
-    /// `last_known_fg` is the foreground known before this read (the read may have cleared the
-    /// cache).
+    /// `last_known_fg` predates the failed read, which may have cleared the cache.
     pub(super) async fn home_escape_without_foreground(
         &self,
         device_id: &str,
@@ -296,8 +266,7 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .get(device_id)
             .cloned();
-        // A remembered lock is asked about before this read (see [super::lock_gate]), so here it is
-        // one that no answer ended.
+        // This lock survived the earlier check in [super::lock_gate].
         let still_locked = cached.as_ref().is_some_and(|obs| obs.locked == Some(true));
         if let Some((code, reason)) = denied {
             return Err(refused(&code, &reason));

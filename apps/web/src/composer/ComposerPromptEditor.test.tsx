@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { installComposerMedia } from "../test/virtualListLayout.ts";
 import { act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -57,22 +58,7 @@ function createClipboardEvent(opts: {
 
 beforeEach(() => {
   window.localStorage.clear();
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      configurable: true,
-      value: (query: string) => ({
-        matches: false,
-        media: query,
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
+  installComposerMedia();
   __resetComposerDraftStoreForTests();
   __resetPromptHistoryForTests();
   __resetPromptStashForTests();

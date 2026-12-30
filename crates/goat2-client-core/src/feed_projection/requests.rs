@@ -10,7 +10,7 @@
 //!   and tagged `handoff.target["kind"]`.
 //! - Handles `withdrawn`, `dropped`, `saved`, `resend`, and `decided.optionId`.
 
-use super::FeedProjectionError;
+use super::{FeedProjectionError, parse_json_object};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -621,12 +621,8 @@ pub fn project_request_resolved(
 /// - Hub-synthesized remote items (`pending == null && dock == null`, e.g. `:remote-` IDs)
 ///   are NEVER live-answerable via a synthetic `item.id` and instruct the UI to open the thread.
 pub fn project_inbox_item(item_json: &str) -> Result<ProjectedInboxItem, FeedProjectionError> {
-    let val: Value = serde_json::from_str(item_json)
-        .map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
-    Ok(project_inbox_object(obj))
+    let obj = parse_json_object(item_json)?;
+    Ok(project_inbox_object(&obj))
 }
 
 /// Fail-closed resolution of approval `exact` across inbox item sources (`pending.approval`,

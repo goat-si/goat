@@ -3,14 +3,10 @@
 use super::*;
 
 impl CheckpointService {
-    /// When a run that reached the engine ends: reserve its turn number in the thread's index
-    /// (a `pending` entry, written before this returns: the number and the run's identity survive
-    /// a restart, review r4), then seal the folder as that turn on its own task and return (the
-    /// actor, the run permit and a child's report never wait for git or a folder lock; review r1).
-    /// The seal (private index, tree, commit, create-only ref) is followed by the file lists.
+    /// Persist the pending turn before returning. Seal and list files off the actor so Git
+    /// and folder locks never delay permit release or a child's report.
     pub fn after_run(self: &Arc<Self>, thread: &ThreadId, cwd: &str, run_id: &RunId) {
-        // A host that is shutting down starts no seal: its reservation (if any) stays `pending`,
-        // which the next host reads like the end of a host that died mid-run.
+        // Shutdown leaves the reservation pending for restart recovery.
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) || self.fenced() {
             tracing::info!(target: "goat2_host_checkpoint::checkpoint", thread = %thread.as_str(), "run ended during shutdown; no checkpoint seal");
             return;
@@ -27,7 +23,6 @@ impl CheckpointService {
         {
             return;
         }
-        // A run without a reservation (none was written at its start) has no known start.
         let (turn, start) = self.update_index(thread, |index| {
             if let Some(entry) = index
                 .turns
@@ -46,9 +41,7 @@ impl CheckpointService {
         });
         let (sealed_tx, _) = tokio::sync::watch::channel(false);
         let cwd = PathBuf::from(cwd);
-        // The seal waits until both its pending entry and its shutdown-tracking entry are in place
-        // (review r6 + R2: if shutdown won the race, `registered_tx` is dropped and the seal exits
-        // without touching any lock, ref or file).
+        // Wait for shutdown tracking and the pending entry. A dropped sender cancels the seal.
         let (registered_tx, registered) = tokio::sync::oneshot::channel::<()>();
         let seal = {
             let this = self.clone();
@@ -90,8 +83,7 @@ impl CheckpointService {
         let (follow_thread, follow_run_id) = (thread.clone(), run_id.clone());
         let mut stop_rx = self.stopped.subscribe();
         let follow_up = tokio::spawn(async move {
-            // If shutdown aborts this follow-up task directly (after SEAL_STOP_WAIT), abort the
-            // inner seal too instead of detaching it.
+            // Aborting the follow-up must also abort its seal.
             let _abort_seal = AbortOnDrop(seal.abort_handle());
             let mut seal = seal;
             let sealed = tokio::select! {
@@ -104,7 +96,7 @@ impl CheckpointService {
                     return;
                 }
             };
-            // A cancelled seal is finished by before_run, which marks its reservation.
+            // The next start marks a cancelled seal's reservation.
             if matches!(&sealed, Err(e) if e.is_cancelled()) {
                 return;
             }
@@ -142,8 +134,6 @@ impl CheckpointService {
         if registered {
             let _ = registered_tx.send(());
         } else {
-            // Shutdown won the race between the entry check and registration: drop `registered_tx`
-            // so `seal` never starts, abort both handles, and clear our `pending` entry.
             drop(registered_tx);
             if let Some(task) = follow_up {
                 task.abort();
@@ -153,18 +143,15 @@ impl CheckpointService {
         }
     }
 
-    /// Whether the folder is a git work tree, remembered for after_run. Only git's own answer is
-    /// remembered: a git that failed to run says nothing about the folder (final review r5).
+    /// Cache only definitive worktree answers from Git.
     pub(super) async fn note_work_tree(&self, cwd: &Path) -> bool {
         self.work_tree_answer(cwd).await.unwrap_or(false)
     }
 
-    /// Git's answer to whether the folder is a work tree, remembered; 'None' when git did not
-    /// answer (nothing is remembered then).
+    /// Return `None` on probe failure without caching it.
     pub(super) async fn work_tree_answer(&self, cwd: &Path) -> Option<bool> {
         let mut repo = capture::work_tree_answer(cwd).await?;
         if repo {
-            // A folder that became a repository is checkpointed in it from now on.
             shadow::detach(cwd);
         } else {
             repo = shadow::ensure(&self.data_dir, cwd).await;
@@ -204,8 +191,7 @@ impl CheckpointService {
         });
     }
 
-    /// The seal: the folder as the reserved turn with a create-only ref; if another run's ref
-    /// holds that number (an index older than the refs), the next free number is reserved instead.
+    /// Publish create-only, reserving a new number if another run already owns the ref.
     pub(super) async fn seal_turn_end(
         &self,
         thread: &ThreadId,
@@ -214,14 +200,12 @@ impl CheckpointService {
         reserved: u32,
         start: Option<u32>,
     ) -> Option<Sealed> {
-        // Every side effect below (work tree capture, ref publish or delete, index writes) is
-        // fenced: a seal whose host shut down or lost its store stops here (R1 P1).
+        // Fence all side effects against shutdown or loss of the host store.
         if self.fenced() {
             return None;
         }
         match self.work_tree_answer(cwd).await {
             Some(true) => {}
-            // Git's own answer: the folder is no repository, so the run has no turn.
             Some(false) => {
                 self.update_index(thread, |index| {
                     index
@@ -230,7 +214,7 @@ impl CheckpointService {
                 });
                 return None;
             }
-            // Git did not answer: the run keeps its turn, which reads unavailable (review r6).
+            // A failed probe leaves the turn unavailable.
             None => {
                 tracing::warn!(
                     target: "goat2_host_checkpoint::checkpoint",
@@ -246,10 +230,8 @@ impl CheckpointService {
         if self.fenced() {
             return None;
         }
-        // Persist the refs into the file and take a number past every turn another run holds, before
-        // anything is captured: an index older than the refs (a host that died between a ref and its
-        // file write) never puts this run below or beside an older one (review r5).
-        let merged = self.index(thread, cwd).await;
+        // Reconcile refs before capture so a stale index cannot reuse an older turn number.
+        let (merged, reverts, _) = self.index_with_reverts(thread, cwd).await;
         let highest_other = merged
             .turns
             .iter()
@@ -271,8 +253,6 @@ impl CheckpointService {
                 .filter(|t| t.run_id.as_ref() != Some(run_id))
                 .cloned()
                 .collect();
-            // Entries written to the file since the merge (none while this seal holds the thread
-            // lock and the run order holds) are kept.
             for entry in &index.turns {
                 if entry.run_id.as_ref() != Some(run_id)
                     && !turns
@@ -291,7 +271,6 @@ impl CheckpointService {
             index.turns = turns;
         });
         let mut captured = None;
-        // The turn is compared with the folder it started from, wherever its number moves.
         let previous = start.map(|s| checkpoint_ref(thread.as_str(), s));
         for _ in 0..3 {
             if self.fenced() {
@@ -365,11 +344,15 @@ impl CheckpointService {
                 return None;
             }
             self.count_baseline_timeout(cwd, false);
-            self.last_restored
+            let had_restored = self
+                .last_restored
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(thread);
-            restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
+                .remove(thread)
+                .is_some();
+            if had_restored || reverts.restored {
+                restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
+            }
         }
         let commit = sealed.as_ref().map(|s| s.commit.clone());
         self.update_index(thread, |index| {
@@ -402,9 +385,7 @@ impl CheckpointService {
         let mut files_ws = None;
         let mut totals_all = None;
         let mut local_commits = None;
-        // A pull or rebase can change thousands of files the turn did not write. Both whitespace
-        // settings are kept, so the default list (whitespace ignored) needs no diff. A turn whose
-        // start is unknown keeps no list.
+        // Exclude imports and cache both whitespace modes only for known starts.
         if let Some(start) = sealed.start
             && let previous = checkpoint_ref(thread.as_str(), start)
             && let Ok(Some(from)) = capture::resolve_commit(cwd, &previous).await

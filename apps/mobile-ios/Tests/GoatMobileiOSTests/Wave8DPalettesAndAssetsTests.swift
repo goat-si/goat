@@ -56,7 +56,6 @@ final class Wave8DPalettesAndAssetsTests: XCTestCase {
             GoatThemePaletteID.allCases,
             [.stock, .goatChat, .grove, .ocean, .ember, .iris]
         )
-        XCTAssertEqual(GoatThemePaletteID.allCases.count, 6)
         XCTAssertEqual(GoatColorPalette.curatedPalettes, GoatThemePaletteID.allCases)
 
         XCTAssertEqual(GoatThemePaletteID.stock.rawValue, "goat-code")
@@ -132,7 +131,7 @@ final class Wave8DPalettesAndAssetsTests: XCTestCase {
                 let palette = theme.palette(for: scheme)
                 let quad = theme.quad(for: scheme)
 
-                let allSurfaces: [(String, GoatHexColor)] = [
+                let readingSurfaces: [(String, GoatHexColor)] = [
                     ("screen", palette.screen),
                     ("card", palette.card),
                     ("groupedCard", palette.groupedCard),
@@ -140,6 +139,8 @@ final class Wave8DPalettesAndAssetsTests: XCTestCase {
                     ("recessedTray", palette.recessedTray),
                     ("rowSelected", palette.rowSelected),
                     ("quad.canvas", quad.canvas),
+                ]
+                let allSurfaces = readingSurfaces + [
                     ("quad.surface", quad.surface),
                     ("quad.surfaceRaised", quad.surfaceRaised),
                     ("terminalCanvas", palette.terminalCanvas),
@@ -161,16 +162,6 @@ final class Wave8DPalettesAndAssetsTests: XCTestCase {
                 }
 
                 // Reading surfaces tested against all inks (>= 4.5:1 WCAG AA normal text)
-                let readingSurfaces: [(String, GoatHexColor)] = [
-                    ("screen", palette.screen),
-                    ("card", palette.card),
-                    ("groupedCard", palette.groupedCard),
-                    ("sheet", palette.sheet),
-                    ("recessedTray", palette.recessedTray),
-                    ("rowSelected", palette.rowSelected),
-                    ("quad.canvas", quad.canvas),
-                ]
-
                 let textInks: [(String, GoatHexColor)] = [
                     ("foreground", palette.foreground),
                     ("foregroundMuted", palette.foregroundMuted),

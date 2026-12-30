@@ -55,7 +55,6 @@ const presentationFamily = Atom.family((environmentId: EnvironmentId) =>
 // Only the threads the inbox can show: each card waiting on the person and its launcher chain (the "Asked by" names).
 // Shells of every card would decode thousands of changed cards in one commit after the window comes back from hidden
 // (mesh-30 return gate, PRD perf.md #14); v1 builds the inbox from waiting threads only (decisionInbox.ts:383-405).
-/** The cards whose shells the inbox needs: every card waiting on the person and its launcher chain. */
 export function inboxShellIds(cards: Readonly<Record<string, { readonly id: string; readonly machine?: { readonly nodeId: string } | null | undefined; readonly parent?: { readonly threadId: string } | null } & Parameters<typeof cardNeedsYouCount>[0]>>): Set<string> {
   const wanted = new Set<string>();
   for (const card of Object.values(cards)) {

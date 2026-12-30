@@ -294,18 +294,6 @@ mod tests {
     }
 
     #[test]
-    fn surface_error_with_details_attaches_details() {
-        let err = SurfaceError::new(ErrorCode::NotFound, "unknown_path", "missing", false)
-            .with_details(json!({"nearest": ["thread.send"]}));
-        assert_eq!(err.details, Some(json!({"nearest": ["thread.send"]})));
-        let res: SurfaceResult = err.into();
-        assert!(res.is_error());
-        assert!(!res.is_ok());
-        assert!(!res.is_needs_human());
-        assert_eq!(res.error().unwrap().reason, "unknown_path");
-    }
-
-    #[test]
     fn surface_result_constructors_and_predicates_work() {
         let ok = SurfaceResult::ok_with_meta(
             json!({

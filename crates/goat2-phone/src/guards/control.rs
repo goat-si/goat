@@ -2,11 +2,8 @@
 
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Control lock table (monotonic control_epoch fencing)
-// ---------------------------------------------------------------------------
+// A new control epoch fences writers from earlier leases.
 
-/// Control lock state for a single registered device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlLockState {
@@ -30,7 +27,6 @@ pub struct ControlLockLease {
     pub expires_at_ms: Option<u64>,
 }
 
-/// Structured fail-closed denial emitted by [`ControlLockTable`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum ControlLockDenied {

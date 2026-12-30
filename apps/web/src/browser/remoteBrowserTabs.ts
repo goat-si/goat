@@ -9,7 +9,7 @@ import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { create } from "zustand";
 
-import { extractRuntimeTabId } from "../host/agentCursor.ts";
+import { extractRuntimeTabId } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import type { HostState } from "../host/store.ts";
 import { type RightPanelSurface, selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";

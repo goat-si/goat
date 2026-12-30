@@ -1,18 +1,6 @@
-// P5-N: what a GOAT 2 thread card says to notifications (PRD part6/health.md 알림, docs/structure/71 §6). v1 decided from its
-// thread shell (apps/web/src/components/ThreadNotificationCoordinator.tsx:506-587 @ 916b5ccc1b2); GOAT 2 has the card
-// only, so the observation the lifted v1 gate reads (ThreadNotificationCoordinator.logic.ts) is built here:
-// - attention: an open ask (card.openAsks + openResends, cardNeedsYouCount) keyed by an ask generation that grows when the
-//   count grows, or when at an unchanged count the sole ask's opening time (needsYouAt) changes, or, with several open or
-//   a time unknown, the newest visible request (card.needsYou kind + summary) changes
-//   (one ask replaced by another, also across a reconnect), so each newly opened ask notifies once and an ask closing
-//   never does (v1 keys by request id, :548-554 and logic.ts:186-196; the card carries counts and its newest request, not
-//   ids). A failed run or a usage limit keys by its finish time (v1 runId:status).
-// - completion: idle with a newer latestRunCompletedAt (v1 settled: ready with a completed latest run, :555-568).
-// - snooze: the host's rule on card fields (crates/goat2-host/src/thread_actions/rules.rs is_snoozed, P5-T, ported from
-//   v1 threadSettled.ts:89-165), then v1's completion rule isSnoozedForNotification (logic.ts:31-40).
-// Who hears about a card: bots' threads (the bot's own thread and work under it) use bot alerts (v1 usesBotAlerts,
-// ThreadNotificationCoordinator.tsx:276-279, and GoatBotAttentionNotifier.tsx); side chats are quiet (v1 :526-533);
-// everything else uses thread notifications.
+// Thread cards lack the request ids used by v1 ThreadNotificationCoordinator.tsx:548-554 @916b5ccc1b2.
+// Advance a per-thread generation on new or replaced asks so closing or replaying an ask stays quiet.
+// Use the finish time to distinguish failures and usage limits.
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { isFailedStartHold } from "../host/cardSelectors.ts";
@@ -22,13 +10,10 @@ import { webT, type WebTranslationKey } from "../i18n/index.ts";
 
 export { cardSnoozed };
 
-/** What thread notifications cover (GOAT 2, PRD health.md 알림: results only when turned on). */
 export type ThreadAlerts = "needs_you" | "needs_you_and_results";
 /** v1 goatBotAlerts (packages/contracts/src/goatBotSessionRouting.ts:8-10); default needs_you (owner O-5). */
 export type BotAlerts = "needs_you" | "needs_you_and_results" | "off";
 
-/** The v1 sidebar statuses the v1 coordinator notifies for (logic.ts:177-183), read from a card ("request" is v1's
- * guest request: GOAT 2 has no guests before Part 8). */
 export type CardAttentionStatus = "approval" | "input" | "limited" | "failed";
 
 /** The v1 gate's observation (ThreadNotificationCoordinator.logic.ts:15-26). */
@@ -40,8 +25,6 @@ export interface CardObservation {
   readonly backgroundWake: boolean;
 }
 
-/** Per thread: open asks last seen, the sole open ask's opening time, the newest visible ask, and the ask generation
- * (grows by every newly opened ask). */
 export interface CardAskMemory {
   readonly asks: number;
   /** needsYouAt while exactly one ask is open (that ask's opening time), else null; null too when the card has none. */
@@ -53,8 +36,7 @@ export interface CardAskMemory {
 
 export function cardAttentionStatus(card: ThreadCard): CardAttentionStatus | null {
   const kind = card.needsYou?.kind;
-  // A usage limit is no ask (docs/structure/71 §1): the host leaves it out of openAsks, so it only stands alone when no ask or
-  // resend is open; with one open, the card's newest request may still be the limit (then the ask's kind is unknown).
+  // A usage limit can obscure the newest ask's kind but never counts as an ask or resend.
   const asks = cardNeedsYouCount(card);
   if (asks > 0) return kind === "approval" ? "approval" : "input";
   if (kind === "usage_limit") return "limited";
@@ -77,10 +59,8 @@ export function observeCard(
   const asks = status === "approval" || status === "input" ? cardNeedsYouCount(card) : 0;
   const needsYou = card.needsYou;
   const kind = needsYou?.kind;
-  // With one ask open, needsYouAt (the oldest open ask's time) is that ask's opening time, whatever the card shows as its
-  // newest request (a usage limit hides the ask's kind and summary): it alone decides whether that ask was replaced or
-  // is the same one seen again. Otherwise (several open, or a time unknown) the newest visible ask decides, when both
-  // sightings show one. A usage limit as the newest request is no ask.
+  // needsYouAt dates the oldest ask, so it identifies a replacement only for a single ask.
+  // Otherwise compare the newest ask if visible in both observations. A limit can hide it.
   const opened = asks === 1 ? (card.needsYouAt ?? null) : null;
   const visible = asks > 0 && needsYou && kind && kind !== "usage_limit" ? kind + ":" + needsYou.summary : null;
   const priorAsks = before?.asks ?? 0;
@@ -114,11 +94,7 @@ export function observeCard(
   };
 }
 
-/** A run that ended without completing or failing stays quiet (v1 skips interrupted and cancelled runs,
- * apps/server/src/orchestration-v2/ProjectionRunNotification.ts:109-119; the gate's quiet option, logic.ts:78-85). GOAT 2's
- * card says so in latestRunOutcome (lane C): interrupted, stopped_by_person, unknown (settled after a restart) and any
- * newer value are quiet; an absent outcome (a card cached before the field, or no run finished yet) is not known to be
- * quiet, so it notifies as before. */
+/** Unknown outcomes stay quiet. Older cached cards omit the field and retain the prior notification behavior. */
 export function cardRunQuiet(card: ThreadCard): boolean {
   const outcome = card.latestRunOutcome;
   return outcome != null && outcome !== "completed" && outcome !== "failed";
@@ -149,8 +125,7 @@ export function notificationRoute(
   botsByThread?: ReadonlyMap<string, BotProfile>,
 ): NotificationRoute | null {
   if (card.sideChatOf) return null;
-  // Walks up to the root (depth 1 today, Part 1 caps; a bound instead of a visited set keeps this allocation-free, since
-  // the reconnect re-check runs it for every card, PRD perf.md #14). A cycle stops at the bound.
+  // Bound cycles without allocating a visited set for every card on reconnect.
   let root = card;
   for (let hops = 0; hops < 64 && root.kind !== "bot" && root.parent; hops++) {
     const parent = cards[threadKey(root.parent.threadId, root.machine)];
@@ -176,14 +151,12 @@ export function threadNotificationTitle(kind: "input" | "completion", status: Ca
         : webT("appError.notifyInput");
 }
 
-/** Thread notifications by default cover only what needs the person; results with needs_you_and_results (PRD
- * health.md 알림 GOAT 2, docs/structure/71 O-5). v1 notified every kind (logic.ts:177-183). */
+/** Results require opt-in. By default only approvals and input requests notify. */
 export function allowsThreadAlert(alerts: ThreadAlerts, kind: "input" | "completion", status: CardAttentionStatus | null): boolean {
   if (alerts === "needs_you_and_results") return true;
   return kind === "input" && (status === "approval" || status === "input");
 }
 
-/** One title for several results, each kind counted on its own: "3 threads finished, 1 failed, 2 hit a usage limit". */
 export function resultsNotificationTitle(finished: number, failed: number, limited: number): string {
   const parts: string[] = [];
   if (finished > 0) parts.push(webT(finished === 1 ? "appError.resultsFinishedOne" : "appError.resultsFinishedOther", { count: finished }));
@@ -196,7 +169,6 @@ export function resultsNotificationTitle(finished: number, failed: number, limit
   return parts.join(", ");
 }
 
-/** The threads a results notification names: the first three, then how many more. */
 export function resultsNotificationBody(titles: readonly string[]): string {
   const shown = titles.slice(0, 3).join(", ");
   return titles.length > 3 ? webT("appError.titlesAndMore", { titles: shown, count: titles.length - 3 }) : shown;
@@ -205,9 +177,7 @@ export function resultsNotificationBody(titles: readonly string[]): string {
 /** v1 ChannelAttentionKind (packages/contracts/src/channelBotAttention.ts). */
 export type BotAttentionKind = "question" | "approval" | "sign_in" | "failed" | "finished";
 
-/** The bot attention event a card change stands for (v1 channelBotAttention.ts:102-138 writes them for newly opened
- * asks and terminal results of a bot's work); null for none. A usage limit never alerts (docs/structure/71 §1); the bot's own
- * thread finishing a reply is its chat, not a result. */
+/** Usage limits never trigger bot alerts. The bot's own replies are chat, so only worker completions count. */
 export function botAttentionKind(
   route: Extract<NotificationRoute, { kind: "bot" }>,
   card: ThreadCard,

@@ -1,6 +1,6 @@
 macro_rules! client_frame_secret_intake {
     ($($variants:tt)*) => {
-        client_frame_providers_bots! {
+        client_frame_vault! {
             $($variants)*
             /// Ask the machine of a pending secret request for a key to seal the answer to. Answered by
             /// `command_result` with `secretIntake`. Send it only when the host status has `secretIntake`.

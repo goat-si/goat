@@ -65,12 +65,7 @@ const GAP = 8;
 const SIDEBAR_WIDTH = 216;
 const TOOLBAR_HEIGHT = 52;
 
-/**
- * Where the drag panel goes beside System Settings: below the window, else to its right, else to
- * its left, within the display. The list's last rows and its + and − buttons stay uncovered,
- * because removing a stale entry is part of the guidance; with no room outside, the panel sits
- * under the toolbar over the pane's description instead.
- */
+// Leave the last rows and +/− buttons accessible so people can remove stale entries.
 export function settingsHelperBounds(
   settings: NonNullable<SettingsWindow>,
   workArea: Electron.Rectangle,

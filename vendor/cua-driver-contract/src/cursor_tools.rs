@@ -4,15 +4,21 @@
 use crate::{
     GetAgentCursorStateInput, GetAgentCursorStateOutput, Platform, SchemaMode,
     SetAgentCursorBadgeInput, SetAgentCursorBadgeOutput, SetAgentCursorEnabledInput,
-    SetAgentCursorEnabledOutput, SetAgentCursorMotionInput, SetAgentCursorMotionOutput,
-    SetAgentCursorThemeInput, SetAgentCursorThemeOutput, ToolAnnotations, ToolContract, ToolInput,
-    ToolOutput,
+    SetAgentCursorEnabledOutput, SetAgentCursorInput, SetAgentCursorMotionInput,
+    SetAgentCursorMotionOutput, SetAgentCursorOutput, SetAgentCursorThemeInput,
+    SetAgentCursorThemeOutput, ToolAnnotations, ToolContract, ToolInput, ToolOutput,
 };
 
 const ALL_PLATFORMS: [Platform; 3] = [Platform::Macos, Platform::Windows, Platform::Linux];
 
 pub fn contracts() -> Vec<ToolContract> {
     vec![
+        contract::<SetAgentCursorInput, SetAgentCursorOutput>(
+            "set_agent_cursor",
+            "Update the visibility or badge of one session's cursor. Omitted settings are unchanged.",
+            &["agent_cursor.set_enabled", "agent_cursor.set_badge"],
+            false,
+        ),
         contract::<SetAgentCursorEnabledInput, SetAgentCursorEnabledOutput>(
             "set_agent_cursor_enabled",
             "Show or hide the agent cursor owned by a session.",

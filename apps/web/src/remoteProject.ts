@@ -1,13 +1,5 @@
-// GOAT 2 seam (lane goat2_remote_workspace_identity): which of this host's projects a thread on another machine works in.
-// Projects are per host: a relayed card's projectId names a project on its own machine (and the lanes this fleet
-// launches with thread.launch carry none), so it never matches a project here. GOAT 1 keeps each machine's projects and
-// groups them across machines by repository identity (packages/client-runtime/src/state/projectGrouping.ts:120-167
-// deriveRepositoryScopedKey/deriveLogicalProjectKey @ 916b5ccc1b2), and the remote thread shows under the merged
-// project. The owning host serves its folder's repository grouping key on the card (ThreadCard.repositoryKey, the
-// key v1 groups by): a card with one joins the project here with that key. A card without one (an older host, a
-// folder without a git remote, a key not read yet) and a project here without an identity are matched by their
-// repository folder name (the last segment of the workspace root, else of the engine cwd) as a fallback.
-// Limit: when two projects here match equally the thread matches none and keeps its own folder bucket.
+// Project IDs are host-local. Match relayed cards by repository identity across machines
+// (v1 projectGrouping.ts:120-167 @916b5ccc1b2). Older hosts may omit the key.
 import { stripManagedBareRepoSuffix } from "@goat2/contracts-rs";
 import type { Goat2SidebarCard } from "./sidebar/cardShell.ts";
 
@@ -16,24 +8,15 @@ type RemoteCardFields = Pick<Goat2SidebarCard, "machine" | "engine"> & {
   readonly repositoryKey?: string | null | undefined;
 };
 
-/** A project folder a remote card may belong to, with that project's repository grouping key when it has one. */
 export interface RemoteMatchMember {
   readonly root: string;
   readonly repositoryKey: string | null;
 }
 
 export interface RemoteCardMatchOptions<C = unknown> {
-  /**
-   * When false (e.g. global `separate` grouping mode), cards never merge across physical checkouts
-   * into another group.
-   */
+  /** Disable cross-checkout matches in separate mode. */
   readonly allowRepoGrouping?: boolean;
-  /**
-   * Predicate filtering candidates eligible to receive repo-key matches under the active grouping
-   * policy (e.g. excluding per-checkout `separate` overrides, and in `repository_path` mode requiring
-   * a matching repo-relative path key). Applied BEFORE `only(byKey)` so a single excluded/separated
-   * candidate never absorbs unmatched same-repo cards.
-   */
+  /** Filter separate checkouts and path mismatches before selecting even a lone key match. */
   readonly isEligibleKeyCandidate?: (candidate: C, repositoryKey: string) => boolean;
 }
 
@@ -57,12 +40,8 @@ function isAuxiliaryCheckoutRoot(root: string): boolean {
   return leaf.length > 0 && AUXILIARY_CHECKOUT_RE.test(leaf);
 }
 
-/**
- * The repository folder name of a thread on another machine: the last folder of its workspace root, else of its engine
- * cwd. A root that is itself a GOAT-managed worktree (a lane started inside another lane's worktree) sits at
- * `<worktrees dir>/<repository folder>/<name>` (goat2-host-worktree create.rs:865-885), so it names that folder.
- * Managed bare-repository cache suffixes (`<repo>--<sha256_12>.git`) are stripped for matching.
- */
+// Managed worktrees end in worktrees/<repository>/<name>. Match the parent folder
+// without its bare-cache suffix so a nested worktree still identifies the repository.
 export function remoteRepositoryFolderOf(card: RemoteCardFields): string {
   const segments = (card.workspace?.root?.trim() || card.engine.cwd).split(/[\\/]+/).filter(Boolean);
   const raw = segments.length >= 3 && segments.at(-3) === "worktrees"
@@ -113,13 +92,8 @@ function pickCanonicalKeyCandidate<C>(
   return best ?? eligible[0] ?? null;
 }
 
-/**
- * The one candidate (a project group, or a project) a remote card belongs to. A card with a repository key matches the
- * eligible candidates with a member of that key (preferring an exact unique match, then folder match, then a
- * deterministic canonical representative); with no same-key candidate, or without a key, it matches by folder name
- * among members whose project has no repository identity (any member when the card has no key). Null for a card on this
- * machine, when grouping is disabled (`separate`), no eligible match, or an ambiguous folder-only match.
- */
+// Break repository ties by unique folder match, then canonical checkout. Even an excluded key
+// match blocks folder-only fallback, which requires a unique candidate and a missing key on one side.
 export function remoteCardMatch<C>(
   card: RemoteCardFields,
   candidates: Iterable<C>,
@@ -163,10 +137,7 @@ export function remoteCardMatch<C>(
   return only(byFolder);
 }
 
-/**
- * Matches a local project-less card against local project groups by confirmed `repositoryKey` only
- * (never by folder name alone, since local path containment is handled by `projectHoldingCard`).
- */
+/** Local cards require a confirmed repository key. projectHoldingCard handles path containment. */
 export function localCardRepoMatch<C>(
   card: RemoteCardFields,
   candidates: Iterable<C>,

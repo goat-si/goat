@@ -1,34 +1,6 @@
-// GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): a GOAT 2 thread card as the v1 thread shell the lifted sidebar
-// reads. The card becomes v1's wire OrchestrationV2ThreadShell, decoded with v1's own schema, and v1's presentThreadShell
-// derives every row field from it (pending approvals / input, runtime, latest run, lineage, launcher, pin), so the rows,
-// priority ranks and launch folds run v1's logic unchanged. Mapping (recorded GOAT 2 deltas):
-// - status: idle -> idle; queued -> queued run; running -> running run; needs_you -> waiting run with a pending request;
-//   failed -> failed run. A thread that has answered at least once (latestAnswerExcerpt) has a completed latest run.
-// - needsYou.kind: approval -> a pending "command" request (v1 Approval); question, decision, signin and resend -> a
-//   pending "user_input" request (v1 Input; sign-in and resend wait on the person like a question, structure/71 O-2/O-3).
-// - unread: card.unread -> lastVisitedAt just before updatedAt (v1 shows the unseen completion); read -> lastVisitedAt =
-//   updatedAt.
-// - child vs launched (matches GOAT 1 1:1 — Sidebar.logic.ts:686, launchFold.ts:74-95, threadLaunchState.ts:55-85):
-//   * card.parent !== null (local task.create / thread.start / bot worker subagent): createdBy "agent",
-//     creationSource "mcp", lineage { parentThreadId, relationshipToParent: "subagent", rootThreadId }, no launchedBy.
-//     Subagents never appear as rows or launch-fold items in the left sidebar.
-//   * card.parent === null && card.launchedBy != null (thread.launch, remote task.create, ssh.thread_launch, promotion):
-//     createdBy "agent", creationSource "mcp", lineage { parentThreadId: null, relationshipToParent: null, rootThreadId: card.id },
-//     launchedBy populated (with local launcher's live title when environmentId is null), so SidebarLaunchGroup folds it.
-//   * card.parent === null && card.launchedBy == null: normal top-level user thread (createdBy "user", creationSource "web").
-// - pin: card.pinnedAt / pinOrderKey (lane C step 3i).
-// - side chat: card.sideChatOf -> sideChatOf (P3-T wp5b), so v1's isSideChatThread keeps side chats out of the list
-//   (Sidebar.logic.ts:926, launchFold.ts:414) and the side chat tab reads v1's shell (sideChat.logic.ts).
-// - The card carries no run start or creation time: both are the card's updatedAt.
-// - fenced (lane C C5-3: the host stopped writing this thread after a failed log write): a failed run with no pending
-//   request and nothing live, whatever the (possibly stale) status says; the host cannot take an answer for it.
-// - a run whose engine could not start (host start_failed_hold, cardSelectors.ts isFailedStartHold): a failed run with no
-//   pending request, as GOAT 1 shows it (docs/parity/failed-marks.md); an unconfirmed send's resend stays an input request.
-// - background children: a card whose own run is not running/queued lists its running children as v1
-//   pendingBackgroundTasks (kind subagent): its direct children (task.create / thread.start subagents on its machine) and
-//   its delegate_task launches (remote task.create), found in the cards map, plus the host's children.running count for
-//   children the map does not hold. v1's presentThreadShell then parks it at runtime idle and its row says "Waiting"
-//   (GOAT 1 models.ts:253, threadListPriority.ts:56, SidebarThreadRow.tsx:610 @ origin/dev aff016ec4).
+// Decode cards as v1 shells so ranking and launch folds use the same rules.
+// Fenced threads cannot accept answers after a failed log write. Suppress stale
+// requests on fences and failed starts, but keep resend prompts for unconfirmed sends.
 import { isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
 import { threadAnswerPreview } from "@goat2/client/goat-bot-preview-text";
 import * as Schema from "effect/Schema";
@@ -49,7 +21,6 @@ export type Goat2EnvironmentThreadShell = EnvironmentThreadShell & {
   readonly organizedParentThreadId?: string | null | undefined;
 };
 
-/** The card fields the shell is built from (GOAT 2 ThreadCard, structurally). */
 export interface Goat2SidebarCard {
   readonly id: string;
   readonly kind: string;
@@ -57,7 +28,6 @@ export interface Goat2SidebarCard {
   readonly machine?: { readonly nodeId: string; readonly name: string } | null | undefined;
   readonly botId?: string | null | undefined;
   readonly fenced?: unknown;
-  /** P5-W: a failed preparation shows the thread as a failed run. */
   readonly workspace?: {
     readonly preparation: string | null;
     readonly branch?: string | null;
@@ -101,27 +71,22 @@ export interface Goat2SidebarCard {
   readonly status: string;
   readonly needsYou: { readonly kind: string; readonly summary: string } | null;
   readonly latestAnswerExcerpt: string;
-  /** The run the host says is active (host ThreadCard.activeRunId). */
   readonly activeRunId?: string | null | undefined;
   readonly persistencePausedRunId?: string;
   /** The host's counts of this thread's local children (host ThreadCard.children, derived from its child cards). */
   readonly children?: { readonly running: number } | null | undefined;
   readonly archivedAt: string | null;
-  /** When the thread was created (host ThreadCard.createdAt, C5-34). */
   readonly createdAt?: string | null | undefined;
-  /** When the person/input side last changed (host ThreadCard.latestUserMessageAt, C5-34). */
   readonly latestUserMessageAt?: string | null | undefined;
   /** Maximum time of user input or run start/finish (host ThreadCard.lastActivityAt). */
   readonly lastActivityAt?: string | null | undefined;
   readonly updatedAt: string;
   /** Native subagents and workflows that run in this thread now, while this client has it open (threads/liveWorkCards.ts). */
   readonly liveWork?: ReadonlyArray<{ readonly taskId: string; readonly kind: "subagent" | "workflow"; readonly title: string | null }> | undefined;
-  /** When the active run started (lane C goat2 cfd4cba): v1's "Working 3m" counts from it; absent means unknown. */
   readonly activeRunStartedAt?: string | null | undefined;
   readonly unread?: boolean | undefined;
   readonly pinnedAt?: string | undefined;
   readonly pinOrderKey?: string | undefined;
-  /** Thread action fields the row menu and settle/snooze controls read (host ThreadCard, P5-T). */
   readonly settledOverride?: string | null | undefined;
   readonly settledAt?: string | null | undefined;
   readonly unsettledAt?: string | null | undefined;
@@ -137,7 +102,6 @@ export interface Goat2SidebarCard {
   readonly latestRunCompletedAt?: string | null | undefined;
   readonly latestRunOutcome?: string | null | undefined;
   readonly autoSettleDisabledAt?: string | null | undefined;
-  /** A title regeneration in progress (host ThreadCard, lane C C5-7). */
   readonly titleRegeneration?: { readonly requestId: string } | null | undefined;
 }
 
@@ -157,11 +121,7 @@ export function cardEnvironmentId(card: Pick<Goat2SidebarCard, "machine">): Envi
   return nodeId !== null ? EnvironmentId.make(nodeId) : GOAT2_ENVIRONMENT_ID;
 }
 
-/**
- * A card's project id, or for a card without one the name of the checkout it works in: the main checkout of its
- * repository (a linked worktree counts as its main checkout), "" outside every repository (@goat2/contracts-rs
- * folderPlacement.ts; GOAT 1 AgentSessionScanner.ts:213-250 @ 916b5ccc1b2).
- */
+/** Without a project, linked worktrees share their main checkout's name. Outside a repo the key is empty. */
 export function projectFolderOf(
   card: Pick<Goat2SidebarCard, "projectId" | "engine" | "workspace" | "checkout">,
 ): string {
@@ -302,13 +262,9 @@ function resolveLauncher(
     const sameEnvCard = launcherCard && cardEnvironmentId(launcherCard) === cardEnvId ? launcherCard : undefined;
     return { environmentId: null, threadTitle: sameEnvCard?.title };
   }
-  // Cross-environment launch: the launcher's machine as this map holds it (threadIdentity resolveLauncherOwnerNode),
-  // so v1's launch fold matches `scopedThreadKey(scopeThreadRef(<launcher shell environmentId>, launcher.threadId))`
-  // on every machine: a launcher in this host's local cards (`machine == null`) is GOAT2_ENVIRONMENT_ID, a remote one
-  // its machine's node id, even when the child's host named that machine by its Pen 2 node id (a third machine
-  // viewing a launch between two others). An unplaceable launcher keeps the id the host sent, which names no row.
-  // With this machine's node id (localNodeId) a launcher named by another machine never resolves to a same-id local
-  // thread: it stays unplaced unless that machine's card is held.
+  // Match the launcher's shell key even when a third machine sees the launch via Pen.
+  // Local cards use GOAT2_ENVIRONMENT_ID. Keep an unresolved remote id so it can
+  // never bind to a local thread with the same id when localNodeId is known.
   const owner = resolveLauncherOwnerNode(card, launcher, cards, localNodeId);
   if (owner === undefined) return { environmentId: rawEnvId, threadTitle: undefined };
   if (owner === null) {
@@ -347,7 +303,6 @@ function wireLaunchedBy(
   };
 }
 
-/** The v1 wire shell for a card. */
 function wireShellWith(
   card: Goat2SidebarCard,
   cards: Readonly<Record<string, Goat2SidebarCard>>,
@@ -390,9 +345,7 @@ function wireShellWith(
     card.workspace?.mode !== "local"
       ? nonEmptyTrimmed(card.workspace?.worktreePath)
       : null;
-  // Preserve real createdAt / latestUserMessageAt from ThreadCard so GOAT 1's threadLastPromptAt sort
-  // holds stable positions while runs stream updatedAt (threadSort.ts:32-64). Older cards without either
-  // field fall back to lastActivityAt / updatedAt.
+  // Streaming changes updatedAt. Prefer prompt and creation times so the sort stays stable.
   const explicitCreatedAt = nonEmptyTrimmed(card.createdAt);
   const createdAt = explicitCreatedAt ?? nonEmptyTrimmed(card.lastActivityAt) ?? card.updatedAt;
   const explicitPromptAt = nonEmptyTrimmed(card.latestUserMessageAt);
@@ -434,13 +387,10 @@ function wireShellWith(
     modelSelection: card.engine.modelSelection,
     runtimeMode: card.engine.runtimeMode,
     interactionMode: "default",
-    // The thread's branch and worktree path: worktree cards expose worktreePath so SidebarThreadRow renders
-    // ThreadWorktreeIndicator and resolveLocalCheckoutBranchMismatch knows the row is a worktree checkout.
+    // The worktree indicator and branch mismatch check both rely on this path.
     branch: card.workspace?.branch ?? null,
     worktreePath,
-    // Matches GOAT 1 1:1 (Sidebar.logic.ts:686, launchFold.ts:74-95, threadLaunchState.ts:55-85):
-    // local parent children are task.create subagents (never rows/launch-fold items);
-    // launched threads (parent === null, launchedBy != null) fold under their launcher via SidebarLaunchGroup.
+    // Subagents have no sidebar rows. Only top-level launches fold under a launcher.
     lineage: isSubagent
       ? {
           parentThreadId: card.parent.threadId,
@@ -462,8 +412,7 @@ function wireShellWith(
     // A finished or failed run has completed (v1 ranks an unseen completion, failed included, in Priority).
     ...(live || latestRunId === null ? {} : { latestRunCompletedAt: effectiveCompletedAt }),
     activeRunId: live ? latestRunId : null,
-    // v1's working duration counts from here (resolveThreadWorkingStartedAt): the run's own start, or none (plain
-    // "Working") while the host has not said; never the card's last update, which restarted the count on every change.
+    // Leave the duration blank until the host reports a start. Using updatedAt resets it on every change.
     activityRunStartedAt: live ? (card.activeRunStartedAt ?? null) : null,
     activityRunStatus: status === "running" ? "running" : status === "needs_you" ? "waiting" : null,
     status: runStatus ?? (answered ? "completed" : "idle"),
@@ -494,9 +443,7 @@ function wireShellWith(
   };
 }
 
-// Keyed also by the card's environmentId, resolved launcher environmentId & live title, lineage root, persisted open
-// stats and its background child tasks (a grandparent or launcher card that arrives/leaves/renames, a machine change, or
-// a child that starts or stops invalidates the cache).
+// The same card can acquire a new launcher title, root, machine, open stats or background tasks.
 const shellCache = new WeakMap<
   object,
   {
@@ -509,11 +456,9 @@ const shellCache = new WeakMap<
     readonly shell: EnvironmentThreadShell | null;
   }
 >();
-/** Per thread: the last decoded shell, its environmentId, and the wire shell it came from (as JSON). A card object the
- * WeakMap has not seen (a cards_reset or a cold full sync sends every card again as a new object) reuses its thread's
- * shell when its environmentId and wire shell are unchanged, so only changed threads go through v1's schema decode
- * (about 13 µs each with presentThreadShell; 10,000 threads made a reset ~140 ms, mesh-30). Bounded: the oldest half
- * goes past BY_ID_LIMIT threads. */
+// A full sync replaces every card object. Reuse decoded shells across those WeakMap
+// misses when the environment, wire data, wake time and sidebar parent match.
+// Decoding 10,000 cards took about 140 ms. Evict the oldest half when over capacity.
 const byId = new Map<string, { readonly envId: EnvironmentId; readonly wire: string; readonly lastSnoozeWakeAt: string | null; readonly shell: Goat2EnvironmentThreadShell | null }>();
 const BY_ID_LIMIT = 40_000;
 const reported = new Set<string>();
@@ -553,10 +498,8 @@ export function effectiveWokeAt(
   return raw;
 }
 
-/** The v1 shell for a card, or null (logged once) when v1 cannot decode it. Cached per card object, and per thread by
- * its environmentId and the exact wire shell v1's schema would decode. localNodeId: this machine's node id
- * (useLocalNodeId / readLocalNodeId); with it a launcher on another machine never resolves to a same-id local thread
- * (its launch fold, title and background tasks). Omitted: the older inference (resolveLauncherOwnerNode). */
+/** Decode failures return null and log once per thread. Pass localNodeId to disambiguate
+ * remote launchers with colliding ids. Without it, resolveLauncherOwnerNode infers ownership. */
 export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>, localNodeId?: string | null): Goat2EnvironmentThreadShell | null {
   const envId = cardEnvironmentId(card);
   const resolved = resolveLauncher(card, cards, localNodeId);

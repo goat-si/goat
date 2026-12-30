@@ -1,9 +1,5 @@
-//! Reading git's index of a work folder, and writing the private copy of it.
-//!
-//! An agent can write what git is asked for the place of the index. With a link or a file named .git it can lead GOAT to a
-//! file that the Vault fence hides, and the copy would then lie where the agent reads. So while a fence is installed its
-//! guard opens the index and makes the copy. Nobody asks for a checkpoint, and a list of changes shows what some agent left, so
-//! the files decide here and not a caller.
+//! An agent can redirect the index through a link or `.git` file. Under the Vault fence,
+//! the guard must open and copy it to avoid exposing hidden files.
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
@@ -90,8 +86,7 @@ impl IndexFiles {
         }
     }
 
-    /// The private git folder, held without following links, when `path` names a file right in it. Git's own programs can
-    /// write there while they run for a checkpoint, and an agent can make them run its filters.
+    /// Hold the direct parent without following links because Git filters can write there.
     fn in_private<'p>(&self, path: &'p Path) -> io::Result<Option<(HeldFolder, &'p OsStr)>> {
         let (Some(private), Some(parent), Some(name)) =
             (&self.private, path.parent(), path.file_name())
