@@ -231,14 +231,21 @@ impl ChangeQueue {
             let cost = front.change.cost();
             if used.saturating_add(cost) <= byte_budget {
                 used += cost;
-                changes.push(self.pop());
+                let Some(change) = self.pop() else {
+                    break;
+                };
+                changes.push(change);
                 continue;
             }
             if changes.is_empty() {
                 let room = byte_budget.saturating_sub(CHANGE_OVERHEAD_BYTES);
                 match split_front(&mut front.change, room) {
                     Some(piece) => changes.push(piece),
-                    None => changes.push(self.pop()),
+                    None => {
+                        if let Some(change) = self.pop() {
+                            changes.push(change);
+                        }
+                    }
                 }
             }
             break;
@@ -256,18 +263,15 @@ impl ChangeQueue {
         }
     }
 
-    fn pop(&mut self) -> Change {
-        let front = self
-            .pending
-            .pop_front()
-            .expect("pop is called on a non-empty queue");
+    fn pop(&mut self) -> Option<Change> {
+        let front = self.pending.pop_front()?;
         if let Some(key) = front.change.text_key()
             && self.open_text.get(&key) == Some(&self.head)
         {
             self.open_text.remove(&key);
         }
         self.head += 1;
-        front.change
+        Some(front.change)
     }
 }
 

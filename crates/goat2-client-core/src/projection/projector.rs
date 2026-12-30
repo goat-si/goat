@@ -142,7 +142,7 @@ impl RowProjector {
     pub fn wanted_rows(&self) -> Vec<FeedRow> {
         self.desired_order()
             .iter()
-            .map(|id| self.desired_row(id))
+            .filter_map(|id| self.desired_row(id))
             .collect()
     }
 

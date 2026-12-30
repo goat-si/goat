@@ -91,8 +91,8 @@ impl RowProjector {
         }
     }
 
-    pub(super) fn desired_row(&self, id: &str) -> FeedRow {
-        let (body, _) = self.desired_body(id).expect("desired rows exist");
+    pub(super) fn desired_row(&self, id: &str) -> Option<FeedRow> {
+        let (body, _) = self.desired_body(id)?;
         let lane = |name: TextLaneName| {
             body.kind()
                 .has_lane(name)
@@ -100,12 +100,12 @@ impl RowProjector {
                 .flatten()
                 .map(|(base, text)| TextLane::new(base, text))
         };
-        FeedRow {
+        Some(FeedRow {
             id: id.to_owned(),
             text: lane(TextLaneName::Text),
             output: lane(TextLaneName::Output),
             body,
-        }
+        })
     }
 
     pub(super) fn desired_order(&self) -> Vec<String> {
@@ -270,7 +270,9 @@ impl RowProjector {
                 if group.is_empty() {
                     group_after = after.clone();
                 }
-                group.push(self.desired_row(id));
+                if let Some(row) = self.desired_row(id) {
+                    group.push(row);
+                }
                 self.dirty.remove(id);
             }
             after = Some(id.clone());
