@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "./client.ts";
 import type { FleetUpdateCheckAnswer, FleetUpdateCheckInput } from "./fleetUpdateRpc.ts";
 import { fleetUpdateProbe } from "./fleetUpdateProbe.ts";
-import { countFleetUpdateMachines } from "../surfaces.ts";
+import { countFleetUpdateMachines } from "../updates/updateEverything.logic.ts";
 
 const partial: FleetUpdateCheckAnswer = { ok: true, value: { checkedAt: "", checkingMore: true, appAndServers: [], runtimes: [] } };
 const settled: FleetUpdateCheckAnswer = { ok: true, value: { ...partial.value, checkingMore: false } };

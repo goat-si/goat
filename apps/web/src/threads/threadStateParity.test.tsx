@@ -58,10 +58,10 @@ import { threadKey } from "../host/threadIdentity.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import { knowLocalNode } from "../test/localFleet.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
+import { deriveStopAgentsTargetsForChildren } from "../composer/threadComposerBanners.ts";
 import {
   V1I18n,
   V1ThreadComposerBannerStack,
-  deriveStopAgentsTargetsForChildren,
   pendingBackgroundWorkHoldsTurn,
 } from "../surfaces.ts";
 import { V1AgentsDetailsSection, ThreadSidebarList } from "../surfaces.threads.ts";

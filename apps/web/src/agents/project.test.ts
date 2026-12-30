@@ -3,7 +3,6 @@ import { blankCard, item } from '../host/fakeHost.ts'
 import { apply, emptyState, emptyThread } from '../host/store.ts'
 import type { NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
 import { projectAgents } from './project.ts'
-import { filterAgents } from './select.ts'
 
 const at = '2026-11-30T00:00:00Z'
 const record = (patch: Partial<NativeAgentRecord> = {}): NativeAgentRecord => ({ epoch: 'e', nativeKey: 'n', itemId: 'i', runId: 'r', driver: 'd', subagentId: 's', childThreadId: null, status: 'running', title: null, task: 'task', provider: 'p', model: null, firstSeq: 1, lastSeq: 1, firstAt: 1, lastAt: 1, ...patch })
@@ -89,7 +88,7 @@ describe('projectAgents', () => {
     const result = project(state(), snapshot([record({ epoch: 'old' })], 'old'))
     expect(result.entries).toEqual([])
     expect(result.complete).toBe(false)
-    expect(filterAgents(result.entries, { status: 'running' })).toEqual([])
+    expect(result.entries.filter((entry) => entry.lifecycle === 'running')).toEqual([])
   })
   it('atomically replaces native child with its archived card', () => {
     const s = state()
@@ -145,7 +144,7 @@ describe('projectAgents', () => {
     expect(result.counts).toMatchObject({ total: 300, running: 300 })
     expect(result.complete).toBe(false)
     expect(result.nativeAgentsTruncated).toBe(false)
-    expect(filterAgents(result.entries, { status: 'running' })).toHaveLength(300)
+    expect(result.entries.filter((entry) => entry.lifecycle === 'running')).toHaveLength(300)
   })
   it('counts a running native agent with an open related request in both categories', () => {
     const s = state()
@@ -203,7 +202,7 @@ describe('projectAgents', () => {
     const records = Array.from({ length: 300 }, (_, i) => record({ subagentId: String(i) }))
     const partial = project(state(), snapshot(records.slice(0, 256), 'e', false, 44))
     expect(partial).toMatchObject({ counts: { total: 256, running: 256 }, nativeAgentsDropped: 44, complete: false })
-    expect(filterAgents(partial.entries, { status: 'running' })).toHaveLength(256)
+    expect(partial.entries.filter((entry) => entry.lifecycle === 'running')).toHaveLength(256)
     const recovered = project(state(), snapshot(records))
     expect(recovered).toMatchObject({ counts: { total: 300, running: 300 }, nativeAgentsDropped: 0, complete: true })
   })

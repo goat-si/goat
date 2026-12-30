@@ -1,9 +1,5 @@
-import { isSideChatThread } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { ScopedThreadRef } from "@goat2/contracts";
-import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import { useRightPanelStore } from "../../rightPanelStore";
-import { useSideChatStore } from "./sideChatStore";
 import type { WebTranslationKey } from "../../i18n/index.ts";
 
 export { parseSideChatCommand } from "@goat2/client/unsent-question-answers";
@@ -27,23 +23,6 @@ export function findSideChatThread(
     if (latest === null || shell.createdAt > latest.createdAt) latest = shell;
   }
   return latest;
-}
-
-export function resolveSideChatOpen(
-  ref: ScopedThreadRef,
-  thread: { readonly sideChatOf?: ScopedThreadRef["threadId"] | null | undefined } | null,
-): ScopedThreadRef {
-  if (!thread?.sideChatOf) return ref;
-  const parent = scopeThreadRef(ref.environmentId, thread.sideChatOf);
-  useSideChatStore.getState().selectSideChat(scopedThreadKey(parent), ref.threadId);
-  useRightPanelStore.getState().open(parent, "side-chat");
-  return parent;
-}
-
-export function canOpenSideChat(
-  thread: { readonly sideChatOf?: ScopedThreadRef["threadId"] | null | undefined } | null,
-): boolean {
-  return thread !== null && !isSideChatThread(thread);
 }
 
 export type SideChatParentTone = "active" | "attention" | "idle" | "error";
