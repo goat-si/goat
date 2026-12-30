@@ -589,7 +589,7 @@ pub fn model_diff_rows(diff_text: &str) -> String {
 }
 
 fn identity(row: &DesktopRow) -> Option<String> {
-    if let Some(id) = row.id.as_deref().filter(|i| !i.is_empty()) {
+    if let Some(id) = row.lasting_id() {
         return Some(json!([row.role, "id", id]).to_string());
     }
     row.pairing_title
@@ -634,11 +634,11 @@ pub fn structural_diff(
             return true;
         }
         let selected = at_index[0];
-        if selected.id.as_deref().is_none_or(str::is_empty)
+        if selected.lasting_id().is_none()
             && [previous, current].iter().any(|rows| {
                 rows.iter()
                     .filter(|r| {
-                        r.id.as_deref().is_none_or(str::is_empty)
+                        r.lasting_id().is_none()
                             && r.role == selected.role
                             && r.name == selected.name
                     })

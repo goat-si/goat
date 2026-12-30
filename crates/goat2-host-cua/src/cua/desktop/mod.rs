@@ -31,6 +31,7 @@ pub mod observe_read;
 #[cfg(test)]
 mod observe_tests;
 pub mod panels;
+pub mod secure_fields;
 pub mod selection_extras;
 pub mod sheets;
 pub mod shot_delivery;

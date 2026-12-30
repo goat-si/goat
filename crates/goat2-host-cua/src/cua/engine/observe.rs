@@ -40,12 +40,14 @@ impl WindowRead<'_> {
             bound,
             observations,
             epoch,
+            secure_fields,
             ..
         } = inner;
         let deps = ObserveDeps {
             observations: observations.entry(self.ctx.thread.clone()).or_default(),
             known_windows: self.known_windows.as_deref(),
             epoch,
+            secure_fields,
         };
         Some((driver.as_ref()?, bound.get_mut(&self.key)?, deps))
     }
@@ -177,6 +179,7 @@ impl CuaAppEngine {
             driver,
             bound,
             observations,
+            secure_fields,
             ..
         } = &mut *inner;
         if driver.is_none() {
@@ -216,7 +219,7 @@ impl CuaAppEngine {
                     .or(bound.window_bounds)
                     .or(bound.frames_basis);
                 let (pre_rects, pre_focused, pre_basis_unknown) =
-                    collect_bound_window_secure_state(Some(&*bound), pre_basis);
+                    collect_bound_window_secure_state(Some(&*bound), secure_fields, pre_basis);
                 pre_focused && !pre_rects.is_empty() && !pre_basis_unknown
             };
         if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(

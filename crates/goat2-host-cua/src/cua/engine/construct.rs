@@ -131,6 +131,7 @@ impl CuaAppEngine {
                 observations: HashMap::new(),
                 epoch: 0,
                 snapshot_deltas: crate::cua::desktop::snapshot_delta::SnapshotDeltaStore::default(),
+                secure_fields: SecureFields::default(),
                 ephemeral_frames:
                     crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore::default(),
                 active_recordings:
@@ -271,24 +272,14 @@ impl CuaAppEngine {
     }
 
     pub(super) fn effective_transport(&self, launch: &DriverLaunch) -> DriverTransport {
-        if launch.helper.is_some() {
-            return DriverTransport::McpStdio;
-        }
-        if let Some(explicit) = *self
+        let explicit = *self
             .transport_override
             .read()
-            .unwrap_or_else(|e| e.into_inner())
-        {
-            return explicit;
+            .unwrap_or_else(|e| e.into_inner());
+        match explicit {
+            Some(explicit) if launch.helper.is_none() => explicit,
+            _ => launch.default_transport(),
         }
-        if let Ok(raw) = std::env::var(TRANSPORT_ENV) {
-            match raw.trim().to_ascii_lowercase().as_str() {
-                "mcp_stdio" | "stdio" => return DriverTransport::McpStdio,
-                "embedded_daemon" | "daemon" => return DriverTransport::EmbeddedDaemon,
-                _ => {}
-            }
-        }
-        launch.default_transport()
     }
 
     pub(super) fn crash_loop_cooldown(&self) -> Duration {

@@ -1,5 +1,25 @@
 use super::*;
 
+/// Every answer passes here before the host reads it, so each reader sees one shape for the effect
+/// and the elements, whatever system the driver runs on.
+pub(super) fn normalize_reply(structured: &mut Value) {
+    crate::cua::driver_outcome::normalize_driver_effect(structured);
+    let elements = structured.get_mut("elements").and_then(Value::as_array_mut);
+    for element in elements
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        // Windows and Linux can leave the ordinary role on a password field and mark it here only.
+        if element.get("is_password") == Some(&Value::Bool(true)) {
+            element.insert("subrole".into(), "AXSecureTextField".into());
+        }
+        if let Some(id) = element.get("automation_id").cloned() {
+            element.entry("identifier").or_insert(id);
+        }
+    }
+}
+
 /// Split an MCP tool result into a reply or the driver's own error (cua-driver-sdk
 /// normalize_result / refusal_message: `code` or `refusal.code`, `message` or
 /// `refusal.message`, else the text), enforcing 25 MiB + PNG/JPEG magic-byte screenshot
@@ -47,7 +67,7 @@ pub(super) fn reply_from_parts(
     }
     let text = text_parts.join("\n");
     let structured = structured.filter(Value::is_object).map(|mut structured| {
-        crate::cua::driver_outcome::normalize_driver_effect(&mut structured);
+        normalize_reply(&mut structured);
         structured
     });
     if is_error {

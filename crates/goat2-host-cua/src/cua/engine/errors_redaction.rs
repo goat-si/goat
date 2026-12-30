@@ -379,13 +379,20 @@ pub(super) fn redaction_failed_refusal(reason: &str) -> AppError {
         reason,
         "refusing screenshot: pixel redaction failed closed"
     );
+    if reason == "window_basis_unknown" {
+        return not_sent(
+            "stale_reference",
+            "The window has a password field and it is not known where it is now; no picture was taken.",
+            "Call app.observe(), then try again. If it is refused again, the app does not say where the field is: go on with the text of app.observe(), which still works.",
+        );
+    }
     let mut err = AppError::new(
         "secure_input_active",
         "redaction_failed: sensitive fields could not be redacted from the screenshot; image dropped.",
         Effect::NotSent,
     )
     .with_next_step(
-        "Re-observe the window or wait until sensitive fields are hidden, then try again.",
+        "Call app.observe(), then try again. A cached zoom stays refused while the window has a password field: take app.screenshot(), which masks it.",
     );
     if let Some(detail) = SafeRefusalCode::parse("redaction_failed") {
         err = err.with_detail(detail);
@@ -487,94 +494,23 @@ pub(super) fn extract_capture_reply_secure_state(
     (rects, focused_secure, basis_unknown_with_secure)
 }
 
-/// Collects window-local secure-element redaction rects (and focused-secure / unknown-basis flags)
-/// from the bound window's active observation tree and cached element frames.
+/// The masks the window's known password fields need in a picture that shows it at `shot_basis`, whether
+/// one had the focus in the last read, and whether one has no proven place in the picture.
 pub(super) fn collect_bound_window_secure_state(
     bound: Option<&BoundWindow>,
+    known: &SecureFields,
     shot_basis: Option<crate::cua::desktop::frames::Rect>,
 ) -> (Vec<RedactRect>, bool, bool) {
     let Some(bound) = bound else {
         return (Vec::new(), false, false);
     };
-    let mut rects = Vec::new();
-    let mut focused_secure = false;
-    let mut basis_unknown_with_secure = false;
-    let same_size = |orig: crate::cua::desktop::frames::Rect,
-                     shot: crate::cua::desktop::frames::Rect| {
-        (orig.w - shot.w).abs() <= 1.0 && (orig.h - shot.h).abs() <= 1.0
-    };
-
-    if let Some(kept) = bound.last_tree.as_ref()
-        && Some(kept.base.as_str()) == bound.observation_id.as_deref()
-    {
-        if has_focused_secure_element(&kept.state) {
-            focused_secure = true;
-        }
-        if crate::cua::private_mode::has_unbounded_secure_element(&kept.state) {
-            basis_unknown_with_secure = true;
-        }
-        let raw_rects = extract_secure_redact_rects(&kept.state);
-        if !raw_rects.is_empty() {
-            let tree_origin = kept
-                .state
-                .get("window_bounds")
-                .and_then(crate::cua::desktop::frames::bounds_of)
-                .or(bound.frames_basis)
-                .or(shot_basis);
-            if let Some(origin) = tree_origin {
-                if shot_basis.is_some_and(|sb| !same_size(origin, sb)) {
-                    basis_unknown_with_secure = true;
-                } else {
-                    for r in raw_rects {
-                        push_unique_redact_rect(
-                            &mut rects,
-                            RedactRect {
-                                x: r.x - origin.x,
-                                y: r.y - origin.y,
-                                width: r.width,
-                                height: r.height,
-                            },
-                        );
-                    }
-                }
-            } else {
-                basis_unknown_with_secure = true;
-            }
-        }
-    }
-
-    if let (Some(frames), Some(elements)) =
-        (bound.frames.as_ref(), bound.elements_by_token.as_ref())
-    {
-        for (token, placed) in frames.iter() {
-            let Some(elem) = elements.get(token) else {
-                continue;
-            };
-            if !is_secure_role_or_subrole(&elem.role, &elem.subrole) {
-                continue;
-            }
-            let origin = placed.window.or(bound.frames_basis).or(shot_basis);
-            if let Some(origin) = origin {
-                if shot_basis.is_some_and(|sb| !same_size(origin, sb)) {
-                    basis_unknown_with_secure = true;
-                } else {
-                    push_unique_redact_rect(
-                        &mut rects,
-                        RedactRect {
-                            x: placed.frame.x - origin.x,
-                            y: placed.frame.y - origin.y,
-                            width: placed.frame.w,
-                            height: placed.frame.h,
-                        },
-                    );
-                }
-            } else {
-                basis_unknown_with_secure = true;
-            }
-        }
-    }
-
-    (rects, focused_secure, basis_unknown_with_secure)
+    let focused = bound.last_tree.as_ref().is_some_and(|kept| {
+        Some(kept.base.as_str()) == bound.observation_id.as_deref()
+            && has_focused_secure_element(&kept.state)
+    });
+    let window = (bound.pid, bound.window_id);
+    let (masks, unknown) = known.masks(window, bound.connection_generation, shot_basis);
+    (masks, focused, unknown)
 }
 
 #[cfg(test)]

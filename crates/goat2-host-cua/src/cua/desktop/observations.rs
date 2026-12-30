@@ -124,6 +124,16 @@ pub struct DraftElement {
     pub raw_actions: Option<Vec<String>>,
 }
 
+impl DraftElement {
+    /// The id where it also names the control in a later read. Windows lists often number their
+    /// items' ids by position, so there the same id can be another item after a change.
+    pub fn lasting_id(&self) -> Option<&str> {
+        self.id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty() && self.role.starts_with("AX"))
+    }
+}
+
 /// v1 ScreenObservationDraft for an app target.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ObservationDraft {

@@ -6,6 +6,9 @@ use super::*;
 /// Forwarded as `"1"` only when explicitly opted in via host or extra environment.
 pub const DRIVER_ENABLE_ISOLATED_SESSIONS_ENV: &str = "CUA_DRIVER_RS_ENABLE_ISOLATED_SESSIONS";
 
+/// Environment variable opt-out for direct driver transport (`mcp_stdio` | `embedded_daemon`).
+const TRANSPORT_ENV: &str = "GOAT2_CUA_TRANSPORT";
+
 fn is_truthy_env_flag(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
@@ -237,13 +240,17 @@ impl DriverLaunch {
         write_capability_manifest_atomic(&self.state_dir, manifest_text)
     }
 
-    /// Recommended transport for this launch: macOS `.app` helpers run over `McpStdio` with their
-    /// fd-3 overlay channel; direct launches (Windows, Linux, unpackaged macOS) use `EmbeddedDaemon`.
+    /// The transport of this launch, for sessions and for the permission check before them: macOS
+    /// `.app` helpers run over `McpStdio` with their fd-3 overlay channel; direct launches (Windows,
+    /// Linux, unpackaged macOS) use `EmbeddedDaemon` unless [TRANSPORT_ENV] names stdio.
     pub fn default_transport(&self) -> DriverTransport {
         if self.helper.is_some() {
-            DriverTransport::McpStdio
-        } else {
-            DriverTransport::EmbeddedDaemon
+            return DriverTransport::McpStdio;
+        }
+        let asked = std::env::var(TRANSPORT_ENV).unwrap_or_default();
+        match asked.trim().to_ascii_lowercase().as_str() {
+            "mcp_stdio" | "stdio" => DriverTransport::McpStdio,
+            _ => DriverTransport::EmbeddedDaemon,
         }
     }
 

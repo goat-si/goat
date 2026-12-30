@@ -79,7 +79,7 @@ fn confirms_open_panel(
     element: Option<&GuardElement>,
 ) -> bool {
     let Some(e) = element else { return false };
-    if e.identifier == "OKButton" && bare_role(&e.role) == "button" {
+    if e.identifier == "OKButton" && e.role == "AXButton" {
         return e.panel != PanelScope::SavePanel;
     }
     method == "click"

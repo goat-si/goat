@@ -27,6 +27,7 @@ use super::observe_read::{
     frames_omission, listed_of, observe_scope, place_in_window, query_omission, render_failure,
     render_page_observation, screen_placement,
 };
+use super::secure_fields::SecureFields;
 use super::sheets::normalize_sheet_state;
 use super::target_points::{
     ImagePart, PointsStale, ScreenshotInput, build_screenshot_capture, tree_window_basis,
@@ -118,6 +119,7 @@ pub struct ObserveDeps<'a> {
     pub known_windows: Option<&'a [WindowEntry]>,
     /// The host's latest target generation; a followed sheet raises it.
     pub epoch: &'a mut u64,
+    pub secure_fields: &'a mut SecureFields,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -305,7 +307,7 @@ fn timing(
     build_observe_timing(started_at, driver.now_ms(), driver_ms, parse_ms, render_ms)
 }
 
-fn entries_of(state: &Map<String, Value>) -> Vec<Map<String, Value>> {
+pub(super) fn entries_of(state: &Map<String, Value>) -> Vec<Map<String, Value>> {
     state
         .get("elements")
         .and_then(Value::as_array)

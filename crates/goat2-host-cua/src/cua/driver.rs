@@ -962,7 +962,7 @@ impl Drop for ProcessGroup {
     }
 }
 
-use self::reply::{reply_from_parts, write_private};
+use self::reply::{normalize_reply, reply_from_parts, write_private};
 
 #[cfg(test)]
 mod tests;

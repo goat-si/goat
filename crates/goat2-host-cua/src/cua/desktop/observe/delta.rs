@@ -93,7 +93,7 @@ impl Node {
         Some(Self {
             index: row.index?,
             role: row.role.clone(),
-            id: row.id.clone().filter(|id| !id.is_empty()),
+            id: row.lasting_id().map(str::to_owned),
             name: if secure {
                 String::new()
             } else {

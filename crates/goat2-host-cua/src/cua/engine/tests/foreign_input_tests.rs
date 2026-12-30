@@ -55,7 +55,7 @@ impl FreezeRig {
                 # Off macOS a pixel click needs the driver's proof of where this capture's window was.
                 "window_basis":{{"snapshot_id":f"basis-{{reads}}","capture_width":1,"capture_height":1,"pid":42,"window_id":7}},
                 "tree_markdown":'- [0] AXWindow "Doc"\n  - [1] AXButton "Save"',
-                "elements_complete":True,"snapshot_id":"snap-1",
+                "elements_complete":False,"observation_incomplete_reasons":[{{"kind":"unknown","detail":"not_asserted"}}],"snapshot_id":"snap-1",
                 "elements":[
                     {{"element_index":0,"element_token":f"t0-{{reads}}","role":"AXWindow","label":"Doc","frame":{{"x":0,"y":0,"w":500,"h":400}}}},
                     {{"element_index":1,"element_token":f"t1-{{reads}}","parent_index":0,"role":"AXButton","label":"Save","identifier":"save","actions":["AXPress"],"frame":{{"x":20,"y":20,"w":80,"h":30}}}}

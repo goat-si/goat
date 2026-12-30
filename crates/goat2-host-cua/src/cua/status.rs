@@ -14,7 +14,7 @@ use goat2_contracts::{
 };
 use serde_json::json;
 
-use super::driver::HelperApp;
+use super::driver::{DriverCallbacks, HelperApp};
 use super::permissions::{
     ExeIdentity, exe_identity_matches, grant_steps_for_os, read_path_dev_ino,
 };
@@ -698,7 +698,11 @@ async fn probe(launch: &DriverLaunch) -> Probe {
             PROBE_TIMEOUT.as_secs()
         ))
     };
-    let driver = match tokio::time::timeout_at(deadline, CuaDriver::start(launch, &text)).await {
+    // The transport real sessions use, so the check proves the start they depend on.
+    let transport = launch.default_transport();
+    let start =
+        CuaDriver::start_with_transport(launch, transport, &text, DriverCallbacks::default(), &[]);
+    let driver = match tokio::time::timeout_at(deadline, start).await {
         Ok(Ok(driver)) => driver,
         Ok(Err(error)) => {
             tracing::warn!(target: "goat2_host::cua::status", "permissions check: {error}");

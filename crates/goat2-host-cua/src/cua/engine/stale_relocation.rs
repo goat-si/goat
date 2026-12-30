@@ -328,6 +328,11 @@ impl CuaAppEngine {
         {
             return Ok(None);
         }
+        let window = (bound_pid, bound_window_id);
+        let generation = inner.generation;
+        inner
+            .secure_fields
+            .note(window, generation, &state, false, None);
         let _ = scrub_secure_elements_in_tree(&mut state);
         let rows = parse_desktop_tree_state(&state, false, None, false).rows;
         let entries: Vec<Map<String, Value>> = state

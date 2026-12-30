@@ -593,7 +593,7 @@ impl CuaDriver {
                 crate::cua::desktop::windows_confine::strip_silent_foreground_promotion(map);
             }
             // Before mark_unverified: its possibleCommit mark is sticky.
-            crate::cua::driver_outcome::normalize_driver_effect(&mut structured);
+            normalize_reply(&mut structured);
             body.insert("structuredContent".into(), structured);
         }
         body.insert("isError".into(), Value::Bool(is_error));

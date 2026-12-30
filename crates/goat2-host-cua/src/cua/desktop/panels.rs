@@ -52,13 +52,13 @@ pub(super) fn scope_of(
         web |= is_web(node);
         if scope.is_none() {
             scope = match (
-                bare_role(&text(node, "role")).as_str(),
+                text(node, "role").as_str(),
                 text(node, "identifier").as_str(),
             ) {
-                ("sheet", "GoToWindow") => Some(PanelScope::GoToFolder),
-                ("sheet" | "window", "open-panel") => Some(PanelScope::OpenPanel),
-                ("sheet" | "window", "save-panel") => Some(PanelScope::SavePanel),
-                ("sheet", _) => Some(PanelScope::OtherSheet),
+                ("AXSheet", "GoToWindow") => Some(PanelScope::GoToFolder),
+                ("AXSheet" | "AXWindow", "open-panel") => Some(PanelScope::OpenPanel),
+                ("AXSheet" | "AXWindow", "save-panel") => Some(PanelScope::SavePanel),
+                ("AXSheet", _) => Some(PanelScope::OtherSheet),
                 _ => None,
             };
         }

@@ -237,16 +237,15 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
                 if mode == "png2x":
                     reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1", shot=True, img_b64={png_b64:?}, sw=200, sh=160, extra_sc={{"screenshot_scale":2.0}})
                 elif mode == "jpeg15x":
-                    reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1", shot=True, img_b64={jpeg_b64:?}, mime="image/jpeg", sw=150, sh=120, extra_sc={{"screenshot_scale":2.0}})
+                    reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r2", md="", elems=[], shot=True, img_b64={jpeg_b64:?}, mime="image/jpeg", sw=150, sh=120, extra_sc={{"screenshot_scale":2.0}})
                 elif mode == "corrupt":
-                    reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1", shot=True, img_b64={corrupt_b64:?}, sw=200, sh=160, extra_sc={{"screenshot_scale":2.0}})
+                    reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1", md="", elems=[], shot=True, img_b64={corrupt_b64:?}, sw=200, sh=160, extra_sc={{"screenshot_scale":2.0}})
             else:
-                reply_win(req_id, title="Vault Form", bounds=b, snap="snap-r1",
-                    md='- [0] AXWindow "Vault Form"\n  - [1] AXSecureTextField "Secret"\n  - [2] AXTextField "Note"',
+                reply_win(req_id, title="Vault Form", bounds=dict(b, x=60, y=20), snap="snap-r1",
+                    md='- [1] AXSecureTextField "Secret"\n- [2] AXTextField "Note"',
                     elems=[
-                        {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Vault Form","frame":{{"x":100,"y":50,"w":100,"h":80}}}},
-                        {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXSecureTextField","is_password":True,"focused":(mode=="focused_password"),"label":"Secret","value":"hunter2","frame":{{"x":120,"y":70,"w":20,"h":10}}}},
-                        {{"element_index":2,"element_token":"t2","parent_index":0,"role":"AXTextField","label":"Note","value":"hello","frame":{{"x":105,"y":55,"w":40,"h":10}}}}
+                        {{"element_index":1,"element_token":"t1","role":"AXSecureTextField","is_password":True,"focused":(mode=="focused_password"),"label":"Secret","value":"hunter2","frame":{{"x":80,"y":40,"w":20,"h":10}}}},
+                        {{"element_index":2,"element_token":"t2","role":"AXTextField","label":"Note","value":"hello","frame":{{"x":65,"y":25,"w":40,"h":10}}}}
                     ])
             handled = True
 "#,
@@ -275,7 +274,7 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
         );
     };
 
-    // 1. Observe learns unfocused AXSecureTextField at window-local (20,20,20,10).
+    // 1. Observe learns unfocused AXSecureTextField at (20,20,20,10). Its window moves before the picture.
     let obs = rig
         .engine
         .call(ctx_at(2), AppMethod::GetWindowState, json!({}))
@@ -310,6 +309,18 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
     let png_img = png_reply.image.expect("png");
     assert_eq!(png_img.mime_type, "image/png");
     assert_png_redacted(&png_img.bytes);
+
+    // 2b. Helper secure_input signal blocks screenshot cross-platform and forgets no field.
+    rig.engine.set_helper_secure_input_active(true);
+    assert_eq!(
+        rig.engine
+            .call(ctx_at(6), AppMethod::Screenshot, json!({}))
+            .await
+            .unwrap_err()
+            .code(),
+        "secure_input_active"
+    );
+    rig.engine.set_helper_secure_input_active(false);
 
     // 3. 1.5x downscaled JPEG redacts [30..60) x [30..45).
     std::fs::write(&mode_file, "jpeg15x").unwrap();
@@ -362,20 +373,7 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
     );
     assert!(err.message().contains("redaction_failed"));
 
-    // 5b. Helper secure_input signal blocks screenshot cross-platform.
-    std::fs::write(&mode_file, "png2x").unwrap();
-    rig.engine.set_helper_secure_input_active(true);
-    assert_eq!(
-        rig.engine
-            .call(ctx_at(6), AppMethod::Screenshot, json!({}))
-            .await
-            .unwrap_err()
-            .code(),
-        "secure_input_active"
-    );
-    rig.engine.set_helper_secure_input_active(false);
-
-    // 6. D054 Tier B: focused password owned by bound PID partially masks; foreign/unknown PID fails closed.
+    // 6. D054 Tier B: focused password owned by bound PID partially masks; foreign/unknown PID fails closed, and so does a new driver after it.
     std::fs::write(&mode_file, "focused_password").unwrap();
     rig.engine
         .call(ctx_at(7), AppMethod::GetWindowState, json!({}))
@@ -393,7 +391,9 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
         .unwrap();
     assert_png_redacted(&partial_img.bytes);
 
-    for (cid, pid) in [(10, 999), (11, 0)] {
+    for (cid, pid) in [(10, 999), (11, 0), (12, 0)] {
+        rig.engine.secure_input_override.store(cid < 12, SeqCst);
+        rig.engine.inner.lock().await.timeout_suspect = cid == 12;
         rig.engine.secure_input_pid_override.store(pid, SeqCst);
         assert_eq!(
             rig.engine
@@ -401,10 +401,9 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
                 .await
                 .unwrap_err()
                 .code(),
-            "secure_input_active"
+            if cid < 12 { "secure_input_active" } else { "stale_reference" }
         );
     }
-    rig.engine.secure_input_override.store(false, SeqCst);
 }
 
 #[test]

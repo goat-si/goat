@@ -434,6 +434,14 @@ jobs:
           echo "+ cargo test --locked --no-fail-fast --lib ${args[*]}"
           cargo test --locked --no-fail-fast --lib "${args[@]}"
 
+      # Only the driver's start and job handling: other tests of goat2-host-cua use Unix fixtures. The crates above are
+      # selected again so their builds are reused: alone, goat2-host-cua needs other features and rebuilds 15 of them.
+      - name: Run the Windows computer use driver tests
+        run: |
+          read -r -a crates <<< "$WINDOWS_TEST_CRATES"
+          cargo test --locked --lib "${crates[@]/#/-p}" -p goat2-host-cua -- cua::driver::tests::windows_ --color never | tee "$RUNNER_TEMP/cua.log"
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/cua.log"
+
   # Native Windows tests for the Rust Pen host port (coordinator item C-2 in
   # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md): every test target of the goat2-pen-* crates
   # (goat2-pen-node's lib tests run here; its daemon integration tests and the G2 mesh tests are #[cfg(unix)]),
@@ -1115,7 +1123,7 @@ jobs:
       # The checker's own regression cases (floating tags, short SHAs, missing comments, composite actions).
       # goat2-pen-rust for Windows builds beside the release legs and is checked before it is signed. About 5 s.
       - name: Test the Windows Rust Pen job and its handover
-        run: node --test scripts/release/windows-pen-parallel.test.ts
+        run: node --test scripts/release/windows-pen-parallel.test.ts scripts/release/signpath-workflows.test.ts
 
       - name: Test the workflow pin checker
         shell: bash

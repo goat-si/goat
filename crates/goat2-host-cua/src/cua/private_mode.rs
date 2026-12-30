@@ -516,36 +516,31 @@ pub fn has_focused_secure_element(state: &Map<String, Value>) -> bool {
         .any(|elem| secure(elem) && elem.get("focused").and_then(Value::as_bool) == Some(true))
 }
 
-/// True when any secure element in `state["elements"]` lacks valid non-empty bounds (so partial
-/// pixel masking cannot guarantee coverage and must fail closed).
+/// The password fields a read lists, each with its place on the screen, None without a usable one.
+pub fn secure_elements(
+    state: &Map<String, Value>,
+) -> impl Iterator<Item = (&Map<String, Value>, Option<RedactRect>)> {
+    let elements = state.get("elements").and_then(Value::as_array);
+    let elements = elements.into_iter().flatten().filter_map(Value::as_object);
+    elements.filter(|element| secure(element)).map(|element| {
+        let place = element.get("frame").or_else(|| element.get("bounds"));
+        let place = place.and_then(Value::as_object).and_then(|b| {
+            let num = |key: &str| b.get(key).and_then(Value::as_f64);
+            Some(RedactRect {
+                x: num("x")?,
+                y: num("y")?,
+                width: num("width").or_else(|| num("w"))?,
+                height: num("height").or_else(|| num("h"))?,
+            })
+        });
+        (element, place.filter(|place| !place.is_empty()))
+    })
+}
+
+/// True when a password field has no usable place, so partial masking cannot cover it and must fail
+/// closed.
 pub fn has_unbounded_secure_element(state: &Map<String, Value>) -> bool {
-    state
-        .get("elements")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .any(|elem| {
-            if !secure(elem) {
-                return false;
-            }
-            let valid = elem
-                .get("frame")
-                .or_else(|| elem.get("bounds"))
-                .and_then(Value::as_object)
-                .and_then(|b| {
-                    let num = |key: &str| b.get(key).and_then(Value::as_f64);
-                    let r = RedactRect {
-                        x: num("x")?,
-                        y: num("y")?,
-                        width: num("width").or_else(|| num("w"))?,
-                        height: num("height").or_else(|| num("h"))?,
-                    };
-                    (!r.is_empty()).then_some(r)
-                })
-                .is_some();
-            !valid
-        })
+    secure_elements(state).any(|(_, place)| place.is_none())
 }
 
 pub fn extract_existing_redact_rects(state: &Map<String, Value>) -> Vec<RedactRect> {
@@ -569,29 +564,8 @@ pub fn extract_existing_redact_rects(state: &Map<String, Value>) -> Vec<RedactRe
 }
 
 pub fn extract_secure_redact_rects(state: &Map<String, Value>) -> Vec<RedactRect> {
-    state
-        .get("elements")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            let element = v.as_object()?;
-            if !secure(element) {
-                return None;
-            }
-            let b = element
-                .get("frame")
-                .or_else(|| element.get("bounds"))?
-                .as_object()?;
-            let num = |key: &str| b.get(key).and_then(Value::as_f64);
-            let r = RedactRect {
-                x: num("x")?,
-                y: num("y")?,
-                width: num("width").or_else(|| num("w"))?,
-                height: num("height").or_else(|| num("h"))?,
-            };
-            (!r.is_empty()).then_some(r)
-        })
+    secure_elements(state)
+        .filter_map(|(_, place)| place)
         .collect()
 }
 pub fn scrub_secure_elements_in_tree(state: &mut Map<String, Value>) -> usize {

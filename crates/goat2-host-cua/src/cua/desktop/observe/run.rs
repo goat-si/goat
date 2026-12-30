@@ -332,6 +332,13 @@ pub async fn run_observe(
     let kept = kept_screenshot_observation_id(capture, bound, &state);
     let mut observation_id = kept.clone();
     if kept.is_none() {
+        deps.secure_fields.note(
+            (bound.pid, expected_window_id),
+            bound.connection_generation,
+            &state,
+            capture || filtered || reader.extras.query_role.is_some(),
+            next_bounds,
+        );
         let parse_at = driver.now_ms();
         let current_status = status.clone();
         let diff_text = string(state.get("tree_diff")).map(str::to_owned);

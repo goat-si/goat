@@ -240,6 +240,7 @@ async fn observe(
         observations,
         known_windows: None,
         epoch,
+        secure_fields: &mut Default::default(),
     };
     run_observe(fake, &mut deps, bound, &call(capture), &args(a)).await
 }

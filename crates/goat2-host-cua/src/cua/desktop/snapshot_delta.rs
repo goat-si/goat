@@ -55,7 +55,7 @@ impl SnapshotRowDigest {
         let parent = row
             .parent
             .map_or_else(|| "root".to_owned(), |p| p.to_string());
-        let key = if let Some(id) = row.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let key = if let Some(id) = row.lasting_id().map(str::trim) {
             format!("id:{id}:{}", row.role)
         } else if !secure && !row.name.trim().is_empty() {
             format!("name:{}:{}:{}", row.role, row.name.trim(), parent)
@@ -496,12 +496,12 @@ mod tests {
         }
     }
 
-    fn row(token: &str, role: &str, name: &str, text: Option<&str>) -> SnapshotRowDigest {
+    fn row(id: &str, role: &str, name: &str, text: Option<&str>) -> SnapshotRowDigest {
         let dr = DesktopRow {
             role: role.into(),
             name: name.into(),
             text: text.map(str::to_owned),
-            driver_token: token.into(),
+            id: Some(id.into()),
             ..Default::default()
         };
         SnapshotRowDigest::from_desktop_row(&dr, None, false)
@@ -511,8 +511,8 @@ mod tests {
     fn computes_unchanged_added_updated_removed_and_partial_omission() {
         let mut store = SnapshotDeltaStore::new(4, 10_000);
         let base = vec![
-            row("t1", "AXButton", "Save", None),
-            row("t2", "AXTextField", "Title", Some("v1")),
+            row("0", "Button", "Save", None),
+            row("1", "Edit", "Title", Some("v1")),
         ];
         assert!(store.record_full_baseline(scope("s1"), base.clone(), 1_000));
 
@@ -525,8 +525,8 @@ mod tests {
         assert_eq!(same.removed.as_deref(), Some(&[][..]));
 
         let next = vec![
-            row("t2", "AXTextField", "Title", Some("v2")),
-            row("t3", "AXButton", "Publish", None),
+            row("0", "Edit", "Title", Some("v2")),
+            row("1", "Button", "Publish", None),
         ];
         let diff = store
             .diff_since(&scope("s1"), "s3", &next, false, 3_000)
@@ -536,7 +536,7 @@ mod tests {
         assert_eq!(diff.updated.len(), 1);
         assert_eq!(
             diff.removed.as_deref(),
-            Some(&["name:AXButton:Save:root".to_owned()][..])
+            Some(&["name:Button:Save:root".to_owned()][..])
         );
 
         // Partial read omits `removed` and `unchanged`.

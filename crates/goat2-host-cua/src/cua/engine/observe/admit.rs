@@ -2,6 +2,7 @@
 
 use super::settings_overlay::CaptureStopMark;
 use super::*;
+use crate::cua::desktop::frames::bounds_of;
 use crate::cua::driver::SizedImage;
 
 /// Only [Self::admit] retains the capture. Dropping it, including on cancellation, keeps the
@@ -135,12 +136,17 @@ impl CuaAppEngine {
         let mut value = outcome.value;
         let (active_window_id, basis) =
             self.note_read_window(pending.inner, read, title.as_deref());
+        // An ephemeral picture is not kept, so the window it shows is in its own metadata only.
+        let shown = value.get("region").and_then(bounds_of).or(basis);
         let (mut redact_rects, mut focused_secure, mut basis_unknown) = value
             .as_object_mut()
-            .map(|map| extract_capture_reply_secure_state(map, basis))
+            .map(|map| extract_capture_reply_secure_state(map, shown))
             .unwrap_or_default();
-        let (bound_rects, bound_focused, bound_basis_unknown) =
-            collect_bound_window_secure_state(pending.inner.bound.get(&read.key), basis);
+        let (bound_rects, bound_focused, bound_basis_unknown) = collect_bound_window_secure_state(
+            pending.inner.bound.get(&read.key),
+            &pending.inner.secure_fields,
+            shown,
+        );
         focused_secure |= bound_focused;
         basis_unknown |= bound_basis_unknown;
         for rect in bound_rects {

@@ -324,7 +324,7 @@ pub fn fingerprint_from_row(
     ElementFingerprint {
         role: row.role.clone(),
         subrole,
-        id: row.id.clone().filter(|s| !s.trim().is_empty()),
+        id: row.lasting_id().map(str::to_owned),
         name: row.name.clone(),
         pairing_title: row.pairing_title.clone(),
         ancestor_roles: ancestors,

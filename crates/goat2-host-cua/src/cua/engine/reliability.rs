@@ -307,7 +307,7 @@ impl CuaAppEngine {
         let fingerprint = Self::capture_element_fingerprint(bound, Some(token), None);
         Some(PreWriteAxSnapshot {
             element_token: token.to_owned(),
-            element_id: row.and_then(|r| r.id.clone()),
+            element_id: row.and_then(|r| r.lasting_id()).map(str::to_owned),
             fingerprint,
             role,
             subrole,
