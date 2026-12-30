@@ -4,6 +4,7 @@
 //! Every handler is backed by real [`Host`] state, git/worktree machinery, project service,
 //! checkpoint diffing, and queue/steer commands — zero stubs or placeholders.
 
+use crate::mcp::refusal;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -470,21 +471,11 @@ async fn handle_thread_delete(host: &Host, caller: &Caller, args: Value) -> Surf
     let args: ThreadDeleteArgs = match serde_json::from_value(args) {
         Ok(args) => args,
         Err(e) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                e.to_string(),
-                false,
-            );
+            return refusal::invalid_params(e.to_string());
         }
     };
     if !args.confirm {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "confirm must be true",
-            false,
-        );
+        return refusal::invalid_params("confirm must be true");
     }
     if let Err(e) = authorize_thread_delete(host, caller, &args.thread_id) {
         return SurfaceResult::Error { error: *e };
@@ -537,12 +528,7 @@ async fn handle_thread_delete(host: &Host, caller: &Caller, args: Value) -> Surf
     }
     let _fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
     if !caller_live_for_approval(host, caller) {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "no_active_run",
-            "The calling run has ended.",
-            false,
-        );
+        return refusal::precondition("no_active_run", "The calling run has ended.");
     }
     if let Err(e) = authorize_thread_delete(host, caller, &args.thread_id) {
         return SurfaceResult::Error { error: *e };

@@ -17,6 +17,7 @@
 //!   `grant_*` `RequestKind::Approval` card (`RequestOrigin::Engine`), returning `NeedsHuman`
 //!   without consuming `clientRequestId` until approved (or `capability_denied` if declined).
 
+use crate::mcp::refusal;
 use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{
@@ -243,27 +244,21 @@ fn normalize_runtime_mode(mode: &RuntimeMode) -> RuntimeMode {
 #[allow(clippy::result_large_err)]
 fn check_preconditions(host: &Host, caller: &Caller) -> Result<ThreadCard, SurfaceResult> {
     if !host.caller_live(caller) {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "no_active_run",
             "the calling run has ended, so nothing was written",
-            false,
         ));
     }
     let Some(card) = host.store().card(&caller.thread_id) else {
-        return Err(SurfaceResult::err(
-            ErrorCode::NotFound,
+        return Err(refusal::not_found(
             "thread_not_found",
             "calling thread not found",
-            false,
         ));
     };
     if card.archived_at.is_some() {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "thread_archived",
             "the calling thread is archived",
-            false,
         ));
     }
     Ok(card)
@@ -310,11 +305,9 @@ fn check_task_scope_and_ceiling(
                 .unwrap_or(RuntimeMode::FullAccess)
         };
         if runtime_mode_rank(&caller_mode) < runtime_mode_rank(&effective_mode) {
-            return Err(SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return Err(refusal::denied(
                 "not_allowed",
                 "caller runtime mode cannot modify a higher-privilege scheduled task",
-                false,
             ));
         }
     }
@@ -465,13 +458,11 @@ pub async fn fence_and_authorize_schedule_write(
                 } else {
                     "create"
                 };
-                return Err(SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return Err(refusal::denied(
                     "recursive_schedule_forbidden",
                     format!(
                         "Scheduled task runs (and threads they spawn) cannot recursively {verb} scheduled tasks."
                     ),
-                    false,
                 ));
             }
             Ok(false) => {}
@@ -512,11 +503,9 @@ pub async fn fence_and_authorize_schedule_write(
     // `schedule.run` always requires full-access mode.
     if path == "schedule.run" {
         if !matches!(card.engine.runtime_mode, RuntimeMode::FullAccess) {
-            return Err(SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return Err(refusal::denied(
                 "not_allowed",
                 "schedule.run requires full-access runtime mode",
-                false,
             ));
         }
         check_task_scope_and_ceiling(host, &card, path, target_task_id, true)?;
@@ -551,13 +540,11 @@ pub async fn fence_and_authorize_schedule_write(
             .await
             .map_err(|_| unavailable())?;
             if declined.map_err(|_| unavailable())? {
-                return Err(SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
+                return Err(refusal::denied(
                     "capability_denied",
                     format!(
                         "A person declined {SCHEDULE_WRITE_SCOPE} for this run. Ask again in a later run."
                     ),
-                    false,
                 ));
             }
             if !crate::grants::full_access_mode_now(host, &caller.thread_id) {
@@ -592,13 +579,11 @@ pub async fn fence_and_authorize_schedule_write(
 
     match standing {
         Standing::Allowed => Ok(fenced),
-        Standing::Declined => Err(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        Standing::Declined => Err(refusal::denied(
             "capability_denied",
             format!(
                 "A person declined {SCHEDULE_WRITE_SCOPE} for this run. Ask again in a later run."
             ),
-            false,
         )),
         Standing::Pending(id) | Standing::Ask(id) => Err(needs_human(&id, path)),
     }

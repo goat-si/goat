@@ -8,6 +8,7 @@ use crate::forge::host::{
     PR_CREATE_AUTH, PR_CREATE_DUPLICATE, PR_CREATE_FORBIDDEN, PR_CREATE_RATE_LIMIT,
     PR_CREATE_UNSUPPORTED,
 };
+use crate::mcp::refusal;
 use goat2_contracts::{PullRequestCreateMcpInput as Input, PullRequestCreateMcpResult as Output};
 use goat2_host_kit::fenced_files::FencedCaller;
 use sha2::{Digest, Sha256};
@@ -183,17 +184,12 @@ fn driver_error(error: GitActionError, sent: bool) -> SurfaceResult {
             "Forge sign-in is missing or changed. Check the selected host account.",
             false,
         ),
-        Precondition(m) if m == PR_CREATE_UNSUPPORTED => SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "unsupported_forge",
-            PR_CREATE_UNSUPPORTED,
-            false,
-        ),
-        ForgeFailed(m) if m == PR_CREATE_FORBIDDEN => SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        Precondition(m) if m == PR_CREATE_UNSUPPORTED => {
+            refusal::precondition("unsupported_forge", PR_CREATE_UNSUPPORTED)
+        }
+        ForgeFailed(m) if m == PR_CREATE_FORBIDDEN => refusal::denied(
             "forbidden",
             "The selected forge account lacks access to this repository.",
-            false,
         ),
         ForgeFailed(m) if m == PR_CREATE_RATE_LIMIT => {
             forge_error_to_surface(ForgeHostError::RateLimited { retry_at: None })
@@ -281,11 +277,9 @@ async fn observe(
         .map_err(read_error)?
         .is_none()
     {
-        return Err(SurfaceResult::err(
-            ErrorCode::NotFound,
+        return Err(refusal::not_found(
             "base_not_found",
             "The base branch does not exist on the base remote. Check base.",
-            false,
         ));
     }
     let head = driver
@@ -293,11 +287,9 @@ async fn observe(
         .await
         .map_err(read_error)?
         .ok_or_else(|| {
-            SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
+            refusal::precondition(
                 "branch_not_pushed",
                 "Push the head branch to its remote before opening a pull request.",
-                false,
             )
         })?;
     if !valid_sha(&head) {
@@ -310,11 +302,9 @@ async fn observe(
         .as_ref()
         .is_some_and(|expected| !expected.eq_ignore_ascii_case(&head))
     {
-        return Err(SurfaceResult::err(
-            ErrorCode::Conflict,
+        return Err(refusal::conflict(
             "stale_head",
             "The pushed head differs from expectedHeadSha. Read the remote head again.",
-            false,
         ));
     }
     Ok(head)
@@ -377,11 +367,9 @@ async fn resolve_pr_cwd(
     })?;
     probed.map_err(|err| match err {
         goat2_host_ports::mcp::pr_cwd::PrCwdError::Invalid(msg) => invalid_params(msg),
-        goat2_host_ports::mcp::pr_cwd::PrCwdError::OutsideWorkspace => SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        goat2_host_ports::mcp::pr_cwd::PrCwdError::OutsideWorkspace => refusal::denied(
             "cwd_outside_workspace",
             "cwd must stay inside the target thread's workspace or scratch directory.",
-            false,
         ),
         goat2_host_ports::mcp::pr_cwd::PrCwdError::Fence(rule) => {
             crate::mcp::fenced_paths::rule_refusal(rule)

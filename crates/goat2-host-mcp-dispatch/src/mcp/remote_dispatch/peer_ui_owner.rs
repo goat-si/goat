@@ -2,6 +2,7 @@
 //! branch and list_refs checks of a peer's frame. Moved from goat2-host-core's `remote_dispatch/peer_ui.rs`.
 
 use super::*;
+use crate::mcp::refusal;
 
 /// Confines peer `UiListRefs` `cwd` to canonical paths inside a live registered project's
 /// `workspace_root` or an existing non-archived thread's explicit workspace (`root` /
@@ -13,11 +14,9 @@ pub(super) async fn validate_peer_list_refs_cwd(
 ) -> Result<String, SurfaceResult> {
     let req_path = PathBuf::from(raw_cwd);
     if !req_path.is_absolute() {
-        return Err(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        return Err(refusal::invalid(
             "invalid_request",
             "invalid list_refs request",
-            false,
         ));
     }
 
@@ -53,11 +52,9 @@ pub(super) async fn validate_peer_list_refs_cwd(
     }
 
     let denied = || {
-        SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        refusal::denied(
             "not_allowed",
             "cwd is not inside a registered project or thread workspace",
-            false,
         )
     };
     if allowed_roots.is_empty() {
@@ -127,12 +124,7 @@ pub(super) async fn handle_ui_start(
             .as_ref()
             .is_some_and(|m| crate::bot::routing::exceeds(&RuntimeMode::FullAccess, m))
     {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_request",
-            "invalid UI launch request",
-            false,
-        );
+        return refusal::invalid("invalid_request", "invalid UI launch request");
     }
     let client_request_id = request.client_request_id.clone();
     let (key, fingerprint, command, attachments) =
@@ -215,11 +207,9 @@ pub(super) async fn run_ui_start(
         let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(receipt) = state.persisted.ui_launch_receipts.get(&key) {
             if receipt.fingerprint != fingerprint {
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
+                return refusal::conflict(
                     "idempotency_conflict",
                     "key already used with different arguments",
-                    false,
                 );
             }
             if let Some(reply) = &receipt.reply {

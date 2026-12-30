@@ -8,6 +8,7 @@
 
 use super::remote_queue::{CallerOp, caller_op_remote};
 use super::*;
+use crate::mcp::refusal;
 use goat2_host_peer::remote_surface::{machine_arg, surface_path};
 use goat2_host_ports::remote_symmetry::{
     decode_surface_call, dispatch_thread_read, surface_args, surface_capability_and_repo_target,
@@ -29,12 +30,7 @@ pub async fn surface_with_host(
     };
     let sent = surface_args(path, args.clone());
     if let Err(m) = decode_surface_call(path, entry.write, &sent) {
-        return Some(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            m,
-            false,
-        ));
+        return Some(refusal::invalid_params(m));
     }
     // Reading another thread's turns needs the caller's history capability, as it does here.
     if path == "thread.turn_diff"
@@ -47,11 +43,9 @@ pub async fn surface_with_host(
         )
         .await
     {
-        return Some(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return Some(refusal::denied(
             "capability_denied",
             "This thread cannot read other conversation history.",
-            false,
         ));
     }
     let (changes, reconcile) = surface_op_labels(path);
@@ -107,7 +101,7 @@ pub async fn handle_remote_surface(
     let thread = match decode_surface_call(&path, caller_runtime_mode.is_some(), &args) {
         Ok(thread) => thread,
         Err(message) => {
-            return SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false);
+            return refusal::invalid_params(message);
         }
     };
     let full_peer =
@@ -144,12 +138,7 @@ pub async fn handle_remote_surface(
                         )
                         .await
                     }
-                    Err(e) => SurfaceResult::err(
-                        ErrorCode::InvalidRequest,
-                        "invalid_params",
-                        e.to_string(),
-                        false,
-                    ),
+                    Err(e) => refusal::invalid_params(e.to_string()),
                 },
             }
         }
@@ -186,7 +175,7 @@ pub async fn handle_remote_surface(
             } else {
                 "Peer caller is not authorized to reach this machine's scheduled tasks"
             };
-            SurfaceResult::err(ErrorCode::PermissionDenied, "not_authorized", msg, false)
+            refusal::denied("not_authorized", msg)
         }
         (None, None) => host.peer_schedule_read(&path, args).await,
         (None, Some(mode)) => match crate::bot::pool_brain::call_deadline_refusal() {
@@ -206,22 +195,15 @@ pub async fn handle_remote_surface(
 async fn peer_schedule_run(host: &Host, args: Value, mode: RuntimeMode) -> SurfaceResult {
     use goat2_host_ports::core::mcp_ops::{normalize_runtime_mode, schedule_error_to_surface};
     if normalize_runtime_mode(&mode) != RuntimeMode::FullAccess {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_allowed",
             "schedule.run requires full-access runtime mode",
-            false,
         );
     }
     let run = match serde_json::from_value::<crate::mcp::schedule::ScheduleRunArgs>(args) {
         Ok(run) => run,
         Err(e) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                e.to_string(),
-                false,
-            );
+            return refusal::invalid_params(e.to_string());
         }
     };
     match host.run_scheduled_task_now(&run.task_id, None).await {

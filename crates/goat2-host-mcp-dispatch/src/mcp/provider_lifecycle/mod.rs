@@ -5,10 +5,11 @@
 //! separated into `auth_local.rs` and `auth_remote.rs` sharing the secret-safe core in
 //! `auth_shared.rs`.
 
+use crate::mcp::refusal;
 use goat2_contracts::MachineRef;
 use serde_json::{Value, json};
 
-use crate::api::{Caller, ErrorCode, SurfaceResult};
+use crate::api::{Caller, SurfaceResult};
 use crate::core::Host;
 
 mod auth_local;
@@ -35,11 +36,9 @@ mod page_wait_tests;
 /// fence with the help of this one. None without a fence.
 fn refused_by_fence() -> Option<SurfaceResult> {
     goat2_engine_api::vault_fence::installed()?;
-    Some(SurfaceResult::err(
-        ErrorCode::PermissionDenied,
+    Some(refusal::denied(
         "vault_fence",
         "The Vault fence is on, so an agent cannot add, install, sign in or remove a provider account, here or on another machine. Ask the person to do it in GOAT's own window on the computer that has the account, in Settings > Providers.",
-        false,
     ))
 }
 
@@ -66,12 +65,7 @@ async fn handle_login(host: &Host, caller: &Caller, args: Value) -> SurfaceResul
         match serde_json::from_value(args) {
             Ok(v) => v,
             Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    err.to_string(),
-                    false,
-                );
+                return refusal::invalid_params(err.to_string());
             }
         };
     // Cancelling leaves the sign-in as it was.
@@ -102,12 +96,7 @@ async fn handle_auth_respond(host: &Host, caller: &Caller, args: Value) -> Surfa
         match serde_json::from_value(args) {
             Ok(v) => v,
             Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    err.to_string(),
-                    false,
-                );
+                return refusal::invalid_params(err.to_string());
             }
         };
     let target =
@@ -129,12 +118,7 @@ async fn handle_logout(host: &Host, caller: &Caller, args: Value) -> SurfaceResu
         match serde_json::from_value(args) {
             Ok(v) => v,
             Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    err.to_string(),
-                    false,
-                );
+                return refusal::invalid_params(err.to_string());
             }
         };
     let target =

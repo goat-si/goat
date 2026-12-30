@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 pub async fn thread_launch(
     host: &Host,
@@ -21,12 +22,7 @@ pub async fn thread_launch(
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
         && !host.options().plan_mode_enabled
     {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "not_allowed",
-            "Plan mode is not enabled",
-            false,
-        );
+        return refusal::denied("not_allowed", "Plan mode is not enabled");
     }
     if let Err(err) = precheck_thread_launch(caller, &args) {
         return err;
@@ -37,49 +33,38 @@ pub async fn thread_launch(
         outside_client
     {
         let Some(ceiling) = client.runtime_mode_ceiling() else {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "capability_denied",
                 "This tool changes the environment, and this MCP client was approved for read-only access.",
-                false,
             );
         };
         if let Some(mode) = &args.runtime_mode
             && crate::bot::routing::exceeds(&ceiling, mode)
         {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "runtime_mode_escalation_denied",
                 format!(
                     "Requested runtime mode {} is broader than client mode {}.",
                     mode.as_str(),
                     client.mode.as_str()
                 ),
-                false,
             );
         }
         (None, ceiling, false)
     } else {
         let Some(card) = host.store().card(&caller.thread_id) else {
-            return SurfaceResult::err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                "calling thread not found",
-                false,
-            );
+            return refusal::not_found("thread_not_found", "calling thread not found");
         };
         if let Some(mode) = &args.runtime_mode
             && crate::bot::routing::exceeds(&card.engine.runtime_mode, mode)
         {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "runtime_mode_escalation_denied",
                 format!(
                     "Requested runtime mode {} is broader than caller mode {}.",
                     mode.as_str(),
                     card.engine.runtime_mode.as_str()
                 ),
-                false,
             );
         }
         let is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
@@ -180,13 +165,13 @@ pub async fn thread_launch(
     ) {
         Ok(kind) => kind,
         Err(message) => {
-            return SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false);
+            return refusal::invalid_params(message);
         }
     };
 
     if let Some(peer_host) = remote_host {
         if let Some(why) = crate::bot::tools::remote_refusal(host, &caller.thread_id) {
-            return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
+            return refusal::denied("not_allowed", why);
         }
         // A keyed launch's receipt on this machine decides first (a finished one answers before
         // its files are read).
@@ -221,11 +206,9 @@ pub async fn thread_launch(
         // A peer cannot be trusted to keep Plan (older peers ignore it), so a Plan caller launches
         // nothing remote; the caller's runtime mode travels as the peer's ceiling.
         if caller_is_plan {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "not_allowed",
                 "A thread in Plan mode cannot launch work on another machine.",
-                false,
             );
         }
         // A reservation from before this check is reconciled as it was sent (the peer may hold it),
@@ -368,11 +351,9 @@ pub async fn thread_launch(
         if let Some(existing) = guard.persisted.launch_receipts.get(key)
             && existing.fingerprint != launch_fingerprint
         {
-            return SurfaceResult::err(
-                ErrorCode::Conflict,
+            return refusal::conflict(
                 "idempotency_mismatch",
                 "clientRequestId already used with different launch arguments",
-                false,
             );
         }
         if let Some(existing) = guard
@@ -440,21 +421,14 @@ pub async fn thread_launch(
     };
     if let Some(ref caller_card) = caller_card {
         let Some(current_caller) = host.store().card(&caller.thread_id) else {
-            return SurfaceResult::err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                "calling thread not found",
-                false,
-            );
+            return refusal::not_found("thread_not_found", "calling thread not found");
         };
         if host.is_thread_in_plan_mode(&caller.thread_id) != caller_is_plan
             || current_caller.engine != caller_card.engine
         {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "not_allowed",
                 "The calling thread's modes changed during launch; retry the request.",
-                false,
             );
         }
     }
@@ -470,11 +444,9 @@ pub async fn thread_launch(
         && args.cwd.is_none()
         && args.scratch != Some(true)
     {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        return refusal::invalid(
             "target_required",
             "Pass projectId: this MCP client is not running inside a GOAT thread.",
-            false,
         );
     }
     let explicit_project = args.project_id.is_some();
@@ -505,11 +477,9 @@ pub async fn thread_launch(
                 cwd.get_or_insert_with(|| p.workspace_root.as_str().to_owned());
             }
             None if explicit_project => {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
+                return refusal::not_found(
                     "project_not_found",
                     format!("project {} not found", pid.as_str()),
-                    false,
                 );
             }
             None => {}
@@ -521,12 +491,7 @@ pub async fn thread_launch(
             Some(card) => match crate::worktree::wiring::resolve_thread_cwd(card).await {
                 Ok(path) => path,
                 Err(err) => {
-                    return SurfaceResult::err(
-                        ErrorCode::Unavailable,
-                        "worktree_missing",
-                        err.to_string(),
-                        false,
-                    );
+                    return refusal::unavailable("worktree_missing", err.to_string());
                 }
             },
             None => host.options().default_cwd.clone(),
@@ -559,11 +524,9 @@ pub async fn thread_launch(
             Err(refused) => return refused,
         },
         (None, None) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
+            return refusal::invalid(
                 "model_required",
                 "No default provider/model is configured; pass modelSelection explicitly.",
-                false,
             );
         }
     };
@@ -672,12 +635,7 @@ pub async fn thread_launch(
     let card = match created {
         Ok(card) => card,
         Err(e) => {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
-                "internal",
-                format!("Failed to create thread: {e}"),
-                false,
-            );
+            return refusal::internal("internal", format!("Failed to create thread: {e}"));
         }
     };
     drop(capability_fence);
@@ -873,7 +831,7 @@ pub async fn thread_launch(
             }
             Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
             Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
-                return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, false);
+                return refusal::internal("internal", r.message);
             }
         }
     }

@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 #[allow(clippy::too_many_arguments)] // reason: one operation's fields, as its callers hold them (moved unchanged)
 pub(super) async fn handle_remote_launch(
@@ -41,56 +42,37 @@ pub(super) async fn handle_remote_launch(
         .await;
     let title = title.trim().to_owned();
     if title.is_empty() || title.chars().count() > 200 {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "title must be 1 to 200 characters",
-            false,
-        );
+        return refusal::invalid_params("title must be 1 to 200 characters");
     }
     if !valid_id_token(&correlation_id) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "invalid correlationId",
-            false,
-        );
+        return refusal::invalid_params("invalid correlationId");
     }
     if client_request_id
         .as_deref()
         .is_some_and(|k| !valid_id_token(k))
     {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "clientRequestId must be 1 to 256 non-control characters",
-            false,
-        );
+        return refusal::invalid_params("clientRequestId must be 1 to 256 non-control characters");
     }
     if message
         .as_ref()
         .is_some_and(|m| m.encode_utf16().count() > 120_000)
     {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
+        return refusal::invalid(
             "payload_too_large",
             "message exceeds 120000 UTF-16 code units",
-            false,
         );
     }
     // Enforce runtime mode ceiling on the receiving host too.
     if let Some(mode) = &runtime_mode
         && crate::bot::routing::exceeds(&caller_runtime_mode, mode)
     {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "runtime_mode_escalation_denied",
             format!(
                 "Requested runtime mode {} is broader than caller mode {}.",
                 mode.as_str(),
                 caller_runtime_mode.as_str()
             ),
-            false,
         );
     }
     if interaction_mode.as_ref().is_some_and(|mode| {
@@ -100,12 +82,7 @@ pub(super) async fn handle_remote_launch(
                 | goat2_contracts::ProviderInteractionMode::Plan
         )
     }) {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "not_allowed",
-            "Unknown remote interaction mode",
-            false,
-        );
+        return refusal::denied("not_allowed", "Unknown remote interaction mode");
     }
 
     let dedupe_key = client_request_id
@@ -189,11 +166,9 @@ pub(super) async fn handle_remote_launch(
         None => {
             let registry = goat2_host_core::control::machine::drain_registry_for_host(host);
             if registry.is_corrupt() || !registry.snapshot().is_empty() {
-                Some(SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
+                Some(refusal::precondition(
                     "placement_cordoned",
                     "Local host identity is not ready and persisted drain state is non-empty or corrupt (fail-closed).",
-                    false,
                 ))
             } else {
                 None
@@ -216,11 +191,9 @@ pub(super) async fn handle_remote_launch(
             // answer: the launch it holds is finished below, with its own files.
             if let Some(existing) = guard.persisted.launch_receipts.get(&key) {
                 if existing.fingerprint != fingerprint {
-                    return SurfaceResult::err(
-                        ErrorCode::Conflict,
+                    return refusal::conflict(
                         "idempotency_mismatch",
                         "clientRequestId already used with different launch arguments",
-                        false,
                     );
                 }
                 if !receipt_pending(existing) {
@@ -233,11 +206,9 @@ pub(super) async fn handle_remote_launch(
             }
             if let Some((fp, rx)) = guard.in_flight_launches.get(&key) {
                 if fp != &fingerprint {
-                    return SurfaceResult::err(
-                        ErrorCode::Conflict,
+                    return refusal::conflict(
                         "idempotency_mismatch",
                         "clientRequestId already in flight with different launch arguments",
-                        false,
                     );
                 }
                 (rx.clone(), None)
@@ -389,14 +360,7 @@ pub fn place_project(
         Err(_) if explicit.is_none() => return Ok(None),
         Err(reason) => return Err(Box::new(projects_unavailable(reason))),
     };
-    let refusal = |m| {
-        Box::new(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            m,
-            false,
-        ))
-    };
+    let refusal = |m| Box::new(refusal::invalid_params(m));
     projects.place(explicit, cwd).map_err(refusal)
 }
 
@@ -493,11 +457,9 @@ pub(super) async fn execute_remote_launch(
                 }
             }
             None => {
-                return SurfaceResult::err(
-                    ErrorCode::NotFound,
+                return refusal::not_found(
                     "project_not_found",
                     format!("project {} not found on remote host", pid.as_str()),
-                    false,
                 );
             }
         }
@@ -543,17 +505,15 @@ pub(super) async fn execute_remote_launch(
         }
     };
     if let Some(why) = unoffered_model(host.provider_registry().current().as_deref(), &selection) {
-        return SurfaceResult::err(ErrorCode::Unavailable, "model_unavailable", why, false);
+        return refusal::unavailable("model_unavailable", why);
     }
     let effective_runtime_mode = start_runtime_mode(runtime_mode, Some(&caller_runtime_mode));
     if interaction_mode.is_none()
         && crate::core::is_plan_mode_selection(&effective_runtime_mode, &selection)
     {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
+        return refusal::denied(
             "not_allowed",
             "A legacy peer cannot establish Plan enforcement for this launch.",
-            false,
         );
     }
     if let Some(mode) = &interaction_mode
@@ -572,11 +532,9 @@ pub(super) async fn execute_remote_launch(
     let origin_peer_env_id = match ProjectText::parse(&peer.node_id) {
         Ok(id) => id,
         Err(_) => {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
+            return refusal::denied(
                 "invalid_peer_identity",
                 "Authenticated peer node id is not a valid environment id",
-                false,
             );
         }
     };
@@ -605,12 +563,7 @@ pub(super) async fn execute_remote_launch(
     let origin_thread = match ProjectText::parse(caller_thread_id.as_str()) {
         Ok(id) if id.as_str() == caller_thread_id.as_str() => id,
         _ => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "Remote caller thread id is invalid.",
-                false,
-            );
+            return refusal::invalid_params("Remote caller thread id is invalid.");
         }
     };
     let launched_by = Some(LaunchLineage {
@@ -657,11 +610,9 @@ pub(super) async fn execute_remote_launch(
             .unwrap_or_else(|p| p.into_inner());
         if let Some(existing) = guard.persisted.launch_receipts.get(key) {
             if existing.fingerprint != fingerprint || existing.attachments != files_digest {
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
+                return refusal::conflict(
                     "idempotency_mismatch",
                     "clientRequestId already used with different launch arguments or attachments",
-                    false,
                 );
             }
         } else {
@@ -733,12 +684,7 @@ pub(super) async fn execute_remote_launch(
             return crate::bot::pool_brain::deadline_refusal();
         }
         Err(e) => {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
-                "internal",
-                format!("Failed to create remote thread: {e}"),
-                false,
-            );
+            return refusal::internal("internal", format!("Failed to create remote thread: {e}"));
         }
     };
 
@@ -882,7 +828,7 @@ pub(super) async fn execute_remote_launch(
             }
             Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
             Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
-                return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, false);
+                return refusal::internal("internal", r.message);
             }
         }
     }

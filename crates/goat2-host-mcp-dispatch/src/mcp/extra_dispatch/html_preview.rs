@@ -3,6 +3,7 @@
 //! Split out of `extra_dispatch.rs` (PART_HOT W3 slice 5); items keep their `extra_dispatch::` paths.
 
 use super::*;
+use crate::mcp::refusal;
 
 // v1 handlers.ts:27-52 and HtmlRender.ts:625-632. A preview path is read by the
 // host only for a full-access caller. Keep permits with blocking reads after a timeout.
@@ -58,11 +59,9 @@ pub(super) async fn prepare_html_preview(
     match result {
         Ok(Ok(Ok(page))) => Ok(page),
         Ok(Ok(Err(error))) => Err(Box::new(error.into_result())),
-        Ok(Err(_)) => Err(Box::new(SurfaceResult::err(
-            ErrorCode::Internal,
+        Ok(Err(_)) => Err(Box::new(refusal::internal(
             "orchestration_error",
             "The page could not be prepared.",
-            false,
         ))),
         Err(_) => Err(Box::new(SurfaceResult::err(
             ErrorCode::Timeout,
@@ -140,12 +139,7 @@ pub(super) async fn handle_html_preview(
     let args: preview::PreviewArgs = match serde_json::from_value(args) {
         Ok(args) => args,
         Err(error) => {
-            return SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                error.to_string(),
-                false,
-            );
+            return refusal::invalid_params(error.to_string());
         }
     };
     let (html, missing) = match prepare_html_preview(host, caller, &args).await {
@@ -190,11 +184,9 @@ pub(super) async fn handle_html_preview(
             .await;
         if !cleaned.contains(&root) {
             if browser_install::remove_stale_dirs(&root, "").await.is_err() {
-                return SurfaceResult::err(
-                    ErrorCode::Internal,
+                return refusal::internal(
                     "orchestration_error",
                     "Could not clean stale browser profiles.",
-                    false,
                 );
             }
             cleaned.insert(root.clone());
@@ -209,12 +201,7 @@ pub(super) async fn handle_html_preview(
         builder.mode(0o700);
     }
     if std::fs::create_dir_all(&root).is_err() || builder.create(&profile).is_err() {
-        return SurfaceResult::err(
-            ErrorCode::Internal,
-            "orchestration_error",
-            "Could not create a browser profile.",
-            false,
-        );
+        return refusal::internal("orchestration_error", "Could not create a browser profile.");
     }
     let profile = PreviewProfile(profile);
     let proxy = match public_proxy::PublicProxy::start().await {
@@ -267,11 +254,9 @@ pub(super) async fn handle_html_preview(
     let bytes = match base64::engine::general_purpose::STANDARD.decode(&result.png) {
         Ok(bytes) => bytes,
         Err(_) => {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
+            return refusal::internal(
                 "orchestration_error",
                 "The browser returned an invalid PNG.",
-                false,
             );
         }
     };

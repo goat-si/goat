@@ -1,5 +1,6 @@
 //! Execution and R4 `human_approval/1` verification driver for `pen.*` guided pairing MCP tools.
 
+use crate::mcp::refusal;
 use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::human_approval::HUMAN_APPROVAL_PROTOCOL;
 use goat2_host_mcp::human_approval_lease::{
@@ -27,12 +28,7 @@ use super::{
 };
 
 fn invalid_params(msg: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::InvalidRequest,
-        "invalid_params",
-        scrub_pairing_secrets(&msg.into()),
-        false,
-    )
+    refusal::invalid_params(scrub_pairing_secrets(&msg.into()))
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {
@@ -54,27 +50,21 @@ fn check_caller_preconditions(
     mutating: bool,
 ) -> Result<(), SurfaceResult> {
     if !host.caller_live(caller) {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "no_active_run",
             "the calling run has ended, so nothing ran",
-            false,
         ));
     }
     let Some(card) = host.store().card(&caller.thread_id) else {
-        return Err(SurfaceResult::err(
-            ErrorCode::NotFound,
+        return Err(refusal::not_found(
             "thread_not_found",
             "calling thread not found",
-            false,
         ));
     };
     if card.archived_at.is_some() {
-        return Err(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+        return Err(refusal::precondition(
             "thread_archived",
             "the calling thread is archived",
-            false,
         ));
     }
     if mutating && host.card_in_plan_mode(&card) {
@@ -168,11 +158,9 @@ where
     Fut: std::future::Future<Output = Result<Value, SurfaceResult>>,
 {
     if !is_r4_guided_pairing_enabled(host) {
-        return SurfaceResult::err(
-            ErrorCode::Unavailable,
+        return refusal::unavailable(
             "r4_guided_pairing_disabled",
             "R4 guided pairing is disabled until the desktop/mobile confirmation popup (UCP PR-9) is enabled.",
-            false,
         );
     }
     if let Err(res) = check_caller_preconditions(host, caller, path, true) {
@@ -211,11 +199,9 @@ where
         return match res {
             Ok(Err(refusal)) => human_approval_error_to_surface(refusal),
             Ok(Ok(_)) => human_approval_error_to_surface(HumanApprovalError::LeaseNotAllowed),
-            Err(_) => SurfaceResult::err(
-                ErrorCode::Internal,
+            Err(_) => refusal::internal(
                 "approval_gate_failed",
                 "R4 approval check stopped unexpectedly.",
-                false,
             ),
         };
     }
@@ -234,11 +220,9 @@ where
             Ok(Ok(offer)) => offer,
             Ok(Err(refusal)) => return human_approval_error_to_surface(refusal),
             Err(_) => {
-                return SurfaceResult::err(
-                    ErrorCode::Internal,
+                return refusal::internal(
                     "approval_gate_failed",
                     "R4 approval offer could not be issued.",
-                    false,
                 );
             }
         };
@@ -283,11 +267,9 @@ where
         Ok(Ok(started)) => started,
         Ok(Err(refusal)) => return human_approval_error_to_surface(refusal),
         Err(_) => {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
+            return refusal::internal(
                 "approval_gate_failed",
                 "R4 approval verification stopped unexpectedly.",
-                false,
             );
         }
     };
@@ -380,12 +362,7 @@ pub(crate) async fn handle_pair_machine(
                                     scrub_pairing_secrets(&io.to_string())
                                 }
                             };
-                            SurfaceResult::err(
-                                ErrorCode::FailedPrecondition,
-                                "machine_enable_failed",
-                                msg,
-                                false,
-                            )
+                            refusal::precondition("machine_enable_failed", msg)
                         })?;
                     Ok(json!({
                         "paired": true,
@@ -430,12 +407,7 @@ pub(crate) async fn handle_pair_machine(
                         goat2_host_mesh::pen_links::Trust::NoAlert => {
                             Err(resolve_error_to_surface(ResolveError::AlertNotFound))
                         }
-                        goat2_host_mesh::pen_links::Trust::Changed => Err(SurfaceResult::err(
-                            ErrorCode::FailedPrecondition,
-                            "identity_changed",
-                            "The machine identity changed after confirmation; request a new R4 offer.",
-                            false,
-                        )),
+                        goat2_host_mesh::pen_links::Trust::Changed => Err(refusal::precondition("identity_changed", "The machine identity changed after confirmation; request a new R4 offer.")),
                     }
                 }
                 ResolvedPairingAction::PairInvite {
@@ -475,12 +447,7 @@ pub(crate) async fn handle_pair_machine(
                         },
                     );
                     if !delivered {
-                        return Err(SurfaceResult::err(
-                            ErrorCode::FailedPrecondition,
-                            "invite_delivery_failed",
-                            "The invite was created, but the local UI listener disconnected before receiving it.",
-                            false,
-                        ));
+                        return Err(refusal::precondition("invite_delivery_failed", "The invite was created, but the local UI listener disconnected before receiving it."));
                     }
                     Ok(json!({
                         "inviteCreated": true,
@@ -549,12 +516,7 @@ pub(crate) async fn handle_unpair_machine(
                                     scrub_pairing_secrets(&io.to_string())
                                 }
                             };
-                            SurfaceResult::err(
-                                ErrorCode::FailedPrecondition,
-                                "machine_disable_failed",
-                                msg,
-                                false,
-                            )
+                            refusal::precondition("machine_disable_failed", msg)
                         })?;
                     Ok(json!({
                         "detached": true,
@@ -634,23 +596,13 @@ pub(crate) async fn handle_create_phone_invite(
                 .cloned()
                 .ok_or_else(|| resolve_error_to_surface(ResolveError::PhonesUnavailable))?;
             let invite = phones.create_invite().await.map_err(|err| {
-                SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "phone_invite_failed",
-                    scrub_pairing_secrets(&err.to_string()),
-                    false,
-                )
+                refusal::precondition("phone_invite_failed", scrub_pairing_secrets(&err.to_string()))
             })?;
             let invite_id = invite.invite_id.clone();
             let expires_at = invite.expires_at.clone();
             if !deliver_local_ui_invite(host, LocalUiInviteDelivery::Phone(invite)) {
                 let _ = phones.cancel_invite(&invite_id).await;
-                return Err(SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "invite_delivery_failed",
-                    "The phone invite was cancelled because the local UI listener disconnected before receiving it.",
-                    false,
-                ));
+                return Err(refusal::precondition("invite_delivery_failed", "The phone invite was cancelled because the local UI listener disconnected before receiving it."));
             }
             Ok(json!({
                 "inviteCreated": true,
@@ -710,11 +662,9 @@ pub(crate) async fn handle_answer_phone_pairing(
                 .cloned()
                 .ok_or_else(|| resolve_error_to_surface(ResolveError::PhonesUnavailable))?;
             phones.answer(&pairing_id, accept).await.map_err(|err| {
-                SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
+                refusal::precondition(
                     "phone_pairing_answer_failed",
                     scrub_pairing_secrets(&err.to_string()),
-                    false,
                 )
             })?;
             Ok(json!({
@@ -764,11 +714,9 @@ pub(crate) async fn handle_cancel_phone_invite(
                 .cloned()
                 .ok_or_else(|| resolve_error_to_surface(ResolveError::PhonesUnavailable))?;
             phones.cancel_invite(&invite_id).await.map_err(|err| {
-                SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
+                refusal::precondition(
                     "phone_invite_cancel_failed",
                     scrub_pairing_secrets(&err.to_string()),
-                    false,
                 )
             })?;
             Ok(json!({
