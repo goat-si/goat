@@ -199,9 +199,7 @@ use session::session;
 #[cfg(test)]
 pub(crate) use session::sync_peer_access_and_paths;
 #[cfg(test)]
-use supervisor::{
-    ManagedPen, fresh_install_settled, lan_spawn_env, spawn_managed_until, spawn_managed_with,
-};
+use supervisor::{ManagedPen, fresh_install_settled, lan_spawn_env, spawn_managed_with};
 pub use supervisor::{spawn_managed, spawn_supervisor, supervisor_config};
 pub use support::*;
 

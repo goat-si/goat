@@ -1087,7 +1087,7 @@ async fn the_stop_signal_ends_the_managed_pen_with_sigterm_before_the_task_ends(
         spawner: Some(Arc::new(crate::pen_supervisor::RealProcessSpawner::raw())),
     };
     let (stop, stopping) = watch::channel(false);
-    let handle = spawn_managed_until(
+    let handle = supervisor::spawn_managed_until(
         scratch_host(&data),
         data.clone(),
         WsOptions::default(),
@@ -1176,7 +1176,7 @@ async fn failing_pen_child() {
         crate::diagnostics::HostDiagnostics::open(data.clone(), "test".into()).unwrap();
     let mut mesh = scratch_mesh(&data, None);
     mesh.diagnostics = Some(diagnostics.clone());
-    let task = spawn_managed_until(
+    let task = supervisor::spawn_managed_until(
         scratch_host(&data),
         data,
         WsOptions::default(),

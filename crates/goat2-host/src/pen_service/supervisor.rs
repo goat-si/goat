@@ -95,7 +95,7 @@ pub(super) fn spawn_managed_with(
     spawn_managed_until(host, data_dir, options, mesh, pen, watch::channel(false).1)
 }
 
-pub(super) fn spawn_managed_until(
+pub(in crate::pen_service) fn spawn_managed_until(
     host: Arc<dyn WsHost>,
     data_dir: PathBuf,
     options: WsOptions,
