@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use super::{
     MAX_MODEL_SWITCH_ITEMS, MAX_MODEL_SWITCH_JSON_BYTES, ThreadControlError, check_json_size,
-    trim_non_empty,
+    parse_json, trim_non_empty,
 };
 
 pub(super) const ULTRACODE_OPTION_ID: &str = "ultracode";
@@ -249,11 +249,7 @@ pub(super) fn parse_option_descriptors(
     if raw == "null" {
         return Ok(DescriptorsInput::Omitted);
     }
-    let parsed: Value =
-        serde_json::from_str(raw).map_err(|err| ThreadControlError::InvalidJson {
-            field: DESCRIPTORS_FIELD.to_owned(),
-            reason: err.to_string(),
-        })?;
+    let parsed: Value = parse_json(raw, DESCRIPTORS_FIELD, MAX_MODEL_SWITCH_JSON_BYTES)?;
     let Some(model) = parsed.as_object() else {
         return parse_descriptor_list(&parsed).map(DescriptorsInput::Declared);
     };
