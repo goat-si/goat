@@ -13,7 +13,6 @@ fn lines(steps: &[Value]) -> Vec<u8> {
         .into_bytes()
 }
 
-/// The step shapes agy 1.5.20 writes (contents replaced).
 fn run() -> Vec<Value> {
     vec![
         json!({"step_index":0, "source":"SYSTEM", "type":"SYSTEM_MESSAGE", "status":"DONE", "created_at":"2026-12-01T03:00:00Z", "content":"SYSTEM_CANARY instructions"}),
@@ -31,7 +30,6 @@ fn run() -> Vec<Value> {
 fn a_run_yields_steps_model_duration_and_final_answer() {
     let transcript = parse_transcript(&lines(&run()));
     assert_eq!(transcript.model.as_deref(), Some("gemini-4-neon-high"));
-    // First to last step, the instructions' step included.
     assert_eq!(transcript.duration_ms, Some(120_000));
     assert_eq!(
         transcript.final_response.as_deref(),
@@ -96,7 +94,6 @@ fn bounds_hold_for_long_texts_many_steps_and_bad_lines() {
     let text = long.steps[0].text.as_deref().unwrap();
     assert_eq!(text.encode_utf16().count(), MAX_TEXT_CHARS);
     assert!(text.ends_with(CUT_MARKER));
-    // Astral characters count two UTF-16 units each.
     let wide = parse_transcript(&lines(&[
         json!({"type":"GENERIC", "content":"😀".repeat(5000)}),
     ]));
@@ -109,7 +106,6 @@ fn bounds_hold_for_long_texts_many_steps_and_bad_lines() {
             .count()
             <= MAX_TEXT_CHARS
     );
-    // Long texts in every step: the newest steps that fit in the total are kept.
     let heavy: Vec<Value> = (0..MAX_STEPS)
         .map(|n| json!({"type":"GENERIC", "content":format!("{n} {}", "z".repeat(8000))}))
         .collect();
@@ -124,12 +120,10 @@ fn bounds_hold_for_long_texts_many_steps_and_bad_lines() {
             .unwrap()
             .starts_with(&format!("{} ", MAX_STEPS - 1))
     );
-    // The contract's own serializer accepts it (it refuses anything over the bound).
     let bytes = serde_json::to_vec(&heavy).expect("within the contract bound");
     assert!(bytes.len() <= MAX_ACTIVITY_BYTES);
     let round: goat2_contracts::SubagentActivity = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(round, heavy);
-    // A model that only called tools: its last text is the answer.
     let only_tools = parse_transcript(&lines(&[
         json!({"type":"PLANNER_RESPONSE", "content":"working", "tool_calls":[{"name":"x"}]}),
     ]));
@@ -153,7 +147,6 @@ fn only_a_uuid_inside_the_profile_is_read() {
         assert_eq!(transcript_path(&profile, bad), None, "{bad}");
     }
     assert_eq!(transcript_path(Path::new(""), CHILD), None);
-    // A transcript linked from outside the profile is not read.
     let other = "2bd56ad6-8454-440f-8cd8-e7a90e0bc654";
     let outside = dir.path().join("outside.jsonl");
     std::fs::write(&outside, lines(&run())).unwrap();
@@ -185,13 +178,10 @@ fn a_large_file_keeps_its_newest_part() {
 
 #[test]
 fn the_sessions_own_token_and_home_never_reach_the_activity() {
-    // Review P1 (cc-03): GOAT's MCP token is 64 bare hex characters, which the shared ruleset
-    // does not catch; the session's own redaction must, before any text is cut.
     let token = "a1".repeat(32);
     let home = "/Users/someone/.goat2-dev/providers/antigravity/abc";
     let redaction = crate::tool_redaction::ToolRedaction::new(&token, Some(Path::new(home)));
     let scrub = |text: &str| redaction.replace_all(text);
-    // A token that straddles the 4096-unit cut, starting 20 units before it.
     let straddle = format!(
         "{}{token}",
         "x".repeat(MAX_TEXT_CHARS - 20 - CUT_MARKER.encode_utf16().count())
@@ -204,14 +194,12 @@ fn the_sessions_own_token_and_home_never_reach_the_activity() {
         json!({"type":"PLANNER_RESPONSE", "model":format!("m-{token}"), "content":format!("{}{token}", "y".repeat(MAX_TEXT_CHARS - 30)),
                    "tool_calls":[{"name":format!("t{token}")}, {"name":"run_command"}]}),
     ]);
-    // Fail-before: the shared ruleset alone leaves the token in.
     let plain = serde_json::to_string(&parse_transcript(&steps).activity()).unwrap();
     assert!(plain.contains(&token));
     assert!(plain.contains(&token[..20]));
     let transcript = parse_transcript_with(&steps, &scrub);
     let activity = serde_json::to_string(&transcript.activity()).unwrap();
     let answer = transcript.final_response.clone().unwrap();
-    // No piece of the token survives, not even the prefix a cut would leave.
     for leaked in [&token[..12], home] {
         assert!(!activity.contains(leaked), "{activity}");
         assert!(!answer.contains(leaked), "{answer}");
@@ -236,7 +224,6 @@ fn default_settlement_policy_matches_spec_durations() {
 
 #[test]
 fn session_turn_done_requires_new_terminal_planner_response_without_tool_calls() {
-    // Turn 1 completes cleanly with terminal PLANNER_RESPONSE (status: DONE, tool_calls: []).
     let turn1 = run();
     let state1 = parse_session_turn(&lines(&turn1), TranscriptBaseline::default());
     assert!(state1.turn_done);
@@ -244,12 +231,10 @@ fn session_turn_done_requires_new_terminal_planner_response_without_tool_calls()
     assert_eq!(state1.latest_baseline.step_count, 5);
     assert_eq!(state1.latest_baseline.last_step_index, Some(4));
 
-    // Turn 2 starts from Turn 1's baseline: prior DONE must NEVER falsely settle Turn 2.
     let before_turn2 = parse_session_turn(&lines(&turn1), state1.latest_baseline);
     assert!(!before_turn2.turn_done);
     assert!(!before_turn2.has_turn_usage);
 
-    // Turn 2 appends USER_INPUT + PLANNER_RESPONSE with non-empty tool_calls: NOT done.
     let mut turn2 = turn1.clone();
     turn2
         .push(json!({"step_index":5, "type":"USER_INPUT", "status":"DONE", "content":"Run tests"}));
@@ -265,11 +250,9 @@ fn session_turn_done_requires_new_terminal_planner_response_without_tool_calls()
     );
     assert!(in_flight_tool.has_turn_usage);
 
-    // Tool output arrives (GENERIC): still NOT done.
     turn2.push(json!({"step_index":7, "type":"GENERIC", "status":"DONE", "content":"ok"}));
     assert!(!parse_session_turn(&lines(&turn2), state1.latest_baseline).turn_done);
 
-    // Planner still streaming (status != DONE): still NOT done.
     let mut streaming = turn2.clone();
     streaming.push(
         json!({"step_index":8, "type":"PLANNER_RESPONSE", "status":"RUNNING",
@@ -277,7 +260,6 @@ fn session_turn_done_requires_new_terminal_planner_response_without_tool_calls()
     );
     assert!(!parse_session_turn(&lines(&streaming), state1.latest_baseline).turn_done);
 
-    // Planner status ERROR: NOT done.
     let mut errored = turn2.clone();
     errored.push(
         json!({"step_index":8, "type":"PLANNER_RESPONSE", "status":"ERROR",
@@ -285,7 +267,6 @@ fn session_turn_done_requires_new_terminal_planner_response_without_tool_calls()
     );
     assert!(!parse_session_turn(&lines(&errored), state1.latest_baseline).turn_done);
 
-    // Malformed non-array tool_calls fails closed: NOT done.
     let mut malformed_tools = turn2.clone();
     malformed_tools.push(
         json!({"step_index":8, "type":"PLANNER_RESPONSE", "status":"DONE",
@@ -293,7 +274,6 @@ fn session_turn_done_requires_new_terminal_planner_response_without_tool_calls()
     );
     assert!(!parse_session_turn(&lines(&malformed_tools), state1.latest_baseline).turn_done);
 
-    // Terminal PLANNER_RESPONSE with status: DONE and tool_calls: [] -> settled!
     turn2.push(
         json!({"step_index":8, "type":"PLANNER_RESPONSE", "status":"DONE",
             "input_tokens":300, "cache_read_tokens":150, "output_tokens":50,
@@ -303,12 +283,10 @@ fn session_turn_done_requires_new_terminal_planner_response_without_tool_calls()
     assert!(settled.turn_done);
     assert!(settled.has_turn_usage);
 
-    // A subsequent SYSTEM_MESSAGE or USER_INPUT invalidates DONE until a new planner turn finishes.
     let mut with_followup = turn2.clone();
     with_followup.push(json!({"step_index":9, "type":"SYSTEM_MESSAGE", "status":"DONE", "content":"subagent done"}));
     assert!(!parse_session_turn(&lines(&with_followup), state1.latest_baseline).turn_done);
 
-    // Step-count baseline also works when steps omit `step_index`.
     let no_index = vec![
         json!({"type":"USER_INPUT", "status":"DONE", "content":"hi"}),
         json!({"type":"PLANNER_RESPONSE", "status":"DONE", "content":"done", "tool_calls":[]}),
@@ -345,13 +323,11 @@ fn session_turn_aggregates_cumulative_and_last_step_token_usage() {
     assert_eq!(usage.last_cached_input_tokens, Some(120));
     assert_eq!(usage.last_output_tokens, Some(50));
     assert_eq!(usage.last_reasoning_output_tokens, Some(15));
-    // Valid wire serialization under contract safe_u64 limits.
     let encoded = serde_json::to_value(&usage).expect("serializes cleanly");
     let decoded: goat2_contracts::ThreadTokenUsageSnapshot =
         serde_json::from_value(encoded).expect("round-trips cleanly");
     assert_eq!(decoded, usage);
 
-    // Zero-token transcript yields no usage snapshot.
     let zero = parse_session_turn(
         &lines(&[
             json!({"type":"PLANNER_RESPONSE", "status":"DONE", "content":"ok", "tool_calls":[]}),
@@ -363,8 +339,6 @@ fn session_turn_aggregates_cumulative_and_last_step_token_usage() {
     assert_eq!(zero.usage, None);
 }
 
-/// Live bot audit 2026-12-07: an Antigravity bot at 192,757 tokens reported no context
-/// window, so neither the fast tier's 60% guard nor the bot's context budget could see it.
 #[test]
 fn session_turn_usage_carries_the_models_context_window() {
     let step = |model: &str| {
@@ -390,7 +364,6 @@ fn session_turn_usage_carries_the_models_context_window() {
         assert_eq!(usage.used_tokens, 192_757, "{model}");
         assert_eq!(usage.max_tokens, max, "{model}");
         assert_eq!(usage.auto_compact_threshold, compact, "{model}");
-        // agy compacts every model on its own; only the point is unknown for some.
         assert_eq!(usage.compacts_automatically, Some(true), "{model}");
     }
 }
@@ -499,7 +472,6 @@ fn find_child_session_by_role_prefers_alive_and_newest_and_blocks_escapes() {
         find_child_session_by_role(&profile, "../bad", "A-Gate Plan Auditor"),
         None
     );
-    // Symlinked descriptor outside profile is ignored.
     let outside = dir.path().join("escape.json");
     std::fs::write(
         &outside,
@@ -541,18 +513,15 @@ fn a_child_is_idle_only_when_its_last_complete_step_is_a_done_answer_without_too
         &scrub,
     )
     .expect("idle");
-    // The answer's line starts after the three lines before it, counted from the tail's start.
     let before = lines(&[input.clone(), calling.clone(), output.clone()]).len() as u64;
     assert_eq!(idle.step_offset, 100 + before);
     assert_eq!(
         idle.final_response.as_deref(),
         Some("Report sent ([token]).")
     );
-    // tool_calls absent counts as none.
     let mut bare = answer.clone();
     bare.as_object_mut().unwrap().remove("tool_calls");
     assert!(parse_child_idle(&lines(&[bare]), 0, &scrub).is_some());
-    // Still working: a response that calls tools, a tool's output, a response still streaming.
     assert_eq!(
         parse_child_idle(&lines(&[input.clone(), calling]), 0, &scrub),
         None
@@ -564,11 +533,9 @@ fn a_child_is_idle_only_when_its_last_complete_step_is_a_done_answer_without_too
     let mut running = answer.clone();
     running["status"] = json!("RUNNING");
     assert_eq!(parse_child_idle(&lines(&[running]), 0, &scrub), None);
-    // A last line still being written is not read as the previous one.
     let mut partial = lines(&[input.clone(), answer.clone()]);
     partial.extend_from_slice(br#"{"step_index": 4, "type": "USER_IN"#);
     assert_eq!(parse_child_idle(&partial, 0, &scrub), None);
-    // A tail that is one line which began before it cannot be trusted.
     assert_eq!(
         parse_child_idle(&lines(std::slice::from_ref(&answer)), 1, &scrub),
         None
@@ -593,8 +560,6 @@ fn child_idle_reads_only_a_uuid_transcript_inside_the_profile() {
     assert!(child_idle(&profile, CHILD, &keep).is_some());
     assert!(child_idle(&profile, &CHILD.to_ascii_uppercase(), &keep).is_some());
     assert_eq!(child_idle(&profile, "../escape", &keep), None);
-    // The record's length for a wake floor: its size, 0 before the child wrote one, None when
-    // it cannot be told.
     let len = std::fs::metadata(logs.join("transcript.jsonl"))
         .unwrap()
         .len();
@@ -611,8 +576,6 @@ fn child_idle_reads_only_a_uuid_transcript_inside_the_profile() {
     );
 }
 
-/// A step's empty `error` value is a step without an error, and a line the reader catches
-/// mid-write is skipped: neither makes a step show as failed.
 #[test]
 fn empty_error_values_and_cut_off_lines_never_mark_a_step_failed() {
     let mut bytes = Vec::new();
@@ -646,8 +609,6 @@ fn empty_error_values_and_cut_off_lines_never_mark_a_step_failed() {
     );
 }
 
-/// agy marks a child its parent stopped in the parent's record of it; only a whole record of
-/// this child inside the profile that says `SUBAGENT_STATE_KILLED` counts.
 #[cfg(unix)]
 #[test]
 fn a_child_is_killed_only_when_its_whole_record_says_so() {
@@ -696,8 +657,6 @@ fn a_child_is_killed_only_when_its_whole_record_says_so() {
         !child_killed(&profile, PARENT, CHILD),
         "a record linked out of the profile is not read"
     );
-    // Not even a link to a whole killed record inside the profile: the record is opened
-    // without following a link at its name.
     std::fs::remove_file(&record).unwrap();
     let inside = records.join("elsewhere.json");
     std::fs::write(&inside, &killed).unwrap();
@@ -706,14 +665,11 @@ fn a_child_is_killed_only_when_its_whole_record_says_so() {
         !child_killed(&profile, PARENT, CHILD),
         "a record that is a link is not read"
     );
-    // A folder in place of the record is not one.
     std::fs::remove_file(&record).unwrap();
     std::fs::create_dir(&record).unwrap();
     assert!(!child_killed(&profile, PARENT, CHILD));
 }
 
-/// A FIFO in place of the record never blocks the reading thread (it would wait for a writer
-/// before the regular-file check ran): it is refused at once.
 #[cfg(unix)]
 #[test]
 fn a_fifo_in_place_of_a_childs_record_never_blocks_the_reader() {
@@ -740,7 +696,6 @@ fn a_fifo_in_place_of_a_childs_record_never_blocks_the_reader() {
     if answer.is_ok() {
         reader.join().unwrap();
     } else {
-        // Let a blocked reader's open return (a writer opened the FIFO) so its thread ends.
         let _ = std::fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
@@ -766,8 +721,6 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         "a child waiting on its own background task must stay running"
     );
 
-    // P1-3: a peer send_message, a failed caller send_message, or a failed manage_task kill MUST
-    // NOT clear open background tasks.
     let peer_msg_while_waiting = lines(&[
         json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-7"}),
         json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {"Recipient": format!("\"{PEER}\"")}}]}),
@@ -817,7 +770,6 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
     assert!(!idle.stopped);
     assert!(!idle.permanent_stop);
 
-    // Confirmed `manage_task` `kill` (`GENERIC` `DONE`) unblocks idle detection.
     let killed_task = lines(&[
         json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-8"}),
         json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "manage_task", "args": {"Action": "\"kill\"", "TaskId": "\"c1/task-8\""}}]}),
@@ -831,7 +783,6 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         Some("Stopped the stuck task.")
     );
 
-    // A confirmed `send_message` to `PARENT` clears an earlier abandoned background task.
     let finished_after_report = lines(&[
         json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-9"}),
         json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {"Recipient": format!("\"{PARENT}\"")}}]}),
@@ -845,8 +796,6 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         Some("Completed and sent report.")
     );
 
-    // P2-1: parallel multi-tool batch where an unrelated tool finishes DONE before a failed
-    // `send_message` must NOT clear the open background task (no positional FIFO misattribution).
     let parallel_failed_report = lines(&[
         json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-10"}),
         json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [
@@ -863,7 +812,6 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         "unrelated DONE before failed send_message must not clear open background task"
     );
 
-    // P2-1: identity-correlated GENERIC results confirm only the matching tool call id.
     let id_correlated_report = lines(&[
         json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-11"}),
         json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [
@@ -881,8 +829,6 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         Some("Reported despite read error.")
     );
 
-    // Round 2 P1-1: an unrelated explicit tool_call_id on GENERIC/DONE must NEVER fall through
-    // to anonymous batch confirmation and clear open tasks when `tc_send` has not succeeded.
     let mismatched_id_generic = lines(&[
         json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-12"}),
         json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [
@@ -898,8 +844,6 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         "unrelated explicit tool_call_id must not satisfy anonymous batch confirmation"
     );
 
-    // P1-4: transcripts exceeding 1 MiB re-parse the full file so open tasks earlier than 1 MiB
-    // are caught; transcripts exceeding MAX_READ_BYTES fail closed (`None`).
     let dir = tempfile::tempdir().unwrap();
     let child_big = "11111111-8454-440f-8cd8-e7a90e0bc654";
     let logs = dir.path().join(format!(
@@ -937,7 +881,6 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         "open background task earlier than 1 MiB tail must block idle completion"
     );
 
-    // Now grow past MAX_READ_BYTES (8 MiB) with NO open task in the last 1 MiB: must fail closed.
     {
         use std::io::Write;
         let mut f = std::fs::File::create(&rec).unwrap();
@@ -960,8 +903,6 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         "transcripts exceeding MAX_READ_BYTES must fail closed rather than risking missed open tasks"
     );
 
-    // A terminal CANCELED planner response marks stopped=true, permanent_stop=false, and detail
-    // parsing never promotes canceled text into final_response.
     let canceled = lines(&[
         json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "CANCELED", "model": "gemini-4-neon-high", "content": "aborted text", "tool_calls": []}),
     ]);
@@ -972,7 +913,6 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
     assert_eq!(stopped.model.as_deref(), Some("gemini-4-neon-high"));
     assert_eq!(parse_transcript(&canceled).final_response, None);
 
-    // P1-4: BOTH session-exact scrub AND shared secret-pattern redaction drop credential-shaped models.
     let session_secret_model = lines(&[
         json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "session-secret", "content": "Done.", "tool_calls": []}),
     ]);
@@ -1062,8 +1002,6 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
         .unwrap();
     };
 
-    // 1. Pre-turn partial/incomplete descriptor file is STILL captured by list_subagent_sessions
-    //    so when it later finishes flushing it cannot reappear as a "new" child.
     std::fs::write(
         subagents_dir.join(format!("{STALE_PARTIAL}.json")),
         "{partial",
@@ -1073,8 +1011,6 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
     assert!(pre_turn.contains(STALE_PARTIAL));
     write_desc(STALE_PARTIAL, STALE_PARTIAL, "Auditor", 5);
 
-    // 2. Filename-to-conversationId mismatch, missing conversationId, and unreadable sibling
-    //    descriptors are rejected fail-closed.
     write_desc(MISMATCH, OTHER_ID, "MismatchRole", 10);
     let mismatch_req = vec![crate::flavor::UnboundSubagent {
         batch: None,
@@ -1103,11 +1039,8 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
     );
     std::fs::remove_file(subagents_dir.join(format!("{MISMATCH}.json"))).unwrap();
 
-    // 3. Staggered same-role launches WITHOUT inbox files: B flushes before A, and prompts are
-    //    prefix-overlapping ("Audit" vs "Audit module B"). Must NOT falsely bind B to A!
     write_desc(CHILD_B, CHILD_B, "Auditor", 20);
     write_prompt(CHILD_B, "Audit module B");
-    // P1-1: even a lone same-role request must reject a candidate whose prompt contradicts it.
     let contradicting_single = vec![crate::flavor::UnboundSubagent {
         batch: None,
         native_task_id: "call_a".into(),
@@ -1120,8 +1053,6 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
         resolve_subagent_children(&profile, PARENT, &contradicting_single, &pre_turn).is_empty(),
         "lone same-role candidate with contradicting transcript prompt must be rejected"
     );
-    // P1-1: two identical same-role + same-prompt requests with only ONE descriptor flushed must
-    // bind NEITHER (bidirectional uniqueness, never order-dependent).
     let duplicate_identical = vec![
         crate::flavor::UnboundSubagent {
             batch: None,
@@ -1169,8 +1100,6 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
         "prefix prompt 'Audit' must NOT bind CHILD_B ('Audit module B'); only exact match binds"
     );
 
-    // 4. Two same-role launches with IDENTICAL prompts are disambiguated 100% by child inbox
-    //    `sourceMetadata.tool.toolCall.id` even when CHILD_B flushes first!
     write_desc(CHILD_A, CHILD_A, "Auditor", 20);
     write_prompt(CHILD_A, "Identical prompt");
     write_prompt(CHILD_B, "Identical prompt");
@@ -1194,7 +1123,6 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
             quiet_ready: true,
         },
     ];
-    // P2-2: an unreadable sibling descriptor blocks even exact inbox resolution until it finishes.
     let partial_sib = subagents_dir.join(format!("{OTHER_ID}.json"));
     std::fs::write(&partial_sib, "{half-written").unwrap();
     assert!(
@@ -1211,8 +1139,6 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
         ]
     );
 
-    // Round 2 P2-1: a request whose native_task_id matches TWO children's inboxes (conflicting
-    // exact evidence) must NOT fall through to Pass 2 role matching against a third descriptor.
     const CHILD_CONFLICT: &str = "00000007-8454-440f-8cd8-e7a90e0bc654";
     const CHILD_FALLBACK: &str = "00000008-8454-440f-8cd8-e7a90e0bc654";
     write_desc(CHILD_CONFLICT, CHILD_CONFLICT, "ConflictRole", 25);
@@ -1234,7 +1160,6 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
     std::fs::remove_file(subagents_dir.join(format!("{CHILD_CONFLICT}.json"))).unwrap();
     std::fs::remove_file(subagents_dir.join(format!("{CHILD_FALLBACK}.json"))).unwrap();
 
-    // P2-2: oversized descriptor directory (> MAX_SUBAGENT_DESCRIPTORS) refuses resolution.
     let dir_big = tempfile::tempdir().unwrap();
     let big_sub = dir_big.path().join(format!(
         "antigravity-acp/brain/{PARENT}/.system_generated/subagents"

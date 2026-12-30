@@ -1,6 +1,3 @@
-//! Codex sign-in through Codex's own login (src/auth.rs), against goat2-fake-codex: v1's
-//! provider-auth phases and messages, each flow in the instance's own home.
-
 mod support;
 
 #[cfg(unix)]
@@ -440,10 +437,6 @@ async fn an_instance_signs_in_inside_its_own_home() {
     );
 }
 
-// ---- review r1: races (cancel, logout, factory drop, expiry) ----
-
-/// A wrapper that gives each Codex process its own transcript (t0.json, t1.json, ...) and
-/// records its pid, so a test can see which process ran and whether it has ended.
 #[cfg(unix)]
 struct Multi {
     dir: std::path::PathBuf,
@@ -480,8 +473,6 @@ impl Multi {
         (Self { dir }, options)
     }
 
-    /// Waits until the n-th Codex process has started (bounded generously: starting a process
-    /// can take seconds on a loaded machine).
     async fn started(&self, n: usize) {
         let until = tokio::time::Instant::now() + Duration::from_secs(60);
         while tokio::time::Instant::now() < until {
@@ -495,8 +486,6 @@ impl Multi {
         panic!("Codex process {n} never started within 60 s");
     }
 
-    /// Whether the n-th Codex process still exists (a process that never wrote its pid, because
-    /// its group was ended first, does not).
     fn alive(&self, n: usize) -> bool {
         let Ok(pid) = std::fs::read_to_string(self.dir.join(format!("pid{n}"))) else {
             return false;
@@ -504,11 +493,9 @@ impl Multi {
         let Ok(pid) = pid.trim().parse::<i32>() else {
             return false;
         };
-        // SAFETY: signal 0 only checks the process exists.
         unsafe { libc::kill(pid, 0) == 0 }
     }
 
-    /// Waits until the n-th Codex process is gone; false if it is still there after 60 s.
     async fn ended(&self, n: usize) -> bool {
         let until = tokio::time::Instant::now() + Duration::from_secs(60);
         while tokio::time::Instant::now() < until {
@@ -528,7 +515,6 @@ impl Drop for Multi {
     }
 }
 
-/// A login that would complete 400 ms after it starts (then be confirmed), if nothing stopped it.
 #[cfg(unix)]
 fn completing_login(login: &str) -> Vec<Entry> {
     let mut entries = session(login_started(
@@ -551,8 +537,6 @@ fn completing_login(login: &str) -> Vec<Entry> {
     entries
 }
 
-/// Review r1 P1: after cancel answers, the flow sends nothing (not even a late Waiting or
-/// Verifying), its stream is closed and its Codex has ended.
 #[cfg(unix)]
 #[tokio::test]
 async fn after_cancel_nothing_more_is_sent_and_codex_has_ended() {
@@ -576,7 +560,6 @@ async fn after_cancel_nothing_more_is_sent_and_codex_has_ended() {
         !multi.alive(0),
         "the flow's Codex ended before cancel answered"
     );
-    // The login would have completed at 400 ms: only the terminal phase arrives.
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(
         updates.try_recv().unwrap().phase,
@@ -585,8 +568,6 @@ async fn after_cancel_nothing_more_is_sent_and_codex_has_ended() {
     assert!(next(&mut updates).await.is_none());
 }
 
-/// Review r1 P1: logout during a flow ends it first (its stream gets exactly one terminal
-/// state, Cancelled, and closes; its Codex has ended), then signs out in a new Codex.
 #[cfg(unix)]
 #[tokio::test]
 async fn logout_during_a_flow_ends_it_with_one_terminal_state_first() {
@@ -613,12 +594,10 @@ async fn logout_during_a_flow_ends_it_with_one_terminal_state_first() {
     let last = next(&mut updates).await.unwrap();
     assert_eq!(last.phase, ProviderAuthPhase::Cancelled);
     assert!(next(&mut updates).await.is_none());
-    // A new flow starts cleanly after it.
     let (tx, _u) = mpsc::unbounded_channel();
     assert!(f.auth_start(&target, Some("nope".into()), tx).await.is_ok());
 }
 
-/// Review r1 P1: dropping the factory ends a waiting flow's Codex.
 #[cfg(unix)]
 #[tokio::test]
 async fn dropping_the_factory_ends_a_waiting_flow() {
@@ -639,8 +618,6 @@ async fn dropping_the_factory_ends_a_waiting_flow() {
     assert!(next(&mut updates).await.is_none());
 }
 
-/// Review r1 P1: one deadline, set at start, bounds the whole flow: a login confirmed after it
-/// is not a success, and the expiry is reported at the deadline.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_deadline_bounds_the_whole_flow_including_verification() {
@@ -654,7 +631,6 @@ async fn the_deadline_bounds_the_whole_flow_including_verification() {
     entries.push(expect(
         json!({"id": 3, "method": "account/read", "params": {}}),
     ));
-    // Confirmed only after the deadline.
     entries.push(Entry::EmitInbound {
         label: None,
         frame: json!({"id": 3, "result": {"account": {"type": "apiKey"}, "requiresOpenaiAuth": true}}),
@@ -684,8 +660,6 @@ async fn the_deadline_bounds_the_whole_flow_including_verification() {
     assert!(multi.ended(0).await);
 }
 
-/// Review r2 P1: a reader that falls behind still ends on the terminal phase: an update queued
-/// before cancel is followed by Cancelled on the stream.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_late_reader_sees_cancelled_after_anything_queued() {
@@ -699,9 +673,6 @@ async fn a_late_reader_sees_cancelled_after_anything_queued() {
         .unwrap()
         .flow_id
         .unwrap();
-    // Waiting is queued but not read yet. The flow publishes it once its Codex has started and
-    // answered login/start, which can take seconds on a loaded machine: wait for that milestone
-    // itself, bounded generously (lane G saw a 4 s bound run out under load).
     let queued = tokio::time::timeout(Duration::from_secs(60), async {
         while updates.is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -721,7 +692,6 @@ async fn a_late_reader_sees_cancelled_after_anything_queued() {
     );
 }
 
-/// A transcript whose initialize answer comes after `ms` (Codex stalled while starting).
 #[cfg(unix)]
 fn stalled_initialize(ms: u64) -> Vec<Entry> {
     let mut entries = load("codex-0.167.0/basic.json").entries[..3].to_vec();
@@ -731,8 +701,6 @@ fn stalled_initialize(ms: u64) -> Vec<Entry> {
     entries
 }
 
-/// Review r2 P1: cancel while Codex is still initializing: the process the flow started has
-/// exited (not just been signalled) when cancel answers.
 #[cfg(unix)]
 #[tokio::test]
 async fn cancel_while_codex_initializes_waits_for_its_exit() {
@@ -761,13 +729,9 @@ async fn cancel_while_codex_initializes_waits_for_its_exit() {
     assert!(next(&mut updates).await.is_none());
 }
 
-/// Review r2 P1: the deadline passing while Codex initializes ends the process before the
-/// expiry is reported.
 #[cfg(unix)]
 #[tokio::test]
 async fn expiry_while_codex_initializes_ends_it_before_reporting() {
-    // Keep the flow's clock still until the stand-in has started; the runtime remains runnable
-    // while we poll so Tokio cannot automatically advance the paused clock.
     tokio::time::pause();
     let (multi, mut options) = Multi::new("init-expiry", vec![stalled_initialize(10_000)]);
     options.auth_timeout = Duration::from_millis(1_500);
@@ -1353,7 +1317,6 @@ async fn ensure_fresh_account_refreshes_proactively_before_expiry_and_falls_back
     let now = 500_000_i64;
     let skew = TokenRefreshSchedule::new(now + 60_000);
 
-    // 1. Fresh token skips Codex completely.
     assert_eq!(
         flows
             .ensure_fresh_account(
@@ -1367,7 +1330,6 @@ async fn ensure_fresh_account_refreshes_proactively_before_expiry_and_falls_back
         RefreshOutcome::Fresh
     );
 
-    // 2. Inside skew: proactive refresh succeeds & clears stale rejection.
     let ticket = flows.rejections().ticket();
     assert!(
         flows
@@ -1386,7 +1348,6 @@ async fn ensure_fresh_account_refreshes_proactively_before_expiry_and_falls_back
     );
     assert!(!flows.rejections().contains(target.instance_id.as_str()));
 
-    // 3. Transient failure before expiry keeps session alive.
     let transient = options(session(
         rpc_err(
             2,
@@ -1405,7 +1366,6 @@ async fn ensure_fresh_account_refreshes_proactively_before_expiry_and_falls_back
         RefreshOutcome::StillValidAfterTransientError { .. }
     ));
 
-    // 4. Permanent error before expiry, or transient error after expiry, both fail.
     for (sched, code, msg) in [
         (skew, 401, "invalid_grant"),
         (

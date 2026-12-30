@@ -61,7 +61,6 @@ fn antigravity_subagents_emit_live_item_started_deduped_and_complete_on_turn_com
         assert_eq!(started[0].1.title.as_deref(), Some("researcher"));
         assert_eq!(progress_of(&started[0].1), None);
 
-        // Dispatch completes with camelCase conversationId, same visible fields -> no duplicate ItemStarted!
         let dispatched = json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": "call_sub_1",
@@ -81,7 +80,6 @@ fn antigravity_subagents_emit_live_item_started_deduped_and_complete_on_turn_com
         );
         assert!(subagent_items(&out).is_empty());
 
-        // Child tool update updates live progress and re-emits ItemStarted.
         let child_cmd = json!({
             "sessionUpdate": "tool_call",
             "toolCallId": format!("{child_uuid}:call_child_1"),
@@ -100,7 +98,6 @@ fn antigravity_subagents_emit_live_item_started_deduped_and_complete_on_turn_com
         assert!(started[1].1.completed_at.is_none());
         assert_eq!(started[1].1.id, started[0].1.id);
 
-        // Duplicate tool_call_update with unchanged label does not spam ItemStarted.
         let child_done = json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": format!("{child_uuid}:call_child_1"),
@@ -110,7 +107,6 @@ fn antigravity_subagents_emit_live_item_started_deduped_and_complete_on_turn_com
         assert_eq!(started_subagent_items(&out).len(), 2);
     }
 
-    // Turn completion transitions remaining Antigravity running subagents to Completed and writes ItemCompleted.
     out.clear();
     tracker.turn_settled(&flavor, "turn-1", true, false, &mut out);
     assert!(matches!(
@@ -135,7 +131,6 @@ fn antigravity_subagents_emit_live_item_started_deduped_and_complete_on_turn_com
         "settled Completed subagents must be pruned"
     );
 
-    // Non-Done turn settlement still marks remaining Antigravity running subagents Interrupted.
     let mut projector_2 = TurnProjector::new(
         ThreadId::new("thread-1"),
         "antigravity",
@@ -204,8 +199,6 @@ fn early_child_tool_is_buffered_until_conversation_id_binds() {
             tracker.root_tool(&flavor, false, &launch, &mut turn, &mut out),
             ToolRoute::Handled
         );
-        // Child tool arrives before invoke_subagent completes, with uppercase UUID normalized
-        // via `subagent_tool_session`.
         let early_tool = json!({
             "sessionUpdate": "tool_call",
             "toolCallId": format!("{child_uuid_upper}:call_99"),
@@ -225,7 +218,6 @@ fn early_child_tool_is_buffered_until_conversation_id_binds() {
         );
         assert_eq!(started_subagent_items(&out).len(), 1);
 
-        // Unknown child tool never produces any event.
         let unknown_uuid = "11111111-2222-3333-4444-555555555555";
         let unknown_tool = json!({
             "sessionUpdate": "tool_call",
@@ -244,8 +236,6 @@ fn early_child_tool_is_buffered_until_conversation_id_binds() {
         );
         assert_eq!(started_subagent_items(&out).len(), 1);
 
-        // Now invoke_subagent completes with mixed-case conversationId -> matches lowercase
-        // pending_child entry and replays buffered child tool!
         let dispatched = json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": "call_early_1",
@@ -292,7 +282,6 @@ fn unclaimed_pending_child_cleared_on_turn_settled_does_not_starve_future_turns(
     tracker.set_session("root");
     let mut out = Vec::new();
 
-    // Fill pending_child up to MAX_PENDING_CHILDREN with unclaimed UUIDs in turn-1.
     let mut projector_1 = TurnProjector::new(
         ThreadId::new("thread-1"),
         "antigravity",
@@ -324,7 +313,6 @@ fn unclaimed_pending_child_cleared_on_turn_settled_does_not_starve_future_turns(
         "turn_settled must clear unclaimed pending_child entries"
     );
 
-    // Turn-2 can still buffer an early child tool and replay it upon binding.
     let mut projector_2 = TurnProjector::new(
         ThreadId::new("thread-1"),
         "antigravity",
@@ -500,7 +488,6 @@ fn detail_for_item_captures_live_and_finished_steps_with_redaction() {
             .unwrap()
             .contains("[REDACTED]")
     );
-    // Settle and prune: finished_details still serves the detail.
     let mut no_turn: Option<TurnRef<'_>> = None;
     tracker.child_state(
         &flavor,
@@ -525,7 +512,6 @@ fn agy_tracker() -> SubagentTracker {
 
 const AGY_ROOT: &str = "7c1d5a3e-2b4f-4c6d-8e9f-0a1b2c3d4e5f";
 
-/// Launch an agy subagent and bind its child session in turn-1.
 fn agy_launch(
     flavor: &dyn AcpFlavor,
     tracker: &mut SubagentTracker,
@@ -562,9 +548,6 @@ fn the_due(tracker: &SubagentTracker) -> (String, u64) {
     due.bound[0].clone()
 }
 
-/// Review P1 (2026-12-11): the idle watch reads a child's record off the lock; a read taken
-/// before the child's next wire step or for another turn is stale and never completes the
-/// subagent. A fresh read completes it with its report as the result.
 #[test]
 fn a_stale_idle_read_never_completes_an_antigravity_child() {
     let flavor = crate::agents::antigravity::Antigravity::default();
@@ -605,7 +588,6 @@ fn a_stale_idle_read_never_completes_an_antigravity_child() {
         permanent_stop: false,
     };
 
-    // The child acts again after the read was taken: that read is stale.
     let step = json!({"sessionUpdate": "tool_call", "toolCallId": format!("{child}:call_more"), "title": "view_file",
         "kind": "read", "status": "in_progress"});
     tracker.child_update(&flavor, false, child, &step, &mut turn, &mut out);
@@ -613,7 +595,6 @@ fn a_stale_idle_read_never_completes_an_antigravity_child() {
     tracker.child_idle(&flavor, read("turn-1", seen), &keep, &mut turn, &mut out);
     assert!(subagent_items(&out).is_empty(), "{out:?}");
 
-    // A read for another turn does not apply; a fresh one completes it with its report.
     let (_, seen) = the_due(&tracker);
     tracker.child_idle(&flavor, read("turn-2", seen), &keep, &mut turn, &mut out);
     assert!(subagent_items(&out).is_empty(), "{out:?}");
@@ -630,9 +611,6 @@ fn a_stale_idle_read_never_completes_an_antigravity_child() {
     assert_eq!(tracker.idle_watch_due("turn-1", i64::MAX, 0), None);
 }
 
-/// A child its parent stopped never wakes again: a read saying so ends it as stopped
-/// (`Cancelled`) with its report, even when the child acted after the read was taken, and it
-/// no longer holds the turn. Only a read for its own turn applies.
 #[test]
 fn a_stopped_antigravity_child_ends_as_stopped_with_its_report() {
     let flavor = crate::agents::antigravity::Antigravity::default();
@@ -688,10 +666,6 @@ fn a_stopped_antigravity_child_ends_as_stopped_with_its_report() {
     assert!(!tracker.blocks_turn("turn-1"));
 }
 
-/// Review round 2 (2026-12-11): a message that wakes an agy child must not let the record's
-/// old DONE complete it, however long agy takes to start the new work. Only a DONE line written
-/// after the wake counts, the report from before the wake is dropped, and a child whose record
-/// length cannot be told waits for the turn's end.
 #[cfg(unix)]
 #[test]
 fn a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the_wake() {
@@ -758,8 +732,6 @@ fn a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the
         &mut turn,
         &mut out,
     );
-    // The parent wakes the child before the watch completed it; agy has not written the new
-    // input yet, and the quiet window has long passed when the watch reads.
     tracker.root_tool(&flavor, false, &agy_wake(child), &mut turn, &mut out);
     let mut complete = |tracker: &mut SubagentTracker, out: &mut Vec<EngineEvent>| {
         let (picked, seen_activity) = the_due(tracker);
@@ -790,7 +762,6 @@ fn a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the
         "the old DONE completed a woken child: {out:?}"
     );
 
-    // The child takes the message, works and answers again: that DONE counts.
     append(&[
         json!({"type": "USER_INPUT", "status": "DONE", "content": "One more check"}),
         done("Second answer."),
@@ -801,7 +772,6 @@ fn a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the
     assert_eq!(finished[0].1.status, TurnItemStatus::Completed);
     assert_eq!(result_of(&finished[0].1).as_deref(), Some("Second answer."));
 
-    // Without a readable record length the woken child is left to the turn's end.
     let other = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
     let unknown = crate::agents::antigravity::Antigravity::default();
     agy_launch(&unknown, &mut tracker, &mut turn, "call_inv_2", other);
@@ -834,9 +804,6 @@ fn a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the
         vec![TurnItemStatus::Completed]
     );
 }
-/// Final review P1s (2026-12-11): a child's report is redacted whole before it is cut, so a
-/// secret across the cut leaves no prefix; and a child the watch completed reopens (running,
-/// result cleared, live again) when the parent wakes it in the same turn, then ends again.
 #[test]
 fn an_agy_report_is_redacted_before_its_cut_and_a_woken_completed_child_reopens() {
     let flavor = crate::agents::antigravity::Antigravity::default();
@@ -856,7 +823,6 @@ fn an_agy_report_is_redacted_before_its_cut_and_a_woken_completed_child_reopens(
         projector: &mut projector,
     });
     agy_launch(&flavor, &mut tracker, &mut turn, "call_inv", child);
-    // A GitHub token that starts 15 units before the cut: cut first, its prefix would stay.
     let budget = REPORT_MAX_UTF16 - TOOL_OUTPUT_TRUNCATED_MARKER.encode_utf16().count();
     let report = format!("{} github_pat_{}", "x".repeat(budget - 15), "A".repeat(30));
     tracker.child_update(
@@ -890,7 +856,6 @@ fn an_agy_report_is_redacted_before_its_cut_and_a_woken_completed_child_reopens(
     assert!(result.encode_utf16().count() <= REPORT_MAX_UTF16);
     let item_id = finished[0].1.id.clone();
 
-    // The parent wakes the completed child: it runs again, live, without its old result.
     out.clear();
     tracker.root_tool(&flavor, false, &agy_wake(child), &mut turn, &mut out);
     assert!(out.iter().any(|e| matches!(e,
@@ -901,7 +866,6 @@ fn an_agy_report_is_redacted_before_its_cut_and_a_woken_completed_child_reopens(
     assert_eq!(restarted[0].1.status, TurnItemStatus::Running);
     assert_eq!(result_of(&restarted[0].1), None);
     assert!(tracker.blocks_turn("turn-1"));
-    // Its record length is unknown here, so no idle read completes it; the turn's end does.
     let (_, seen_activity) = the_due(&tracker);
     out.clear();
     tracker.child_idle(&flavor, read(seen_activity), &keep, &mut turn, &mut out);
@@ -962,7 +926,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         turn_id: "turn-1",
         projector: &mut projector,
     });
-    // Launch invoke_subagent with NO rawOutput/conversationId (real agy wire shape).
     let launch = json!({
         "sessionUpdate": "tool_call",
         "toolCallId": "call_inv_unbound",
@@ -995,7 +958,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
     assert!(due.excluded_children.contains(stale));
     let seen_before_wake = due.unbound[0].seen_activity;
 
-    // Preexisting stale child id is refused even if handed to bind_discovered_child.
     assert!(!tracker.bind_discovered_child(
         &flavor,
         "turn-1",
@@ -1005,10 +967,8 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         &mut out,
     ));
 
-    // Parent wakes `child` with `send_message` BEFORE disk discovery finishes binding it.
     tracker.root_tool(&flavor, false, &agy_wake(child), &mut turn, &mut out);
 
-    // Now disk discovery binds `child`, then tries to apply the stale pre-wake DONE read.
     assert!(tracker.bind_discovered_child(
         &flavor,
         "turn-1",
@@ -1039,7 +999,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         "stale pre-wake DONE must not complete a child woken before discovery: {out:?}"
     );
 
-    // A non-permanent CANCELED read with stale activity or offset < floor is ALSO rejected (P2-1).
     tracker.child_idle(
         &flavor,
         IdleRead {
@@ -1061,7 +1020,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         "non-permanent transcript CANCELED must respect seen_activity/idle_floor: {out:?}"
     );
 
-    // Even a fresh activity count with an old step_offset (< floor) is rejected.
     let (_, seen_after_wake) = the_due(&tracker);
     tracker.child_idle(
         &flavor,
@@ -1081,7 +1039,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
     );
     assert!(subagent_items(&out).is_empty(), "{out:?}");
 
-    // A new DONE line written at or after `floor` completes with model and result.
     tracker.child_idle(
         &flavor,
         IdleRead {
@@ -1115,8 +1072,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         other => panic!("expected Subagent body, got {other:?}"),
     }
 
-    // P1-2: a late wire child_session_id binding (via `apply`) ALSO consumes `pending_wakes`, and
-    // a buffered peer `send_message` replayed on `bind` wakes its target.
     let peer_a = "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f";
     let peer_b = "d4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f80";
     let logs_b = dir.path().join(format!(
@@ -1137,9 +1092,7 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         tracker.root_tool(&flavor, false, &launch_b, &mut turn, &mut out),
         ToolRoute::Handled
     );
-    // Parent wakes `peer_b` BEFORE wire rawOutput binds `peer_b`.
     tracker.root_tool(&flavor, false, &agy_wake(peer_b), &mut turn, &mut out);
-    // Wire rawOutput now binds `peer_b` through `apply` -> `bind`: wake floor MUST apply!
     let bind_b = json!({
         "sessionUpdate": "tool_call_update",
         "toolCallId": "call_inv_b",
@@ -1173,10 +1126,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         "wire bind must honor pending_wakes floor: {out:?}"
     );
 
-    // P1-3: Buffered peer `send_message` from unbound `peer_a` targeting `peer_b` captures
-    // `peer_b`'s wake floor on ARRIVAL (not later when `peer_a` binds). Even if `peer_b`
-    // finishes its new work BEFORE `peer_a` binds, `peer_b`'s new DONE (>= arrival floor) must
-    // still complete `peer_b`!
     let early_peer_send = json!({
         "sessionUpdate": "tool_call",
         "toolCallId": format!("{peer_a}:call_msg_b"),
@@ -1206,16 +1155,12 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         seen_b_after_wake > seen_b,
         "buffered peer send_message must wake recipient immediately on frame arrival"
     );
-    // `peer_b` finishes its new work BEFORE `peer_a` binds: write Round 2 starting at `floor`.
     let second_line = format!(
         "{}\n",
         json!({"type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "Peer B Round 2.", "tool_calls": []})
     );
     std::fs::write(&rec_b, format!("{first_line}{second_line}")).unwrap();
 
-    // NOW `peer_a` binds (replaying `early_peer_send`) AND receives a status-only completion
-    // `tool_call_update` for that same `call_msg_b`: neither replay nor the post-bind status
-    // update may re-wake `peer_b` or advance `peer_b`'s floor past `floor` (Round 2 P1-2).
     let launch_a = json!({
         "sessionUpdate": "tool_call",
         "toolCallId": "call_inv_a",
@@ -1239,7 +1184,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         &mut turn,
         &mut out,
     );
-    // Old pre-wake DONE (offset 0 < floor) is STILL rejected.
     out.clear();
     tracker.child_idle(
         &flavor,
@@ -1261,7 +1205,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         subagent_items(&out).is_empty(),
         "pre-wake DONE must remain rejected after sender binds"
     );
-    // Round 2 DONE (offset == floor, written before sender bound) MUST complete `peer_b`!
     tracker.child_idle(
         &flavor,
         IdleRead {
@@ -1290,8 +1233,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         Some("Peer B Round 2.")
     );
 
-    // P1-2: `unbound_lookup_for_item` includes ALL active unbound siblings in the turn so detail
-    // lookup preserves sibling ambiguity.
     for (call_id, prompt) in [("call_sib_a", "Audit"), ("call_sib_b", "Audit module B")] {
         let launch_sib = json!({
             "sessionUpdate": "tool_call",
@@ -1311,8 +1252,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
     assert!(sib_ids.contains(&"call_sib_a"), "{sib_ids:?}");
     assert!(sib_ids.contains(&"call_sib_b"), "{sib_ids:?}");
 
-    // P1-5: Wire-derived models containing session or shared-pattern secrets are redacted in
-    // `apply`, `child_idle`, and `detail_for_item`.
     let secret_tok = "tok-super-secret-12345678";
     let redaction =
         std::sync::Arc::new(crate::tool_redaction::ToolRedaction::new(secret_tok, None));
@@ -1376,8 +1315,6 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
     }
 }
 
-/// A native `run_workflow` call is one row: dispatched with a child it runs until that child ends,
-/// and without one the call's own end is the workflow's.
 #[test]
 fn antigravity_workflows_are_tracked_as_child_work() {
     const CHILD: &str = "f35081eb-9caf-4a72-97e3-0b8a33c7f023";
@@ -1429,7 +1366,6 @@ fn antigravity_workflows_are_tracked_as_child_work() {
     assert_eq!(done[0].1.status, TurnItemStatus::Completed);
     assert_eq!(result_of(&done[0].1).as_deref(), Some("All checks passed."));
 
-    // An MCP tool of the same name is not the agent's.
     let mut mcp = call("wf-3");
     mcp["_meta"] = json!({"is_mcp_tool_call": true});
     assert!(matches!(
