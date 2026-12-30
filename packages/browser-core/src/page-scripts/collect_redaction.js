@@ -84,7 +84,7 @@
     function textOwner(text) { return text.parentElement || (text.parentNode && text.parentNode.host) || null; }
     // The outermost element of an editable text, or one drawn as a text field.
     function isEditable(n, tag) {
-      if (n.isContentEditable) return !(n.parentElement && n.parentElement.isContentEditable);
+      if (n.isContentEditable && !(n.parentElement && n.parentElement.isContentEditable)) return true;
       return !/^(INPUT|TEXTAREA|SELECT)$/.test(tag) && attr.call(n, 'role') === 'textbox';
     }
     function walk(root, doc, map, clip) {

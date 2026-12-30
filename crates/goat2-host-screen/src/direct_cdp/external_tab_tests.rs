@@ -162,15 +162,16 @@ async fn external_tab() -> (Arc<ScriptedTransport>, Arc<Browser>, DirectCdpTabPo
     (transport, browser, port)
 }
 
-fn updated(url: Option<&str>, title: &str, status: &str) -> TransportEvent {
-    TransportEvent::TabUpdated {
+fn update_tab(browser: &Arc<Browser>, url: Option<&str>, title: &str, status: &str) {
+    let updated = TransportEvent::TabUpdated {
         external_tab_id: 7,
         url: url.map(str::to_owned),
         title: Some(title.to_owned()),
         status: Some(status.to_owned()),
         discarded: false,
         minimized: false,
-    }
+    };
+    handle_transport_event(browser, updated);
 }
 
 async fn run(port: &DirectCdpTabPort, op: &str, extra: Value) -> Value {
@@ -235,35 +236,25 @@ async fn tab_updates_invalidate_the_document_on_navigation_and_on_nothing_else()
 
     // Reload: same address, entering the loading state.
     let (doc, surface) = remember_document(&browser);
-    handle_transport_event(
-        &browser,
-        updated(Some("https://shop.test/"), "Shop", "loading"),
-    );
+    update_tab(&browser, Some("https://shop.test/"), "Shop", "loading");
     assert!(forgot_document(&browser));
     assert_eq!(generations(&browser), (doc + 1, surface + 1));
 
     // The same load goes on: a title arrives, then the page completes.
     remember_document(&browser);
-    handle_transport_event(
+    update_tab(&browser, Some("https://shop.test/"), "Shop!", "loading");
+    update_tab(&browser, Some("https://shop.test/"), "Shop!", "complete");
+    update_tab(
         &browser,
-        updated(Some("https://shop.test/"), "Shop!", "loading"),
-    );
-    handle_transport_event(
-        &browser,
-        updated(Some("https://shop.test/"), "Shop!", "complete"),
-    );
-    handle_transport_event(
-        &browser,
-        updated(Some("https://shop.test/#cart"), "Shop!", "complete"),
+        Some("https://shop.test/#cart"),
+        "Shop!",
+        "complete",
     );
     assert!(!forgot_document(&browser));
     assert_eq!(generations(&browser), (doc + 1, surface + 1));
 
     // A navigation whose loading update never came: the new address alone is enough.
-    handle_transport_event(
-        &browser,
-        updated(Some("https://shop.test/pay"), "Pay", "complete"),
-    );
+    update_tab(&browser, Some("https://shop.test/pay"), "Pay", "complete");
     assert!(forgot_document(&browser));
     assert_eq!(generations(&browser), (doc + 2, surface + 2));
 }
@@ -273,8 +264,8 @@ async fn a_loaded_background_tab_takes_input_but_blank_unloaded_and_minimized_on
     let (transport, browser, port) = external_tab().await;
     // After any navigation the tab is unpainted, and a background tab never reports a paint.
     let navigated = || {
-        handle_transport_event(&browser, updated(None, "Shop", "loading"));
-        handle_transport_event(&browser, updated(None, "Shop", "complete"));
+        update_tab(&browser, None, "Shop", "loading");
+        update_tab(&browser, None, "Shop", "complete");
     };
     navigated();
     assert_eq!(run(&port, "click", click()).await["kind"], "ok");
@@ -869,10 +860,7 @@ async fn a_screenshot_point_is_stale_after_the_tab_moved_on() {
     remember_document(&browser);
     assert_eq!(run(&port, "click", pixel.clone()).await["kind"], "ok");
     let sent = transport.sent("Input.dispatchMouseEvent");
-    handle_transport_event(
-        &browser,
-        updated(Some("https://shop.test/next"), "Next", "complete"),
-    );
+    update_tab(&browser, Some("https://shop.test/next"), "Next", "complete");
     assert_eq!(
         run(&port, "click", pixel).await["reason"],
         "stale_reference"
@@ -889,22 +877,21 @@ async fn a_script_effect_is_declared_for_the_hosts_own_scripts_only() {
         let params = json!({"functionDeclaration": function});
         effect_of("Runtime.callFunctionOn", &params)
     };
-    assert_eq!(call(scripts::OBSERVE_FN), Effect::Read);
-    assert_eq!(
-        looking(async { call(scripts::OBSERVE_FN) }).await,
-        Effect::Observe
-    );
-    assert_eq!(call(scripts::CENTER_BY_ID_FN), Effect::HitTest);
-    assert_eq!(call(scripts::PAGE_WITNESS_FN), Effect::Read);
-    for function in [
-        scripts::SET_VALUE_BY_ID_FN,
-        scripts::SELECT_OPTION_BY_ID_FN,
-        scripts::SELECT_TEXT_BY_ID_FN,
-        &format!("{} ", scripts::OBSERVE_FN),
-        "(function () { return document.title; })",
+    let edited = format!("{} ", scripts::OBSERVE_FN);
+    for (function, effect) in [
+        (scripts::OBSERVE_FN, Effect::Read),
+        (scripts::PAGE_WITNESS_FN, Effect::Read),
+        (scripts::CENTER_BY_ID_FN, Effect::HitTest),
+        (scripts::SET_VALUE_BY_ID_FN, Effect::Act),
+        (scripts::SELECT_OPTION_BY_ID_FN, Effect::Act),
+        (scripts::SELECT_TEXT_BY_ID_FN, Effect::Act),
+        (&edited, Effect::Act),
+        ("(function () { return document.title; })", Effect::Act),
     ] {
-        assert_eq!(call(function), Effect::Act, "{:.60}", function);
+        assert_eq!(call(function), effect, "{function:.60}");
     }
+    let observed = looking(async { call(scripts::OBSERVE_FN) }).await;
+    assert_eq!(observed, Effect::Observe);
     let read = json!({"functionDeclaration": scripts::PAGE_WITNESS_FN});
     assert_eq!(effect_of("Runtime.evaluate", &read), Effect::Act);
 }
