@@ -13,8 +13,6 @@ import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 
-// ---- `<remote_reports>` reports and leaked protocol tags ----
-
 enum class ThreadRemoteReportStatus(val wireName: String) {
     COMPLETED("completed"),
     PROGRESS("progress"),
@@ -114,8 +112,6 @@ object ThreadRemoteReportsParser {
         return if (plain.length <= maxChars) plain else plain.take(maxChars - 1).trimEnd() + "…"
     }
 }
-
-// ---- Deliveries from other threads, bots and the host, and what a bot chat shows ----
 
 enum class ThreadInternalDeliveryKind(val wireName: String) {
     REMOTE_REPORTS("remote_reports"),
