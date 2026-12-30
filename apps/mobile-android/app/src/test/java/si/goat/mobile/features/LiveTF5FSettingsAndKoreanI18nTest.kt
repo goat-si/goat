@@ -101,8 +101,7 @@ class LiveTF5FSettingsAndKoreanI18nTest {
                     .put("nodeId", "node-$envId")
                     .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 }))
                     .put("deviceId", "phone-dev-1")
-                    .put("relays", JSONArray().put("wss://relay.example"))
-                    .put("direct", JSONArray()),
+                    .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
             ).toString(),
         )
         val client = LiveGoatCoreClient(

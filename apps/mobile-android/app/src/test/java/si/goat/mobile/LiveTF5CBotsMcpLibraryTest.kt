@@ -1197,8 +1197,7 @@ class LiveTF5CBotsMcpLibraryTest {
                                         .put("type", "item.completed")
                                         .put(
                                             "item",
-                                            JSONObject()
-                                                .put("id", "msg-10")
+                                            JSONObject().put("id", "msg-10")
                                                 .put("type", "assistant_message")
                                                 .put("text", "Hello"),
                                         ),

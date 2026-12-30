@@ -895,8 +895,7 @@ class Beta16SettingsHandoffTest {
                     .put("nodeId", "pennode26charbase32abcdefg")
                     .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x22 }))
                     .put("deviceId", "phone-dev-b16-1")
-                    .put("relays", JSONArray().put("wss://relay.example"))
-                    .put("direct", JSONArray()),
+                    .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
             ).toString(),
         )
         val client = LiveGoatCoreClient(
