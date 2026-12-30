@@ -136,12 +136,24 @@ fn an_artifact_page_gets_only_the_runtime_and_bridge_it_needs() {
 }
 
 #[test]
-fn svg_artifacts_keep_the_static_script_policy() {
-    let mut opts = options(LiveHtmlSurface::ArtifactDocument);
-    opts.mode = LiveHtmlRenderMode::Svg;
-    let doc = build_live_html_document("<svg><circle r=\"4\"/></svg>", &opts).unwrap();
-    assert!(doc.contains(STRICT_STATIC_SVG_CSP));
-    assert!(!doc.contains("<script"));
+fn an_svg_has_the_static_script_policy_on_every_surface() {
+    let source = "<svg onload=\"steal()\"><script>steal()</script><circle r=\"4\"/></svg>";
+    for surface in [
+        LiveHtmlSurface::InlineFragment,
+        LiveHtmlSurface::ArtifactDocument,
+    ] {
+        let mut opts = options(surface);
+        opts.mode = LiveHtmlRenderMode::Svg;
+        opts.fullscreen = true;
+        opts.bridge_nonce = "nonce-1".to_owned();
+        let doc = build_live_html_document(source, &opts).unwrap();
+        assert!(doc.contains(STRICT_STATIC_SVG_CSP) && doc.contains("goat-theme"));
+        assert!(
+            doc.contains("<body class=\"goat-fullscreen\">")
+                && doc.contains("goat-svg-stage\"><svg")
+        );
+        assert!(!doc.contains("<script") && !doc.contains("steal()") && !doc.contains("nonce-1"));
+    }
 }
 
 #[test]

@@ -66,14 +66,8 @@ pub struct LiveHtmlTooLarge {
 /// browser's white canvas. Nothing sets `overflow` on the page, which would stop its `position: sticky`.
 /// The layer lets every author rule win. The exception is the clipping of a page saved from a chat
 /// visual, which brings the chat's own `#goat-viz-root` rules. SVG artifacts use the root and the stage.
-pub(super) const ARTIFACT_DOCUMENT_CSS: &str = concat!(
-    "@layer goat-host{",
-    "body{margin:0;padding:0}",
-    "#goat-viz-root{width:100%;min-width:0;overflow-y:visible!important}",
-    ".goat-svg-stage{width:100%;display:flex;align-items:center;justify-content:center}",
-    ".goat-svg-stage svg{max-width:100%;height:auto;display:block}",
-    "}"
-);
+pub(super) const ARTIFACT_DOCUMENT_CSS: &str =
+    concat!("@layer goat-host{", "body{margin:0;padding:0}", "}");
 
 /// The chart runtime reads these and takes the colors of a dark theme without them. An artifact is on a white canvas.
 pub(super) const ARTIFACT_CHART_CSS: &str = "@layer goat-host{:root{--foreground:#15171b;--muted-foreground:#363e49;--border:#dcdfe5;--card:#fdfdfe}}";

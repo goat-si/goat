@@ -263,12 +263,6 @@ class WaveArchAndroidMig06Test {
             ),
         )
 
-        val built = RustWave2RichContentAdapter.buildLiveHtmlDocument(
-            fragment = "<svg><circle r=\"4\"/></svg>",
-            request = Wave2LiveHtmlDocumentRequest(mode = Wave2LiveHtmlRenderMode.SVG),
-        )
-        assertTrue(built.htmlOrNull!!.contains("goat-svg-stage"))
-
         // Malformed navigation envelope MUST fail closed to Block (even for about:blank!).
         RustWave2RichContentAdapter.bind(stubBindings(navigationDecision = { "{not-json" }))
         assertEquals(

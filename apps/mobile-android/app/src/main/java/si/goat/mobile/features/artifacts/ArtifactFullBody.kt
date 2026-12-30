@@ -9,6 +9,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlRenderMode
 import si.goat.mobile.features.richcontent.livehtml.LONG_SOURCE_CHARS
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualDocument
 import si.goat.mobile.features.richcontent.livehtml.LongSourceText
@@ -16,8 +17,8 @@ import si.goat.mobile.features.richcontent.livehtml.LongSourceText
 /** What takes all the space between the viewer's two bars and scrolls by itself. */
 internal sealed interface ArtifactFullBody {
     data object Opening : ArtifactFullBody
-    /** With [asWritten] the html is a page of its own. Otherwise it needs GOAT's styles. */
-    data class Page(val html: String, val asWritten: Boolean) : ArtifactFullBody
+    /** [document] is what [html] is loaded as when it is a document of its own. Otherwise it is a fragment and needs GOAT's styles. */
+    data class Page(val html: String, val document: Wave2LiveHtmlRenderMode?) : ArtifactFullBody
     data class Source(val text: String) : ArtifactFullBody
 }
 
@@ -59,7 +60,7 @@ internal fun ArtifactFullBodyView(body: ArtifactFullBody, versionId: String, tit
             CircularProgressIndicator(color = GoatTheme.colors.foreground, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
         }
         is ArtifactFullBody.Page ->
-            LiveVisualDocument(id = "artifact:$versionId", html = body.html, page = body.asWritten, title = title, modifier = modifier)
+            LiveVisualDocument(id = "artifact:$versionId", html = body.html, document = body.document, title = title, modifier = modifier)
         is ArtifactFullBody.Source -> LongSourceText(body.text, modifier)
     }
 }

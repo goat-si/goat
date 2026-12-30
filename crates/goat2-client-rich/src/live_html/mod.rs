@@ -300,7 +300,8 @@ pub fn compute_stepped_stream_height(
 /// Builds a complete document: the CSP and the network lockdown come before the sanitized fragment and every other script.
 ///
 /// On [`LiveHtmlSurface::ArtifactDocument`] the source is the page itself and `theme`, `fullscreen` and
-/// `compact` do not apply. Load the result as a document. It has no `#goat-viz-root` (SVG excepted).
+/// `compact` do not apply. Load the result as a document. It has no `#goat-viz-root`. An SVG is no page: it is
+/// built like any other visual.
 ///
 /// Returns [`LiveHtmlTooLarge`] when `fragment` is over the limit of `options.surface`; it is never truncated.
 pub fn build_live_html_document(
@@ -308,8 +309,8 @@ pub fn build_live_html_document(
     options: &LiveHtmlDocumentOptions,
 ) -> Result<String, LiveHtmlTooLarge> {
     options.surface.check_size(fragment)?;
-    let is_document = options.surface == LiveHtmlSurface::ArtifactDocument;
-    let is_page = is_document && options.mode != LiveHtmlRenderMode::Svg;
+    let is_page = options.surface == LiveHtmlSurface::ArtifactDocument
+        && options.mode != LiveHtmlRenderMode::Svg;
     // Past the start of a file a byte order mark is a character, which would open the page's body early.
     let fragment = match fragment.strip_prefix('\u{feff}') {
         Some(rest) if is_page => rest,
@@ -324,7 +325,7 @@ pub fn build_live_html_document(
     // author's own `<html>` and `<body>` attributes of the same name.
     let is_svg = options.mode == LiveHtmlRenderMode::Svg;
     let has_charts = !is_svg && options.is_final && needs_chart_runtime(fragment);
-    let (html_attrs, styles) = if is_document {
+    let (html_attrs, styles) = if is_page {
         let chart_css = if has_charts { ARTIFACT_CHART_CSS } else { "" };
         (
             String::new(),
@@ -348,7 +349,7 @@ pub fn build_live_html_document(
         )
     };
     let title = match &options.title {
-        Some(title) if !is_document => format!("<title>{}</title>\n", escape_html_text(title)),
+        Some(title) if !is_page => format!("<title>{}</title>\n", escape_html_text(title)),
         _ => String::new(),
     };
     let csp = csp_for_mode(options.mode);
@@ -357,7 +358,7 @@ pub fn build_live_html_document(
     } else {
         ""
     };
-    let body_class = if options.fullscreen && !is_document {
+    let body_class = if options.fullscreen && !is_page {
         r#" class="goat-fullscreen""#
     } else {
         ""
@@ -871,7 +872,7 @@ mod tests {
         // The only document with a runtime of its own holds the nonce, as an escaped literal.
         let shell_opts = LiveHtmlDocumentOptions {
             surface: LiveHtmlSurface::StreamShell,
-            ..opts.clone()
+            ..opts
         };
         let shell = build_live_html_document("", &shell_opts).unwrap();
         assert!(shell.contains("__goatVizPatch"));
@@ -880,14 +881,5 @@ mod tests {
         assert!(shell.contains("id=\"goat-viz-root\" data-density=\"compact\"></div><script>"));
         assert!(shell.contains(r"\u003c/script\u003e\u003cscript\u003ealert(1)"));
         assert!(shell.find("__goatSandboxEgressLocked") < shell.find("GoatLiveVisualBridge"));
-
-        let svg_opts = LiveHtmlDocumentOptions {
-            mode: LiveHtmlRenderMode::Svg,
-            ..opts
-        };
-        let svg_doc =
-            build_live_html_document("<svg viewBox=\"0 0 10 10\"></svg>", &svg_opts).unwrap();
-        assert!(svg_doc.contains(STRICT_STATIC_SVG_CSP));
-        assert!(!svg_doc.contains("<script"));
     }
 }

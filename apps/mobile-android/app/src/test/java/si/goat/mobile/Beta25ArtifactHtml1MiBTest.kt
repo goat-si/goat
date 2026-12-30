@@ -50,6 +50,7 @@ import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
 import si.goat.mobile.features.richcontent.RustWave2RichContentBindings
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentRequest
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentResult
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlRenderMode
 import si.goat.mobile.features.richcontent.Wave2LiveHtmlSurface
 import si.goat.mobile.features.richcontent.livehtml.LIVE_VISUAL_ANDROID_BRIDGE_NAME
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
@@ -134,8 +135,14 @@ class Beta25ArtifactHtml1MiBTest {
         val shown = viewer("<div class=\"card\">Fragment</div>")
         val received = shown.awaitWebView().received()
         assertEquals(shown.width, shown.boundsOfDescribed("Draft").width)
-        assertTrue("<body class=\"goat-fullscreen\">" in received)
-        assertTrue("#goat-viz-root{overflow-y:visible !important" in received)
+        assertTrue("<body class=\"goat-fullscreen\">" in received && "#goat-viz-root{overflow-y:visible !important" in received)
+    }
+
+    @Test
+    fun anSvgRunsNoScript() {
+        val received = viewer(Host("<svg onload=\"steal()\"><script>steal()</script><circle r=\"4\"/></svg>", kind = "svg")).awaitWebView().received()
+        assertTrue(received, "script-src 'none'" in received && "<circle r=\"4\"/>" in received && "goat-theme" in received)
+        assertFalse(received, "steal()" in received || "<script" in received)
     }
 
     @Test
@@ -225,15 +232,14 @@ class Beta25ArtifactHtml1MiBTest {
         assertNull(body("markdown", null))
         assertNull("explained below the details", body("html", "<html>" + "x".repeat(MIB)))
         assertNull("한 is three bytes", body("html", "한".repeat(MIB / 3 + 1)))
-        for ((kind, text, asWritten) in listOf(Triple("svg", "<svg/>", false), Triple("html", "<html>1</html>", true))) {
-            assertEquals(ArtifactFullBody.Page(text, asWritten = asWritten), body(kind, text))
-        }
+        assertEquals(ArtifactFullBody.Page("<svg/>", Wave2LiveHtmlRenderMode.SVG), body("svg", "<svg/>"))
+        assertEquals(ArtifactFullBody.Page("<html>1</html>", Wave2LiveHtmlRenderMode.LIVE_HTML), body("html", "<html>1</html>"))
         assertNull(body("html", "<html>short</html>", showSource = true))
         assertTrue(body("code", "x".repeat(70_000)) is ArtifactFullBody.Source)
         val theme = createGoatVizThemePayload(mobileHtmlRenderTheme(GoatTokens.LightColors))
         for (visual in listOf("<b>Hi</b>", "<!doctype html><html><body class=\"card\">Hi</body></html>")) {
             val shown = body("html", standaloneVisualHtml(visual, "Greeting", theme)!!) as ArtifactFullBody.Page
-            assertFalse("a saved visual keeps GOAT's styles", shown.asWritten)
+            assertNull("a saved visual keeps GOAT's styles", shown.document)
             assertTrue(shown.html, "Hi" in shown.html && "Content-Security-Policy" !in shown.html)
         }
     }
@@ -300,10 +306,10 @@ class Beta25ArtifactHtml1MiBTest {
     }
 
     /** One computer with one html artifact. */
-    private class Host(private val text: String) : GoatRichContentHost {
+    private class Host(private val text: String, kind: String = "html") : GoatRichContentHost {
         val link = MutableStateFlow(EnvironmentLinkPhase.CONNECTED)
         val record = ArtifactRecord(
-            artifactId = "art_1", title = "Draft", kind = "html", latestVersion = 1, latestVersionId = "v1", updatedAtMs = 1L, createdAtMs = 1L,
+            artifactId = "art_1", title = "Draft", kind = kind, latestVersion = 1, latestVersionId = "v1", updatedAtMs = 1L, createdAtMs = 1L,
         )
         private val version = ArtifactVersionRecord("art_1", 1, "v1", "sha1", 1L, pinned = false, change = "create", createdAtMs = 1L)
 
