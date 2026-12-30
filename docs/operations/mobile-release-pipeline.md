@@ -105,6 +105,8 @@ gh workflow run mobile-android-release.yml -R goat-si/goat --ref goat2 \
 
 With `dry_run=true` it prints the plan and changes nothing. Both track inputs are needed. Track promotion is limited to `internal -> alpha -> production`. The helper verifies that the version code exists on the source track and reads it back after the target track update.
 
+People who sign up at https://trygoat.ai/android/ are on a closed track of their own, `web-signup`. The workflow does not update it. After every Alpha update, put the same version code on it with the Play Developer API or in Play Console. Otherwise these testers stay on the old version.
+
 ## Required GitHub Environments and secrets
 
 An owner creates these environments. Until they exist every run, dry runs included, stops in `resolve_source`. Each one needs required reviewers, self-review prevention and a deployment rule for the branch `goat2` and no other rule. The gate checks all three. The reviewer is what protects the secrets: `goat2` has no branch protection, so everyone who can push to this repository could change these workflows. Look at the workflow files of the commit before approving.
