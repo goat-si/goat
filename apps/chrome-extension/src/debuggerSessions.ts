@@ -483,8 +483,7 @@ export function handleDebuggerEventHelper(
         runtime.isolatedWorlds.clear();
         const frameUrl = typeof frame?.["url"] === "string" ? frame["url"] : undefined;
         ctx.revokeVaultForTabExceptUrl?.(tabId, frameUrl);
-        ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: isBfCacheRestore && !runtime.wentThroughHistory });
-        runtime.wentThroughHistory = false;
+        ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: isBfCacheRestore });
         ctx.humanYield.resetOverlayForNavigation(tabId);
         void ctx.humanYield.mountOverlayAndWatch(tabId);
       } else if (isBfCacheRestore) {

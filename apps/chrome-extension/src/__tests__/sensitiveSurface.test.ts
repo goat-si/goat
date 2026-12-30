@@ -96,6 +96,7 @@ describe("sensitive fields the probe finds", () => {
     const labels = ["비밀 번호", "인증번호", "주민등록번호", "카드 번호", "계좌번호", "보안 카드", "보안문자", "보안코드", "유효기간", "생년월일", "암호", "패스워드", "패스 코드", "비번", "密码", "验证码", "身份证", "银行卡", "パスワード", "暗証番号", "パスコード",
       "Pass", "Password", "Passphrase", "Passcode", "One-time code", "one time passcode", "CVV", "CVC", "csc", "OTP", "TOTP", "2FA", "MFA", "SSN", "PIN code", "Verification code", "Security code", "API key", "Private key", "Credit card", "Card number", "Token", "Secret"];
     for (const script of ["observe", "sensitive_values", "match_value_by_id"]) {
+      // discipline-allow: test-source-oracle the pattern lives inside a page script that exports nothing, and must match this one
       const source = readFileSync(new URL(`../../../../packages/browser-core/src/page-scripts/${script}.js`, import.meta.url), "utf8");
       const hint = new RegExp(/var SENSITIVE_HINT = \/(.*)\/i;/u.exec(source)?.[1] ?? "$^", "i");
       expect(labels.filter((label) => probe([{ label }]).hasSecretInputs && !hint.test(label)), script).toEqual([]);

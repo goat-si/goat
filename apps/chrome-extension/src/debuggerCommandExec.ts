@@ -203,6 +203,71 @@ export async function handleTabUrlChangedLocked(
   }
 }
 
+/** Waits for a reattach under way, and refuses with nothing sent when it ended without the tab. */
+async function waitForReattach(ctx: CommandExecContext, tabId: number): Promise<void> {
+  const waiter = ctx.reattachWaiters.get(tabId);
+  if (waiter !== undefined) {
+    const recovered = await waiter.promise;
+    if (!recovered) {
+      const postState = ctx.getTabState(tabId);
+      throw new BridgeOperationError({
+        code:
+          postState === "user_in_control"
+            ? "user_in_control"
+            : postState === "closed"
+              ? "tab_closed"
+              : postState === "withheld"
+                ? "tab_withheld"
+                : "restricted_url",
+        message:
+          postState === "user_in_control"
+            ? `Tab ${tabId} was cancelled or taken over by the user during reattach.`
+            : postState === "closed"
+              ? `Tab ${tabId} closed during navigation reattach.`
+              : postState === "withheld"
+                ? `Tab ${tabId} entered withheld state on a PDF or browser internal page.`
+                : `Tab ${tabId} could not be reattached after navigation.`,
+        nothingSent: true,
+      });
+    }
+    if (ctx.userCanceledTabs.has(tabId)) {
+      throw new BridgeOperationError({
+        code: "user_in_control",
+        message: `Tab ${tabId} was cancelled by the user. Explicit re-consent is required before resuming.`,
+        nothingSent: true,
+      });
+    }
+  }
+}
+
+/** History leads only to a page GOAT may open: the entry is looked up, never taken from the caller. */
+async function assertHistoryEntryAllowed(
+  ctx: CommandExecContext,
+  runtime: AttachedTabRuntime,
+  sessionId: string | undefined,
+  entryId: unknown,
+  allowFileScheme: boolean,
+): Promise<void> {
+  const target = { tabId: runtime.tabId };
+  const history = await ctx.api.sendCommand(target, "Page.getNavigationHistory").catch(() => undefined);
+  const url = sessionId ? null : historyEntryUrl(history, entryId);
+  if (url === null || !ctx.urlGuard.checkUrl(url, { allowFileScheme, allowAboutBlank: true }).allowed) {
+    throw new BridgeOperationError({
+      code: "restricted_url",
+      message: "This history entry is not a page GOAT may open in this tab.",
+      nothingSent: true,
+    });
+  }
+  runtime.wentThroughHistory = true;
+}
+
+/** The command as it goes to Chrome: a hit test runs with the control bar out of the way. */
+function commandParams(params: Record<string, unknown> | undefined, effect: CommandEffect): Record<string, unknown> | undefined {
+  const source = params?.["functionDeclaration"];
+  if (effect !== "hit_test" || typeof source !== "string") return params;
+  return { ...params, functionDeclaration: passHitTestThroughOverlay(source) };
+}
+
 export async function executeSendCommandLocked(
   ctx: CommandExecContext,
   tabId: number,
@@ -239,40 +304,8 @@ export async function executeSendCommandLocked(
 
   ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
 
-  const waiter = ctx.reattachWaiters.get(tabId);
-  if (waiter !== undefined) {
-    const recovered = await waiter.promise;
-    if (!recovered) {
-      const postState = ctx.getTabState(tabId);
-      throw new BridgeOperationError({
-        code:
-          postState === "user_in_control"
-            ? "user_in_control"
-            : postState === "closed"
-              ? "tab_closed"
-              : postState === "withheld"
-                ? "tab_withheld"
-                : "restricted_url",
-        message:
-          postState === "user_in_control"
-            ? `Tab ${tabId} was cancelled or taken over by the user during reattach.`
-            : postState === "closed"
-              ? `Tab ${tabId} closed during navigation reattach.`
-              : postState === "withheld"
-                ? `Tab ${tabId} entered withheld state on a PDF or browser internal page.`
-                : `Tab ${tabId} could not be reattached after navigation.`,
-        nothingSent: true,
-      });
-    }
-    if (ctx.userCanceledTabs.has(tabId)) {
-      throw new BridgeOperationError({
-        code: "user_in_control",
-        message: `Tab ${tabId} was cancelled by the user. Explicit re-consent is required before resuming.`,
-        nothingSent: true,
-      });
-    }
-    ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
-  }
+  await waitForReattach(ctx, tabId);
+  ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
 
   const state = ctx.getTabState(tabId);
   if (state === "withheld") {
@@ -398,16 +431,7 @@ export async function executeSendCommandLocked(
   }
 
   if (method === "Page.navigateToHistoryEntry") {
-    const history = await ctx.api.sendCommand({ tabId }, "Page.getNavigationHistory").catch(() => undefined);
-    const url = sessionId ? null : historyEntryUrl(history, params?.["entryId"]);
-    if (url === null || !ctx.urlGuard.checkUrl(url, { allowFileScheme, allowAboutBlank: true }).allowed) {
-      throw new BridgeOperationError({
-        code: "restricted_url",
-        message: "This history entry is not a page GOAT may open in this tab.",
-        nothingSent: true,
-      });
-    }
-    runtime.wentThroughHistory = true;
+    await assertHistoryEntryAllowed(ctx, runtime, sessionId, params?.["entryId"], allowFileScheme);
   }
 
   if (isCredentialForwardingCdpCommand(method, params)) {
@@ -476,12 +500,7 @@ export async function executeSendCommandLocked(
       runtime.hostEnabledNetwork = false;
       return {};
     }
-    const source = params?.["functionDeclaration"];
-    const sent =
-      effect === "hit_test" && typeof source === "string"
-        ? { ...params, functionDeclaration: passHitTestThroughOverlay(source) }
-        : params;
-    const result = await ctx.api.sendCommand(target, method, sent);
+    const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;
     }

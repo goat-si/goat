@@ -481,7 +481,10 @@ export class DebuggerManager {
   ): void {
     const next = (this.surfaceGenerations.get(tabId) ?? 0) + 1;
     this.surfaceGenerations.set(tabId, next);
-    if (options.markMustLookAgain !== false) {
+    const runtime = this.attachedTabs.get(tabId);
+    const askedFor = runtime?.wentThroughHistory === true;
+    if (runtime) runtime.wentThroughHistory = false;
+    if (options.markMustLookAgain !== false && !askedFor) {
       this.humanYield.markMustLookAgain(tabId);
     }
   }
