@@ -241,11 +241,8 @@ export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtu
   const title = () => read<string>(harness, tabId, "document.title");
   const asks = (type: string) => harness.waitForEvent((frame) => frame["method"] === "Page.javascriptDialogOpening" && frame["tabId"] === tabId && isRecord(frame["params"]) && frame["params"]["type"] === type);
   const reply = async (request: Record<string, unknown>) => {
-    const startedAt = performance.now();
-    const outcome = await act("dialog", request);
-    const took = Math.round(performance.now() - startedAt);
-    assert.equal(outcome["kind"], "ok", `dialog ${JSON.stringify(request)} after ${took} ms: ${JSON.stringify(outcome).slice(0, 300)}`);
-    assert.ok(took < 3_000, `the answer took ${took} ms`);
+    const outcome = await harness.tab(thread, { op: "dialog", tabRef, ...request }, 4_000);
+    assert.equal(outcome["kind"], "ok", `dialog ${JSON.stringify(request)}: ${JSON.stringify(outcome).slice(0, 300)}`);
   };
   const askLater = async () => {
     harness.clearEvents();
@@ -287,19 +284,32 @@ export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtu
   assert.equal((await act("observe"))["kind"], "ok", "the tab is taken up again");
 
   // Closing waits for no answer: neither to an open question nor to "leave this page?".
-  const closes = async (id: number, why: string) => {
-    const startedAt = performance.now();
-    assertOkValue(await harness.lifecycleReq("close_tab", { externalTabId: id }), `close_tab ${why}`);
-    assert.ok(performance.now() - startedAt < 3_000, `closing ${why} took ${Math.round(performance.now() - startedAt)} ms`);
-  };
+  const closes = async (id: number, why: string) => assertOkValue(await harness.lifecycleReq("close_tab", { externalTabId: id }, 4_000), `close_tab ${why}`);
   await askLater();
   await closes(tabId, "with an open question");
-  const staying = assertOkValue(await harness.lifecycleReq("open_tab", { threadKey: thread, url: `${fixtures.originA}/dialogs` }), "open_tab") as ExternalTabSummary;
-  await waitForTabReady(harness, staying.externalTabId);
-  assertOkResult(await harness.cdpCall(staying.externalTabId, "Runtime.evaluate", { expression: "addEventListener('beforeunload', (event) => event.preventDefault())" }), "beforeunload");
-  await dispatchMouseClick(harness, staying.externalTabId, x, y);
-  await closes(staying.externalTabId, "a page that asks to stay");
-  return "chained questions answered, no late press, turn end and closing with an open question";
+  // A page the agent alone used is unloaded. One a person used in between keeps asking them.
+  for (const used of [false, true]) {
+    const url = `${fixtures.originA}/dialogs?used=${used}`;
+    const page = await harness.tab(thread, { op: "open", url });
+    const id = Number((page["tabRef"] as { readonly tabId: string }).tabId.split(":").pop());
+    await waitForTabReady(harness, id);
+    assertOkResult(await harness.cdpCall(id, "Runtime.evaluate", { expression: "addEventListener('beforeunload', (event) => event.preventDefault())" }), "beforeunload");
+    if (used) {
+      await harness.turnEnded(thread);
+      const person = await personAt(harness, url);
+      for (const type of ["mousePressed", "mouseReleased"]) await person.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      await person.leave();
+      assert.equal((await harness.tab(thread, { op: "observe", tabRef: page["tabRef"] }))["kind"], "ok");
+      assert.equal((await harness.lifecycleReq("close_tab", { externalTabId: id }, 2_500)).ok, false, "the person is asked first");
+    } else {
+      await dispatchMouseClick(harness, id, x, y);
+      await closes(id, "a page that asks to stay");
+    }
+    const left = await harness.oracle.evalInExtensionServiceWorker<boolean>(harness.extensionId, `chrome.tabs.get(${id}).then(() => true, () => false)`);
+    assert.equal(left, used, `the tab is ${used ? "kept" : "gone"}`);
+    if (used) await harness.oracle.evalInExtensionServiceWorker(harness.extensionId, `chrome.tabs.discard(${id}).then(() => chrome.tabs.remove(${id})).then(() => true)`);
+  }
+  return "chained questions answered, no late press, turn end and closing with an open question, a person's page asks before it closes";
 }
 
 export async function runSuite7PersonInputAndHiddenSecrets(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {

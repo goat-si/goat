@@ -8,6 +8,7 @@ import {
   type HumanYieldFrame,
   type TabRemovedFrame,
 } from "./protocol.ts";
+import type { SensitivePageKind } from "./sensitiveSurface.ts";
 
 export const CDP_PROTOCOL_VERSION = "1.3";
 export const IDLE_DETACH_MS = 30_000;
@@ -91,6 +92,8 @@ export interface PendingDialogMeta {
   readonly dialogSeq: number;
   /** The frame session that asks, absent for the page itself. */
   readonly sessionId?: string;
+  /** The kind of a payment or sign-in page that asks, by its whole address. */
+  readonly pageKind: SensitivePageKind | null;
   readonly type: string;
   readonly message: string;
   readonly origin?: string;

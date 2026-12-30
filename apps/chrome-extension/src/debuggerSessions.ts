@@ -5,6 +5,7 @@ import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { ClockAdapter } from "./nativePort.ts";
+import { trackDialog } from "./tabCommandQueue.ts";
 import { BridgeOperationError, PROTOCOL_VERSION, isRecord, type DetachReason } from "./protocol.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import { classifyWithheldTabUrl } from "./extensionOriginBarrier.ts";
@@ -16,7 +17,6 @@ import {
   REATTACH_DEADLINE_MS,
   isFatalAttachRefusal,
   mapCdpCommandError,
-  sanitizeCdpDialogLocation,
   type AttachedTabRuntime,
   type DebuggerChromeApi,
   type DebuggerManagerCallbacks,
@@ -431,7 +431,7 @@ export function handleDebuggerEventHelper(
   const tabId = source.tabId;
   if (tabId === undefined) return;
   const runtime = ctx.attachedTabs.get(tabId);
-  const safeParams = params ?? {};
+  const safeParams = { ...params };
 
   if (!runtime) {
     if (method.startsWith("Network.")) {
@@ -499,31 +499,9 @@ export function handleDebuggerEventHelper(
       } else if (isBfCacheRestore) {
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: true });
       }
-    } else if (method === "Page.javascriptDialogOpening") {
-      const dialogSeq = ctx.nextDialogSeq();
-      const location = sanitizeCdpDialogLocation(safeParams["url"]);
-      runtime.pendingDialogs.push({
-        dialogSeq,
-        ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
-        type: typeof safeParams["type"] === "string" ? safeParams["type"] : "alert",
-        message: typeof safeParams["message"] === "string" ? safeParams["message"] : "",
-        ...(location.origin !== undefined ? { origin: location.origin } : {}),
-        ...(location.url !== undefined ? { url: location.url } : {}),
-      });
-      ctx.callbacks.emitCdpEvent({
-        v: PROTOCOL_VERSION,
-        t: "cdp.event",
-        tabId,
-        ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
-        method,
-        params: { ...safeParams, dialogSeq },
-      });
-      return;
-    } else if (method === "Page.javascriptDialogClosed") {
-      // Only the question this session asked first: the next one may be open already.
-      const closed = runtime.pendingDialogs.findIndex((dialog) => dialog.sessionId === source.sessionId);
-      if (closed !== -1) runtime.pendingDialogs.splice(closed, 1);
     }
+    const dialogSeq = trackDialog(ctx, runtime, source.sessionId, method, safeParams);
+    if (dialogSeq !== undefined) safeParams["dialogSeq"] = dialogSeq;
   }
 
   ctx.callbacks.emitCdpEvent({

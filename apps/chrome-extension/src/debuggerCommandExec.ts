@@ -264,6 +264,18 @@ async function assertHistoryEntryAllowed(
   runtime.wentThroughHistoryAt = ctx.clock.monoNow();
 }
 
+/** A target is described to the host only when it is the attached tab's own. */
+async function assertTargetInfoOfTab(ctx: CommandExecContext, tabId: number, targetId: unknown): Promise<void> {
+  if (typeof targetId !== "string" || targetId.length === 0) return;
+  const targets = await ctx.api.getTargets().catch(() => []);
+  if (targets.find((target) => target.id === targetId)?.tabId === tabId) return;
+  throw new BridgeOperationError({
+    code: "restricted_cdp_method",
+    message: `Target.getTargetInfo targetId "${targetId}" does not match attached tab ${tabId}.`,
+    nothingSent: true,
+  });
+}
+
 /** The command as it goes to Chrome: a hit test runs with the control bar out of the way. */
 function commandParams(params: Record<string, unknown> | undefined, effect: CommandEffect): Record<string, unknown> | undefined {
   const source = params?.["functionDeclaration"];
@@ -419,20 +431,7 @@ export async function executeSendCommandLocked(
     });
   }
 
-  if (method === "Target.getTargetInfo") {
-    const requestedTargetId = typeof params?.["targetId"] === "string" ? params["targetId"] : "";
-    if (requestedTargetId.length > 0) {
-      const targets = await ctx.api.getTargets().catch(() => []);
-      const matched = targets.find((t) => t.id === requestedTargetId);
-      if (matched === undefined || matched.tabId !== tabId) {
-        throw new BridgeOperationError({
-          code: "restricted_cdp_method",
-          message: `Target.getTargetInfo targetId "${requestedTargetId}" does not match attached tab ${tabId}.`,
-          nothingSent: true,
-        });
-      }
-    }
-  }
+  if (method === "Target.getTargetInfo") await assertTargetInfoOfTab(ctx, tabId, params?.["targetId"]);
 
   if (method === "Page.navigateToHistoryEntry") {
     await assertHistoryEntryAllowed(ctx, runtime, sessionId, params?.["entryId"], allowFileScheme);
@@ -504,8 +503,9 @@ export async function executeSendCommandLocked(
       runtime.hostEnabledNetwork = false;
       return {};
     }
-    // Everything above may have waited for the page.
+    // Everything above may have waited for the page while the person took the tab.
     assertWanted();
+    ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
     const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;

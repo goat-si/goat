@@ -396,7 +396,7 @@ export class TabLifecycleManager {
    */
   async closeTab(
     externalTabId: number,
-    options: { readonly allowUserOwned?: boolean } = {},
+    options: { readonly allowUserOwned?: boolean; readonly unusedByPerson?: boolean } = {},
   ): Promise<void> {
     this.assertCanCloseTab(externalTabId, options);
 
@@ -413,11 +413,9 @@ export class TabLifecycleManager {
         await this.api.ungroupTab(externalTabId).catch(() => {});
       }
     });
-    // A page may ask "leave?" with nobody there to answer. Unloading the agent's own tab first skips that. A person's
-    // tab keeps its question. Neither holds up the group work of other tabs.
-    const unloaded = this.isAgentOwned(externalTabId)
-      ? await this.api.discardTab?.(externalTabId).catch(() => undefined)
-      : undefined;
+    // Unloading skips "leave this page?". A page a person may have used keeps asking, without holding up other tabs.
+    const skipsQuestion = this.isAgentOwned(externalTabId) && options.unusedByPerson === true;
+    const unloaded = skipsQuestion ? await this.api.discardTab?.(externalTabId).catch(() => undefined) : undefined;
     await this.api.removeTab(unloaded?.id ?? externalTabId);
 
     this.cleanupTrackedTab(externalTabId);

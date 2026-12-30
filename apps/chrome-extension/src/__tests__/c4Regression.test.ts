@@ -163,6 +163,69 @@ describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation
   });
 });
 
+describe("Dialogs and late commands of an attached tab", () => {
+  const dialog = (h: ReturnType<typeof makeDebuggerHarness>, step: "Opening" | "Closed", url = "https://app.example.com/") =>
+    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.javascriptDialog" + step, { type: "confirm", url });
+
+  it("keeps a tab whose page asks something, and forgets only the answered question", async () => {
+    const h = makeDebuggerHarness();
+    await h.dbg.attachTab(10);
+    for (const step of ["Opening", "Opening", "Closed"] as const) dialog(h, step);
+    expect(h.dbg.getPendingDialogs(10).map(({ dialogSeq }) => dialogSeq)).toEqual([2]);
+    await h.dbg.notifyTurnEnded([10]);
+    await h.clock.advanceAsync(30_000);
+    expect(h.dbg.isAttached(10)).toBe(true);
+    dialog(h, "Closed");
+    await h.dbg.notifyTurnEnded([10]);
+    expect(h.dbg.isAttached(10)).toBe(false);
+  });
+
+  it("answers only the question it was asked for, and none of a payment or authorization page", async () => {
+    const h = makeDebuggerHarness();
+    await h.dbg.attachTab(10);
+    const answer = () => h.dbg.sendCommand(10, "Page.handleJavaScriptDialog", { accept: true });
+    dialog(h, "Opening");
+    const late = answer();
+    dialog(h, "Closed");
+    dialog(h, "Opening");
+    await expect(late).rejects.toMatchObject({ message: expect.stringContaining("No dialog is showing"), nothingSent: true });
+    await answer();
+    dialog(h, "Closed");
+    dialog(h, "Opening", "https://id.example.com/sign?client_id=a&response_type=code");
+    await expect(answer()).rejects.toMatchObject({ code: "sensitive_surface" });
+    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: "main", url: "https://app.example.com/order/12" } });
+    h.tabs.set(10, { ...makeTab(10, "https://app.example.com/order/12"), title: "Checkout" });
+    await expect(answer()).rejects.toMatchObject({ code: "sensitive_surface" });
+    expect(h.sent.filter(({ method }) => method === "Page.handleJavaScriptDialog")).toHaveLength(1);
+  });
+
+  it("never sends a command whose time ran out, whose host went away or whose tab was let go while it waited", async () => {
+    let answer: (() => void) | undefined;
+    const h = makeDebuggerHarness({
+      sendCommandImpl: async (_target, method) => {
+        if (method === "Network.getCookies") await new Promise<void>((resolve) => { answer = resolve; });
+        return {};
+      },
+    });
+    for (const [code, end] of [
+      ["timeout", () => h.clock.advanceAsync(1_000)],
+      ["disconnected", () => h.dbg.dropHostCommands()],
+      ["disconnected", () => { dialog(h, "Opening"); return h.dbg.detachTab(10); }],
+    ] as const) {
+      await h.dbg.attachTab(10);
+      const slow = h.dbg.sendCommand(10, "Network.getCookies", {}, undefined, 60_000);
+      const refused = expect(h.dbg.sendCommand(10, "Input.insertText", { text: "x" }, undefined, 1_000)).rejects.toMatchObject({ code, nothingSent: true });
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      await end();
+      answer?.();
+      answer = undefined;
+      await slow;
+      await refused;
+    }
+    expect(h.sent.filter(({ method }) => method === "Input.insertText")).toEqual([]);
+  });
+});
+
 describe("C4 Round-1 Regressions: P0 #2 (self-contained executeScript + partial mutation restore)", () => {
   it("serializes injectable hide/restore helpers with zero outer closure references", () => {
     const makeFakeIframe = (src: string): MinimalIframeElement => {

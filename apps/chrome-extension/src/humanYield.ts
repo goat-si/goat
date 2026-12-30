@@ -143,6 +143,10 @@ export function buildTrustedInputWatcherScript(): string {
   return `new Promise((resolve) => {
     // The page outlives a detach, and so do its listeners: one from before would use up the agent's own presses.
     globalThis.__goat2StopWatching?.();
+    // A detach in the middle of a click leaves these set, and they would hide the person's input.
+    globalThis.__goat2AgentInputCount = 0;
+    globalThis.__goat2AgentInputActive = globalThis.__goat2AgentInputUnknown = false;
+    globalThis.__goat2AgentInputEchoes = [];
     let settled = false;
     const finish = (reason) => {
       if (settled) return;
@@ -211,6 +215,7 @@ export class HumanYieldManager {
   private readonly mustLookAgainTabs = new Set<number>();
   private readonly activeOverlayTabs = new Set<number>();
   private readonly activeWatcherTabs = new Set<number>();
+  private readonly unusedTabs = new Set<number>();
 
   constructor(callbacks: HumanYieldCallbacks, clock: ClockAdapter = SYSTEM_CLOCK) {
     this.callbacks = callbacks;
@@ -378,7 +383,11 @@ export class HumanYieldManager {
     } catch {
       return;
     }
+    this.unusedTabs.delete(tabId);
     this.startTrustedInputWatcher(tabId);
+    // Asked once the person's input is watched, so nothing falls between.
+    const used = await this.callbacks.sendIsolatedEval(tabId, "navigator.userActivation.hasBeenActive", false).catch(() => undefined);
+    if (isRecord(used) && isRecord(used["result"]) && used["result"]["value"] === false) this.unusedTabs.add(tabId);
   }
 
   async setOverlayHiddenForScreenshot(tabId: number, hidden: boolean): Promise<void> {
@@ -390,13 +399,18 @@ export class HumanYieldManager {
       .catch(() => {});
   }
 
+  /** Whether no person can have work in the page: unused when the watching began, and watched since. */
+  isUnusedByPerson(tabId: number): boolean {
+    return this.activeWatcherTabs.has(tabId) && this.unusedTabs.has(tabId);
+  }
+
   async removeOverlay(tabId: number): Promise<void> {
     this.activeOverlayTabs.delete(tabId);
     this.activeWatcherTabs.delete(tabId);
     if (!this.callbacks.sendIsolatedEval) {
       return;
     }
-    // A page that stands still never answers, and the bar goes with the page then.
+    // A page that stands still never answers. The tab is let go anyway.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const removed = this.callbacks.sendIsolatedEval(tabId, buildOverlayRemoveScript(), false).catch(() => {});
     await Promise.race([removed, new Promise<void>((resolve) => { timer = this.clock.setTimeout(resolve, OVERLAY_REMOVE_MS); })]);

@@ -283,46 +283,6 @@ describe("debugger: lazy attach, domains, idle detach, and turn-end detach", () 
     expect(autoAttachCalls[1]?.params?.["filter"]).toBeUndefined();
     expect(autoAttachCalls[1]?.params?.["flatten"]).toBe(true);
   });
-
-  it("keeps a tab whose page asks something, and forgets only the answered question", async () => {
-    const h = createHarness();
-    await h.dbg.attachTab(10);
-    for (const step of ["Opening", "Opening", "Closed"]) {
-      h.dbg.handleDebuggerEvent({ tabId: 10 }, `Page.javascriptDialog${step}`, { type: "confirm" });
-    }
-    expect(h.dbg.getPendingDialogs(10).map((dialog) => dialog.dialogSeq)).toEqual([2]);
-    await h.dbg.notifyTurnEnded([10]);
-    await h.clock.advance(30_000);
-    expect(h.dbg.isAttached(10)).toBe(true);
-
-    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.javascriptDialogClosed", {});
-    await h.dbg.notifyTurnEnded([10]);
-    expect(h.dbg.isAttached(10)).toBe(false);
-  });
-
-  it("never sends a command whose time ran out or whose host went away while it waited", async () => {
-    let answer: (() => void) | undefined;
-    const h = createHarness({
-      sendCommandHandler: async (_target, method) => {
-        if (method === "Runtime.evaluate") await new Promise<void>((resolve) => { answer = resolve; });
-        return {};
-      },
-    });
-    await h.dbg.attachTab(10);
-    for (const code of ["timeout", "disconnected"]) {
-      const slow = h.dbg.sendCommand(10, "Runtime.evaluate", { expression: "1", readOnly: true }, undefined, 60_000);
-      const late = h.dbg.sendCommand(10, "Input.insertText", { text: "x" }, undefined, 1_000);
-      const refused = expect(late).rejects.toMatchObject({ code, nothingSent: true });
-      await vi.waitFor(() => expect(answer).toBeDefined());
-      if (code === "timeout") await h.clock.advance(1_000);
-      else h.dbg.dropHostCommands();
-      answer?.();
-      answer = undefined;
-      await Promise.allSettled([slow]);
-      await refused;
-    }
-    expect(h.sentCommands.filter((c) => c.method === "Input.insertText")).toEqual([]);
-  });
 });
 
 describe("debugger: onDetach 3-branch FSM & BFCache", () => {

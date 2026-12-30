@@ -130,8 +130,9 @@ export async function handleLifecycleReqHelper(
       const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
       const allowUserOwned = payload["allowUserOwned"] === true;
       deps.tabLifecycle.assertCanCloseTab(tabId, { allowUserOwned });
+      const unusedByPerson = deps.humanYield.isUnusedByPerson(tabId);
       await deps.debuggerManager.detachTab(tabId);
-      await deps.tabLifecycle.closeTab(tabId, { allowUserOwned });
+      await deps.tabLifecycle.closeTab(tabId, { allowUserOwned, unusedByPerson });
       deps.debuggerManager.clearTab(tabId);
       deps.humanYield.clearTab(tabId);
       deps.downloadGuard.disarmTab(tabId);

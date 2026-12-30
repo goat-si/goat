@@ -216,7 +216,10 @@ export class DebuggerManager {
 
   async detachTab(tabId: number): Promise<void> {
     // The commands of a page that asks something wait for the answer, and letting go of it must not wait for them.
-    if (this.getPendingDialogs(tabId).length > 0) return this.detachLocked(tabId);
+    if (this.getPendingDialogs(tabId).length > 0) {
+      this.queue.dropTabCommands(tabId);
+      return this.detachLocked(tabId);
+    }
     await this.queue.run(tabId, () => this.detachLocked(tabId));
   }
 
@@ -233,7 +236,7 @@ export class DebuggerManager {
     this.notifyAttachedChanged();
   }
 
-  /** Lets go of a tab the agent is done with for now. An open question keeps it, or nobody could answer. */
+  /** An open question keeps the tab, because nobody could answer it otherwise. */
   private async releaseTab(tabId: number): Promise<void> {
     const kept = (): boolean => {
       const runtime = this.attachedTabs.get(tabId);
