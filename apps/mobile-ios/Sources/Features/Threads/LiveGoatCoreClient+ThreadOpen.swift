@@ -467,7 +467,16 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         }
         guard let candidate else { return false }
         guard !machineStore.currentOverrides().isDisabled(candidate.environmentID) else { return false }
-        return (try? connectMachineSocket(candidate, demand: .explicitDirect)) != nil
+        return (try? dialOnce(candidate)) != nil
+    }
+
+    /// Dials unless another action is dialing this machine or already did.
+    func dialOnce(_ machine: PersistedPairedMachineRecord) throws {
+        let state = connectionRecovery, envID = machine.environmentID
+        guard state.claimExplicitDial(environmentID: envID) else { return }
+        defer { state.endExplicitDial(environmentID: envID) }
+        guard lock.withLock({ socketIDByEnv[envID] == nil && pendingSocketIDByEnv[envID] == nil }) else { return }
+        try connectMachineSocket(machine, demand: .explicitDirect)
     }
 
     enum ExplicitConnection { case ready, offline, unproven }
@@ -487,7 +496,8 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         if isAttached(environmentID: transportEnv) { return .ready }
         _ = explicitDialPairedMachineIfNeeded(environmentID: transportEnv)
         // Asked together: a dial that ends between two questions would look like none.
-        guard lock.withLock({ socketIDByEnv[transportEnv] != nil || pendingSocketIDByEnv[transportEnv] != nil }) else { return .offline }
+        guard connectionRecovery.isDialingExplicitly(environmentID: transportEnv)
+            || lock.withLock({ socketIDByEnv[transportEnv] != nil || pendingSocketIDByEnv[transportEnv] != nil }) else { return .offline }
         while !isAttached(environmentID: transportEnv), ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(50))
         }

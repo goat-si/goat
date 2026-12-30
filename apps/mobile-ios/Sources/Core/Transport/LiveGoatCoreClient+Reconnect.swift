@@ -652,14 +652,14 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             return
         }
         let maxDelay = reconnectDelayCap(environmentID: environmentID)
-        let floor = connectionRecovery.dataCapRemaining(environmentID: environmentID) ?? 0
+        let dataCap = connectionRecovery.dataCapRemaining(environmentID: environmentID)
         let scheduled: (delay: TimeInterval, attempt: Int, workItem: DispatchWorkItem)? = lock.withLock {
             guard pairedMachines[environmentID] != nil, !revokedEnvIDs.contains(environmentID),
                   socketIDByEnv[environmentID] == nil, pendingSocketIDByEnv[environmentID] == nil else { return nil }
             let attempt = (reconnectAttemptByEnv[environmentID] ?? 0) + 1
             reconnectAttemptByEnv[environmentID] = attempt
             let raw = reconnectBaseDelaySeconds * pow(2.0, Double(min(max(attempt - 1, 0), 5)))
-            let delay = max(floor, min(maxDelay, max(0.01, raw * Double.random(in: 0.75...1.25))))
+            let delay = dataCap ?? min(maxDelay, max(0.01, raw * Double.random(in: 0.75...1.25)))
             return (delay, attempt, replaceReconnectTimerLocked(environmentID: environmentID, attempt: attempt))
         }
         guard let scheduled else { return }
@@ -694,9 +694,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         }
         guard let record else { return }
         if allSocketsDown { resetPenPathsForRoaming(reason: "reconnect-backoff") }
-        // Another machine that took the direct slot meanwhile keeps it.
-        let isWanted = connectionRecovery.takeRefusedExplicitDial(environmentID: environmentID) && socketGovernor.currentDirectEnvironmentID == nil
-        _ = try? connectMachineSocket(record, demand: isWanted ? .explicitDirect : .homeOrExisting)
+        _ = try? connectMachineSocket(record)
     }
 
     func connectMachinesWithStagger(_ machines: [PersistedPairedMachineRecord], immediateWaveSize: Int = 4, ignoreBackgroundGate: Bool = false) {

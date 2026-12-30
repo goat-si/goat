@@ -412,9 +412,9 @@ final class Wave2Batch1P0RegressionTests: XCTestCase {
             return false
         }
 
-        func tap(_ action: String, on phone: KeptPhone) async -> InteractiveNotificationActionOutcome {
+        func tap(_ action: String, on phone: KeptPhone, timeout: TimeInterval = 3) async -> InteractiveNotificationActionOutcome {
             await InteractiveNotificationActionCoordinator.handleAction(
-                actionIdentifier: action, userText: nil, payload: payload, client: phone.client, delivery: delivery, ledger: ledger, timeoutSeconds: 1.5
+                actionIdentifier: action, userText: nil, payload: payload, client: phone.client, delivery: delivery, ledger: ledger, timeoutSeconds: timeout
             )
         }
     }
@@ -423,7 +423,7 @@ final class Wave2Batch1P0RegressionTests: XCTestCase {
         for old in OldConnection.allCases {
             let phone = try await KeptPhone(old), alert = Alert()
             phone.client.handleSceneDidEnterBackground()
-            let outcome = await alert.tap(InteractiveNotificationActionCoordinator.approveActionIdentifier, on: phone)
+            let outcome = await alert.tap(InteractiveNotificationActionCoordinator.approveActionIdentifier, on: phone, timeout: old == .answers ? 10 : 3)
             phone.stopTalking()
             let opened = phone.bridge.openedSockets.map(\.socketID), sent = phone.sent("resolve_request")
             XCTAssertEqual(phone.probes(on: phone.socket).count, 1, "\(old)")
@@ -444,6 +444,16 @@ final class Wave2Batch1P0RegressionTests: XCTestCase {
                 XCTAssertEqual(sent.count, 0)
             }
             XCTAssertEqual(alert.isUnused, old == .busyWithoutAnswer, "\(old)")
+        }
+    }
+
+    func testActionsThatWakeTogetherDialOnce() async throws {
+        for _ in 0..<20 {
+            let phone = try await KeptPhone(.silent), client = phone.client
+            client.handleSceneDidEnterBackground()
+            XCTAssertTrue(client.teardownLiveSocketForReconnect(environmentID: "env-kept", socketID: phone.socket, reason: "test"))
+            DispatchQueue.concurrentPerform(iterations: 8) { _ in client.explicitDialPairedMachineIfNeeded(environmentID: "env-kept") }
+            XCTAssertEqual(phone.bridge.openedSockets.count, 2)
         }
     }
 

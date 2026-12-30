@@ -205,19 +205,30 @@ extension LiveGoatCoreClient {
 
     // MARK: - The relay's data cap (4430)
 
-    /// Every dial asks here first. One that comes too early leaves a single timer for the end of the wait.
-    func waitsForDataCap(environmentID: String, demand: LiveMobileSocketGovernor.Demand) -> Bool {
+    /// Every dial asks here first. Nil means not now. A dial that comes too early leaves a single timer for the end of the wait.
+    func demandAfterDataCap(environmentID: String, demand: LiveMobileSocketGovernor.Demand) -> LiveMobileSocketGovernor.Demand? {
         let state = connectionRecovery
-        guard let remaining = state.dataCapRemaining(environmentID: environmentID) else { return false }
-        if demand == .explicitDirect { state.noteRefusedExplicitDial(environmentID: environmentID) }
-        guard !isEffectivelyBackgrounded() else { return true }
+        if let remaining = state.dataCapRemaining(environmentID: environmentID) {
+            if demand == .explicitDirect { state.noteAskedDuringDataCap(environmentID: environmentID) }
+            armTimerAfterDataCap(environmentID: environmentID, remaining: remaining)
+            return nil
+        }
+        guard let isAsked = state.takeEndedDataCap(environmentID: environmentID), demand != .explicitDirect else { return demand }
+        // The close gave up the direct slot. What the person looks at takes it back, anything else only when it is free.
+        if focusedThreadTarget()?.transportEnvironmentID == environmentID {
+            return socketGovernor.currentDirectEnvironmentID == nil ? .directIfFree : .explicitDirect
+        }
+        return isAsked || socketGovernor.isFocusedEnvironment(environmentID) ? .directIfFree : demand
+    }
+
+    private func armTimerAfterDataCap(environmentID: String, remaining: TimeInterval) {
+        guard !isEffectivelyBackgrounded() else { return }
         let timer = lock.withLock { () -> DispatchWorkItem? in
             guard pairedMachines[environmentID] != nil, !revokedEnvIDs.contains(environmentID),
                   socketIDByEnv[environmentID] == nil, pendingSocketIDByEnv[environmentID] == nil else { return nil }
             return replaceReconnectTimerLocked(environmentID: environmentID, attempt: reconnectAttemptByEnv[environmentID] ?? 1)
         }
         if let timer { reconnectQueue.asyncAfter(deadline: .now() + remaining, execute: timer) }
-        return true
     }
 
     // MARK: - Relayed machines

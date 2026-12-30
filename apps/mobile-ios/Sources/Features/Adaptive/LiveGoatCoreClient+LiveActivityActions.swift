@@ -45,7 +45,7 @@ extension LiveGoatCoreClient: LiveActivityActionServing {
         guard !isAttached(environmentID: environmentID) else { return }
         let (record, isDialing) = lock.withLock { (pairedMachines[environmentID], pendingSocketIDByEnv[environmentID] != nil) }
         guard let record else { throw LiveActivityActionRefusal() }
-        if !isDialing { try connectMachineSocket(record, demand: .explicitDirect) }
+        if !isDialing { try dialOnce(record) }
         while !isAttached(environmentID: environmentID) { try await Task.sleep(for: Self.pollInterval) }
     }
 

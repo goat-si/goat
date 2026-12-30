@@ -313,23 +313,53 @@ final class Build23HostRebootReconnectTests: XCTestCase {
 
     func testTheDataCapEndsWithOneDialAlsoForAMachineThatIsNotTheHome() async throws {
         let other = "env-other-23"
-        for environmentID in [Self.hub, other] {
-            let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+        for (environmentID, asksAgain, leaves) in [(Self.hub, false, false), (other, false, false), (other, true, true)] {
+            let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering), name = "\(environmentID) leaves \(leaves)", floor = leaves ? 2 : 0.6
             let client = makeClient(bridge: bridge, host: host, others: [other])
-            client.connectionRecovery.updateIntervals { $0.settleDeadline = 0.02; $0.dataCapFloor = 0.6 }
+            client.connectionRecovery.updateIntervals { $0.dataCapFloor = floor }
             _ = try await client.loadWorkspaceSnapshot()
             await settle(client)
             client.explicitDialPairedMachineIfNeeded(environmentID: environmentID)
             await settle(client)
-            func opened() -> Int { bridge.openedSockets.filter { $0.nodeID == (environmentID == other ? "node-\(other)" : Self.hubNode) }.count }
+            if !asksAgain { client.focusThreadSurface(threadID: HostScopedThreadID.format(environmentID: environmentID, threadID: Self.thread), machineID: environmentID) }
+            let closed = ContinuousClock.now
             drop(bridge, environmentID, socketID: try XCTUnwrap(client.lock.withLock { client.socketIDByEnv[environmentID] }), code: 4430)
             await settle(client)
-            for _ in 0..<3 { await client.forceReconnectAndRefresh() }
-            client.explicitDialPairedMachineIfNeeded(environmentID: environmentID)
-            XCTAssertEqual(opened(), 1, environmentID)
-            await waitUntil("The wake dials") { client.lock.withLock { client.socketIDByEnv[environmentID] != nil } }
+            if asksAgain { client.explicitDialPairedMachineIfNeeded(environmentID: environmentID) }
+            if leaves {
+                client.handleSceneDidEnterBackground()
+                await waitUntil("The wait ends while the app is away") { client.connectionRecovery.dataCapRemaining(environmentID: environmentID) == nil }
+                client.handleSceneDidBecomeActive()
+            }
+            await waitUntil("\(name): it is dialed") { client.lock.withLock { client.socketIDByEnv[environmentID] != nil } }
+            XCTAssertGreaterThanOrEqual((ContinuousClock.now - closed) / .seconds(1), floor, name)
             await settle(client)
-            XCTAssertEqual(opened(), 2, environmentID)
+            XCTAssertEqual(bridge.openedSockets.filter { $0.nodeID == (environmentID == other ? "node-\(other)" : Self.hubNode) }.count, 2, name)
+            client.handleSceneDidEnterBackground()
+        }
+    }
+
+    func testTheEndOfTheDataCapLeavesTheSlotToTheMachineInUse() async throws {
+        let capped = "env-capped-23", other = "env-other-23"
+        for (isFocused, isOtherOpen) in [(false, false), (true, true)] {
+            let bridge = FakeNativeClientBridge(), host = HostSwitch(.answering)
+            let client = makeClient(bridge: bridge, host: host, others: [capped, other])
+            client.connectionRecovery.updateIntervals { $0.dataCapFloor = 0.3 }
+            func socket(_ id: String) -> String? { client.lock.withLock { client.socketIDByEnv[id] } }
+            _ = try await client.loadWorkspaceSnapshot()
+            client.explicitDialPairedMachineIfNeeded(environmentID: capped)
+            await settle(client)
+            if isFocused { client.socketGovernor.focusMachine(capped) }
+            drop(bridge, capped, socketID: try XCTUnwrap(socket(capped)), code: 4430)
+            await settle(client)
+            if isOtherOpen { client.explicitDialPairedMachineIfNeeded(environmentID: other) }
+            await settle(client)
+            let kept = socket(other)
+            XCTAssertEqual(kept != nil, isOtherOpen)
+            await waitUntil("The timer fires") { !client.hasPendingReconnectTimerForTesting }
+            await settle(client)
+            XCTAssertEqual(socket(other), kept)
+            XCTAssertNil(socket(capped), "Nobody looks at it")
             client.handleSceneDidEnterBackground()
         }
     }
