@@ -213,7 +213,7 @@ GOAT abstracts coding-agent runtimes behind configured provider instances so thr
 - `provider.set_enabled`: Enables or disables a provider instance on the host (requires `providers.manage` capability and a `clientRequestId`).
 - `provider.set_default`: Sets the default provider instance used when a thread or task omits explicit model selection.
 - `provider.use`: Sets the default account of one provider: the account its new work uses when the work names none. Threads of its other accounts that run or stopped at a limit move to it, unless the person chose otherwise.
-- `provider.update`: Names, pauses or orders accounts (`displayName`, `paused`, `accountOrder`), and sets `enabled` and `codeMode`. `shareActiveThreadMcp` lets the `goat2` MCP server of an Aside account act as the GOAT thread whose turn is running; turning it on always asks a person.
+- `provider.update`: Names, pauses or orders accounts (`displayName`, `paused`, `accountOrder`), and sets `enabled` and `codeMode`. `shareActiveThreadMcp` lets the `goat2` MCP server of an Aside account act as the GOAT thread whose turn is running; turning it on asks a person outside a full-access run that traces back to one.
 
 ## New Machines
 
@@ -238,7 +238,7 @@ GOAT connects bound peer machines across a private overlay mesh or direct HTTPS/
 
 - `machine.status`: Lists bound peer machines, reachability, transport state, and cryptographic identity trust status.
 - `machine.connect`: Initiates or refreshes a connection to a peer host endpoint.
-- `machine.trust`: Records explicit person approval when trusting a new peer identity or accepting an identity key change.
+- `machine.trust`: Trusts a new peer identity or an identity key change: directly in a person's full-access run, otherwise after a person approves it.
 - `machine.forget`: Removes a previously bound peer machine from local trust state.
 
 ## Inspecting Fleet Capacity
@@ -249,7 +249,7 @@ GOAT connects bound peer machines across a private overlay mesh or direct HTTPS/
 ## Remote Execution
 
 - Pass `host` to supported dispatch paths such as `thread.launch`, `thread.read`, `thread.status`, or `thread.send`, or invoke `ssh.thread_launch` to launch work on a peer host.
-- Identity changes and untrusted peer endpoints are refused until explicitly approved through `machine.trust`.
+- Identity changes and untrusted peer endpoints are refused until trusted through `machine.trust`.
 
 ## Sending Files and Images
 
@@ -435,7 +435,7 @@ Use GOAT's read-only diagnostic paths first before inspecting internal files or 
 ## Permissions, Handoffs, and Remote Connections
 
 - **`needs_human` responses**: Do not retry blindly; wait for the person to approve or complete the handoff card, then reconcile with the corresponding read path.
-- **Peer connection or trust errors**: Inspect `machine.status` and `ssh.host_status`. Identity mismatches require explicit person confirmation via `machine.trust`.
+- **Peer connection or trust errors**: Inspect `machine.status` and `ssh.host_status`. Resolve an identity mismatch with `machine.trust` once you know why it changed.
 - **Invalid parameters or unknown fields**: Inspect the live input schema with `goat_describe` for the target path; all paths reject unknown fields (`additionalProperties: false`).
 "#,
     },

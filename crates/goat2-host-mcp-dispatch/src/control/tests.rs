@@ -474,35 +474,17 @@ async fn all_mutations_gate_outside_full_access_and_bypass_inside_full_access() 
         assert_eq!(code, ErrorCode::PermissionDenied, "{path}");
         assert_eq!(reason, "capability_denied", "{path}");
 
-        // 3. Inside full-access: operational control writes execute directly with zero popup,
-        //    while trust-root mutations (machine.trust, machine.forget) ALWAYS require explicit
-        //    per-call human confirmation (2026-12-29 owner decision).
+        // 3. Inside full-access: executes directly with zero popup.
         let (full_id, full_caller) =
             start_person_run(&host, &codex, "full", RuntimeMode::FullAccess, &cwd).await;
-        if matches!(path, "machine.trust" | "machine.forget") {
-            let full_req = needs_human_id(
-                invoke_mutation(&host, &full_caller, path, "k-3").await,
-                path,
-            );
-            assert_eq!(
-                opened_grant_requests(&host, &full_id),
-                vec![full_req.clone()]
-            );
-            resolve_request(&host, &full_id, &full_req, RequestOutcome::Accept).await;
-            assert_mutation_ran(
-                path,
-                invoke_mutation(&host, &full_caller, path, "k-3").await,
-            );
-        } else {
-            assert_mutation_ran(
-                path,
-                invoke_mutation(&host, &full_caller, path, "k-3").await,
-            );
-            assert!(
-                opened_grant_requests(&host, &full_id).is_empty(),
-                "{path} must not open an approval popup in full-access mode"
-            );
-        }
+        assert_mutation_ran(
+            path,
+            invoke_mutation(&host, &full_caller, path, "k-3").await,
+        );
+        assert!(
+            opened_grant_requests(&host, &full_id).is_empty(),
+            "{path} must not open an approval popup in full-access mode"
+        );
     }
 }
 
@@ -537,7 +519,7 @@ async fn raise_to_full_access(host: &Host, thread_id: &ThreadId, key: &str) {
 }
 
 #[tokio::test]
-async fn machine_trust_always_asks_per_binding_even_in_full_access() {
+async fn machine_trust_asks_per_binding_outside_full_access() {
     let probe = sample_probe(None, vec![sample_model("gpt-6.1-terra", Some(false))]);
     let (host, codex, dir) = make_host(probe).await;
     let cwd = dir.path().display().to_string();
@@ -545,46 +527,7 @@ async fn machine_trust_always_asks_per_binding_even_in_full_access() {
     let pen_b = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
     let dev_a = "remote-alpha";
 
-    // 1. Even in full-access, machine.trust NEVER bypasses human confirmation: it opens a
-    //    per-binding Accept/Decline card and executes only after explicit human approval.
-    let (full_id, full_caller) =
-        start_person_run(&host, &codex, "full-trust", RuntimeMode::FullAccess, &cwd).await;
-    for (pen, key) in [(pen_a, "full-trust-a"), (pen_b, "full-trust-b")] {
-        let req_id = needs_human_id(
-            host.mcp()
-                .machine_trust(
-                    &full_caller,
-                    MachineTrustArgs {
-                        pen_node_id: pen.to_owned(),
-                        device_id: dev_a.to_owned(),
-                        client_request_id: key.to_owned(),
-                    },
-                )
-                .await,
-            "machine.trust",
-        );
-        resolve_request(&host, &full_id, &req_id, RequestOutcome::Accept).await;
-        assert_mutation_ran(
-            "machine.trust",
-            host.mcp()
-                .machine_trust(
-                    &full_caller,
-                    MachineTrustArgs {
-                        pen_node_id: pen.to_owned(),
-                        device_id: dev_a.to_owned(),
-                        client_request_id: key.to_owned(),
-                    },
-                )
-                .await,
-        );
-    }
-    assert_eq!(
-        opened_grant_requests(&host, &full_id).len(),
-        2,
-        "machine.trust must open one per-binding approval popup per target even in full-access"
-    );
-
-    // 2. Outside full-access, machine.trust opens an Accept/Decline-only approval card naming
+    // 1. Outside full-access, machine.trust opens an Accept/Decline-only approval card naming
     //    both penNodeId and deviceId, and does not execute TrustMachine until approved.
     let (ask_id, ask_caller) =
         start_person_run(&host, &codex, "auto-trust", RuntimeMode::Auto, &cwd).await;
@@ -675,9 +618,8 @@ async fn machine_trust_always_asks_per_binding_even_in_full_access() {
     assert_ne!(req_a, req_b);
 
     // 3. A Decline recorded in this run still stands after the thread is raised to full-access
-    //    mid-run: the declined binding stays refused (even with a fresh clientRequestId), while a
-    //    different binding still requires its own explicit per-binding confirmation card and
-    //    another operational tool runs directly.
+    //    mid-run: machine.trust stays refused (even with a fresh clientRequestId), while another
+    //    tool runs directly.
     resolve_request(&host, &ask_id, &req_b, RequestOutcome::Decline).await;
     raise_to_full_access(&host, &ask_id, "raise-trust").await;
     let (code, reason, _) = err_parts(
@@ -694,20 +636,6 @@ async fn machine_trust_always_asks_per_binding_even_in_full_access() {
     );
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "capability_denied");
-    let req_c = needs_human_id(
-        host.mcp()
-            .machine_trust(
-                &ask_caller,
-                MachineTrustArgs {
-                    pen_node_id: pen_a.to_owned(),
-                    device_id: "remote-beta".to_owned(),
-                    client_request_id: "trust-c".to_owned(),
-                },
-            )
-            .await,
-        "machine.trust",
-    );
-    assert_ne!(req_c, req_b);
     super::gate::authorize_control_write(&host, &ask_caller, "bot.create", Some("after-trust"))
         .await
         .expect("another tool still runs directly in full-access");
@@ -817,23 +745,6 @@ async fn bot_write_runs_directly_in_full_access_and_asks_per_call_outside_it() {
         );
         opened
     };
-
-    // 2. In FullAccess, bot.create and bot.update (Main Bot included) pass the gate directly with
-    //    no approval card.
-    for (path, target) in [
-        ("bot.create", "create-digest-a"),
-        ("bot.create", "create-digest-b"),
-        ("bot.update", "bot_member:digest-a"),
-        ("bot.update", "goat:digest-a"),
-    ] {
-        super::gate::authorize_control_write(&host, &full_caller, path, Some(target))
-            .await
-            .unwrap_or_else(|err| panic!("{path} {target} must pass in full-access: {err:?}"));
-    }
-    assert!(
-        opened_grant_requests(&host, &full_id).is_empty(),
-        "bot.write must not open an approval popup in full-access mode"
-    );
 
     // 3. Outside FullAccess, bot.create requires explicit Accept/Decline approval scoped to the
     //    single call digest.
@@ -1040,50 +951,55 @@ async fn bot_write_runs_directly_in_full_access_and_asks_per_call_outside_it() {
     let _ = inspect_opened(&auto_id, &auto_update_req);
 }
 
-/// Full-access boundary for the control gate: operational paths run directly, while the two
-/// irreversible deletions stay with the person in every mode.
+/// A person's full-access run passes every gate of the control plane except the decommission of a
+/// machine and secret.fetch, which follows the secret's own rule. Other modes, and full-access runs no person stands behind, ask.
 #[tokio::test]
-async fn full_access_runs_operational_gates_directly_and_keeps_irreversible_deletes_gated() {
-    let probe = sample_probe(None, vec![sample_model("gpt-6.1-terra", Some(false))]);
-    let (host, codex, dir) = make_host(probe).await;
+async fn full_access_runs_every_gate_directly_except_a_decommission() {
+    let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
     let cwd = dir.path().display().to_string();
-    let aside = Some("aside:node-b:codex-2");
-    let clean = format!("{}|2 GOAT caches", "a".repeat(64));
-    let decommission = Some("remote-alpha|uninstall");
+    let share = goat2_host_ports::mcp::provider_lifecycle::aside_thread_mcp_gate_target("aside");
+    let digest = format!("{}|what the card shows", "a".repeat(64));
+    let pen = digest.as_str();
+    let lifted = [
+        ("bot.create", "digest"),
+        ("bot.update", "bot_member:digest"),
+        ("bot.update", "goat:digest"),
+        ("provider.login", "aside:node-b:codex-2"),
+        ("storage.clean", pen),
+        ("machine.trust", "bbbbbbbbbbbbbbbbbbbbbbbbbb:device-1"),
+        ("machine.forget", "machine-a"),
+        ("provider.update", share.as_str()),
+        ("workflow.run", "interp=sh;digest=1\nread \"/etc/hosts\""),
+        ("pen.pair_machine", pen),
+        ("pen.unpair_machine", pen),
+        ("pen.create_phone_invite", pen),
+        ("pen.answer_phone_pairing", pen),
+        ("pen.cancel_phone_invite", pen),
+    ];
+    let gate = super::gate::authorize_control_write;
 
-    // 1. Full-access: provider.login with the Aside handoff passes without a card...
     let (full_id, full_caller) =
         start_person_run(&host, &codex, "full-gates", RuntimeMode::FullAccess, &cwd).await;
-    super::gate::authorize_control_write(&host, &full_caller, "provider.login", aside)
-        .await
-        .expect("full-access provider.login (aside) runs directly");
-    assert!(opened_grant_requests(&host, &full_id).is_empty());
-
-    // ...while storage.clean and machine.decommission still ask the person.
-    for (path, target) in [
-        ("storage.clean", Some(clean.as_str())),
-        ("machine.decommission", decommission),
-    ] {
-        let id = needs_human_id(
-            super::gate::authorize_control_write(&host, &full_caller, path, target)
-                .await
-                .expect_err("irreversible deletes stay gated in full-access"),
-            path,
-        );
-        assert!(id.starts_with("grant_"), "{path}: {id}");
-    }
-    assert_eq!(opened_grant_requests(&host, &full_id).len(), 2);
-
-    // 2. Outside full-access, provider.login (aside) asks with Accept/Decline only.
-    let (auto_id, auto_caller) =
-        start_person_run(&host, &codex, "auto-gates", RuntimeMode::Auto, &cwd).await;
-    let aside_req = needs_human_id(
-        super::gate::authorize_control_write(&host, &auto_caller, "provider.login", aside)
+    for (path, target) in lifted {
+        gate(&host, &full_caller, path, Some(target))
             .await
-            .expect_err("provider.login (aside) asks outside full-access"),
-        "provider.login",
-    );
-    assert_eq!(opened_grant_requests(&host, &auto_id), vec![aside_req]);
+            .unwrap_or_else(|err| panic!("{path} runs directly in full-access: {err:?}"));
+    }
+    assert!(opened_grant_requests(&host, &full_id).is_empty());
+    let plan = Some("remote-alpha|uninstall");
+    let asked = gate(&host, &full_caller, "machine.decommission", plan).await;
+    needs_human_id(asked.unwrap_err(), "machine.decommission");
+    let unattended = unattended_run(&host, &full_id).await;
+    let (_, auto_caller) =
+        start_person_run(&host, &codex, "auto-gates", RuntimeMode::Auto, &cwd).await;
+    for caller in [&unattended, &auto_caller] {
+        for (path, target) in lifted {
+            let asked = gate(&host, caller, path, Some(target)).await;
+            needs_human_id(asked.expect_err(path), path);
+        }
+        let asked = opened_grant_requests(&host, &caller.thread_id);
+        assert_eq!(asked.len(), lifted.len());
+    }
 }
 
 #[tokio::test]

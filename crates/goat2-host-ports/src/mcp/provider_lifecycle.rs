@@ -453,8 +453,8 @@ pub fn sanitize_args_for_keying(path: &str, thread_id: &str, args: &Value) -> Va
 
 pub use super::provider_lifecycle_gate::{
     ParsedGateTarget, ProviderGateSpec, aside_thread_mcp_gate_target, gate_policy_spec,
-    parse_gate_target, pre_key_gate_target, workflow_run_gate_target,
-    workflow_run_gate_target_with,
+    is_aside_thread_mcp_target, parse_gate_target, pre_key_gate_target, workflow_run_gate_target,
+    workflow_run_gate_target_with, workflow_target_has_asks,
 };
 
 #[cfg(test)]
@@ -588,10 +588,10 @@ mod tests {
     }
 
     #[test]
-    fn letting_aside_act_as_the_thread_is_approved_by_itself_in_every_mode() {
+    fn letting_aside_act_as_the_thread_is_approved_by_itself_outside_full_access() {
         let target = aside_thread_mcp_gate_target("aside");
         let on = gate_policy_spec("provider.update", Some(&target), "settings.write").unwrap();
-        assert!(!on.full_access_bypass && !on.allow_session);
+        assert!(on.full_access_bypass && !on.allow_session);
         assert!(on.detail.contains("'aside'"), "{}", on.detail);
         let other = gate_policy_spec("provider.update", None, "settings.write").unwrap();
         assert_ne!(on.scope, other.scope);
@@ -631,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn workflow_paths_always_need_a_person_and_bind_the_exact_call() {
+    fn workflow_paths_bind_the_exact_call_and_run_directly_in_full_access() {
         use goat2_host_projects::sandbox::{FilesystemAskAccess, FilesystemAskRule};
 
         let dir = tempfile::tempdir().unwrap();
@@ -652,7 +652,7 @@ mod tests {
         asking.filesystem_ask = Some(vec![ask(FilesystemAskAccess::Write, true)]);
         let target = workflow_run_gate_target(&asking);
         let spec = gate_policy_spec("workflow.run", Some(&target), "settings.write").unwrap();
-        assert!(!spec.full_access_bypass && !spec.allow_session);
+        assert!(spec.full_access_bypass && !spec.allow_session);
         let line = format!("read and change {base:?} and everything in it");
         assert!(spec.detail.contains(&line), "{}", spec.detail);
         assert!(!spec.scope.contains('\n'), "{}", spec.scope);

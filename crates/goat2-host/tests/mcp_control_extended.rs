@@ -955,7 +955,7 @@ async fn secret_list_security_canary_returns_metadata_only() {
 async fn secret_fetch_runs_through_mcp_and_stops_at_a_secret_without_a_site() {
     const CANARY: &str = "shop-canary-value-123456";
     let env = TestEnv::start().await;
-    let (tid, client) = env.start_thread("fetch", RuntimeMode::FullAccess).await;
+    let (tid, client) = env.start_thread("fetch", RuntimeMode::Auto).await;
     env.server
         .host
         .command(ClientFrame::CreateSecret {
@@ -978,7 +978,7 @@ async fn secret_fetch_runs_through_mcp_and_stops_at_a_secret_without_a_site() {
         "headers": {"Authorization": "Bearer {{secret}}"},
         "clientRequestId": "fetch-call-1",
     });
-    // Full access asks too. The card does not use up the clientRequestId.
+    // The card does not use up the clientRequestId.
     let asked = client.call("secret.fetch", call.clone()).await;
     assert_eq!(asked["status"], "needs_human", "{asked}");
     let handoff_id = asked["handoff"]["handoffId"].as_str().unwrap();

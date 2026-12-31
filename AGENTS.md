@@ -283,6 +283,27 @@ on the exact head, plus applicable UI evidence. Reserve `lane=full` for Stage 3.
 
 Everything a person can do for this machine from the GOAT window also works for any machine in the mesh from the home window: provider sign-in, account change and sign-out, adding accounts, a fresh install, update and repair of providers, registries, and the Settings pages. The default is to allow it over Pen 2 under the same trust as starting a thread on that machine; the owning machine runs the action, and credentials and tokens never cross Pen 2. An action stays local-only only when it is technically impossible, and the reason is written next to the guard.
 
+### Control authority and approvals (owner 2026-12-31)
+
+Permanent policy. It replaces older rules that keep a control action behind a terminal, a Settings page or an
+approval in every mode.
+
+- **One owner authority.** A top-level User Agent conversation and a top-level conversation of an active local-owner
+  GOAT Bot have identical permissions. Every permission check that depends on the kind of thread uses
+  `bot::capabilities::is_local_owner_conversation` (`authorize_local_owner` for an MCP caller), never its own
+  `ThreadKind::User` or `ThreadKind::Bot` test. External channels, non-owner and archived bots, and child and worker
+  threads stay restricted by the shared capability boundary.
+- **Full control in `full-access`.** This covers all 78 writable settings (readable and writable, with no `valueHidden` on a
+  setting that is not a secret), all 36 UCP actions, SSH onboarding, `pen.*`, and saving, rotating and deleting Vault
+  secrets, `media-gen` and `speech` keys included. Other modes, and runs no person stands behind, get one approval card in
+  the chat. Never answer with a dead end that sends the person to a terminal or a Settings page.
+- **Secrets.** `never share` items are refused with `secret_never_shared`. `secret.fetch` follows an ask rule the owner set
+  on one secret, in `full-access` too. A secret with no rule or with "use without asking" runs directly there. Values are
+  masked in logs, errors and receipts, and a stored value is never read back in plain text. A one-time invite is in one
+  tool answer and is not kept.
+- **Only three guardrails ask in every mode, `full-access` included:** `vaultFenceEnabled`, `machine.decommission` and
+  `identity_set`. Adding a fourth needs an owner decision.
+
 ### Never print process command lines or environments (owner 2026-12-01)
 
 On 2026-12-01 a lane subagent's process listing on pen-cc-03 printed the Cursor Cloud VM exec-daemon's

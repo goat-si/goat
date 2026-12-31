@@ -540,3 +540,22 @@ async fn a_failed_secret_fetch_frees_its_id_only_when_nothing_was_sent() {
         assert_eq!(sends, if frees { 2 } else { 1 }, "{reason}");
     }
 }
+
+/// The first answer carries the invite. A repeat gets the rest of it, from memory and from the store.
+#[tokio::test]
+async fn a_repeated_invite_call_makes_no_second_invite_and_never_shows_the_first_again() {
+    let dir = tempfile::tempdir().unwrap();
+    for data in [None, Some(dir.path().to_path_buf())] {
+        let (url, host) = serve_with(data).await;
+        let made = json!({"inviteCreated": true, "inviteId": "id", "invite": {"qr": "goat2://pair?s=ONCE"}});
+        *host.create_result.lock().unwrap() = Some(SurfaceResult::ok(made));
+        let invite = || json!({"path": "pen.create_phone_invite", "args": {"clientRequestId": "k"}});
+        let first = call(&url, "good", "goat_call", invite()).await;
+        assert_eq!(first["value"]["invite"]["qr"], "goat2://pair?s=ONCE", "{first}");
+        let again = call(&url, "good", "goat_call", invite()).await;
+        assert_eq!(again["value"]["inviteId"], "id", "{again}");
+        assert_eq!(again["value"]["inviteAlreadyShown"], true, "{again}");
+        assert!(!again.to_string().contains("ONCE"), "{again}");
+        assert_eq!(host.routes.lock().unwrap().len(), 1);
+    }
+}

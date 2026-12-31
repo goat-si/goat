@@ -718,7 +718,12 @@ pub async fn mcp_decommission(
         let target = if args.abort {
             format!("abort:{node_id}")
         } else {
-            format!("{node_id}|{}", options_summary(&options))
+            let name = match WsHost::this_machine(host) {
+                Some(this) if this.node_id == node_id => Some(this.name),
+                _ => bound_member(host, &node_id).map(|(_, name)| name),
+            };
+            let plan = options_summary(&options);
+            format!("{node_id}|{plan}\n{}", name.unwrap_or_default())
         };
         match super::gate::fence_and_authorize_write(
             host,

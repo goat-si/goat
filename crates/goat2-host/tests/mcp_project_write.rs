@@ -35,6 +35,11 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let (store, _) = LaneAStore::open(root).unwrap();
+    for id in ["owner", "other"] {
+        store
+            .create(&ThreadId::new(id), thread_created(id))
+            .unwrap();
+    }
     let host = Host::open(
         HostOptions::new(
             root.to_path_buf(),
@@ -47,8 +52,8 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
         StallRecorder::open(root).unwrap(),
     )
     .unwrap();
-    let bot = caller("bot", ThreadKind::Bot);
-    let other = caller("other", ThreadKind::Bot);
+    let owner = caller("owner", ThreadKind::User);
+    let other = caller("other", ThreadKind::User);
     let worker = caller("worker", ThreadKind::Worker);
     let folder = root.join("one");
     let folder2 = root.join("two");
@@ -61,13 +66,13 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
                 .project_create(&worker, args(input.clone()))
                 .await
         )["error"]["reason"],
-        "bots_only"
+        "not_allowed"
     );
-    let first = value(host.mcp().project_create(&bot, args(input.clone())).await);
+    let first = value(host.mcp().project_create(&owner, args(input.clone())).await);
     assert_eq!(first["status"], "ok", "{first}");
     assert_eq!(
         first,
-        value(host.mcp().project_create(&bot, args(input)).await)
+        value(host.mcp().project_create(&owner, args(input)).await)
     );
     let second = value(
         host.mcp()
@@ -82,7 +87,7 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
     let list = value(
         host.mcp()
             .project_list(
-                &bot,
+                &owner,
                 ProjectListInput {
                     host: None,
                     cursor: None,
@@ -96,7 +101,7 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
     let read = value(
         host.mcp()
             .project_read(
-                &bot,
+                &owner,
                 ProjectReadInput {
                     project_id: ProjectId::new(first["value"]["id"].as_str().unwrap()),
                     host: None,
@@ -108,7 +113,7 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
     let title = value(
         host.mcp()
             .project_create(
-                &bot,
+                &owner,
                 args(json!({"title":"missing", "clientRequestId":"title"})),
             )
             .await,
@@ -120,7 +125,7 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
         value(
             host.mcp()
                 .project_create(
-                    &bot,
+                    &owner,
                     args(json!({"title":"missing", "clientRequestId":"title"})),
                 )
                 .await
@@ -128,7 +133,7 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
     );
     let title_extra = value(
         host.mcp().project_create(
-            &bot,
+            &owner,
             args(json!({"title":"extra", "createWorkspaceRootIfMissing":true, "clientRequestId":"title-extra"})),
         )
         .await,
@@ -137,7 +142,7 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
         title_extra["error"]["reason"], "project_invalid",
         "{title_extra}"
     );
-    let model = value(host.mcp().project_create(&bot, args(json!({"title":"model", "workspaceRoot":root, "clientRequestId":"model", "defaultModelSelection":{"instanceId":"codex", "model":"x"}}))).await);
+    let model = value(host.mcp().project_create(&owner, args(json!({"title":"model", "workspaceRoot":root, "clientRequestId":"model", "defaultModelSelection":{"instanceId":"codex", "model":"x"}}))).await);
     assert_eq!(model["error"]["reason"], "project_invalid");
 }
 
@@ -167,7 +172,7 @@ async fn live_caller(host: &Host, fake: &FakeEngine, id: &str) -> Caller {
 }
 
 #[tokio::test]
-async fn updates_use_bot_scoped_receipts_and_project_frames() {
+async fn updates_use_caller_scoped_receipts_and_project_frames() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let (store, _) = LaneAStore::open(root).unwrap();
@@ -175,7 +180,7 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
         auto_finish: false,
         ..Default::default()
     });
-    for id in ["bot", "other"] {
+    for id in ["owner", "other"] {
         let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
             "../../goat2-contracts/tests/fixtures/thread_card/example.json"
         ))
@@ -184,7 +189,6 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
             .create(
                 &ThreadId::new(id),
                 goat2_contracts::ThreadCreated {
-                    kind: ThreadKind::Bot,
                     engine: card.engine,
                     ..thread_created(id)
                 },
@@ -204,13 +208,13 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
     )
     .unwrap();
     host.start(&[]).await.unwrap();
-    let bot = live_caller(&host, &fake, "bot").await;
+    let owner = live_caller(&host, &fake, "owner").await;
     let other = live_caller(&host, &fake, "other").await;
     let worker = caller("worker", ThreadKind::Worker);
     let created = value(
         host.mcp()
             .project_create(
-                &bot,
+                &owner,
                 args(json!({"title":"one", "workspaceRoot":root, "clientRequestId":"create"})),
             )
             .await,
@@ -227,13 +231,13 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
     assert_eq!(denied["error"]["reason"], "not_allowed");
     let ended = Caller {
         run_id: "run:ended".into(),
-        ..bot.clone()
+        ..owner.clone()
     };
     let read_input = || ProjectReadInput {
         project_id: ProjectId::new(id),
         host: None,
     };
-    let before = value(host.mcp().project_read(&bot, read_input()).await);
+    let before = value(host.mcp().project_read(&owner, read_input()).await);
     let refused = value(
         host.mcp()
             .project_update(&ended, decode(update.clone()))
@@ -241,18 +245,18 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
     );
     assert_eq!(refused["error"]["reason"], "no_active_run", "{refused}");
     assert_eq!(
-        value(host.mcp().project_read(&bot, read_input()).await),
+        value(host.mcp().project_read(&owner, read_input()).await),
         before
     );
     let first = value(
         host.mcp()
-            .project_update(&bot, decode(update.clone()))
+            .project_update(&owner, decode(update.clone()))
             .await,
     );
     assert_eq!(first["status"], "ok", "{first}");
     assert_eq!(
         first,
-        value(host.mcp().project_update(&bot, decode(update)).await)
+        value(host.mcp().project_update(&owner, decode(update)).await)
     );
     let second = value(
         host.mcp()
@@ -267,7 +271,7 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
     let read = value(
         host.mcp()
             .project_read(
-                &bot,
+                &owner,
                 ProjectReadInput {
                     project_id: ProjectId::new(id),
                     host: None,
@@ -281,7 +285,7 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
     let missing = value(
         host.mcp()
             .project_update(
-                &bot,
+                &owner,
                 decode(json!({"projectId":"missing","title":"x","clientRequestId":"missing"})),
             )
             .await,
@@ -293,7 +297,7 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
     let members = value(
         host.mcp()
             .project_update(
-                &bot,
+                &owner,
                 decode(json!({"projectId":id, "memberRoots":[{"path":root}], "clientRequestId":"members"})),
             )
             .await,
@@ -317,10 +321,10 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
         let mut input = change;
         input["projectId"] = json!(id);
         input["clientRequestId"] = json!(key);
-        let refused = value(host.mcp().project_update(&bot, decode(input)).await);
+        let refused = value(host.mcp().project_update(&owner, decode(input)).await);
         assert_eq!(refused["error"]["reason"], "person_only", "{refused}");
     }
-    let read = value(host.mcp().project_read(&bot, read_input()).await);
+    let read = value(host.mcp().project_read(&owner, read_input()).await);
     assert!(read["value"].get("secrets").is_none(), "{read}");
 
     // A person sets secrets (the update_project frame); from then on an agent cannot change the
@@ -335,7 +339,7 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
     )
     .await
     .unwrap();
-    let read = value(host.mcp().project_read(&bot, read_input()).await);
+    let read = value(host.mcp().project_read(&owner, read_input()).await);
     assert_eq!(
         read["value"]["secrets"]["env"][0]["key"], "API_KEY",
         "{read}"
@@ -347,13 +351,13 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
         let mut input = change;
         input["projectId"] = json!(id);
         input["clientRequestId"] = json!(format!("after-secrets-{key}"));
-        let refused = value(host.mcp().project_update(&bot, decode(input)).await);
+        let refused = value(host.mcp().project_update(&owner, decode(input)).await);
         assert_eq!(refused["error"]["reason"], "person_only", "{refused}");
     }
     let renamed = value(
         host.mcp()
             .project_update(
-                &bot,
+                &owner,
                 decode(json!({"projectId": id, "title": "still editable", "clientRequestId": "rename"})),
             )
             .await,

@@ -27,7 +27,7 @@ pub use commands::{
 };
 pub use envelope::{
     CellAbortBlockedCall, CellAbortSummary, ErrorCode, Handoff, HandoffApproval, NextCall,
-    SurfaceError, SurfaceResult,
+    SurfaceError, SurfaceResult, drop_one_time_invite,
 };
 pub use mailbox_args::*;
 pub use mcp_args::*;

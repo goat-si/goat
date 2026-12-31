@@ -1,5 +1,6 @@
 //! Live facts for the owner browser authorization boundary.
 use goat2_contracts::{Actor, CreationSource, InputSource, LogEvent, ThreadId, ThreadKind};
+use goat2_host_core::bot::capabilities::lineage_owned;
 use goat2_host_core::core::{Host, Inner};
 use goat2_host_core::screen::engines::chrome_authorizer::{
     ChromeAction, ChromeAuthContext, ChromeBotState, ChromeExecutionAuthorizer,
@@ -14,24 +15,6 @@ pub(crate) fn install(host: &Host) {
     host.screen_state()
         .engine_router()
         .set_chrome_authorizer(Arc::new(ChromeAuthorizer(Arc::downgrade(&host.inner))));
-}
-
-/// The capability walk crosses no boundary and every thread in the lineage passes the shared
-/// owned-lineage check (no external channel, remote launch, or archived, unresolvable or non-owner bot).
-fn lineage_owned(host: &Host, thread: &ThreadId) -> bool {
-    let (caps, boundary) =
-        goat2_host_core::bot::capabilities::walk_capabilities(host, thread, false, None);
-    if boundary || caps == goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES {
-        return false;
-    }
-    goat2_host_ports::push::doorbell::owned_lineage(
-        thread,
-        |id| host.store().card(id),
-        |card| match &card.bot_id {
-            Some(id) => host.bot(id),
-            None => goat2_host_core::bot::registry::bot_of_thread(host, &card.id),
-        },
-    )
 }
 
 fn facts(

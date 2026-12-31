@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use goat2_contracts::limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS};
+use goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS;
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
     ClientFrame, CommandValue, ThreadCard, ThreadCleanupFolder, ThreadCleanupItem,
@@ -500,18 +500,16 @@ async fn mcp_answer(
     } else {
         "They cannot be restored."
     };
-    let count = match targets.len() {
-        1 => "1 finished thread".to_owned(),
-        n => format!("{n} finished threads"),
-    };
-    ensure_delete_human_approval(
+    // The title is the same for every choice, so a Decline holds for another choice in the same run.
+    let fenced = ensure_delete_human_approval(
         host,
         caller,
         scope,
-        clamp_chars(&format!("Delete {count}?"), NEEDS_YOU_SUMMARY_MAX_CHARS),
+        "Delete finished threads?".to_owned(),
         clamp_chars(
             &format!(
-                "Approve deleting exactly these via thread.delete_finished: {list}. {kept_for} Threads that work again or have unsaved work are kept."
+                "Approve deleting exactly these {} via thread.delete_finished: {list}. {kept_for} Threads that work again or have unsaved work are kept.",
+                targets.len()
             ),
             REQUEST_CONTEXT_MAX_CHARS,
         ),
@@ -520,6 +518,8 @@ async fn mcp_answer(
     )
     .await
     .map_err(Box::new)?;
+    // Deleting checks before each thread that the run is still live, so a person can stop it midway.
+    drop(fenced);
     // The person may have taken a while: look again, with the request's whole time.
     let group = Group::of(host, &caller.thread_id, AGENT).map_err(|e| command(*e))?;
     Ok(group.delete(targets, false, Some(caller)).await)

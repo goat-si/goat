@@ -205,13 +205,19 @@ pub(crate) struct NamedSecret {
 }
 
 impl NamedSecret {
-    /// No rule and one this build does not know both count as "ask every time".
-    pub fn rule(&self) -> VaultAgentAccessPolicy {
-        match &self.access {
-            None | Some(VaultAgentAccessPolicy::Unknown(_)) => VaultAgentAccessPolicy::AskEveryTime,
-            Some(access) => access.clone(),
-        }
+    /// `None` without a rule. One this build does not know counts as "ask every time".
+    pub fn rule(&self) -> Option<VaultAgentAccessPolicy> {
+        self.access.clone().map(|access| match access {
+            VaultAgentAccessPolicy::Unknown(_) => VaultAgentAccessPolicy::AskEveryTime,
+            known => known,
+        })
     }
+}
+
+/// Whether an agent may use a value with this sealed rule when no person was asked: "use without asking", or no rule
+/// (owner 2026-12-31).
+pub fn goes_without_card(rule: Option<&VaultAgentAccessPolicy>) -> bool {
+    matches!(rule, None | Some(VaultAgentAccessPolicy::AutoUse))
 }
 
 /// Owner-only host-managed secrets vault separating metadata from raw values.
@@ -425,12 +431,15 @@ impl ManagedSecretsVault {
         Ok(entries)
     }
 
-    /// What the owner lets an agent do with the value [Self::read_secret_value_by_name] reads, from the sealed item. A
-    /// secret without a rule, one this build does not know, and one that is not there all count as "ask every time".
-    pub fn agent_access(&self, name: &str) -> Result<VaultAgentAccessPolicy, VaultError> {
+    /// What the owner lets an agent do with the value [Self::read_secret_value_by_name] reads, from the sealed record.
+    /// `None` for a secret without a rule. A rule this build does not know and a secret that is not there count as "ask
+    /// every time".
+    pub fn agent_access(&self, name: &str) -> Result<Option<VaultAgentAccessPolicy>, VaultError> {
         Ok(self
             .read_named(name)?
-            .map_or(VaultAgentAccessPolicy::AskEveryTime, |named| named.rule()))
+            .map_or(Some(VaultAgentAccessPolicy::AskEveryTime), |named| {
+                named.rule()
+            }))
     }
 
     /// The backend and key in use. Reads no key.

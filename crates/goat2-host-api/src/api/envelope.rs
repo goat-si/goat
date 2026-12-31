@@ -178,6 +178,21 @@ pub enum SurfaceResult {
     },
 }
 
+/// Takes the one-time invite out of a pairing answer (`pen.*`) before it is stored anywhere. Only the
+/// first answer to the caller carries it.
+pub fn drop_one_time_invite(value: &mut Value) {
+    if let Some(fields) = value.as_object_mut()
+        && fields.get("inviteCreated") == Some(&Value::Bool(true))
+        && fields.remove("invite").is_some()
+    {
+        fields.insert("inviteAlreadyShown".into(), Value::Bool(true));
+        fields.insert(
+            "message".into(),
+            "The invite was in the first answer only and is not kept. Create a new one with a new clientRequestId if it was lost.".into(),
+        );
+    }
+}
+
 impl SurfaceResult {
     pub fn ok(value: impl Serialize) -> Self {
         Self::Ok {

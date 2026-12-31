@@ -424,8 +424,7 @@ async fn dry_run_and_refused_items_delete_nothing_and_ask_nobody() {
 #[tokio::test]
 async fn deletion_waits_for_a_persons_approval_of_this_exact_call() {
     let env = Env::start().await;
-    // Full access does not skip the person.
-    let (tid, token) = env.thread("clean", RuntimeMode::FullAccess).await;
+    let (tid, token) = env.thread("clean", RuntimeMode::Auto).await;
     let usage = value(
         &env.call(&token, "storage.usage", json!({"rescan": true}))
             .await,
@@ -504,10 +503,47 @@ async fn deletion_waits_for_a_persons_approval_of_this_exact_call() {
     env.shutdown().await;
 }
 
+/// The gate of machine.decommission is inside its handler, so the router must not keep the pending
+/// answer under the call's key.
+#[tokio::test]
+async fn an_approved_decommission_runs_on_the_retry_with_the_same_key() {
+    let env = Env::start().await;
+    let (tid, token) = env.thread("retire", RuntimeMode::FullAccess).await;
+    let this = env.host.this_machine().unwrap();
+    let args = json!({
+        "nodeId": this.node_id, "confirm": this.node_id, "dryRun": false,
+        "clientRequestId": "retire-1",
+    });
+    let path = "machine.decommission";
+    let asked = env.call(&token, path, args.clone()).await;
+    assert_eq!(asked["status"], "needs_human", "{asked}");
+    let handoff = asked["handoff"]["handoffId"].as_str().unwrap().to_owned();
+    let again = env.call(&token, path, args.clone()).await;
+    assert_eq!(again["handoff"]["handoffId"], handoff.as_str(), "{again}");
+    let cards = env.approvals(&tid);
+    assert_eq!(cards.len(), 1);
+    assert!(
+        cards[0].summary.contains(&this.name),
+        "{}",
+        cards[0].summary
+    );
+    let text = cards[0].context.as_deref().unwrap_or_default();
+    assert!(
+        text.contains("active runs") && !text.contains("leaveMesh"),
+        "{text}"
+    );
+
+    env.resolve(&tid, &handoff, RequestOutcome::Accept).await;
+    let ran = env.call(&token, path, args).await;
+    assert_eq!(ran["error"]["reason"], "cannot_decommission_self", "{ran}");
+    assert_eq!(env.approvals(&tid).len(), 1);
+    env.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_declined_approval_or_a_file_changed_after_approval_deletes_nothing() {
     let env = Env::start().await;
-    let (tid, token) = env.thread("decline", RuntimeMode::FullAccess).await;
+    let (tid, token) = env.thread("decline", RuntimeMode::Auto).await;
     let usage = value(
         &env.call(&token, "storage.usage", json!({"rescan": true}))
             .await,

@@ -41,9 +41,11 @@ impl PrivateThreads {
 /// Answers GOAT keeps out of its files on purpose: memory text (forgetting a memory does not look here),
 /// what is on the person's screen (a `screen.run` answer goes to files the host removes after a day,
 /// [McpHost::save_long_output]) and the reply to a request sent with a secret
-/// ([goat2_host_ports::mcp::secret_fetch]).
+/// ([goat2_host_ports::mcp::secret_fetch]), and a pairing invite.
 pub(super) fn is_private_path(path: &str) -> bool {
-    path.starts_with("memory.") || matches!(path, "screen.run" | "secret.fetch")
+    path.starts_with("memory.")
+        || matches!(path, "screen.run" | "secret.fetch")
+        || goat2_host_ports::mcp::pen_pairing::may_return_invite(path)
 }
 
 /// A journal step that may have put a private answer into a cell. A stored value can come from any
@@ -277,7 +279,13 @@ mod tests {
 
     #[test]
     fn private_answers_are_known_in_calls_and_in_the_journal() {
-        for path in ["memory.read", "memory.search", "screen.run", "secret.fetch"] {
+        for path in [
+            "memory.read",
+            "memory.search",
+            "screen.run",
+            "secret.fetch",
+            "pen.pair_machine",
+        ] {
             assert!(
                 is_private_path(path) && step_may_hold_private(path),
                 "{path}"

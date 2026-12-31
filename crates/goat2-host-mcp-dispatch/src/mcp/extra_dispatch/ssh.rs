@@ -327,29 +327,44 @@ pub(super) async fn handle_ssh_host_prepare(
 }
 
 /// The authority `ssh.host_prepare`, `ssh.host_add` and `ssh.host_forget` share: they reach other machines with this
-/// machine's SSH keys, so only a top-level owner thread may call them (child and worker threads are refused).
+/// machine's SSH keys.
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type (moved unchanged)
 pub(crate) fn authorize_ssh_host_write(host: &Host, caller: &Caller) -> Result<(), SurfaceResult> {
-    let card = host.store().card(&caller.thread_id);
-    let has_parent = card.as_ref().is_some_and(|c| c.parent.is_some());
-    let is_user_thread = caller.kind == goat2_contracts::ThreadKind::User
-        && card
-            .as_ref()
-            .is_some_and(|c| c.kind == goat2_contracts::ThreadKind::User);
-    let is_child_or_worker = has_parent
-        || caller.kind == goat2_contracts::ThreadKind::Worker
-        || card
-            .as_ref()
-            .is_some_and(|c| c.kind == goat2_contracts::ThreadKind::Worker);
-    if is_user_thread && !is_child_or_worker {
-        Ok(())
-    } else {
-        Err(refusal::denied(
-            "not_allowed",
-            format!(
-                "unauthorized SSH caller 'mcp:{}': only a top-level owner thread may invoke ssh.host_prepare, ssh.host_add, or ssh.host_forget",
-                caller.thread_id
-            ),
-        ))
-    }
+    crate::bot::capabilities::authorize_local_owner(host, caller, "Changing SSH hosts")
+        .map_err(|error| (*error).into())
+}
+
+/// A first-time host key: pinned directly in a full-access run the person stands behind, otherwise
+/// approved on one card. The scope holds the key, so a host that shows another one asks again.
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP and peer handlers' answer type
+pub(crate) async fn authorize_ssh_host_trust(
+    host: &Host,
+    caller: &Caller,
+    args: &SshHostAddArgs,
+    key: &goat2_contracts::SshHostKey,
+) -> Result<(), SurfaceResult> {
+    let address = json!([args.host, args.user, args.port]);
+    let target = match (args.user.as_deref(), args.port) {
+        (Some(user), Some(port)) => format!("{user}@{} port {port}", args.host),
+        (Some(user), None) => format!("{user}@{}", args.host),
+        (None, Some(port)) => format!("{} port {port}", args.host),
+        (None, None) => args.host.clone(),
+    };
+    let policy = ExtraWritePolicy {
+        scope: format!(
+            "threads.remote:ssh.host_trust:{address}:{}",
+            key.fingerprint
+        ),
+        allow_session: false,
+        summary: "Trust this SSH host key?".to_owned(),
+        detail: format!(
+            "The agent wants to add {target:?} to this fleet, and this machine has not seen its key before. The host shows the {} key {}. Approve only if that is the key of the machine you meant.",
+            key.algorithm, key.fingerprint
+        ),
+        handoff_title: format!(
+            "{target} offers an SSH host key nobody approved yet. GOAT asked the person on the needs-you card; call again with the same arguments once they answer."
+        ),
+    };
+    let ask = ExtraWriteAsk::UnlessPersonFullAccess;
+    enforce_extra_write(host, caller, "ssh.host_add", policy, ask).await
 }

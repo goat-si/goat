@@ -159,43 +159,36 @@ pub fn record_value(r: &MachineDecommissionRecord) -> Value {
     serde_json::to_value(r).unwrap_or(Value::Null)
 }
 
-/// A short, stable description of the options (the person approves exactly this).
+/// The plan in words, different for every set of options (the person approves exactly this).
 #[must_use]
 pub fn options_summary(o: &MachineDecommissionOptions) -> String {
-    let mut wipe = Vec::new();
-    if o.wipe.goat_data {
-        wipe.push("goatData");
-    }
-    if o.wipe.worktrees {
-        wipe.push("worktrees");
-    }
-    if o.wipe.provider_auth {
-        wipe.push("providerAuth");
-    }
-    if o.wipe.caches {
-        wipe.push("caches");
-    }
-    format!(
-        "mode={};wait={}s;uninstall={};wipe={};leaveMesh={};forgetAcrossFleet={};powerOff={}",
-        match o.mode {
-            MachineDecommissionMode::WaitForActiveRuns => "wait_for_active_runs",
-            MachineDecommissionMode::FailIfBusy => "fail_if_busy",
-            MachineDecommissionMode::InterruptAndStop => "interrupt_and_stop",
-        },
-        o.wait_timeout_secs,
-        o.uninstall,
-        if wipe.is_empty() {
-            "none".to_owned()
-        } else {
-            wipe.join(",")
-        },
-        o.leave_mesh,
-        o.forget_across_fleet,
-        match o.power_off {
-            MachineDecommissionPowerOff::None => "none",
-            MachineDecommissionPowerOff::ProviderHook => "provider_hook",
+    let work = match o.mode {
+        MachineDecommissionMode::WaitForActiveRuns => {
+            format!("wait up to {} s for active runs", o.wait_timeout_secs)
         }
-    )
+        MachineDecommissionMode::FailIfBusy => {
+            format!("stop if it is busy (limit {} s)", o.wait_timeout_secs)
+        }
+        MachineDecommissionMode::InterruptAndStop => {
+            format!("interrupt active runs (limit {} s)", o.wait_timeout_secs)
+        }
+    };
+    let mut steps = vec![work];
+    let chosen = [
+        (o.uninstall, "uninstall GOAT"),
+        (o.wipe.goat_data, "delete GOAT data"),
+        (o.wipe.worktrees, "delete worktrees"),
+        (o.wipe.provider_auth, "delete provider sign-ins"),
+        (o.wipe.caches, "delete caches"),
+        (o.leave_mesh, "leave the mesh"),
+        (o.forget_across_fleet, "forget it on every machine"),
+        (
+            matches!(o.power_off, MachineDecommissionPowerOff::ProviderHook),
+            "run its power-off hook",
+        ),
+    ];
+    steps.extend((chosen.iter().filter(|(on, _)| *on)).map(|(_, step)| (*step).to_owned()));
+    steps.join(", ")
 }
 
 pub struct Outcome {
