@@ -104,13 +104,8 @@ async fn a_person_navigates_the_tab_they_hold_and_keeps_its_session_and_control(
             "{url}"
         );
     }
-    port.set_browser_policy(ScreenBrowserPolicy {
-        generation: 1,
-        agent_access: true,
-        blocked_browser_hosts: vec!["blocked.example".to_owned()],
-        capture_redaction: None,
-    })
-    .await;
+    port.set_browser_policy(browser_policy(1, &["blocked.example"]))
+        .await;
     assert_eq!(
         refusal(send(&port, navigate("https://blocked.example/".to_owned())).await),
         "blocked_host"

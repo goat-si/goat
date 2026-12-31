@@ -20,13 +20,11 @@ async fn evaluate_redacts_passwords_in_same_origin_frames() {
     })
     .await;
     assert!(ready);
-    let (_, value) = ok_parts(
-        send(
-            &port,
-            json!({"op": "evaluate", "tabRef": tab, "expression": expression}),
-        )
-        .await,
-    );
+    let (_, value) = answered(
+        &port,
+        json!({"op": "evaluate", "tabRef": tab, "expression": expression}),
+    )
+    .await;
     let value = value.unwrap().to_string();
     assert!(!value.contains("Fr4meSecretPw7"), "{value}");
     port.shutdown().await;

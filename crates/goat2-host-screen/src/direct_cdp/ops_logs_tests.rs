@@ -38,13 +38,11 @@ async fn a_secret_cleared_after_it_was_logged_stays_masked() {
     let tab = open(&port, &server.url("/")).await;
     assert!(read_until(&port, &tab, "go").await);
     ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
-    ok_parts(
-        send(
-            &port,
-            json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#b"}}),
-        )
-        .await,
-    );
+    answered(
+        &port,
+        json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#b"}}),
+    )
+    .await;
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
     let mut logs = Value::Null;
     for _ in 0..200 {
@@ -115,16 +113,13 @@ fn the_ring_drops_old_entries_and_reads_page_by_page() {
 #[tokio::test]
 async fn logs_carry_console_exceptions_and_failed_requests_redacted() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(std::sync::Arc::new(|path: &str| {
-        if path == "/missing" {
-            (
-                "text/plain".to_owned(),
-                vec![(":status".to_owned(), "404 Not Found".to_owned())],
-                String::new(),
-            )
-        } else {
-            ("text/html".to_owned(), Vec::new(), LOG_PAGE.to_owned())
-        }
+    let server = Server::start(std::sync::Arc::new(|path: &str| match path {
+        "/missing" => (
+            "text/plain".to_owned(),
+            vec![(":status".to_owned(), "404 Not Found".to_owned())],
+            String::new(),
+        ),
+        _ => html_reply(LOG_PAGE),
     }))
     .await;
     let tab = open(&port, &server.url("/")).await;
@@ -196,13 +191,11 @@ async fn logs_carry_console_exceptions_and_failed_requests_redacted() {
     let seqs: Vec<u64> = all.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
     assert_eq!(logs["next"].as_u64(), seqs.last().copied());
-    let (_, later) = ok_parts(
-        send(
-            &port,
-            json!({"op": "logs", "tabRef": tab, "since": logs["next"]}),
-        )
-        .await,
-    );
+    let (_, later) = answered(
+        &port,
+        json!({"op": "logs", "tabRef": tab, "since": logs["next"]}),
+    )
+    .await;
     let later = later.unwrap();
     assert!(entries(&later).is_empty(), "{later}");
     assert_eq!(later["next"], logs["next"]);
@@ -358,4 +351,18 @@ async fn an_attached_chrome_tab_says_its_console_is_unavailable() {
     let analysis = super::ops_network::run(&fixture.handle, "analyze", &request).await;
     assert_eq!(analysis["value"]["consoleUnavailable"], true, "{analysis}");
     assert_eq!(fixture.transport.sent("Runtime.enable"), asked);
+    // What the browser itself says about the page is there, and nothing about a frame of another site.
+    for told in [
+        json!({"timestamp": 5, "level": "error", "text": "Told."}),
+        json!({"timestamp": 6, "level": "warning", "text": "Told."}),
+        json!({"timestamp": 7}),
+    ] {
+        let told = json!({"entry": told});
+        let record = |t: &mut _| super::ops_logs::record_browser_message(t, &told);
+        fixture.handle.with_tab(record);
+    }
+    let logs = super::ops_logs::run(&fixture.handle, &request).await["value"].clone();
+    let kinds: Vec<_> = entries(&logs).iter().map(|e| e["kind"].clone()).collect();
+    assert_eq!(kinds, ["console.error", "console.warn"], "{logs}");
+    assert_eq!(logs["dropped"], 1);
 }

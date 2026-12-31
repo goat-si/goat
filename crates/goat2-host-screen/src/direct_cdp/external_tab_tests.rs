@@ -9,8 +9,8 @@ use super::port::{DirectCdpConfig, DirectCdpTabPort};
 use super::presence_lease::{LeaseOwnerKind, PRESENCE_LEASE_CONFLICT_CODE};
 use super::tab::{PendingFileChooser, TabHandle, TabLifecycleState};
 use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
+use crate::direct_cdp::test_support::browser_policy;
 use async_trait::async_trait;
-use goat2_contracts::screen_relay::ScreenBrowserPolicy;
 use serde_json::{Map, Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -151,12 +151,7 @@ async fn external_tab() -> (Arc<ScriptedTransport>, Arc<Browser>, DirectCdpTabPo
     let port = DirectCdpTabPort::from_browser(
         browser.clone(),
         DirectCdpConfig::for_host(None, None),
-        ScreenBrowserPolicy {
-            generation: 1,
-            agent_access: true,
-            blocked_browser_hosts: Vec::new(),
-            capture_redaction: None,
-        },
+        browser_policy(1, &[]),
     )
     .await;
     (transport, browser, port)

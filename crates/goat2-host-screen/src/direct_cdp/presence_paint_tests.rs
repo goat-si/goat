@@ -1,6 +1,7 @@
 //! End-to-end deterministic unit tests for `BrowserPresenceLeaseRegistry` and the Unpainted-Tab
 //! Guard wired into `DirectCdpTabPort`, `ops`, `ops_screenshot`, `ops_live`, and `events_transport`.
 
+use crate::direct_cdp::test_support::browser_policy;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,7 +9,6 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use goat2_contracts::{
     LiveViewInputEvent, LiveViewKeyAction, LiveViewMouseAction, LiveViewMouseButton,
-    screen_relay::ScreenBrowserPolicy,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -164,12 +164,7 @@ async fn make_port_with_tab(
     let port = DirectCdpTabPort::from_browser(
         browser.clone(),
         DirectCdpConfig::for_host(None, None),
-        ScreenBrowserPolicy {
-            generation: 1,
-            agent_access: true,
-            blocked_browser_hosts: Vec::new(),
-            capture_redaction: None,
-        },
+        browser_policy(1, &[]),
     )
     .await;
     (port, browser, tab_ref)
