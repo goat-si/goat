@@ -95,9 +95,19 @@ struct SecretTextButton: View {
     }
 }
 
+extension DynamicTypeSize {
+    /// Text of this size is drawn in an accessibility size. Once the app has a text size of its own, its root hides the size of the
+    /// system from the views, but `goatScaledFont` still follows the system.
+    var drawsAccessibilityText: Bool {
+        let reading = GoatReadingPreferences.shared
+        return (reading.inAppBaseSize == nil ? self : reading.systemTextSize).isAccessibilitySize
+    }
+}
+
 /// Ink pill for the one main action, tonal pill for the rest.
 struct SecretPillButton: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     var isPrimary = false
     var isDisabled = false
@@ -112,7 +122,7 @@ struct SecretPillButton: View {
             Text(title)
                 .goatScaledFont(size: 15, weight: isPrimary ? .semibold : .medium)
                 .foregroundStyle(colors.foreground.color)
-                .lineLimit(1)
+                .lineLimit(typeSize.drawsAccessibilityText ? 2 : 1)
                 .minimumScaleFactor(0.8)
                 .padding(.horizontal, 16)
                 .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: GoatTokens.Layout.minTouchTarget)
