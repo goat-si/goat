@@ -1,30 +1,6 @@
-use crate::direct_cdp::port::DirectCdpTabPort;
 use crate::direct_cdp::test_support::*;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::Arc;
-
-/// The value of an evaluate that ran.
-async fn value_of(port: &DirectCdpTabPort, tab: &Value, expression: &str) -> Value {
-    let read = json!({"op": "evaluate", "tabRef": tab, "expression": expression});
-    ok_parts(send(port, read).await).1.unwrap()
-}
-
-/// A result nested past the depth cap comes back cut, and says so with how many values were replaced; a whole
-/// result carries no truncation fields.
-#[tokio::test]
-async fn evaluate_reports_values_cut_at_the_depth_cap() {
-    let Some(port) = port_or_skip() else { return };
-    let server = Server::start(html("<html><body>deep</body></html>")).await;
-    let tab = json!(open(&port, &server.url("/")).await);
-    let deep =
-        "(() => { let v = 'leaf'; for (let i = 0; i < 30; i++) v = { next: v }; return v; })()";
-    let value = value_of(&port, &tab, deep).await;
-    assert_eq!(value["truncated"], json!(true), "{value}");
-    assert_eq!(value["omittedValues"], json!(1), "{value}");
-    let whole = value_of(&port, &tab, "({ a: [1, 2], b: 'x' })").await;
-    assert_eq!(whole, json!({"result": {"a": [1, 2], "b": "x"}}), "{whole}");
-    port.shutdown().await;
-}
 
 #[tokio::test]
 async fn evaluate_runs_in_the_page_and_redacts_secrets() {
@@ -38,8 +14,19 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     }))
     .await;
     let tab = open(&port, &server.url("/")).await;
-    let tab = json!(tab);
-    let result = async |expression: &str| value_of(&port, &tab, expression).await["result"].take();
+    let value_of = async |expression: &str| {
+        let read = json!({"op": "evaluate", "tabRef": tab, "expression": expression});
+        ok_parts(send(&port, read).await).1.unwrap()
+    };
+    let result = async |expression: &str| value_of(expression).await["result"].take();
+    // A result nested past the depth cap comes back cut, and says how many values were replaced. A whole one says nothing.
+    let deep =
+        "(() => { let v = 'leaf'; for (let i = 0; i < 30; i++) v = { next: v }; return v; })()";
+    let value = value_of(deep).await;
+    assert_eq!(value["truncated"], json!(true), "{value}");
+    assert_eq!(value["omittedValues"], json!(1), "{value}");
+    let whole = value_of("({ a: [1, 2], b: 'x' })").await;
+    assert_eq!(whole, json!({"result": {"a": [1, 2], "b": "x"}}), "{whole}");
     assert_eq!(result("window.answer + 1").await, 43);
     // The page copied an httpOnly cookie value into a global: the result never shows it.
     let leaked = result("window.leak").await.to_string();
