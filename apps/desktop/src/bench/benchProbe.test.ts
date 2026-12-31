@@ -54,6 +54,6 @@ describe("preload: bench probe gate", () => {
     assert.equal(hostStatus(), "ready", "the probe reads the preload's own host endpoint");
     const untrusted = loadPreload({ trusted: false, bench: true });
     assert.deepEqual(untrusted.installs, []);
-    assert.deepEqual(untrusted.required, ["electron"]);
+    assert.deepEqual(untrusted.required, ["electron", "./preview/channels.ts"]);
   });
 });

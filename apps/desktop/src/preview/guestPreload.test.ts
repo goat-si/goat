@@ -90,7 +90,8 @@ const makeLoginPage = () => {
     compareDocumentPosition() { return 4; }
     getRootNode() { return {}; }
   }
-  class HTMLFormElement { querySelectorAll(selector: string) { return selector === "input" ? fields : []; } }
+  class HTMLFormElement { querySelectorAll(selector: string) { return selector === "input" ? fields : selector === "*" ? boxes : []; } }
+  const boxes: object[] = [];
   const fields = [new HTMLInputElement("text", "account", "ann"), new HTMLInputElement("password", "password", "hunter2!")];
   const form = new HTMLFormElement();
   const events = new EventEmitter();
@@ -99,10 +100,10 @@ const makeLoginPage = () => {
   class Observer { observe() {} disconnect() {} }
   const globals = {
     HTMLInputElement, HTMLFormElement, MutationObserver: Observer, PerformanceObserver: Observer, Element: class {}, ShadowRoot: class {}, Node: { DOCUMENT_POSITION_FOLLOWING: 4, TEXT_NODE: 3 }, TextEncoder, setTimeout, clearTimeout,
-    document: Object.assign(form, { body: { childNodes: [{ nodeType: 3, textContent: "Sign in" }], querySelectorAll: () => [], matches: () => false, checkVisibility: () => true, getClientRects: () => [{}] } }), window: { navigation: new EventTarget() }, navigator: { userActivation }, location: { origin: "https://example.com" }, performance: { now: () => nowMs },
+    document: Object.assign(form, { body: { localName: "body", childNodes: [{ nodeType: 3, textContent: "Sign in" }], querySelectorAll: () => [], matches: () => false, checkVisibility: () => true, getClientRects: () => [{}] } }), window: { navigation: new EventTarget() }, navigator: { userActivation }, location: { origin: "https://example.com" }, performance: { now: () => nowMs },
     getComputedStyle: () => ({ getPropertyValue: () => "none" }), addEventListener: events.on.bind(events),
   };
-  return { globals, fields, events, userActivation, handedOver: [] as unknown[], submit: () => { nowMs += 1_000; events.emit("submit", { isTrusted: true, target: form }); } };
+  return { globals, fields, boxes, events, userActivation, handedOver: [] as unknown[], submit: () => { nowMs += 1_000; events.emit("submit", { isTrusted: true, target: form, submitter: null }); } };
 };
 
 const loadGuestPreload = (options?: Parameters<typeof loadPreload>[1]) => loadPreload("guestPreload.cts", options);
@@ -383,6 +384,9 @@ describe("guestPreload", () => {
     const hints = (type: string, name: string) => ({ type, autocomplete: "", name, id: "", label: "", inputMode: "", maxLength: -1 });
     const [usernameField, passwordField] = [{ ...hints("text", "account"), id: "x".repeat(256) }, hints("password", "password")];
     assert.deepEqual(sent.splice(0), [{ channel: "preview:login-state", payload: { request: 7, error: false, loading: false, fields: [usernameField, passwordField] } }]);
+    page.boxes.push({ shadowRoot: Object.assign(new page.globals.ShadowRoot(), { querySelectorAll: (selector: string) => (selector === "input" ? [page.fields[1]] : []) }) }, { shadowRoot: [] });
+    dispatchIpc("preview:login-control", { type: "probe", request: 8 });
+    assert.equal((sent.splice(0)[0]!.payload as { fields: unknown[] }).fields.length, 3, "a form in a shadow root nobody typed in");
     page.submit();
     assert.deepEqual([page.events.eventNames(), sent], [[], []], "nothing listens before main arms the page");
     dispatchIpc("preview:login-control", { type: "arm", token: "t" });

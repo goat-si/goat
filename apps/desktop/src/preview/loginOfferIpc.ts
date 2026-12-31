@@ -1,10 +1,12 @@
 // Connects the login offers to the app: guests as they register, agent activity, and the main window that shows the bar.
 import { BrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOfferBroker.ts";
 import type { PreviewManager } from "./Manager.ts";
-import type { DesktopPreviewLoginOfferResponse } from "./previewContracts.ts";
+import type { DesktopPreviewLoginOffer, DesktopPreviewLoginOfferResponse, DesktopPreviewTabLoginOffer } from "./previewContracts.ts";
+import { createSensitiveClipboard, type SensitiveClipboardPorts } from "./sensitiveClipboard.ts";
 
 /** Kept out of IPC_CHANNELS, which loads at startup. */
 export const LOGIN_OFFER_CHANNELS = Object.freeze({
+  LOGIN_OFFER_COPY_PASSWORD: "goat2:login-offer-copy-password",
   LOGIN_OFFER_EVENT: "goat2:login-offer-event",
   LOGIN_OFFER_LIST: "goat2:login-offer-list",
   LOGIN_OFFER_RESPOND: "goat2:login-offer-respond",
@@ -25,8 +27,10 @@ const parseResponse = (payload: unknown): { readonly offerId: string; readonly r
 
 export function installBrowserLoginOffers(input: {
   readonly ipcMain: Pick<Electron.IpcMain, "handle">;
-  readonly app: { once(event: "will-quit", listener: () => void): unknown };
+  readonly app: { on(event: "before-quit" | "will-quit", listener: () => void): unknown };
   readonly platform: string;
+  readonly clipboard: SensitiveClipboardPorts["clipboard"];
+  readonly createClipboardItem: SensitiveClipboardPorts["createItem"];
   readonly touchId: Pick<Electron.SystemPreferences, "canPromptTouchID" | "promptTouchID">;
   readonly manager: Pick<PreviewManager, "mainWindowContents" | "subscribeStateChanges" | "isAgentControlledWebContents">;
   readonly trustedInvoke: (event: Electron.IpcMainInvokeEvent) => boolean;
@@ -37,24 +41,33 @@ export function installBrowserLoginOffers(input: {
 }): { readonly attachGuest: (webContentsId: number) => void } {
   const { ipcMain, manager } = input;
   const agentGuests = new Map<string, number>();
+  const tabs = new Map<string, number>();
+  const withTab = (offer: DesktopPreviewLoginOffer): DesktopPreviewTabLoginOffer =>
+    ({ ...offer, tabId: [...tabs].find(([, webContentsId]) => webContentsId === offer.webContentsId)?.[0] ?? null });
+  const timers = {
+    setTimeout: (callback: () => void, delayMs: number): unknown => setTimeout(callback, delayMs).unref(),
+    clearTimeout: (handle: unknown): void => clearTimeout(handle as ReturnType<typeof setTimeout> | undefined),
+  };
   const broker = new BrowserLoginOfferBroker({
     writer: input.writer,
     isAgentControlled: manager.isAgentControlledWebContents,
     isAgentActive: (webContentsId) => [...agentGuests.values()].includes(webContentsId),
     emit: (event) => {
       const contents = manager.mainWindowContents();
-      if (contents && !contents.isDestroyed() && input.isAppUrl(contents.getURL())) contents.send(LOGIN_OFFER_CHANNELS.LOGIN_OFFER_EVENT, event);
+      if (contents && !contents.isDestroyed() && input.isAppUrl(contents.getURL())) contents.send(LOGIN_OFFER_CHANNELS.LOGIN_OFFER_EVENT, event.type === "offer" ? { ...event, offer: withTab(event.offer) } : event);
     },
     log: input.log,
-    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs).unref(),
-    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout> | undefined),
+    ...timers,
   });
+  const clipboard = createSensitiveClipboard({ platform: input.platform, clipboard: input.clipboard, createItem: input.createClipboardItem, ...timers });
   /** Touch ID where the Mac has it. Without it the Vault's own prompt is the only gate. */
   const confirmPerson = async (reason: string): Promise<boolean> => {
     if (input.platform !== "darwin" || !input.touchId.canPromptTouchID()) return true;
     return input.touchId.promptTouchID(reason).then(() => true, () => false);
   };
   manager.subscribeStateChanges((tabId, { webContentsId, controller, agentActive }) => {
+    if (webContentsId === null) tabs.delete(tabId);
+    else tabs.set(tabId, webContentsId);
     if (webContentsId === null || (controller !== "agent" && agentActive !== true)) return void agentGuests.delete(tabId);
     agentGuests.set(tabId, webContentsId);
     broker.noteAgent(webContentsId);
@@ -62,7 +75,7 @@ export function installBrowserLoginOffers(input: {
   // Thread windows are trusted app windows too, but only the main window shows the browser and its offers.
   const fromMainWindow = (event: Electron.IpcMainInvokeEvent): boolean =>
     input.trustedInvoke(event) && event.sender === manager.mainWindowContents();
-  ipcMain.handle(LOGIN_OFFER_CHANNELS.LOGIN_OFFER_LIST, (event) => (fromMainWindow(event) ? broker.list() : []));
+  ipcMain.handle(LOGIN_OFFER_CHANNELS.LOGIN_OFFER_LIST, (event) => (fromMainWindow(event) ? broker.list().map(withTab) : []));
   ipcMain.handle(LOGIN_OFFER_CHANNELS.LOGIN_OFFER_RESPOND, (event, payload: unknown) => {
     const request = fromMainWindow(event) ? parseResponse(payload) : null;
     if (request === null) throw new Error("Login offer request refused.");
@@ -72,7 +85,11 @@ export function installBrowserLoginOffers(input: {
     if (!fromMainWindow(event) || typeof reason !== "string" || reason.trim() === "") throw new Error("Vault unlock refused.");
     return broker.unlock(() => confirmPerson(reason.slice(0, MAX_REASON_CHARS)));
   });
-  input.app.once("will-quit", () => broker.dispose());
+  ipcMain.handle(LOGIN_OFFER_CHANNELS.LOGIN_OFFER_COPY_PASSWORD, (event, offerId: unknown) =>
+    fromMainWindow(event) && typeof offerId === "string" ? broker.lendPassword(offerId, clipboard.copy) : false);
+  // The quit waits for the host to stop, which leaves the compare time to finish. A quit can be cancelled, so only will-quit ends the offers.
+  input.app.on("before-quit", () => void clipboard.clear());
+  input.app.on("will-quit", () => broker.dispose());
   return {
     attachGuest: (webContentsId) => {
       const contents = input.contentsOf(webContentsId);
