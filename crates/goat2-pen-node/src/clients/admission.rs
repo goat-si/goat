@@ -34,7 +34,7 @@ use super::Clients;
 use super::grant::{self, MAX_IDLE_MS, MAX_TTL_MS, MIN_IDLE_MS, MIN_TTL_MS, TEMP_WEB_SCOPE};
 use super::live::{ClientLive, Kind};
 use super::ports::Holder;
-use super::slots::{Slot, path_of};
+use super::slots::{Budget, Slot, path_of};
 use crate::services::DeliveryError;
 use crate::services::deliver::cause;
 use crate::sessions::Decision;
@@ -169,7 +169,7 @@ impl Clients {
         let (relay, _) = path_of(conn);
         let (slot, roam) = self
             .slots
-            .reserve_or_roam(&relay, key)
+            .reserve_or_roam(Budget::Phones, &relay, key)
             .ok_or(Refusal::BUSY)?;
         let mut t = self.track(reg, key, conn, kind, slot, roam);
         // The credential was checked under `epoch`: a reset since then refuses it.
@@ -184,6 +184,7 @@ impl Clients {
     /// The slot and handshake of a key registration `reg` lists; tracked first, then its listing is checked again.
     fn listed_ticket(
         self: &Arc<Self>,
+        budget: Budget,
         reg: String,
         key: &str,
         conn: &BoxConn,
@@ -191,7 +192,7 @@ impl Clients {
         let (relay, _) = path_of(conn);
         let (slot, roam) = self
             .slots
-            .reserve_or_roam(&relay, key)
+            .reserve_or_roam(budget, &relay, key)
             .ok_or(Refusal::BUSY)?;
         let t = self.track(reg, key, conn, Kind::Listed, slot, roam);
         if self.regs.listed(&t.reg, key).is_none() {
@@ -224,7 +225,7 @@ impl Clients {
             // A browser is admitted by its listing alone: any account or web credential beside it, and any key the
             // list does not name, gets the plain refusal.
             Holder::Browser { id, listed } if listed && credential.is_none() => {
-                return self.listed_ticket(id, &key, conn);
+                return self.listed_ticket(Budget::Browsers, id, &key, conn);
             }
             Holder::None if name == CLIENTS_SERVICE => {
                 return Err(Refusal::Explain(REFUSED_UNREGISTERED));
@@ -235,7 +236,7 @@ impl Clients {
             if matches!(credential, Some(ClientCredential::TempWebGrant(_))) {
                 return Err(Refusal::PLAIN);
             }
-            return self.listed_ticket(reg.id, &key, conn);
+            return self.listed_ticket(Budget::Phones, reg.id, &key, conn);
         }
         match credential {
             Some(ClientCredential::TempWebGrant(g)) => {

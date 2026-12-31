@@ -136,6 +136,20 @@ waits for the owner.
 - Design audit of `3b5da73317a`: two gaps against MOB-CRAFT-03, both fixed. On Android a button or row outside the field now acts and closes
   the keyboard (`ChatTouchKeyboardTest`, failed first), and chats, composers, the terminal and the remote browser keep their own rule through
   `ownsKeyboard()`, as on iOS. On iOS a tap beside a field on its row counts as outside, and the X is protected by itself.
+- PR 4, sheets that lost typed text (S1 to S6, K8) and the webhook secret (S11):
+  - iOS: the forms use `goatKeepsUnsavedText`. Cancel and Close ask when something changed, and a swipe does not close them. An untouched
+    form closes at once. Android: the bot reply and Terminal Compose use `rememberGoatFormSheet`.
+  - The webhook secret closes only with Done on both platforms.
+  - `FormsAskBeforeClosingTest` failed first for Terminal Compose and the secret. K7 (Back) and N2 (app links) follow in their own PR.
+  - Editing a sent message whose own words start with a `>` block, in a message with a quote, counted as changed when it opened. The test in
+    `Build22ThreadDetailWiringTests` failed first. It needs the Rust core, so it is in `rust-list-tests.txt`.
+  - Review of `982a362fa2b`: two P1 said that a tap outside an Android sheet skips the question and closes the secret. It does not: Material
+    1.3.1 asks `confirmValueChange` before it hides a sheet, and `FormsAskBeforeClosingTest` now taps outside both. One P2 was right: the iOS issue
+    editor compared with the issue as the page behind last loaded it, so a refresh could ask for nothing or save an old title over a newer
+    one. It now compares with the issue it opened with, as Android does. NOT RUN: a test of that refresh.
+  - Gradle's file watching missed an edit and gave back old results. The 547 and 4,585 Android tests below ran with `--no-watch-fs` and `--rerun`.
+  - Tests on the branch with Batch #15: Android 547 Compose, 4,585 unit (22 skipped) and 712 Rust list tests, iOS 3,913 XCTest (13 skipped),
+    440 Swift Testing and 755 Rust list tests, no failures. NOT RUN: `Build26NewTaskListInboxTests`, which hangs on this Mac on the base too.
 
 ## Open
 - Notification replies, the Inbox and voice calls still take the provider from the thread list first (`ThreadAIProvider.find`), so they can
@@ -156,9 +170,26 @@ waits for the owner.
 - PR 2, review P1 (Android): a page that slides out is still composed and could take the next message of the dock. A screen now only takes
   the message that waited when it opened. The same words sent twice count as two messages, which the first version of the fix missed. The
   test failed before each of the two fixes.
+- PR 2, design audit P1 (Android, and iOS found with it): another bot's chat, opened above the one the dock opened while that one still
+  waited, took the message. On Android the message now carries the key of the page the dock opened. On iOS the dock opens the bot without
+  naming it, and a page that names a bot or a computer leaves the message alone. The first version of the iOS check missed the computer.
+- PR 2, design audit P1 (Android and iOS): a recipient picked before, without any words, counted as an empty box, so the message went to that
+  bot. It now stays in the box beside the recipient, and the person sends it.
 - PR 2, review P2 (Android), open: a chat that is already on screen beside the dock, as on a tablet, does not take a new message by itself.
   The words stay in the dock. A chat whose draft key changes during an edit ends the handover too, and the words stay there as well.
 - PR 2, review P2: a new thread whose stored draft is missing leaves the words in the dock and does not ask again while it is open.
 - For PR 3: the bot chat shows two controls that close Find, one in the header and one in the find bar.
 - Design audit P2, for a later PR: in Android Add project, switching GitHub publishing on while an ordinary add runs can start a second one
   (`NewTaskDestinations.kt`). Lock the switch meanwhile and share one guard between both ways to submit.
+
+## PR 5, one double tap acts once (F1, F2, F3, N1, N5)
+- Media Studio ignores the same request within a second while the first runs. Another prompt, or the same one later, still runs. Fork ignores a
+  repeat for the same reply, New chat a second request while the first is open, and Add project turns its button off until the computer refuses.
+- Opening the page that is already on top does nothing. Android `navigate` did this before, `push` and iOS did not. A new terminal opened from a new
+  terminal has the same route, but no screen offers that: the sheet for it opens from the Threads list and the iPad shortcut skips it already.
+- Review of `72ae06ab0eb`: approved, with three P2. The New chat guard is now for each computer and bot, and a clock set back no longer blocks a
+  picture. Kept: another number of pictures for the same request within the same second is ignored.
+- Every case has a test that failed first. The rule is `MOB-CRAFT-10`.
+- From the design audit of PR 4: in a window 280dp high, Done in the Android webhook secret sheet was 9dp high, and it is the only way out. The sheet
+  scrolls now. iOS also has Done in its header.
+- Open: a second tap on Close can close the page below (N6), and two quick taps on New session on Android (F5). Both need a device.

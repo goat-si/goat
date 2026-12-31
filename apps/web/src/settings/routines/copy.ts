@@ -23,7 +23,6 @@ export interface AppEventRoutinesCopy {
   readonly emojiLabel: string;
   readonly repositoriesLabel: string;
   readonly branchesLabel: string;
-  readonly listHint: string;
   readonly recipientLabel: string;
   readonly subjectContainsLabel: string;
   readonly selfAddressLabel: string;
@@ -37,7 +36,7 @@ export interface AppEventRoutinesCopy {
   readonly catalogDisconnected: string;
   readonly catalogUnavailable: string;
   readonly catalogError: string;
-  readonly errors: Readonly<Record<"connectionRequired" | "sendersRequired" | "eventTypeRequired" | "coalesceInvalid", string>>;
+  readonly errors: Readonly<Record<"connectionRequired" | "sendersRequired" | "eventTypeRequired" | "coalesceInvalid" | "chooseFilters", string>>;
   readonly attemptsButton: string;
   readonly attemptsTitle: (title: string) => string;
   readonly attemptsSubtitle: string;
@@ -420,7 +419,6 @@ export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {
       emojiLabel: t("settings.routines.appEvent.emojiLabel", undefined, locale),
       repositoriesLabel: t("settings.routines.appEvent.repositoriesLabel", undefined, locale),
       branchesLabel: t("settings.routines.appEvent.branchesLabel", undefined, locale),
-      listHint: t("settings.routines.appEvent.listHint", undefined, locale),
       recipientLabel: t("settings.routines.appEvent.recipientLabel", undefined, locale),
       subjectContainsLabel: t("settings.routines.appEvent.subjectContainsLabel", undefined, locale),
       selfAddressLabel: t("settings.routines.appEvent.selfAddressLabel", undefined, locale),
@@ -436,6 +434,7 @@ export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {
       catalogError: t("settings.routines.appEvent.catalogError", undefined, locale),
       errors: {
         connectionRequired: t("settings.routines.appEvent.errors.connectionRequired", undefined, locale),
+        chooseFilters: t("settings.routines.appEvent.errors.chooseFilters", undefined, locale),
         sendersRequired: t("settings.routines.appEvent.errors.sendersRequired", undefined, locale),
         eventTypeRequired: t("settings.routines.appEvent.errors.eventTypeRequired", undefined, locale),
         coalesceInvalid: t("settings.routines.appEvent.errors.coalesceInvalid", undefined, locale),

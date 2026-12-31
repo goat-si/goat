@@ -174,6 +174,9 @@ class Beta24FeedPlansTest : Beta22ThreadSteerSyncHarness() {
         controller.fork("r1") {}
         runCurrent()
         assertEquals(fork, JSONObject(bridge.sentRpcs.last { it.method == "fork_thread" }.paramsJson).getString("threadId"))
+        controller.fork("r1") {}
+        runCurrent()
+        assertEquals("a double tap forks once", 2, bridge.sentRpcs.count { it.method == "fork_thread" })
     }
 
     // ---- Fixtures: the host's log lines ----

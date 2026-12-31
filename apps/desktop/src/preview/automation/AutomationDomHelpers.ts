@@ -1,5 +1,8 @@
 // Use Manager.sessionFor so DevTools ownership and live-guest checks apply to DOM helpers too.
 import { createHmac, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { isolatedWorld, readTopFrameId } from "./AutomationPortShared.ts";
+import type { ActionProbeOptions } from "./AutomationWitnessActions.ts";
 import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
 import { createCredentialFillHelpers } from "./AutomationCredentialFill.ts";
 import { tabFetchExpression } from "./AutomationTabFetchScript.ts";
@@ -122,20 +125,16 @@ function classifyFetchError(message: string, crossOrigin: boolean): "cors" | "cs
   return "network";
 }
 
-async function resolveNodeOrActiveObject(
-  found: LiveSession,
-  backendNodeId: number | undefined,
-  fallbackExpr: string,
-): Promise<string | null> {
-  if (backendNodeId !== undefined) {
-    const resolved = (await found.send("DOM.resolveNode", { backendNodeId })) as { object?: { objectId?: string } };
-    return resolved.object?.objectId ?? null;
-  }
-  const evaluated = (await found.send("Runtime.evaluate", {
-    expression: fallbackExpr,
-    returnByValue: false,
-  })) as { result?: { objectId?: string } };
-  return evaluated.result?.objectId ?? null;
+const ACTIVE_INPUT_KIND = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/active_input_kind.js", import.meta.url), "utf8");
+
+async function probeWorld(found: LiveSession, frameId?: string): Promise<number | undefined> {
+  const frame = frameId ?? await readTopFrameId(found.send);
+  return frame ? (await isolatedWorld(found.send, frame, "goat2-element-probe")) ?? undefined : undefined;
+}
+
+async function resolveNodeObject(found: LiveSession, backendNodeId: number, executionContextId?: number): Promise<string | null> {
+  const resolved = (await found.send("DOM.resolveNode", { backendNodeId, executionContextId })) as { object?: { objectId?: string } };
+  return resolved.object?.objectId ?? null;
 }
 
 export interface DomFetchOk {
@@ -483,7 +482,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
       try {
-        objectId = await resolveNodeOrActiveObject(found, backendNodeId, "null");
+        objectId = await resolveNodeObject(found, backendNodeId);
         if (!objectId) return { matches: false };
         const fn = `function(expected) {${SENSITIVE_FIELD_PAGE_SOURCE}
           const el = this;
@@ -511,14 +510,16 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       tabId: string,
       backendNodeId: number,
       frameId?: string,
+      focus?: ActionProbeOptions["focus"],
     ): Promise<DomElementProbe | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
       try {
-        objectId = await resolveNodeOrActiveObject(found, backendNodeId, "null");
+        const world = await probeWorld(found, frameId);
+        objectId = await resolveNodeObject(found, backendNodeId, world);
         if (!objectId) return { exists: false };
-        const fn = `function() {${SENSITIVE_FIELD_PAGE_SOURCE}
+        const fn = `function(focus) {${SENSITIVE_FIELD_PAGE_SOURCE}
           const el = this;
           if (!el || el.nodeType !== 1 || !el.isConnected) return { exists: false };
           const hashStr = (s) => {
@@ -540,7 +541,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           if (el.getAttribute("aria-selected") === "true" || el.selected === true) states.push("selected");
           if (el.getAttribute("aria-expanded") === "true") states.push("expanded");
           if (el.getAttribute("aria-pressed") === "true") states.push("pressed");
-          const at = (el.getRootNode?.() ?? el.ownerDocument)?.activeElement; if (at && (at === el || (el.isContentEditable && (el.contains(at) || (at.isContentEditable && at.contains(el)))))) states.push("focused");
+          const kind = ${Boolean(world)} && ${ACTIVE_INPUT_KIND}(focus, el);
+          if (focus?.pin) return { exists: kind === "pinned" };
+          if (kind) states.push("focused");
           const out = { exists: true, states };
           if (type === "checkbox" || type === "radio" || el.getAttribute("aria-checked") !== null) {
             out.checked = el.checked === true || el.getAttribute("aria-checked") === "true";
@@ -564,12 +567,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           }
           return out;
         }`;
-        const response = (await found.send("Runtime.callFunctionOn", {
-          objectId,
-          functionDeclaration: fn,
-          arguments: [],
-          returnByValue: true,
-        })) as { result?: { value?: DomElementProbe } };
+        const response = await found.send("Runtime.callFunctionOn", { objectId, functionDeclaration: fn, arguments: [{ value: focus }], returnByValue: true }) as { result?: { value?: DomElementProbe } };
         const val = response.result?.value;
         if (!val || typeof val !== "object" || typeof val.exists !== "boolean") return { exists: false };
         const { selectedHash, textHash, valueHash, ...rest } = val;

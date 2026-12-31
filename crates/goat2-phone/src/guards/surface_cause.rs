@@ -67,8 +67,35 @@ const CAUSES: &[SurfaceCause] = &[
     },
 ];
 
+const WINDOW_GAPS: &[SurfaceCause] = &[
+    SurfaceCause {
+        token: "window_position_unproven",
+        reason: "the simulator could not verify the app window position",
+    },
+    SurfaceCause {
+        token: "window_size_unknown",
+        reason: "the simulator could not determine the app window size",
+    },
+    SurfaceCause {
+        token: "other_apps_unproven",
+        reason: "the simulator could not check all other visible apps",
+    },
+];
+
+pub(crate) fn window_gap(detail: &Value) -> Option<SurfaceCause> {
+    let gaps = detail.get("surfaceGaps")?.as_array()?;
+    WINDOW_GAPS
+        .iter()
+        .copied()
+        .find(|cause| gaps.iter().any(|gap| gap == cause.token))
+}
+
 pub fn surface_cause(token: &str) -> Option<SurfaceCause> {
-    CAUSES.iter().copied().find(|cause| cause.token == token)
+    CAUSES
+        .iter()
+        .chain(WINDOW_GAPS)
+        .copied()
+        .find(|cause| cause.token == token)
 }
 
 pub fn surface_field(name: &str) -> Option<&'static str> {
@@ -154,5 +181,5 @@ fn cause_token(detail: &Value) -> &'static str {
     if !obj.get("locked").is_some_and(Value::is_boolean) {
         return "lock_state_unknown";
     }
-    "attestation_missing"
+    window_gap(detail).map_or("attestation_missing", |gap| gap.token)
 }

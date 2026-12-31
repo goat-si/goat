@@ -162,7 +162,7 @@ async fn a_login_typed_in_two_steps_needs_one_ref_and_never_a_third_fill() {
     assert_eq!(fills[1]["kind"], "secret");
     assert_eq!(
         fills[1]["target"],
-        json!({"kind": "selector", "selector": "input[type=\"password\"]"})
+        json!({"kind": "selector", "selector": "input[type=\"password\"] >> nth=0"})
     );
 }
 

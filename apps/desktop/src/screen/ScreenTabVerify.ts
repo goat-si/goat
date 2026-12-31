@@ -267,6 +267,7 @@ export function parseCondition(raw: unknown): ScreenTabCondition | null {
 
 import { findByRoleSelector, parseRoleSelector } from "./ScreenTabRoleMatch.ts";
 import { NETWORK_RECORD_INCOMPLETE, networkIdleOf } from "./ScreenTabNetworkIdle.ts";
+import { resolveSelector } from "./ScreenTabSelector.ts";
 import { toLayoutCssPoint } from "./ScreenTabShotScale.ts";
 export { findByRoleSelector, parseRoleSelector };
 
@@ -282,17 +283,9 @@ export async function resolveTargetNode(
     };
   }
   if (target.kind === "selector") {
-    const roleQuery = parseRoleSelector(target.selector);
-    if (roleQuery) {
-      const obs = await port.observe(tabRef);
-      if (isRefusal(obs)) return refused(obs.reason);
-      const match = findByRoleSelector(obs, roleQuery);
-      return match ? { backendNodeId: match.backendNodeId, frameId: match.frameId } : refused("field_mismatch");
-    }
-    const found = await port.querySelector(tabRef, target.selector);
-    if (isRefusal(found)) return refused(found.reason);
-    if (found.backendNodeId === null) return refused("field_mismatch");
-    return { backendNodeId: found.backendNodeId };
+    const found = await resolveSelector(port, tabRef, target.selector);
+    if (typeof found === "string") return refused(found);
+    return found.backendNodeId === null ? refused("field_mismatch") : { ...found, backendNodeId: found.backendNodeId };
   }
   return refused("params_not_allowed");
 }

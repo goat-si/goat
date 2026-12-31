@@ -551,36 +551,22 @@ pub(crate) fn redact_snapshot_with(
     render_closing_exposed(snapshot, merged, &all_rules, &mut opts)
 }
 
-/// Inspects `snapshot` against `base` rules (filtered by `high_confidence_only`) and returns the
-/// earliest matching rule ID and byte span without mutating the input or returning secret bytes.
-pub(crate) fn find_first_rule_match(
+/// Hands every match of the `base` rules that `wanted` accepts to `consider`, as start, end, rule order and rule ID.
+/// Matches can overlap and come rule by rule. Neither the input nor secret bytes are returned.
+pub(crate) fn for_each_rule_match(
     snapshot: &[u8],
     base: &'static [CompiledRule],
     replacement: &[u8],
-    high_confidence_only: bool,
-) -> Option<(&'static str, usize, usize)> {
+    wanted: impl Fn(&TextRule) -> bool,
+    mut consider: impl FnMut(usize, usize, u32, &'static str),
+) {
     if snapshot.is_empty() {
-        return None;
+        return;
     }
     let mut opts = ScanOptions {
         replacement,
         preserve_auth_scheme: false,
         formats: MarkerFormats::default(),
-    };
-    let mut best: Option<(usize, u32, &'static str, usize)> = None;
-    let mut consider = |start: usize, end: usize, priority: u32, rule_id: &'static str| {
-        if start >= end {
-            return;
-        }
-        let replace = match best {
-            None => true,
-            Some((best_start, best_prio, _, _)) => {
-                start < best_start || (start == best_start && priority < best_prio)
-            }
-        };
-        if replace {
-            best = Some((start, priority, rule_id, end));
-        }
     };
 
     let mut pem_candidates = Vec::new();
@@ -617,7 +603,7 @@ pub(crate) fn find_first_rule_match(
         if compiled.rule.is_pem() {
             continue;
         }
-        if high_confidence_only && compiled.rule.is_text_context_only() {
+        if !wanted(&compiled.rule) {
             continue;
         }
         spans.clear();
@@ -678,6 +664,4 @@ pub(crate) fn find_first_rule_match(
             consider(span.start, span.end, span.priority, compiled.rule.id());
         }
     }
-
-    best.map(|(start, _, rule_id, end)| (rule_id, start, end))
 }

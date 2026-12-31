@@ -1,4 +1,5 @@
 import type { ClickTargetState } from "./ClickTargetProbe.ts";
+import type { ActionProbeOptions } from "./AutomationWitnessActions.ts";
 import type { DesktopPreviewDownloadRecord, DesktopPreviewTabState } from "../previewContracts.ts";
 import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import type { AgentInputInjectionOptions, RemoteInputEcho } from "../Input.ts";
@@ -92,7 +93,7 @@ export interface AutomationTabSource {
   mainFrameLoaderId?(runtimeTabId: string): Promise<string | null>;
   mainFrameHistoryEntryId?(runtimeTabId: string): Promise<number | null>;
   matchElementValue?(runtimeTabId: string, backendNodeId: number, expectedValue: string, frameId?: string): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null>;
-  probeElementState?(runtimeTabId: string, backendNodeId: number, frameId?: string): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
+  probeElementState?(runtimeTabId: string, backendNodeId: number, frameId?: string, focus?: ActionProbeOptions["focus"]): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
   runInPage?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<InPageRun>;
   probeDraggableAtPoint?(runtimeTabId: string, x: number, y: number, timeoutMs?: number): Promise<{ readonly draggable: boolean; readonly text: string } | "devtools_open" | "unavailable" | null>;
   probeClickTarget?(runtimeTabId: string, backendNodeId: number, opts?: { readonly frameId?: string; readonly point?: { readonly x: number; readonly y: number } }): Promise<ClickTargetState | "devtools_open" | "unavailable" | null>;

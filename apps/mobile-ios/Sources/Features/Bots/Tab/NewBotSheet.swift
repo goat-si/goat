@@ -8,6 +8,9 @@ struct NewBotSheet: View {
     @Bindable var model: NewBotSheetModel
     let onCancel: () -> Void
     let onSubmit: () -> Void
+    @State private var asksToDiscard = false
+
+    private var hasUnsavedText: Bool { model.nameTyped && !model.trimmedName.isEmpty || !model.purpose.isBlank || model.imagePath != nil }
 
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -91,7 +94,7 @@ struct NewBotSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), action: onCancel)
+                    Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { if hasUnsavedText { asksToDiscard = true } else { onCancel() } }
                         .disabled(model.busy)
                         .tint(palette.foreground.color)
                 }
@@ -112,6 +115,7 @@ struct NewBotSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        .goatKeepsUnsavedText(hasUnsavedText || model.busy, asksToDiscard: $asksToDiscard, onDiscard: onCancel)
         .task(id: model.machineID) { await model.loadModels() }
     }
 

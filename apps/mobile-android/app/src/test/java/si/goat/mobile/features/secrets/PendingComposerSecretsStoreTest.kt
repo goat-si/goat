@@ -124,7 +124,7 @@ class PendingComposerSecretsStoreTest {
         val closed = store.draft(SecretRequestKey("env::thr", "closed"), InboxSecretKind.SECRET)
         store.openRequest(closed) { true }.close()
         val route = store.routePaste("env::thr", key)
-        assertEquals(ComposerPasteRoute.HeldAsChips("", listOf("OPENAI_API_KEY")), route)
+        assertEquals(ComposerPasteRoute.HeldAsChips("", listOf("API_KEY")), route)
         assertFalse(listOf(login, elsewhere, locked, closed).any { it.hasValue })
         val open = store.draft(request, InboxSecretKind.SECRET)
         store.openRequest(open) { true }

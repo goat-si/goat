@@ -655,6 +655,7 @@ private fun WorkspacePhoneHome(
     val openDockMessage: (Boolean) -> Unit = { sends ->
         dockDraft.hand(selectedTab, sends)
         onComposer()
+        if (selectedTab == WorkspaceTab.BOTS) navigator.stack.lastOrNull()?.let { dockDraft.pending?.page = it.key } ?: dockDraft.keep()
     }
     val visited = remember { LinkedHashSet<WorkspaceTab>() }.apply { add(selectedTab) }
     val keyboardUp = isKeyboardOverWindow()

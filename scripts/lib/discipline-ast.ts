@@ -1,4 +1,3 @@
-// discipline-allow: pr-oversized-diff The parser and its consumers must ship together for the first policy run.
 import ts from "typescript";
 
 type Metrics = { line: number; lines: number; branches: number };

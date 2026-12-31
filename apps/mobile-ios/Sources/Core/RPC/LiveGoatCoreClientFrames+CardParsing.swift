@@ -104,7 +104,8 @@ extension LiveGoatCoreClientFrames {
             parentThreadID: foldMeta.parentThreadID, launchOrigin: foldMeta.launchOrigin,
             organizedParent: foldMeta.organizedParent, childCounts: foldMeta.childCounts,
             externalJob: Self.cleanStr(obj["externalJobId"]).map { ExternalJobRef(environmentID: environmentID, jobID: $0) },
-            cardSequence: LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0
+            cardSequence: LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0,
+            titleSource: Self.cleanStr(obj["titleSource"])
         )
         summary.lastActivityAt = silent || Self.cleanStr(obj["lastActivityAt"]) == nil ? nil : updatedAt
         summary.cardUpdatedAt = Self.parseRFC3339Ms(obj["updatedAt"] as? String).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }

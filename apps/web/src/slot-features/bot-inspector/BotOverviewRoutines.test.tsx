@@ -2,6 +2,12 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import { HostClient } from "../../host/client.ts";
+import { OfflineTransport } from "../../host/transport.ts";
+import { memoryStorage } from "../../host/outbox.ts";
+import { RoutineCreatePanel } from "../../settings/routines/RoutineCreatePanel.tsx";
+import { V1I18n } from "../../i18n.tsx";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import type { RoutineEntry, RoutinesListResult, RoutinesMutationResult, RoutinesStorePort } from "../../settings/routines/types.ts";
 import { BotOverviewRoutines, BOT_ROUTINES_REFRESH_MS, BOT_ROUTINES_ROW_LIMIT, type BotOverviewRoutinesProps } from "./BotOverviewRoutines.tsx";
@@ -32,9 +38,9 @@ function render(store: RoutinesStorePort, { locale = "en", ...props }: RoutineOp
   const root = createRoot(host);
   const rerender = (next: Partial<BotOverviewRoutinesProps> = {}) => {
     const defaults: BotOverviewRoutinesProps = {
-      store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(),
+      store, RoutineEdit: RoutineCreatePanel, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(),
     };
-    act(() => root.render(createElement(BotOverviewRoutines, { ...defaults, ...props, ...next })));
+    act(() => root.render(<V1I18n>{createElement(BotOverviewRoutines, { ...defaults, ...props, ...next })}</V1I18n>));
   };
   rerender();
   cleanup = () => {
@@ -173,6 +179,69 @@ describe("BotOverviewRoutines", () => {
     const { host } = await show(fakeStore(async () => ({ ok: true, routines: [once] })));
     expect(host.querySelector("[data-routines-completed]")).toBeNull();
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(1);
+  });
+
+  it("edits the bot’s existing routine without changing the owner", async () => {
+    let saved = routine("r1");
+    const updateRoutine = vi.fn(async () => {
+      saved = { ...saved, title: "Review" };
+      return { ok: true as const, routine: saved };
+    });
+    const store = fakeStore(async () => ({ ok: true, routines: [saved], timeZone: "UTC" }));
+    const { host, rerender } = await show({ ...store, updateRoutine });
+    const button = host.querySelector<HTMLButtonElement>('[data-routine-row] button[aria-haspopup="dialog"]');
+    expect(button).toBeTruthy();
+    await act(async () => button!.click());
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[name="routineTitle"]')!;
+    expect(input.value).toBe("Routine r1");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Review");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    rerender({ connection: "offline" });
+    await act(async () => input.form!.requestSubmit());
+    expect(updateRoutine).not.toHaveBeenCalled();
+    store.listRoutines.mockResolvedValueOnce({ ok: false, kind: "error", message: "Reload failed" });
+    rerender({ connection: "open" });
+    await flush();
+    expect(input.isConnected).toBe(true);
+    await act(async () => input.form!.requestSubmit());
+    expect(updateRoutine).not.toHaveBeenCalled();
+    store.listRoutines.mockResolvedValueOnce({ ok: true, routines: [routine("r1", oneTimeRoutine())], timeZone: "UTC" });
+    const retry = [...input.form!.querySelectorAll("button")].find((b) => b.textContent === "Try again");
+    await act(async () => retry!.click());
+    expect(host.querySelector("[data-routines-completed]")).not.toBeNull();
+    expect(input.isConnected).toBe(true);
+    expect(input.value).toBe("Review");
+    await act(async () => input.form!.requestSubmit());
+    expect(updateRoutine).toHaveBeenCalledWith("r1", { title: "Review" });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(switches(host)[0]?.getAttribute("aria-label")).toBe("Run Review on schedule");
+  });
+
+  it("restores a draft after the inspector remounts on reconnect and forgets it on cancel", async () => {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    cleanup = () => { act(() => root.unmount()); client.close(); };
+    const store = fakeStore(singleRoutine());
+    const showCard = async (key: string) => act(async () => root.render(
+      <HostProvider value={{ client, now: NOW, desktop: false, build: null }}>
+        <V1I18n><BotOverviewRoutines key={key} store={store} RoutineEdit={RoutineCreatePanel} botThreadId={BOT} connection="open" now={NOW} onOpenRoutines={vi.fn()} /></V1I18n>
+      </HostProvider>,
+    ));
+    const input = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[name="intervalMinutes"]');
+    await showCard("connected");
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "45");
+      input()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await showCard("reconnected");
+    expect(input()?.value).toBe("45");
+    await act(async () => [...input()!.form!.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!.click());
+    await showCard("remounted");
+    expect(input()).toBeNull();
+    expect(store.updateRoutine).not.toHaveBeenCalled();
   });
 
   it("sends the enable command from the switch and shows the host's answer", async () => {

@@ -9,7 +9,7 @@ Every lane, reviewer and subagent working on GOAT 2 reads this file first, then 
 2. Wire replacements into production, transfer regression coverage and delete the old path in the same PR.
 3. Prove behavior. Default to zero new tests. Extend existing tests for uncovered risks and keep them stable across refactors.
 4. Let code explain what happens. Reserve comments for constraints the code cannot express.
-5. Keep ratchets downward-only. Split oversized changes by responsibility and fix the cause of a failed check.
+5. Keep ratchets downward-only and fix the cause of a failed check. PR size has no limit. Above 500 net production lines, prefer a split by responsibility.
 
 Read the [anti-bloat rules and gate limits](./docs/operations/landing-speed.md#01-repo-ratchets--bloat-gate)
 and follow the [three-stage landing policy](./docs/operations/landing-speed.md).

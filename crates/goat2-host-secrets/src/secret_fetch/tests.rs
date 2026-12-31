@@ -148,49 +148,20 @@ async fn request_checks_happen_before_secret_read() {
 
 #[test]
 fn binding_requires_exact_host_and_https_443_or_exact_origin() {
-    let port = "https://api.example:8443/v1";
+    let (site, port) = ("api.example", "https://api.example:8443/v1");
+    let (none, files, own) = (&[][..], &["files.example"][..], &["me.github.io"][..]);
     for (url, domain, hosts, allowed) in [
-        ("https://api.example/v1", "api.example", &[][..], true),
-        ("https://sub.api.example/v1", "api.example", &[], false),
-        (port, "api.example", &[], false),
-        (port, "https://api.example:8443", &[], true),
-        ("https://api.example/v1", "", &[], false),
-        (
-            "https://files.example/v1",
-            "api.example",
-            &["files.example"],
-            true,
-        ),
-        (
-            "https://api.example/v1",
-            "api.example",
-            &["files.example"],
-            true,
-        ),
-        (
-            "https://sub.files.example/v1",
-            "api.example",
-            &["files.example"],
-            false,
-        ),
-        (
-            "https://files.example:8443/v1",
-            "api.example",
-            &["files.example"],
-            false,
-        ),
-        (
-            "http://files.example/v1",
-            "api.example",
-            &["files.example"],
-            false,
-        ),
-        (
-            "https://other.github.io/v1",
-            "api.example",
-            &["me.github.io"],
-            false,
-        ),
+        ("https://api.example/v1", site, none, true),
+        ("https://sub.api.example/v1", site, none, false),
+        (port, site, none, false),
+        (port, "https://api.example:8443", none, true),
+        ("https://api.example/v1", "", none, false),
+        ("https://files.example/v1", site, files, true),
+        ("https://api.example/v1", site, files, true),
+        ("https://sub.files.example/v1", site, files, false),
+        ("https://files.example:8443/v1", site, files, false),
+        ("http://files.example/v1", site, files, false),
+        ("https://other.github.io/v1", site, own, false),
     ] {
         let binding = SecretBinding {
             domain: domain.into(),
@@ -497,16 +468,12 @@ async fn a_redirect_is_followed_only_to_a_place_the_secret_may_go() {
     let to_user =
         b"HTTP/1.1 302 Found\r\nLocation: https://u@files.example/a\r\nContent-Length: 0\r\n\r\n";
     let nowhere = b"HTTP/1.1 304 Not Modified\r\nLocation: /next\r\n\r\n";
+    let five = [vec![TO_SELF; 5], vec![DONE]].concat();
     // How often a name is looked up, and whether the last hop answers. Everything else is refused.
     for (case, responses, lookups, answered) in [
         ("same site", vec![TO_SELF, DONE], 2, true),
         ("listed host", vec![to_listed, DONE], 2, true),
-        (
-            "five times",
-            [vec![TO_SELF; 5], vec![DONE]].concat(),
-            6,
-            true,
-        ),
+        ("five times", five, 6, true),
         ("six times", vec![TO_SELF; 6], 6, false),
         ("private address", vec![to_listed], 2, false),
         ("other host", vec![to_other], 1, false),

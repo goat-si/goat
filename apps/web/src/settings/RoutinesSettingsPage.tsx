@@ -13,7 +13,8 @@ import {
 import { getRoutinesCopy } from "./routines/copy.ts";
 import { createHostRoutinesStore } from "./routines/hostAdapter.ts";
 import { GateScriptSection } from "./routines/GateScriptSection.tsx";
-import { RoutineCreatePanel } from "./routines/RoutineCreatePanel.tsx";
+import { botsForRoutine } from "./routines/routineForm.ts";
+import { RoutineCreatePanel, routineEditStatus } from "./routines/RoutineCreatePanel.tsx";
 import { RoutineCreationCard, type RoutineCreationCardProps } from "./routines/RoutineCreationCard.tsx";
 import {
   RoutinesGlobalSettingsMain,
@@ -185,6 +186,7 @@ function RoutinesSettingsView({
   const copy = getRoutinesCopy(locale);
   const searchId = useId();
   const publicWebhookBase = useHostSettingsFeed({ localOnly: true }).liveSettings?.publicWebhookBaseUrl ?? null;
+  const [editing, setEditing] = useState<RoutineEntry | null>(null);
   const [defaultsOpen, setDefaultsOpen] = useState(false);
   const [surfaceTab, setSurfaceTab] = useState<"routines" | "team">("routines");
 
@@ -210,18 +212,7 @@ function RoutinesSettingsView({
     retry,
     setStatusNotice,
     handleCreateRoutine,
-    handleChangeBot,
-    handleToggleEnabled,
-    handleRunNow,
-    handleDelete,
-    handleRotateWebhookSecret,
-    handleReplaceWebhookSigningSecret,
-    handleToggleCaptureMode,
-    handleTestGateScript,
-    handleSendWebhookTestEvent,
-    handleListWebhookDeliveries,
-    handleGetWebhookDelivery,
-    handleReplayWebhookDelivery,
+    handleUpdateRoutine,
   } = controller;
 
   const filterCounts = { ...summary, all: summary.total };
@@ -230,8 +221,7 @@ function RoutinesSettingsView({
   const showingSingleDetail = sidebarManaged && !createOpen && selectedRoutine !== null;
   const visibleRoutines = showingSingleDetail ? [selectedRoutine] : filteredRoutines;
   const computers = loadState.kind === "ready" ? loadState.computers ?? [] : [];
-  const botsOf = (routine: RoutineEntry) =>
-    computers.find((item) => item.computer.nodeId === routine.computer?.nodeId)?.bots ?? bots;
+  const botsOf = (routine: RoutineEntry) => botsForRoutine(routine, computers, bots);
   const formComputers = computers
     .filter((item) => item.problem === null)
     .map((item) => ({ nodeId: item.computer.nodeId, name: item.computer.name, isLocal: item.computer.isLocal, bots: item.bots ?? bots }));
@@ -245,29 +235,30 @@ function RoutinesSettingsView({
         routine={routine}
         locale={locale}
         copy={copy}
-        onToggleEnabled={handleToggleEnabled}
-        onRunNow={handleRunNow}
-        onDelete={handleDelete}
+        onToggleEnabled={controller.handleToggleEnabled}
+        onRunNow={controller.handleRunNow}
+        onDelete={controller.handleDelete}
         bots={botsOf(routine)}
-        onChangeBot={handleChangeBot}
+        onEdit={setEditing}
+        onUpdate={handleUpdateRoutine}
         // The webhook's address and secrets stay on their computer, so nothing here can show or replace them.
         {...(remote ? {} : {
-          onRotateWebhookSecret: handleRotateWebhookSecret,
-          onReplaceWebhookSigningSecret: handleReplaceWebhookSigningSecret,
-          onToggleCaptureMode: handleToggleCaptureMode,
+          onRotateWebhookSecret: controller.handleRotateWebhookSecret,
+          onReplaceWebhookSigningSecret: controller.handleReplaceWebhookSigningSecret,
+          onToggleCaptureMode: controller.handleToggleCaptureMode,
         })}
-        onSendWebhookTestEvent={handleSendWebhookTestEvent}
-        onListWebhookDeliveries={handleListWebhookDeliveries}
-        onGetWebhookDelivery={handleGetWebhookDelivery}
-        onReplayWebhookDelivery={handleReplayWebhookDelivery}
+        onSendWebhookTestEvent={controller.handleSendWebhookTestEvent}
+        onListWebhookDeliveries={controller.handleListWebhookDeliveries}
+        onGetWebhookDelivery={controller.handleGetWebhookDelivery}
+        onReplayWebhookDelivery={controller.handleReplayWebhookDelivery}
         preCheckSlot={
           <GateScriptSection
             mode="routine"
             routineId={routine.id}
             gateScript={routine.gateScript}
             gateTimeoutMs={routine.gateTimeoutMs}
-            onSave={handleChangeBot}
-            onTest={handleTestGateScript}
+            onSave={handleUpdateRoutine}
+            onTest={controller.handleTestGateScript}
           />
         }
         {...(onOpenThread ? { onOpenThread: (threadId: string) => onOpenThread(remote ? threadKey(threadId, remote.ref) : threadId) } : {})}
@@ -278,6 +269,11 @@ function RoutinesSettingsView({
 
   return (
     <main data-routines-settings="" aria-label={copy.pageTitle} style={PAGE_SHELL}>
+      {editing && (
+        <RoutineCreatePanel locale={locale} copy={copy} editing={editing} bots={botsOf(editing)}
+          {...routineEditStatus(editing, controller)}
+          onUpdate={handleUpdateRoutine} onCancel={() => setEditing(null)} />
+      )}
       <div style={WIDE_PAGE_COLUMN}>
         {returnBanner ? (
           <div
@@ -441,9 +437,9 @@ function RoutinesSettingsView({
             bots={bots}
             locale={locale}
             onCreateScheduledRoutine={handleCreateRoutine}
-            onToggleEnabled={handleToggleEnabled}
-            onRunNow={handleRunNow}
-            onDeleteScheduledRoutine={handleDelete}
+            onToggleEnabled={controller.handleToggleEnabled}
+            onRunNow={controller.handleRunNow}
+            onDeleteScheduledRoutine={controller.handleDelete}
           />
         ) : (
           <>

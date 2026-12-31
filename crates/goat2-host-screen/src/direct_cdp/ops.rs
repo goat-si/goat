@@ -5,6 +5,8 @@
 //! the collection runs again afterwards. If the layout or the decision moved in between, or
 //! anything could not be verified, the capture is refused (`redaction_refused`).
 
+#[path = "challenge.rs"]
+pub(crate) mod challenge;
 #[path = "ops_screenshot.rs"]
 mod ops_screenshot;
 
@@ -89,6 +91,28 @@ pub(crate) async fn dispatch(
     request: &Map<String, Value>,
     upload_roots: &[PathBuf],
 ) -> Value {
+    let is_input = matches!(
+        op,
+        "click"
+            | "hover"
+            | "type_text"
+            | "press_key"
+            | "scroll"
+            | "set_value"
+            | "drag"
+            | "select"
+            | "select_text"
+            | "paste"
+    );
+    // Before the address is checked, which may be another one after the wait.
+    let document = if is_input {
+        match super::paint_guard::wait_first_paint(handle).await {
+            Ok(document) => Some(document),
+            Err(refusal) => return refusal,
+        }
+    } else {
+        None
+    };
     let grant_context = if !matches!(
         op,
         "close" | "claim" | "keep" | "human_take_control" | "human_release_control" | "navigate"
@@ -125,20 +149,15 @@ pub(crate) async fn dispatch(
             "field_mismatch"
         });
     }
-    if matches!(
-        op,
-        "click"
-            | "hover"
-            | "type_text"
-            | "press_key"
-            | "scroll"
-            | "set_value"
-            | "drag"
-            | "select"
-            | "select_text"
-            | "paste"
-    ) && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
-    {
+    if let Some(document) = document {
+        if let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await {
+            return refusal;
+        }
+        if handle.with_tab(|t| t.doc_generation) != Some(document) {
+            return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+        }
+    }
+    if let Some(refusal) = challenge::refusal(handle, op, request).await {
         return refusal;
     }
     let script = match super::ops_fill::admit(handle, op, request).await {
@@ -762,7 +781,10 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         res = observe_value_filtered(handle, &limits, query, &filters) => res,
     };
     match observed {
-        Ok((observation, truncated)) => {
+        Ok((mut observation, truncated)) => {
+            if let Ok(Some(shown)) = challenge::visible(handle).await {
+                observation["challenge"] = shown;
+            }
             if let Some(final_url) = observation.get("url").and_then(Value::as_str)
                 && let Err(err) = handle
                     .browser

@@ -114,9 +114,12 @@ final class GoatNavigationTests: XCTestCase {
     func testCardsPushSheetsPresentAndCardsInsideASheetStayOnItsStack() {
         let (navigator, _) = makeNavigator(registering: [.threadReview, .gitOverview, .gitCommit, .threadFiles])
         XCTAssertTrue(navigator.navigate(.threadReview(ref)))
+        XCTAssertTrue(navigator.navigate(.threadReview(ref)), "A double tap opens the page once")
         XCTAssertEqual(navigator.path, [.threadReview(ref)])
         XCTAssertTrue(navigator.navigate(.gitOverview(ref)))
+        XCTAssertTrue(navigator.navigate(.gitOverview(ref)))
         XCTAssertEqual(navigator.presentations.map(\.root), [.gitOverview(ref)])
+        XCTAssertTrue(navigator.navigate(.threadFiles(GoatFilesContext(ref))))
         XCTAssertTrue(navigator.navigate(.threadFiles(GoatFilesContext(ref))))
         XCTAssertEqual(navigator.presentations.first?.path, [.threadFiles(GoatFilesContext(ref))], "A card opened from a sheet pushes inside it")
         XCTAssertEqual(navigator.path, [.threadReview(ref)])

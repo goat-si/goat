@@ -4,6 +4,7 @@ import { looksRandom, scanPastedSecrets } from "@goat2/client/secret-paste";
 import { createNameAllocator, isValidPendingKeyName } from "@goat2/client/secret-names";
 import { validateSecretName } from "../settings/secrets/types.ts";
 import type { WebTranslationKey } from "../i18n/index.ts";
+import { SPLIT_KEY } from "./composerSecretDetector.ts";
 
 /**
  * Ordered high-confidence token, key, JWT, and PEM rules from packages/secret-redaction/rules.json.
@@ -209,8 +210,42 @@ interface IsolationSpan {
   readonly name?: string;
 }
 
-/** Joins the shared redaction rules with the paste scanner. Overlapping matches become one that covers both, named after the longer. */
-function findIsolationSpans(text: string): ReadonlyArray<IsolationSpan> {
+/** Where the key text of a line ends, or 0 without any. A shorter run counts only when the line has no other words. */
+function keyTextEnd(line: string): number {
+  const runs = [...line.matchAll(/[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]{1,15}={1,2}/g)];
+  const last = runs.at(-1);
+  if (!last) return 0;
+  const words = line.replace(/[A-Za-z0-9+/]{16,}|[A-Za-z0-9+/]{1,15}=|\\[nr]/g, "");
+  return runs.some((run) => run[0].length >= 32) || !/[A-Za-z]/.test(words) ? last.index + last[0].length : 0;
+}
+
+/**
+ * A key that is quoted, commented, in a diff or cut matches only with its first line. It goes on to its END line, whatever stands
+ * before each line, and without one as long as the lines have key text. The answers are for headers in the order of the text.
+ */
+function privateKeyEnds(text: string): (headerEnd: number) => number {
+  let closing = text.indexOf("-----END ");
+  return (headerEnd) => {
+    const next = text.indexOf("-----BEGIN ", headerEnd);
+    const limit = next === -1 ? text.length : next;
+    if (closing !== -1 && closing < headerEnd) closing = text.indexOf("-----END ", headerEnd);
+    if (closing !== -1 && closing < limit) return closing + (/^-----END [A-Z0-9 ]*-*/.exec(text.slice(closing, closing + 80))?.[0].length ?? 0);
+    let end = headerEnd;
+    for (let from = headerEnd; from < limit; ) {
+      const lineBreak = text.indexOf("\n", from);
+      const lineEnd = lineBreak === -1 ? limit : Math.min(lineBreak, limit);
+      const line = text.slice(from, lineEnd);
+      const keyEnd = keyTextEnd(line);
+      if (keyEnd > 0) end = from + keyEnd;
+      else if (from !== headerEnd && /[A-Za-z0-9]/.test(line) && !/\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): /.test(line)) break;
+      from = lineEnd + 1;
+    }
+    return end;
+  };
+}
+
+/** Joins the shared redaction rules with the paste scanner. */
+function candidateSpans(text: string): IsolationSpan[] {
   const scan = scanPastedSecrets(text);
   const spanKey = (start: number, end: number) => start + ":" + end;
   const publicSpans = new Set(scan.publicValues.map((value) => spanKey(value.start, value.end)));
@@ -222,9 +257,10 @@ function findIsolationSpans(text: string): ReadonlyArray<IsolationSpan> {
       !(PUBLIC_BY_DESIGN_RULE_IDS.has(span.ruleId) && isPublic(span.start, span.end)) &&
       !(WORD_LIKE_RULE_IDS.has(span.ruleId) && !looksRandom(text, span.start, span.end)),
   );
+  const endOfKey = privateKeyEnds(text);
   const candidates: IsolationSpan[] = ruleSpans.map((span) => {
     const name = envNames.get(spanKey(span.start, span.end));
-    return { start: span.start, end: span.end, ruleId: span.ruleId, ...(name ? { name } : {}) };
+    return { start: span.start, end: span.ruleId === "pem-private-key-header" ? endOfKey(span.end) : span.end, ruleId: span.ruleId, ...(name ? { name } : {}) };
   });
   const covered = new Set(candidates.map((span) => spanKey(span.start, span.end)));
   for (const item of scan.secrets) {
@@ -232,6 +268,26 @@ function findIsolationSpans(text: string): ReadonlyArray<IsolationSpan> {
     if (item.kind === "env" || covered.has(spanKey(item.start, item.end))) continue;
     candidates.push({ start: item.start, end: item.end, ruleId: item.kind, name: item.suggestedName });
   }
+  return candidates;
+}
+
+/** The keys that show once characters without a width are gone, with their places in the text as it is. */
+function splitKeySpans(text: string): IsolationSpan[] {
+  const kept: number[] = [];
+  let cursor = 0;
+  const keep = (end: number) => { for (let index = cursor; index < end; index += 1) kept.push(index); };
+  for (const gap of text.matchAll(SPLIT_KEY)) {
+    keep(gap.index);
+    cursor = gap.index + gap[0].length;
+  }
+  if (cursor === 0) return [];
+  keep(text.length);
+  return candidateSpans(text.replace(SPLIT_KEY, "")).map((span) => ({ ...span, start: kept[span.start] ?? 0, end: (kept[span.end - 1] ?? 0) + 1 }));
+}
+
+/** Overlapping matches become one that covers both, named after the longer. */
+function findIsolationSpans(text: string): ReadonlyArray<IsolationSpan> {
+  const candidates = [...candidateSpans(text), ...splitKeySpans(text)];
   candidates.sort((a, b) => a.start - b.start || b.end - a.end);
   const spans: IsolationSpan[] = [];
   for (const span of candidates) {
@@ -251,10 +307,10 @@ export function findComposerSecrets(text: string): ReadonlyArray<ComposerSecretM
   const allocateName = createNameAllocator([]);
   const names = new Map<string, string>();
   return findIsolationSpans(text).map((span) => {
-    const rawValue = text.slice(span.start, span.end);
+    const rawValue = text.slice(span.start, span.end).replace(SPLIT_KEY, "");
     const descriptor = RULE_DESCRIPTORS[span.ruleId] ?? FALLBACK_DESCRIPTOR;
     const wanted = span.name ?? descriptor.namePrefix + "_" + sanitizeSuffixSegment(rawValue, span.ruleId);
-    const suggestedName = names.get(rawValue) ?? allocateName(validateSecretName(wanted) === null ? wanted : "SECRET_TOKEN");
+    const suggestedName = names.get(rawValue) ?? allocateName(validateSecretName(wanted) === null && PLAIN_NAME.test(wanted) ? wanted : "SECRET_TOKEN");
     names.set(rawValue, suggestedName);
     return {
       start: span.start,
@@ -268,7 +324,10 @@ export function findComposerSecrets(text: string): ReadonlyArray<ComposerSecretM
   });
 }
 
-/** A name that the agent may read: it is no key, holds none, and is no part of the value that it stands for. */
+/** Only characters that end where the name ends in a message, so that the agent reads vault:NAME the way it is meant. */
+const PLAIN_NAME = /^[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$/;
+
+/** A name that the agent may read: it is plain, is no key, holds none, and is no part of the value that it stands for. */
 export function isSafeSecretName(name: string, values: ReadonlyArray<string>): boolean {
-  return isValidPendingKeyName(name) && findComposerSecrets(name).length === 0 && !values.some((value) => name.includes(value) || (name.length >= 8 && value.includes(name)));
+  return PLAIN_NAME.test(name) && isValidPendingKeyName(name) && findComposerSecrets(name).length === 0 && !values.some((value) => name.includes(value) || (name.length >= 8 && value.includes(name)));
 }

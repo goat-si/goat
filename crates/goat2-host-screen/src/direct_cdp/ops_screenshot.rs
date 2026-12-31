@@ -6,7 +6,8 @@ use super::super::png_mask::{self, MaskRect, PixelBox};
 use super::super::redact;
 use super::super::script_effect::{MOVE_FN, ORIGIN_FN, STILL_FN};
 use super::super::scripts;
-use super::super::tab::{OpError, TabHandle};
+use super::super::tab::TabHandle;
+use super::super::transport::CdpError;
 use super::known_secrets;
 use base64::Engine as _;
 use goat2_contracts::browser_capture_redaction::{BrowserCaptureRedaction, is_loopback_origin};
@@ -375,12 +376,33 @@ pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
 
 /// Longest a capture waits for a page that still moves although its scripts and animations are off.
 const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_500);
+/// Least time a second try is worth. An attached Chrome refuses to read the page in a request's last second.
+const RETRY_NEEDS: std::time::Duration = std::time::Duration::from_secs(2);
 const SETTLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 const MOVED: &str = "transient_frame_navigation";
 const TIMED_OUT: &str = "capture_timeout";
 /// Longest one try waits for the browser's picture. A tab that paints nothing would use up the whole request.
 const CAPTURE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 const FULL_PAGE_CAPTURE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Why an attached Chrome gave no picture. Its extension puts the reason in front of the message, and gives up a moment
+/// before the budget here is over.
+fn no_picture(error: &CdpError) -> &'static str {
+    let message = match error {
+        CdpError::Timeout => return TIMED_OUT,
+        CdpError::Protocol { message, .. } => message,
+        _ => return "unavailable",
+    };
+    match message.split_once(':').unwrap_or_default() {
+        // The capture and the request around it run on two timers, and either can end first.
+        ("timeout", _) => TIMED_OUT,
+        ("capture_surface_unavailable", why) if why.contains("timed out") => TIMED_OUT,
+        ("capture_surface_unavailable", _) => "capture_surface_unavailable",
+        ("stale_generation", _) => MOVED,
+        ("user_in_control", _) => "user_in_control",
+        _ => "unavailable",
+    }
+}
 
 /// [capture_frozen] until the page rests. A public page that changes by itself stops when its scripts are
 /// off, except for what the browser still finishes: a smooth scroll, an image that arrives. Every try
@@ -393,7 +415,11 @@ async fn capture_at_rest(handle: &TabHandle, full_page: bool) -> Result<(Collect
     let mut timed_out = false;
     loop {
         match capture_frozen(handle, full_page).await {
-            Err(refusal) if refusal["reason"] == TIMED_OUT && !timed_out => {
+            Err(refusal)
+                if refusal["reason"] == TIMED_OUT
+                    && !timed_out
+                    && tokio::time::Instant::now() + RETRY_NEEDS < handle.deadline =>
+            {
                 timed_out = true;
             }
             Err(refusal)
@@ -446,15 +472,13 @@ async fn capture_frozen(handle: &TabHandle, full_page: bool) -> Result<(Collecte
         CAPTURE_BUDGET
     };
     let until = tokio::time::Instant::now() + budget;
-    let shot = match handle
-        .cdp_until("Page.captureScreenshot", params, until)
+    let shot = handle
+        .cdp_raw("Page.captureScreenshot", params, until)
         .await
-    {
-        Ok(shot) => shot,
-        Err(OpError::Expired) if until < handle.deadline => return Err(refused(TIMED_OUT)),
-        Err(OpError::Expired) => return Err(refused("expired")),
-        Err(_) => return Err(refused("unavailable")),
-    };
+        .map_err(|error| match no_picture(&error) {
+            TIMED_OUT if until >= handle.deadline => refused("expired"),
+            reason => refused(reason),
+        })?;
     let mutations = handle.call_world(WATCH_STOP_FN, &[]).await;
     if Screening::of(handle).await != screening {
         return Err(because(MOVED, "page_changed", "verify", Some(&before)));

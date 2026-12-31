@@ -59,7 +59,7 @@ the key replaced, or paste as it is. An open card for one value adds a fifth, an
 
 **Known limits.**
 
-- A key that a person types by hand is not stopped before sending yet, and prompt history still keeps what was sent. Both come next.
+- A key that a person types by hand is not stopped before sending yet, and prompt history still keeps what was sent. Part 3 does both.
 - The viewer of a collapsed paste takes a key without a question, as before.
 - The language of a pasted code block and the address behind a copied tab chip are not checked.
 - A held reference inside a code block is plain text, so a restored draft drops it.
@@ -67,9 +67,9 @@ the key replaced, or paste as it is. An open card for one value adds a fifth, an
   After a change in the middle of a save, all keys are saved again on the new machine, and the first copies stay where they are.
 - An open cloud session offers Save too, although its agent reads no Vault. The cloud check that refuses references will cover it.
 - An undecided paste is lost when the person opens another thread.
-- A saved entry has no site yet, and the agent's tool for reading saved keys refuses entries without one. The site comes next.
-- One paste that hides keys behind characters without a width in two different ways can keep one key readable after a choice. The fix
-  comes next.
+- A saved entry has no site yet, and the agent's tool for reading saved keys refuses entries without one. Part 3 asks for it.
+- One paste that hides keys behind characters without a width in two different ways can keep one key readable after a choice.
+  Part 3 fixes it.
 - A cloud start no longer stops for a key reference: its check looks for the old placeholder. The change needs the Rust side of the same
   golden vector and is with the lane that owns it.
 - A paste while an input method is composing takes the browser's own path. Not checked in a browser.
@@ -81,3 +81,52 @@ forged chip, a second paste that replaces the first, a split code block, a paste
 that lands in the next thread, and a save to the connected host for a remote thread.
 
 NOT RUN: a live host that holds a key, because that command is not on this base.
+
+## 3. A typed key waits before it is sent
+
+2026-12-31, on top of part 2.
+
+**Before.** Only pastes and drops were checked. A key typed by hand, recalled or restored from a draft went out, and the notice came
+after it. Prompt history kept every sent message in browser storage, also after the host had taken the secret out of the thread.
+
+**Now.**
+
+- A message with a key waits in the same bar before it is sent. After a choice the key is replaced where it stands, and the message goes
+  out once. Formatting around it stays. Text without a key is sent at once.
+- Threads, bot chats, side chats, sending to the main thread, edits of queued messages, the agent panel, the worker answer box and an open
+  cloud session go through `sendUnlessHeld` or the same check in `composerSendCheck.ts`.
+- Writing on ends the wait, so typing is never blocked. A key that was let through as text is not asked about again until the person
+  leaves that composer. Its value is kept in memory only.
+- When the detector cannot load, or takes longer than 3 seconds, the message goes out. A message must not get stuck because of that.
+  When the text changed while it loaded, nothing is sent.
+- An earlier message that is edited and sent again is asked about too. That box is plain text, so it uses `useTextSecretCheck.tsx`.
+- A second way to send, such as to the main thread, replaces the first one while the message waits.
+- Sending to the main thread looks at that thread again after the choice. When it takes no message by then, the side chat says why.
+- A private key is replaced from its first line to its END line, whatever stands before the lines, for example in a diff or a comment.
+  Without an END line it goes on as long as the lines have key text. Its time grows with the length of the text only.
+- A saved key gets a site, prefilled when its shape names one provider. The host stores a host name or an https origin with a port.
+- Names are limited to letters, digits, dots, dashes and underscores, so that `vault:NAME` ends where the name ends.
+- Keys are looked for in the text as it is and without the characters that have no width. Both results are merged at their real places.
+- A message with a key is not put into prompt history. When the host takes a secret out of a thread, the prompts recorded for that thread
+  go, also from the global list. The thread still offers its own messages, without the secret.
+- Holding is offered in bot chats too, when the bot has a local thread.
+
+**Known limits.**
+
+- Three plain boxes that reach an agent are not checked yet: a quick steer on a board, the task of a handoff to the cloud, and a typed
+  answer in the Inbox. They can use `useTextSecretCheck.tsx`.
+- The Submit button of a question in the dock is not checked when it is clicked. Enter is.
+- Text inside a collapsed paste, line comments and browser notes that go with a message are not checked again.
+- When a private key has no END line, a last line of fewer than 16 characters can stay.
+- Enter asks about a key also while an upload, a model change or another send is under way. After the choice the text then stays in the
+  box and has to be sent again.
+- Hold once keeps a key for the side chat, also when the message then goes to the main thread. No host answers a hold yet.
+- An edit that is made and undone while the detector loads does not end the wait. The text is compared again before it is sent.
+- ArrowUp can still bring back a message with a key from the thread itself. Sending it asks again.
+
+**Proof.** The composer suites through the real editor and the real history hook. Breaks that made a test fail: a message that is not held,
+a second Enter that sends twice, a closed composer that sends, a forgotten choice, an edit that keeps waiting, only the raw or only the
+joined text, a site that is dropped or not checked, a key in history, a scrub that is ignored or repeated, the global list left as it
+was, an edited message that is not held, a key that goes out because the detector loaded late, and an older attempt that sends as well.
+
+NOT RUN: a live host that saves, holds or scrubs.

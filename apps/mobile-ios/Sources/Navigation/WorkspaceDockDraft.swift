@@ -99,6 +99,8 @@ extension GoatBotFullViewModel {
     /// with it, and with an open approval it could read as the answer. It is for the chat that opens first. The words stay in the dock while
     /// no chat can keep them as its draft, and when another chat opens before that one is loaded.
     func takeDockMessage(from dock: WorkspaceDockDraft = .shared) async {
+        // The dock opens GOAT without naming it. A page that names a bot or a computer was opened from somewhere else, maybe above that one.
+        guard requestedBotID == nil, requestedMachineID == nil else { return }
         let picks = chatPicks
         var destination: String?
         while dock.pending?.tab == .bots {
@@ -112,7 +114,7 @@ extension GoatBotFullViewModel {
         }
         let deadline = dock.deadline
         guard let message = dock.take(for: .bots) else { return }
-        guard !hasDraft, composerQuote == nil else {
+        guard !hasDraft, composerQuote == nil, addressedBotTarget == nil else {
             composerText = [composerText, message.text].filter { !$0.isEmpty }.joined(separator: "\n")
             return
         }

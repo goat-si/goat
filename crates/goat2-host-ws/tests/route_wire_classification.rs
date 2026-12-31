@@ -99,6 +99,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/artifacts/shared/open", Wire::NoStore),
     ("/api/artifacts/shared/view/{ticket}", Wire::NoStore),
     ("/api/browser/chrome-bridge/status", Wire::NoStore),
+    ("/api/browser/chrome-bridge/ws", Wire::NoStore),
     ("/api/providers/aside/diagnostics", Wire::NoStore),
     ("/api/connectors/snapshot", Wire::NoStore),
     ("/api/gateway/outbound-webhooks", Wire::NoStore),
@@ -901,10 +902,7 @@ fn evidence_problems(
         }
     }
     for f in found {
-        let class = ROUTES
-            .iter()
-            .find(|(key, _)| *key == f.key)
-            .map(|(_, c)| *c);
+        let class = ROUTES.iter().find(|r| r.0 == f.key).map(|r| r.1);
         match class {
             Some(Wire::Snapshot)
                 if !f.methods.contains("http_wire::snapshot")

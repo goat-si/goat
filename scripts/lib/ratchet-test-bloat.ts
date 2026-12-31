@@ -1,4 +1,3 @@
-// discipline-allow: pr-oversized-diff The initial scanner must count both pinned trees with identical rules.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

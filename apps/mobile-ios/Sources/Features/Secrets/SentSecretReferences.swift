@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// The private keys a sent message names. Its text holds only tokens: `[secret:NAME]`, or `vault:NAME` from the web.
 /// People see a lock and the name, never the token.
@@ -49,31 +52,14 @@ enum SentSecretReferences {
 
     private static func tokens(in text: String) -> [Token] {
         guard text.contains("[secret:") || text.contains("vault:") else { return [] }
-        let code = ComposerContextWire.codeRanges(in: text)
-        var found: [Token] = [], cursor = text.startIndex
-        // Each marker is searched again only after it was passed, so many tokens stay cheap.
-        var secret = text.range(of: "[secret:"), vault = text.range(of: "vault:")
-        while cursor < text.endIndex {
-            if let next = secret, next.lowerBound < cursor { secret = text[cursor...].range(of: "[secret:") }
-            if let next = vault, next.lowerBound < cursor { vault = text[cursor...].range(of: "vault:") }
-            guard let start = [secret, vault].compactMap({ $0 }).min(by: { $0.lowerBound < $1.lowerBound }) else { break }
-            cursor = start.upperBound
-            let name = text[start.upperBound...].prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
-            var end = name.endIndex
-            guard !name.isEmpty, name.first?.isNumber != true, name.utf8.count <= 128 else { continue }
-            if start == secret {
-                guard end < text.endIndex, text[end] == "]" else { continue }
-                end = text.index(after: end)
-            } else if start.lowerBound > text.startIndex {
-                let before = text[text.index(before: start.lowerBound)]
-                if before.isLetter || before.isNumber || "_-/.:".contains(before) { continue }
-            }
-            let from = start.lowerBound.utf16Offset(in: text), to = end.utf16Offset(in: text)
-            guard !code.contains(where: { $0.start < to && from < $0.end }) else { continue }
-            found.append(Token(range: start.lowerBound..<end, name: String(name), source: String(text[start.lowerBound..<end])))
-            cursor = end
+        #if canImport(GoatClientCore)
+        return readSecretReferences(text: text).filter { $0.kind == .token || $0.kind == .vault }.map { found in
+            let range = text.utf8Range(found.utf8Start, found.utf8End)
+            return Token(range: range, name: found.name, source: String(text[range]))
         }
-        return found
+        #else
+        return []
+        #endif
     }
 }
 

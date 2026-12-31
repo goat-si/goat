@@ -322,6 +322,8 @@ public final class ThreadBranchState {
     public var rewindEditedText: String = ""
     /// The message as it was sent. Its quote is not part of what can be edited.
     var rewindQuoted: GoatQuotedText?
+    /// What the editor opened with.
+    var rewindOriginalText = ""
     /// The host's ID of the message being edited.
     var rewindInputID: String?
     @ObservationIgnored var composerMentions = ComposerMentionText()
@@ -524,7 +526,8 @@ extension ThreadDetailViewModel {
         branchState.fileRestore = ThreadBranchFileRestore()
         branchState.pendingRewindRunID = targetRunID
         let quoted = GoatQuotedText.read(originalText, quote: nil, hasAttachments: false)
-        branchState.rewindEditedText = ThreadUserMessageText.draft(quoted.body)
+        branchState.rewindOriginalText = ThreadUserMessageText.draft(quoted.body)
+        branchState.rewindEditedText = branchState.rewindOriginalText
         branchState.rewindQuoted = quoted
         branchState.rewindInputID = nil
     }

@@ -371,7 +371,7 @@ private fun GoatBotChatScreenContent(
                 )
             }
             val chatTabs = snapshot?.chatTabs.orEmpty()
-            if (chatTabs.size > 1) {
+            if (chatTabs.isNotEmpty() && (chatTabs.size > 1 || chatTabs.first().title != snapshot?.botName)) {
                 GoatBotChatTabStrip(
                     tabs = chatTabs,
                     activeTabId = snapshot?.activeChatTabId,

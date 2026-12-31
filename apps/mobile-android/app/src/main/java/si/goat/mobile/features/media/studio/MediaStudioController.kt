@@ -142,6 +142,9 @@ internal object MediaStudioSessions {
 
 private val ALLOWED_REFERENCE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 private const val MAX_PARALLEL_JOBS = 4
+
+/** The same request again within this time is the second tap of a double tap. */
+private const val DOUBLE_TAP_MS = 1_000L
 private val fallbackRequestSeq = AtomicLong(1L)
 
 class MediaStudioController(
@@ -383,6 +386,10 @@ class MediaStudioController(
         return when (val built = buildMediaStudioRequest(currentDraft, model)) {
             is MediaStudioBuildResult.Error -> MediaGenerateOutcome.Rejected(built.code)
             is MediaStudioBuildResult.Ok -> {
+                val running = _state.value.pending.filter {
+                    it.status == MediaPendingStatus.RUNNING && it.request == built.request && now() - it.startedAtMs in 0 until DOUBLE_TAP_MS
+                }
+                if (running.isNotEmpty()) return MediaGenerateOutcome.Ok(running.map { it.id }.asReversed())
                 val n = if (built.request is MediaStudioGenerateRequest.GenerateVideo) 1 else built.count.coerceIn(1, MAX_PARALLEL_JOBS)
                 MediaGenerateOutcome.Ok(List(n) { startPendingJob(built.request, reuseId = null) })
             }

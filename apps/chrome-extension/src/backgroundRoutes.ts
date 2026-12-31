@@ -22,6 +22,7 @@ import type { TabLifecycleManager } from "./tabLifecycle.ts";
 import type { AppModePopupFallbackManager } from "./uiPanelFallback.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import type { VaultPermissionGate } from "./vaultPermissionGate.ts";
+import type { WsCarrier } from "./wsCarrier.ts";
 
 export interface BridgeRoutesDeps {
   readonly api: ChromeGlobalApi;
@@ -33,6 +34,7 @@ export interface BridgeRoutesDeps {
   readonly tabLifecycle: TabLifecycleManager;
   readonly downloadGuard: DownloadGuardManager;
   readonly nativePort: NativePortManager;
+  readonly wsCarrier: WsCarrier;
   readonly vaultGate: VaultPermissionGate;
   readonly panelFallback: AppModePopupFallbackManager;
   readonly persistSessionState: () => Promise<void>;
@@ -363,6 +365,12 @@ export async function handleUiMessageHelper(
       return deps.buildUiSnapshot();
     case "goat.ui.open_panel":
       await deps.panelFallback.openForWindow(message.windowId);
+      return deps.buildUiSnapshot();
+    case "goat.ui.ws_pair":
+      await deps.wsCarrier.pair(String(message.code));
+      return deps.buildUiSnapshot();
+    case "goat.ui.ws_forget":
+      await deps.wsCarrier.forget();
       return deps.buildUiSnapshot();
   }
 }

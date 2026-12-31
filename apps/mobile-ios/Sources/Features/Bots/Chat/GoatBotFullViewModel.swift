@@ -195,6 +195,19 @@ public final class GoatBotFullViewModel {
     var homeNestedThreads: [ThreadSummary] = []
     /// Chats closed on this phone since the roster was read, the last one first.
     var recentlyClosedChats: [GoatBotChat] = []
+    struct ChatTitle {
+        let text: String
+        let sequence: UInt64
+        enum Origin { case pendingRename, person, other }
+        let origin: Origin
+    }
+    var chatCardTitles: [String: ChatTitle] = [:]
+
+    func withCardTitle(_ chat: GoatBotChat) -> GoatBotChat {
+        guard let name = chatCardTitles[chat.id], name.text != chat.title else { return chat }
+        return GoatBotChat(id: chat.id, title: name.text)
+    }
+
     public internal(set) var isReopeningChat = false
     /// Paired machines summary shown in Bot Home Computers section.
     public internal(set) var homeMachines: [MachineSummary] = []
@@ -227,6 +240,8 @@ public final class GoatBotFullViewModel {
     @ObservationIgnored let taskBox = GoatBotViewModelTaskBox()
     /// Bumped on every bot or chat switch; async work started under an older value never writes.
     var generation = 0
+    /// Computer and bot of every new chat that is being opened. Two computers can list the same bot ID.
+    @ObservationIgnored var openingChats: Set<[String?]> = []
     /// Bumped on every subscribe, so events from a replaced stream are dropped.
     var streamEpoch = 0
     var resyncCount = 0
@@ -406,7 +421,7 @@ public final class GoatBotFullViewModel {
                matchesSeededBot(first, seededBotID: seededBotID, seededMachineID: seededMachineID),
                first.chats.first?.id == seededChatID {
                 bot = first
-                chats = first.chats
+                chats = first.chats.map { withCardTitle($0) }
                 if activeModelState == nil {
                     activeModelState = first.modelState
                 }
@@ -475,6 +490,7 @@ public final class GoatBotFullViewModel {
         botFilesSearchQuery = ""
         presentedBotFilePreview = nil
         recentlyClosedChats = []
+        chatCardTitles = [:]
         switchChat(to: target.chats.first?.id, clearRows: true)
         if !deferHomeLoad {
             reloadHome()
@@ -564,36 +580,5 @@ public final class GoatBotFullViewModel {
         loadPhase = .loading
         let captured = generation
         loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
-    }
-}
-
-/// A reply that was written here can come back from the computer under another ID.
-extension GoatBotFullViewModel {
-    /// The new IDs of the replies that `next` has under another one.
-    static func savedReplies(from previous: [GoatBotChatRow], to next: [GoatBotChatRow]) -> [String: String] {
-        let ids = Set(next.map(\.id)), old = Set(previous.map(\.id))
-        let gone = previous.suffix(8).filter { $0.kind == .bot && !$0.text.isEmpty && !ids.contains($0.id) }
-        guard !gone.isEmpty else { return [:] }
-        var arrived = next.filter { $0.kind == .bot && !$0.isStreaming && !old.contains($0.id) }
-        var saved: [String: String] = [:]
-        for row in gone {
-            let words = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            // The last pieces of a reply that is still written can come only with its saved form.
-            guard let index = arrived.firstIndex(where: {
-                let text = $0.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                return row.isStreaming ? text.hasPrefix(words) : text == words
-            }) else { continue }
-            saved[row.id] = arrived.remove(at: index).id
-        }
-        return saved
-    }
-
-    /// What the reader opened stays open under the new ID.
-    func noteSavedReplies(from previous: [GoatBotChatRow], to next: [GoatBotChatRow]) {
-        savedReplyIDs = Self.savedReplies(from: previous, to: next)
-        for (old, new) in savedReplyIDs where openedDetailIDs.contains(old) {
-            openedDetailIDs.insert(new)
-            openedDetailIDs.remove(old)
-        }
     }
 }

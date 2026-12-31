@@ -536,7 +536,7 @@ final class PenDeviceHubSocketChannel: DeviceHubSocketChannel, DeviceStreamListe
             let ffi: FfiPrivacyCurtainReason = switch r {
             case .awaitingVerification: .awaitingVerification; case .secureField: .secureField; case .screenLocked: .screenLocked
             case .privateWindow: .privateWindow; case .appNotApproved: .appNotApproved; case .permissionMissing: .permissionMissing
-            case .accessOff: .accessOff; case .unknown: .unknown
+            case .accessOff: .accessOff; case .authWall: .authWall; case .captcha: .captcha; case .unknown: .unknown
             }
             return .engaged(reason: ffi)
         } ?? .clear

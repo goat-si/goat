@@ -63,9 +63,10 @@ interface CardGateway {
 }
 /**
  * left_out: a document around it is not of the card's own https origin, or the page did not put the gateway there itself.
- * unused: it is hidden or takes another kind of card. silent: it is loading or did not say what it asks for.
+ * unused: it is hidden or takes another kind of card. silent: it is loading or did not say what it asks for. gone: the page
+ * took it away while it was looked at, and may have put another one there.
  */
-type FoundFrame = CardGateway | "left_out" | "unused" | "silent" | null;
+type FoundFrame = CardGateway | "left_out" | "unused" | "silent" | "gone" | null;
 interface CardFramePlace {
   readonly src: string;
   readonly shown: boolean;
@@ -132,10 +133,11 @@ async function documentOf({ top, open }: CardPage, { element, shows }: Iframe): 
 }
 
 /** A frame that is still loading or does not answer, when the page shows it and means a gateway by it, or does not answer itself. */
-async function silentGateway({ top }: CardPage, { holder, element }: Iframe): Promise<"silent" | null> {
+async function silentGateway({ top }: CardPage, { holder, element }: Iframe): Promise<"silent" | "gone" | null> {
   const asked = await answerOf(placeOf(top.send, holder, element).then((place) => ({ place }), () => ({ place: null })));
   if (asked === null) return "silent";
-  return asked.place?.shown && isCardGateway(asked.place.src) ? "silent" : null;
+  if (asked.place === null) return "gone";
+  return asked.place.shown && isCardGateway(asked.place.src) ? "silent" : null;
 }
 
 /** A sandboxed frame has the gateway's address and no origin. One that went elsewhere has another address by now. */
@@ -155,20 +157,22 @@ async function lookAt(page: CardPage, iframe: Iframe): Promise<FoundFrame> {
   const answer = await page.runFill({ tabId: page.tabId, backendNodeId: undefined, frameId, args: { ...PROBE, kind: "card", origin } }, target);
   if (answer === "top_origin_mismatch" || (answer === "origin_mismatch" && (await isSandboxed(send, frameId, origin)))) return "left_out";
   const place = await placeOf(page.top.send, iframe.holder, iframe.element);
-  if (place === null) return "silent";
+  if (place === null) return "gone";
   if (!place.shown || place.gift) return "unused";
   if (!isCardGateway(place.src)) return "left_out";
   return answer === null || typeof answer === "string" ? "silent" : { target, origin, asked: answer.filledFields, x: place.x, y: place.y };
 }
 
-/** The payment gateway frames of the page, or null when it is not known which there are. */
-async function cardGateways(page: CardPage): Promise<FoundFrame[] | null> {
+/** The payment gateway frames of the page, or null when it is not known which there are. Looks again when one went away. */
+async function cardGateways(page: CardPage, again = true): Promise<FoundFrame[] | null> {
   const iframes = await iframesOf(page.top.send).catch(() => null);
   if (iframes === null) return null;
-  return Promise.all(iframes.map(async (iframe) => {
+  const found = await Promise.all(iframes.map(async (iframe) => {
     const looked = await answerOf(lookAt(page, iframe).then((found) => ({ found })));
     return looked ? looked.found : silentGateway(page, iframe);
   }));
+  if (!found.includes("gone")) return found;
+  return again ? cardGateways(page, false) : null;
 }
 
 /**
@@ -264,6 +268,7 @@ export async function runCardFill(
     for (const { target, args } of slices) {
       const answer = await runFill({ tabId: input.tabId, backendNodeId: undefined, frameId: target.frameId, args, ...typing }, target);
       if (answer === "unknown_after_effect" || (answer === "stopped" && typed.size === 0)) return answer;
+      if (answer === "stopped") break;
       // Any other refusal means that nothing was typed there.
       if (answer !== null && typeof answer === "object") for (const name of answer.filledFields) typed.add(name);
     }

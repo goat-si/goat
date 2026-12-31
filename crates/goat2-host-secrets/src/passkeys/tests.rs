@@ -444,12 +444,9 @@ fn debug_redaction_never_exposes_sensitive_passkey_canaries() {
 fn idp_and_payment_sites_are_blocked_including_through_a_parent_domain_rp_id() {
     let identity = BlockedHostCategory::IdentityProvider;
     let payment = BlockedHostCategory::PaymentCheckout;
+    let google = "https://accounts.google.com";
     for (rp_id, origin, category) in [
-        (
-            "accounts.google.com",
-            "https://accounts.google.com",
-            identity,
-        ),
+        ("accounts.google.com", google, identity),
         ("google.com", "https://www.google.com", identity),
         ("apple.com", "https://www.apple.com", identity),
         ("microsoft.com", "https://www.microsoft.com", identity),

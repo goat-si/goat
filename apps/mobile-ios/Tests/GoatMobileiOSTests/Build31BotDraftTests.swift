@@ -269,6 +269,22 @@ final class Build31BotDraftTests: XCTestCase {
         XCTAssertEqual(store.draft(for: try XCTUnwrap(model.draftKey))?.text, model.composerText)
     }
 
+    func testDockWordsNeverGoToAnotherBot() async throws {
+        let dock = try dock("ship it")
+        for (bot, computer) in [("ops", nil), (nil, "other")] as [(String?, String?)] {
+            let peer = await open()
+            (peer.requestedBotID, peer.requestedMachineID) = (bot, computer)
+            await peer.takeDockMessage(from: dock)
+            XCTAssertEqual([peer.composerText, dock[.bots]], ["", "ship it"])
+        }
+        // A recipient without words is not an empty box either.
+        let model = await open()
+        try pick("Ops", in: model)
+        model.composerText = ""
+        await model.takeDockMessage(from: dock)
+        XCTAssertEqual([model.composerText, model.addressedBotTarget?.name], ["ship it", "Ops"])
+    }
+
     // MARK: A draft for another bot
 
     private func pick(_ name: String, in model: GoatBotFullViewModel) throws {

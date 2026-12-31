@@ -318,18 +318,6 @@
   box-shadow: inset 0 0 0 1px var(--ring);
 }
 
-/* Timeline minimap (v1 TimelineMinimap.tsx): Jun 2026-11-30 "hover-only". v1 keeps the strips visible whenever the
-   side gutter is >= 48px (timelineMinimapGeometry.ts TIMELINE_MINIMAP_PERSISTENT_GUTTER), which read as a stray
-   "☰/=" beside the first message. GOAT 2 shows them only while the rail is hovered or focused, the same opacity and
-   transition v1 uses for narrow gutters; navigation and keyboard access are unchanged. */
-[data-v1] [data-testid="timeline-minimap"][data-persistent-gutter="true"] {
-  opacity: 0;
-  transition: opacity 150ms;
-}
-[data-v1] [data-testid="timeline-minimap"][data-persistent-gutter="true"]:hover,
-[data-v1] [data-testid="timeline-minimap"][data-persistent-gutter="true"]:focus-within {
-  opacity: 1;
-}
 /* G23 Item C: container-query fluid horizontal padding for started threads, BotChat, and SideChat timelines
    (v1/index.css only pads .messages-timeline-scroll inside [data-chat-canvas], which those surfaces do not mount).
    Note: V1ThreadComposer sets its own fluid paddingInline directly on variant="thread" and variant="bot". */

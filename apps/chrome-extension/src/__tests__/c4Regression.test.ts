@@ -6,9 +6,9 @@ import {
   injectableRestoreForeignExtensionIframes,
   type MinimalIframeElement,
 } from "../extensionOriginBarrier.ts";
-import { AppModePopupFallbackManager, type PanelFallbackChromeApi } from "../uiPanelFallback.ts";
+import { AppModePopupFallbackManager } from "../uiPanelFallback.ts";
 import { VaultPermissionGate } from "../vaultPermissionGate.ts";
-import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeDownloadGuard, makeTab } from "./testHelpers.ts";
+import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeDownloadGuard, makePanelApi, makeTab } from "./testHelpers.ts";
 
 const FOREIGN_EXT_ID = "ponmlkjihgfedcbaponmlkjihgfedcba";
 
@@ -752,25 +752,12 @@ describe("C4 Round-1 Regressions: P1 #5, #6, #7, #8", () => {
 
   it("P1 #8: normal sidePanel and app-mode popup opens do not coalesce across windows, and popup URL uses manifest default_popup", async () => {
     let releaseSidePanel: () => void = () => {};
-    const windows = new Map<number, chrome.windows.Window>([
-      [1, { id: 1, focused: true, incognito: false, state: "normal", type: "normal" }],
-      [2, { id: 2, focused: true, incognito: false, state: "normal", type: "app" }],
-    ]);
-    const api: PanelFallbackChromeApi = {
-      getWindow: async (id) => windows.get(id) ?? null,
-      createWindow: async () => ({ id: 200, focused: true, incognito: false, state: "normal", type: "popup" }),
-      updateWindow: async (id) => ({ id, focused: true, incognito: false, state: "normal", type: "popup" }),
-      openSidePanel: async () => {
-        await new Promise<void>((r) => {
-          releaseSidePanel = r;
-        });
-      },
-      getPopupUrl: () => `chrome-extension://${OWN_EXT_ID}/popup.html`,
-    };
+    const { api, openSidePanel } = makePanelApi();
+    openSidePanel.mockImplementationOnce(() => new Promise((resolve) => { releaseSidePanel = resolve; }));
     const mgr = new AppModePopupFallbackManager(api);
     const pNormal = mgr.openForWindow(1);
     const pApp = mgr.openForWindow(2);
-    expect(await pApp).toEqual({ mode: "popup_created", windowId: 200 });
+    expect(await pApp).toEqual({ mode: "popup_created", windowId: 100 });
     releaseSidePanel();
     expect(await pNormal).toEqual({ mode: "side_panel", windowId: 1 });
 

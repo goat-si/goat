@@ -54,6 +54,7 @@ class GoatNavigatorTest {
         val file = GoatFilesScope("env-1", "t1")
         nav.navigate(GoatRoute.ThreadFile(file, listOf("a.kt")))
         nav.push(GoatRoute.ThreadFile(file, listOf("b.kt")))
+        nav.push(GoatRoute.ThreadFile(file, listOf("b.kt")))
         assertEquals(2, nav.stack.size)
         nav.goBack()
         assertEquals(listOf("a.kt"), (nav.topRoute as GoatRoute.ThreadFile).path)

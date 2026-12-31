@@ -49,6 +49,7 @@ const READS: &[&str] = &[
     scripts::SENSITIVE_VALUES_FN,
     scripts::PRINT_TEXT_FN,
     scripts::SITE_PROBE_FN,
+    scripts::CHALLENGE_PROBE_FN,
     scripts::FILE_INPUT_BY_ID_FN,
     scripts::QUERY_SELECTOR_FN,
     scripts::COLLECT_REDACTION_FN,

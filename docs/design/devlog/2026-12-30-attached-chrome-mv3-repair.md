@@ -43,6 +43,11 @@ the record of the agent's press, so its own click counted as the person taking o
   seen). Any other page keeps the question,
   because the review found that a person's unsent form would be lost otherwise. The close then ends with a timeout.
 
+- A picture that takes too long is asked for once more, as in the other browsers. The extension gave up after 3 seconds,
+  before the host's own 5, and the host read that answer as "unavailable" and did not try again. The host's budget now
+  decides, and the refusal names the reason the extension gave (minimized window, page changed, person in control).
+  A person who takes the tab ends a picture that is still being made. Nobody asks again in a request's last two seconds.
+
 ## Not changed
 - Reporting an idle detach to the host. With and without the report the results in Chrome 159 were the same: the host arms
   recording and routes again before each action, the first look finds the frames of other sites, and an element seen

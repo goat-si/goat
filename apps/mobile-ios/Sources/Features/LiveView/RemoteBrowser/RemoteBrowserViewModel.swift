@@ -414,7 +414,7 @@ public final class RemoteBrowserViewModel {
         liveViewStore.setSessionStatus(sessionID: sid, status: .streaming)
         let generation = frameGeneration
         let epoch = targetEpoch
-        let frames = service.frames(surface: surface, threadId: threadId, tabId: activeTabId)
+        let frames = service.fullViewFrames(surface: surface, threadId: threadId, tabId: activeTabId)
         frameTask = Task { [weak self] in
             for await event in frames {
                 guard let self, !Task.isCancelled else { return }

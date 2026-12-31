@@ -475,6 +475,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         XCTAssertEqual(snap.bots.map(\.id), ["goat"])
     }
 
+    @MainActor
     func testSecondaryHostPoolOwnerRelaysRemoteHubBotsViaMachineScopedListBots() async throws {
         let (client, bridge, _) = Self.makePreviewClient()
 
@@ -482,11 +483,10 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
             if method == "list_bots" {
                 let obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)
                 if let machine = obj?["machine"] as? [String: Any], (machine["nodeId"] as? String) == "node-pool-hub" {
-                    return (
-                        true,
-                        #"{"bots":[{"botId":"goat","role":"main","name":"Hub GOAT Bot","purpose":"Pool Hub Bot","sessionThreadId":"thr-hub-main"}]}"#,
-                        nil
-                    )
+                    return (true, """
+                        {"bots":[{"botId":"goat","role":"main","name":"Hub GOAT Bot","purpose":"Pool Hub Bot",
+                         "sessionThreadId":"thr-hub-main","chatTabs":[{"threadId":"tab","title":"Draft"}]}]}
+                        """, nil)
                 }
                 return (false, nil, "local_ui_only")
             }
@@ -496,42 +496,52 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         let (_, sock) = try await Self.pairAndConnect(
             client: client, bridge: bridge, environmentID: "env-secondary", label: "Secondary Mac", nodeByte: 0x91, pubByte: 0xA1
         )
-        // Secondary host delivers empty local bots on cards_caught_up + host_status naming remote poolOwner.
-        bridge.emitInboundFrame(environmentID: "env-secondary", socketID: sock, rawJSON: #"{"type":"cards_caught_up","subId":"c"}"#)
-        bridge.emitInboundFrame(
-            environmentID: "env-secondary",
-            socketID: sock,
-            rawJSON: """
+        func emit(_ frame: String) { bridge.emitInboundFrame(environmentID: "env-secondary", socketID: sock, rawJSON: frame) }
+        emit(#"{"type":"cards_caught_up","subId":"c"}"#)
+        emit("""
             {"type":"host_status","subId":"hs",
              "poolOwner":{"v":1,"phase":"ready","nodeId":"node-pool-hub","clusterId":"c1","generation":1,"rosterRevision":1,"roster":{"main":"goat"}},
              "poolMain":{"nodeId":"node-pool-hub","botId":"goat"}}
-            """
-        )
+            """)
+        func cards(_ primary: String, _ tab: String) {
+            emit("""
+                {"type":"cards_changed","subId":"c","cards":[
+                  {"id":"thr-hub-main","machine":{"nodeId":"node-pool-hub"},"kind":"bot","title":"\(primary)","status":"ready"},
+                  {"id":"tab","machine":{"nodeId":"node-pool-hub"},"kind":"bot","title":"\(tab)","status":"ready"},
+                  {"id":"tab","kind":"bot","title":"Other machine","status":"ready"}
+                ]}
+                """)
+        }
+        cards("Planning", "Untitled thread")
         await client.waitForDrainIdle()
-
         let snap = try await client.loadWorkspaceSnapshot()
         XCTAssertEqual(snap.bots.count, 1)
         XCTAssertEqual(snap.bots[0].id, "goat")
         XCTAssertEqual(snap.bots[0].name, "Hub GOAT Bot")
         XCTAssertEqual(snap.bots[0].machineID, "node-pool-hub")
         XCTAssertEqual(snap.bots[0].activeThreadID, "node-pool-hub::thr-hub-main")
+        let route = GoatBotRouteModels { _ in GoatBotFullViewModel(service: ClientGoatBotFullService(client: client)) }
+        let model = route.viewModel
+        model.seed(from: snap)
+        XCTAssertEqual(model.chats.first?.title, "Planning")
+        await model.start()
+        defer { model.cancelAllTasks() }
+        XCTAssertEqual(model.chats.map(\.title), ["Planning", "Draft"])
+        route.sync(from: snap)
+        XCTAssertEqual(model.chats.map(\.title), ["Planning", "Draft"])
+        cards("Weekly plan", "Release checklist")
+        await client.waitForDrainIdle()
+        route.sync(from: try await client.loadWorkspaceSnapshot())
+        XCTAssertEqual(model.chats.map(\.title), ["Weekly plan", "Release checklist"])
+        XCTAssertEqual(model.bot?.name, "Hub GOAT Bot")
     }
 
     // MARK: - Addendum: >32 Bot Chat Tabs (64+ uncapped tabs + bot_chat_tab open/close/reopen)
 
     private static func makeBotTabsPayload(_ tabObjects: [[String: Any]]) -> [String: Any] {
-        [
-            "type": "bot_changed",
-            "subId": "c",
-            "bot": [
-                "botId": "goat",
-                "role": "main",
-                "name": "GOAT Bot",
-                "purpose": "Primary",
-                "sessionThreadId": "thr-main",
-                "chatTabs": tabObjects,
-            ],
-        ]
+        ["type": "bot_changed", "subId": "c", "bot": [
+            "botId": "goat", "role": "main", "name": "GOAT Bot", "purpose": "Primary", "sessionThreadId": "thr-main", "chatTabs": tabObjects,
+        ]]
     }
 
     func testBotChatTabsDecodeUncapped64PlusAndWireOpenCloseReopenRPCs() async throws {
@@ -571,32 +581,14 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         let (_, sock) = try await Self.pairAndConnect(
             client: client, bridge: bridge, environmentID: "env-tabs", label: "Tabs Mac", nodeByte: 0xB1, pubByte: 0xC1
         )
-        bridge.emitInboundFrame(
-            environmentID: "env-tabs",
-            socketID: sock,
-            rawJSON: #"{"type":"host_status","subId":"hs","botChatTabs":true}"#
-        )
-
-        // Build 64 open chatTabs + 2 closed chatTabs (>32 cap test!).
-        var tabObjects: [[String: Any]] = (1...64).map { idx in
-            ["threadId": "thr-tab-\(idx)"]
-        }
+        func emit(_ frame: String) { bridge.emitInboundFrame(environmentID: "env-tabs", socketID: sock, rawJSON: frame) }
+        emit(#"{"type":"host_status","subId":"hs","botChatTabs":true}"#)
+        var tabObjects: [[String: Any]] = (1...64).map { ["threadId": "thr-tab-\($0)"] }
         tabObjects.append(["threadId": "thr-closed-1", "closedAt": "2026-12-20T01:00:00Z"])
         tabObjects.append(["threadId": "thr-closed-2", "closedAt": "2026-12-20T02:00:00Z"])
-
-        let botPayload = Self.makeBotTabsPayload(tabObjects)
-        bridge.emitInboundFrame(
-            environmentID: "env-tabs",
-            socketID: sock,
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON(botPayload)
-        )
-        // Also emit a live card for tab #64 to verify live card title & working state rollup.
-        bridge.emitInboundFrame(
-            environmentID: "env-tabs",
-            socketID: sock,
-            rawJSON: #"{"type":"card_changed","subId":"c","card":{"id":"thr-tab-64","title":"Tab 64 Analysis","kind":"bot","status":"working","unread":true}}"#
-        )
-        bridge.emitInboundFrame(environmentID: "env-tabs", socketID: sock, rawJSON: #"{"type":"cards_caught_up","subId":"c"}"#)
+        emit(LiveGoatCoreClientProjections.encodeJSON(Self.makeBotTabsPayload(tabObjects)))
+        emit(#"{"type":"card_changed","subId":"c","card":{"id":"thr-tab-64","title":"Tab 64 Analysis","kind":"bot","status":"working","unread":true}}"#)
+        emit(#"{"type":"cards_caught_up","subId":"c"}"#)
         await client.waitForDrainIdle()
 
         // Verify all 65 open chats (1 session + 64 tabs, 0 closed) are surfaced without any 32 cap!
@@ -606,6 +598,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         XCTAssertTrue(goatBot.chatTabsSupported)
         XCTAssertEqual(goatBot.chats.count, 65, "Must surface session thread + all 64 open chat tabs without any 32-tab cap")
         XCTAssertEqual(goatBot.chats.first?.id, "thr-main")
+        XCTAssertEqual(goatBot.chats.first?.title, "GOAT Bot")
         XCTAssertEqual(goatBot.chats.last?.id, "thr-tab-64")
         XCTAssertEqual(goatBot.chats.last?.title, "Tab 64 Analysis")
         XCTAssertFalse(goatBot.chats.contains(where: { $0.id == "thr-closed-1" || $0.id == "thr-closed-2" }))

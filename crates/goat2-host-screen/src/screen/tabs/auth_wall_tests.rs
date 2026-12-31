@@ -32,77 +32,63 @@ fn saved(domain: Option<&str>, kind: Option<VaultItemKind>) -> ManagedSecretEntr
 #[test]
 fn classifies_sign_in_challenge_and_payment_pages() {
     use HumanOnlyPage::*;
-    for (url, want) in [
+    for (want, urls) in [
         (
-            "https://accounts.google.com/v3/signin/identifier",
             Some(SignIn),
+            &[
+                "https://accounts.google.com/v3/signin/identifier",
+                "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+                "https://acme.okta.com/app/x/sso/saml",
+                "https://github.com/login",
+                "https://github.com/login/oauth/authorize?client_id=x",
+                "https://sso.example.com/authorize?response_type=code&client_id=abc&redirect_uri=x",
+                "https://idp.example.com/sso?SAMLRequest=abc",
+                "https://fs.example.com/adfs/ls/?wa=wsignin1.0",
+            ][..],
         ),
         (
-            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-            Some(SignIn),
-        ),
-        ("https://acme.okta.com/app/x/sso/saml", Some(SignIn)),
-        ("https://github.com/login", Some(SignIn)),
-        (
-            "https://github.com/login/oauth/authorize?client_id=x",
-            Some(SignIn),
-        ),
-        ("https://github.com/example/repo", None),
-        (
-            "https://sso.example.com/authorize?response_type=code&client_id=abc&redirect_uri=x",
-            Some(SignIn),
-        ),
-        ("https://idp.example.com/sso?SAMLRequest=abc", Some(SignIn)),
-        (
-            "https://fs.example.com/adfs/ls/?wa=wsignin1.0",
-            Some(SignIn),
-        ),
-        ("https://example.com/search?response_type=list", None),
-        (
-            "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b",
-            Some(BotChallenge),
-        ),
-        (
-            "https://shop.example.com/cdn-cgi/challenge-platform/h/g/orchestrate",
-            Some(BotChallenge),
-        ),
-        ("https://shop.example.com/?__cf_chl_rt_tk=abc", None),
-        (
-            "https://www.google.com/sorry/index?continue=x",
-            Some(BotChallenge),
-        ),
-        (
-            "https://www.google.com/recaptcha/api2/anchor?k=x",
-            Some(BotChallenge),
-        ),
-        ("https://www.google.com/recaptcha/admin", None),
-        ("https://www.google.com/search?q=sorry", None),
-        (
-            "https://newassets.hcaptcha.com/captcha/v1",
-            Some(BotChallenge),
-        ),
-        ("https://dashboard.hcaptcha.com/", None),
-        ("https://checkout.stripe.com/c/pay/cs_test", Some(Payment)),
-        ("https://www.paypal.com/checkoutnow", Some(Payment)),
-        ("https://docs.stripe.com/payments", None),
-        ("https://developer.paypal.com/api/rest/", None),
-        ("https://auth0.com/docs/get-started", None),
-        ("https://developer.okta.com/docs/", None),
-        ("https://example.com/", None),
-        ("http://localhost:3000/login", None),
-        (
-            "http://localhost:8080/realms/x/protocol/openid-connect/auth?response_type=code&client_id=dev",
             None,
+            &[
+                "https://github.com/example/repo",
+                "https://example.com/search?response_type=list",
+                "https://shop.example.com/?__cf_chl_rt_tk=abc",
+                "https://www.google.com/recaptcha/admin",
+                "https://www.google.com/search?q=sorry",
+                "https://dashboard.hcaptcha.com/",
+                "https://docs.stripe.com/payments",
+                "https://developer.paypal.com/api/rest/",
+                "https://auth0.com/docs/get-started",
+                "https://developer.okta.com/docs/",
+                "https://example.com/",
+                "http://localhost:3000/login",
+                "http://localhost:8080/realms/x/protocol/openid-connect/auth?response_type=code&client_id=dev",
+                "http://192.168.1.10:8080/authorize?response_type=code&client_id=dev",
+                "http://app.test/cdn-cgi/challenge-platform/h/b",
+                "about:blank",
+                "not a url",
+            ][..],
         ),
         (
-            "http://192.168.1.10:8080/authorize?response_type=code&client_id=dev",
-            None,
+            Some(BotChallenge),
+            &[
+                "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b",
+                "https://shop.example.com/cdn-cgi/challenge-platform/h/g/orchestrate",
+                "https://www.google.com/sorry/index?continue=x",
+                "https://www.google.com/recaptcha/api2/anchor?k=x",
+                "https://newassets.hcaptcha.com/captcha/v1",
+            ][..],
         ),
-        ("http://app.test/cdn-cgi/challenge-platform/h/b", None),
-        ("about:blank", None),
-        ("not a url", None),
+        (
+            Some(Payment),
+            &[
+                "https://checkout.stripe.com/c/pay/cs_test",
+                "https://www.paypal.com/checkoutnow",
+            ][..],
+        ),
     ] {
-        assert_eq!(classify(url), want, "{url}");
+        for url in urls {
+            assert_eq!(classify(url), want, "{url}");
+        }
     }
 }
 
@@ -133,16 +119,9 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
             "{method:?} checks the current page first"
         );
     }
+    use TabMethod::*;
     for method in [
-        TabMethod::Observe,
-        TabMethod::Screenshot,
-        TabMethod::Status,
-        TabMethod::Navigate,
-        TabMethod::Back,
-        TabMethod::Close,
-        TabMethod::WaitFor,
-        TabMethod::Hover,
-        TabMethod::ReadPage,
+        Observe, Screenshot, Status, Navigate, Back, Close, WaitFor, ReadPage,
     ] {
         assert_eq!(refusal(method, idp), None, "{method:?} stays allowed");
         assert!(
@@ -150,171 +129,105 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
             "{method:?} needs no status first"
         );
     }
-    assert!(needs_current_page(
-        TabMethod::Observe,
-        Some("https://vault.bitwarden.com/")
-    ));
-    assert_eq!(
-        refusal(TabMethod::Click, Some("https://example.com/")),
-        None
-    );
-    assert_eq!(refusal(TabMethod::Click, None), None);
-    assert_eq!(
-        refusal(
-            TabMethod::Click,
-            Some("https://checkout.stripe.com/c/pay/x")
-        )
-        .expect("payment page refused")["error"]["code"],
-        "read_only_origin"
-    );
+    let captcha = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b";
+    for method in [Hover, Scroll, SelectText, Emulate] {
+        assert_eq!(refusal(method, idp), None, "{method:?} stays allowed");
+        assert!(refusal(method, Some(captcha)).is_some(), "{method:?}");
+        assert!(needs_current_page(method, None), "{method:?}");
+    }
+    assert_eq!(refusal(Observe, Some(captcha)), None);
+    let vault = "https://vault.bitwarden.com/";
+    assert!(needs_current_page(TabMethod::Observe, Some(vault)));
+    let click = |url| refusal(TabMethod::Click, url);
+    assert_eq!(click(Some("https://example.com/")), None);
+    assert_eq!(click(None), None);
+    let payment = click(Some("https://checkout.stripe.com/c/pay/x")).unwrap();
+    assert_eq!(payment["error"]["code"], "read_only_origin");
 
-    let mut reply =
-        json!({"url": "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b"});
-    annotate(TabMethod::Observe, &mut reply);
-    assert_eq!(reply["authWall"]["kind"], "bot_challenge");
-    assert_eq!(reply["authWall"]["needsHuman"], true);
-    let mut fetched = json!({"url": "https://accounts.google.com/"});
-    annotate(TabMethod::Fetch, &mut fetched);
-    assert!(
-        fetched.get("authWall").is_none(),
-        "a fetch reply names the resource, not the tab"
-    );
-    let mut plain = json!({"url": "https://example.com/"});
-    annotate(TabMethod::Observe, &mut plain);
-    assert!(plain.get("authWall").is_none());
+    let note = |method, url: &str| {
+        let mut reply = json!({"url": url});
+        annotate(method, &mut reply);
+        reply["authWall"].take()
+    };
+    let wall = note(Observe, captcha);
+    assert!(wall["kind"] == "bot_challenge" && wall["needsHuman"] == true);
+    // A fetch reply names the resource, not the tab.
+    assert!(note(TabMethod::Fetch, "https://accounts.google.com/").is_null());
+    assert!(note(TabMethod::Observe, "https://example.com/").is_null());
 }
 
 #[test]
-fn captcha_handoff_includes_lan_shared_ip_cascade_warning_without_bypass() {
+fn a_challenge_goes_to_the_person_with_the_lan_warning_whatever_the_page_address() {
     let challenge = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b";
-    let blocked = refusal(TabMethod::Click, Some(challenge)).expect("CAPTCHA click refused");
-    assert_eq!(blocked["error"]["code"], "auth_wall");
-    assert_eq!(blocked["error"]["needsHuman"], true);
-    assert_eq!(blocked["error"]["nothingSent"], true);
-    assert_eq!(blocked["error"]["effectStarted"], false);
+    let by_address = refusal(TabMethod::Click, Some(challenge)).expect("CAPTCHA click refused");
+    // The browser found one inside an ordinary page.
+    let outcome = json!({"kind": "refused", "reason": "bot_challenge"});
+    let outcome = serde_json::from_value(outcome).unwrap();
+    let refused = relay_send::unwrap_tab_outcome(outcome, true).err();
+    assert_eq!(refused, Some((by_address.clone(), false)));
+    let error = &by_address["error"];
+    assert_eq!(error["code"], "auth_wall");
+    assert!(error["needsHuman"] == true && error["nothingSent"] == true);
+    assert_eq!(error["effectStarted"], false);
+    let warning = error["warning"].as_str().unwrap();
+    let next_step = error["nextStep"].as_str().unwrap();
+    assert!(warning.contains("LAN") && warning.contains("IP") && warning.contains("cascade"));
+    assert!(next_step.contains("Never try to solve or get around it") && next_step.contains("IP"));
 
-    let warning = blocked["error"]["warning"]
-        .as_str()
-        .expect("CAPTCHA refusal must carry warning field");
-    assert!(
-        warning.contains("LAN") && warning.contains("IP") && warning.contains("cascade"),
-        "expected LAN/shared-IP cascade warning, got: {warning}"
-    );
-    let next_step = blocked["error"]["nextStep"]
-        .as_str()
-        .expect("CAPTCHA refusal nextStep");
-    assert!(
-        next_step.contains("Never try to solve or get around it"),
-        "must preserve anti-bypass instruction: {next_step}"
-    );
-    assert!(
-        next_step.contains("LAN") || next_step.contains("shared-IP") || next_step.contains("IP"),
-        "nextStep should also surface LAN/shared-IP cascade notice: {next_step}"
-    );
-
-    let mut observed = json!({"url": challenge});
+    let shown = json!({"vendor": "hcaptcha", "kind": "widget"});
+    let mut observed = json!({"url": "https://example.com/", "challenge": shown});
     annotate(TabMethod::Observe, &mut observed);
-    let obs_warning = observed["authWall"]["warning"]
-        .as_str()
-        .expect("CAPTCHA authWall annotation must carry warning field");
-    assert_eq!(obs_warning, warning);
+    assert_eq!(observed["authWall"]["kind"], "bot_challenge");
+    assert_eq!(observed["authWall"]["warning"], error["warning"]);
 
-    // Non-CAPTCHA auth walls (sign-in / payment) must NOT emit the CAPTCHA cascade warning.
-    let sign_in = refusal(
-        TabMethod::Click,
-        Some("https://accounts.google.com/v3/signin/identifier"),
-    )
-    .expect("sign-in refused");
-    assert!(sign_in["error"].get("warning").is_none());
-    let payment = refusal(
-        TabMethod::Click,
-        Some("https://checkout.stripe.com/c/pay/cs_test"),
-    )
-    .expect("payment refused");
-    assert!(payment["error"].get("warning").is_none());
+    // Other pages for the person carry no CAPTCHA warning.
+    for page in ["github.com/login", "www.paypal.com/checkoutnow"] {
+        let refused = refusal(TabMethod::Click, Some(&format!("https://{page}"))).unwrap();
+        assert!(refused["error"].get("warning").is_none(), "{page}");
+    }
 }
 
 #[test]
 fn saved_login_handoff_guard_requires_recent_fill_login_or_explicit_reason() {
-    let login = Some(VaultItemKind::Login);
-    for (domain, kind, origin, matches) in [
-        (
-            Some("acme.example.com"),
-            login.clone(),
-            "https://acme.example.com/login",
-            true,
-        ),
-        (
-            Some("https://[::1]:8443"),
-            login.clone(),
-            "https://[::1]:8443/login",
-            true,
-        ),
-        (
-            Some("http://localhost:3000"),
-            login.clone(),
-            "http://localhost:3000",
-            true,
-        ),
+    let login = || Some(VaultItemKind::Login);
+    let fills =
+        |domain, kind, origin| entries_have_matching_saved_login(&[saved(domain, kind)], origin);
+    for (domain, origin, matches) in [
+        ("acme.example.com", "https://acme.example.com/login", true),
+        ("https://[::1]:8443", "https://[::1]:8443/login", true),
+        ("http://localhost:3000", "http://localhost:3000", true),
         // Exactly the site: tab.fillLogin fills nowhere else.
-        (
-            Some("acme.example.com"),
-            login.clone(),
-            "https://sso.acme.example.com",
-            false,
-        ),
-        (
-            Some("acme.example.com"),
-            login.clone(),
-            "https://acme.example.com:8443",
-            false,
-        ),
-        (
-            Some("acme.example.com"),
-            login.clone(),
-            "https://evil-acme.example.com",
-            false,
-        ),
-        (
-            Some("*.acme.example.com"),
-            login.clone(),
-            "https://sso.acme.example.com",
-            false,
-        ),
-        (None, login.clone(), "https://acme.example.com", false),
+        ("acme.example.com", "https://sso.acme.example.com", false),
+        ("acme.example.com", "https://acme.example.com:8443", false),
+        ("acme.example.com", "https://evil-acme.example.com", false),
+        ("*.acme.example.com", "https://sso.acme.example.com", false),
         // Agents never fill there, so the person has to sign in.
-        (Some("github.com"), login, "https://github.com", false),
-        // Only a login signs in.
-        (
-            Some("acme.example.com"),
-            Some(VaultItemKind::ApiKey),
-            "https://acme.example.com",
-            false,
-        ),
-        (
-            Some("acme.example.com"),
-            None,
-            "https://acme.example.com",
-            false,
-        ),
+        ("github.com", "https://github.com", false),
     ] {
-        let found = entries_have_matching_saved_login(&[saved(domain, kind.clone())], origin);
-        assert_eq!(found, matches, "{kind:?} for {domain:?} at {origin}");
+        let found = fills(Some(domain), login(), origin);
+        assert_eq!(found, matches, "{domain} at {origin}");
+    }
+    let site = "https://acme.example.com";
+    assert!(!fills(None, login(), site));
+    // Only a login signs in.
+    for kind in [Some(VaultItemKind::ApiKey), None] {
+        assert!(!fills(Some("acme.example.com"), kind, site));
     }
 
-    // When no matching saved login exists, raw login handoff is allowed even with brief reason.
-    assert!(
+    let guard = |has_matching_saved_login, has_recent_fill_login_attempt, reason| {
         evaluate_login_handoff_guard(&LoginHandoffGuardInput {
-            origin: "https://other.example.org",
-            has_matching_saved_login: false,
-            has_recent_fill_login_attempt: false,
-            reason: Some("login"),
+            origin: "https://acme.example.com",
+            has_matching_saved_login,
+            has_recent_fill_login_attempt,
+            reason,
         })
-        .is_ok()
-    );
-
-    // When a matching saved login exists, missing/blank/boilerplate/punctuation-only reasons
-    // without recent fill_login attempt must fail closed.
+    };
+    // A brief reason is enough without a matching saved login, or after a recent fill_login attempt.
+    assert!(guard(false, false, Some("login")).is_ok());
+    assert!(guard(true, true, Some("login")).is_ok());
+    // Without an attempt, a matching saved login needs a substantive reason.
+    let explicit = "Saved login uses old account; need admin credentials for staging org.";
+    assert!(guard(true, false, Some(explicit)).is_ok());
     for weak_reason in [
         None,
         Some(""),
@@ -330,82 +243,33 @@ fn saved_login_handoff_guard_requires_recent_fill_login_or_explicit_reason() {
         Some("............"),
         Some("!@#$%^&*()_+"),
     ] {
-        let err = evaluate_login_handoff_guard(&LoginHandoffGuardInput {
-            origin: "https://acme.example.com",
-            has_matching_saved_login: true,
-            has_recent_fill_login_attempt: false,
-            reason: weak_reason,
-        })
-        .expect_err("must refuse raw login handoff when saved login exists");
+        let err = guard(true, false, weak_reason).expect_err("a saved login exists");
         assert_eq!(err.code, SAVED_LOGIN_HANDOFF_BLOCKED_CODE);
         assert!(err.message.contains("fillLogin") || err.message.contains("fill_login"));
     }
-
-    // Recent fill_login attempt unlocks raw login handoff even with brief reason.
-    assert!(
-        evaluate_login_handoff_guard(&LoginHandoffGuardInput {
-            origin: "https://acme.example.com",
-            has_matching_saved_login: true,
-            has_recent_fill_login_attempt: true,
-            reason: Some("login"),
-        })
-        .is_ok()
-    );
-
-    // Explicit substantive reason unlocks raw login handoff without prior fill_login.
-    assert!(
-        evaluate_login_handoff_guard(&LoginHandoffGuardInput {
-            origin: "https://acme.example.com",
-            has_matching_saved_login: true,
-            has_recent_fill_login_attempt: false,
-            reason: Some("Saved login uses old account; need admin credentials for staging org."),
-        })
-        .is_ok()
-    );
 }
 
 #[test]
 fn recent_fill_login_attempt_tracker_scopes_by_thread_origin_and_window() {
     let base_ms: i64 = 1_700_000_000_000;
-    let thread_a = "thr-saved-login-test-a";
-    let thread_b = "thr-saved-login-test-b";
-    let origin = "https://tracker-test.example.com";
-
-    record_fill_login_attempt_at(thread_a, "https://tracker-test.example.com/login", base_ms);
-
-    assert!(has_recent_fill_login_attempt_at(
-        thread_a,
-        origin,
-        base_ms + 1_000
-    ));
-    // Different thread or different origin must NOT inherit the attempt.
-    assert!(!has_recent_fill_login_attempt_at(
-        thread_b,
-        origin,
-        base_ms + 1_000
-    ));
-    assert!(!has_recent_fill_login_attempt_at(
-        thread_a,
-        "https://other.example.com",
-        base_ms + 1_000
-    ));
-    // Expired outside the window must return false.
-    assert!(!has_recent_fill_login_attempt_at(
-        thread_a,
-        origin,
-        base_ms + RECENT_FILL_LOGIN_WINDOW_MS + 1
-    ));
+    let (thread, site) = ("thr-saved-login-test-a", "https://tracker-test.example.com");
+    record_fill_login_attempt_at(thread, "https://tracker-test.example.com/login", base_ms);
+    let window = RECENT_FILL_LOGIN_WINDOW_MS;
+    for (thread, origin, after_ms, recent) in [
+        (thread, site, 1_000, true),
+        ("thr-saved-login-test-b", site, 1_000, false),
+        (thread, "https://other.example.com", 1_000, false),
+        (thread, site, window + 1, false),
+    ] {
+        let found = has_recent_fill_login_attempt_at(thread, origin, base_ms + after_ms);
+        assert_eq!(found, recent, "{thread} at {origin} after {after_ms}");
+    }
 }
 
 /// Typing can submit a form (Enter in the text, a field that submits itself), so the page is asked for again.
 #[test]
 fn typing_and_setting_a_value_may_navigate() {
-    for method in [
-        TabMethod::TypeText,
-        TabMethod::SetValue,
-        TabMethod::PressKey,
-    ] {
-        assert!(may_navigate(method), "{method:?}");
-    }
-    assert!(!may_navigate(TabMethod::Observe));
+    use TabMethod::*;
+    assert!([TypeText, SetValue, PressKey].into_iter().all(may_navigate));
+    assert!(!may_navigate(Observe));
 }

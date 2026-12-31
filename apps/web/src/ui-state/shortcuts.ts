@@ -1,7 +1,9 @@
 // Essential daily keyboard shortcuts for GOAT 2 (matching GOAT v1 DEFAULT_KEYBINDINGS in packages/shared/src/keybindings.ts).
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
+import { sortActiveThreadsByOrderKey, sortByRankThenPrompt, sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
+import { groupSidebarCards, sidebarSortFields, sidebarSortKey } from "./sidebarJump.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
-import { threadKey } from "../host/threadIdentity.ts";
+import { LOCAL_HOST_ENVIRONMENT_ID as GOAT2_LOCAL_ENV_ID, threadKey } from "../host/threadIdentity.ts";
 import { isThreadUnread, type ReadMarks } from "../threads/readState.ts";
 import { dispatchPreviewAction } from "../uiHelpersEntry.ts";
 import { isImeComposingEvent } from "./ime.ts";
@@ -86,6 +88,7 @@ export interface DailyShortcutContext {
   readonly shortcutsHelpOpen?: boolean | undefined;
   readonly commandPaletteOpen?: boolean | undefined;
   readonly hasOtherOverlay?: boolean | undefined;
+  readonly sidebarJumpBlocked?: boolean;
   readonly inExpandedCombobox?: boolean | undefined;
   readonly canStopTurn: boolean;
 }
@@ -160,6 +163,10 @@ export function mayMatchDailyShortcutEvent(
 /** A Cmd/Ctrl shortcut as this platform writes it: "⌘U" on macOS, "Ctrl+U" on Windows and Linux. */
 export function modShortcutLabel(key: string, platform: string = currentPlatform()): string {
   return isMacPlatform(platform) || platform === "" ? `⌘${key}` : `Ctrl+${key}`;
+}
+
+function sidebarJump(ctx: DailyShortcutContext, digit: string | undefined): DailyShortcutAction | null {
+  return (ctx.sidebarJumpBlocked ?? ctx.hasOverlay) ? null : { type: "jump_slot", index: Number(digit) - 1 };
 }
 
 export function resolveDailyShortcut(
@@ -311,10 +318,7 @@ export function resolveDailyShortcut(
             return { type: "open_composer_control", command: command as ComposerControlCommand };
           }
           const jumpMatch = /^thread\.jump\.([1-9])$/.exec(command);
-          if (jumpMatch) {
-            if (ctx.hasOverlay) return null;
-            return { type: "jump_slot", index: Number(jumpMatch[1]) - 1 };
-          }
+          if (jumpMatch) return sidebarJump(ctx, jumpMatch[1]);
           const railJump = /^rail\.jump\.([1-9])$/.exec(command);
           if (railJump) {
             if (ctx.hasOverlay) return null;
@@ -419,10 +423,7 @@ export function resolveDailyShortcut(
   // Cmd+1..9 -> the Nth item of the inner sidebar (Spaces and threads in Threads, bots in Bots, the list of any other
   // mode); never the far-left rail. Guarded while a modal/overlay is open.
   const digitMatch = /^Digit([1-9])$/.exec(event.code ?? "") ?? /^([1-9])$/.exec(key);
-  if (digitMatch) {
-    if (ctx.hasOverlay) return null;
-    return { type: "jump_slot", index: Number(digitMatch[1]) - 1 };
-  }
+  if (digitMatch) return sidebarJump(ctx, digitMatch[1]);
 
   // Terminal owns Cmd+N, Cmd+D, Cmd+W while focused.
   if (ctx.inTerminal) return null;
@@ -508,8 +509,11 @@ export function readDomShortcutContext(
   const inKeybindingCapture = Boolean(target?.closest?.("[data-keybinding-capture]"));
   const inExpandedCombobox = Boolean(target?.closest?.('[role="combobox"][aria-expanded="true"]'));
   let modelPickerOpen = false, shortcutsHelpOpen = false, commandPaletteOpen = false;
+  let sidebarJumpBlocked = opts.confirmDialogActive;
   let hasOtherOverlay = opts.confirmDialogActive;
   const classifyOverlay = (el: Element) => {
+    // The Threads drawer and both layers of its details popover are workspace navigation surfaces.
+    if (!el.matches?.('[data-sidebar-col][data-sidebar-overlay="true"], [data-thread-details-panel="popover"], [data-slot="popover-popup"][data-workspace-area="details"]')) sidebarJumpBlocked = true;
     if (typeof el.hasAttribute === "function" && el.hasAttribute("data-model-panel")) {
       modelPickerOpen = true;
     } else if (
@@ -537,7 +541,7 @@ export function readDomShortcutContext(
   return {
     platform, inTerminal, inEditable, inNonComposerInput, inContentEditable, inSideChat, inBrowserSurface,
     inKeybindingCapture, hasOverlay, modelPickerOpen, shortcutsHelpOpen, commandPaletteOpen, hasOtherOverlay,
-    inExpandedCombobox, canStopTurn: opts.canStopTurn,
+    inExpandedCombobox, sidebarJumpBlocked, canStopTurn: opts.canStopTurn,
   };
 }
 
@@ -666,7 +670,6 @@ export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undef
 
 const SIDEBAR_SCOPE_STORAGE_KEY = "goat2:sidebar:project-scope";
 const CLIENT_SETTINGS_STORAGE_KEY = "goat2:v1-client-settings";
-const GOAT2_LOCAL_ENV_ID = "goat2-local";
 
 function readPersistedScopeKeys(): ReadonlyArray<string> {
   try {
@@ -811,6 +814,7 @@ function rootIdOf(
 
 export interface DeriveSidebarThreadIdsInput {
   readonly cards: Readonly<Record<string, ThreadCard>>;
+  readonly localNodeId?: string | null;
   readonly projects?: ReadonlyArray<Project> | undefined;
   readonly activeThreadId: string | null;
   readonly foldOpen?: boolean | undefined;
@@ -830,7 +834,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   const scopedProjectIds = resolveScopedProjectIds(input.projects ?? [], scopeKeys, prefs);
   const foldOpen = input.foldOpen ?? false;
   const snoozedOpen = input.snoozedOpen ?? false;
-  const activeRootId = rootIdOf(input.activeThreadId, input.cards);
+  const activeId = rootIdOf(input.activeThreadId, input.cards);
 
   const hasLocalReadTracking =
     input.readMarks !== undefined &&
@@ -842,14 +846,15 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   const eligibleById = new Map(eligible.map((card) => [threadKey(card.id, card.machine), card] as const));
 
   // Track child attention (needsYou) rolled up to root ancestors, matching ThreadSidebarList's Priority lift.
-  const childAttentionRoots = new Set<string>();
+  const childAttentionRoots = new Map<string, "approval" | "input">();
   const roots: ThreadCard[] = [];
   for (const card of eligible) {
     const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
     if (card.parent !== null) {
       const ancestorId = rootIdOf(threadKey(card.id, card.machine), input.cards);
       if (!isFenced && card.needsYou !== null && ancestorId !== null && ancestorId !== threadKey(card.id, card.machine)) {
-        childAttentionRoots.add(ancestorId);
+        if (card.needsYou.kind === "approval" || !childAttentionRoots.has(ancestorId))
+          childAttentionRoots.set(ancestorId, card.needsYou.kind === "approval" ? "approval" : "input");
       }
       // Subagents never get top-level rows; launched workers fold under their parent when parent is eligible.
       if (!isLaunchedWorkerChild(card, input.cards) || eligibleById.has(threadKey(card.parent.threadId, card.machine))) {
@@ -859,59 +864,45 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     roots.push(card);
   }
 
-  const priority: { card: ThreadCard; rank: number; prompt: number }[] = [];
+  const ranked = new Map<ThreadCard, 0 | 1 | 2 | null>();
+  for (const card of roots) {
+    const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
+    const hasAttention = (!isFenced && card.needsYou !== null) || childAttentionRoots.has(threadKey(card.id, card.machine));
+    const isWorking = !isFenced && (card.status === "running" || card.status === "queued" || card.status === "needs_you");
+    const unread = hasLocalReadTracking && input.readMarks
+      ? isThreadUnread(card, input.activeThreadId, input.readMarks)
+      : card.unread === true;
+    ranked.set(card, hasAttention ? 0 : isWorking ? 1 : unread ? 2 : null);
+  }
+
+  const groups = groupSidebarCards(ranked, input.cards, activeId, nowMs, input.localNodeId ?? null, childAttentionRoots, scopedProjectIds);
+  const activeRootId = groups?.activeRoot ?? activeId;
+  const priority: (ReturnType<typeof sidebarSortFields> & { rank: number })[] = [];
   const pinned: ThreadCard[] = [];
+  const active: ThreadCard[] = [];
   const snoozed: ThreadCard[] = [];
   const settled: ThreadCard[] = [];
 
-  for (const card of roots) {
-    const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
-    const status = isFenced ? "failed" : card.status;
-    const hasAttention = (!isFenced && card.needsYou !== null) || childAttentionRoots.has(threadKey(card.id, card.machine));
-    const isWorking = status === "running" || status === "queued" || status === "needs_you";
-    const isActiveWork = hasAttention || isWorking;
-
-    if (
-      scopedProjectIds !== null &&
-      !isActiveWork &&
-      (card.projectId === null || !scopedProjectIds.has(card.projectId))
-    ) {
-      continue;
-    }
-
-    const unread =
-      hasLocalReadTracking && input.readMarks
-        ? isThreadUnread(card, input.activeThreadId, input.readMarks)
-        : card.unread === true;
-    const ownRank: 0 | 1 | 2 | null = hasAttention ? 0 : isWorking ? 1 : unread ? 2 : null;
+  for (const [card, rank] of ranked) {
+    if (groups && !groups.isRoot(card)) continue;
+    const ownRank = groups ? groups.rank(card, rank) : rank;
     const isSnoozed = cardSnoozed(card, nowMs);
     if (isSnoozed) {
       if (snoozedOpen || threadKey(card.id, card.machine) === activeRootId) snoozed.push(card);
-    } else if (ownRank !== null) {
-      const prompt = Math.max(parseTimestampMs(card.createdAt ?? card.updatedAt), parseTimestampMs(card.latestUserMessageAt));
-      priority.push({ card, rank: ownRank, prompt });
     } else if (card.pinnedAt != null) {
       pinned.push(card);
+    } else if (ownRank !== null) {
+      priority.push({ ...sidebarSortFields(card), rank: ownRank });
+    } else if (card.settledOverride === "active") {
+      active.push(card);
     } else if (foldOpen || threadKey(card.id, card.machine) === activeRootId) {
       settled.push(card);
     }
   }
 
-  priority.sort((a, b) => a.rank - b.rank || b.prompt - a.prompt || a.card.id.localeCompare(b.card.id));
-
-  const keyedPins = pinned
-    .filter((card) => card.pinOrderKey != null)
-    .sort((a, b) => {
-      const aKey = a.pinOrderKey ?? "";
-      const bKey = b.pinOrderKey ?? "";
-      return (aKey < bKey ? -1 : aKey > bKey ? 1 : 0) || a.id.localeCompare(b.id);
-    });
-  const keylessPins = pinned
-    .filter((card) => card.pinOrderKey == null)
-    .map(card => ({ card, created: parseTimestampMs(card.createdAt ?? card.updatedAt) }))
-    .sort((a, b) => b.created - a.created || a.card.id.localeCompare(b.card.id))
-    .map(entry => entry.card);
-  const sortedPins = [...keyedPins, ...keylessPins];
+  const sortedPins = sortPinnedThreadsByOrderKey(pinned.map(sidebarSortFields));
+  const sortedPriority = sortByRankThenPrompt(priority, row => row.rank, sidebarSortKey);
+  const sortedActive = sortActiveThreadsByOrderKey(active.map(sidebarSortFields));
 
   const visibleSnoozed = snoozed
     .map(card => {
@@ -928,5 +919,6 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
       (a.card.id < b.card.id ? -1 : a.card.id > b.card.id ? 1 : 0))
     .map(entry => entry.card);
 
-  return [...priority.map(entry => entry.card), ...sortedPins, ...visibleSettled, ...visibleSnoozed].map((card) => threadKey(card.id, card.machine));
+  const rows = [...sortedPins, ...sortedPriority, ...sortedActive].map(row => row.card).concat(visibleSettled, visibleSnoozed);
+  return groups ? groups.order(rows) : rows.map(card => threadKey(card.id, card.machine));
 }

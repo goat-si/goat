@@ -19,7 +19,13 @@ import kotlinx.coroutines.withTimeoutOrNull
  * [sends] false only fills the composer of the screen, where files and the model are chosen. Not a data class, because the same words handed
  * over again are another message.
  */
-internal class DockMessage(val tab: WorkspaceTab, val text: String, val sends: Boolean)
+internal class DockMessage(val tab: WorkspaceTab, val text: String, val sends: Boolean) {
+    /** The key of the page the dock opened. No other page takes the message. Null when the person picks a project first. */
+    var page: Long? = null
+
+    /** The chat that page showed first. It is kept here because the page leaves the composition while another one covers it. */
+    var destination: Any? = null
+}
 
 /**
  * What is typed in the field of the dock. The words stay in the dock until the screen it opens takes them, so nothing is lost when the
@@ -90,6 +96,7 @@ internal fun DockMessageEffect(
     onText: (String) -> Unit,
     onSend: () -> Unit,
 ) {
+    val page = LocalGoatEntryKey.current
     val place by rememberUpdatedState(destination)
     val isReady by rememberUpdatedState(ready)
     val shown by rememberUpdatedState(text)
@@ -99,8 +106,8 @@ internal fun DockMessageEffect(
     val send by rememberUpdatedState(onSend)
     LaunchedEffect(dock) {
         // A page that is leaving is still composed, so a screen only ever takes the message that waited when it opened.
-        val waiting = dock.pending?.takeIf { it.tab == tab } ?: return@LaunchedEffect
-        val first = snapshotFlow { place }.filterNotNull().first()
+        val waiting = dock.pending?.takeIf { it.tab == tab && (it.page == null || it.page == page) } ?: return@LaunchedEffect
+        val first = waiting.destination ?: snapshotFlow { place }.filterNotNull().first().also { waiting.destination = it }
         val (moved, _) = snapshotFlow { (place != null && place != first) to isReady }.first { (moved, ready) -> moved || ready }
         if (dock.pending !== waiting) return@LaunchedEffect
         if (moved) return@LaunchedEffect dock.keep()

@@ -807,10 +807,13 @@ pub(super) fn surface_refusal(raw: &str, detail: &Value) -> PhoneError {
         return err;
     };
     let field = named("surfaceField").and_then(goat2_phone::surface_field);
-    let message = match field {
+    let mut message = match field {
         Some(field) => format!("{} Cause: {} (`{field}`).", err.message(), cause.reason),
         None => format!("{} Cause: {}.", err.message(), cause.reason),
     };
+    if let Some(gap) = named("surfaceGap").and_then(goat2_phone::surface_cause) {
+        message.push_str(&format!(" Also, {}.", gap.reason));
+    }
     err.with_sanitized_message(message)
         .with_detail(SafeRefusalCode::parse_or_unknown(cause.token))
 }

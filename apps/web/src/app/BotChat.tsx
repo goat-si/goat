@@ -1,6 +1,6 @@
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../i18n/groups/bot.ts";
-import { useStableCallback } from "../lib/useLatest.ts";
+import { useStableCallback } from "../lib/useLatest.ts"; import { sendUnlessHeld } from "../composer/composerSendCheck.ts";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { Button as ProviderButton } from "../providers/ui.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
@@ -236,7 +236,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     botTargets: canAddressBots,
     threadId: bot.threadId,
     draftKey: botDraftKey, chatKey,
-    timelinePrompts,
+    timelinePrompts, lines: view?.lines,
     editorRef: inputRef,
     suspended: editing !== null,
     onPasteUpload: (chip) => {
@@ -808,7 +808,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const requestStopFromComposer = useStableCallback(effectiveStopButton.requestStop);
   const showStop = Boolean(running && bot.threadId && (!hasRunningDraft || stopRequested));
   const liveAction = useComposerLiveAction({ scopeKey: chatKey ?? `bot:${bot.botId}`, mode: "bot_live", threadId: chatKey ?? undefined, botId: bot.botId, botName: bot.name, contextLabel: bot.name, disabled: dock.inputDisabled || editing !== null || fenced || dock.active !== null, hasAnyDraftOrAttachment, showStop });
-  const stopAndSend = <ComposerPrimaryActionButton mode={liveAction.mode} canSend={canSend} sendAriaLabel={sendLabels.ariaLabel} sendTitle={sendLabels.title} onSend={(opts) => void send(opts)} stop={effectiveStopButton} stopDataAttrs={{ "data-bot-stop": "" }} liveMode={liveAction.liveMode} liveAriaLabel={liveAction.liveAriaLabel} liveTitle={liveAction.liveTitle} onLivePrepare={liveAction.onLivePrepare} onLiveAction={liveAction.onLiveAction} />;
+  const stopAndSend = <ComposerPrimaryActionButton mode={liveAction.mode} canSend={canSend} sendAriaLabel={sendLabels.ariaLabel} sendTitle={sendLabels.title} onSend={(opts) => sendUnlessHeld(inputRef, opts, () => void send(opts))} stop={effectiveStopButton} stopDataAttrs={{ "data-bot-stop": "" }} liveMode={liveAction.liveMode} liveAriaLabel={liveAction.liveAriaLabel} liveTitle={liveAction.liveTitle} onLivePrepare={liveAction.onLivePrepare} onLiveAction={liveAction.onLiveAction} />;
 
   return (
     <P.ChatColumn
@@ -943,7 +943,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
               largePastes={editing !== null ? [] : composer.largePastes}
               {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords, draftChips: composer.draftChips, onDraftChipsChange: composer.setDraftChips } : {})}
               onChange={editing !== null ? setEditingDraft : (text) => { signalFace("typing"); dock.onInput(text); workspaceCommands.refresh(); }}
-              onSubmit={(opts) => void send(opts)}
+              onSubmit={(opts) => sendUnlessHeld(inputRef, opts, () => void send(opts))}
               onTriggerEvent={triggers.onTriggerEvent}
               onEditorKeyDown={triggers.onEditorKeyDown}
               onBackspaceAtStart={() => { if (shownTarget === null) return false; composer.setBotTarget(null); return true; }}

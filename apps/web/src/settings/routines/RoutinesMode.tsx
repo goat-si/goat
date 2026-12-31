@@ -1,6 +1,6 @@
 // Register lazy English catalogs before the Routines modules render.
 import "../../i18n/groups/settings.ts";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { HostClient } from "../../host/client.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
@@ -12,7 +12,7 @@ import { SETTINGS_ROUTINES_PATH } from "../SettingsMode.tsx";
 import { SettingsScopeProvider } from "../settingsScope.tsx";
 import { RoutinesSidebar } from "./RoutinesSidebar.tsx";
 import type { RoutinesStorePort } from "./types.ts";
-import { useRoutinesElsewhere, useRoutinesScope, waitingRoutinesStore, type RoutinesScope } from "./useRoutinesComputers.tsx";
+import { useRoutinesElsewhere, useRoutinesScope, type RoutinesScope } from "./useRoutinesComputers.tsx";
 import { useRoutinesController } from "./useRoutinesController.ts";
 
 export interface RoutinesModeProps extends RoutinesSettingsMainProps {
@@ -29,27 +29,21 @@ type ScreenProps = Omit<RoutinesModeProps, "selectedMachineId" | "onSelectMachin
 
 export function RoutinesMode({ selectedMachineId = null, onSelectMachine, store, ...screen }: RoutinesModeProps) {
   const client = useOptionalHostClient();
-  // An older host drops `machine` and would answer with its own routines, so the picker needs its word first.
-  const reachesOthers = useHostCapability(client, "remoteRoutines");
-  const [waiting] = useState(() => (client ? waitingRoutinesStore(client) : null));
-  if (client && waiting && !store && onSelectMachine && selectedMachineId && reachesOthers === null) {
-    return <RoutinesScreen key="waiting" {...screen} store={waiting} scope={null} />;
-  }
-  // Without a choice an older host's page is this computer's, as before. A chosen computer stays chosen and says why it cannot show.
-  if (!client || store || !onSelectMachine || (reachesOthers !== true && !selectedMachineId)) {
+  if (!client || store || !onSelectMachine) {
     return <RoutinesScreen {...screen} {...(store ? { store } : {})} scope={null} />;
   }
   return (
     <SettingsScopeProvider pathname={SETTINGS_ROUTINES_PATH} selectedMachineId={selectedMachineId} onSelectMachine={onSelectMachine}>
-      <ScopedRoutinesScreen {...screen} client={client} reachesOthers={reachesOthers === true} />
+      <ScopedRoutinesScreen key={selectedMachineId} {...screen} client={client} />
     </SettingsScopeProvider>
   );
 }
 
-function ScopedRoutinesScreen({ client, reachesOthers, ...screen }: ScreenProps & { readonly client: HostClient; readonly reachesOthers: boolean }) {
+// Only an explicit computer switch resets the page. A reconnect must keep the open editor and its draft.
+function ScopedRoutinesScreen({ client, ...screen }: ScreenProps & { readonly client: HostClient }) {
+  const reachesOthers = useHostCapability(client, "remoteRoutines");
   const { store, scope } = useRoutinesScope(client, reachesOthers);
-  // Another choice is another page: no row, notice, search or half-done change of the last one stays.
-  return <RoutinesScreen key={scope === null ? "here" : scope.computer?.nodeId ?? "all"} {...screen} {...(store ? { store } : {})} scope={scope} />;
+  return <RoutinesScreen {...screen} {...(store ? { store } : {})} scope={scope} />;
 }
 
 function RoutinesScreen({

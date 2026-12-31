@@ -363,8 +363,15 @@ impl DiscordStateStore {
         &self,
         conv: &DiscordConversation,
     ) -> Result<DiscordConversation, DiscordStoreError> {
+        self.reserve_conversation(conv).map(|(row, _)| row)
+    }
+
+    pub(crate) fn reserve_conversation(
+        &self,
+        conv: &DiscordConversation,
+    ) -> Result<(DiscordConversation, bool), DiscordStoreError> {
         let conn = self.lock();
-        conn.execute(
+        let inserted = conn.execute(
             "INSERT OR IGNORE INTO discord_conversations (
                 connection_id, conversation_key, thread_id, pinned_bot_id,
                 guild_id, channel_id, discord_thread_id, notified_seq, created_at_ms
@@ -390,7 +397,7 @@ impl DiscordStateStore {
             row_to_conversation,
         )?;
         self.maybe_maintain_locked(&conn);
-        Ok(stored)
+        Ok((stored, inserted == 1))
     }
 
     /// Replaces or inserts a conversation binding for `(connection_id, conversation_key)`,

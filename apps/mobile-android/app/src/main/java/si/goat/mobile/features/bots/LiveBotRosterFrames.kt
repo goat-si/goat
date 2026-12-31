@@ -8,10 +8,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostStatusRecord
 import si.goat.mobile.core.rpc.PoolOwnerRecord
+import si.goat.mobile.features.bots.chat.GoatBotChatTab
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
 import si.goat.mobile.features.bots.editor.BotTools
 
@@ -23,6 +25,18 @@ internal data class LiveBotChatTabRecord(
 )
 
 internal typealias LiveBotChatTab = LiveBotChatTabRecord
+
+internal fun WorkspaceSnapshot.tabTitles(tabs: List<GoatBotChatTab>, environmentId: String?, botName: String?): Map<String, String> {
+    val ids = tabs.associateBy { HostScopedThreadId.format(environmentId, it.threadId) }
+    return buildMap {
+        for (thread in threads) {
+            val tab = ids[thread.id] ?: continue
+            val title = thread.title.trim()
+            if (title.isBlank() || (thread.titleSource == null && (title == botName || title == "Untitled thread"))) continue
+            put(tab.threadId, title)
+        }
+    }
+}
 
 internal data class ParsedBotModelSelection(
     val instanceId: String,

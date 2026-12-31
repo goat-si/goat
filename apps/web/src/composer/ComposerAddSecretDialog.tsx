@@ -80,7 +80,7 @@ function AddSecretForm({
     closeAddSecretDialog();
     // A 1Password reference names an item and holds no value, so it can stand in the message as it is.
     if (isReference) {
-      onInsertText(trimmedValue + " ", [], false);
+      onInsertText({ text: trimmedValue + " ", chips: [], asPlainText: false });
       return;
     }
     const match = { start: 0, end: trimmedValue.length, ruleId: "added-by-person", categoryKey: "composer.secretCategory.token", suggestedName: secretName, maskedPreview: MASKED, rawValue: trimmedValue } as const;

@@ -676,20 +676,21 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
 }
 
 #[test]
-fn newer_observation_retires_old_handle() {
-    let mut p = ChildProcess::new();
-    p.cell("retired", "const tab = await screen.tab(); const a = await tab.observe(); const held = a.ref(1); await tab.observe({diff:false}); try { await tab.click(held); return false } catch (e) { return e.code === 'stale_reference' && e.nothingSent === true }");
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("retired", &reference);
-    for id in ["old", "new"] {
-        let observe = p.next_work();
-        assert_eq!(observe["method"], "observe", "{observe}");
-        let element = json!({"targetId":"one","observationId":id,"index":1});
-        p.send(json!({"t":"reply","cellId":"retired","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":id,"elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
+fn newer_observation_of_either_binding_retires_old_handle() {
+    for (bindings, second) in [(1, "first"), (2, "await screen.tab()")] {
+        let mut p = ChildProcess::new();
+        p.cell("retired", &format!("const first = await screen.tab(); const second = {second}; const held = (await first.observe()).ref(1); await second.observe({{diff:false}}); try {{ await first.click(held); return false }} catch (e) {{ return e.code === 'stale_reference' && e.nothingSent === true }}"));
+        let reference = target_ref("tab", "one");
+        let mut script = vec![json!(["select_tab", {}, {"v":{"targetRef":reference}}]); bindings];
+        for id in ["old", "new"] {
+            let element = json!({"targetId":"one","observationId":id,"index":1});
+            script.push(json!(["observe", {}, {"v":{"targetRef":reference,"observationId":id,"elements":[{"index":1,"name":"only","role":"button","ref":element}]}}]));
+        }
+        play(&mut p, "retired", &json!(script).to_string());
+        let result = p.next_work();
+        assert_eq!(result["t"], "result", "unexpected input: {result}");
+        assert_eq!(result["value"], true, "{result}");
     }
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"], true, "{result}");
 }
 
 #[test]
@@ -737,42 +738,14 @@ fn pagination_keeps_handles_from_same_observation() {
     let reference = target_ref("app", "one");
     p.reply_to_bind("page-handle", &reference);
     let element = json!({"targetId":"one","observationId":"same","index":1});
-    for index in 0..2 {
-        let observe = p.next_work();
-        assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
-        let elements = if index == 0 {
-            json!([{"index":1,"name":"only","role":"button","ref":element}])
-        } else {
-            json!([])
-        };
-        p.send(json!({"t":"reply","cellId":"page-handle","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"same","elements":elements}}}));
-    }
-    let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
-    assert_eq!(click["args"][0]["elementRef"], element);
-    p.send(json!({"t":"reply","cellId":"page-handle","callId":click["callId"],"result":{"v":{}}}));
+    let shown = json!([{"index":1,"name":"only","role":"button","ref":element}]);
+    let script = json!([
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"same","elements":shown}}],
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"same","elements":[]}}],
+        ["click", {"elementRef":element}, {"v":{}}]
+    ]);
+    play(&mut p, "page-handle", &script.to_string());
     assert_eq!(p.next_work()["value"], true);
-}
-
-#[test]
-fn observation_on_second_binding_retires_first_binding_handle() {
-    let mut p = ChildProcess::new();
-    p.cell("second-binding", "const first = await screen.tab(); const second = await screen.tab(); const held = (await first.observe()).ref(1); await second.observe(); try { await first.click(held); return false } catch (e) { return e.code === 'stale_reference' && e.nothingSent === true }");
-    let reference = target_ref("tab", "one");
-    for _ in 0..2 {
-        let bind = p.next_work();
-        assert_eq!(bind["method"], "select_tab", "{bind}");
-        p.send(json!({"t":"reply","cellId":"second-binding","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
-    }
-    for id in ["old", "new"] {
-        let observe = p.next_work();
-        assert_eq!(observe["method"], "observe", "{observe}");
-        let element = json!({"targetId":"one","observationId":id,"index":1});
-        p.send(json!({"t":"reply","cellId":"second-binding","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":id,"elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
-    }
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"], true, "{result}");
 }
 
 #[test]
@@ -1417,60 +1390,7 @@ fn a_response_wait_starts_after_its_cursor_and_skips_open_requests_and_preflight
 }
 
 #[test]
-fn empty_element_targets_are_refused_without_observation_or_input() {
-    for (kind, observed) in [("app", false), ("app", true), ("tab", false), ("tab", true)] {
-        let mut p = ChildProcess::new();
-        let code = format!(
-            r#"
-            const target = await screen.{kind}();
-            if ({observed}) await target.observe();
-            const attempts = [];
-            for (const empty of [{{}}, Object.create(null), undefined, null]) {{
-                const calls = [() => target.click(empty), () => target.setValue(empty, 'x'),
-                    () => target.drag(empty, 'destination'), () => target.drag('source', empty)];
-                if (empty !== undefined && empty !== null) calls.push(
-                    () => target.type('x', empty), () => target.scroll(empty, 'down'));
-                if ('{kind}' === 'tab') calls.push(() => target.hover(empty));
-                for (const call of calls) {{
-                    try {{ await call(); attempts.push(false); }}
-                    catch (error) {{ attempts.push(error.code === 'invalid_argument' && error.nothingSent === true); }}
-                }}
-            }}
-            return attempts.every(Boolean)
-        "#
-        );
-        p.cell("empty-target", &code);
-        let reference = target_ref(kind, "one");
-        p.reply_to_bind("empty-target", &reference);
-        if observed {
-            let call = p.next_work();
-            assert_eq!(
-                call["method"],
-                if kind == "tab" {
-                    "observe"
-                } else {
-                    "get_accessibility_tree"
-                },
-                "{call}"
-            );
-            let element = json!({"targetId":"one","observationId":"obs","index":1});
-            p.send(json!({"t":"reply","cellId":"empty-target","callId":call["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
-        }
-        let result = p.next_work();
-        assert_eq!(
-            result["t"], "result",
-            "unexpected host call for {kind}, observed={observed}: {result}"
-        );
-        assert_eq!(result["status"], "completed", "{result}");
-        assert_eq!(
-            result["value"], true,
-            "{kind}, observed={observed}: {result}"
-        );
-    }
-}
-
-#[test]
-fn invalid_target_shapes_never_observe_or_dispatch_input() {
+fn invalid_and_empty_targets_never_observe_or_dispatch_input() {
     for kind in ["app", "tab"] {
         for observed in [false, true] {
             let mut p = ChildProcess::new();
@@ -1480,13 +1400,16 @@ fn invalid_target_shapes_never_observe_or_dispatch_input() {
                 const target = await screen.{kind}();
                 if ({observed}) await target.observe();
                 for (const bad of [true, false, Symbol('x'), () => 1, 1n, [], [1], [1,2,3],
-                    {{name: undefined}}, {{role: undefined}}, {{id: undefined}}, {{name: null}}]) {{
+                    {{name: undefined}}, {{role: undefined}}, {{id: undefined}}, {{name: null}}, {{}}, Object.create(null), undefined, null]) {{
+                    const none = bad === undefined || bad === null;
+                    const empty = none || (typeof bad === 'object' && !Array.isArray(bad) && Object.keys(bad).length === 0);
                     const calls = [() => target.click(bad), () => target.setValue(bad, 'x'),
-                        () => target.type('x', bad), () => target.scroll(bad, 'down'),
                         () => target.drag(bad, 'destination'), () => target.drag('source', bad)];
+                    if (!none) calls.push(() => target.type('x', bad), () => target.scroll(bad, 'down'));
                     if ('{kind}' === 'tab') calls.push(() => target.hover(bad));
                     for (const call of calls) {{
-                        try {{ await call(); return false; }} catch (e) {{ if (!e.nothingSent) return false; }}
+                        try {{ await call(); return false; }}
+                        catch (e) {{ if (e.nothingSent !== true || (empty && e.code !== 'invalid_argument')) return false; }}
                     }}
                 }}
                 return true;
@@ -1990,6 +1913,9 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           const late = await tab.getByText('Ready').text();
           const several = await refusal(() => tab.getByText('Row').click());
           await tab.locator('.row').first().click();
+          await tab.click('ul >> li >> nth=-1');
+          await tab.click('role=button >> nth=0');
+          const many = await refusal(() => tab.locator('.row').click());
           const gone = await refusal(() => tab.getByText('Gone').click({ timeoutMs: 0 }));
           // A plain CSS locator never runs a script in the page: a secret fill would be refused after it.
           await tab.locator('.late').fill('x');
@@ -1997,9 +1923,9 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           await tab.click('li >> text="Save"');
           await tab.click('css=[href*="/cart"]');
           const bad = [];
-          for (const target of ['li >> nth=x', 'text=/a/', 'li >> ', 'nth=0', 'a >>> b', 'ul >> role=button']) bad.push((await refusal(() => tab.click(target)))[0]);
+          for (const target of ['li >> nth=x', 'text=/a/', 'li >> ', 'nth=0', 'a >>> b', 'ul >> role=button', 'role=button >> nth=1']) bad.push((await refusal(() => tab.click(target)))[0]);
           bad.push((await refusal(() => tab.locator('nth=0')))[0], (await refusal(() => tab.locator('.row').click({ timeoutMs: -1 })))[0]);
-          return { late, several, gone: gone[0], none: none[0], bad };
+          return { late, several, many, gone: gone[0], none: none[0], bad };
         })()"##,
     );
     let bound = json!({"v":{"targetRef":target_ref("tab", "tab-1"),"tab":{"tabId":"t1"}}});
@@ -2012,7 +1938,10 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           ["tab_evaluate", {}, {"v":{"result":{"status":"missing"}}}],
           ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":"Ready"}}}],
           ["tab_evaluate", {}, {"v":{"result":{"status":"ambiguous","count":7,"candidates":[{"role":"row","name":"Row 1"},{"role":"X\\n!","name":""}]}}}],
-          ["click", {"selector":".row"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":".row >> nth=0"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":"ul li >> nth=-1"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":"role=button >> nth=0"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":".row"}, {"code":"target_ambiguous","effectStarted":false}],
           ["tab_evaluate", {}, {"v":{"result":{"status":"missing"}}}],
           ["set_value", {"selector":".late"}, {"code":"field_mismatch","effectStarted":false}],
           ["wait_for", {"selector":".late","state":"attached","timeoutMs":{"upTo":3000}}, {"v":{"status":"met"}}],
@@ -2035,6 +1964,7 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
             value["late"],
             value["several"][0],
             value["several"][1],
+            value["many"][2],
             value["gone"],
             value["none"],
             value["bad"]
@@ -2043,9 +1973,10 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
             "Ready",
             "target_ambiguous",
             true,
+            "Several elements match locator [{\"kind\":\"css\",\"selector\":\".row\"}]; narrow with .first(), .nth(i), or .filter({ hasText }). Nothing was sent.",
             "target_missing",
             "field_mismatch",
-            vec!["invalid_argument"; 8]
+            vec!["invalid_argument"; 9]
         ]),
     );
 }

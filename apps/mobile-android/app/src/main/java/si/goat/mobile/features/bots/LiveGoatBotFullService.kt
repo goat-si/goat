@@ -26,7 +26,6 @@ import si.goat.mobile.features.bots.chat.GoatBotSendContext
 import si.goat.mobile.features.bots.chat.BotRoutineContext
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotAvailability
-import si.goat.mobile.features.bots.chat.GoatBotChatTab
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFilePreview
@@ -212,16 +211,6 @@ internal class LiveGoatBotFullService(
             ?: profile?.session?.takeIf { it.isNotBlank() }
             ?: LiveGoatBotFullSupport.matchWorkspaceBot(runtime.workspaceFlow.value.bots, botId, route.effectiveEnvId)?.sessionThreadId?.takeIf { it.isNotBlank() }
         )?.let(LiveGoatBotFullSupport::stripRawThreadId)
-
-    /** A chat is named after its thread, which carries the bot's own name until it gets another (botChatTabs.ts). */
-    private fun buildOpenTabs(profile: LiveBotProfile?): List<GoatBotChatTab> {
-        val environmentId = resolveRoute().effectiveEnvId
-        val titles = runtime.workspaceFlow.value.threads.associate { it.id to it.title.trim() }
-        return RustWave2BotSessionAdapter.projectOpenTabs(profile).map { tab ->
-            val title = titles[HostScopedThreadId.format(environmentId, tab.threadId)]
-            if (title.isNullOrEmpty() || title == profile?.entry?.name) tab else tab.copy(title = title)
-        }
-    }
 
     private fun CoreValueResult.Failure.toM4c(): M4CResult.Failure =
         M4CResult.Failure(if (isUnavailable) M4CServiceError.Offline(message) else M4CServiceError.ValidationFailed(message))
@@ -410,7 +399,12 @@ internal class LiveGoatBotFullService(
         val canRelay = LiveGoatBotRelay.carrier(route, runtime) != null
         val botSummary = LiveGoatBotFullSupport.matchWorkspaceBot(ws.bots, botId, route.effectiveEnvId)
         val isMember = profile?.entry?.isMain == false || (!botId.isNullOrBlank() && botId != "goat" && botSummary?.isMain != true)
-        val openTabs = buildOpenTabs(profile)
+        val tabs = RustWave2BotSessionAdapter.projectOpenTabs(profile)
+        val titles = ws.tabTitles(tabs, route.effectiveEnvId, profile?.entry?.name)
+        val openTabs = tabs.map { tab ->
+            val fallback = if (tabs.size == 1) profile?.entry?.name else null
+            tab.copy(title = titles[tab.threadId] ?: fallback ?: tab.title)
+        }
         val activeTabId = openTabs.firstOrNull { it.threadId == rawTid }?.tabId ?: openTabs.firstOrNull()?.tabId?.takeIf { chatChoice.asked == null }
         val canReopenClosed = canRelay && profile?.chatTabs?.any { !it.closedAt.isNullOrBlank() } == true
         val activeRunId = scopedKey?.let { key ->
@@ -765,13 +759,17 @@ internal class LiveGoatBotFullService(
         fun Flow<*>.news(): Flow<Unit> = (if (index > 0 || scopedKey != null) this else drop(1)).map { }
         val rawActiveId = scopedKey?.let(LiveGoatBotFullSupport::stripRawThreadId)
         val envId = scopedKey?.let { HostScopedThreadId.parse(it).environmentId.ifBlank { null } } ?: rosterEnvironmentId
-        val activeWorkFlow = runtime.workspaceFlow.map { ws ->
-            // The face also follows cards that do not run: one that ended, failed or was read elsewhere.
-            LiveGoatBotFullSupport.activeWorkSignature(ws.threads, botId ?: "goat", rawActiveId, envId) to scopedKey?.let { chatFaceInput(ws.threads, it) }
-        }.distinctUntilChanged().drop(1).map { Unit }
+        val workspaceUpdates = runtime.workspaceFlow.map { ws ->
+            // A title can arrive after the run ends, including on another open tab.
+            Triple(
+                LiveGoatBotFullSupport.activeWorkSignature(ws.threads, botId ?: "goat", rawActiveId, envId),
+                scopedKey?.let { chatFaceInput(ws.threads, it) },
+                lastSnapshot?.let { ws.tabTitles(it.chatTabs, envId, it.botName) },
+            )
+        }.distinctUntilChanged().news()
         val base = mutableListOf(
             runtime.frames.botRoster.machines.drop(1).map { Unit }, runtime.frames.botRoster.syncVersion.drop(1).map { Unit },
-            runtime.frames.fleetVersion.drop(1).map { Unit }, runtime.frames.usageAndCatalog.providersVersion.drop(1).map { Unit }, activeWorkFlow, runtime.frames.botWorkByBotKey.drop(1).map { Unit }, runtime.frames.proactiveStatusByEnv.drop(1).map { Unit },
+            runtime.frames.fleetVersion.drop(1).map { Unit }, runtime.frames.usageAndCatalog.providersVersion.drop(1).map { Unit }, workspaceUpdates, runtime.frames.botWorkByBotKey.drop(1).map { Unit }, runtime.frames.proactiveStatusByEnv.drop(1).map { Unit },
         )
         if (scopedKey != null) {
             base.add(runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }.news())

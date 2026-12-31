@@ -500,6 +500,7 @@ const SURFACE_ARRAY_KEYS: &[&str] = &[
     "notification_packages",
     "overlayBundles",
     "overlay_bundles",
+    "surfaceGaps",
 ];
 
 const SURFACE_STRING_KEYS: &[&str] = &["surface", "systemSurface", "system_surface"];
@@ -536,10 +537,13 @@ fn has_malformed_surface_field(obj: &serde_json::Map<String, Value>) -> bool {
     malformed_surface_field(obj).is_some() || conflicting_attestation(obj)
 }
 
-fn has_explicit_false_surface_attestation(obj: &serde_json::Map<String, Value>) -> bool {
-    ["surfaceAttested", "surface_attested"]
-        .iter()
-        .any(|k| matches!(obj.get(*k), Some(Value::Bool(false))))
+fn has_unattested_surface(obj: &serde_json::Map<String, Value>) -> bool {
+    obj.get("surfaceGaps")
+        .and_then(Value::as_array)
+        .is_some_and(|gaps| !gaps.is_empty())
+        || ["surfaceAttested", "surface_attested"]
+            .iter()
+            .any(|k| obj.get(*k) == Some(&Value::Bool(false)))
 }
 
 /// Require `surfaceAttested: true` or typed windows, Recents, shade and secure-overlay fields.
@@ -548,7 +552,7 @@ pub fn detail_has_attested_surface_metadata(detail: &Value) -> bool {
     let Some(obj) = detail.as_object() else {
         return false;
     };
-    if has_malformed_surface_field(obj) || has_explicit_false_surface_attestation(obj) {
+    if has_malformed_surface_field(obj) || has_unattested_surface(obj) {
         return false;
     }
 
@@ -597,7 +601,7 @@ pub fn detect_sensitive_surface_leak(
 }
 
 /// For probes and retries, apply [`detect_sensitive_surface_leak`] except for plain
-/// `surfaceAttested: false`. Still reject conflicts, malformed fields and leaks.
+/// missing attestation or unresolved windows. Still reject malformed fields and leaks.
 pub(crate) fn detect_sensitive_surface_leak_excluding_unattested(
     guard: &DenylistPolicyGuard,
     detail: &Value,
@@ -661,7 +665,7 @@ fn detect_sensitive_surface_leak_inner(
             reason: surface.reason,
         });
     }
-    if reject_explicit_false_attestation && has_explicit_false_surface_attestation(obj) {
+    if reject_explicit_false_attestation && has_unattested_surface(obj) {
         return Some(SensitiveSurfaceLeak {
             code: "surface_metadata_invalid",
             reason: "surface metadata was explicitly reported as unattested",

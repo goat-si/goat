@@ -99,6 +99,7 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
     if (method === "Performance.getMetrics") return { metrics: [{ name: "Nodes", value: 12 }] };
     if (method === "DOMSnapshot.captureSnapshot") return makeObserveSources({ frameId: "top", url: "https://example.test/search", title: "Search", text: observeText }).snapshot;
     if (method === "Accessibility.getFullAXTree") return { nodes: makeObserveSources({ frameId: "top", url: "https://example.test/search", title: "Search", text: observeText }).ax };
+    if (method === "Runtime.evaluate" && String(params["expression"]).includes("px-captcha")) return { result: { value: null } };
     if (method === "Page.getFrameTree" && sessionId === undefined) return { frameTree: { frame: { id: "top", url: "https://example.test/search" }, childFrames: [] } };
     if (method === "Network.getCookies") return { cookies: [] };
     if (method === "DOM.getContentQuads") return { quads: [[10, 20, 210, 20, 210, 50, 10, 50]] };

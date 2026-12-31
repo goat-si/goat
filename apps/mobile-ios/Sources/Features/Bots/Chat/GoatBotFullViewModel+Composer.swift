@@ -436,13 +436,16 @@ extension GoatBotFullViewModel {
 
     public func dismissArtifact() { presentedArtifact = nil }
 
-    /// RN shows the tab strip only with two or more open chats on a supporting host.
-    public var showsChatSwitcher: Bool { bot?.chatTabsSupported == true && chats.count > 1 }
+    public var showsChatSwitcher: Bool {
+        guard let bot, bot.chatTabsSupported, let first = chats.first else { return false }
+        return chats.count > 1 || first.title != bot.name
+    }
 
     public var canOpenNewChat: Bool { bot?.chatTabsSupported == true && bot?.isConnected == true }
 
     public func newChat() async {
-        guard canOpenNewChat, let bot else { return }
+        guard canOpenNewChat, let bot, openingChats.insert([bot.machineID, bot.id]).inserted else { return }
+        defer { openingChats.remove([bot.machineID, bot.id]) }
         let captured = generation
         do {
             let chat = try await service.openChat(botID: bot.id)
@@ -475,10 +478,15 @@ extension GoatBotFullViewModel {
             return false
         }
         let captured = generation
+        let baseline = chatCardTitles[chatID]?.sequence ?? 0
         do {
             try await renamer.renameChatTab(botID: bot.id, chatID: chatID, title: cleanTitle)
             guard captured == generation else { return false }
             guard let index = chats.firstIndex(where: { $0.id == chatID }) else { return true }
+            // The card stream can pass both this rename and a later one before the RPC returns.
+            if let latest = chatCardTitles[chatID], latest.sequence > baseline, latest.origin == .person { return true }
+            let sequence = chatCardTitles[chatID]?.sequence ?? baseline
+            chatCardTitles[chatID] = ChatTitle(text: cleanTitle, sequence: sequence, origin: .pendingRename)
             chats[index] = GoatBotChat(id: chatID, title: cleanTitle)
             return true
         } catch {
@@ -491,7 +499,7 @@ extension GoatBotFullViewModel {
     /// The chats a person can bring back, the most recently closed first.
     public var closedChats: [GoatBotChat] {
         var seen = Set(chats.map(\.id))
-        return (recentlyClosedChats + (bot?.closedChats ?? [])).filter { seen.insert($0.id).inserted }
+        return (recentlyClosedChats + (bot?.closedChats ?? [])).filter { seen.insert($0.id).inserted }.map { withCardTitle($0) }
     }
 
     /// Brings a closed chat back as the open one (Web BotChatTabBar onReopen).
@@ -505,7 +513,7 @@ extension GoatBotFullViewModel {
             guard captured == generation else { return }
             recentlyClosedChats.removeAll { $0.id == chat.id }
             if !chats.contains(where: { $0.id == chat.id }) {
-                chats.append(chat.title == chat.id ? GoatBotChat(id: chat.id, title: closed.title) : chat)
+                chats.append(withCardTitle(chat.title == chat.id ? GoatBotChat(id: chat.id, title: closed.title) : chat))
             }
             pickChat(chat.id)
         } catch {

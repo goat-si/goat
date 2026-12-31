@@ -4,7 +4,7 @@
 import { mayForwardEvent, trackMainFrame } from "./cdpAllowlist.ts";
 import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
-import { evaluateInFrame, watchAttachedTab, watchFrames, watchNewFrame, watchPage, type WatchedFrame } from "./takeoverGuards.ts";
+import { captureInTime, evaluateInFrame, watchAttachedTab, watchFrames, watchNewFrame, watchPage, type WatchedFrame } from "./takeoverGuards.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { ClockAdapter } from "./nativePort.ts";
 import { trackDialog } from "./tabCommandQueue.ts";
@@ -254,28 +254,12 @@ export async function executeCaptureScreenshotHelper(
   const runtime = ctx.attachedTabs.get(tabId);
   const loaderId = runtime?.mainLoaderId;
   await ctx.humanYield.setOverlayHiddenForScreenshot(tabId, true);
-  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const target: ChromeDebuggee =
       sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
 
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = ctx.clock.setTimeout(() => {
-        reject(
-          new BridgeOperationError({
-            code: "capture_surface_unavailable",
-            message: `Screenshot capture timed out after ${timeoutMs}ms (compositor surface unavailable).`,
-            nothingSent: true,
-          }),
-        );
-      }, timeoutMs);
-    });
-
     ctx.humanYield.assertCommandAllowed(tabId, "Page.captureScreenshot");
-    const result = await Promise.race([
-      ctx.api.sendCommand(target, "Page.captureScreenshot", params),
-      timeoutPromise,
-    ]);
+    const result = await captureInTime(ctx, tabId, timeoutMs, () => ctx.api.sendCommand(target, "Page.captureScreenshot", params));
     // What a person who took the tab does is not for the agent to see.
     ctx.humanYield.assertCommandAllowed(tabId, "Page.captureScreenshot");
     if (ctx.attachedTabs.get(tabId) !== runtime || runtime?.mainLoaderId !== loaderId) {
@@ -288,9 +272,6 @@ export async function executeCaptureScreenshotHelper(
     if (err instanceof BridgeOperationError) throw err;
     throw mapCdpCommandError("Page.captureScreenshot", err);
   } finally {
-    if (timer !== null) {
-      ctx.clock.clearTimeout(timer);
-    }
     await ctx.humanYield.setOverlayHiddenForScreenshot(tabId, false);
   }
 }

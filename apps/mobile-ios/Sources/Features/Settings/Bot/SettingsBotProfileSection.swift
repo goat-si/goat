@@ -25,6 +25,7 @@ struct SettingsBotProfileSection: View {
     @Environment(\.locale) private var locale
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @State private var editing = false
+    @State private var asksToDiscard = false
     @State private var name = ""
     @State private var editBaseline: SettingsBotProfile?
     @State private var avatarPath: String?
@@ -41,6 +42,29 @@ struct SettingsBotProfileSection: View {
     #if os(iOS)
     @State private var choosingPhoto = false
     #endif
+    /// Nil when nothing changed.
+    private func update(from original: SettingsBotProfile, supportsInstructions: Bool) -> SettingsBotProfileUpdate? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPurpose = purpose.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nameChanged = cleanName != original.name
+        let purposeChanged = cleanPurpose != (original.purpose ?? "")
+        let runtimeChanged = runtimeMode != (original.runtimeMode ?? "full-access")
+        let confirmChanged = finalConfirm != (original.finalConfirm ?? false)
+        let instructionsChanged = supportsInstructions && instructions != (original.instructions ?? "")
+        let avatarChanged = avatar != originalAvatar
+        let cropChanged = crop != (original.avatarCrop ?? "circle")
+        let colorChanged = !SettingsBotColorOption.isSame(color, originalColor)
+        let nextImage = avatarPath ?? (clearAvatarImage ? nil : original.avatarImageURL)
+        let imageChanged = nextImage != original.avatarImageURL
+        let changed = nameChanged || colorChanged || purposeChanged || runtimeChanged || confirmChanged || instructionsChanged || avatarChanged || cropChanged || imageChanged
+        return !changed ? nil : .init(name: nameChanged ? cleanName : nil,
+                avatarImageURL: nextImage, colorChanged: colorChanged, color: color,
+                purpose: purposeChanged ? cleanPurpose : nil, runtimeMode: runtimeChanged ? runtimeMode : nil,
+                finalConfirm: confirmChanged ? finalConfirm : nil, instructions: instructionsChanged ? instructions : nil,
+                avatarImageChanged: imageChanged,
+                avatar: avatarChanged ? avatar : nil, avatarCrop: cropChanged ? crop : nil)
+    }
+
     var body: some View {
         Section(GoatL10n.sourceText("Profile", locale: copyLocale)) {
             if let snapshot = model.snapshot {
@@ -72,6 +96,7 @@ struct SettingsBotProfileSection: View {
                     }.disabled(!snapshot.connected || !snapshot.writable || model.busy)
                     .sheet(isPresented: $editing) {
                         let original = editBaseline ?? main
+                        let hasChanges = update(from: original, supportsInstructions: snapshot.supportsInstructions) != nil
                         NavigationStack {
                             Form {
                                 TextField(GoatL10n.sourceText("Name", locale: copyLocale), text: $name)
@@ -146,35 +171,17 @@ struct SettingsBotProfileSection: View {
                                 .navigationTitle(GoatL10n.sourceText("Edit profile", locale: copyLocale))
                                 .modifier(AIDataConsentPrompt(scope: model.aiDataScope))
                                 .toolbar {
-                                    ToolbarItem(placement: .cancellationAction) { Button(GoatL10n.sourceText("Cancel", locale: copyLocale)) { editing = false } }
+                                    ToolbarItem(placement: .cancellationAction) { Button(GoatL10n.sourceText("Cancel", locale: copyLocale)) { if hasChanges { asksToDiscard = true } else { editing = false } } }
                                     ToolbarItem(placement: .confirmationAction) {
                                         Button(GoatL10n.sourceText("Save", locale: copyLocale)) {
                                             Task {
-                                                let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                                                let cleanPurpose = purpose.trimmingCharacters(in: .whitespacesAndNewlines)
-                                                let nameChanged = cleanName != original.name
-                                                let purposeChanged = cleanPurpose != (original.purpose ?? "")
-                                                let runtimeChanged = runtimeMode != (original.runtimeMode ?? "full-access")
-                                                let confirmChanged = finalConfirm != (original.finalConfirm ?? false)
-                                                let instructionsChanged = snapshot.supportsInstructions && instructions != (original.instructions ?? "")
-                                                let avatarChanged = avatar != originalAvatar
-                                                let cropChanged = crop != (original.avatarCrop ?? "circle")
-                                                let colorChanged = !SettingsBotColorOption.isSame(color, originalColor)
-                                                let nextImage = avatarPath ?? (clearAvatarImage ? nil : original.avatarImageURL)
-                                                let imageChanged = nextImage != original.avatarImageURL
-                                                let changed = nameChanged || colorChanged || purposeChanged || runtimeChanged || confirmChanged || instructionsChanged || avatarChanged || cropChanged || imageChanged
-                                                let update: SettingsBotProfileUpdate? = !changed ? nil : .init(name: nameChanged ? cleanName : nil,
-                                                        avatarImageURL: nextImage, colorChanged: colorChanged, color: color,
-                                                        purpose: purposeChanged ? cleanPurpose : nil, runtimeMode: runtimeChanged ? runtimeMode : nil,
-                                                        finalConfirm: confirmChanged ? finalConfirm : nil, instructions: instructionsChanged ? instructions : nil,
-                                                        avatarImageChanged: imageChanged,
-                                                        avatar: avatarChanged ? avatar : nil, avatarCrop: cropChanged ? crop : nil)
-                                                if await model.submitProfile(botID: original.id, update: update) { editing = false }
+                                                if await model.submitProfile(botID: original.id, update: update(from: original, supportsInstructions: snapshot.supportsInstructions)) { editing = false }
                                             }
                                         }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
                                     }
                                 }
                         }
+                        .goatKeepsUnsavedText(hasChanges, asksToDiscard: $asksToDiscard) { editing = false }
                     }
                 } else { unstartedRow(snapshot: snapshot, loadFailed: false) }
                 if let purpose = snapshot.bots.first(where: { $0.isMain })?.purpose, !purpose.isEmpty { Text(purpose).font(.footnote) }

@@ -8,6 +8,12 @@ struct GitCreatePullRequestSheet: View {
     let title: String
     let locale: Locale
     let onCreate: (ThreadGitPullRequestDraft) -> Void
+    @State private var asksToDiscard = false
+
+    /// What the sheet opened with. A draft that failed earlier is kept, and opens again.
+    @State private var opened: ThreadGitPullRequestDraft?
+
+    private var hasUnsavedText: Bool { opened.map { $0 != draft } ?? false }
 
     var body: some View {
         NavigationStack {
@@ -41,9 +47,11 @@ struct GitCreatePullRequestSheet: View {
             .scrollDismissesKeyboard(.interactively)
             .background(palette.sheet.color.ignoresSafeArea())
             .modifier(GitNativeSheetHeaderModifier(
-                title: title, closeAccessibilityLabel: GitL10n.close(locale: locale), onClose: { dismiss() }
+                title: title, closeAccessibilityLabel: GitL10n.close(locale: locale), onClose: { if hasUnsavedText { asksToDiscard = true } else { dismiss() } }
             ))
         }
         .presentationBackground(palette.sheet.color)
+        .goatKeepsUnsavedText(hasUnsavedText, asksToDiscard: $asksToDiscard) { dismiss() }
+        .onAppear { opened = opened ?? draft }
     }
 }
