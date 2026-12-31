@@ -171,7 +171,7 @@ const __textOfForms = (forms) => {
   const line = __normNfc(cut ? second.slice(0, -__CUT.length) : second);
   const parts = own.split(/[\r\n]+/).map(__normNfc).filter((part) => part !== '');
   const kept = [];
-  const search = { left: 1000 };
+  const search = { left: 500 };
   for (let k = 0, at = 0; k < parts.length; k += 1) {
     // Desktop marks where it cut a text.
     const part = k === parts.length - 1 && parts[k].endsWith(__CUT) ? parts[k].slice(0, -__CUT.length) : parts[k];

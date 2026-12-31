@@ -150,7 +150,7 @@ Text of a locator (ninth pull request):
   either stays hidden, and the words on the same line can go with it.
 - A first version sent every text twice. The host refuses a reply over 64 KB, so long pages could not be read any more. A text that
   does not fit twice is now sent once, as the page has it. A token on the line after the word Bearer then shows, as in an evaluate call.
-  A text that does not fit even once goes without its runs of spaces. Known limit: Desktop does not find a known secret with two spaces
+  A text that does not fit even once goes without its indentation. Known limit: a known secret of several indented lines is not found
   in such a text.
 - A name put together from several elements keeps a line break between them, or a Cookie header in the second one would show.
 - Desktop reads an answer together with the one before it. After a text that ended in `token=` it masked the names in the next answer, and

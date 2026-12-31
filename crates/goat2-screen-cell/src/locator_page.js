@@ -18,8 +18,8 @@
     const fits = (forms) => new TextEncoder().encode(JSON.stringify(forms)).length <= 60000;
     const both = [own, '\n', norm(own), '\n'];
     if (own !== both[2] && fits(both)) return both;
-    // The lines still tell a header. Only runs of spaces go, which a long indented text is full of.
-    return [fits([own]) ? own : own.replace(/[^\S\r\n]+/g, ' '), '\n'];
+    // The lines still tell a header. Only the indentation goes, which a long text can be full of.
+    return [fits([own]) ? own : own.replace(/([\r\n])\s+/g, '$1'), '\n'];
   };
   const isRegex = (v) => v !== null && typeof v === 'object' && v.__goatRegex === true && typeof v.source === 'string';
   const regexCache = new Map();
