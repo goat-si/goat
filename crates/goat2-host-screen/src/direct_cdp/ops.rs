@@ -304,17 +304,23 @@ fn unread_edge(raw: &Value, walk_cap: usize) -> HashSet<u64> {
         frame["omitted"].is_string() && parent.is_some_and(|parent| parent != "main")
     };
     let mut frames = raw["frames"].as_array().into_iter().flatten();
-    if all.len() >= walk_cap && !frames.any(withheld) {
+    if all.len() >= walk_cap && raw["spent"] != true && !frames.any(withheld) {
         return edge;
     }
-    // A frame was cut and then lost its withheld parts: which one is not known, so each gives up its end.
-    let mut seen: HashMap<&str, usize> = HashMap::new();
+    // A frame was cut and then lost its withheld parts, or its texts were too long: which one is not known, so each gives
+    // up its end. No secret is as long as the texts behind what stays.
+    let mut seen: HashMap<&str, (usize, usize)> = HashMap::new();
     let at_the_end = all.iter().rev().filter(|el| {
-        let count = seen
+        let (count, chars) = seen
             .entry(el["frameId"].as_str().unwrap_or(""))
             .or_default();
+        let near = *count < CONTEXT_ELEMENTS && *chars < 65_536;
         *count += 1;
-        *count <= CONTEXT_ELEMENTS
+        *chars += ["text", "name"]
+            .map(|key| el[key].as_str().map_or(0, str::len))
+            .iter()
+            .sum::<usize>();
+        near
     });
     edge.extend(at_the_end.filter_map(id_of));
     edge
@@ -584,7 +590,7 @@ struct ObserveFilters<'a> {
 /// Checks real DOM + open Shadow DOM composed containment against `document.querySelector(selector)`.
 /// Returns `null` when the selector is invalid or matches no connected element, or the subset of
 /// isolated-world `backendNodeId`s contained inside the matched scope root.
-pub(crate) const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
+pub(crate) const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var parentOf = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = parentOf.call(cur) || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
 
 fn is_interactive_element(el: &Value) -> bool {
     if el.get("field").is_some_and(|f| !f.is_null())

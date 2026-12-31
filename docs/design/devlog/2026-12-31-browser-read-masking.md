@@ -1,0 +1,43 @@
+# Browser reads that keep a page's layout, and how they stay masked
+
+Status: direct engine landed or in review, Desktop reader still to come.
+
+## What changed
+
+- `read_page` on the direct engine returns a page as Markdown: sentences with their links, lists, tables, code blocks, the main part first.
+- Observations can be compact, and a page that is too long for one read is still followed by diffs. Desktop reports how many rows it read whole as well.
+
+## Why masking had to change with it
+
+A page can split a secret with a link, a line break or a box. Read as separate rows, the pieces are of little use. A reader that restores the sentence restores the secret too. The rules therefore run on the joined text, before anything is filtered, cut or paged.
+
+- The page script sends every text node alone, with numbers for its place. Only the host joins texts.
+- Texts that share a line, box, table cell, code block or inline element are searched together, with several ways to put space between them, because rules differ in the space they accept.
+- A search also starts again inside a word and at a header name, because rules only match at the start of one.
+- What a rule hid is found by matching the kept parts back to the text. Where that is not certain, more is hidden.
+- The answer of one page is bounded as it is sent. The browser connection ends at 64 MiB and takes all tabs with it.
+
+## Lessons
+
+- Most independent reviews failed the version they read, each on a real leak or an unbounded cost.
+- Hand-written cases missed leaks that a random test found within minutes. It splits known kinds of secrets at random places with random tags on real pages. Run it after every change to the joined search, and extend it with each shape a review reports.
+- A fix for one spacing broke its mirror image (space before or after a line break). Each line break is now tried as the one place that needs a space. A limit of eight such breaks was itself a leak, so each break now has its own short search, which goes further while a secret reaches its end.
+- The browser sends a character outside ASCII as six. A limit counted in characters let a page of Korean labels end the connection.
+- A page can name a form field like a DOM property. A field named parentNode made every read of the page hang until its deadline. Fixing one name at a time missed others, so the script now takes everything it asks an element for from the prototype.
+- A rule can depend on what follows a secret. A key that is not masked before a letter was delivered when a link came right after it, so searches also end where a text ends.
+- Every new spacing also finds things that are no secret. A row of plan names, Basic, Standard and Premium, looked like the credentials of a Basic header. Test ordinary pages with each change as well.
+- Whatever is taken out after masking can put two pieces together again. A space now stands in its place.
+- Searching to the end of the text from every line made the cost grow with the square of the lines. A list of 2,500 single words used up the budget and was hidden. Rules show within a few hundred bytes, except for web tokens and addresses with a password, so only those are searched at full length.
+- A shortcut in the search (skipping repeated texts, cleaning addresses first, a fixed window) was the cause of a leak three times.
+
+## Known limits
+
+- Fixed secrets split over sibling paragraphs, separate table cells or separate frames come out in pieces, as in an observation.
+- Harmless text beside a secret can be hidden with it.
+- A page with about 64 MB of text or title still ends the browser connection, because opening it and the snapshot for closed shadow roots return the whole page.
+- A private key without its END line whose lines are separate boxes is not recognised, nor is the body of one whose BEGIN line is itself broken.
+- Credentials after the word Basic that a page breaks into pieces that all look like names (amlk, Yjpx, Umxv) are shown, so that rows of plan names stay readable. Behind Authorization: they are hidden. A row after the word Bearer is hidden, whatever its words are, and so is a row after Basic when one of its first items is no plain name (10GB, Go, JavaScript).
+- A known password with several spaces is not recognised when some of its line breaks stand for a space and others for none.
+- A paragraph of about 4,000 letters that each have an element of their own is hidden and reported as cut.
+- An editable form with a field named like a DOM property can make a page refuse every read.
+- A word like Bearer that is broken over more than three lines is not recognised as the start of a token.
