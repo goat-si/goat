@@ -688,6 +688,7 @@ async fn a_frame_scope_ends_with_its_document() {
         frame_id: "F".into(),
         session_id: "S".into(),
         loader_id: "L-https://widget.test/embed".into(),
+        card_gateway: false,
     };
     let handle = TabHandle {
         browser: browser.clone(),

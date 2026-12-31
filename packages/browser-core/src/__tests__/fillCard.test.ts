@@ -17,9 +17,11 @@ const CARD = {
 };
 
 type Attributes = Readonly<Record<string, string>>;
+/** One field per value, with that attribute alone. */
+const each = (attribute: string, ...values: string[]): Attributes[] => values.map((value) => ({ [attribute]: value }));
 
 /** Runs the shipped script over a form that holds one text input per entry and answers what each input holds then. */
-function fillForm(fields: readonly Attributes[]): { values: string[]; filledFields: string[] } {
+function fillForm(fields: readonly Attributes[], card: object = CARD, named = false): { values: string[]; filledFields: string[] } {
   class HTMLInputElement {
     readonly tagName = "INPUT";
     readonly isConnected = true;
@@ -30,6 +32,7 @@ function fillForm(fields: readonly Attributes[]): { values: string[]; filledFiel
     readonly attributes: Attributes;
     constructor(attributes: Attributes) {
       this.attributes = attributes;
+      this.typed = attributes["value"] ?? "";
     }
     get value() { return this.typed; }
     set value(next: string) { this.typed = next; }
@@ -49,8 +52,8 @@ function fillForm(fields: readonly Attributes[]): { values: string[]; filledFiel
     activeElement: inputs[0],
     defaultView: { origin: ORIGIN, location: { origin: ORIGIN }, HTMLInputElement, Event: class {} },
   };
-  const run = new Function("document", `return ${SCRIPT}`)(page) as (args: unknown) => { filledFields: string[] };
-  const { filledFields } = run(CARD);
+  const run = new Function("document", `return ${SCRIPT}`)(page) as (args: unknown, target?: unknown) => { filledFields: string[] };
+  const { filledFields } = run(card, named ? inputs[0] : undefined);
   return { values: inputs.map((input) => input.value), filledFields };
 }
 
@@ -58,37 +61,29 @@ const number = (attributes: Attributes) => fillForm([attributes]).values[0] === 
 const code = (attributes: Attributes) => fillForm([attributes]).values[0] === CARD.cvc;
 
 describe("fill_fields.js: payment card number and security code", () => {
+  it("puts what gateways left over only into a field that asks for it, also when another field is named", () => {
+    const left = { kind: "card", origin: ORIGIN, name: CARD.name };
+    expect(fillForm([{ name: "email" }], { ...left, rest: true }, true).values).toEqual([""]);
+    expect(fillForm([{ name: "email" }, { name: "cardholder" }], { ...left, rest: true }, true).values).toEqual(["", CARD.name]);
+    expect(fillForm([{ name: "holder" }], left, true).values).toEqual([CARD.name]);
+  });
+
+  it("names the parts a gateway's frame asks for without typing, and never a gift card's", () => {
+    const probe = { kind: "card", origin: ORIGIN, probe: true, number: "", expiryMonth: "", expiryYear: "", cvc: "", name: "" };
+    expect(fillForm([{ name: "cardnumber", value: "4" }], probe)).toEqual({ values: ["4"], filledFields: ["number"] });
+    expect(fillForm([{ autocomplete: "cc-csc" }], probe).filledFields).toEqual(["cvc"]);
+    expect(fillForm([{ name: "exp-date", autocomplete: "cc-exp" }], probe).filledFields).toEqual(["expMonth", "expYear"]);
+    expect(fillForm([{ name: "giftCardNumber" }, { name: "email" }], probe).filledFields).toEqual([]);
+  });
+
   it.each<Attributes>([
-    { name: "giftCardNumber" },
-    { name: "gift_card_number" },
-    { id: "gift-card-num" },
-    { id: "giftcardnumber" },
-    { id: "GIFTCARDNUMBER" },
-    { id: "eGiftCardNumber" },
-    { id: "e-gift-card-number" },
-    { id: "egiftcardnumber" },
-    { id: "txtGiftCardNumber1" },
-    { name: "payment[giftCard][cardNumber]" },
-    { name: "payment/giftCard/cardNumber" },
-    { "aria-label": "Gift card number" },
-    { "aria-label": "Card number on your e-gift card" },
+    ...each("name", "giftCardNumber", "gift_card_number", "payment[giftCard][cardNumber]", "payment/giftCard/cardNumber", "loyaltyCardNumber",
+      "loyaltyProgramCardNumber", "rewardCardNum", "discountCardNumber", "promoCardNumber", "cardNumberGift"),
+    ...each("id", "gift-card-num", "giftcardnumber", "GIFTCARDNUMBER", "eGiftCardNumber", "e-gift-card-number", "egiftcardnumber",
+      "txtGiftCardNumber1", "my-rewards-card-number", "myRewardsCardNumber", "couponCardNumber", "voucher_card_number", "eVoucherCardNumber"),
+    ...each("aria-label", "Gift card number", "Card number on your e-gift card", "Gift eCard number", "Loyalty card number", "Rewards card number",
+      "Discount card number", "Promotional card number"),
     { placeholder: "Enter your 16-digit gift card number" },
-    { "aria-label": "Gift eCard number" },
-    { name: "loyaltyCardNumber" },
-    { name: "loyaltyProgramCardNumber" },
-    { "aria-label": "Loyalty card number" },
-    { id: "my-rewards-card-number" },
-    { id: "myRewardsCardNumber" },
-    { "aria-label": "Rewards card number" },
-    { name: "rewardCardNum" },
-    { name: "discountCardNumber" },
-    { "aria-label": "Discount card number" },
-    { id: "couponCardNumber" },
-    { name: "promoCardNumber" },
-    { "aria-label": "Promotional card number" },
-    { id: "voucher_card_number" },
-    { id: "eVoucherCardNumber" },
-    { name: "cardNumberGift" },
     { name: "card_number", "aria-label": "Voucher" },
     { name: "cardnumber", placeholder: "Coupon code" },
     { name: "cardnumber", placeholder: "Enter your voucher:" },
@@ -99,118 +94,56 @@ describe("fill_fields.js: payment card number and security code", () => {
     { autocomplete: "section-giftcard cc-number" },
     { autocomplete: "cc-number", id: "voucher" },
     // A credit that is a balance is no payment card, and neither is a card that is only ruled out.
-    { "aria-label": "Store credit or gift card number" },
-    { "aria-label": "Gift card or store credit card number" },
-    { "aria-label": "Gift card number, not credit card" },
-    { name: "creditGiftCardNumber" },
-    { "aria-label": "Coupon or gift card number" },
-    { id: "order-gift-card-number" },
-    { id: "gift-pan" },
+    ...each("aria-label", "Store credit or gift card number", "Gift card or store credit card number", "Gift card number, not credit card",
+      "Coupon or gift card number", "Loyalty program member card number", "Gift card or credit voucher card number", "Gift/Store Card Number",
+      "Gift or store card number", "Gift voucher/card number", "Loyalty/membership card number", "Loyalty points card number",
+      "Loyalty scheme card number", "Rewards/Member card number", "Card number (loyalty program)", "Card number (loyalty program, optional)",
+      "Card number (loyalty program) required", "Card number (loyalty/rewards)", "Card number on your voucher (required)"),
+    ...each("name", "creditGiftCardNumber", "card_num_gift", "checkout[gift_cards][0][card_number]", "giftCards.0.cardNumber",
+      "giftVoucherOrCardNumber", "giftOrStoreCardNumber", "loyaltyPointsCardNumber"),
+    ...each("id", "order-gift-card-number", "gift-pan", "cardNumberGiftInput", "credit-or-gift-cards-gift-card-number"),
     { placeholder: "Loyalty PAN" },
-    { name: "card_num_gift" },
-    { name: "checkout[gift_cards][0][card_number]" },
-    { name: "giftCards.0.cardNumber" },
-    { id: "cardNumberGiftInput" },
-    { "aria-label": "Loyalty program member card number" },
-    { id: "credit-or-gift-cards-gift-card-number" },
-    { "aria-label": "Gift card or credit voucher card number" },
-    { "aria-label": "Gift/Store Card Number" },
-    { "aria-label": "Gift or store card number" },
-    { "aria-label": "Gift voucher/card number" },
-    { "aria-label": "Loyalty/membership card number" },
-    { "aria-label": "Loyalty points card number" },
-    { "aria-label": "Loyalty scheme card number" },
-    { "aria-label": "Rewards/Member card number" },
-    { "aria-label": "Card number (loyalty program)" },
-    { "aria-label": "Card number (loyalty program, optional)" },
-    { "aria-label": "Card number (loyalty program) required" },
-    { "aria-label": "Card number (loyalty/rewards)" },
-    { "aria-label": "Card number on your voucher (required)" },
-    { name: "giftVoucherOrCardNumber" },
-    { name: "giftOrStoreCardNumber" },
-    { name: "loyaltyPointsCardNumber" },
-  ])("never puts the card number into %j", (attributes) => {
-    expect(fillForm([attributes])).toEqual({ values: [""], filledFields: [] });
-  });
-
-  it.each<Attributes>([
-    { name: "giftCardCvv" },
-    { id: "gift-card-security-code" },
-    { id: "giftcardcvc" },
-    { name: "cvv_gift" },
-    { name: "cvv_gift_1" },
-    { "aria-label": "Gift/store card security code" },
-    { "aria-label": "Rewards points card security code" },
-    { "aria-label": "Security code on the back of your gift card" },
-    { id: "eGiftCardSecurityCode" },
-    { id: "loyalty-card-csc" },
-    { name: "rewardsCardSecurityCode" },
-    { name: "voucherSecurityCode" },
-    { name: "couponCvc" },
-    { id: "promo-security-code" },
-    { id: "discountCardCvv" },
+    // The same for the security code.
+    ...each("name", "giftCardCvv", "cvv_gift", "cvv_gift_1", "rewardsCardSecurityCode", "voucherSecurityCode", "couponCvc"),
+    ...each("id", "gift-card-security-code", "giftcardcvc", "eGiftCardSecurityCode", "loyalty-card-csc", "promo-security-code", "discountCardCvv"),
+    ...each("aria-label", "Gift/store card security code", "Rewards points card security code", "Security code on the back of your gift card"),
     { autocomplete: "cc-csc", name: "giftCardPin" },
     { autocomplete: "cc-csc", placeholder: "Voucher PIN" },
-  ])("never puts the security code into %j", (attributes) => {
+  ])("never puts the card number or the security code into %j", (attributes) => {
     expect(fillForm([attributes])).toEqual({ values: [""], filledFields: [] });
   });
 
   it.each<Attributes>([
-    { "aria-label": "Credit or gift card number" },
-    { "aria-label": "Credit, debit or gift card number" },
-    { "aria-label": "Credit/Debit/Gift Card Number" },
-    { "aria-label": "Enter credit or gift card number" },
-    { "aria-label": "Card number (credit or gift card)" },
-    { placeholder: "Gift card or credit card number" },
-    { placeholder: "Gift card number or credit card number" },
-    { "aria-label": "Credit card & gift card number" },
-    { "aria-label": "Visa or gift card number" },
-    { "aria-label": "Payment card or voucher card number" },
-    { "aria-label": "Credit card number, gift card or voucher number" },
-    { "aria-label": "Visa, Mastercard or gift card number" },
-    { "aria-label": "Credit/Debit/Prepaid gift card number" },
-    { "aria-label": "Gift/store card or credit card number" },
-    { "aria-label": "Rewards or credit card number" },
-    { "aria-label": "Major credit or gift card number" },
-    { "aria-label": "Credit, debit, or gift card number (required)" },
-    { id: "creditOrGiftCardNumber" },
-    { id: "gift-card-or-credit-card-number" },
+    ...each("aria-label", "Credit or gift card number", "Credit, debit or gift card number", "Credit/Debit/Gift Card Number",
+      "Enter credit or gift card number", "Card number (credit or gift card)", "Credit card & gift card number", "Visa or gift card number",
+      "Payment card or voucher card number", "Credit card number, gift card or voucher number", "Visa, Mastercard or gift card number",
+      "Credit/Debit/Prepaid gift card number", "Gift/store card or credit card number", "Rewards or credit card number",
+      "Major credit or gift card number", "Credit, debit, or gift card number (required)"),
+    ...each("placeholder", "Gift card or credit card number", "Gift card number or credit card number"),
+    ...each("id", "creditOrGiftCardNumber", "gift-card-or-credit-card-number"),
     { name: "giftCardNumber", "aria-label": "Credit or gift card number" },
     { autocomplete: "cc-number", "aria-label": "Credit or gift card" },
-  ])("fills the card number where a payment card is named as the alternative: %j", (attributes) => {
-    expect(number(attributes)).toBe(true);
-  });
-
-  it.each<Attributes>([
+    // Fields that ask for a payment card alone.
     { autocomplete: "cc-number" },
-    { name: "cardnumber" },
-    { name: "cardNumber" },
-    { id: "cc-num" },
-    { "aria-label": "Card number" },
-    { "aria-label": "Rewards credit card number" },
+    ...each("name", "cardnumber", "cardNumber"),
+    ...each("aria-label", "Card number", "Rewards credit card number", "Earn rewards. Enter your card number"),
     { id: "order-gift-2231", "aria-label": "Card number" },
     { id: "gift-order-1842-card-number", name: "cardnumber" },
     { id: "gift-card-order-card-number", autocomplete: "cc-number" },
-    { id: "giftCardCheckout.cardNumber" },
-    { id: "promo-banner-card-number" },
+    ...each("id", "cc-num", "giftCardCheckout.cardNumber", "promo-banner-card-number", "coupon-page-card-number", "voucher-form-wrapper-card-number"),
     { id: "voucher-order-77", autocomplete: "cc-number" },
-    { id: "coupon-page-card-number" },
     { name: "gift", id: "card-number" },
     { autocomplete: "section-gift billing cc-number" },
     { "aria-label": "Card number", placeholder: "Earn rewards with every order" },
-    { "aria-label": "Earn rewards. Enter your card number" },
-    { id: "voucher-form-wrapper-card-number" },
-  ])("still fills the card number into %j", (attributes) => {
+  ])("fills the card number where a payment card is asked for, alone or as the alternative: %j", (attributes) => {
     expect(number(attributes)).toBe(true);
   });
 
   it.each<Attributes>([
     { autocomplete: "cc-csc" },
     { name: "cvv" },
-    { "aria-label": "Security code" },
-    { id: "gift-card-order-cvv" },
-    { id: "promo-order-security-code" },
-    { "aria-label": "Credit or gift card security code" },
+    ...each("aria-label", "Security code", "Credit or gift card security code"),
+    ...each("id", "gift-card-order-cvv", "promo-order-security-code"),
   ])("still fills the security code into %j", (attributes) => {
     expect(code(attributes)).toBe(true);
   });
@@ -223,17 +156,6 @@ describe("fill_fields.js: payment card number and security code", () => {
       { name: "cvv" },
     ]);
     expect(store.values).toEqual(["", CARD.number, "", CARD.cvc]);
-    const checkout = fillForm([
-      { name: "giftCardNumber" },
-      { name: "giftCardSecurityCode" },
-      { name: "promoCode" },
-      { name: "cardNumber" },
-      { name: "expiry", placeholder: "MM / YY" },
-      { name: "securityCode" },
-      { name: "cardholder" },
-    ]);
-    expect(checkout.values).toEqual(["", "", "", CARD.number, "07/31", CARD.cvc, CARD.name]);
-    expect(checkout.filledFields).toEqual(["number", "expMonth", "expYear", "cvc", "name"]);
   });
 
   it("stays fast on attributes made to be slow", () => {

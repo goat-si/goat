@@ -268,7 +268,13 @@ struct PrintSecrets {
 impl PrintSecrets {
     fn new(known: DynamicSecrets) -> Self {
         let mut known = known;
-        known.sensitive_values.retain(|v| v.chars().count() >= 4);
+        known.sensitive_values.retain_mut(|value| {
+            let kept = value.chars().count() >= 4;
+            if !kept {
+                zeroize::Zeroize::zeroize(value);
+            }
+            kept
+        });
         Self {
             redactor: DynamicSecretRedactor::strict(&known),
             values: std::mem::take(&mut known.sensitive_values).into(),

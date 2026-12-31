@@ -501,6 +501,8 @@ pub(crate) struct FrameScope {
     pub(crate) frame_id: String,
     pub(crate) session_id: String,
     pub(crate) loader_id: String,
+    /// A payment gateway's frame, open to one card fill only (oopif.rs card_gateways).
+    pub(crate) card_gateway: bool,
 }
 
 /// What ops hold while they run on one tab (the tab's op lock is held by the caller).

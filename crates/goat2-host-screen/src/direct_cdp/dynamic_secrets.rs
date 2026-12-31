@@ -2,6 +2,20 @@ use serde_json::Value;
 use std::collections::HashMap;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+/// A list of secret values that is cleared when dropped (no Debug: it would print them).
+pub(crate) struct SecretValues(Vec<String>);
+impl Drop for SecretValues {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+impl ZeroizeOnDrop for SecretValues {}
+impl std::ops::Deref for SecretValues {
+    type Target = [String];
+    fn deref(&self) -> &[String] {
+        &self.0
+    }
+}
 /// Secret values one page holds now (no Debug: it would print them).
 #[derive(Clone, Default)]
 pub(crate) struct DynamicSecrets {
@@ -18,17 +32,14 @@ impl ZeroizeOnDrop for DynamicSecrets {}
 impl DynamicSecrets {
     /// Every value that counts as a secret: the sensitive field values and the cookie values the
     /// cookie rule ([cookie_boundary]) does not spare.
-    pub(crate) fn secret_values(&self) -> Vec<String> {
+    pub(crate) fn secret_values(&self) -> SecretValues {
         let cookies = self
             .cookies
             .iter()
             .filter(|(name, value)| cookie_boundary(name, value).is_some())
             .map(|(_, value)| value.clone());
-        self.sensitive_values
-            .iter()
-            .cloned()
-            .chain(cookies)
-            .collect()
+        let values = self.sensitive_values.iter().cloned();
+        SecretValues(values.chain(cookies).collect())
     }
 
     #[cfg(test)]
@@ -426,8 +437,8 @@ impl DynamicSecretRedactor {
         hide(&self.digit_forms, text)
     }
     /// The secret values this redactor hides, as the page holds them.
-    pub(crate) fn secret_values(&self) -> Vec<String> {
-        self.raw_secrets.iter().map(|(s, _)| s.clone()).collect()
+    pub(crate) fn secret_values(&self) -> SecretValues {
+        SecretValues(self.raw_secrets.iter().map(|(s, _)| s.clone()).collect())
     }
     /// Whether [Self::redact_text] would hide anything in text.
     pub(crate) fn contains(&self, text: &str) -> bool {

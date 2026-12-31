@@ -84,6 +84,13 @@ async fn saved_login_of(
     (dir, secrets, secret_ref)
 }
 
+/// A supervisor whose person saved a login for origin, and the login's ref.
+async fn signed_in(relay: &Arc<TabRelay>, origin: &str) -> (tempfile::TempDir, Supervisor, String) {
+    let (dir, secrets, secret_ref) = saved_login(origin).await;
+    let supervisor = supervisor(relay, None).with_secret_requests(Some(secrets));
+    (dir, supervisor, secret_ref.as_str().to_owned())
+}
+
 /// The fills a desktop received, as their wire form.
 type Fills = Arc<Mutex<Vec<Value>>>;
 
@@ -159,7 +166,6 @@ fn fill_error(answer: &Value) -> &Value {
 
 #[tokio::test]
 async fn a_login_typed_in_two_steps_needs_one_ref_and_never_a_third_fill() {
-    let (_dir, secrets, secret_ref) = saved_login("https://app.example").await;
     let relay = relay();
     let (_desktop, fills) = sign_in_page(
         &relay,
@@ -167,8 +173,7 @@ async fn a_login_typed_in_two_steps_needs_one_ref_and_never_a_third_fill() {
         child_frame("https://ads.example/"),
         json!({"filled": true, "delivery": "partial", "filledFields": ["username"]}),
     );
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets));
-    let r = secret_ref.as_str();
+    let (_dir, s, r) = signed_in(&relay, "https://app.example").await;
     let steps = format!("for (let i = 0; i < 3; i++) await attempt(() => t.fillLogin('{r}'));");
     let out = run(&s, "two-steps", PAGE, &steps).await;
     assert_eq!(out[0]["filled"], true, "{out}");
@@ -204,7 +209,6 @@ async fn a_partial_login_that_does_not_prove_the_password_was_left_out_spends_th
         json!({"filled": true, "delivery": "partial", "filledFields": ["password"]}),
         json!({"filled": true, "delivery": "uncertain", "filledFields": ["username"]}),
     ] {
-        let (_dir, secrets, secret_ref) = saved_login("https://app.example").await;
         let relay = relay();
         let (_desktop, fills) = sign_in_page(
             &relay,
@@ -212,8 +216,7 @@ async fn a_partial_login_that_does_not_prove_the_password_was_left_out_spends_th
             child_frame("https://ads.example/"),
             reply.clone(),
         );
-        let s = supervisor(&relay, None).with_secret_requests(Some(secrets));
-        let r = secret_ref.as_str();
+        let (_dir, s, r) = signed_in(&relay, "https://app.example").await;
         let steps = format!("for (let i = 0; i < 2; i++) await attempt(() => t.fillLogin('{r}'));");
         let out = run(&s, "unproven", PAGE, &steps).await;
         assert!(out[0].get("passwordRemaining").is_none(), "{reply}: {out}");
@@ -232,9 +235,7 @@ async fn a_field_in_a_frame_of_another_origin_takes_only_that_origins_login() {
         complete(),
     );
     // Saved for the page around the frame: refused, kept, and the answer names both sites.
-    let (_dir, secrets, secret_ref) = saved_login("https://app.example").await;
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets));
-    let r = secret_ref.as_str();
+    let (_dir, s, r) = signed_in(&relay, "https://app.example").await;
     let steps = format!(
         "await t.observe(); await attempt(() => t.fillLogin('{r}', 'Frame email')); await attempt(() => t.fillLogin('{r}', 'Page email'));"
     );
@@ -253,9 +254,7 @@ async fn a_field_in_a_frame_of_another_origin_takes_only_that_origins_login() {
     }
     fills.lock().unwrap().clear();
 
-    let (_dir, secrets, secret_ref) = saved_login("https://members.app.example").await;
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets));
-    let r = secret_ref.as_str();
+    let (_dir, s, r) = signed_in(&relay, "https://members.app.example").await;
     let steps = format!(
         "await t.observe(); await attempt(() => t.fillLogin('{r}', 'Page email')); await attempt(() => t.fillLogin('{r}', 'Frame email'));"
     );
@@ -273,11 +272,9 @@ async fn a_field_in_a_frame_of_another_origin_takes_only_that_origins_login() {
 
 #[tokio::test]
 async fn a_frame_without_an_address_belongs_to_the_page_around_it() {
-    let (_dir, secrets, secret_ref) = saved_login("https://app.example").await;
     let relay = relay();
     let (_desktop, fills) = sign_in_page(&relay, PAGE, child_frame("about:srcdoc"), complete());
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets));
-    let r = secret_ref.as_str();
+    let (_dir, s, r) = signed_in(&relay, "https://app.example").await;
     let steps =
         format!("await t.observe(); await attempt(() => t.fillLogin('{r}', 'Frame email'));");
     let out = run(&s, "srcdoc", PAGE, &steps).await;

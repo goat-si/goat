@@ -265,6 +265,7 @@ fn parent_of(on: &TabHandle, frame: &str) -> Option<TabHandle> {
         frame_id: parent.clone(),
         session_id: session?,
         loader_id: loader.map(|(_, id)| id.clone()).unwrap_or_default(),
+        card_gateway: false,
     };
     Some(page.scoped(scope))
 }

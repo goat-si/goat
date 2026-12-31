@@ -100,6 +100,7 @@ pub(crate) fn sweep_after_child_log(
                 frame_id: frame.clone(),
                 session_id: session.clone(),
                 loader_id,
+                card_gateway: false,
             });
             if let Ok(Some(values)) =
                 tokio::time::timeout(CHILD_SWEEP_BUDGET, frame_secrets(&on)).await

@@ -28,6 +28,9 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::time::timeout_at;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+#[path = "ops_fill_gateways.rs"]
+mod gateways;
+
 /// Refuses a frame inside a page of another site, and answers the origins around it.
 const FRAME_PROOF_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/fill_frame_proof.js");
@@ -696,6 +699,26 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             }
         }
     }
+    let gateway_fills = if op == "fill_card" && !is_child_frame {
+        match gateways::take_parts(handle, &on, &mut values).await {
+            Ok(fills) => fills,
+            Err(refusal) => {
+                if refusal["reason"] == "top_origin_mismatch" {
+                    let rejection = SubmissionRejectionReason::ChildFrameOrigin;
+                    diag.record_rejection(SubmissionPhase::BeforeSubmit, rejection, None);
+                }
+                return attach_refusal_diagnostics(refusal, None, &diag.build());
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    for fill in &gateway_fills {
+        let origin = &fill.gateway.origin;
+        if is_routed(handle, &thread, origin) || is_scripted(handle, &thread, origin).await {
+            return attach_refusal_diagnostics(refused("redaction_refused"), None, &diag.build());
+        }
+    }
     let Some(before) = document_of(handle, &handle.tab_id).await else {
         return attach_refusal_diagnostics(refused("tab_closed"), None, &diag.build());
     };
@@ -717,6 +740,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         let (documents, origins) = fills.filled.entry(handle.tab_id.clone()).or_default();
         documents.add(&before);
         origins.insert(origin.clone());
+        origins.extend(gateway_fills.iter().map(|f| f.gateway.origin.clone()));
         Ok(earlier)
     });
     let Ok(earlier) = earlier else {
@@ -729,20 +753,26 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             None => fills.filled.remove(&handle.tab_id),
         });
     };
-    let answer = match type_values(&on, &values.args).await {
+    let unknown = || {
+        memory.with(&thread, |fills| {
+            if let Some((documents, _)) = fills.filled.get_mut(&handle.tab_id) {
+                documents.any = true;
+            }
+        });
+        lost_channel()
+    };
+    let typing = if gateway_fills.is_empty() || gateways::has_parts(&values) {
+        type_values(&on, &values.args).await
+    } else {
+        Typing::Answered(json!({"delivery": "none", "filledFields": []}))
+    };
+    let mut answer = match typing {
         Typing::Answered(answer) => answer,
         Typing::NotStarted(refusal) => {
             lift_fence();
             return attach_refusal_diagnostics(refusal, None, &diag.build());
         }
-        Typing::Unknown => {
-            memory.with(&thread, |fills| {
-                if let Some((documents, _)) = fills.filled.get_mut(&handle.tab_id) {
-                    documents.any = true;
-                }
-            });
-            return lost_channel();
-        }
+        Typing::Unknown => return unknown(),
     };
     if let Some((reason, locator_error)) = parse_script_failure(&answer) {
         lift_fence();
@@ -766,6 +796,18 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             locator_error.as_ref(),
             &diag.build(),
         );
+    }
+    if !gateway_fills.is_empty() {
+        let mut answers = vec![answer];
+        for fill in &gateway_fills {
+            match type_values(&fill.gateway.on, &fill.values.args).await {
+                Typing::Answered(answer) => answers.push(answer),
+                // The frame is gone, and its parts were not typed.
+                Typing::NotStarted(_) => {}
+                Typing::Unknown => return unknown(),
+            }
+        }
+        answer = gateways::joined(&answers);
     }
     if typed_no_secret(op, &answer) {
         lift_fence();

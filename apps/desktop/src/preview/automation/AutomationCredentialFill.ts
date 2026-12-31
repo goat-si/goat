@@ -33,7 +33,9 @@ function secureSite(origin: string, isPublicSuffix: (domain: string) => boolean)
 async function surroundedByOwnSite(origin: string, around: readonly unknown[]): Promise<boolean> {
   if (around.length === 0) return true;
   // The suffix list is large, so it loads with the first frame that needs it.
-  const { isPublicSuffix } = await import("../../passkeys/policy.ts");
+  const policy = await import("../../passkeys/policy.ts").catch(() => null);
+  if (policy === null) return false;
+  const { isPublicSuffix } = policy;
   const site = secureSite(origin, isPublicSuffix);
   return around.every((ancestor) => typeof ancestor === "string" && URL.canParse(ancestor) && site !== null && secureSite(ancestor, isPublicSuffix) === site);
 }

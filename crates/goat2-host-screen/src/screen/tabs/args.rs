@@ -219,7 +219,10 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The person opened this tab. Claim it with `screen.claimTab({ engine: \"builtin\", tabId })` when the task needs it, then use the returned tab."
         }
         "top_origin_mismatch" => {
-            "The field is in a frame, and a page around it is of another site or not https. Do not repeat the fill: open the frame's site in the tab itself, or ask the person with goat_handoff_create and a reason that names the frame's site."
+            "The field is in a frame whose surroundings do not fit: every page around a sign-in must be https and of its site, and every page around a card field must have the card's own origin. Do not repeat the fill: for a sign-in, open the frame's site in the tab itself. Otherwise ask the person with goat_handoff_create and a reason that names the frame's site."
+        }
+        "card_form_unclear" => {
+            "The page has a payment form in frames you cannot see, and it is not clear which form takes this card. If the page was still loading, wait and try once more. Otherwise ask the person with goat_handoff_create to enter the card."
         }
         "file_access_not_enabled" => {
             "Open chrome://extensions -> GOAT Browser Bridge -> Details and enable 'Allow access to file URLs', then retry the upload."

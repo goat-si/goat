@@ -85,7 +85,7 @@ pub(super) fn top_origin_mismatch(frame_origin: &str, page_origin: &str) -> Valu
             "This field is in a frame from {frame_origin}, inside the page {page_origin}. GOAT fills a frame only when it and every page around it use https and belong to one site, so nothing was filled. The secretRef still works."
         ),
         &format!(
-            "Open {frame_origin} in the tab itself and fill it there, or ask the person with goat_handoff_create and a reason such as \"Sign in to the {frame_origin} frame\"."
+            "For a sign-in, open {frame_origin} in the tab itself and fill it there. Otherwise ask the person with goat_handoff_create and a reason such as \"Complete the {frame_origin} frame\"."
         ),
     );
     body["error"]["detail"] = json!({"frameOrigin": frame_origin, "pageOrigin": page_origin});

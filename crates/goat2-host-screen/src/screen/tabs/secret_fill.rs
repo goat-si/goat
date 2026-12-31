@@ -90,6 +90,7 @@ const REFUSED_BEFORE_TYPING: &[&str] = &[
     "stale_generation",
     "origin_mismatch",
     "top_origin_mismatch",
+    "card_form_unclear",
     "expired",
     "redaction_refused",
     "redaction_history_lost",
