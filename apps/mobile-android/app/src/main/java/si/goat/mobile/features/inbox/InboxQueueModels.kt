@@ -73,6 +73,7 @@ class InboxSecretReply private constructor(val kind: String, val fields: Map<Str
             put("expiryYear", if (year.length == 2) "20$year" else year)
             for (key in listOf("expiryMonth", "cvc", "name")) put(key, fields[key].orEmpty())
         })
+        fun SavedCard(id: String, cvc: String) = InboxSecretReply("use_saved_card", mapOf("vaultItemId" to id, "cvc" to cvc))
         fun Decline() = InboxSecretReply("decline", emptyMap())
     }
     override fun toString() = "InboxSecretReply([redacted])"

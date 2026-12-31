@@ -67,6 +67,10 @@ class SecretRequestDraft internal constructor(val key: SecretRequestKey, val kin
         private set
     var saveToVault by mutableStateOf(false)
 
+    /** The saved card to use. Only its security code is typed then, because the Vault keeps none. */
+    var savedCard by mutableStateOf<VaultChoiceItem?>(null)
+        private set
+
     /** What the person saw when they began to answer. */
     var target by mutableStateOf<SecretAnswerTarget?>(null)
     var submission by mutableStateOf(SecretSubmission.IDLE)
@@ -97,6 +101,13 @@ class SecretRequestDraft internal constructor(val key: SecretRequestKey, val kin
         clearFields()
         providerId = id
         if (id.isNotEmpty()) saveToVault = false
+    }
+
+    /** The code of one card must not go out with another one. */
+    fun selectCard(card: VaultChoiceItem?) {
+        if (card?.id == savedCard?.id) return
+        clearFields()
+        savedCard = card
     }
 
     fun fill(name: String, value: CharSequence) {
@@ -153,6 +164,7 @@ class SecretRequestDraft internal constructor(val key: SecretRequestKey, val kin
         vaultSave = null
         providerId = ""
         saveToVault = false
+        savedCard = null
         target = null
         if (!busy && submission != SecretSubmission.UNCLEAR) submission = SecretSubmission.IDLE
     }
