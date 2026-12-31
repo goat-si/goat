@@ -110,6 +110,7 @@ External agents connect to [`/mcp`](./crates/goat2-host-mcp). They discover capa
 | Physical phone or tablet | [`goat2-phone`](./crates/goat2-phone) connects to the `agent-iphone` sidecar for iOS, iPadOS and Android without root or jailbreak. |
 
 Bots can also receive messages through **Slack, Discord and Telegram**. [`goat2-host-channels`](./crates/goat2-host-channels) supports additional channels through pluggable sidecars.
+Discord ignores messages from other bots by default. Operators using their own Discord bot can [allow direct questions from selected bots](./crates/goat2-host-channels/src/discord/BOT_MENTIONS.md) in specific channels or threads.
 
 ## Release channels & isolation
 

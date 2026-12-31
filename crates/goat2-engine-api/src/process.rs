@@ -49,6 +49,7 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_OTLP_HEADERS",
     // This host's idle timeout for emulators it booted (goat2-host-device `emulator_idle`).
     "GOAT2_EMULATOR_IDLE_TIMEOUT_SECS",
+    "GOAT_DISCORD_BOT_MENTIONS",
     // GOAT 1 set these in its terminals and scripts. GOAT 2 no longer sets them, so a value inherited from there
     // would name another project's folder.
     "T3CODE_PROJECT_ROOT",
@@ -767,6 +768,7 @@ mod tests {
             "GOAT2_SPEECH_ENGINE_DIR",
             "GOAT2_CUA_HELPER",
             "GOAT2_CUA_DRIVER",
+            "GOAT_DISCORD_BOT_MENTIONS",
             "T3CODE_PROJECT_ROOT",
             "T3CODE_WORKTREE_PATH",
         ] {

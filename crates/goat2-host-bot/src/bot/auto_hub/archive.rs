@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{BotId, BotProfile, BotRole, ThreadId};
+use goat2_host_channels::discord::AUTOMATION_THREAD_PREFIX;
 use goat2_host_kit::primitives::{hex_encode as hex, sha256_hex as hash};
 use serde::{Deserialize, Serialize};
 
@@ -384,7 +385,8 @@ impl Manifest {
                 }
             }
             for chat in &member.chats {
-                if !expected.remove(&chat.id)
+                if chat.id.as_str().starts_with(AUTOMATION_THREAD_PREFIX)
+                    || !expected.remove(&chat.id)
                     || !valid(chat.id.as_str())
                     || map
                         .threads

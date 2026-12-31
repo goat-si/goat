@@ -147,6 +147,7 @@ pub struct DiscordChannelManager {
     secret_store: Arc<dyn SecretStore>,
     leases: Arc<DiscordLeaseCoordinator>,
     api: Arc<dyn DiscordApiClient>,
+    pub(super) bot_mentions: Mutex<super::bot_mentions::Policy>,
     statuses: Mutex<BTreeMap<String, ChannelConnectionStatus>>,
     reconnect_attempts: Mutex<BTreeMap<String, u32>>,
 }
@@ -174,6 +175,9 @@ impl DiscordChannelManager {
             secret_store,
             leases,
             api,
+            bot_mentions: Mutex::new(super::bot_mentions::Policy::from_config(
+                &std::env::var("GOAT_DISCORD_BOT_MENTIONS").unwrap_or_default(),
+            )),
             statuses: Mutex::new(initial_statuses),
             reconnect_attempts: Mutex::new(BTreeMap::new()),
         }
@@ -358,6 +362,9 @@ impl DiscordChannelManager {
             remote_revoke_warning: None,
         };
         self.store.upsert_connection(&record)?;
+        if !record.enabled || req.clear_credentials {
+            self.forget_mentions(&connection_id);
+        }
         self.set_status(
             &connection_id,
             if record.enabled {
@@ -435,6 +442,7 @@ impl DiscordChannelManager {
             remote_revoke_warning: None,
         };
         self.store.upsert_connection(&record)?;
+        self.forget_mentions(&connection_id);
         if let (Some(ext_uid), Some(acct_id)) = (
             req.linked_external_user_id
                 .as_deref()
@@ -471,6 +479,7 @@ impl DiscordChannelManager {
         if let Some(enabled) = req.enabled {
             record.enabled = enabled;
             if !enabled {
+                self.forget_mentions(&record.connection_id);
                 self.set_status(&record.connection_id, ChannelConnectionStatus::Disabled);
             }
         }
@@ -650,6 +659,7 @@ impl DiscordChannelManager {
         }
         record.enabled = false;
         self.store.upsert_connection(&record)?;
+        self.forget_mentions(connection_id);
         self.set_status(connection_id, ChannelConnectionStatus::Disabled);
         self.build_connection_view(&record)
     }
@@ -674,6 +684,7 @@ impl DiscordChannelManager {
                 .remove(&public_key_secret_name(connection_id))?;
         }
 
+        self.forget_mentions(connection_id);
         self.store.purge_connection(connection_id)?;
         self.statuses
             .lock()

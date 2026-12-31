@@ -19,7 +19,7 @@ use super::tests::spawn_axum;
 use super::*;
 use crate::secrets::store::{FileSecretStore, SecretStore};
 
-fn make_manager(base_url: &str, dir: &tempfile::TempDir) -> DiscordChannelManager {
+pub(super) fn make_manager(base_url: &str, dir: &tempfile::TempDir) -> DiscordChannelManager {
     let api: Arc<dyn DiscordApiClient> =
         Arc::new(DiscordRestClient::with_base_url(base_url).unwrap());
     let lease_backend: Arc<dyn DiscordLeaseBackend> = Arc::new(InMemoryDiscordLeaseBackend::new());
@@ -32,7 +32,12 @@ fn make_manager(base_url: &str, dir: &tempfile::TempDir) -> DiscordChannelManage
     .unwrap()
 }
 
-fn sample_event(conn_id: &str, lease_seq: u64, msg_id: &str, user_id: &str) -> DiscordInboundEvent {
+pub(super) fn sample_event(
+    conn_id: &str,
+    lease_seq: u64,
+    msg_id: &str,
+    user_id: &str,
+) -> DiscordInboundEvent {
     DiscordInboundEvent {
         connection_id: conn_id.to_owned(),
         holder_machine_id: "mac-host-1".to_owned(),
