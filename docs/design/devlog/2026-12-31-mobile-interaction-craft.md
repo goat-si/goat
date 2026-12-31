@@ -209,3 +209,7 @@ waits for the owner.
   `GoatSheetHeader` has no default for close any more, so no sheet can leave it out by accident. In a very narrow split view a side chat could lose
   Finish, and now always keeps it.
 - The Android menu in Bots says aloud that an app needs a sign-in, as on iOS.
+- A live pass on the iOS Simulator with a paired scratch host found four sheets without a close button, which no scan of the code had shown: pairing (it
+  had one only during an attempt), adding a private key, submitting a review and a new project folder. All have it now. Sheets that ask a question, such
+  as consent, keep only their answers.
+- The same pass fixed the blue icons in the thread menu and the oval button in Bot Chat.

@@ -159,6 +159,7 @@ struct ThreadHeaderToolbar: ToolbarContent {
                 }
                 .padding(.horizontal, ThreadHeaderCompactBudget.clusterPadding)
                 .fixedSize()
+                .tint(tint)
             }
         } else {
             ToolbarItemGroup(placement: Self.placement) {

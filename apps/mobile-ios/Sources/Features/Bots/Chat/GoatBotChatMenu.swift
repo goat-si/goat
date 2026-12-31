@@ -55,7 +55,7 @@ struct GoatBotChatMenu: View {
         Image(systemName: "ellipsis")
             .font(.system(size: 16, weight: .medium))
             .foregroundStyle(palette.icon.color)
-            .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-            .contentShape(Rectangle())
+            // The bar makes the round button. A wider glyph turns it into an oval.
+            .frame(width: staticLayout ? GoatTokens.Layout.minTouchTarget : nil, height: staticLayout ? GoatTokens.Layout.minTouchTarget : nil)
     }
 }
