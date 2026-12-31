@@ -103,29 +103,38 @@ impl ChromeExtensionEngine {
     }
 }
 
-pub(in crate::screen::engines) fn format_profile_labels(
-    profiles: &[ConnectedProfileInfo],
+pub(in crate::screen::engines) fn format_profile_labels<'a>(
+    profiles: impl IntoIterator<Item = &'a ConnectedProfileInfo>,
 ) -> String {
     profiles
-        .iter()
-        .map(|p| p.profile_label.as_str())
+        .into_iter()
+        // A stored reason must not hold an address, and a label is free text.
+        .map(|p| p.profile_label.replace("://", ":"))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
+pub(in crate::screen::engines) fn is_aside(profile: &ConnectedProfileInfo) -> bool {
+    profile.browser_family == ASIDE_FAMILY
+}
+
 /// The key of the one connected profile a call means. `aside` accepts only Aside, `wanted` is a profile key or label,
 /// and a `chrome:<profile>:<tab>` id accepts only the profile it was minted for. A Chrome call that names neither
-/// leaves Aside out. None when the call goes on without a pin: no Aside for `aside`, or nothing connected to open in.
+/// leaves Aside out, and a label both have means Chrome's. None when the call goes on without a pin: no Aside for
+/// `aside`, or nothing connected to open in.
 pub(in crate::screen::engines) fn pinned_profile(
     connected: &[ConnectedProfileInfo],
     aside: bool,
     tab_id: Option<&str>,
     wanted: Option<&str>,
 ) -> Result<Option<String>, ScreenTabRefusalReason> {
+    let minted = tab_id
+        .map(str::trim)
+        .filter(|id| id.matches(':').count() > 1);
     let mut fit: Vec<&ConnectedProfileInfo> = connected
         .iter()
-        .filter(|p| match p.browser_family == ASIDE_FAMILY {
-            true => aside || wanted.is_some() || tab_id.is_some(),
+        .filter(|p| match is_aside(p) {
+            true => aside || wanted.is_some() || minted.is_some(),
             false => !aside,
         })
         .collect();
@@ -141,14 +150,15 @@ pub(in crate::screen::engines) fn pinned_profile(
             fit.retain(|p| p.profile_key == wanted);
         } else {
             fit.retain(|p| p.profile_label.eq_ignore_ascii_case(wanted));
+            if minted.is_none() && fit.iter().any(|p| !is_aside(p)) {
+                fit.retain(|p| !is_aside(p));
+            }
         }
         if fit.is_empty() {
             return Err(ScreenTabRefusalReason::ProfileSelectionRequired);
         }
     }
-    if let Some(raw) = tab_id
-        .map(str::trim)
-        .filter(|id| id.matches(':').count() > 1)
+    if let Some(raw) = minted
         && let Some(number) = parse_external_tab_id(raw)
     {
         fit.retain(|p| format_tab_id(&p.profile_key, number) == raw);

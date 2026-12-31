@@ -7,7 +7,7 @@
 //! `30s`/`90s` heartbeats with `60s` sleep-wake `15s` grace.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,8 +20,8 @@ use tokio::time::Instant;
 
 use super::auth::{
     AuthError, AuthResponseFrame, BridgeSecret, HelloFrame, PairKeyStore, ShimAuthPreamble,
-    VerifiedSession, begin_handshake, bridge_token_path, complete_handshake, generate_epoch,
-    parse_pre_auth_frame, validate_hello, write_fresh_bridge_secret,
+    VerifiedSession, begin_handshake, complete_handshake, generate_epoch, parse_pre_auth_frame,
+    validate_hello, write_fresh_bridge_secret,
 };
 use super::event_bus::{EventBus, ReconciledEvents};
 use super::framing::{
@@ -43,6 +43,8 @@ use grants::{
     fail_all_pending, is_cdp_read_method, remaining_budget_ms, send_auth_error,
     update_attached_tabs,
 };
+#[path = "broker_selfheal.rs"]
+mod selfheal;
 mod types;
 pub use types::{
     ChromeBridgeError, ChromeBridgeEvent, ChromeDetachReason, ConnectedProfileInfo,
@@ -345,7 +347,7 @@ impl ChromeBridgeBrokerHandle {
 /// Owned broker instance running the IPC accept loop in a background task.
 pub struct ChromeBridgeBroker {
     handle: ChromeBridgeBrokerHandle,
-    token_path: PathBuf,
+    token: selfheal::TokenKeeper,
     shutdown_tx: watch::Sender<bool>,
     accept_task: JoinHandle<()>,
 }
@@ -359,12 +361,12 @@ impl ChromeBridgeBroker {
     ) -> Result<Self, ChromeBridgeError> {
         let bridge_secret = write_fresh_bridge_secret(data_dir)
             .map_err(|e| ChromeBridgeError::Startup(e.to_string()))?;
-        let token_path = bridge_token_path(data_dir);
         let pair_store =
             PairKeyStore::load(data_dir).map_err(|e| ChromeBridgeError::Startup(e.to_string()))?;
         let mut listener = IpcListener::bind(data_dir)
             .map_err(|e: IpcError| ChromeBridgeError::Startup(e.to_string()))?;
         let endpoint_display = listener.endpoint_display();
+        let token = selfheal::TokenKeeper::start(data_dir, bridge_secret.clone());
         let inner = Arc::new(BrokerInner {
             epoch: generate_epoch(),
             host_version: host_version.into(),
@@ -417,7 +419,7 @@ impl ChromeBridgeBroker {
                 inner,
                 endpoint_display,
             },
-            token_path,
+            token,
             shutdown_tx,
             accept_task,
         })
@@ -438,7 +440,7 @@ impl ChromeBridgeBroker {
             }
         }
         let _ = self.accept_task.await;
-        let _ = std::fs::remove_file(&self.token_path);
+        self.token.stop_and_remove().await;
     }
 }
 

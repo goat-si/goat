@@ -94,6 +94,9 @@ const isComposingKeyEvent = (event: KeyboardEvent): boolean =>
   event.key === "Dead" ||
   event.keyCode === 229;
 
+// Offers to save a sign-in. Does nothing until main arms the page.
+(require("./guestLoginCapture.ts") as typeof import("./guestLoginCapture.ts")).installLoginCapture({ ipc: ipcRenderer, isComposing: isComposingKeyEvent });
+
 const reportHumanPointerInput = (event: PointerEvent): void => {
   if (!event.isTrusted) return;
   // The guest does not always take focus on a click, so the host's webview
@@ -255,17 +258,7 @@ ipcRenderer.on(RECORDING_CURSOR_CHANNEL, (_event, active: unknown) => {
 const MAX_GUEST_HTML_CHARS = 4000;
 const SENSITIVE_FIELD_RE =
   /(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|auth|credential|ssn|credit|card|cvv|cvc|otp|pin|cc-(?:number|csc|exp)|비밀\s*번호|인증\s*번호|주민\s*(?:등록\s*)?번호|카드\s*번호|계좌\s*번호|보안\s*카드|보안\s*문자|보안\s*코드|간편\s*비밀\s*번호|결제\s*비밀\s*번호|유효\s*기간|생년\s*월일|암호|패스워드|密码|验证码|身份证|银行卡|パスワード|暗証番号|パスコード)/iu;
-const NON_SENSITIVE_GUEST_INPUT_TYPES = new Set([
-  "checkbox",
-  "radio",
-  "button",
-  "submit",
-  "reset",
-  "image",
-  "range",
-  "color",
-  "file",
-]);
+const NON_SENSITIVE_GUEST_INPUT_TYPES = new Set(["checkbox", "radio", "button", "submit", "reset", "image", "range", "color", "file"]);
 const KEY_STYLE_PROPS = [
   "display",
   "position",

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::installer::{
-    BridgeChannel, BrowserTarget, InstallEnv, NativeMessagingManifest, TargetOs,
+    BridgeChannel, BrowserTarget, InstallEnv, NativeMessagingManifest, TargetOs, replaced_wrappers,
     wrapper_owned_by_env,
 };
 
@@ -92,7 +92,9 @@ fn wrapper(env: &InstallEnv) -> Vec<PathBuf> {
             return Vec::new();
         }
         let sidecar = path.with_file_name(super::shim::WRAPPER_DATA_DIR_SIDECAR);
-        return [path, sidecar].into_iter().filter(|p| p.exists()).collect();
+        let mut files = replaced_wrappers(&path, &["old", "new"]);
+        files.extend([path, sidecar].into_iter().filter(|p| p.exists()));
+        return files;
     }
     let ours = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
         && std::fs::read_to_string(&path).is_ok_and(|text| text.contains(WRAPPER_MARK));
@@ -150,7 +152,13 @@ pub fn remove(env: &InstallEnv) -> Removed {
         let detail = browsers(&targets);
         remove_file(path, detail, &mut out);
     }
+    let failed_before = out.failed.len();
     for path in wrapper {
+        // The data folder file comes last. It proves whose the programs are, so it stays while one of them does.
+        if path.ends_with(super::shim::WRAPPER_DATA_DIR_SIDECAR) && out.failed.len() > failed_before
+        {
+            continue;
+        }
         remove_file(path, "Chrome bridge program".into(), &mut out);
     }
     out
@@ -243,9 +251,31 @@ mod tests {
         // The install itself writes registry keys on Windows, so there only the grouping is checked.
         if cfg!(not(windows)) {
             register(&mine, BridgeChannel::Stable);
+            let wrapper = mine.wrapper_path();
+            let named = |suffix: &str| wrapper.with_extension(format!("exe{suffix}"));
+            let (running, unrelated) = (named(".old-17"), named(".old-notes"));
+            std::fs::write(&running, "running").unwrap();
+            std::fs::write(&unrelated, "mine").unwrap();
             let done = remove(&mine);
-            assert_eq!(done.removed.len(), 3, "{done:?}");
+            assert_eq!(done.removed.len(), 4, "{done:?}");
             assert!(done.failed.is_empty());
+            assert!(!running.exists() && unrelated.exists());
+
+            // An update puts the new program in place, and one that cannot be copied keeps the old.
+            register(&mine, BridgeChannel::Stable);
+            std::fs::write(&mine.host_binary, "newer").unwrap();
+            let running = std::fs::File::open(&wrapper).unwrap();
+            register(&mine, BridgeChannel::Stable);
+            assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), "newer");
+            assert_eq!(
+                std::io::read_to_string(running).unwrap(),
+                "host",
+                "overwritten in place"
+            );
+            std::fs::remove_file(&mine.host_binary).unwrap();
+            register(&mine, BridgeChannel::Stable);
+            assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), "newer");
+            assert!(replaced_wrappers(&wrapper, &["old", "new"]).is_empty());
         }
     }
 }

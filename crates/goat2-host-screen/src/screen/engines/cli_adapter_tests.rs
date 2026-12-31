@@ -493,7 +493,7 @@ async fn malformed_answers_and_failed_exits_fail_closed() {
 }
 
 #[tokio::test]
-async fn overflow_and_timeout_refuse_the_call_as_unavailable() {
+async fn an_open_killed_midway_is_unknown_and_one_that_never_ran_is_unavailable() {
     for error in [
         CliRunError::OutputTooLarge,
         CliRunError::Timeout,
@@ -502,11 +502,11 @@ async fn overflow_and_timeout_refuse_the_call_as_unavailable() {
         let runner = FakeRunner::new(Box::new(move |_| Err(error)));
         let engine = engine_with(runner);
         let sent = engine.send_request(open("https://example.com/")).await;
-        assert_eq!(
-            refusal(&sent),
-            Some(ScreenTabRefusalReason::Unavailable),
-            "{error:?}"
-        );
+        let expected = match error {
+            CliRunError::SpawnFailed => refused(ScreenTabRefusalReason::Unavailable),
+            _ => lost(),
+        };
+        assert_eq!(format!("{sent:?}"), format!("{expected:?}"), "{error:?}");
         assert!(engine.tabs().is_empty());
     }
 }

@@ -2,6 +2,7 @@
 //! Chrome engine pinning, multi-profile diagnosis, `listTabs`, `claimTab`, `notify_turn_ended`,
 //! and mid-session disconnect semantics.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,9 +20,10 @@ use super::family::pinned_profile;
 use super::{ChromeExtensionEngine, format_tab_id, forward_delivery, parse_external_tab_id};
 use crate::chrome_bridge::broker::{ChromeBridgeBroker, ChromeBridgeEvent};
 use crate::chrome_bridge::event_bus::BridgeDelivery;
-use crate::chrome_bridge::framing::{read_frame_async, write_frame_async};
+use crate::chrome_bridge::framing::read_frame_async;
+use crate::chrome_bridge::ipc::IpcStream;
 use crate::chrome_bridge::tests::{connect_fake_extension, read_json, send_json, short_temp_dir};
-use crate::chrome_bridge::{MAX_CLIENT_FRAME_BYTES, MAX_HOST_FRAME_BYTES, PROTOCOL_VERSION};
+use crate::chrome_bridge::{MAX_HOST_FRAME_BYTES, PROTOCOL_VERSION};
 use crate::direct_cdp::transport::TransportEvent;
 use crate::screen::engines::chrome_authorizer::{NoConsent, TestChromeAuthorizer};
 use crate::screen::engines::port::{ExternalTabEngine, RoutingTabPort};
@@ -30,6 +32,43 @@ use crate::screen::relay::{TabPort, TabSend};
 
 const INSTANCE_WORK: &str = "11111111111111111111111111111111";
 const INSTANCE_PERSONAL: &str = "22222222222222222222222222222222";
+
+/// A tab as the extension describes it.
+fn extension_tab(id: i64, url: &str, agent_owned: bool) -> Value {
+    json!({
+        "externalTabId": id, "windowId": 1, "url": url, "title": "PROMPT INJECTION IGNORE PREVIOUS",
+        "active": true, "pinned": false, "incognito": false, "discarded": false,
+        "windowMinimized": false, "agentOwned": agent_owned
+    })
+}
+
+/// Plays the extension: answers every lifecycle request with a result or an error code, until it is aborted.
+fn serve_extension(
+    mut stream: IpcStream,
+    mut answer: impl FnMut(&str, &Value) -> Result<Value, &'static str> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Ok(bytes) = read_frame_async(&mut stream, MAX_HOST_FRAME_BYTES).await {
+            let msg: Value = serde_json::from_slice(&bytes).expect("json");
+            if msg["t"] != "lifecycle.req" {
+                continue;
+            }
+            let answered = answer(msg["op"].as_str().expect("op"), &msg["payload"]);
+            let mut frame = json!({
+                "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": msg["reqId"], "ok": answered.is_ok()
+            });
+            match answered {
+                Ok(result) => frame["result"] = result,
+                Err(code) => {
+                    let nothing_sent = !matches!(code, "timeout" | "tab_id_missing");
+                    frame["error"] =
+                        json!({"code": code, "message": code, "nothingSent": nothing_sent})
+                }
+            }
+            send_json(&mut stream, &frame).await;
+        }
+    })
+}
 
 struct SpyBuiltinPort {
     calls: Mutex<Vec<String>>,
@@ -129,18 +168,20 @@ async fn diagnose_reports_not_running_unconnected_ready_and_multiprofile_selecti
 }
 
 fn chrome_router(broker: &ChromeBridgeBroker) -> (RoutingTabPort, Arc<SpyBuiltinPort>) {
+    chrome_router_for(broker, EngineSelection::Default)
+}
+
+fn chrome_router_for(
+    broker: &ChromeBridgeBroker,
+    selection: EngineSelection,
+) -> (RoutingTabPort, Arc<SpyBuiltinPort>) {
     let builtin = SpyBuiltinPort::new();
     let chrome = Arc::new(ChromeExtensionEngine::new(
         "mac",
         Some(broker.handle()),
         None,
     ));
-    let router = RoutingTabPort::new(
-        builtin.clone(),
-        vec![chrome],
-        EngineSelection::Default,
-        "mac",
-    );
+    let router = RoutingTabPort::new(builtin.clone(), vec![chrome], selection, "mac");
     router.set_chrome_authorizer(Arc::new(TestChromeAuthorizer));
     (router, builtin)
 }
@@ -213,7 +254,7 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
     let tmp = short_temp_dir();
     let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
     let (router, builtin) = chrome_router(&broker);
-    let (_chrome, _, chrome_key) =
+    let (chrome, _, chrome_key) =
         connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
     let stale = pinned_profile(&[], false, Some("chrome:chrome0a1b2c3d:7"), None);
     assert_eq!(stale, Err(ScreenTabRefusalReason::ExtensionNotConnected));
@@ -234,12 +275,7 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
         (false, Some(&aside_tab), work, Err(StaleTabMention)),
         (false, None, None, Ok(&chrome_key)),
         (false, None, Some("personal"), Ok(&aside_key)),
-        (
-            false,
-            Some(&"7".to_owned()),
-            None,
-            Err(ProfileSelectionRequired),
-        ),
+        (false, Some(&"7".to_owned()), None, Ok(&chrome_key)),
     ] {
         assert_eq!(
             pinned_profile(&connected(), only_aside, tab.map(String::as_str), wanted),
@@ -265,6 +301,90 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
         sent = router.send(&thread, claim(&aside_tab, None), deadline) => panic!("answered without Aside: {sent:?}"),
         frame = read_json::<Value>(&mut aside) => assert_eq!(frame["op"], "claim_user_tab"),
     }
+
+    // Automatic routing prefers the connected Aside, keeps its tab on the consented Chrome route, and says Aside.
+    let (auto, auto_builtin) = chrome_router_for(&broker, EngineSelection::Auto);
+    let opened = Arc::new(std::sync::atomic::AtomicI64::new(8));
+    let numbered = opened.clone();
+    let _aside = serve_extension(aside, move |op, _| {
+        let id = if op == "open_tab" {
+            numbered.fetch_add(1, Ordering::SeqCst)
+        } else {
+            0
+        };
+        Ok(extension_tab(id, "https://example.com/", true))
+    });
+    let url = ScreenRelayUrl::new("https://example.com/").expect("url");
+    let mark = auto.choice_mark();
+    let sent = auto
+        .send(
+            &thread,
+            ScreenTabRequest::Open { url: url.clone() },
+            deadline,
+        )
+        .await;
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        tab_ref: Some(tab_ref),
+        ..
+    }) = sent
+    else {
+        panic!(
+            "not opened: {sent:?} {:?}",
+            auto.choice_since(&thread, mark)
+        );
+    };
+    assert_eq!(tab_ref.tab_id.as_str(), format_tab_id(&aside_key, 8));
+    let choice = auto.choice_since(&thread, mark).expect("choice");
+    assert_eq!(choice.engine, BrowserEngine::Aside);
+    assert!(
+        choice.reason.starts_with("Aside is the first ready engine"),
+        "{}",
+        choice.reason
+    );
+    // At the tab limit nothing more is opened there, and the connected Chrome is next. An error that may have
+    // left a page open ends the search, and one that surely opened nothing passes it on to the built-in browser.
+    let mut answered = 0;
+    let _chrome = serve_extension(chrome, move |op, _| {
+        answered += i32::from(op == "open_tab");
+        match answered {
+            0 | 1 => Ok(extension_tab(1, "https://example.com/", true)),
+            2 => Err("tab_id_missing"),
+            3 => Err("timeout"),
+            _ => Err("open_tab_failed"),
+        }
+    });
+    let mut last = None;
+    for _ in 0..8 {
+        let open = ScreenTabRequest::Open { url: url.clone() };
+        last = Some(auto.send(&thread, open, deadline).await);
+    }
+    assert_eq!(opened.load(Ordering::SeqCst), 16, "a ninth tab was opened");
+    let in_chrome = format_tab_id(&chrome_key, 1);
+    assert!(format!("{last:?}").contains(&in_chrome), "{last:?}");
+    for _ in 0..2 {
+        let open = ScreenTabRequest::Open { url: url.clone() };
+        let sent = auto.send(&thread, open, deadline).await;
+        assert!(
+            matches!(sent, TabSend::Answered(ScreenTabOutcome::Unknown { .. })),
+            "{sent:?}"
+        );
+    }
+    assert_eq!(auto_builtin.call_count(), 0);
+    let unopened = ScreenTabRequest::Open { url: url.clone() };
+    auto.send(&thread, unopened, deadline).await;
+    assert_eq!(auto_builtin.call_count(), 1);
+    auto.set_chrome_authorizer(Arc::new(NoConsent));
+    for request in [
+        ScreenTabRequest::Status { tab_ref },
+        ScreenTabRequest::Open { url },
+    ] {
+        let sent = auto.send(&thread, request, deadline).await;
+        assert!(
+            !matches!(sent, TabSend::Answered(ScreenTabOutcome::Ok { .. })),
+            "{sent:?}"
+        );
+    }
+
     router.set_chrome_authorizer(Arc::new(NoConsent));
     let refused = router.send(&thread, open, deadline).await;
     assert!(
@@ -279,139 +399,32 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
 async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
     let tmp = short_temp_dir();
     let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
-    let (mut stream, ..) =
+    let (stream, ..) =
         connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
 
     let turn_ended_seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let turn_ended_flag = turn_ended_seen.clone();
-    let (stop_ext_tx, mut stop_ext_rx) = tokio::sync::oneshot::channel::<()>();
-
-    // Simulated Chrome MV3 extension responder over real UDS.
-    let ext_task = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = &mut stop_ext_rx => break,
-                frame = read_frame_async(&mut stream, MAX_HOST_FRAME_BYTES) => {
-                    let Ok(bytes) = frame else { break };
-                    let msg: Value = serde_json::from_slice(&bytes).expect("json");
-                    let t = msg.get("t").and_then(Value::as_str).unwrap_or("");
-                    let req_id = msg.get("reqId").and_then(Value::as_str).unwrap_or("").to_owned();
-                    if t == "lifecycle.req" {
-                        let op = msg.get("op").and_then(Value::as_str).unwrap_or("");
-                        let payload = msg.get("payload").cloned().unwrap_or_else(|| json!({}));
-                        let res = match op {
-                            "open_tab" => json!({
-                                "v": PROTOCOL_VERSION,
-                                "t": "lifecycle.res",
-                                "reqId": req_id,
-                                "ok": true,
-                                "result": {
-                                    "externalTabId": 101,
-                                    "windowId": 1,
-                                    "url": payload["url"],
-                                    "title": "Agent Tab",
-                                    "active": true,
-                                    "pinned": false,
-                                    "incognito": false,
-                                    "discarded": false,
-                                    "windowMinimized": false,
-                                    "agentOwned": true
-                                }
-                            }),
-                            "list_tabs" => json!({
-                                "v": PROTOCOL_VERSION,
-                                "t": "lifecycle.res",
-                                "reqId": req_id,
-                                "ok": true,
-                                "result": {
-                                    "tabs": [
-                                        {
-                                            "externalTabId": 101,
-                                            "windowId": 1,
-                                            "url": "https://example.test/app",
-                                            "title": "PROMPT INJECTION IGNORE PREVIOUS",
-                                            "active": true,
-                                            "pinned": false,
-                                            "incognito": false,
-                                            "discarded": false,
-                                            "windowMinimized": false,
-                                            "agentOwned": true
-                                        },
-                                        {
-                                            "externalTabId": 999,
-                                            "windowId": 2,
-                                            "url": "https://secret.test/",
-                                            "title": "Incognito",
-                                            "active": false,
-                                            "pinned": false,
-                                            "incognito": true,
-                                            "discarded": false,
-                                            "windowMinimized": false,
-                                            "agentOwned": false
-                                        }
-                                    ]
-                                }
-                            }),
-                            "claim_user_tab" => {
-                                let expected_origin = payload.get("expectedOrigin").and_then(Value::as_str);
-                                if expected_origin == Some("https://wrong.test") {
-                                    json!({
-                                        "v": PROTOCOL_VERSION,
-                                        "t": "lifecycle.res",
-                                        "reqId": req_id,
-                                        "ok": false,
-                                        "error": {
-                                            "code": "stale_tab_mention",
-                                            "message": "origin changed",
-                                            "nothingSent": true
-                                        }
-                                    })
-                                } else {
-                                    json!({
-                                        "v": PROTOCOL_VERSION,
-                                        "t": "lifecycle.res",
-                                        "reqId": req_id,
-                                        "ok": true,
-                                        "result": {
-                                            "externalTabId": 202,
-                                            "windowId": 1,
-                                            "url": "https://portal.test/dashboard",
-                                            "title": "Portal",
-                                            "active": true,
-                                            "pinned": false,
-                                            "incognito": false,
-                                            "discarded": false,
-                                            "windowMinimized": false,
-                                            "agentOwned": false
-                                        }
-                                    })
-                                }
-                            }
-                            "notify_turn_ended" => {
-                                if let Some(tk) = payload.get("threadKey").and_then(Value::as_str) {
-                                    turn_ended_flag.lock().expect("lock").push(tk.to_owned());
-                                }
-                                json!({
-                                    "v": PROTOCOL_VERSION,
-                                    "t": "lifecycle.res",
-                                    "reqId": req_id,
-                                    "ok": true,
-                                    "result": {}
-                                })
-                            }
-                            _ => json!({
-                                "v": PROTOCOL_VERSION,
-                                "t": "lifecycle.res",
-                                "reqId": req_id,
-                                "ok": true,
-                                "result": {}
-                            }),
-                        };
-                        send_json(&mut stream, &res).await;
-                    }
-                }
-            }
+    let ext_task = serve_extension(stream, move |op, payload| match op {
+        "open_tab" => Ok(extension_tab(
+            101,
+            payload["url"].as_str().expect("url"),
+            true,
+        )),
+        "list_tabs" => {
+            let mut incognito = extension_tab(999, "https://secret.test/", false);
+            incognito["incognito"] = json!(true);
+            Ok(json!({ "tabs": [extension_tab(101, "https://example.test/app", true), incognito] }))
         }
+        "claim_user_tab" if payload["expectedOrigin"] == "https://wrong.test" => {
+            Err("stale_tab_mention")
+        }
+        "claim_user_tab" => Ok(extension_tab(202, "https://portal.test/dashboard", false)),
+        "notify_turn_ended" => {
+            let ended = payload["threadKey"].as_str().expect("thread").to_owned();
+            turn_ended_flag.lock().expect("lock").push(ended);
+            Ok(json!({}))
+        }
+        _ => Ok(json!({})),
     });
 
     let (router, builtin) = chrome_router(&broker);
@@ -517,7 +530,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
     // 6) Disconnect extension mid-session -> read returns Disconnected, effecting returns LostChannel,
     //    and builtin is NEVER called.
     let mut events_rx = broker.handle().subscribe_events();
-    let _ = stop_ext_tx.send(());
+    ext_task.abort();
     let _ = ext_task.await;
     let wait_until = Instant::now() + Duration::from_secs(2);
     while !broker.handle().connected_profiles().is_empty() && Instant::now() < wait_until {
@@ -569,7 +582,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
 async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_tabs() {
     let tmp = short_temp_dir();
     let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
-    let (mut stream, ..) =
+    let (stream, ..) =
         connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
 
     let synced_hosts = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
@@ -578,92 +591,35 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
     let synced_clone = synced_hosts.clone();
     let detached_clone = detached_tabs.clone();
     let closed_clone = closed_tabs.clone();
-    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
-
-    let ext_task = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = &mut stop_rx => break,
-                frame = read_frame_async(&mut stream, MAX_HOST_FRAME_BYTES) => {
-                    let Ok(bytes) = frame else { break };
-                    let msg: Value = serde_json::from_slice(&bytes).expect("json");
-                    if msg.get("t").and_then(Value::as_str) != Some("lifecycle.req") {
-                        continue;
-                    }
-                    let req_id = msg.get("reqId").and_then(Value::as_str).unwrap_or("").to_owned();
-                    let op = msg.get("op").and_then(Value::as_str).unwrap_or("");
-                    let payload = msg.get("payload").cloned().unwrap_or_else(|| json!({}));
-                    let res = match op {
-                        "sync_blocked_hosts" => {
-                            let hosts = payload["hosts"]
-                                .as_array()
-                                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-                                .unwrap_or_default();
-                            synced_clone.lock().expect("lock").push(hosts);
-                            json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": req_id, "ok": true, "result": {} })
-                        }
-                        "open_tab" => json!({
-                            "v": PROTOCOL_VERSION,
-                            "t": "lifecycle.res",
-                            "reqId": req_id,
-                            "ok": true,
-                            "result": {
-                                "externalTabId": 301,
-                                "windowId": 1,
-                                "url": payload["url"],
-                                "title": "Portal Agent",
-                                "active": true,
-                                "pinned": false,
-                                "incognito": false,
-                                "discarded": false,
-                                "windowMinimized": false,
-                                "agentOwned": true
-                            }
-                        }),
-                        "claim_user_tab" => {
-                            let id = payload["externalTabId"].as_i64().unwrap_or(0);
-                            let url = if id == 404 {
-                                "https://bank.example/vault"
-                            } else {
-                                "https://portal.test/user"
-                            };
-                            json!({
-                                "v": PROTOCOL_VERSION,
-                                "t": "lifecycle.res",
-                                "reqId": req_id,
-                                "ok": true,
-                                "result": {
-                                    "externalTabId": id,
-                                    "windowId": 1,
-                                    "url": url,
-                                    "title": "User Tab",
-                                    "active": true,
-                                    "pinned": false,
-                                    "incognito": false,
-                                    "discarded": false,
-                                    "windowMinimized": false,
-                                    "agentOwned": false
-                                }
-                            })
-                        }
-                        "detach_tab" => {
-                            if let Some(id) = payload["externalTabId"].as_i64() {
-                                detached_clone.lock().expect("lock").push(id);
-                            }
-                            json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": req_id, "ok": true, "result": {} })
-                        }
-                        "close_tab" => {
-                            if let Some(id) = payload["externalTabId"].as_i64() {
-                                closed_clone.lock().expect("lock").push(id);
-                            }
-                            json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": req_id, "ok": true, "result": {} })
-                        }
-                        _ => json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": req_id, "ok": true, "result": {} }),
-                    };
-                    send_json(&mut stream, &res).await;
-                }
+    let ext_task = serve_extension(stream, move |op, payload| {
+        let id = payload["externalTabId"].as_i64();
+        match op {
+            "sync_blocked_hosts" => {
+                let hosts = serde_json::from_value(payload["hosts"].clone()).unwrap_or_default();
+                synced_clone.lock().expect("lock").push(hosts);
             }
+            "open_tab" => {
+                return Ok(extension_tab(
+                    301,
+                    payload["url"].as_str().expect("url"),
+                    true,
+                ));
+            }
+            "claim_user_tab" if id == Some(404) => {
+                return Ok(extension_tab(404, "https://bank.example/vault", false));
+            }
+            "claim_user_tab" => {
+                return Ok(extension_tab(
+                    id.expect("id"),
+                    "https://portal.test/user",
+                    false,
+                ));
+            }
+            "detach_tab" => detached_clone.lock().expect("lock").extend(id),
+            "close_tab" => closed_clone.lock().expect("lock").extend(id),
+            _ => {}
         }
+        Ok(json!({}))
     });
 
     let chrome = Arc::new(ChromeExtensionEngine::new(
@@ -737,7 +693,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
     assert!(detached_tabs.lock().expect("lock").contains(&302));
     assert!(!closed_tabs.lock().expect("lock").contains(&302));
 
-    let _ = stop_tx.send(());
+    ext_task.abort();
     let _ = ext_task.await;
     broker.shutdown().await;
 }
@@ -955,41 +911,23 @@ async fn review_r1_p1_3_routing_tab_port_forwards_upload_roots_to_external_engin
 async fn a_chrome_tab_one_thread_drives_is_refused_to_another_until_its_turn_ends() {
     let tmp = short_temp_dir();
     let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
-    let (mut stream, ..) =
+    let (stream, ..) =
         connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
     let claims = Arc::new(Mutex::new(0u32));
     let counted = claims.clone();
-    let extension = tokio::spawn(async move {
-        while let Ok(bytes) = read_frame_async(&mut stream, MAX_HOST_FRAME_BYTES).await {
-            let msg: Value = serde_json::from_slice(&bytes).expect("json");
-            if msg["t"] != "lifecycle.req" {
-                continue;
-            }
-            let mut result = json!({});
-            let mut ok = true;
-            if msg["op"] == "claim_user_tab" {
-                *counted.lock().expect("lock") += 1;
-                // Tab 9 is gone: claiming it fails.
-                ok = msg["payload"]["externalTabId"] != 9;
-                result = json!({
-                    "externalTabId": msg["payload"]["externalTabId"], "windowId": 1,
-                    "url": "https://portal.test/user", "title": "User Tab", "agentOwned": false
-                });
-            }
-            let mut answer = json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": msg["reqId"], "ok": ok });
-            if ok {
-                answer["result"] = result;
-            } else {
-                answer["error"] =
-                    json!({"code": "tab_closed", "message": "gone", "nothingSent": true});
-            }
-            let bytes = serde_json::to_vec(&answer).expect("ser");
-            if write_frame_async(&mut stream, &bytes, MAX_CLIENT_FRAME_BYTES)
-                .await
-                .is_err()
-            {
-                break;
-            }
+    let extension = serve_extension(stream, move |op, payload| {
+        if op != "claim_user_tab" {
+            return Ok(json!({}));
+        }
+        *counted.lock().expect("lock") += 1;
+        match payload["externalTabId"].as_i64().expect("id") {
+            // Tab 9 is gone: claiming it fails.
+            9 => Err("tab_closed"),
+            // The host fills in what an extension leaves out.
+            id => Ok(json!({
+                "externalTabId": id, "windowId": 1, "url": "https://portal.test/user",
+                "title": "User Tab", "agentOwned": false
+            })),
         }
     });
     let engine = ChromeExtensionEngine::new("dev", Some(broker.handle()), None);

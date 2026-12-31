@@ -76,6 +76,35 @@ class FakeDomElement {
 }
 const makeFakeElement = (tag: string, attrs?: Record<string, string>): FakeDomElement => new FakeDomElement(tag, attrs);
 
+/** A page with one sign-in form, as far as the capture looks at it. */
+const makeLoginPage = () => {
+  class HTMLInputElement {
+    autocomplete = ""; id = ""; inputMode = ""; maxLength = -1; ariaInvalid = null; labels = null; ignored = false;
+    readonly type: string; readonly name: string; value: string;
+    constructor(type: string, name: string, value: string) { this.type = type; this.name = name; this.value = value; }
+    checkVisibility() { return true; }
+    getClientRects() { return [{}]; }
+    getAttribute() { return null; }
+    matches() { return false; }
+    closest() { return this.ignored ? this : null; }
+    compareDocumentPosition() { return 4; }
+    getRootNode() { return {}; }
+  }
+  class HTMLFormElement { querySelectorAll(selector: string) { return selector === "input" ? fields : []; } }
+  const fields = [new HTMLInputElement("text", "account", "ann"), new HTMLInputElement("password", "password", "hunter2!")];
+  const form = new HTMLFormElement();
+  const events = new EventEmitter();
+  const userActivation = { isActive: true };
+  let nowMs = 0;
+  class Observer { observe() {} disconnect() {} }
+  const globals = {
+    HTMLInputElement, HTMLFormElement, MutationObserver: Observer, PerformanceObserver: Observer, Element: class {}, ShadowRoot: class {}, Node: { DOCUMENT_POSITION_FOLLOWING: 4, TEXT_NODE: 3 }, TextEncoder, setTimeout, clearTimeout,
+    document: Object.assign(form, { body: { childNodes: [{ nodeType: 3, textContent: "Sign in" }], querySelectorAll: () => [], matches: () => false, checkVisibility: () => true, getClientRects: () => [{}] } }), window: { navigation: new EventTarget() }, navigator: { userActivation }, location: { origin: "https://example.com" }, performance: { now: () => nowMs },
+    getComputedStyle: () => ({ getPropertyValue: () => "none" }), addEventListener: events.on.bind(events),
+  };
+  return { globals, fields, events, userActivation, handedOver: [] as unknown[], submit: () => { nowMs += 1_000; events.emit("submit", { isTrusted: true, target: form }); } };
+};
+
 const loadGuestPreload = (options?: Parameters<typeof loadPreload>[1]) => loadPreload("guestPreload.cts", options);
 
 function loadPreload(file: string, options?: {
@@ -116,6 +145,7 @@ function loadPreload(file: string, options?: {
       send: (channel: string, payload?: unknown) => {
         // Clone across VM realm boundaries just as Electron IPC structured-clones messages.
         sent.push({ channel, payload: structuredClone(payload) });
+        loginPage.handedOver.push(payload);
       },
       sendSync: (channel: string, payload?: unknown) => {
         const cloned = structuredClone(payload);
@@ -140,6 +170,7 @@ function loadPreload(file: string, options?: {
   };
   const cancel = (id: number) => timers.delete(id);
   const required: string[] = [];
+  const loginPage = makeLoginPage();
   const sandbox = {
     Date: MockDate,
     Element: Object,
@@ -149,9 +180,8 @@ function loadPreload(file: string, options?: {
       required.push(specifier);
       if (specifier === "electron") return electronMock;
       // The bundler inlines the preload's own module.
-      assert.equal(specifier, "./syncPromptBridge.ts");
       const exports: Record<string, unknown> = {};
-      vm.runInNewContext(transpile("syncPromptBridge.ts").outputText, { exports });
+      vm.runInNewContext(transpile(specifier.slice(2)).outputText, { exports, ...loginPage.globals });
       return exports;
     },
     window: {
@@ -179,10 +209,11 @@ function loadPreload(file: string, options?: {
   };
 
   vm.runInNewContext(transpiled.outputText, sandbox, { filename: file });
-  assert.deepEqual(required, ["electron", "./syncPromptBridge.ts"]);
+  assert.deepEqual(required, ["electron", "./syncPromptBridge.ts", ...(file === "guestPreload.cts" ? ["./guestLoginCapture.ts"] : [])]);
 
   return {
     sent,
+    loginPage,
     sendSyncCalls,
     /** The page's own world, where executeInMainWorld runs. */
     page,
@@ -343,6 +374,37 @@ describe("guestPreload", () => {
     nextPop.children.flatMap((child) => child.children).find((child) => child.textContent === "Attach")!.dispatch("click");
     const picked = harness.sent.find((msg) => msg.channel === GuestProtocol.ELEMENT_PICKED_CHANNEL)!.payload as { element: { htmlPreview: string } };
     assert.equal(picked.element.htmlPreview, payload.element.htmlPreview);
+  });
+
+  it("hands main one sign-in of an armed page, wipes its copy, and tells no value when asked about the page", () => {
+    const { loginPage: page, sent, dispatchIpc } = loadGuestPreload();
+    page.fields[0]!.id = "x".repeat(300);
+    dispatchIpc("preview:login-control", { type: "probe", request: 7 });
+    const hints = (type: string, name: string) => ({ type, autocomplete: "", name, id: "", label: "", inputMode: "", maxLength: -1 });
+    const [usernameField, passwordField] = [{ ...hints("text", "account"), id: "x".repeat(256) }, hints("password", "password")];
+    assert.deepEqual(sent.splice(0), [{ channel: "preview:login-state", payload: { request: 7, error: false, loading: false, fields: [usernameField, passwordField] } }]);
+    page.submit();
+    assert.deepEqual([page.events.eventNames(), sent], [[], []], "nothing listens before main arms the page");
+    dispatchIpc("preview:login-control", { type: "arm", token: "t" });
+    page.userActivation.isActive = false;
+    page.submit();
+    page.userActivation.isActive = true;
+    page.fields[1]!.ignored = true;
+    page.submit();
+    assert.deepEqual(sent, [], "a script submitted it, or the page asks password managers to stay away");
+    page.fields[1]!.ignored = false;
+    page.fields[1]!.value = "x".repeat(4_097);
+    page.submit();
+    assert.deepEqual(sent, [], "longer than main takes");
+    page.fields[1]!.value = "hunter2!";
+    page.submit();
+    const bytes = (text: string) => new Uint8Array(Buffer.from(text));
+    assert.deepEqual(sent, [{ channel: "preview:login-capture", payload: { token: "t", origin: "https://example.com", username: bytes("ann"), password: bytes("hunter2!"), usernameField, passwordField } }]);
+    const { username, password } = page.handedOver.at(-1) as Record<"username" | "password", Uint8Array>;
+    assert.ok([...username, ...password].every((byte) => byte === 0));
+    dispatchIpc("preview:login-control", { type: "disarm" });
+    page.submit();
+    assert.equal(sent.length, 1);
   });
 
   it("cancels picking on Escape and cleans up DOM artifacts on main CANCEL_PICK_CHANNEL", () => {

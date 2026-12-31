@@ -12,6 +12,7 @@ use super::chrome_authorizer::{
     ChromeAction, ChromeAuthContext, ChromeExecutionAuthorizer, authorize_chrome_access,
 };
 use super::routing::EngineSelection;
+use crate::chrome_bridge::broker::ConnectedProfileInfo;
 use crate::screen::browser_policy::BrowserPolicySource;
 use crate::screen::headless_browser::FallbackTabPort;
 use crate::screen::relay::{TabPort, TabSend};
@@ -149,6 +150,12 @@ impl RoutingTabPort {
         .then_some(ctx)
     }
 
+    /// The browsers connected through the extension; None when this host runs no bridge.
+    fn connected_profiles(&self) -> Option<Vec<ConnectedProfileInfo>> {
+        let chrome = self.external(&BrowserEngine::Chrome)?;
+        Some(chrome.chrome_bridge_broker()?.connected_profiles())
+    }
+
     /// Pins a call on the browser extension to one connected profile. `engine: "aside"` means a connected Aside when
     /// there is one, served by the Chrome engine. Consent comes first, so a refusal never tells what is connected.
     fn pin_profile(
@@ -179,13 +186,9 @@ impl RoutingTabPort {
         if self.chrome_context(thread, wanted, action).is_none() {
             return Err((engine.clone(), helpers::consent_refusal()));
         }
-        let Some(broker) = self
-            .external(&BrowserEngine::Chrome)
-            .and_then(|chrome| chrome.chrome_bridge_broker())
-        else {
+        let Some(connected) = self.connected_profiles() else {
             return Ok(request);
         };
-        let connected = broker.connected_profiles();
         let pinned = pinned_profile(&connected, aside, tab_id.map(|id| id.as_str()), wanted)
             .map_err(|reason| (engine.clone(), reason))?;
         if let Some(key) = pinned {

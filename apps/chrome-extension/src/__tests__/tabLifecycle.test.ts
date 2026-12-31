@@ -141,6 +141,15 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
     expect(h.opLog.slice(-2)).toEqual([`discard:${t2.externalTabId}`, `remove:${t2.externalTabId}`]);
   });
 
+  it("says nothing was opened when the browser refuses to create the tab", async () => {
+    const h = createLifecycleHarness();
+    Object.assign(h.api, { createTab: () => Promise.reject(new Error("No current window")) });
+    await expect(h.manager.openTab("thread-a", "https://example.com/")).rejects.toMatchObject({
+      code: "open_tab_failed",
+      nothingSent: true,
+    });
+  });
+
   it("never groups pinned tabs", async () => {
     const h = createLifecycleHarness();
     const origCreate = h.api.createTab;

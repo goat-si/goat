@@ -96,6 +96,17 @@ fn automatic_order_is_aside_then_chrome_then_ego_then_goat_browser() {
         ]
     );
     assert_eq!(p.why, PlanWhy::Automatic);
+    // A connected Chrome comes before Aside's own CLI, and after a connected Aside.
+    for (aside, chrome, first) in [
+        (false, true, BrowserEngine::Chrome),
+        (true, true, BrowserEngine::Aside),
+        (false, false, BrowserEngine::Aside),
+    ] {
+        let mut p = p.clone();
+        p.prefer_connected(aside, chrome);
+        assert_eq!(p.order[0], first);
+        assert_eq!(p.order.last(), Some(&BrowserEngine::Builtin));
+    }
 }
 
 #[test]
