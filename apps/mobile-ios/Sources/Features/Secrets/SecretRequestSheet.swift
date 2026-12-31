@@ -263,10 +263,9 @@ struct SecretRequestSheet: View {
         }
         if kind == .card, form.wrappedValue.savedCard != nil {
             guard let pickedCard, let code = form.wrappedValue.card["cvc"] else { return }
-            let seen = route
-            Task {
-                if await flow.send(card: pickedCard, code: code, seen: seen, isStillPicked: { form.wrappedValue.savedCard == pickedCard }) { dismiss() }
-            }
+            // Two windows of an iPad share the form, so the other one can change it while this one sends.
+            let seen = route, entry = form.wrappedValue
+            Task { if await flow.send(card: pickedCard, code: code, seen: seen, isStillPicked: { form.wrappedValue == entry }) { dismiss() } }
             return
         }
         let submission = form.wrappedValue.submission(kind)

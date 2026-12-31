@@ -101,6 +101,8 @@ struct SecretRequestForm: Equatable, CustomStringConvertible, CustomReflectable 
     var card: [String: String] = [:]
     /// The saved card to use. Only its security code is typed then.
     var savedCard: VaultChoiceItem?
+    /// New with every pick, so that the same card picked again is not the earlier pick.
+    var pickID: UUID?
     /// The composer key the value came from. It is dropped once it was used.
     var readyID: UUID?
     /// The 1Password account a typed op:// reference is read from, when there are several.
@@ -114,6 +116,7 @@ struct SecretRequestForm: Equatable, CustomStringConvertible, CustomReflectable 
         guard picked != savedCard else { return }
         card = [:]
         savedCard = picked
+        pickID = UUID()
     }
 }
 

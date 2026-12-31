@@ -157,7 +157,7 @@ final class SecretRequestFlow {
     }
 
     /// The question can stay open for long, so everything is checked again after it. The answer takes the connection of that check.
-    /// A newer check can drop the pick meanwhile. That ends this attempt, also when the card comes back.
+    /// A newer check or another window can change the pick or the code meanwhile. That ends this attempt, also when the card comes back.
     func send(card: VaultChoiceItem, code: String, seen route: SecretRouteState, isStillPicked: @escaping () -> Bool) async -> Bool {
         func isUsable(_ check: SecretRouteCheck) -> Bool {
             if check.state != route || check.isOutdated || check.pin == nil {

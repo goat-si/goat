@@ -304,9 +304,7 @@ final class SecretRequestFlowTests: XCTestCase {
     /// Everything is checked again after the question, because it can stay open for long.
     func testASavedCardGoesOutOnlyAsThePersonConfirmedIt() async {
         let site = "https://shop.example", start = String(repeating: "Work Visa ", count: 8)
-        func cards(_ names: String...) -> SavedCards {
-            SavedCards(names.enumerated().map { VaultChoiceItem(id: "sec_\($0)", name: $1, origin: site) }, origin: site)
-        }
+        func cards(_ names: String...) -> SavedCards { SavedCards(names.enumerated().map { VaultChoiceItem(id: "sec_\($0)", name: $1, origin: site) }, origin: site) }
         let direct = reported(.directEncrypted), offered = cards(start + "1234", start + "5678"), card = offered.items[0]
         let changes: [(SecretFlowNotice?, (Host) -> BiometricAuthorizationOutcome)] = [
             (nil, { $0.pin = SecretRoutePin(environmentID: "mac", nodeID: "n", socketID: "s2"); return .authorized }),
@@ -323,7 +321,7 @@ final class SecretRequestFlowTests: XCTestCase {
                 let host = Host(direct), flow = host.flow()
                 (host.cards, host.pin) = (offered, SecretRoutePin(environmentID: "mac", nodeID: "n", socketID: "s1"))
                 if isEarly { _ = change(host) }
-                host.confirm = {
+                host.confirm = { [unowned host] in
                     XCTAssertFalse(isEarly && [SecretFlowNotice?.some(.cardGone), .some(.routeChanged), .some(.answeredElsewhere)].contains(notice), "there is nothing left to ask")
                     return change(host)
                 }
@@ -337,8 +335,12 @@ final class SecretRequestFlowTests: XCTestCase {
         XCTAssertFalse(form.isComplete(.card), "a code belongs to one card")
         form.card["cvc"] = "123"
         XCTAssertTrue(form.isComplete(.card))
+        let entry = form
         form.pickCard(VaultChoiceItem(id: card.id, name: "Renamed", origin: site))
         XCTAssertTrue(form.card.isEmpty)
+        form.pickCard(card)
+        form.card = entry.card
+        XCTAssertNotEqual(form, entry, "the same card and code, but another pick")
     }
 
     func testRouteStoreTellsAnOlderHostFromAFailedCheck() async {
@@ -354,15 +356,13 @@ final class SecretRequestFlowTests: XCTestCase {
         XCTAssertFalse(trusted.locksInput)
         XCTAssertEqual(store.state("h"), trusted)
         let other = await store.check("h", details: nil) { .hubUnconfirmed(hub: "office", id: "b") }
-        XCTAssertTrue(other.locksInput, "trust in one hub says nothing about another one of the same name")
-        XCTAssertNotEqual(other, trusted)
+        XCTAssertTrue(other.locksInput && other != trusted, "trust in one hub says nothing about another one of the same name")
         // A hub that shows another machine's request as its own looks like a direct connection.
         for (key, tier) in [("s1", SecretRouteTrustTier.hubForwardedSealed), ("s2", .hubWebRelayed)] {
             let intake = SecretIntake(route: SecretRouteTrust(tier: tier, targetMachine: "mac"), allowsPhoneVaultSave: true, fileTtlSeconds: nil)
             for reply in [SecretIntakeReply.intake(intake), SecretIntakeCapability.reply(intake, viaHub: false, hub: nil, hubID: "h")] {
                 let state = await store.check(key, details: nil) { reply }
-                XCTAssertTrue(state.locksInput, key)
-                XCTAssertFalse(state.isProtected, key)
+                XCTAssertTrue(state.locksInput && !state.isProtected, key)
             }
             let fromRequest = await store.check(key, details: SecretVaultDetails(route: intake.route)) { .notReported }
             XCTAssertTrue(fromRequest.locksInput, key)

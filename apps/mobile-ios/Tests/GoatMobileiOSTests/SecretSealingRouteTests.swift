@@ -194,7 +194,7 @@ final class SecretSealingRouteTests: XCTestCase {
         world.reply(kind: "direct_encrypted", extra: ["vaultSkip": "no_secret"])
         let without = try await world.client.openSecretIntake(threadID: thread, requestID: "r1", request: world.facts)
         XCTAssertEqual(without.reply, check.reply, "the same route, only without the card")
-        world.reply(extra: ["vaultChoices": [["id": "sec_1", "name": "Visa", "origin": site]]])
+        world.reply(kind: "direct_encrypted", extra: ["vaultChoices": [["id": "sec_1", "name": "Visa", "origin": site]]])
         let behindHub = try await world.open()
         XCTAssertEqual([without.cards, behindHub.cards], [SavedCards(), SavedCards()], "a hub could make them up to get the code")
     }

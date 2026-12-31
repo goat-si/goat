@@ -45,7 +45,9 @@ Tests with the same steps were merged and shortened to make room. No check was t
 
 An independent review of the first version found that an older check could still send, that a tap on the close button did not stop an answer at once, that
 a renamed card kept its code, and that a damaged provider was read as the Vault. The second round found that a pick which a newer check had dropped
-could still be sent when the card came back before the last check. The same conditions now hold before and after the question. All of this is fixed.
+could still be sent when the card came back before the last check. The same conditions now hold before and after the question. The third round found that two windows of an iPad share the form of a request, so one
+could pick the card again or change the code while the other one sent. An answer now ends when anything in the form changed since the tap. All of this
+is fixed.
 
 ## Verification Proofs
 
