@@ -524,11 +524,12 @@ async fn guard_over_remote_control_asks() {
 mod cli {
     use std::path::PathBuf;
 
+    use crate::support::write_cli;
+
     use super::*;
 
     /// An Aside CLI that logs its calls and answers each run.
     fn fake_cli(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let script = format!(
             r#"#!/bin/sh
 cd "{}"
@@ -540,10 +541,7 @@ esac
 "#,
             dir.display()
         );
-        let path = dir.join("fake-aside");
-        std::fs::write(&path, script).expect("write script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        path
+        write_cli(dir, &script)
     }
 
     async fn run_cli(client: &mut TestClient, session: &str) {

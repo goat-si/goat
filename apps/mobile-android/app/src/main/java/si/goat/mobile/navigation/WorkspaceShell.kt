@@ -1,5 +1,7 @@
 package si.goat.mobile.navigation
 
+import android.content.Context
+import si.goat.mobile.designsystem.components.GoatDockField
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -69,9 +71,9 @@ import si.goat.mobile.features.adaptive.AdaptiveWorkspaceRoot
 import si.goat.mobile.designsystem.components.GoatFloatingDockLayout
 import si.goat.mobile.designsystem.components.isKeyboardOverWindow
 import si.goat.mobile.features.bots.tab.BotsScreen
-import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
+import si.goat.mobile.features.bots.tab.BotsSearchHeader
 import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
-import si.goat.mobile.features.bots.tab.botsSearchToggle
+import si.goat.mobile.features.bots.tab.botsSearchAction
 import si.goat.mobile.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxHistoryHeader
@@ -80,9 +82,10 @@ import si.goat.mobile.features.inbox.InboxTabHeaderTitle
 import si.goat.mobile.features.inbox.LocalInboxBiometricAuthorizer
 import si.goat.mobile.features.library.memory.LibraryDestination
 import si.goat.mobile.features.library.memory.LibrarySearchState
+import si.goat.mobile.features.library.memory.LibrarySearchHeader
 import si.goat.mobile.features.library.memory.LibraryTabHeaderTrailing
 import si.goat.mobile.features.threads.ThreadsListClient
-import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
+import si.goat.mobile.features.threads.list.WorkspaceSearchHeader
 import si.goat.mobile.features.settings.SettingsSuiteRoutes
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsTabFilter
@@ -365,6 +368,7 @@ internal fun rememberLazyWorkspaceComposerHooks(
                     ?.name
                 scope.launch {
                     startWorkspaceThread(navigator, coreClient, machineName) { message ->
+                        navigator.state.dockDraft.keep()
                         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                     }
                 }
@@ -406,6 +410,7 @@ private fun WorkspaceScopedTabHeader(
     } else {
         false
     }
+    val librarySearchOpen = librarySearch.snapshot.collectAsStateWithLifecycle().value.searchOpen
     WorkspaceTabHeader(
         title = stringResource(tab.labelRes),
         accountInitial = accountInitial,
@@ -416,11 +421,7 @@ private fun WorkspaceScopedTabHeader(
             }
             WorkspaceTab.THREADS -> {
                 {
-                    ThreadsTabHeaderTrailing(
-                        isSearchOpen = threadsSearchOpen,
-                        onOpenSearch = tabs.threads::openSearch,
-                        onCancelSearch = tabs.threads::cancelSearch,
-                    )
+                    ThreadsTabHeaderTrailing(onOpenSearch = tabs.threads::openSearch)
                 }
             }
             WorkspaceTab.INBOX -> {
@@ -430,13 +431,13 @@ private fun WorkspaceScopedTabHeader(
                 { LibraryTabHeaderTrailing(librarySearch) }
             }
         },
-        subRow = if (tab == WorkspaceTab.THREADS && threadsSearchOpen) {
+        search = if (tab == WorkspaceTab.THREADS && threadsSearchOpen) {
             {
                 val threadsVm = tabs.threads
                 val searchQuery by remember(threadsVm) {
                     threadsVm.uiState.map { it.searchQuery }.distinctUntilChanged()
                 }.collectAsStateWithLifecycle(initialValue = threadsVm.uiState.value.searchQuery)
-                ThreadsInlineSearchRow(
+                WorkspaceSearchHeader(
                     query = searchQuery,
                     onQueryChange = threadsVm::updateSearchQuery,
                     onClear = { threadsVm.updateSearchQuery("") },
@@ -444,7 +445,9 @@ private fun WorkspaceScopedTabHeader(
                 )
             }
         } else if (tab == WorkspaceTab.BOTS && tabs.bots.searchOpen) {
-            { BotsInlineSearchRow(tabs.bots) }
+            { BotsSearchHeader(tabs.bots) }
+        } else if (tab == WorkspaceTab.LIBRARY && librarySearchOpen) {
+            { LibrarySearchHeader(librarySearch) }
         } else {
             null
         },
@@ -502,8 +505,7 @@ private fun BotsScopedHeaderTrailing(
         val apps by tabs.bots.connectApps.state.collectAsStateWithLifecycle()
         val bots = tabs.bots
         BotsTabHeaderTrailing(
-            searchOpen = bots.searchOpen,
-            onSearch = botsSearchToggle(coreClient, bots),
+            onSearch = botsSearchAction(coreClient, bots),
             showReauthDot = apps.view.showReauthDot,
             onConnectApps = if (hasHosts) ({ bots.connectAppsOpen = true }) else null,
         ) {
@@ -646,18 +648,32 @@ private fun WorkspacePhoneHome(
             null -> Unit
         }
     }
+    val dockDraft = navigator.state.dockDraft
+    val context = LocalContext.current
+    remember(context, dockDraft) { dockDraft.also { it.restore(context.getSharedPreferences("workspace_dock_draft", Context.MODE_PRIVATE)) } }
+    LaunchedEffect(navigator.stack.isEmpty()) { if (navigator.stack.isEmpty()) dockDraft.keep() }
+    val openDockMessage: (Boolean) -> Unit = { sends ->
+        dockDraft.hand(selectedTab, sends)
+        onComposer()
+        if (selectedTab == WorkspaceTab.BOTS) navigator.stack.lastOrNull()?.let { dockDraft.pending?.page = it.key } ?: dockDraft.keep()
+    }
     val visited = remember { LinkedHashSet<WorkspaceTab>() }.apply { add(selectedTab) }
     val keyboardUp = isKeyboardOverWindow()
     // Lane A4's floating dock layout lists scroll under; it removes the dock while the keyboard is up
     // (WorkspaceMuseDock.tsx:143) and reports what the dock covers.
     GoatFloatingDockLayout(
         modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen),
+        overKeyboard = dockDraft.isFocused,
         dock = {
             WorkspaceScopedPhoneDock(
+                keyboardUp = keyboardUp,
+                field = if (composer == DockComposer.NEW_TERMINAL) null else {
+                    GoatDockField(dockDraft[selectedTab], { dockDraft[selectedTab] = it }, { dockDraft.isFocused = it }) { openDockMessage(true) }
+                },
                 coreClient = coreClient,
                 selectedTab = selectedTab.takeUnless { navigator.isSettingsOpen },
                 composer = composer,
-                onComposer = onComposer,
+                onComposer = { openDockMessage(false) },
                 onSelectTab = { navigator.selectTab(it) },
             )
         },
@@ -694,6 +710,8 @@ internal fun WorkspaceDockedContent(dockPadding: PaddingValues, keyboardUp: Bool
 
 @Composable
 private fun WorkspaceScopedPhoneDock(
+    keyboardUp: Boolean,
+    field: GoatDockField?,
     coreClient: GoatCoreClient,
     selectedTab: WorkspaceTab?,
     composer: DockComposer?,
@@ -719,6 +737,8 @@ private fun WorkspaceScopedPhoneDock(
         composer = composer,
         onComposer = onComposer,
         onSelectTab = onSelectTab,
+        keyboardUp = keyboardUp,
+        field = field,
     )
 }
 

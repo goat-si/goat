@@ -154,6 +154,7 @@ it('opens a native agent in the main column and returns to its parent', async ()
     await page.viewport(1200, 1000)
     flushSync(() => root.render(<App />))
     await openAgentsFromDetails(el)
+    await userEvent.click(page.getByRole('button', { name: /past workers hidden/ }))
     const nextFrames = (n: number) =>
       new Promise<void>((resolve) => {
         const step = (k: number) => (k === 0 ? resolve() : requestAnimationFrame(() => step(k - 1)))

@@ -198,6 +198,8 @@ it("the studio lane's Agents panel full view opens its child on the studio", asy
     expect(node).not.toBeNull();
     return node!;
   });
+  await vi.waitFor(() => expect(panel.querySelector("[data-worker-history]")).not.toBeNull());
+  panel.querySelector<HTMLButtonElement>("[data-worker-history]")!.click();
   const row = await vi.waitFor(() => {
     const button = panel.querySelector<HTMLButtonElement>('[aria-label="Details for Review round 1"]');
     expect(button).not.toBeNull();

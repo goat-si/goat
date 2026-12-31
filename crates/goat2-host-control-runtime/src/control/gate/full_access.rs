@@ -16,7 +16,8 @@ use crate::core::Host;
 pub(super) fn lifted_for_person(path: &str, target: Option<&str>) -> bool {
     use goat2_host_ports::mcp::{pen_pairing, provider_lifecycle};
     match path {
-        "bot.create" | "bot.update" | "machine.trust" | "machine.forget" | "storage.clean" => true,
+        "bot.create" | "bot.update" | "goat_apps.manage" | "machine.trust" | "machine.forget"
+        | "storage.clean" => true,
         "provider.login" => target.is_some_and(|t| t.starts_with("aside:")),
         "provider.update" => target.is_some_and(provider_lifecycle::is_aside_thread_mcp_target),
         "workflow.run" => target.is_some_and(provider_lifecycle::workflow_target_has_asks),

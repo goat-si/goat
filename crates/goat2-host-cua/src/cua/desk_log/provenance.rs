@@ -151,6 +151,7 @@ impl Default for DispatchedInputRuns {
 struct DispatchedInputRunsInner {
     pending_by_key: BoundedFifoMap<(ThreadId, String), DispatchedSender>,
     by_input_id: BoundedFifoMap<(ThreadId, InputId), DispatchedSender>,
+    owner_words: BoundedFifoMap<(ThreadId, String), ()>,
 }
 
 impl DispatchedInputRuns {
@@ -159,6 +160,7 @@ impl DispatchedInputRuns {
             inner: Mutex::new(DispatchedInputRunsInner {
                 pending_by_key: BoundedFifoMap::new(cap),
                 by_input_id: BoundedFifoMap::new(cap),
+                owner_words: BoundedFifoMap::new(cap),
             }),
         }
     }
@@ -206,6 +208,25 @@ impl DispatchedInputRuns {
         }
     }
 
+    /// Remembers whether the words `what` on `thread` are those of this machine's owner. It is an answer, the edit of a
+    /// queued message ([super::answer_words], [super::edit_words]) or the key of a message, and the log does not say whose
+    /// they are. What nobody remembers, as after a restart, counts as somebody else's.
+    pub fn note_owner_words(&self, thread: &ThreadId, what: String, are_theirs: bool) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (thread.clone(), what);
+        if are_theirs {
+            guard.owner_words.insert(key, ());
+        } else {
+            guard.owner_words.remove(&key);
+        }
+    }
+
+    pub fn are_owner_words(&self, thread: &ThreadId, what: &str) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (thread.clone(), what.to_owned());
+        guard.owner_words.get(&key).is_some()
+    }
+
     pub fn lookup(&self, target_thread: &ThreadId, input_id: &InputId) -> Option<DispatchedSender> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard
@@ -237,6 +258,10 @@ pub trait CuaProvenanceHost: Send + Sync {
     fn vouched_remote_input(&self, thread_id: &ThreadId, key: &str) -> bool;
     /// The finished runs known to have no outsider behind them.
     fn clean_runs(&self) -> &super::CleanRuns;
+    /// Whether the host remembers these words as the owner's ([DispatchedInputRuns::note_owner_words]).
+    fn are_owner_words(&self, thread_id: &ThreadId, what: &str) -> bool;
+    /// Whether an agent answered the engine in the middle of this run. The log says so only after the engine knows.
+    fn agent_answered(&self, thread_id: &ThreadId, run_id: &RunId) -> bool;
 }
 
 struct RunAncestry {

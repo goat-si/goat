@@ -323,16 +323,7 @@ mod tests {
             status: Some(status.into()),
             raw_input: Some(raw_input),
             raw_output: Some(raw_output),
-            content: None,
-            meta: None,
-            locations: None,
-            started_ms: 0,
-            changed_paths: None,
-            is_screen: false,
-            is_code_run: false,
-            is_unresolved_goat_call: false,
-            cell_title: None,
-            output_put: false,
+            ..Default::default()
         }
     }
 

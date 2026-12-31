@@ -11,6 +11,9 @@ use goat2_contracts::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+mod revisions;
+pub use revisions::{KvChange, KvChanges, KvNews, KvOp};
+
 const WINDOW_MS: u64 = 60_000;
 /// Folder of the per-artifact files under the store root.
 pub const KV_DIR: &str = "kv";
@@ -49,6 +52,8 @@ pub enum KvErrorCode {
     ValueTooLarge,
     QuotaExceeded,
     RateLimited,
+    /// The entry is not at the revision the caller saw.
+    Conflict,
     /// The caller's guard refused the write once the writer lock was held (P1-C review r2).
     Refused,
     /// The volume is below the free-space floor, or its free space could not be read.
@@ -65,6 +70,7 @@ impl KvErrorCode {
             Self::ValueTooLarge => "value_too_large",
             Self::QuotaExceeded => "quota_exceeded",
             Self::RateLimited => "rate_limited",
+            Self::Conflict => "conflict",
             Self::Refused => "refused",
             Self::DiskSpaceLow => "disk_space_low",
             Self::Io => "io_error",
@@ -121,7 +127,23 @@ struct Inner {
     limits: KvLimits,
     clock: super::Clock,
     writes: Mutex<HashMap<ArtifactId, VecDeque<u64>>>,
+    changes: KvChanges,
 }
+
+/// One write of a caller that names itself and, when it has one, the revision it saw.
+#[derive(Debug, Clone, Copy)]
+pub struct KvPut<'a> {
+    pub key: &'a str,
+    pub value: &'a str,
+    pub expected_rev: Option<u64>,
+    /// Who writes, for the readers of [KvChanges].
+    pub source: &'a str,
+}
+
+/// The source of a write by the host itself.
+pub const HOST_SOURCE: &str = "host";
+/// Copies of values that lost against another writer: `conflict/<key>/<ms>`.
+pub const CONFLICT_PREFIX: &str = "conflict/";
 
 /// Clones share the same lock and rate-limit state.
 #[derive(Clone)]
@@ -147,8 +169,13 @@ impl ArtifactKv {
                 limits,
                 clock,
                 writes: Mutex::new(HashMap::new()),
+                changes: KvChanges::default(),
             }),
         }
+    }
+
+    pub fn changes(&self) -> &KvChanges {
+        &self.inner.changes
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, HashMap<ArtifactId, VecDeque<u64>>>, KvError> {
@@ -292,6 +319,22 @@ impl ArtifactKv {
         .map_err(sql)
     }
 
+    /// The value of `key` and its revision.
+    pub fn get_with_rev(
+        &self,
+        id: &ArtifactId,
+        key: &str,
+    ) -> Result<Option<(String, u64)>, KvError> {
+        let path = self.path(id)?;
+        self.validate_key(key)?;
+        let _guard = self.lock()?;
+        let Some(mut conn) = self.open(&path, false)? else {
+            return Ok(None);
+        };
+        revisions::ensure(&mut conn)?;
+        revisions::entry(&conn, key)
+    }
+
     /// The store's free-space floor before a write, failing closed when the volume's free space
     /// cannot be read. Measured on the store root (the kv folder's parent, on the same volume),
     /// which exists before the first write creates the folder.
@@ -324,6 +367,41 @@ impl ArtifactKv {
         value: &str,
         guard: &dyn Fn() -> bool,
     ) -> Result<(), KvError> {
+        let put = KvPut {
+            key,
+            value,
+            expected_rev: None,
+            source: HOST_SOURCE,
+        };
+        self.put(id, put, guard).map(|_| ())
+    }
+
+    /// Writes only over the revision the caller saw and answers the new one. `Conflict` leaves the
+    /// newer value as it is.
+    pub fn set_with_rev(
+        &self,
+        id: &ArtifactId,
+        key: &str,
+        value: &str,
+        expected_rev: Option<u64>,
+    ) -> Result<u64, KvError> {
+        let put = KvPut {
+            key,
+            value,
+            expected_rev,
+            source: HOST_SOURCE,
+        };
+        self.put(id, put, &|| true)
+    }
+
+    /// Every write of a value. `guard` as in [Self::set_guarded].
+    pub fn put(
+        &self,
+        id: &ArtifactId,
+        put: KvPut<'_>,
+        guard: &dyn Fn() -> bool,
+    ) -> Result<u64, KvError> {
+        let KvPut { key, value, .. } = put;
         let path = self.path(id)?;
         self.validate_key(key)?;
         if value.len() as u64 > self.inner.limits.max_value_bytes {
@@ -339,9 +417,11 @@ impl ArtifactKv {
         let mut conn = self
             .open(&path, true)?
             .ok_or_else(|| error(KvErrorCode::Io, "storage directory unavailable"))?;
+        revisions::ensure(&mut conn)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
+        revisions::check(&tx, key, put.expected_rev)?;
         tx.execute("INSERT INTO kv (key, value, updated_at_ms) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms", params![key, value, i64::try_from(now).unwrap_or(i64::MAX)]).map_err(sql)?;
         let usage = read_usage(&tx)?;
         if usage.keys > self.inner.limits.max_keys
@@ -349,22 +429,28 @@ impl ArtifactKv {
         {
             return Err(error(KvErrorCode::QuotaExceeded, "storage quota exceeded"));
         }
+        let rev = revisions::current(&tx, key)?;
         super::sqlite::harden_files(&path).map_err(store_error)?;
         tx.commit().map_err(sql)?;
-        super::sqlite::harden_files(&path).map_err(store_error)?;
+        self.inner
+            .changes
+            .publish(id, key, rev, KvOp::Set, put.source);
         rates.entry(id.clone()).or_default().push_back(now);
-        Ok(())
+        super::sqlite::harden_files(&path).map_err(store_error)?;
+        Ok(rev)
     }
 
     pub fn delete(&self, id: &ArtifactId, key: &str) -> Result<bool, KvError> {
-        self.delete_guarded(id, key, &|| true)
+        self.delete_guarded(id, key, None, HOST_SOURCE, &|| true)
     }
 
-    /// [Self::delete] that asks `guard` once the writer lock is held (see [Self::set_guarded]).
+    /// [Self::delete] of the revision the caller saw, with `guard` as in [Self::set_guarded].
     pub fn delete_guarded(
         &self,
         id: &ArtifactId,
         key: &str,
+        expected_rev: Option<u64>,
+        source: &str,
         guard: &dyn Fn() -> bool,
     ) -> Result<bool, KvError> {
         let path = self.path(id)?;
@@ -376,17 +462,26 @@ impl ArtifactKv {
         let now = (self.inner.clock)();
         self.rate_check(&mut rates, id, now)?;
         let removed = if let Some(mut conn) = self.open(&path, false)? {
+            revisions::ensure(&mut conn)?;
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql)?;
+            let rev = revisions::check(&tx, key, expected_rev)?;
             let removed = tx
                 .execute("DELETE FROM kv WHERE key = ?1", [key])
                 .map_err(sql)?
                 != 0;
             super::sqlite::harden_files(&path).map_err(store_error)?;
             tx.commit().map_err(sql)?;
+            if removed {
+                self.inner
+                    .changes
+                    .publish(id, key, rev, KvOp::Delete, source);
+            }
             super::sqlite::harden_files(&path).map_err(store_error)?;
             removed
+        } else if expected_rev.is_some_and(|rev| rev != 0) {
+            return Err(error(KvErrorCode::Conflict, "the storage entry changed"));
         } else {
             false
         };
@@ -621,7 +716,8 @@ mod tests {
             Err(KvErrorCode::Refused)
         );
         assert_eq!(
-            kv.delete_guarded(&id, "k", &|| false).map_err(refused),
+            kv.delete_guarded(&id, "k", None, HOST_SOURCE, &|| false)
+                .map_err(refused),
             Err(KvErrorCode::Refused)
         );
         assert!(!dir.path().join("kv").exists(), "nothing was created");

@@ -31,6 +31,8 @@ class GoatNavigationState {
     /** The chat a bot's screen still has to show. The screen takes it once. */
     internal var botChatRequest: BotChatRequest? by mutableStateOf(null)
 
+    internal val dockDraft = WorkspaceDockDraft()
+
     private var nextKey = 1L
     private val viewModelStores = HashMap<Long, ViewModelStore>()
     private val pendingLinks = mutableStateListOf<String>()

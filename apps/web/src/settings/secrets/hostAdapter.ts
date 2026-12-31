@@ -1,11 +1,9 @@
 import "../../i18n/groups/settings.ts";
 import type { HostClient } from "../../host/client.ts";
 import type { CommandBody, CommandResult } from "../../host/wire.ts";
-import { webT } from "../../i18n/index.ts";
+import { webT, type WebTranslationKey } from "../../i18n/index.ts";
 import {
   SECRET_SCOPES,
-  type CreateSecretInput,
-  type RotateSecretInput,
   type SecretEntry,
   type SecretScope,
   type SecretSourceKind,
@@ -51,6 +49,20 @@ function parseSecretEntry(raw: unknown): SecretEntry | null {
     createdAt: asOptionalString(raw.createdAt) ?? new Date(0).toISOString(),
     rotatedAt: asOptionalString(raw.rotatedAt),
     lastUsedAt: asOptionalString(raw.lastUsedAt),
+    ...parseVaultSummary(raw.vault),
+  };
+}
+
+function parseVaultSummary(raw: unknown): Pick<SecretEntry, "itemKind" | "agentAccess" | "allowedHosts" | "hasTotp"> {
+  if (!isRecord(raw)) return {};
+  const itemKind = asOptionalString(raw.itemKind);
+  const agentAccess = asOptionalString(raw.agentAccess);
+  const allowedHosts = Array.isArray(raw.allowedHosts) ? raw.allowedHosts.filter((host) => typeof host === "string") : [];
+  return {
+    ...(itemKind ? { itemKind } : {}),
+    ...(agentAccess ? { agentAccess } : {}),
+    ...(allowedHosts.length > 0 ? { allowedHosts } : {}),
+    ...(raw.hasTotp === true ? { hasTotp: true } : {}),
   };
 }
 
@@ -126,6 +138,28 @@ function sendSecretCommand(
   return client.command(payload as unknown as CommandBody);
 }
 
+/** Changes one entry. The entry is missing when the host's answer does not name one. */
+async function changeSecret(
+  client: HostClient | null,
+  payload: Readonly<Record<string, unknown>>,
+  failed: WebTranslationKey,
+): Promise<SecretsMutationResult<SecretEntry>> {
+  if (!client || client.getSnapshot().connection !== "open") {
+    return { ok: false, message: webT("settings.secrets.error.notConnected"), code: "unavailable" };
+  }
+  if (!(await probeHostSecretsSupport(client))) {
+    return { ok: false, message: webT("settings.secrets.error.unavailable"), code: "unavailable" };
+  }
+  const result = await sendSecretCommand(client, payload);
+  if (!result.ok) {
+    const taken = result.error?.reason === "already_exists";
+    const code = isUnsupportedCommand(result) ? "unavailable" : taken ? "already_exists" : "error";
+    return { ok: false, message: result.error?.message ?? webT(failed), code };
+  }
+  const entry = parseSecretEntry(asCommandPayload(result.value)?.secret);
+  return entry ? { ok: true, entry } : { ok: true };
+}
+
 /** Report unavailable immediately when the host lacks secrets support. */
 export function createHostSecretsStore(client: HostClient | null): SecretsStorePort {
   return {
@@ -168,96 +202,24 @@ export function createHostSecretsStore(client: HostClient | null): SecretsStoreP
       return { ok: true, secrets };
     },
 
-    async createSecret(input: CreateSecretInput): Promise<SecretsMutationResult<SecretEntry>> {
-      if (!client || client.getSnapshot().connection !== "open") {
-        return { ok: false, message: webT("settings.secrets.error.notConnected"), code: "unavailable" };
-      }
-      if (!(await probeHostSecretsSupport(client))) {
-        return {
-          ok: false,
-          message: webT("settings.secrets.error.unavailable"),
-          code: "unavailable",
-        };
-      }
-      const result = await sendSecretCommand(client, {
-        type: "create_secret",
-        name: input.name,
-        scope: input.scope,
-        ...(input.domain ? { domain: input.domain } : {}),
-        ...(input.description ? { description: input.description } : {}),
-        value: input.value,
-      });
-      if (!result.ok) {
-        const code = isUnsupportedCommand(result)
-          ? "unavailable"
-          : result.error?.reason === "already_exists"
-            ? "already_exists"
-            : "error";
-        return {
-          ok: false,
-          message: result.error?.message ?? webT("settings.secrets.error.saveFailed"),
-          code,
-        };
-      }
-      const valueRecord = asCommandPayload(result.value);
-      const parsed = valueRecord ? parseSecretEntry(valueRecord.secret) : null;
-      if (!parsed) {
-        return { ok: false, message: webT("settings.secrets.error.unexpectedPayload"), code: "error" };
-      }
-      return { ok: true, entry: parsed };
+    async createSecret(input) {
+      const { name, scope, domain, description, value } = input;
+      const result = await changeSecret(
+        client,
+        { type: "create_secret", name, scope, ...(domain ? { domain } : {}), ...(description ? { description } : {}), value },
+        "settings.secrets.error.saveFailed",
+      );
+      if (!result.ok || result.entry) return result;
+      return { ok: false, message: webT("settings.secrets.error.unexpectedPayload"), code: "error" };
     },
 
-    async rotateSecret(input: RotateSecretInput): Promise<SecretsMutationResult<SecretEntry>> {
-      if (!client || client.getSnapshot().connection !== "open") {
-        return { ok: false, message: webT("settings.secrets.error.notConnected"), code: "unavailable" };
-      }
-      if (!(await probeHostSecretsSupport(client))) {
-        return {
-          ok: false,
-          message: webT("settings.secrets.error.unavailable"),
-          code: "unavailable",
-        };
-      }
-      const result = await sendSecretCommand(client, {
-        type: "rotate_secret",
-        id: input.id,
-        value: input.value,
-      });
-      if (!result.ok) {
-        return {
-          ok: false,
-          message: result.error?.message ?? webT("settings.secrets.error.rotateFailed"),
-          code: isUnsupportedCommand(result) ? "unavailable" : "error",
-        };
-      }
-      const valueRecord = asCommandPayload(result.value);
-      const parsed = valueRecord ? parseSecretEntry(valueRecord.secret) : null;
-      return parsed ? { ok: true, entry: parsed } : { ok: true };
+    rotateSecret: ({ id, value }) => changeSecret(client, { type: "rotate_secret", id, value }, "settings.secrets.error.rotateFailed"),
+
+    async revokeSecret(id) {
+      const result = await changeSecret(client, { type: "revoke_secret", id }, "settings.secrets.error.revokeFailed");
+      return result.ok ? { ok: true } : result;
     },
 
-    async revokeSecret(id: string): Promise<SecretsMutationResult> {
-      if (!client || client.getSnapshot().connection !== "open") {
-        return { ok: false, message: webT("settings.secrets.error.notConnected"), code: "unavailable" };
-      }
-      if (!(await probeHostSecretsSupport(client))) {
-        return {
-          ok: false,
-          message: webT("settings.secrets.error.unavailable"),
-          code: "unavailable",
-        };
-      }
-      const result = await sendSecretCommand(client, {
-        type: "revoke_secret",
-        id,
-      });
-      if (!result.ok) {
-        return {
-          ok: false,
-          message: result.error?.message ?? webT("settings.secrets.error.revokeFailed"),
-          code: isUnsupportedCommand(result) ? "unavailable" : "error",
-        };
-      }
-      return { ok: true };
-    },
+    updateSecret: (id, patch) => changeSecret(client, { type: "update_secret_metadata", id, patch }, "settings.secrets.error.updateFailed"),
   };
 }

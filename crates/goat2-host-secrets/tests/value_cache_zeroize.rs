@@ -104,9 +104,6 @@ async fn the_process_start_cache_frees_no_value_unzeroed() {
     drop(read(ReadOptions::default()).await);
     drop(reader);
     WATCHING.store(false, Ordering::SeqCst);
-    assert_eq!(
-        FOUND.load(Ordering::SeqCst),
-        0,
-        "a block still holding the value was freed"
-    );
+    let got = FOUND.load(Ordering::SeqCst);
+    assert_eq!(got, 0, "a block still holding the value was freed");
 }

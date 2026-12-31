@@ -22,7 +22,8 @@
   "hostError.unexpectedResponse": "호스트가 예상하지 못한 {operation} 응답을 반환했어요.",
   "hostError.updateDelete": "{machine}에서 스레드를 삭제하거나 보관하기 전에 이 앱이 연결된 GOAT 2 호스트를 업데이트해 주세요.",
   "hostError.updateRemote": "이 호스트는 이전 버전의 GOAT 2를 실행하고 있어요. {machine}에서 원격 파일, 터미널, Git을 사용하려면 업데이트해 주세요.",
-  "hostError.workspaceBlocked": "이 대화에는 Google Workspace 데이터({apps})가 있고, {name} 계정은 이 데이터를 받을 수 없습니다. 이 대화에 쓸 다른 AI 계정을 고르세요.",
+  "hostError.workspaceBlocked": "이 대화에는 Google Workspace 데이터({apps})가 있고, {name} 계정은 이 데이터를 받을 수 없습니다.",
   "hostError.workspaceConsent": "이 대화에는 Google Workspace 데이터({apps})가 있고, {name} 계정으로 보내려면 허용이 필요합니다.",
+  "hostError.workspaceProtected": "GOAT가 이 AI 계정으로 Google Workspace 데이터를 보내지 않았습니다.",
   "hostError.wrongFrame": "호스트가 잘못된 프레임으로 응답했어요."
 }

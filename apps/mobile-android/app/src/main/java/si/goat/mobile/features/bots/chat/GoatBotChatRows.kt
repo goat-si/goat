@@ -64,10 +64,11 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 @Composable
-internal fun GoatBotDayStampRow(label: String) {
+internal fun GoatBotDayStampRow(stamp: GoatBotChatRow.DayStamp) {
     val colors = GoatTheme.colors
+    val day = stamp.relativeDay?.let { stringResource(it) }
     Text(
-        text = label,
+        text = if (day == null) stamp.label else "$day ${stamp.label}",
         style = MaterialTheme.typography.bodySmall,
         color = colors.foregroundMuted,
         textAlign = TextAlign.Center,

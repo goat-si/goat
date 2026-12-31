@@ -194,6 +194,26 @@ const __findLocator = async (page, steps, mode, waitMs) => {
     await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
   }
 };
+const __cssPoint = (target) => target !== null && typeof target === 'object' && !Array.isArray(target) &&
+  !__handles.has(target) && Reflect.ownKeys(target).length === 2 && 'x' in target && 'y' in target;
+const __checkText = (tab, what, text, target, options) => {
+  if (typeof text !== 'string' || Object.entries(options).some(([key, value]) => key !== 'waitForSettle' && value !== undefined && typeof value !== 'boolean'))
+    throw __locatorProblem(what + ' needs text and boolean options');
+  if (Array.isArray(target) || __winPt(target) || (tab && __cssPoint(target)))
+    throw new ScreenError('invalid_argument', 'Click the point first, then ' + what + ' without a target.', true);
+  if (tab && options.replace === true && target === undefined)
+    throw __locatorProblem('replace needs the field it replaces: type(text, target, { replace: true })');
+};
+// Hands the page a paste with this text. The clipboard of the person is neither read nor changed.
+const __pasteText = (tab, aim, act, text, target, given) => {
+  if (!tab) throw new ScreenError('unsupported', 'paste is only available on tabs; use app.type for an app.', true);
+  const options = __only('paste options', given, ['html', 'throwOnRefusal']);
+  __checkText(tab, 'paste', text, target, options);
+  return act('paste', 'tab_paste', { text, ...(target === undefined ? {} : aim(target)), ...(options.html === true ? { html: true } : {}) }, false, options.throwOnRefusal === true);
+};
+// A field that cut or formatted what it was given.
+const __fieldText = (value) =>
+  value !== null && typeof value === 'object' && value.matches === false ? { matches: false, fieldNote: 'the field holds other text than given; read it before you go on' } : {};
 const __networkEntries = (answer) =>
   (answer && Array.isArray(answer.entries) ? answer.entries : []).filter((entry) => entry && Number.isSafeInteger(entry.seq));
 const __newestSeq = (answer) => __networkEntries(answer).reduce((newest, entry) => Math.max(newest, entry.seq), 0);
@@ -338,9 +358,14 @@ const __makeLocator = (page, steps) => {
     return act(parsed.waitMs, (target, left) => page.common.hover(target, timed(parsed, given, left)));
   });
   loc.type = __locatorMethod(async (text, given = {}) => {
-    const { options, waitMs } = __locatorOptions('type options', given, ['send', 'verify', 'throwOnRefusal']);
+    const { options, waitMs } = __locatorOptions('type options', given, ['send', 'replace', 'verify', 'throwOnRefusal']);
     __requireText('type(text, opts?)', text);
     return act(waitMs, (target) => page.common.type(text, target, options));
+  });
+  loc.paste = __locatorMethod(async (text, given = {}) => {
+    const { options, waitMs } = __locatorOptions('paste options', given, ['html', 'throwOnRefusal']);
+    __requireText('paste(text, opts?)', text);
+    return act(waitMs, (target) => page.own.paste(text, target, options));
   });
   loc.fill = __locatorMethod(async (text, given = {}) => {
     const { options, waitMs } = __locatorOptions('setValue options', given, ['throwOnRefusal']);
@@ -354,7 +379,7 @@ const __makeLocator = (page, steps) => {
   });
   loc.select = __locatorMethod(async (value, given = {}) => {
     const { waitMs } = __locatorOptions('select options', given, []);
-    return act(waitMs, (target) => page.select(target, value));
+    return act(waitMs, (target) => page.own.select(target, value));
   });
   loc.text = __locatorMethod(async (given = {}) => __findLocator(page, steps, 'text', __locatorOptions('text options', given, []).waitMs));
   loc.count = __locatorMethod((...extra) => { __noArguments('count', extra); return __findLocator(page, steps, 'count', 0); });
@@ -366,6 +391,7 @@ const __CHAIN_TARGETS = Object.assign(Object.create(null), {
   click: (loc, [, options]) => loc.click(options),
   hover: (loc, [, options]) => loc.hover(options),
   type: (loc, [text, , options]) => loc.type(text, options),
+  paste: (loc, [text, , options]) => loc.paste(text, options),
   press: (loc, [key, , options]) => loc.press(key, options),
   setValue: (loc, [, value, options]) => loc.fill(value, options),
   select: (loc, [, value]) => loc.select(value),

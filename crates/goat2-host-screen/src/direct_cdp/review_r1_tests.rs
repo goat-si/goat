@@ -12,13 +12,11 @@ async fn short_password_and_secure_text_are_redacted_in_evaluate_and_observe() {
     let server = Server::start(html(r#"<html><body><input type="password" value="ab"><input style="-webkit-text-security:disc" value="x"><p>PIN ab x about</p></body></html>"#))
     .await;
     let tab = open(&port, &server.url("/")).await;
-    let (_, value) = ok_parts(
-        send(
-            &port,
-            json!({"op":"evaluate", "tabRef":tab, "expression":"'PIN ab x about'"}),
-        )
-        .await,
-    );
+    let (_, value) = answered(
+        &port,
+        json!({"op":"evaluate", "tabRef":tab, "expression":"'PIN ab x about'"}),
+    )
+    .await;
     assert_eq!(value.unwrap()["result"], "PIN [REDACTED] [REDACTED] about");
     let (_, value) = ok_parts(send(&port, json!({"op":"observe", "tabRef":tab})).await);
     let text = value.unwrap().to_string();

@@ -509,6 +509,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListVaultAudit { .. }
         | ClientFrame::LockVault { .. }
         | ClientFrame::UnlockVault { .. }
+        | ClientFrame::CreateVaultItem { .. }
+        | ClientFrame::ChangeVaultPassword { .. }
+        | ClientFrame::SaveVaultLogin { .. }
+        | ClientFrame::CheckVaultLogin { .. }
         | ClientFrame::ScrubThreadSecret { .. } => vault_policy(frame),
         // Names of 1Password accounts, never a value.
         ClientFrame::SecretProviders { .. } => PhoneFramePolicy::OwnerScopes(&["settings:write"]),

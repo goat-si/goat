@@ -89,6 +89,8 @@ internal fun InboxOpenRequest.fill(card: InboxQueueItem, heldTexts: List<String>
                     else -> InboxHandoffKind.STEP
                 },
                 handoffLocation = handoff?.text("location")?.ifEmpty { null } ?: card.handoffLocation,
+                handoffNeed = handoff?.text("need")?.ifEmpty { null } ?: card.handoffNeed,
+                handoffTabId = handoff?.optJSONObject("target")?.text("tabId")?.ifEmpty { null } ?: card.handoffTabId,
             )
         }
         InboxKind.SECRET -> {

@@ -227,6 +227,17 @@ describe("ComposerVoiceControl dictation preferences", () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
+  it("Escape cancels the running recording and keeps one that waits in another composer", async () => {
+    writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, transcribeAfterStop: false });
+    act(() => root.render(["one", "two"].map((id) => createElement("section", { key: id, id }, createElement(ComposerVoiceControl, { scopeKey: id, onTranscript: vi.fn() })))));
+    click("#one button"); await tick(); act(() => mic.speak(0.1));
+    click("#two button"); await tick();
+    expect(host.querySelector("#one")!.textContent).toContain("Recording ready");
+    act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(host.querySelector("#two")!.textContent).toBe("Voice");
+    expect(host.querySelector("#one")!.textContent).toContain("Recording ready");
+  });
+
   describe("push-to-talk", () => {
     let editor: HTMLTextAreaElement;
     const composer = () => {
@@ -241,39 +252,41 @@ describe("ComposerVoiceControl dictation preferences", () => {
       root = createRoot(slot);
       act(() => root.render(createElement(ComposerVoiceControl, { scopeKey: "one", onTranscript: vi.fn() })));
     };
-    const altSpace = (type: "keydown" | "keyup", target: EventTarget, init: KeyboardEventInit = {}) => {
-      const event = new KeyboardEvent(type, { key: " ", code: "Space", altKey: type === "keydown", bubbles: true, cancelable: true, ...init });
+    const key = (type: "keydown" | "keyup", target: EventTarget, init: KeyboardEventInit) => {
+      const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init });
       act(() => { target.dispatchEvent(event); });
       return event;
     };
+    const chord = (type: "keydown" | "keyup", target: EventTarget, init: KeyboardEventInit = {}) =>
+      key(type, target, { key: "Y", code: "KeyY", ctrlKey: true, shiftKey: true, ...init });
 
-    it("records while Alt+Space is held in this composer and transcribes on release", async () => {
+    it("records while the default shortcut is held in this composer and transcribes on release", async () => {
       writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true });
       vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("spoken"));
       composer();
-      const down = altSpace("keydown", editor); await tick();
+      const down = chord("keydown", editor); await tick();
       expect(down.defaultPrevented).toBe(true);
       expect(host.textContent).toContain("Listening");
-      expect(altSpace("keydown", editor, { repeat: true }).defaultPrevented).toBe(true);
+      expect(chord("keydown", editor, { repeat: true }).defaultPrevented).toBe(true);
       act(() => mic.speak(0.1));
-      altSpace("keyup", editor); await tick();
+      chord("keyup", editor); await tick();
       expect(mic.stopped).toHaveBeenCalledOnce();
       expect(transcribeSpeechAudio).toHaveBeenCalledOnce();
     });
 
     it("does nothing while the preference is off, outside the composer, or with other modifiers", async () => {
       composer();
-      altSpace("keydown", editor); await tick();
+      chord("keydown", editor); await tick();
       expect(host.textContent).toBe("Voice");
       // Turning it on in Settings reaches the open composer without a reload.
       act(() => writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true }));
       const outside = document.createElement("textarea");
       document.body.append(outside);
-      expect(altSpace("keydown", outside).defaultPrevented).toBe(false);
-      altSpace("keydown", editor, { ctrlKey: true }); await tick();
+      expect(chord("keydown", outside).defaultPrevented).toBe(false);
+      chord("keydown", editor, { altKey: true }); await tick();
       outside.remove();
       expect(host.textContent).toBe("Voice");
-      altSpace("keydown", editor); await tick();
+      chord("keydown", editor); await tick();
       expect(host.textContent).toContain("Listening");
     });
 
@@ -282,8 +295,8 @@ describe("ComposerVoiceControl dictation preferences", () => {
       let grant!: (value: unknown) => void;
       vi.mocked(navigator.mediaDevices.getUserMedia).mockImplementation(() => new Promise((resolve) => { grant = resolve as typeof grant; }));
       composer();
-      altSpace("keydown", editor);
-      altSpace("keyup", editor);
+      chord("keydown", editor);
+      chord("keyup", editor);
       await act(async () => { grant({ getTracks: () => [{ stop: mic.stopped }] }); await Promise.resolve(); });
       await tick();
       expect(mic.stopped).toHaveBeenCalledOnce();
@@ -295,13 +308,41 @@ describe("ComposerVoiceControl dictation preferences", () => {
       writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true });
       vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("spoken"));
       composer();
-      altSpace("keydown", editor); await tick();
+      chord("keydown", editor); await tick();
       expect(host.textContent).toContain("Listening");
       act(() => mic.speak(0.1));
       // Settings › Voice in another window turns push-to-talk off while the shortcut is held here.
       act(() => writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: false }));
-      altSpace("keyup", editor); await tick();
+      chord("keyup", editor); await tick();
       expect(mic.stopped).toHaveBeenCalledOnce();
+      expect(transcribeSpeechAudio).toHaveBeenCalledOnce();
+    });
+
+    it("starts while an IME is composing and leaves its plain Space and Enter alone", async () => {
+      writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true });
+      composer();
+      for (const code of ["Space", "Enter", "KeyY"]) {
+        expect(key("keydown", editor, { key: "Process", code, isComposing: true }).defaultPrevented).toBe(false);
+      }
+      await tick();
+      expect(host.textContent).toBe("Voice");
+      expect(chord("keydown", editor, { key: "Process", isComposing: true }).defaultPrevented).toBe(true); await tick();
+      expect(host.textContent).toContain("Listening");
+    });
+
+    it("records with a chosen shortcut until it is pressed again in toggle mode", async () => {
+      writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true, shortcut: "f4", shortcutMode: "toggle" });
+      vi.mocked(transcribeSpeechAudio).mockResolvedValue(ok("spoken"));
+      composer();
+      expect(chord("keydown", editor).defaultPrevented).toBe(false);
+      const f4 = { key: "F4", code: "F4" };
+      key("keydown", editor, f4); await tick();
+      key("keyup", editor, f4);
+      act(() => { window.dispatchEvent(new Event("blur")); }); await tick();
+      act(() => mic.speak(0.1));
+      key("keydown", editor, { ...f4, repeat: true });
+      expect(host.textContent).toContain("Listening");
+      key("keydown", editor, f4); await tick();
       expect(transcribeSpeechAudio).toHaveBeenCalledOnce();
     });
   });

@@ -13,14 +13,24 @@
 pub mod ai;
 #[cfg(test)]
 mod ai_tests;
+mod apps;
+#[cfg(test)]
+mod apps_tests;
 mod bootstrap;
+mod events;
 mod lockdown;
+mod relay;
+#[cfg(test)]
+mod relay_tests;
 pub mod remote;
+mod storage;
 #[cfg(test)]
 mod tests;
 
+pub use apps::AppRender;
 use bootstrap::with_bootstrap;
-pub use bootstrap::{bridge_bootstrap, guest_document};
+pub use bootstrap::{FrameBridges, bridge_bootstrap, guest_document};
+pub use relay::{RelayError, ToolAnswer};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,9 +42,8 @@ use goat2_contracts::{
     ArtifactShellKind, ArtifactVersionId,
 };
 use goat2_host_kit::http_guard::{DEFAULT_DEV_ORIGINS, DESKTOP_RENDERER_ORIGINS};
-use goat2_host_store::artifacts::kv::{KvError, KvErrorCode};
-use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreError, KvRefusal};
-use serde::Deserialize;
+use goat2_host_store::apps::AppStore;
+use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreError};
 use serde_json::{Value, json};
 
 pub use lockdown::{egress_lockdown_bootstrap, neutralize_declarative_shadow};
@@ -188,6 +197,12 @@ enum Source {
     Local { version: u32 },
     /// Text another machine served and this host verified against its SHA-256 (C3).
     Verified { text: Arc<str> },
+    /// A page of an installed app, while it is still this bundle.
+    App {
+        app_id: String,
+        bundle_id: String,
+        page: String,
+    },
 }
 
 #[derive(Clone)]
@@ -199,12 +214,30 @@ struct Claim {
     expires_at_ms: u64,
     source: Source,
     /// The shell origin the bridge bootstrap talks to and the bridges, when any was granted.
-    bootstrap: Option<(String, ArtifactRenderCapabilities)>,
+    bootstrap: Option<(String, FrameBridges)>,
+}
+
+/// What [ArtifactRenderService::mint] makes a frame of.
+struct Mint {
+    owner: OwnerSession,
+    ancestor: FrameAncestor,
+    /// The shell asked for a bridge, so it gets a handle even when none was granted.
+    asked: bool,
+    granted: FrameBridges,
+    /// The generation before this one, when its session is new.
+    earlier: u64,
+    version: u32,
+    version_id: ArtifactVersionId,
+    content_sha256: String,
+    artifact_id: ArtifactId,
+    source: Source,
 }
 
 #[derive(Clone)]
 struct Handle {
     owner: OwnerSession,
+    /// The app this frame shows; its storage is then the app's, never an artifact's.
+    app_id: Option<String>,
     artifact_id: ArtifactId,
     version_id: ArtifactVersionId,
     capabilities: ArtifactRenderCapabilities,
@@ -254,41 +287,30 @@ impl std::fmt::Debug for VerifiedVersion {
 }
 
 /// A refused storage call: the HTTP status and a stable code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageRefusal {
     pub status: u16,
     pub code: &'static str,
+    /// Where the value of a refused write is kept.
+    pub conflict_key: Option<String>,
 }
 
 impl StorageRefusal {
-    const FORBIDDEN: Self = Self {
-        status: 403,
-        code: "forbidden",
-    };
-    const STALE: Self = Self {
-        status: 403,
-        code: "stale_frame",
-    };
-    const NOT_GRANTED: Self = Self {
-        status: 403,
-        code: "capability_not_granted",
-    };
-    const INVALID: Self = Self {
-        status: 400,
-        code: "invalid_request",
-    };
-    const NOT_FOUND: Self = Self {
-        status: 404,
-        code: "not_found",
-    };
-    const INTERNAL: Self = Self {
-        status: 500,
-        code: "internal",
-    };
-    const BUSY: Self = Self {
-        status: 503,
-        code: "busy",
-    };
+    const FORBIDDEN: Self = Self::new(403, "forbidden");
+    const STALE: Self = Self::new(403, "stale_frame");
+    const NOT_GRANTED: Self = Self::new(403, "capability_not_granted");
+    const INVALID: Self = Self::new(400, "invalid_request");
+    const NOT_FOUND: Self = Self::new(404, "not_found");
+    const INTERNAL: Self = Self::new(500, "internal");
+    const BUSY: Self = Self::new(503, "busy");
+
+    const fn new(status: u16, code: &'static str) -> Self {
+        Self {
+            status,
+            code,
+            conflict_key: None,
+        }
+    }
 }
 
 /// A storage call that passed: the answer and the shell origin CORS may name.
@@ -296,16 +318,6 @@ impl StorageRefusal {
 pub struct StorageAnswer {
     pub value: Value,
     pub shell_origin: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StorageBody {
-    frame_generation: u64,
-    #[serde(default)]
-    key: Option<String>,
-    #[serde(default)]
-    value: Option<String>,
 }
 
 /// Render claims and bridge handles of this host (in memory: a restart ends them all, as asset
@@ -316,6 +328,8 @@ pub struct ArtifactRenderService {
     clock: Clock,
     state: Mutex<State>,
     ai: std::sync::OnceLock<ai::AiBridge>,
+    apps: std::sync::OnceLock<Arc<AppStore>>,
+    relay: relay::ToolRelay,
 }
 
 fn random_token() -> String {
@@ -341,6 +355,8 @@ impl ArtifactRenderService {
             clock,
             state: Mutex::new(State::default()),
             ai: std::sync::OnceLock::new(),
+            apps: std::sync::OnceLock::new(),
+            relay: Default::default(),
         }
     }
 
@@ -368,19 +384,20 @@ impl ArtifactRenderService {
             storage: req.capabilities.storage && declared.storage,
             ai: req.capabilities.ai && declared.ai && self.ai.get().is_some(),
         };
-        Ok(self.mint(
-            req.owner,
+        Ok(self.mint(Mint {
+            owner: req.owner,
             ancestor,
-            req.capabilities,
-            granted,
-            content.version.version,
-            content.version.version_id,
-            content.version.content_sha256,
-            req.artifact_id,
-            Source::Local {
+            asked: req.capabilities.storage || req.capabilities.ai,
+            granted: granted.into(),
+            earlier: 0,
+            version: content.version.version,
+            version_id: content.version.version_id,
+            content_sha256: content.version.content_sha256,
+            artifact_id: req.artifact_id,
+            source: Source::Local {
                 version: content.version.version,
             },
-        ))
+        }))
     }
 
     /// A frame of text another machine served and this host verified (C3). Grants no bridge: the
@@ -395,35 +412,39 @@ impl ArtifactRenderService {
         if verified.kind != ArtifactKind::Html {
             return Err(RenderError::NotRenderable);
         }
-        let none = ArtifactRenderCapabilities::default();
-        Ok(self.mint(
+        Ok(self.mint(Mint {
             owner,
             ancestor,
-            none,
-            none,
-            verified.version,
-            verified.version_id,
-            verified.content_sha256,
-            verified.artifact_id,
-            Source::Verified {
+            asked: false,
+            granted: FrameBridges::default(),
+            earlier: 0,
+            version: verified.version,
+            version_id: verified.version_id,
+            content_sha256: verified.content_sha256,
+            artifact_id: verified.artifact_id,
+            source: Source::Verified {
                 text: Arc::from(verified.text),
             },
-        ))
+        }))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn mint(
-        &self,
-        owner: OwnerSession,
-        ancestor: FrameAncestor,
-        asked: ArtifactRenderCapabilities,
-        granted: ArtifactRenderCapabilities,
-        version: u32,
-        version_id: ArtifactVersionId,
-        content_sha256: String,
-        artifact_id: ArtifactId,
-        source: Source,
-    ) -> ArtifactRender {
+    fn mint(&self, frame: Mint) -> ArtifactRender {
+        let Mint {
+            owner,
+            ancestor,
+            asked,
+            granted,
+            earlier,
+            version,
+            version_id,
+            content_sha256,
+            artifact_id,
+            source,
+        } = frame;
+        let capabilities = ArtifactRenderCapabilities {
+            storage: granted.storage,
+            ai: granted.ai,
+        };
         let now = self.now();
         let expires_at_ms = now.saturating_add(ARTIFACT_RENDER_TTL_MS);
         let mut state = self.state();
@@ -433,14 +454,14 @@ impl ArtifactRenderService {
             let g = state
                 .generations
                 .entry((owner.conn_id, artifact_id.clone()))
-                .or_insert(0);
+                .or_insert(earlier);
             *g += 1;
             *g
         };
         // A bridge handle goes to a shell that asked for any bridge and has an origin to talk to;
         // it names the bridges granted (possibly none), so a call for one it lacks is refused.
         let handle = match ancestor.origin() {
-            Some(origin) if asked.storage || asked.ai => {
+            Some(origin) if asked => {
                 if state.handles.len() >= MAX_HANDLES
                     && let Some(oldest) = state
                         .handles
@@ -455,9 +476,13 @@ impl ArtifactRenderService {
                     token.clone(),
                     Handle {
                         owner: owner.clone(),
+                        app_id: match &source {
+                            Source::App { app_id, .. } => Some(app_id.clone()),
+                            _ => None,
+                        },
                         artifact_id: artifact_id.clone(),
                         version_id: version_id.clone(),
-                        capabilities: granted,
+                        capabilities,
                         generation,
                         shell_origin: origin.to_owned(),
                         expires_at_ms,
@@ -468,9 +493,7 @@ impl ArtifactRenderService {
             _ => None,
         };
         let bootstrap = match (&handle, ancestor.origin()) {
-            (Some(_), Some(origin)) if granted.storage || granted.ai => {
-                Some((origin.to_owned(), granted))
-            }
+            (Some(_), Some(origin)) if granted.any() => Some((origin.to_owned(), granted)),
             _ => None,
         };
         if state.claims.len() >= MAX_CLAIMS
@@ -488,7 +511,7 @@ impl ArtifactRenderService {
                     .values()
                     .map(|c| match &c.source {
                         Source::Verified { text } => text.len(),
-                        Source::Local { .. } => 0,
+                        Source::Local { .. } | Source::App { .. } => 0,
                     })
                     .sum()
             };
@@ -527,7 +550,7 @@ impl ArtifactRenderService {
             content_sha256,
             frame_generation: generation,
             capabilities: if handle.is_some() {
-                granted
+                capabilities
             } else {
                 ArtifactRenderCapabilities::default()
             },
@@ -541,11 +564,19 @@ impl ArtifactRenderService {
         state.claims.retain(|_, c| c.conn_id != conn_id);
         state.handles.retain(|_, h| h.owner.conn_id != conn_id);
         state.generations.retain(|(c, _), _| *c != conn_id);
+        drop(state);
+        self.relay.wake();
     }
 
     /// The document a render URL serves and who may embed it (blocking: a local version is read
-    /// again, so a version pruned since is gone).
-    pub fn serve(&self, token: &str, slug: &str) -> Result<(String, FrameAncestor), RenderError> {
+    /// again, so a version pruned since is gone). `as_text`: the shell of an app writes it into a frame page of its
+    /// own ([Self::is_shell_of_app]).
+    pub fn serve(
+        &self,
+        token: &str,
+        slug: &str,
+        as_text: bool,
+    ) -> Result<(String, FrameAncestor), RenderError> {
         if !plain_token(token) || slug != RENDER_SLUG {
             return Err(RenderError::NotFound);
         }
@@ -559,7 +590,17 @@ impl ArtifactRenderService {
                 .cloned()
                 .ok_or(RenderError::NotFound)?
         };
+        let mut prelude = String::new();
         let text = match &claim.source {
+            Source::App {
+                app_id,
+                bundle_id,
+                page,
+            } => {
+                let page = self.app_page(app_id, bundle_id, page)?;
+                prelude = page.prelude;
+                page.html
+            }
             Source::Local { version } => {
                 let content = self.store.read(&claim.artifact_id, Some(*version))?;
                 if content.version.version_id != claim.version_id {
@@ -572,11 +613,19 @@ impl ArtifactRenderService {
         let text = neutralize_declarative_shadow(&text);
         let lockdown = egress_lockdown_bootstrap();
         let html = match &claim.bootstrap {
+            bridges if matches!(claim.source, Source::App { .. }) && !as_text => {
+                // The parent of the app's page is the sealing page, whose origin has no name.
+                let bridges = bridges.as_ref().map(|(shell, granted)| (shell, *granted));
+                let bridge = bridges.map(|(_, granted)| bridge_bootstrap("*", granted));
+                let scripts = format!("{prelude}{lockdown}{}", bridge.unwrap_or_default());
+                let shell = bridges.map(|(shell, _)| shell.as_str());
+                apps::sealed(&with_bootstrap(&text, &scripts), shell.unwrap_or_default())
+            }
             Some((origin, granted)) => with_bootstrap(
                 &text,
-                &format!("{lockdown}{}", bridge_bootstrap(origin, *granted)),
+                &format!("{prelude}{lockdown}{}", bridge_bootstrap(origin, *granted)),
             ),
-            None => with_bootstrap(&text, lockdown),
+            None => with_bootstrap(&text, &format!("{prelude}{lockdown}")),
         };
         Ok((html, claim.ancestor))
     }
@@ -598,109 +647,18 @@ impl ArtifactRenderService {
         Ok((handle, current))
     }
 
-    /// One `window.goat.storage` call (blocking: SQLite). Checks, in order: the handle (an owner's,
-    /// live, unexpired), the body, the frame generation, the granted bridge, then the operation.
-    pub fn storage(
-        &self,
-        bearer: Option<&str>,
-        op: &str,
-        body: &[u8],
-    ) -> Result<StorageAnswer, StorageRefusal> {
-        let (handle, current) = self.handle(bearer)?;
-        let body: StorageBody =
-            serde_json::from_slice(body).map_err(|_| StorageRefusal::INVALID)?;
-        if body.frame_generation != handle.generation || current != Some(handle.generation) {
-            return Err(StorageRefusal::STALE);
-        }
-        if !handle.capabilities.storage {
-            return Err(StorageRefusal::NOT_GRANTED);
-        }
-        // Under the store's KV gate, right before the operation: the artifact still exists and
-        // declares storage, the frame's version is still kept, and this handle is still the live
-        // owner's current frame (a newer open or a closed socket in between refuses).
-        let handle_key = bearer.map(str::to_owned);
-        let still_valid = || {
-            let state = self.state();
-            let live = handle_key
-                .as_deref()
-                .and_then(|t| state.handles.get(t))
-                .is_some_and(|h| h.owner.is_alive() && h.expires_at_ms > self.now());
-            let current = state
-                .generations
-                .get(&(handle.owner.conn_id, handle.artifact_id.clone()))
-                .copied();
-            live && current == Some(handle.generation)
-        };
-        let id = &handle.artifact_id;
-        let key = body.key.as_deref();
-        let value_in = body.value.as_deref();
-        if !matches!(op, "get" | "set" | "delete" | "keys")
-            || (op != "keys" && key.is_none())
-            || (op == "set" && value_in.is_none())
-        {
-            return Err(StorageRefusal::INVALID);
-        }
-        let answered = self
-            .store
-            .with_kv(id, &handle.version_id, still_valid, |kv, guard| {
-                Ok(match op {
-                    "get" => json!({ "value": kv.get(id, key.unwrap_or_default())? }),
-                    // Writes ask again once the KV writer lock is held: a frame replaced or
-                    // closed while this call waited writes nothing.
-                    "set" => {
-                        kv.set_guarded(
-                            id,
-                            key.unwrap_or_default(),
-                            value_in.unwrap_or_default(),
-                            guard,
-                        )?;
-                        json!({ "ok": true })
-                    }
-                    "delete" => json!({
-                        "deleted": kv.delete_guarded(id, key.unwrap_or_default(), guard)?
-                    }),
-                    _ => json!({ "keys": kv.keys(id)? }),
-                })
-            });
-        let value = match answered {
-            Ok(Ok(value)) => value,
-            Ok(Err(e)) => return Err(kv_refusal(e)),
-            Err(KvRefusal::NotFound) => return Err(StorageRefusal::NOT_FOUND),
-            Err(KvRefusal::NotGranted) => return Err(StorageRefusal::NOT_GRANTED),
-            Err(KvRefusal::Stale) => return Err(StorageRefusal::STALE),
-            Err(KvRefusal::Busy) => return Err(StorageRefusal::BUSY),
-            Err(KvRefusal::Internal) => return Err(StorageRefusal::INTERNAL),
-        };
-        Ok(StorageAnswer {
-            value,
-            shell_origin: handle.shell_origin,
-        })
-    }
-}
-
-fn kv_refusal(e: KvError) -> StorageRefusal {
-    match e.code {
-        KvErrorCode::InvalidKey => StorageRefusal::INVALID,
-        KvErrorCode::ValueTooLarge => StorageRefusal {
-            status: 400,
-            code: "value_too_large",
-        },
-        KvErrorCode::QuotaExceeded => StorageRefusal {
-            status: 400,
-            code: "quota_exceeded",
-        },
-        KvErrorCode::RateLimited => StorageRefusal {
-            status: 429,
-            code: "rate_limited",
-        },
-        // The volume is below the store's free-space floor; reads and deletes still answer.
-        KvErrorCode::DiskSpaceLow => StorageRefusal {
-            status: 507,
-            code: "disk_space_low",
-        },
-        // The frame was replaced or closed while the write waited for the KV lock.
-        KvErrorCode::Refused => StorageRefusal::STALE,
-        _ => StorageRefusal::INTERNAL,
+    /// Whether the handle `bearer` still speaks for the current frame of its live owner. A newer open, a
+    /// closed socket, or an app that was changed or removed in between ends it.
+    fn is_live(&self, bearer: Option<&str>, handle: &Handle) -> bool {
+        let state = self.state();
+        let live = bearer
+            .and_then(|token| state.handles.get(token))
+            .is_some_and(|h| h.owner.is_alive() && h.expires_at_ms > self.now());
+        let current = state
+            .generations
+            .get(&(handle.owner.conn_id, handle.artifact_id.clone()))
+            .copied();
+        live && current == Some(handle.generation)
     }
 }
 
@@ -730,23 +688,35 @@ pub fn router(svc: Option<Arc<ArtifactRenderService>>) -> axum::Router {
         State(svc): State<Svc>,
         method: Method,
         UrlPath((token, slug)): UrlPath<(String, String)>,
+        headers: HeaderMap,
     ) -> Response {
         let Some(svc) = svc else {
             return refusal(StatusCode::NOT_FOUND);
         };
-        let served = tokio::task::spawn_blocking(move || svc.serve(&token, &slug)).await;
-        match served {
-            Ok(Ok((html, ancestor))) => {
+        let origin = headers.get("origin").and_then(|v| v.to_str().ok());
+        let shell = origin.filter(|origin| svc.is_shell_of_app(&token, Some(origin)));
+        let as_text = shell.is_some();
+        let served = tokio::task::spawn_blocking(move || {
+            let (html, ancestor) = svc.serve(&token, &slug, as_text)?;
+            let mut headers = frame_headers(&ancestor);
+            svc.app_policy(&token, &mut headers);
+            Ok((html, headers))
+        });
+        match served.await {
+            Ok(Ok((html, policy))) => {
                 let mut response = if method == Method::HEAD {
                     StatusCode::OK.into_response()
                 } else {
                     html.into_response()
                 };
                 let headers = response.headers_mut();
-                for (name, value) in frame_headers(&ancestor) {
+                for (name, value) in policy {
                     if let Ok(value) = HeaderValue::from_str(&value) {
                         headers.insert(name, value);
                     }
+                }
+                if let Some(shell) = shell {
+                    cors(&mut response, shell);
                 }
                 response
             }
@@ -800,6 +770,10 @@ pub fn router(svc: Option<Arc<ArtifactRenderService>>) -> axum::Router {
         };
         let bearer = bearer(&headers);
         let allow_dev = svc.allow_dev_origins;
+        if op == storage::EVENTS {
+            let answered = svc.events(bearer.as_deref(), &body).await;
+            return answer(answered, &headers, allow_dev);
+        }
         let answered =
             tokio::task::spawn_blocking(move || svc.storage(bearer.as_deref(), &op, &body)).await;
         answer(
@@ -849,7 +823,11 @@ pub fn router(svc: Option<Arc<ArtifactRenderService>>) -> axum::Router {
             Err(refused) => {
                 let status = StatusCode::from_u16(refused.status)
                     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                let mut r = (status, axum::Json(json!({ "code": refused.code }))).into_response();
+                let mut body = json!({ "code": refused.code });
+                if let Some(key) = refused.conflict_key {
+                    body["conflictKey"] = json!(key);
+                }
+                let mut r = (status, axum::Json(body)).into_response();
                 r.headers_mut()
                     .insert("cache-control", HeaderValue::from_static("no-store"));
                 (r, None)

@@ -198,7 +198,8 @@ extension GoatBotFullViewModel {
         guard queuedEdit == nil else {
             return chatCanCompose && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        return chatCanCompose && hasDraft && attachmentsBeingPrepared == 0
+        return chatCanCompose && hasDraft && attachmentsBeingPrepared == 0 &&
+            (attachments.isEmpty || !parity.live.attachmentRelayUnavailable)
     }
 
     /// RN showStopAction: no draft and a turn is running (GoatBotComposer.tsx:114).

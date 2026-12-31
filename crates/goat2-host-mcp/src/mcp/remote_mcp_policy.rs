@@ -407,6 +407,7 @@ impl RemoteMcpDispatcher {
                 jsonrpc_error(id, -32602, "tools/call arguments must be a JSON object."),
             );
         }
+        let (tool_name, args) = goat2_host_ports::mcp::goat_apps::one_path(tool_name, args);
 
         let client_grant = remote.scope.to_client_token_grant(&remote.grant_id);
         let grant = McpGrant::outside_client(client_grant.clone());

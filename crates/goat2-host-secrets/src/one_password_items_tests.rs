@@ -135,16 +135,11 @@ async fn unknown_accounts_and_option_like_vaults_start_nothing() {
     let op = FakeOp::new(Ok(b"[]".to_vec()));
     let (_dir, accounts, _) = with_work(op.clone());
     let refused = |error| Err(OnePasswordItemsError::Account(error));
-    assert_eq!(
-        accounts.items("none", None).await,
-        refused(ProviderAccountsError::NotFound)
-    );
+    let got = accounts.items("none", None).await;
+    assert_eq!(got, refused(ProviderAccountsError::NotFound));
     for vault in ["-x", "--account=other", "a/b", ""] {
-        assert_eq!(
-            accounts.items("work", Some(vault)).await,
-            refused(ProviderAccountsError::InvalidVault),
-            "{vault}"
-        );
+        let got = accounts.items("work", Some(vault)).await;
+        assert_eq!(got, refused(ProviderAccountsError::InvalidVault), "{vault}");
     }
     assert!(op.calls.lock().unwrap().is_empty());
 }

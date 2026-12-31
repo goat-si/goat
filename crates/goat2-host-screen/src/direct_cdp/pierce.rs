@@ -19,7 +19,7 @@ pub(crate) use self::pseudo::{
     boxless_content, css_content_text, generated_content, pseudo_elements, strings,
     strings_and_pseudos,
 };
-pub(crate) use self::snapshot::closed_shadow_observe_elements;
+pub(crate) use self::snapshot::{closed_shadow_observe_elements, closed_slot_secrets};
 
 #[cfg(test)]
 use self::nodes::quad_rect;

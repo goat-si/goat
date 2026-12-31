@@ -10,13 +10,26 @@ export const matchesFilledSecret = (text: string, filledSecrets: ReadonlyArray<s
   return false;
 };
 
-/** Marks every node in an inline text run whose UTF-16 span overlaps a secret across split text nodes. */
+/** The initial collection and later decisions must keep the same inline run boundaries. */
 export const markSplitSecretNodes = (
+  texts: ReadonlyArray<CollectedText>,
+  filledSecrets: ReadonlyArray<string> | undefined,
+  masked: Set<number>,
+): void => {
+  for (let start = 0; start < texts.length;) {
+    let end = start + 1;
+    while (end < texts.length && texts[end]?.groupId === texts[start]?.groupId) end++;
+    if (end - start > 1) markRun(texts.slice(start, end), filledSecrets, masked);
+    start = end;
+  }
+};
+
+/** Marks every node in an inline text run whose UTF-16 span overlaps a secret across split text nodes. */
+const markRun = (
   run: ReadonlyArray<CollectedText>,
   filledSecrets: ReadonlyArray<string> | undefined,
   masked: Set<number>,
 ): void => {
-  if (run.length < 2) return;
   const starts: number[] = [];
   const ends: number[] = [];
   let offset = 0;
@@ -95,30 +108,7 @@ export const decideFrame = (
       maskedTexts.add(text.index);
     }
   }
-  let run: CollectedText[] = [];
-  let runGroupId: number | undefined;
-  let hasRunGroup = false;
-  const flushRun = () => {
-    if (run.length >= 2) markSplitSecretNodes(run, options?.filledSecrets, maskedTexts);
-    run = [];
-    hasRunGroup = false;
-    runGroupId = undefined;
-  };
-  for (const text of collected.texts) {
-    if (!hasRunGroup) {
-      run.push(text);
-      runGroupId = text.groupId;
-      hasRunGroup = true;
-    } else if (text.groupId === runGroupId) {
-      run.push(text);
-    } else {
-      flushRun();
-      run.push(text);
-      runGroupId = text.groupId;
-      hasRunGroup = true;
-    }
-  }
-  flushRun();
+  markSplitSecretNodes(collected.texts, options?.filledSecrets, maskedTexts);
 
   const isPlain = (field: CollectedField): boolean =>
     field.maskedByCss !== true &&

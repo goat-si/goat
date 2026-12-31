@@ -400,6 +400,9 @@ final class Build22LiveFeedMediaGenToolsTests: XCTestCase {
             XCTAssertEqual(LiveSurfaceDestinations.requests(for: navigator).take(for: route, in: navigator), .browser(tabId: nil, surface: surface))
             navigator.dismissPresentation()
         }
+        let step = RemoteBrowserHandoff(tabID: "tab-1") { RemoteBrowserStep(isOpen: true) } complete: { _ in true }
+        XCTAssertTrue(LiveSurfaceActions(thread: thread, navigator: navigator).openStep(step))
+        XCTAssertEqual(LiveSurfaceDestinations.requests(for: navigator).take(for: route, in: navigator), .step(step))
         let finished = try screenStep(target: "app", status: "completed")
         XCTAssertNil(LiveSurfaceActions.liveStepAction(for: finished, thread: thread, navigator: navigator))
     }

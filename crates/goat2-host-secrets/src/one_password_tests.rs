@@ -494,10 +494,8 @@ async fn a_process_start_read_slower_than_3_5_s_fails_and_a_fill_waits() {
         .unwrap_err();
     assert_eq!(started.elapsed(), PROCESS_START_BUDGET);
     assert_eq!(failure.code, ReadFailureCode::TimedOut);
-    assert_eq!(
-        failure.message,
-        "The 1Password CLI (op) did not answer within 3.5 s."
-    );
+    let got = failure.message;
+    assert_eq!(got, "The 1Password CLI (op) did not answer within 3.5 s.");
     // Through the shared entry point too, the gate wait included.
     let failure =
         crate::read_options::read_reference_with(&reader, &reference(REF), &start_options())
@@ -566,11 +564,8 @@ async fn option_reads_refuse_bad_accounts_vaults_and_references_before_a_process
         assert_eq!(code, ReadFailureCode::InvalidReference, "{case}");
     }
     assert_eq!(run.calls(), 0);
-    assert_eq!(
-        with_default_vault("op://v/i/f", Some("Other")).unwrap(),
-        "op://v/i/f",
-        "three segments keep their own vault"
-    );
+    let got = with_default_vault("op://v/i/f", Some("Other")).unwrap();
+    assert_eq!(got, "op://v/i/f", "three segments keep their own vault");
 }
 
 fn write_accounts(dir: &tempfile::TempDir, accounts: serde_json::Value) {
@@ -625,10 +620,8 @@ async fn an_account_added_later_is_used_without_a_restart() {
     );
     reader.read(&reference("op://item/field")).await.unwrap();
     let call = run.last_call();
-    assert_eq!(
-        (call[2].as_str(), call[4].as_str()),
-        ("--account=a.example", "op://Dev/item/field")
-    );
+    let got = (call[2].as_str(), call[4].as_str());
+    assert_eq!(got, ("--account=a.example", "op://Dev/item/field"));
     // A reference with its own vault keeps it, and so does one with a vault from the project.
     reader.read(&reference(REF)).await.unwrap();
     assert_eq!(run.last_call()[4], REF);

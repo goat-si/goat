@@ -120,6 +120,9 @@ data class InboxQueueItem(
     val handoffLocation: String? = null,
     val handoffHuman: InboxHandoffHuman? = null,
     val handoffKind: InboxHandoffKind = InboxHandoffKind.STEP,
+    /** Why only a person can do the step, in the word of the host, and the agent's browser tab that waits. */
+    val handoffNeed: String? = null,
+    val handoffTabId: String? = null,
     val handoffCanTarget: Boolean = false,
     val handoffApps: List<String> = emptyList(),
     val secretKind: InboxSecretKind = InboxSecretKind.SECRET,

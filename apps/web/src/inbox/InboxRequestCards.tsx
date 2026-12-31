@@ -22,6 +22,8 @@ import { ChevronLeftIcon, ChevronRightIcon, ShieldIcon } from "../components/sol
 import { derivePendingUserInputProgress } from "../pendingUserInput";
 import { markdownProseDirection, textDirection } from "@goat2/client/text-direction";
 import type { HostClient } from "../host/client.ts";
+import { destinationOfThread } from "../composer/composerSecretScope.ts";
+import { useTextSecretCheck } from "../composer/useTextSecretCheck.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { ApprovalIncompleteNote } from "../requests/ApprovalIncompleteNote.tsx";
 import { unlessChanged, useKeptText } from "../ui-state/keptText.ts";
@@ -351,6 +353,14 @@ export function HandoffCardBody({
 
 const NO_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
 
+type DraftAnswers = Record<string, PendingUserInputDraftAnswer>;
+
+function withCustomAnswer(questions: Parameters<typeof seedUserInputDraftAnswers>[0], answers: DraftAnswers, question: Parameters<typeof setPendingUserInputCustomAnswer>[2] | null | undefined, text: string): DraftAnswers {
+  if (!question) return answers;
+  const seeded = seedUserInputDraftAnswers(questions, answers) as DraftAnswers;
+  return { ...seeded, [question.id]: setPendingUserInputCustomAnswer(seeded[question.id], text, question) };
+}
+
 export function QuestionCardBody({
   item,
   requestId: reqId,
@@ -469,6 +479,44 @@ export function QuestionCardBody({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [activeQuestion, canRespond, disabled, isHandoff, isSecret, isSignin, liveInput.questions, reqId, submitting]);
 
+  const built = buildPendingUserInputAnswers(liveInput.questions, answers);
+  const canAdvanceOrSubmit =
+    !disabled &&
+    !submitting &&
+    canRespond &&
+    !isUnloaded &&
+    (progress.isLastQuestion ? built !== null : progress.canAdvance);
+
+  const handlePrimary = () => {
+    if (!canAdvanceOrSubmit) return;
+    if (!progress.isLastQuestion) {
+      setQuestionIndex((idx) => Math.min(idx + 1, liveInput.questions.length - 1));
+      return;
+    }
+    if (!built) return;
+    if (isResend) {
+      const resend = resendOutcome(built[RESEND_QUESTION_ID]);
+      if (resend) void onSubmitBody(resend);
+      return;
+    }
+    if (liveDock?.summaryQuestions.has(reqId)) {
+      const body = resolveBody(reqId, built, liveDock);
+      if (body?.outcome === "answered" && "answers" in body) void onSubmitBody(body);
+      return;
+    }
+    const cleanAnswers: Record<string, string | string[]> = {};
+    for (const [k, v] of Object.entries(built)) {
+      if (typeof v === "string" || (Array.isArray(v) && v.every((x) => typeof x === "string"))) {
+        cleanAnswers[k] = v as string | string[];
+      }
+    }
+    void onSubmitBody({ outcome: "answered", answers: cleanAnswers });
+  };
+
+  const customAnswerText = progress.customAnswer;
+  const setCustomAnswer = (text: string) => setDraftAnswers((prev) => withCustomAnswer(liveInput.questions, prev, activeQuestion, text));
+  const { bar, box, write, send } = useTextSecretCheck({ text: customAnswerText, setText: setCustomAnswer, canSend: () => canAdvanceOrSubmit, send: handlePrimary, destination: destinationOfThread(threadId, machine) });
+
   if (isSecret) {
     const secretEntry = liveDock?.secretRequests.get(reqId) ?? null;
     if (secretEntry && hostClient) {
@@ -553,41 +601,6 @@ export function QuestionCardBody({
 
   if (!activeQuestion) return null;
 
-  const built = buildPendingUserInputAnswers(liveInput.questions, answers);
-  const canAdvanceOrSubmit =
-    !disabled &&
-    !submitting &&
-    canRespond &&
-    !isUnloaded &&
-    (progress.isLastQuestion ? built !== null : progress.canAdvance);
-
-  const handlePrimary = () => {
-    if (!canAdvanceOrSubmit) return;
-    if (!progress.isLastQuestion) {
-      setQuestionIndex((idx) => Math.min(idx + 1, liveInput.questions.length - 1));
-      return;
-    }
-    if (!built) return;
-    if (isResend) {
-      const resend = resendOutcome(built[RESEND_QUESTION_ID]);
-      if (resend) void onSubmitBody(resend);
-      return;
-    }
-    if (liveDock?.summaryQuestions.has(reqId)) {
-      const body = resolveBody(reqId, built, liveDock);
-      if (body?.outcome === "answered" && "answers" in body) void onSubmitBody(body);
-      return;
-    }
-    const cleanAnswers: Record<string, string | string[]> = {};
-    for (const [k, v] of Object.entries(built)) {
-      if (typeof v === "string" || (Array.isArray(v) && v.every((x) => typeof x === "string"))) {
-        cleanAnswers[k] = v as string | string[];
-      }
-    }
-    void onSubmitBody({ outcome: "answered", answers: cleanAnswers });
-  };
-
-  const customAnswerText = progress.customAnswer;
   const customActive = customAnswerText.trim().length > 0;
 
   return (
@@ -699,7 +712,10 @@ export function QuestionCardBody({
       ) : null}
 
       {activeQuestion.allowCustomAnswer !== false ? (
+        <>
+        {bar}
         <textarea
+          ref={box}
           data-inbox-free-text=""
           value={customAnswerText}
           disabled={disabled || submitting || !canRespond}
@@ -708,32 +724,17 @@ export function QuestionCardBody({
               ? t("inbox.decision.freeTextPlaceholder")
               : t("inbox.question.freeTextPlaceholder")
           }
-          onChange={(event) => {
-            const text = event.target.value;
-            setDraftAnswers((prev) => {
-              const seeded = seedUserInputDraftAnswers(liveInput.questions, prev) as Record<
-                string,
-                PendingUserInputDraftAnswer
-              >;
-              return {
-                ...seeded,
-                [activeQuestion.id]: setPendingUserInputCustomAnswer(
-                  seeded[activeQuestion.id],
-                  text,
-                  activeQuestion,
-                ),
-              };
-            });
-          }}
+          onChange={(event) => write(event.target.value)}
           onKeyDown={(event) => {
             if (!event.metaKey && !event.ctrlKey && isImeComposingEvent(event)) return;
             if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canAdvanceOrSubmit) {
               event.preventDefault();
-              handlePrimary();
+              send();
             }
           }}
           className="goat2-inbox-textarea"
         />
+        </>
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
@@ -780,7 +781,7 @@ export function QuestionCardBody({
             variant="default"
             data-inbox-submit=""
             disabled={!canAdvanceOrSubmit}
-            onClick={handlePrimary}
+            onClick={() => send()}
           >
             {submitting
               ? t("ux.decision.submitting")

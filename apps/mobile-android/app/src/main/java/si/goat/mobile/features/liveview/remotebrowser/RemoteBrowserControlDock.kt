@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -83,6 +85,8 @@ internal fun RemoteBrowserControlDock(
     onOpenTabsSheet: () -> Unit,
     onRequestCloseTab: () -> Unit,
     modifier: Modifier = Modifier,
+    /** On a short screen the controls scroll, and Stop stays above them. */
+    pinsStop: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val problem = state.errorMessage?.takeUnless { state.showsOpenPageForm || state.askingForNewTab }
@@ -100,9 +104,13 @@ internal fun RemoteBrowserControlDock(
             .background(colors.card)
             .testTag(REMOTE_BROWSER_DOCK_TAG),
     ) {
+        if (pinsStop && state.showStop) StopButton(state, viewModel::emergencyStop, Modifier.padding(start = 12.dp, top = 10.dp, end = 12.dp))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f, fill = false)
+                .testTag(REMOTE_BROWSER_CONTROLS_TAG)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -117,10 +125,11 @@ internal fun RemoteBrowserControlDock(
             notices.forEach { Text(it.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.foregroundMuted) }
             if (showsControls) {
                 if (state.hasControlLease) {
-                    DirectControlActionRow(state, viewModel)
+                    DirectControlActionRow(state, viewModel, showsStop = state.showStop && !pinsStop)
                 } else {
                     ViewModeActionDock(
                         state = state,
+                        showsStop = state.showStop && !pinsStop,
                         onTakeControl = viewModel::takeControl,
                         onEmergencyStop = viewModel::emergencyStop,
                         onOpenTabsSheet = onOpenTabsSheet,
@@ -172,6 +181,7 @@ private fun ActiveControlBar(canRelease: Boolean, onRelease: () -> Unit) {
 @Composable
 private fun ViewModeActionDock(
     state: RemoteBrowserUiState,
+    showsStop: Boolean,
     onTakeControl: () -> Unit,
     onEmergencyStop: () -> Unit,
     onOpenTabsSheet: () -> Unit,
@@ -275,20 +285,7 @@ private fun ViewModeActionDock(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (state.showStop) {
-            val stopLabelRes = when {
-                state.stopInFlight -> R.string.w11f_remote_stopping
-                state.control.surface == RemoteBrowserSurface.DESKTOP -> R.string.w11f_remote_stop_screen_control
-                else -> R.string.w11f_remote_stop_browser_control
-            }
-            DockControlButton(
-                label = stringResource(stopLabelRes),
-                icon = Icons.Rounded.Stop,
-                isDestructive = true,
-                enabled = !state.stopInFlight,
-                onClick = onEmergencyStop,
-            )
-        }
+        if (showsStop) StopButton(state, onEmergencyStop)
         if (showsTakeControl) {
             DockControlButton(
                 label = stringResource(R.string.secondary_ux_take_control),
@@ -320,7 +317,17 @@ private fun ViewModeActionDock(
 }
 
 @Composable
-private fun DirectControlActionRow(state: RemoteBrowserUiState, viewModel: RemoteBrowserViewModel) {
+private fun StopButton(state: RemoteBrowserUiState, onStop: () -> Unit, modifier: Modifier = Modifier) {
+    val label = when {
+        state.stopInFlight -> R.string.w11f_remote_stopping
+        state.control.surface == RemoteBrowserSurface.DESKTOP -> R.string.w11f_remote_stop_screen_control
+        else -> R.string.w11f_remote_stop_browser_control
+    }
+    DockControlButton(stringResource(label), enabled = !state.stopInFlight, onClick = onStop, modifier = modifier, icon = Icons.Rounded.Stop, isDestructive = true)
+}
+
+@Composable
+private fun DirectControlActionRow(state: RemoteBrowserUiState, viewModel: RemoteBrowserViewModel, showsStop: Boolean) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -335,20 +342,7 @@ private fun DirectControlActionRow(state: RemoteBrowserUiState, viewModel: Remot
         } else {
             Spacer(Modifier.size(1.dp))
         }
-        if (state.showStop) {
-            val stopLabelRes = when {
-                state.stopInFlight -> R.string.w11f_remote_stopping
-                state.control.surface == RemoteBrowserSurface.DESKTOP -> R.string.w11f_remote_stop_screen_control
-                else -> R.string.w11f_remote_stop_browser_control
-            }
-            DockControlButton(
-                label = stringResource(stopLabelRes),
-                icon = Icons.Rounded.Stop,
-                isDestructive = true,
-                enabled = !state.stopInFlight,
-                onClick = viewModel::emergencyStop,
-            )
-        }
+        if (showsStop) StopButton(state, viewModel::emergencyStop)
     }
 }
 

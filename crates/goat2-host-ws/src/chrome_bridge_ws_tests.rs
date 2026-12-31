@@ -163,12 +163,10 @@ async fn the_port_is_open_only_while_on_and_only_for_extensions() {
             "{origins:?} {protocol} {path}"
         );
     }
-    assert_eq!(
-        first.act("pair").await["pairing"]["code"]
-            .as_str()
-            .map(str::len),
-        Some(6)
-    );
+    let paired = first.act("pair").await;
+    let code = paired["pairing"]["code"].as_str().map(str::len);
+    assert_eq!((code, &paired["codeWaits"]), (Some(6), &json!(true)));
+    assert_eq!(first.act("enable").await["codeWaits"], true);
 
     // A restart listens again without a person, and turning off frees the port.
     let port = first.port;

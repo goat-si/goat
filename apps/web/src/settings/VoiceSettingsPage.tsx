@@ -37,6 +37,7 @@ import {
 } from "../voice/liveVoiceCapabilities.ts";
 import { pickLiveV2Transport } from "../voice/liveVoiceV2.ts";
 import { canCopyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
+import { DictationShortcutRows } from "./DictationShortcutRows.tsx";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { LiveVoiceByokCard, isLiveVoiceByokCardVisible } from "./LiveVoiceByokCard.tsx";
@@ -253,13 +254,6 @@ const MODELS_TRAY_EMPTY_STYLE: CSSProperties = {
   gap: 4,
   padding: "10px 12px",
 };
-
-function defaultPushToTalkShortcut(): string {
-  if (typeof navigator !== "undefined" && /mac/i.test(navigator.platform ?? "")) {
-    return "⌥ Space";
-  }
-  return "Alt + Space";
-}
 
 function ToggleSwitch({
   checked,
@@ -683,22 +677,6 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
               label={webT("settings.voice.pushToTalkLabel")}
               description={webT("settings.voice.pushToTalkDescription")}
             >
-              {prefs.pushToTalkEnabled && (
-                <span
-                  aria-label={webT("settings.voice.pushToTalkShortcutLabel")}
-                  data-voice-ptt-shortcut=""
-                  style={{
-                    border: "1px solid var(--goat2-border-strong, #DADADA)",
-                    borderRadius: "var(--radius-mark)",
-                    padding: "2px 7px",
-                    backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                    ...text(12, MUTED, 500),
-                    ...MONO_TEXT,
-                  }}
-                >
-                  {defaultPushToTalkShortcut()}
-                </span>
-              )}
               <ToggleSwitch
                 checked={prefs.pushToTalkEnabled}
                 label={webT("settings.voice.pushToTalkLabel")}
@@ -706,6 +684,9 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                 onToggle={() => updatePrefs({ pushToTalkEnabled: !prefs.pushToTalkEnabled })}
               />
             </SettingRow>
+            {prefs.pushToTalkEnabled ? (
+              <DictationShortcutRows shortcut={prefs.shortcut} mode={prefs.shortcutMode} onChange={updatePrefs} />
+            ) : null}
 
             <SettingRow
               label={webT("settings.voice.transcribeAfterStopLabel")}

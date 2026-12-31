@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
-// Fail-first (red->green) behavioral tests for G2-LVW-4:
-// 1. rAF wheel coalescing (same coord/sign/modifier -> 1 RPC/frame; flush on sign/coord/modifier change, click, key, unmount)
-// 2. rAF non-drag pointer-move coalescing (latest move per frame; flush before click/key)
-// 3. Drag-stuck recovery (pointercancel, window blur, ev.buttons === 0 while dragging -> safe mouse-up cleanup)
-// 4. DPR-aware HD frameCap negotiation (1x backward-compat 960px/125ms; 2x Retina 1920px/167ms)
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -33,7 +28,6 @@ const { V1BrowserTab } = await import("./V1BrowserTab.tsx");
 const { useRemoteBrowserTabLabels, useRemoteBrowserTabUrls } = await import("./remoteBrowserTabs.ts");
 
 const HOST_REF = scopeThreadRef(GOAT2_ENVIRONMENT_ID, "t-perf" as never);
-const JPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
 
 type PreviewSub = {
   readonly input: Record<string, unknown>;
@@ -63,6 +57,15 @@ function createFakeClient() {
     for (const cb of [...controlListeners]) cb(control);
   };
 
+  const controlReply = (controller: "you" | "agent", generation: number, viewport?: [number, number]) => {
+    const control: LiveViewControlState = {
+      threadId: "t-perf", surface: "browser", tabId: "tab-1", controller, canOperate: true, generation,
+      ...(viewport ? { viewportWidth: viewport[0], viewportHeight: viewport[1] } : {}),
+    };
+    emitControl(control);
+    return { ok: true, value: { liveViewControl: control } };
+  };
+
   const base: Record<string, unknown> = {
     getSnapshot: () => snapshot,
     subscribe: () => () => undefined,
@@ -82,32 +85,8 @@ function createFakeClient() {
       controlListeners.add(cb);
       return () => controlListeners.delete(cb);
     },
-    liveViewTakeControl: vi.fn(async () => {
-      const control: LiveViewControlState = {
-        threadId: "t-perf",
-        surface: "browser",
-        tabId: "tab-1",
-        controller: "you",
-        canOperate: true,
-        generation: 1,
-        viewportWidth: 1440,
-        viewportHeight: 810,
-      };
-      emitControl(control);
-      return { ok: true, value: { liveViewControl: control } };
-    }),
-    liveViewReleaseControl: vi.fn(async () => {
-      const control: LiveViewControlState = {
-        threadId: "t-perf",
-        surface: "browser",
-        tabId: "tab-1",
-        controller: "agent",
-        canOperate: true,
-        generation: 2,
-      };
-      emitControl(control);
-      return { ok: true, value: { liveViewControl: control } };
-    }),
+    liveViewTakeControl: async () => controlReply("you", 1, [1440, 810]),
+    liveViewReleaseControl: async () => controlReply("agent", 2),
     liveViewInput: vi.fn(async (req: { readonly event: LiveViewInputEvent }) => {
       inputCalls.push(req.event);
       return { ok: true, value: { liveViewInput: {} } };
@@ -119,53 +98,46 @@ function createFakeClient() {
       typeof prop !== "string" || prop === "then" ? undefined : prop in target ? target[prop] : () => () => undefined,
   });
 
-  return { client, previewSubs, inputCalls, emitControl };
+  return { client, previewSubs, inputCalls, emitControl, controlReply };
 }
 
-let rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
-let nextRafId = 1;
-let origRaf: typeof globalThis.requestAnimationFrame;
-let origCancelRaf: typeof globalThis.cancelAnimationFrame;
+const rafQueue = new Map<number, FrameRequestCallback>();
 let origDpr: PropertyDescriptor | undefined;
+const imagePrototype = HTMLImageElement.prototype;
+const originalDecode = imagePrototype.decode;
+const originalBox = imagePrototype.getBoundingClientRect;
 
-function flushRaf(timestamp = 16) {
-  const pending = rafQueue.splice(0);
-  for (const item of pending) {
-    item.cb(timestamp);
-  }
+function flushRaf() {
+  const pending = [...rafQueue.values()];
+  rafQueue.clear();
+  for (const callback of pending) callback(16);
 }
 
 function setDpr(dpr: number) {
-  Object.defineProperty(window, "devicePixelRatio", {
-    configurable: true,
-    value: dpr,
-  });
+  Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: dpr });
 }
 
 let cleanup: (() => Promise<void>) | undefined;
 
 beforeEach(() => {
-  rafQueue = [];
-  nextRafId = 1;
-  origRaf = globalThis.requestAnimationFrame;
-  origCancelRaf = globalThis.cancelAnimationFrame;
+  HTMLImageElement.prototype.decode = async () => {};
+  let nextId = 0;
   origDpr = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
   setDpr(1);
-  globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
-    const id = nextRafId++;
-    rafQueue.push({ id, cb });
-    return id;
-  };
-  globalThis.cancelAnimationFrame = (id: number) => {
-    rafQueue = rafQueue.filter((item) => item.id !== id);
-  };
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    rafQueue.set(++nextId, cb);
+    return nextId;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => rafQueue.delete(id));
 });
 
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
-  globalThis.requestAnimationFrame = origRaf;
-  globalThis.cancelAnimationFrame = origCancelRaf;
+  imagePrototype.decode = originalDecode;
+  imagePrototype.getBoundingClientRect = originalBox;
+  rafQueue.clear();
+  vi.unstubAllGlobals();
   if (origDpr) {
     Object.defineProperty(window, "devicePixelRatio", origDpr);
   } else {
@@ -182,10 +154,13 @@ async function mountInteractive(dpr = 1) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  let commits = 0;
   await act(async () => {
     root.render(
       <HostProvider value={{ client: fake.client, now: () => new Date(), desktop: false, build: null } as never}>
-        <V1BrowserTab threadRef={HOST_REF} tabId="tab-1" visible surfaces={[]} />
+        <Profiler id="live" onRender={() => commits++}>
+          <V1BrowserTab threadRef={HOST_REF} tabId="tab-1" visible surfaces={[]} />
+        </Profiler>
       </HostProvider>,
     );
   });
@@ -195,31 +170,66 @@ async function mountInteractive(dpr = 1) {
   };
   cleanup = unmount;
 
-  await act(async () => {
-    fake.previewSubs[0]?.cb({
-      type: "frame",
-      seq: 1,
-      width: 960,
-      height: 540,
-      viewportWidth: 1440,
-      viewportHeight: 810,
-      mime: "image/jpeg",
-      data: JPEG,
-    } as never);
+  const send = (seq: number, width = 960) => fake.previewSubs[0]!.cb({
+    type: "frame", seq, width, height: 540, mime: "image/jpeg", data: btoa(String(seq)),
   });
+  await act(async () => send(1));
+  await act(async () => flushRaf());
+  const take = () => container.querySelector<HTMLButtonElement>("[data-remote-browser-take-control]")?.click();
+  await act(async () => take());
 
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>("[data-remote-browser-take-control]")?.click();
-  });
-
-  const img = container.querySelector<HTMLImageElement>("img[data-remote-browser-frame]")!;
-  img.getBoundingClientRect = () =>
-    ({ left: 0, top: 0, width: 800, height: 800, right: 800, bottom: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+  const image = () => container.querySelector<HTMLImageElement>("img[data-remote-browser-frame]");
+  HTMLImageElement.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 800, 800);
   const stage = container.querySelector<HTMLDivElement>("[data-remote-browser-stage]")!;
-  return { fake, container, stage, unmount };
+  return { fake, container, stage, unmount, image, send, take, commits: () => commits };
 }
 
 describe("G2-LVW-4 RemoteBrowserLiveView rAF coalescing, drag recovery, and DPR frameCap", () => {
+  it("presents decoded frames in order, dropping only superseded waiting frames and stale completions", async () => {
+    const pending: Array<PromiseWithResolvers<void>> = [];
+    HTMLImageElement.prototype.decode = () => {
+      const deferred = Promise.withResolvers<void>();
+      pending.push(deferred);
+      return deferred.promise;
+    };
+    const { fake, container, image, send, take, commits } = await mountInteractive();
+    expect(container.querySelector("[data-remote-browser-stage]")).toBeNull();
+    container.querySelector<HTMLButtonElement>("[data-remote-browser-back]")!.click();
+    expect(fake.inputCalls).toEqual([]);
+    expect(pending).toHaveLength(1);
+    await act(async () => pending.shift()!.resolve());
+    await act(async () => take());
+    const count = commits();
+    const source = (seq: number) => "data:image/jpeg;base64," + btoa(String(seq));
+    await act(async () => {
+      send(2);
+      send(3);
+      send(4, 540);
+    });
+    expect(image()?.src).toBe(source(1));
+    expect(pending).toHaveLength(1);
+    await act(async () => pending.shift()!.resolve());
+    expect(image()?.src).toBe(source(2));
+    expect(commits()).toBe(count);
+    const stage = container.querySelector("[data-remote-browser-stage]")!;
+    await act(async () => { fake.controlReply("you", 2, [800, 800]); });
+    const click = () => stage.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 400, clientY: 400 }));
+    await act(async () => { click(); });
+    expect(fake.inputCalls[0]).toMatchObject({ x: 720, y: 405 });
+    await act(async () => pending.shift()!.resolve());
+    expect(image()?.src).toBe(source(4));
+    expect(image()?.width).toBe(540);
+    await act(async () => { click(); });
+    expect(fake.inputCalls[1]).toMatchObject({ x: 400, y: 400 });
+    await act(async () => send(5));
+    await act(async () => pending.shift()!.reject(new Error("decode")));
+    expect(image()?.src).toBe(source(4));
+    await act(async () => send(6));
+    await act(async () => fake.previewSubs[0]!.cb({ type: "unavailable", reason: "private" }));
+    await act(async () => pending.shift()!.resolve());
+    expect(image()).toBeNull();
+  });
+
   it("coalesces same-coord/same-sign/same-modifier wheel deltas into one RPC per rAF and flushes before click/key/unmount", async () => {
     const { fake, stage, unmount } = await mountInteractive(1);
 
@@ -294,77 +304,65 @@ describe("G2-LVW-4 RemoteBrowserLiveView rAF coalescing, drag recovery, and DPR 
     ]);
   });
 
-  it("recovers stuck drags via safe mouse-up cleanup on pointercancel, window blur, and ev.buttons === 0", async () => {
-    const { fake, stage } = await mountInteractive(1);
+  it("releases a drag once on cancellation, blur, lost buttons or capture failure", async () => {
+    const { fake, container, send } = await mountInteractive();
+    const mouse = { type: "mouse", x: 720, y: 405, button: "left", clickCount: 1, modifiers: 0 };
+    const center = { bubbles: true, clientX: 400, clientY: 400, button: 0 };
+    const failCapture = () => fake.previewSubs[0]!.cb({ type: "unavailable", reason: "captureFailed" });
+    const drag = async (end: (stage: HTMLElement) => void, x = mouse.x) => {
+      const stage = container.querySelector<HTMLElement>("[data-remote-browser-stage]")!;
+      fake.inputCalls.length = 0;
+      await act(async () => {
+        stage.dispatchEvent(new MouseEvent("pointerdown", { ...center, buttons: 1, detail: 1 }));
+        end(stage);
+      });
+      expect(fake.inputCalls).toEqual([
+        { ...mouse, action: "down", buttons: 1 },
+        { ...mouse, action: "up", buttons: 0, x },
+      ]);
+    };
 
-    // 1. pointercancel while dragging sends safe mouse up.
-    await act(async () => {
-      stage.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 400, clientY: 400, button: 0, buttons: 1, detail: 1 }));
-      stage.dispatchEvent(new MouseEvent("pointercancel", { bubbles: true, clientX: 400, clientY: 400, button: 0, buttons: 0 }));
-    });
-    expect(fake.inputCalls).toEqual([
-      { type: "mouse", action: "down", x: 720, y: 405, button: "left", buttons: 1, clickCount: 1, modifiers: 0 },
-      { type: "mouse", action: "up", x: 720, y: 405, button: "left", buttons: 0, clickCount: 1, modifiers: 0 },
-    ]);
-
-    // 2. window blur while dragging sends safe mouse up (and duplicate blur is a no-op).
-    fake.inputCalls.length = 0;
-    await act(async () => {
-      stage.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 400, clientY: 400, button: 0, buttons: 1, detail: 1 }));
+    expect(fake.inputCalls).toEqual([]);
+    await drag((stage) => stage.dispatchEvent(new MouseEvent("pointercancel", { ...center, buttons: 0 })));
+    await drag(() => {
       window.dispatchEvent(new Event("blur"));
       window.dispatchEvent(new Event("blur"));
     });
-    expect(fake.inputCalls).toEqual([
-      { type: "mouse", action: "down", x: 720, y: 405, button: "left", buttons: 1, clickCount: 1, modifiers: 0 },
-      { type: "mouse", action: "up", x: 720, y: 405, button: "left", buttons: 0, clickCount: 1, modifiers: 0 },
-    ]);
-
-    // 3. pointermove observing ev.buttons === 0 while dragging recovers with safe mouse up and continues non-drag move.
-    fake.inputCalls.length = 0;
-    await act(async () => {
-      stage.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 400, clientY: 400, button: 0, buttons: 1, detail: 1 }));
-      stage.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 600, clientY: 400, buttons: 0 }));
-    });
-    expect(fake.inputCalls).toEqual([
-      { type: "mouse", action: "down", x: 720, y: 405, button: "left", buttons: 1, clickCount: 1, modifiers: 0 },
-      { type: "mouse", action: "up", x: 1080, y: 405, button: "left", buttons: 0, clickCount: 1, modifiers: 0 },
-    ]);
+    await drag((stage) => {
+      stage.dispatchEvent(new MouseEvent("pointermove", { ...center, clientX: 600, buttons: 0 }));
+    }, 1080);
     await act(async () => flushRaf());
     expect(fake.inputCalls[2]).toEqual({
-      type: "mouse",
-      action: "move",
-      x: 1080,
-      y: 405,
-      button: "none",
-      buttons: 0,
-      clickCount: 0,
-      modifiers: 0,
+      ...mouse, action: "move", x: 1080, button: "none", buttons: 0, clickCount: 0,
+    });
+
+    await drag((stage) => {
+      stage.dispatchEvent(new WheelEvent("wheel", { ...center, cancelable: true, deltaY: 30 }));
+      failCapture();
+    });
+    await act(async () => flushRaf());
+    expect(fake.inputCalls).toHaveLength(2);
+    expect(fake.client.liveViewInput).toHaveBeenLastCalledWith({
+      threadId: "t-perf", surface: "browser", tabId: "tab-1", event: { ...mouse, action: "up", buttons: 0 },
+    });
+    await act(async () => send(2));
+    await drag((stage) => {
+      failCapture();
+      stage.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", code: "Enter", keyCode: 13 }));
+      stage.dispatchEvent(new MouseEvent("pointerup", { ...center, clientX: 600, buttons: 0 }));
     });
   });
 
   it("negotiates DPR-aware HD frameCap on Retina displays while keeping 1x backward-compatible defaults", async () => {
-    const retina = await mountInteractive(2);
-    expect(retina.fake.previewSubs[0]?.input).toMatchObject({
-      threadId: "t-perf",
-      surface: "browser",
-      tabId: "tab-1",
-      maxWidth: 1920,
-      frameIntervalMs: 167,
-      // Without it the host keeps the 960 px limit of viewers that never asked for HD.
-      frameCap: { dpr: 2, maxWidth: 1920, maxBytes: 256 * 1024 },
-    });
-    await retina.unmount();
-    cleanup = undefined;
-
-    const standard = await mountInteractive(1);
-    expect(standard.fake.previewSubs[0]?.input).toMatchObject({
-      threadId: "t-perf",
-      surface: "browser",
-      tabId: "tab-1",
-      maxWidth: 960,
-      frameIntervalMs: 125,
-      frameCap: { dpr: 1, maxWidth: 960, maxBytes: 256 * 1024 },
-    });
+    for (const [dpr, maxWidth, frameIntervalMs] of [[2, 1920, 167], [1, 960, 125]] as const) {
+      const { fake, unmount } = await mountInteractive(dpr);
+      expect(fake.previewSubs[0]?.input).toMatchObject({
+        threadId: "t-perf", surface: "browser", tabId: "tab-1", maxWidth, frameIntervalMs,
+        frameCap: { dpr, maxWidth, maxBytes: 256 * 1024, maxFps: 45 },
+      });
+      await unmount();
+      cleanup = undefined;
+    }
   });
 
   it("drops queued rAF wheel/move input when inControl flips false before animation frame fires", async () => {
@@ -378,12 +376,8 @@ describe("G2-LVW-4 RemoteBrowserLiveView rAF coalescing, drag recovery, and DPR 
     // Control is revoked while stage stays mounted before rAF runs.
     await act(async () => {
       fake.emitControl({
-        threadId: "t-perf",
-        surface: "browser",
-        tabId: "tab-1",
-        controller: "anotherViewer",
-        canOperate: false,
-        generation: 99,
+        threadId: "t-perf", surface: "browser", tabId: "tab-1",
+        controller: "anotherViewer", canOperate: false, generation: 99,
       });
     });
 
@@ -409,19 +403,13 @@ describe("G2-LVW-4 RemoteBrowserLiveView rAF coalescing, drag recovery, and DPR 
       const { fake } = await mountInteractive(1);
       expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth: 960, frameIntervalMs: 125 });
 
-      // Transition 1: 1 -> 1.5 via matchMedia only (no resize).
-      await act(async () => {
-        setDpr(1.5);
-        for (const fn of [...(mediaListeners.get("(resolution: 1dppx)") ?? [])]) fn();
-      });
-      expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth: 1440, frameIntervalMs: 125 });
-
-      // Transition 2: 1.5 -> 2 via re-armed matchMedia (no resize).
-      await act(async () => {
-        setDpr(2);
-        for (const fn of [...(mediaListeners.get("(resolution: 1.5dppx)") ?? [])]) fn();
-      });
-      expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth: 1920, frameIntervalMs: 167 });
+      for (const [from, to, maxWidth, frameIntervalMs] of [[1, 1.5, 1440, 125], [1.5, 2, 1920, 167]] as const) {
+        await act(async () => {
+          setDpr(to);
+          for (const fn of [...(mediaListeners.get(`(resolution: ${from}dppx)`) ?? [])]) fn();
+        });
+        expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth, frameIntervalMs });
+      }
     } finally {
       window.matchMedia = origMatchMedia;
     }

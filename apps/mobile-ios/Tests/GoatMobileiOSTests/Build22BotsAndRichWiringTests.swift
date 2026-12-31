@@ -126,7 +126,7 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         XCTAssertTrue(try source("Features/Bots/Chat/GoatBotComposerViews.swift").contains("GoatBotComposerEditor("))
         let editor = try source("Features/Bots/Chat/GoatBotComposerEditor.swift")
         XCTAssertTrue(editor.contains("ComposerTextEditor("), "a SwiftUI TextField cannot take pasted images")
-        XCTAssertTrue(editor.contains("viewModel.stagePastedImages(payloads)"))
+        XCTAssertTrue(editor.contains("viewModel.beginImagePaste(count: count)"))
     }
 
     func testLiveHtmlFencePassesSendPrompt() throws {
@@ -385,7 +385,7 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
             (view as? ComposerKeyTextView) ?? view.subviews.lazy.compactMap(editor(in:)).first
         }
         let field = try XCTUnwrap(editor(in: window))
-        field.onPasteImages?([ComposerPastedImagePayload(data: Data([0x89]), mimeType: "image/png", fileExtension: "png")])
+        try XCTUnwrap(field.beginImagePaste?(1))([ComposerPastedImagePayload(data: Data([0x89]), mimeType: "image/png", fileExtension: "png")])
         XCTAssertEqual(viewModel.attachments.count, 1)
         XCTAssertEqual(viewModel.attachments.first?.mimeType, "image/png")
         viewModel.discardStagedAttachments()

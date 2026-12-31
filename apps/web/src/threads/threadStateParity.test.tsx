@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, Fragment, useLayoutEffect } from "react";
+import { act, createElement, Fragment, Suspense, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -536,20 +536,17 @@ describe("Fix 2: Machine-scoped child matching & remote delegated child handling
     const remoteChildKey = threadKey(remoteChild.id, peerStudio);
     const selectedKey = threadKey(remoteSelected.id, peerStudio);
 
-    // V1AgentsDetailsSection with remote parent receives selectedKey as threadId
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const opened: string[] = [];
     const { host } = mountWithHost(
       client,
-      createElement(V1AgentsDetailsSection, {
-        threadId: selectedKey,
-        card: remoteSelected,
-        cards: sidebarCards,
-        onOpenThread: (id) => opened.push(id),
-      }),
+      <Suspense fallback={null}>
+        <V1AgentsDetailsSection threadId={selectedKey} card={remoteSelected} cards={sidebarCards} onOpenThread={(id) => opened.push(id)} />
+      </Suspense>,
     );
     seedCards(transport, Object.values(sidebarCards));
+    await act(async () => { await vi.dynamicImportSettled(); });
 
     const parentBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Remote Studio Parent"));
     expect(parentBtn).toBeDefined();

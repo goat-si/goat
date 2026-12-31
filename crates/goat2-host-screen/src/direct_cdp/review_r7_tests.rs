@@ -90,13 +90,11 @@ async fn titles_never_show_a_field_value() {
     assert!(!status.unwrap().to_string().contains(SECRET));
     let (_, tabs) = ok_parts(send(&port, json!({"op": "list_tabs"})).await);
     assert!(!tabs.unwrap().to_string().contains(SECRET));
-    let (_, waited) = ok_parts(
-        send(
-            &port,
-            json!({"op": "verify_state", "tabRef": tab, "condition": {"urlIncludes": "/title"}}),
-        )
-        .await,
-    );
+    let (_, waited) = answered(
+        &port,
+        json!({"op": "verify_state", "tabRef": tab, "condition": {"urlIncludes": "/title"}}),
+    )
+    .await;
     assert!(!waited.unwrap().to_string().contains(SECRET));
     port.shutdown().await;
 }
@@ -131,13 +129,11 @@ async fn urls_never_show_a_field_value() {
     let (_, selected) =
         ok_parts(send(&port, json!({"op": "select_tab", "tabId": tab["tabId"]})).await);
     assert!(!selected.unwrap().to_string().contains(SECRET));
-    let (_, verified) = ok_parts(
-        send(
-            &port,
-            json!({"op": "verify_state", "tabRef": tab, "condition": {"urlIncludes": "/page"}}),
-        )
-        .await,
-    );
+    let (_, verified) = answered(
+        &port,
+        json!({"op": "verify_state", "tabRef": tab, "condition": {"urlIncludes": "/page"}}),
+    )
+    .await;
     let verified = verified.unwrap();
     assert_eq!(verified["met"], true);
     assert!(!verified.to_string().contains(SECRET), "{verified}");

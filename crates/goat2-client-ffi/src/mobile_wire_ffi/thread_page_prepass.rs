@@ -110,6 +110,17 @@ pub(super) fn run_prepass(
     let mut run_map: BTreeMap<String, ProjectedRunBoundary> = BTreeMap::new();
     let mut active_run: Option<String> = None;
     let mut prev_from_inherited = false;
+    let mut record_request = |request: &Map<String, Value>| {
+        if let (Some(req_id), Some(item_id)) =
+            (opt_str(request, "requestId"), opt_str(request, "itemId"))
+        {
+            let rid = opt_str(request, "runId").unwrap_or_default();
+            if rid.is_empty() {
+                host_request_id_by_runless_item.insert(item_id.clone(), req_id.clone());
+            }
+            host_request_id_by_scoped_item.insert((rid, item_id), req_id);
+        }
+    };
 
     for &(entry, from_inherited) in lines {
         if prev_from_inherited && !from_inherited {
@@ -234,17 +245,16 @@ pub(super) fn run_prepass(
                     active_run = None;
                 }
             }
-            "request.opened" | "request_opened" => {
-                if let (Some(req_id), Some(item_id)) =
-                    (opt_str(entry, "requestId"), opt_str(entry, "itemId"))
-                {
-                    let rid = opt_str(entry, "runId").unwrap_or_default();
-                    if rid.is_empty() {
-                        host_request_id_by_runless_item.insert(item_id.clone(), req_id.clone());
-                    }
-                    host_request_id_by_scoped_item.insert((rid, item_id), req_id);
-                }
-            }
+            "request.opened" | "request_opened" => record_request(entry),
+            // It keeps the requests that opened before this page.
+            "checkpoint" if !from_inherited => entry
+                .get("fold")
+                .and_then(|fold| fold.get("openRequests"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .for_each(&mut record_request),
             "item.completed" => {
                 if let Some(nested) = entry.get("item").and_then(Value::as_object) {
                     let body_type = nested

@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react";
 
 export interface WorkspaceRefusal {
-  /** "blocked": nobody can allow it for this account. "consent": the person can. */
+  /** Consent still requires an identifiable account and the affected connectors. */
   readonly kind: "blocked" | "consent";
   /** Connector ids, for example "google-drive". */
   readonly connectors: readonly string[];
@@ -35,6 +35,11 @@ const ENDINGS = [
 /** Reads the host's sentence back. Null for any other text. */
 export function workspaceRefusalOfText(raw: string | null | undefined): WorkspaceRefusal | null {
   const text = raw?.trim() ?? "";
+  // Older resend holds have neither connector ids nor a named receiver.
+  if (text === "This AI account cannot receive Google Workspace data. Choose another provider for this chat.")
+    return { kind: "blocked", connectors: [], receiver: "", instanceId: null };
+  if (text === "Allow Google Workspace data for this AI account in Settings > Connectors, then try again.")
+    return { kind: "consent", connectors: [], receiver: "", instanceId: null };
   if (!text.startsWith(CHAT)) return null;
   const ending = ENDINGS.find(({ end }) => text.endsWith(end));
   if (!ending) return null;

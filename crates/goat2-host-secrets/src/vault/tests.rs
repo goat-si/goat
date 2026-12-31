@@ -334,10 +334,8 @@ fn a_keyring_that_is_unavailable_or_unset_stores_nothing() {
     keyring.refuses.store(true, Ordering::SeqCst);
     let locked = open();
     assert_eq!(locked.list().unwrap().len(), 1, "metadata needs no key");
-    assert_eq!(
-        locked.read_secret_value_by_name("KEY"),
-        Err(VaultError::Unavailable)
-    );
+    let got = locked.read_secret_value_by_name("KEY");
+    assert_eq!(got, Err(VaultError::Unavailable));
     let rotated = locked.rotate(&created.id, SecretPlaintext::new(CANARY_ROTATED));
     assert_eq!(rotated.unwrap_err(), VaultError::Unavailable);
     no_file_holds(dir.path(), CANARY_ROTATED);

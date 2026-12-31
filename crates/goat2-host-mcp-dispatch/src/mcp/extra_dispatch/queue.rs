@@ -5,7 +5,7 @@
 use super::*;
 use crate::core::scope_ceiling;
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
-use goat2_host_ports::remote_symmetry::{RemoteQueueCall, without_host};
+use goat2_host_ports::remote_symmetry::{RemoteQueueCall, as_outside_edit, without_host};
 
 // ------------------------------------------------------------------ Queue
 
@@ -129,7 +129,13 @@ async fn queue_write(
     {
         return refusal.into();
     }
-    queue_effect(host, &card, call, &|k| mcp_command_key(caller, path, k)).await
+    let is_edit = matches!(call, RemoteQueueCall::Edit(_));
+    let key = |k: &str| mcp_command_key(caller, path, k);
+    let effect = queue_effect(host, &card, call, &key);
+    if is_edit && !crate::cua::desk::is_inside_run(host, &caller.thread_id, &caller.run_id).await {
+        return as_outside_edit(effect).await;
+    }
+    effect.await
 }
 
 pub(super) async fn handle_queue_hold(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {

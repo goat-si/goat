@@ -53,6 +53,15 @@ impl CuaProvenanceHost for Host {
         &self.inner.screen.clean_runs
     }
 
+    fn are_owner_words(&self, thread_id: &ThreadId, what: &str) -> bool {
+        self.inner.screen.are_owner_words(thread_id, what)
+    }
+
+    fn agent_answered(&self, thread_id: &ThreadId, run_id: &RunId) -> bool {
+        let runtime = self.runtime_of(thread_id);
+        runtime.is_some_and(|rt| rt.agent_answered_run.as_ref() == Some(run_id))
+    }
+
     fn vouched_remote_input(&self, thread_id: &ThreadId, key: &str) -> bool {
         let dispatch = self.inner.mesh.remote_dispatch();
         let state = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -86,6 +95,12 @@ pub async fn is_full_access_app_run(
 ) -> bool {
     let views = host.cua_desk().map(|desk| &desk.views);
     is_full_access_app_run_with_views(host, views, thread_id, run_id, app).await
+}
+
+/// Whether nobody from outside stands behind the run ([is_inside_run_with_views]).
+pub async fn is_inside_run(host: &Host, thread_id: &ThreadId, run_id: &RunId) -> bool {
+    let views = host.cua_desk().map(|desk| &desk.views);
+    is_inside_run_with_views(host, views, thread_id, run_id).await
 }
 
 #[async_trait]

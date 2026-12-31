@@ -313,6 +313,7 @@ impl Actor {
     /// Withdraw every admission to start that is still waiting (`input.changed startsRun: false`):
     /// the start does not happen now, the inputs wait in the queue.
     pub(super) fn withdraw_starts(&mut self) {
+        self.start_wait = None;
         self.withdraw_starts_except(&[]);
     }
 

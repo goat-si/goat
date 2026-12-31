@@ -11,12 +11,13 @@ import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { startVoiceCapture, voiceCaptureSupported, VoiceCaptureCancelled, type VoiceCapture } from "../voice/voiceCapture.ts";
 import { openSpeechStream, type SpeechStream } from "../voice/speechStream.ts";
 import { StreamingPcmEncoder } from "../voice/streamingPcmEncoder.ts";
-import { readVoicePreferences, useVoicePreferences, voiceLocale } from "../voice/voicePreferences.ts";
+import { readVoicePreferences, voiceLocale } from "../voice/voicePreferences.ts";
 import { readLiveVoicePreferences } from "../voice/liveVoicePreferences.ts";
 import { copyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
 import { registerDictationCanceller, useLiveVoiceActive } from "../voice/liveVoiceStore.ts";
 import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { ownsDictationKey, useDictationShortcut } from "./useDictationShortcut.ts";
 
 export interface ComposerVoiceConfig {
   readonly scopeKey: string;
@@ -39,18 +40,11 @@ interface DictationSession {
 
 /** GOAT 1 packages/client-runtime/src/voice-input/controller.ts:6 @ 916b5ccc1b2. */
 const MAX_RECORDING_SECONDS = 5 * 60;
-/** Push-to-talk listens only to key presses inside the composer that holds this control. */
-const PUSH_TO_TALK_SCOPE = "[data-chat-composer-form]";
 
 function copyDictationStealthIfEnabled(text: string): void {
   if (readLiveVoicePreferences().stealthPasteHandoff) {
     void copyDictationHiddenFromHistory(text);
   }
-}
-
-/** The push-to-talk shortcut Settings › Voice shows: Alt+Space (⌥ Space on macOS), no other modifier. */
-function isPushToTalkKey(event: KeyboardEvent): boolean {
-  return event.code === "Space" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 }
 
 /** GOAT 1 formatVoiceRecordingDuration (apps/web/src/lib/voiceRecorder.ts:153-156). */
@@ -83,7 +77,6 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   const [autoTranscribe, setAutoTranscribe] = useState(true);
   const liveVoiceBusy = useLiveVoiceActive();
   const effectiveDisabled = disabled === true || liveVoiceBusy;
-  const { pushToTalkEnabled } = useVoicePreferences();
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const generation = useRef(0);
   const capture = useRef<VoiceCapture | null>(null);
@@ -93,7 +86,6 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   const held = useRef<HeldRecording | null>(null);
   // Settings are read once per dictation, when it starts.
   const session = useRef<DictationSession>({ locale: "en-US", autoTranscribe: true });
-  const pushToTalkHeld = useRef(false);
   const scope = useRef(scopeKey);
   const effectScope = useRef(scopeKey);
   const transcript = useRef(onTranscript);
@@ -144,9 +136,10 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     if (effectiveDisabled && phase !== "idle") cancel();
     if (phase === "idle") return unregisterCancel;
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isImeComposingEvent(event) && !escapeOwnedAbove(event.target)) {
+      if (event.key === "Escape" && !isImeComposingEvent(event) && !escapeOwnedAbove(event.target) && ownsDictationKey(rootRef, event.target)) {
         event.preventDefault();
-        event.stopPropagation();
+        // One Escape drops one recording.
+        event.stopImmediatePropagation();
         cancel();
       }
     };
@@ -334,47 +327,16 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
 
   // Declared after confirm and start, which it calls (React Compiler refuses a use before the declaration); it is
   // still the last effect, so effects run in the same order.
-  // ratchet-allow react-effect-hooks -- Subscribe to the push-to-talk shortcut while Settings › Voice turns it on.
-  useEffect(() => {
-    // A held shortcut is always released by its key-up or by leaving the window, even when push-to-talk was turned
-    // off (in another window) or the composer was disabled while it was held.
-    const handleRelease = () => {
-      if (!pushToTalkHeld.current) return;
-      pushToTalkHeld.current = false;
+  useDictationShortcut({
+    rootRef,
+    disabled: effectiveDisabled,
+    phase,
+    start: () => void start(),
+    stop: () => {
       if (capture.current) void confirm();
       else if (phase === "starting") cancel();
-    };
-    const handleUp = (event: KeyboardEvent) => {
-      if (event.code === "Space" || event.key === "Alt") handleRelease();
-    };
-    document.addEventListener("keyup", handleUp, true);
-    window.addEventListener("blur", handleRelease);
-    const stopRelease = () => {
-      document.removeEventListener("keyup", handleUp, true);
-      window.removeEventListener("blur", handleRelease);
-    };
-    if (!pushToTalkEnabled || effectiveDisabled) return stopRelease;
-    const inThisComposer = (target: EventTarget | null) => {
-      const composer = rootRef.current?.closest(PUSH_TO_TALK_SCOPE);
-      return composer != null && target instanceof Node && composer.contains(target);
-    };
-    // The microphone button knows whether the host can transcribe; the shortcut starts only what a click could.
-    const microphoneReady = () =>
-      rootRef.current?.querySelector("[data-composer-voice-button]")?.getAttribute("data-voice-state") === "ready";
-    const handleDown = (event: KeyboardEvent) => {
-      if (!isPushToTalkKey(event) || event.isComposing || !inThisComposer(event.target)) return;
-      // The shortcut belongs to dictation here, so it never types a space into the prompt.
-      event.preventDefault();
-      if (event.repeat || phase !== "idle" || !microphoneReady()) return;
-      pushToTalkHeld.current = true;
-      void start();
-    };
-    document.addEventListener("keydown", handleDown, true);
-    return () => {
-      document.removeEventListener("keydown", handleDown, true);
-      stopRelease();
-    };
-  }, [pushToTalkEnabled, effectiveDisabled, phase]);
+    },
+  });
 
   const local = useSyncExternalStore(subscribeHostEndpoint, readTranscribesLocally, readTranscribesLocally);
   const status = phase === "starting"

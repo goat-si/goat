@@ -86,6 +86,20 @@ async fn make_secret_service(
     (dir, secrets, secret_ref)
 }
 
+fn fill_ctx(secrets: &SecretRequests, call_id: u64) -> super::super::TabCallCtx<'_> {
+    super::super::TabCallCtx {
+        run_id: "run-b3b",
+        turn_id: "turn-b3b",
+        cell_id: "cell-b3b",
+        call_id,
+        secret_requests: Some(secrets),
+        ..super::direct_ctx_until(
+            65_536,
+            tokio::time::Instant::now() + Duration::from_secs(10),
+        )
+    }
+}
+
 #[tokio::test]
 async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_leaks_code() {
     let (_dir, secrets, _unused_ref) = make_secret_service(SIGNIN_ORIGIN).await;
@@ -179,24 +193,7 @@ async fn otp_handle_fill_requires_snapshot_approval_blocks_cross_site_and_never_
     // P1-5 regression: caller-forged snapshotId MUST be rejected when host has no live snapshot
     // or when live document surfaceGeneration advanced past the approved pin.
     let tab_ref = tab("env:t", "tab-1", 1);
-    let policy = Arc::new(crate::screen::browser_policy::AllowAllBrowserPolicy);
-    let hints = crate::screen::ScreenBindingHints::default();
-    let ctx = super::super::TabCallCtx {
-        thread: "t",
-        run_id: "run-b3b",
-        turn_id: "turn-b3b",
-        cell_id: "cell-b3b",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + Duration::from_secs(10),
-        return_bytes: 65_536,
-        image_bytes: 0,
-        cursor_phases: None,
-        secret_requests: Some(secrets.as_ref()),
-        binding_hints: &hints,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: policy.as_ref(),
-    };
+    let ctx = fill_ctx(secrets.as_ref(), 1);
     let (no_host_snap, no_host_started) = super::super::handle_secret_fill(
         relay.as_ref(),
         &ctx,
@@ -396,24 +393,7 @@ async fn secret_fill_retries_once_with_fresh_ref_never_focused_fallback_and_fail
     )
     .await;
 
-    let policy = Arc::new(crate::screen::browser_policy::AllowAllBrowserPolicy);
-    let hints = crate::screen::ScreenBindingHints::default();
-    let ctx = super::super::TabCallCtx {
-        thread: "t",
-        run_id: "run-b3b",
-        turn_id: "turn-b3b",
-        cell_id: "cell-b3b",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + Duration::from_secs(10),
-        return_bytes: 65_536,
-        image_bytes: 0,
-        cursor_phases: None,
-        secret_requests: Some(secrets.as_ref()),
-        binding_hints: &hints,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: policy.as_ref(),
-    };
+    let ctx = fill_ctx(secrets.as_ref(), 1);
     let original_el = json!({"backendNodeId": 10, "role": "textbox", "name": "Password", "field": {"kind": "password"}});
     let mut expected_body = String::new();
     super::super::observation::render_element_body(&mut expected_body, &original_el);
@@ -521,22 +501,7 @@ async fn secret_fill_retries_once_with_fresh_ref_never_focused_fallback_and_fail
         &format!("await screen.openTab({{url: '{SIGNIN_URL}'}}); return 'ok';"),
     )
     .await;
-    let ctx2 = super::super::TabCallCtx {
-        thread: "t",
-        run_id: "run-b3b",
-        turn_id: "turn-b3b",
-        cell_id: "cell-b3b",
-        call_id: 3,
-        deadline: tokio::time::Instant::now() + Duration::from_secs(10),
-        return_bytes: 65_536,
-        image_bytes: 0,
-        cursor_phases: None,
-        secret_requests: Some(secrets2.as_ref()),
-        binding_hints: &hints,
-        upload_roots: &[],
-        site_notes: None,
-        browser_policy: policy.as_ref(),
-    };
+    let ctx2 = fill_ctx(secrets2.as_ref(), 3);
     let (reply2, started2) = super::super::handle_secret_fill(
         relay2.as_ref(),
         &ctx2,

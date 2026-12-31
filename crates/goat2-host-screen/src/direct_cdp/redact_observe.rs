@@ -174,6 +174,9 @@ impl ObserveLimits {
         if let Some(message) = observation.pointer_mut("/dialog/message") {
             clip(message, limits.max_run_chars);
         }
+        if let Some(elements) = observation["elements"].as_array_mut() {
+            fit_options(elements, budget.min(MAX_OPTIONS_TEXT));
+        }
         if extra > 0 {
             truncated = true;
             Self::count_cut(observation, extra);
@@ -229,6 +232,65 @@ fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> Stri
     }
 }
 
+/// The page script puts this around each short text of a name, which joins its texts without a space (observe_names.js).
+const MARK: char = '\u{fdd0}';
+
+impl ObserveLimits {
+    /// Hides each short text that is a secret by itself and takes the marks out. Joined to others it would not be found: a code
+    /// with each digit in a slot of its own reads whole in its heading.
+    pub(crate) fn keep_short_texts_apart(raw: &mut Value, secrets: &DynamicSecrets) {
+        let short = secrets.sensitive_values.iter().map(|value| value.trim());
+        let short: HashSet<&str> = short.filter(|value| value.len() < 4).collect();
+        for element in raw["elements"].as_array_mut().into_iter().flatten() {
+            for key in ["name", "text"] {
+                let Some(text) = element[key].as_str().filter(|text| text.contains(MARK)) else {
+                    continue;
+                };
+                let mut joined = String::with_capacity(text.len());
+                for part in text.split(MARK) {
+                    if !part.is_empty() && short.contains(part.trim()) {
+                        joined.push('•');
+                    } else {
+                        joined.push_str(part);
+                    }
+                }
+                element[key] = json!(joined);
+            }
+        }
+    }
+}
+
+const MAX_OPTIONS: usize = 50;
+const MAX_OPTION_CHARS: usize = 100;
+const MAX_OPTIONS_TEXT: usize = 20_000;
+
+/// Keeps the options that fit in this many bytes and counts the others.
+fn fit_options(elements: &mut [Value], mut left: usize) {
+    for element in elements {
+        let Some(field) = element.get_mut("field").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let Some(Value::Array(mut options)) = field.remove("options") else {
+            continue;
+        };
+        let listed = options.len();
+        options.retain(|option| {
+            let size = option["label"].as_str().map_or(0, str::len) + 10;
+            let fits = size <= left;
+            left = if fits { left - size } else { 0 };
+            fits
+        });
+        if options.len() < listed {
+            let more = field.get("moreOptions").and_then(Value::as_u64);
+            let more = more.unwrap_or(0) + (listed - options.len()) as u64;
+            field.insert("moreOptions".into(), json!(more));
+        }
+        if !options.is_empty() {
+            field.insert("options".into(), json!(options));
+        }
+    }
+}
+
 const STATES: &str = "active checked mixed disabled expanded collapsed pressed selected focused pointer \
     occluded offscreen readonly required invalid modal";
 const KINDS: &str = "text password email number tel url search date textarea contenteditable select checkbox \
@@ -242,6 +304,8 @@ pub(crate) fn finalize_observation(
     let redactor = DynamicSecretRedactor::strict(secrets);
     let redactor = redactor.as_ref();
     let mut budget = limits.max_text_chars;
+    // Bounds the work. What is delivered is cut after the filters.
+    let mut options_left = 10 * MAX_OPTIONS_TEXT;
     let mut truncated = raw["textCut"] == true;
     let mut reasons: HashMap<String, usize> = HashMap::new();
     let mut add = |reason: &str, n: usize| {
@@ -442,6 +506,38 @@ pub(crate) fn finalize_observation(
                     })
                     .collect();
                 field.insert("selected".into(), json!(labels));
+            }
+            if let Some(options) = f.get("options").and_then(Value::as_array) {
+                let listed = options.iter().take(MAX_OPTIONS);
+                let labels = listed.clone().filter_map(|option| option["label"].as_str());
+                let size: usize = labels.clone().map(|label| label.len() + 10).sum();
+                let fits = size <= options_left;
+                options_left = if fits { options_left - size } else { 0 };
+                // Which labels of a list are hidden would tell what the secret is: "07" of the hours.
+                let hides = !fits
+                    || labels.clone().any(|label| {
+                        let cleaned = clean(label, redactor, false);
+                        // Cleaning also completes a bare address: https://example.com/.
+                        cleaned != label && cleaned.strip_suffix('/') != Some(label)
+                    });
+                let mut more = f.get("moreOptions").and_then(Value::as_u64).unwrap_or(0);
+                if hides {
+                    more += options.len() as u64;
+                } else {
+                    let listed = listed.zip(labels).map(|(option, label)| {
+                        let (mut room, mut cut) = (MAX_OPTION_CHARS, false);
+                        let label = clamp(label.to_owned(), MAX_OPTION_CHARS, &mut room, &mut cut);
+                        let mut listed = json!({"index": option["index"].as_u64(), "label": label});
+                        if option["disabled"] == true {
+                            listed["disabled"] = json!(true);
+                        }
+                        listed
+                    });
+                    field.insert("options".into(), listed.collect());
+                }
+                if more > 0 {
+                    field.insert("moreOptions".into(), json!(more));
+                }
             }
             v["field"] = Value::Object(field);
         }

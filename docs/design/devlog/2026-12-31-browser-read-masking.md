@@ -31,6 +31,17 @@ A text that is too long is masked further than it is shown, so that masked secre
 
 Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, with or without this change.
 
+## Text drawn as dots, and options
+
+- The direct engine delivered text that a page draws as dots outside a field, also inside names. The page script now replaces it where a text enters. A text in the slot of a closed root looks plain to the script, so its words are taken from the browser snapshot, also in frames of another site, and masked everywhere, as a known field value is.
+- On a page with such a text, a wait trusts only the masked observation. The page script would confirm a guess that holds the words before a hidden number and its first digit, and so give the number away digit by digit.
+- Test Chrome keeps a frame of another site in the process of the page. The leak in such frames showed only with --site-per-process, which GOAT2_DIRECT_CDP_TEST_BROWSER can add through a small wrapper script.
+- A list shows at most 50 options, numbered as selecting by index counts them. Hidden ones are left out and still counted. The chosen one keeps a place.
+- There is no hash of the options that are not shown. It would tell whether a guess at a hidden label is right. The row says how many more there are.
+- A list with a hidden label shows no option at all. With a PIN of 0730 known, only "07" of the hours and "30" of the minutes were hidden, which spelled it.
+- Options use only what the texts of a page leave of the text budget, and a page read has none. In a first version a table with a country list in each row lost a third of its text.
+- The rule for a password in an address did not match after a digit or a plus sign. Any character but a letter may now stand before the address.
+
 ## Lessons
 
 - Most independent reviews failed the version they read, each on a real leak or an unbounded cost.
@@ -46,8 +57,24 @@ Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, w
 
 - A list of 3,000 links used up the budget and was hidden whole. What was searched before the budget ran out is safe, so only the rest is hidden.
 
+- A refusal can leak like an answer. A wait gave no reason for a right guess of a hidden text and "text_not_found" for a wrong one. A wait that may not ask about its own text now says what the page says to a text it does not hold.
+- A name joins the texts of an element without a space. A code with each digit in its own closed slot was hidden digit by digit and read whole in its heading. A copy of the joining rule in the host missed most real components, so the page script marks each short text and the host judges it by itself.
+- A check of a value compared the whole text of an element and confirmed a number drawn as dots inside it. Where a guess is compared, everything it is compared with has to be looked at.
+- The same leak came back through an unmet address, a load state and a broken selector, because two paths each made their own answer. Both now end through one function. Compare the whole answer of a right and a wrong guess under every other condition a wait can have.
+
 ## Known limits
 
+- A page with more than 2,000 different words drawn as dots in closed slots is not read, and a frame of another site with more than 64 is left out.
+- Beside a text drawn as dots in a closed slot, a wait or a check of a value for words that stand in several elements, or for a name, is never met.
+- A wait refuses with tab_closed on a page that is not read because of these limits.
+- A public word below the view that is also part of a secret is reported as not found, where another word is reported as out of view.
+- A wait for a text takes up to three more snapshots, about two seconds more on a page of 20,000 rows in a debug build. When it runs out, its elapsedMs is never more than its timeout.
+- The evaluate tool returns what the page's own script can read, also text drawn as dots.
+- Choosing the options of a list one by one can show which one is part of a known secret.
+- Each frame of another site in the page's own process takes its own snapshot. On a page of 120,000 nodes with 14 such frames some are left out.
+- A rule that needs a name and its value does not see them when they are two options of a list.
+- A text in a closed slot that changes between the page script and the snapshot can be read once. A hidden label with such a text still names its button.
+- A common word that is also drawn as dots in a closed slot is hidden wherever it stands on the page.
 - Fixed secrets split over sibling paragraphs, separate table cells or separate frames come out in pieces, as in an observation.
 - Harmless text beside a secret can be hidden with it.
 - A page with about 64 MB of text or title still ends the browser connection, because opening it and the snapshot for closed shadow roots return the whole page.

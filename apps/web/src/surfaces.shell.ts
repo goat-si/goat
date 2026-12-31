@@ -2,7 +2,7 @@
 // surfaces.ts re-exports these objects so both paths share lazy components and location state.
 import { lazy } from "react";
 import type * as Api from "./surfaces.types.ts";
-export type { RailMoreDestinationEntry } from "./surfaces.types.ts";
+export type { RailMoreDestinationEntry } from "./sidebar/RailMorePopover.tsx";
 import { mountAppearanceGuard as mountAppearanceGuardFn } from "./appearance/AppearanceGuard.tsx";
 import { deferredSurface, preloadWhenIdle } from "./deferredSurface.ts";
 import { deferredDialog } from "./deferredDialog.ts";

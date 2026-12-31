@@ -13,6 +13,7 @@ export type LiveMouseInputEvent = Extract<LiveViewInputEvent, { type: "mouse" }>
 export interface ActiveLiveDrag {
   readonly pointerId: number | null;
   readonly button: LiveViewMouseButton;
+  release?: (point?: LiveViewportPoint | null, modifiers?: number) => void;
   x: number;
   y: number;
   modifiers: number;

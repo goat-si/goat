@@ -445,6 +445,7 @@ async fn goat_screen_run_metadata_and_screen_target_api_parity() {
         "bringToFront",
         "endForeground",
         "batch",
+        "paste",
         // #4816 and Browser 4.1 tab methods (prelude __tabExtras and the tab surface).
         "emulate",
         "network",

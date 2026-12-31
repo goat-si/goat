@@ -452,6 +452,9 @@ impl McpSurface {
         if crate::mcp::artifacts::handles(path) {
             return crate::mcp::artifacts::handle_host(self, caller, path, args).await;
         }
+        if goat2_host_ports::mcp::goat_apps::handles(path) {
+            return Some(crate::goat_apps::dispatch(self, caller, path, args).await);
+        }
         if crate::mcp::device_dispatch::handles(path) {
             return crate::mcp::device_dispatch::handle_host(self, caller, path, args).await;
         }

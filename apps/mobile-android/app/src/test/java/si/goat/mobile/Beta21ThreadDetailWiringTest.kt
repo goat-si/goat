@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.core.ffi.QuotedMessage
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -187,6 +188,22 @@ class Beta21ThreadDetailWiringTest {
         clickDescription("Send message")
         assertNull("No toast in place of the board", findByText("Thread board opened."))
         assertEquals("Typed /board must open the board sheet", dialogsBefore + 1, shownDialogs())
+    }
+
+    @Test
+    fun findTakesTheComposersPlaceUntilAQuoteGoesOnThere() {
+        val drafts = ThreadDraftStore(persistence = null)
+        mountedThread(draft = "half a thought", drafts = drafts) {
+            assertTrue(isPlaced("Steer now"))
+            clickDescription("Thread actions")
+            clickText("Find in thread")
+            assertFalse("Two fields share the keyboard", isPlaced("Steer now"))
+            assertNotNull("An open request can still be answered", findByText("Allow once"))
+            assertEquals("half a thought", drafts.get(threadKey).draftText)
+            drafts.mutate(threadKey) { it.copy(quote = QuotedMessage(excerpt = "the answer")) }
+            idle()
+            assertTrue("A quote goes on in the composer", isPlaced("Steer now"))
+        }
     }
 
     // ---- A-10: hold queue ----
@@ -555,6 +572,9 @@ class Beta21ThreadDetailWiringTest {
 
         fun findByDescription(text: String): SemanticsNode? =
             nodes().firstOrNull { text in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+
+        @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+        fun isPlaced(description: String) = root.run { measureAndLayoutForTest(); findByDescription(description)?.layoutInfo?.isPlaced == true }
 
         fun clickText(text: String) = click(requireNotNull(findByText(text)) { "No text '$text'" })
         fun clickDescription(text: String) = click(requireNotNull(findByDescription(text)) { "No description '$text'" })

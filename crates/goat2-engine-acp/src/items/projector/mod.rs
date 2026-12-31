@@ -24,8 +24,8 @@ use goat2_engine_api::{EngineEvent, tool_media, tool_redaction::scrub_unified_pa
 use serde_json::{Value, json};
 
 use super::body::{
-    append_tool_images, inline_result_images, started_tool_body, tool_body, tool_status,
-    workspace_read_image,
+    append_tool_images, drop_read_note, inline_result_images, started_tool_body, tool_body,
+    tool_status, workspace_read_image,
 };
 use super::diff::FILE_CHANGE_PATCH_MAX_BYTES;
 use super::segments::{HOLD_MAX_BYTES, MarkdownScan, Segment};
@@ -712,6 +712,16 @@ impl TurnProjector {
         ItemId::new(format!("{}:tool:{tool_call_id}", self.turn_id))
     }
 
+    /// The call its row is made from. Approvals read the call as it came.
+    fn shown_call(&self, state: &ToolState) -> ToolState {
+        let state = state.clone();
+        if super::is_plain_driver(&self.driver) {
+            state.into_plain(&self.redaction)
+        } else {
+            state
+        }
+    }
+
     fn tool_title(&self, state: &ToolState, body: &TurnItemBody) -> Option<String> {
         if state.is_screen {
             let from_meta = match body {
@@ -742,7 +752,7 @@ impl TurnProjector {
         turn_end: Option<TurnItemStatus>,
         out: &mut Vec<EngineEvent>,
     ) {
-        let state = self.tools[index].clone();
+        let state = self.shown_call(&self.tools[index]);
         if self.written_tools.contains(&state.tool_call_id) {
             return;
         }
@@ -786,6 +796,9 @@ impl TurnProjector {
                 && let Some(image) = workspace_read_image(&state, written, root)
             {
                 images.push(image);
+                if state.is_plain {
+                    drop_read_note(&mut body);
+                }
             }
             append_tool_images(&mut body, images);
         }
@@ -818,7 +831,7 @@ impl TurnProjector {
         {
             return;
         }
-        let state = state.clone();
+        let state = self.shown_call(state);
         let ordinal = self.take_ordinal();
         self.tool_ordinals
             .insert(state.tool_call_id.clone(), ordinal);

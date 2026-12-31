@@ -2,6 +2,8 @@
 //!
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
+use goat2_host_ports::thread_actions::detach::outside_origin;
+
 use super::*;
 use crate::mcp::refusal;
 
@@ -644,9 +646,21 @@ pub async fn thread_launch(
     let unlinked =
         unlinked || (is_recovered && outside_client.is_none() && card.launched_by.is_none());
     let notify_on_completion = notify_on_completion && !unlinked;
-    // Without a link to follow, the launcher's private connector mark goes along by itself.
+    // Without a link to follow, two marks go along by themselves: the launcher's private connector content, and the
+    // client outside GOAT that started it all.
     if unlinked && outside_client.is_none() {
         host.carry_private_output(&caller.thread_id, &card.id);
+        let started_by = outside_origin(&caller.thread_id, |id| host.store().card(id));
+        if let Some(origin) = started_by
+            && let Err(refused) = crate::mcp::external_jobs::stamp(
+                host,
+                &card,
+                &origin,
+                card.external_job_id.as_ref(),
+            )
+        {
+            return *refused;
+        }
     }
 
     // A recovered launch keeps the binding (and correlation id) its first attempt made.
@@ -755,6 +769,10 @@ pub async fn thread_launch(
 
     // Before the first input, so the thread never runs outside its job.
     let job_placed = job_plan.as_ref().map(|plan| plan.place(host, &card));
+    let job_placed = match job_placed.transpose() {
+        Ok(placed) => placed,
+        Err(refused) => return *refused,
+    };
 
     let mut run_id: Option<RunId> = None;
     let mut launch_status: Option<&'static str> = None;

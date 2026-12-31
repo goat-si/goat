@@ -350,7 +350,7 @@ fun ThreadDetailScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth().hideKeyboardOnTap(),
             )
         }
-        CompositionLocalProvider(LocalCrossThreadBotSource provides rememberCrossThreadBotSource(feedActions)) {
+        CompositionLocalProvider(LocalCrossThreadBotSource provides rememberCrossThreadBotSource(feedActions), LocalLiveViewThread provides liveViewThread) {
             ThreadComposerSection(
                 threadId = threadId,
                 environmentId = environmentId,

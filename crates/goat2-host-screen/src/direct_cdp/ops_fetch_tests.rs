@@ -6,12 +6,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 fn routes() -> Route {
-    Arc::new(|path: &str| {
-        match path {
-        "/data" => (
-            "text/html".to_owned(),
-            Vec::new(),
-            "<html><body><h1>Title</h1><p>Hello <a href=\"/x\">link</a> &amp; more</p><script>bad()</script></body></html>".to_owned(),
+    Arc::new(|path: &str| match path {
+        "/data" => html_reply(
+            "<html><body><h1>Title</h1><p>Hello <a href=\"/x\">link</a> &amp; more</p><script>bad()</script></body></html>",
         ),
         "/plain" => ("text/plain".to_owned(), Vec::new(), "0123456789".to_owned()),
         "/missing" => (
@@ -21,10 +18,12 @@ fn routes() -> Route {
         ),
         _ => (
             "text/html".to_owned(),
-            vec![("Set-Cookie".to_owned(), "sid=cookiesecret123; Path=/".to_owned())],
+            vec![(
+                "Set-Cookie".to_owned(),
+                "sid=cookiesecret123; Path=/".to_owned(),
+            )],
             "<html><body>home</body></html>".to_owned(),
         ),
-    }
     })
 }
 

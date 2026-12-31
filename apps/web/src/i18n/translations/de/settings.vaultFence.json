@@ -9,11 +9,10 @@
   "settings.vaultFence.change.unfenced": "Andere Anbieter und andere Zugriffsmodi laufen ohne den Zaun.",
   "settings.vaultFence.change.updates": "GOAT aktualisiert keine Werkzeuge aus Homebrew oder bun und die meisten nicht, die sich selbst aktualisieren. Aktualisiere sie in einem Terminal.",
   "settings.vaultFence.changes": "Was sich ändert, solange er an ist",
-  "settings.vaultFence.description": "Codex-Sitzungen mit Vollzugriff können den Datenordner von GOAT nicht lesen. Wo der Zaun vollständig hält, nutzen sie gespeicherte Secrets, ohne jedes Mal zu fragen.",
+  "settings.vaultFence.description": "Codex-Sitzungen mit Vollzugriff können den Datenordner von GOAT nicht lesen.",
   "settings.vaultFence.enforced": "Sitzungen, deren Zaun jetzt vollständig hält: {count}",
-  "settings.vaultFence.gaps": "GOAT fragt, bevor diese Sitzungen ein Secret nutzen",
+  "settings.vaultFence.gaps": "In diesen Sitzungen hält der Zaun nicht vollständig",
   "settings.vaultFence.limit": "Sitzungen ohne den Zaun, zum Beispiel Claude unter macOS, können deine gespeicherten Secrets weiterhin lesen. Führt eine davon eine Datei aus, die ein Agent hinter dem Zaun geändert hat, zum Beispiel in einem Projekt, kann auch diese Datei sie lesen.",
   "settings.vaultFence.saveFailed": "Der Vault-Zaun wurde nicht geändert. Versuche es noch einmal.",
-  "settings.vaultFence.secretUse": "Ein Agent kann GOAT bitten, ein Secret in einer Webanfrage zu nutzen. GOAT zeigt dem Agenten den Wert nicht und fragt dich zuerst, außer der Vault-Zaun der Sitzung hält vollständig.",
   "settings.vaultFence.title": "Vault-Zaun"
 }

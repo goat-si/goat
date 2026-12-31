@@ -1,18 +1,18 @@
-// GOAT 2 seam (G23 Item D / Issue #5): unified left-rail `•••` popover combining:
-//  1. Hidden destinations (quick-jump without forcing un-hide; shown only when >= 1 destination is hidden),
-//  2. Bots on rail (filter + pin/unpin toggle; main bot clearly marked locked "Always on rail"),
-//  3. Customize rail (all 7 destinations with show/hide switch, Up/Down reorder, and Reset to defaults).
-// Uses ONLY semantic theme tokens (`--goat2-popover`, `--goat2-ink`, `--goat2-muted`, `--goat2-border`, etc.)
-// so it adapts cleanly to Light, Dark, and High Contrast themes.
+// Vertical stacked left-rail `•••` popover (G23 Item D + Track A-Web unrestricted rail pins):
+// 1. Hidden destinations (quick-jump without forcing un-hide; shown only when >= 1 destination is hidden)
+// 2. Bots on rail (filter + pin/unpin toggle; main bot marked locked "Always on rail")
 import { useRef, useState, type ReactNode } from "react";
 import { useDocumentListener, useWindowListener } from "../hooks/useGlobalListener.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { createPortal } from "react-dom";
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, LockIcon, PlusIcon, SearchIcon } from "../components/solar/index.tsx";
+import { ArrowDownIcon, ArrowUpIcon, LockIcon, SearchIcon } from "../components/solar/index.tsx";
 import type { Goat2RailDestinationId } from "./railPrefs.ts";
+import { RailMoreApps, type RailMoreAppsProps } from "./RailMoreApps.tsx";
+import { RailPinBadge } from "./RailPinBadge.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { GOAT2_POPUP_TEXT, popupRoot } from "../popup/popupRoot.ts";
 import "../popup/popupPolish.css";
+import "../i18n/groups/railMore.ts";
 import { useWebT } from "../i18n/index.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 
@@ -34,7 +34,7 @@ export interface RailMoreDestinationEntry {
   readonly onOpen: () => void;
 }
 
-export interface RailMorePopoverProps {
+export interface RailMorePopoverProps extends RailMoreAppsProps {
   readonly bots: ReadonlyArray<RailMoreBotEntry>;
   readonly railBots: ReadonlyArray<string>;
   readonly onPinBot: (botId: string) => void;
@@ -48,7 +48,7 @@ export interface RailMorePopoverProps {
   readonly onClose: () => void;
 }
 
-const POPOVER_WIDTH = 300;
+const POPOVER_WIDTH = 304;
 const VIEWPORT_MARGIN = 8;
 const MAX_POPOVER_HEIGHT = 720;
 
@@ -93,6 +93,7 @@ export function RailMorePopover({
   isCustomized,
   anchorRef,
   onClose,
+  ...appsProps
 }: RailMorePopoverProps) {
   const [query, setQuery] = useState("");
   const t = useWebT();
@@ -142,7 +143,7 @@ export function RailMorePopover({
       style={{
         ...GOAT2_POPUP_TEXT,
         backgroundColor: "var(--goat2-overlay-surface-solid, var(--goat2-popover))",
-        border: "1px solid var(--goat2-overlay-border, var(--goat2-border))",
+        border: "var(--hairline-width, 1px) solid var(--goat2-overlay-border, var(--goat2-border))",
         borderRadius: "var(--radius-menu)",
         boxShadow: "var(--goat2-overlay-shadow, var(--goat2-shadow-popover))",
         boxSizing: "border-box",
@@ -157,6 +158,7 @@ export function RailMorePopover({
         position: "fixed",
         top: geometry.top,
         width: POPOVER_WIDTH,
+        wordBreak: "keep-all",
         zIndex: 60,
       }}
     >
@@ -233,7 +235,7 @@ export function RailMorePopover({
               </button>
             ))}
           </div>
-          <div style={{ backgroundColor: "var(--goat2-overlay-divider, var(--goat2-border))", height: 1, margin: "6px 2px 2px" }} />
+          <div style={{ backgroundColor: "var(--goat2-overlay-divider, var(--goat2-border))", height: "var(--hairline-width, 1px)", margin: "6px 2px 2px" }} />
         </section>
       ) : null}
 
@@ -257,7 +259,7 @@ export function RailMorePopover({
           style={{
             alignItems: "center",
             backgroundColor: "var(--goat2-input-bg)",
-            border: "1px solid var(--goat2-overlay-border, var(--goat2-border))",
+            border: "var(--hairline-width, 1px) solid var(--goat2-overlay-border, var(--goat2-border))",
             borderRadius: "var(--radius-control)",
             boxSizing: "border-box",
             display: "flex",
@@ -337,52 +339,16 @@ export function RailMorePopover({
                 {isMain ? (
                   <HintTooltip label={t("rail.more.alwaysOnRail")}>
                     <span
-                      data-rail-bot-locked="" role="img" aria-label={t("rail.more.alwaysOnRail")}
-                      style={{
-                        alignItems: "center",
-                        color: "var(--goat2-faint)",
-                        display: "inline-flex",
-                        flexShrink: 0,
-                        gap: 4,
-                        fontSize: 12,
-                      }}
+                      data-rail-bot-locked=""
+                      role="img"
+                      aria-label={t("rail.more.alwaysOnRail")}
+                      style={{ alignItems: "center", color: "var(--goat2-faint)", display: "inline-flex", flexShrink: 0, gap: 4, fontSize: 12 }}
                     >
                       <LockIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
                     </span>
                   </HintTooltip>
-                ) : onRail ? (
-                  <span
-                    style={{
-                      alignItems: "center",
-                      backgroundColor: "var(--goat2-overlay-item-selected, var(--goat2-surface-muted))",
-                      border: "1px solid var(--goat2-overlay-border, var(--goat2-border))",
-                      borderRadius: "var(--radius-mark)",
-                      color: "var(--goat2-ink)",
-                      display: "inline-flex",
-                      flexShrink: 0,
-                      fontSize: 12,
-                      gap: 4,
-                      padding: "2px 6px",
-                    }}
-                  >
-                    <CheckIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
-                    {t("rail.more.pinned")}
-                  </span>
                 ) : (
-                  <span
-                    style={{
-                      alignItems: "center",
-                      color: "var(--goat2-muted)",
-                      display: "inline-flex",
-                      flexShrink: 0,
-                      fontSize: 12,
-                      gap: 3,
-                      padding: "2px 6px",
-                    }}
-                  >
-                    <PlusIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
-                    {t("rail.more.pin")}
-                  </span>
+                  <RailPinBadge pinned={onRail} pinnedLabel={t("rail.more.pinned")} pinLabel={t("rail.more.pin")} />
                 )}
               </button>
             );
@@ -393,9 +359,14 @@ export function RailMorePopover({
         </div>
       </section>
 
-      <div style={{ backgroundColor: "var(--goat2-overlay-divider, var(--goat2-border))", height: 1, margin: "2px 2px" }} />
+      <div style={{ backgroundColor: "var(--goat2-overlay-divider, var(--goat2-border))", height: "var(--hairline-width, 1px)", margin: "2px 2px" }} />
 
-      {/* Section 3: Customize rail (all 7 destinations: toggle + ↑/↓ + Reset) */}
+      {/* Section 3: Apps on rail */}
+      <RailMoreApps {...appsProps} onClose={onClose} />
+
+      <div style={{ backgroundColor: "var(--goat2-overlay-divider, var(--goat2-border))", height: "var(--hairline-width, 1px)", margin: "2px 2px" }} />
+
+      {/* Section 4: Customize rail (all destinations: toggle + ↑/↓ + Reset) */}
       <section aria-label={t("rail.more.customize")} data-rail-section="customize">
         <div
           style={{
@@ -531,30 +502,30 @@ export function RailMorePopover({
                       width: 22,
                     }}
                   >
-                      <ArrowUpIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
-                    </button>
-                    <button
-                      type="button"
-                      data-rail-move-down={dest.id}
-                      data-rail-more-icon-btn=""
-                      aria-label={t("rail.more.moveDownAria", { name: dest.label })}
-                      disabled={isLast}
-                      onClick={() => onMoveDestination(dest.id, 1)}
-                      style={{
-                        alignItems: "center",
-                        appearance: "none",
-                        border: 0,
-                        borderRadius: "var(--radius-mark)",
-                        color: isLast ? "var(--goat2-disabled-icon)" : "var(--goat2-muted)",
-                        cursor: isLast ? "default" : "pointer",
-                        display: "inline-flex",
-                        height: 22,
-                        justifyContent: "center",
-                        padding: 0,
-                        width: 22,
-                      }}
-                    >
-                      <ArrowDownIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
+                    <ArrowUpIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
+                  </button>
+                  <button
+                    type="button"
+                    data-rail-move-down={dest.id}
+                    data-rail-more-icon-btn=""
+                    aria-label={t("rail.more.moveDownAria", { name: dest.label })}
+                    disabled={isLast}
+                    onClick={() => onMoveDestination(dest.id, 1)}
+                    style={{
+                      alignItems: "center",
+                      appearance: "none",
+                      border: 0,
+                      borderRadius: "var(--radius-mark)",
+                      color: isLast ? "var(--goat2-disabled-icon)" : "var(--goat2-muted)",
+                      cursor: isLast ? "default" : "pointer",
+                      display: "inline-flex",
+                      height: 22,
+                      justifyContent: "center",
+                      padding: 0,
+                      width: 22,
+                    }}
+                  >
+                    <ArrowDownIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
                   </button>
                 </div>
               </div>

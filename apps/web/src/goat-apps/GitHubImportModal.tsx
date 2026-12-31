@@ -1,0 +1,354 @@
+import { useRef, useState, type KeyboardEvent } from "react";
+import { pickDesktopFolder, readGoat2DesktopBridge } from "../desktop/useDesktopBridges.ts";
+import "../i18n/groups/goatApps.ts";
+import { useWebT } from "../i18n/index.ts";
+import { useStableCallback } from "../lib/useLatest.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { previewGitHubApp, previewLocalApp, type LocalImportPreview } from "./appsApi.ts";
+import { goatAppsStore } from "./GoatAppsStore.ts";
+import { CloseGlyph, GitBranchIcon, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
+import { needsUnsupported, isLevel2Runtime, isValidCommitSha, type GitHubImportPreview } from "./types.ts";
+
+type ImportMode = "github" | "local_dir";
+interface ImportProps {
+  readonly initialRepoUrl?: string | undefined;
+  readonly initialCommitSha?: string | undefined;
+  readonly onClose: () => void;
+  readonly onInstalled?: ((appId: string) => void) | undefined;
+}
+
+export function GitHubImportModal(props: ImportProps) {
+  return <ImportForm key={JSON.stringify([props.initialRepoUrl, props.initialCommitSha])} {...props} />;
+}
+
+function ImportForm(props: ImportProps) {
+  const t = useWebT();
+  const { mode, repoUrl, commitSha, path, preview, previewing, sidecarConsent, error, installing, local, shaValid,
+    clearPreview, chooseFolder, fetchPreview, attachModalLifecycle, sidecarSpec, handleInstall,
+    onInputKeyDown, setPath, setMode, setRepoUrl, setCommitSha, setSidecarConsent } = useImportSource(props);
+  return (
+    <div className="goat-app-modal-backdrop" role="presentation" onClick={props.onClose}>
+      <div
+        ref={attachModalLifecycle}
+        className="goat-app-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("goatApps.import.title")}
+        data-github-import-modal=""
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className="goat-app-modal-head">
+          <div className="goat-app-panel-title-row">
+            <GitBranchIcon size={15} />
+            <h2 className="goat-app-modal-title">{t("goatApps.import.title")}</h2>
+          </div>
+          <button type="button" className="goat-app-icon-btn" aria-label={t("goatApps.actions.close")} onClick={props.onClose}>
+            <CloseGlyph size={14} />
+          </button>
+        </header>
+
+        <div className="goat-app-segment self-start" role="group" aria-label={t("goatApps.import.source")}>
+          {(["github", "local_dir"] as const).map(source => (
+            <button
+              key={source}
+              type="button"
+              data-import-mode={source}
+              aria-pressed={mode === source}
+              disabled={installing}
+              className={mode === source ? "goat-app-segment-btn goat-app-segment-active" : "goat-app-segment-btn"}
+              onClick={() => {
+                if (mode === source) return;
+                clearPreview();
+                setMode(source);
+              }}
+            >
+              {source === "github" ? t("goatApps.import.github") : t("goatApps.import.local")}
+            </button>
+          ))}
+        </div>
+        <p className="goat-app-panel-subtitle">{local ? t("goatApps.import.localHint") : t("goatApps.import.subtitle")}</p>
+
+        {!local ? (
+          <div className="goat-app-field">
+            <label className="goat-app-label" htmlFor="goat-app-github-url">
+              {t("goatApps.import.urlLabel")}
+            </label>
+            <input
+              id="goat-app-github-url"
+              data-import-url=""
+              className="goat-app-input"
+              type="url"
+              disabled={installing}
+              value={repoUrl}
+              onChange={(e) => {
+                clearPreview();
+                setRepoUrl(e.target.value);
+              }}
+              onKeyDown={onInputKeyDown}
+              placeholder={t("goatApps.import.urlPlaceholder")}
+            />
+          </div>
+        ) : null}
+
+        <div className="goat-app-field">
+          <div className="goat-app-label-row">
+            {local ? (
+              <>
+                <label className="goat-app-label" htmlFor="goat-app-folder">{t("goatApps.import.localPath")}</label>
+                {readGoat2DesktopBridge()?.pickFolder ? (
+                  <button type="button" className="goat-app-btn-secondary" disabled={installing} onClick={() => void chooseFolder()}>
+                    {t("goatApps.import.chooseFolder")}
+                  </button>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <label className="goat-app-label" htmlFor="goat-app-commit-sha">{t("goatApps.import.shaLabel")}</label>
+                <span className={shaValid ? "goat-app-sha-ok" : "goat-app-meta-quiet"} data-sha-status={shaValid ? "valid" : "pending"}>
+                  {shaValid ? t("goatApps.import.shaPinned") : t("goatApps.import.shaHint")}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="goat-app-sha-row">
+            <input
+              key={mode}
+              id={local ? "goat-app-folder" : "goat-app-commit-sha"}
+              data-import-folder={local ? "" : undefined}
+              data-import-sha={local ? undefined : ""}
+              className="goat-app-input goat-app-mono"
+              type="text"
+              disabled={installing}
+              value={local ? path : commitSha}
+              onChange={(e) => {
+                clearPreview();
+                if (local) setPath(e.target.value);
+                else setCommitSha(e.target.value);
+              }}
+              onKeyDown={onInputKeyDown}
+              placeholder={local ? undefined : "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}
+            />
+            <button type="button" className="goat-app-btn-secondary" data-preview-import=""
+              disabled={previewing || installing}
+              onClick={() => void fetchPreview()}>
+              {previewing ? t("goatApps.import.previewing") : t("goatApps.import.preview")}
+            </button>
+          </div>
+        </div>
+
+        {error ? (
+          <div className="goat-app-inline-error" role="alert" data-import-error="">
+            {error}
+          </div>
+        ) : null}
+
+        {preview && <ImportPreview preview={preview} sidecarConsent={sidecarConsent} setSidecarConsent={setSidecarConsent} installing={installing} />}
+
+        <footer className="goat-app-modal-foot">
+          <button type="button" className="goat-app-btn-secondary" onClick={props.onClose}>
+            {t("goatApps.actions.cancel")}
+          </button>
+          <button type="button" className="goat-app-btn-primary" data-confirm-import=""
+            disabled={installing || previewing || !preview || (!local && !shaValid) || (!!sidecarSpec && !sidecarConsent)}
+            onClick={() => void handleInstall()}>
+            {installing ? t("goatApps.import.installing") : local ? t("goatApps.actions.install") : t("goatApps.import.install")}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function ImportPreview({ preview, sidecarConsent, setSidecarConsent, installing }: {
+  preview: GitHubImportPreview | LocalImportPreview;
+  sidecarConsent: boolean; setSidecarConsent: (consent: boolean) => void; installing: boolean;
+}) {
+  const t = useWebT();
+  const sidecarSpec = isLevel2Runtime(preview.manifest.runtime) ? preview.manifest.runtime.sidecar : null;
+  const requestedPerms = ["storage", "composerChip", "localAgent", "bots", "externalAcp"] as const;
+  const requested = [...requestedPerms.filter(key => preview.manifest.permissions[key]), preview.manifest.permissions.network ? "network" : "network:off"];
+  return (
+    <div className="goat-app-preview-box" data-import-preview="">
+      <div className="goat-app-preview-head">
+        <div>
+          <div className="goat-app-preview-name">{preview.manifest.name}</div>
+          <div className="goat-app-meta-quiet goat-app-mono">
+            {preview.manifest.id} · {"commitSha" in preview ? preview.commitSha.slice(0, 12) : t("goatApps.import.local")}
+          </div>
+        </div>
+        <span className="goat-app-meta-quiet">
+          {preview.manifest.level === 2 ? t("goatApps.level2Short") : t("goatApps.level1Short")}
+        </span>
+      </div>
+      <p className="goat-app-preview-desc">{preview.manifest.description}</p>
+      {preview.manifest.remixOf ? (
+        <p className="goat-app-meta-quiet goat-app-mono" data-remix-of="">
+          {t("goatApps.remix.basedOn", {
+            repo: preview.manifest.remixOf.repo,
+            sha: preview.manifest.remixOf.commitSha.slice(0, 7),
+          })}
+        </p>
+      ) : null}
+      <dl className="goat-app-summary-grid">
+        <div>
+          <dt>{t("goatApps.import.slots")}</dt>
+          <dd data-preview-slots="">{preview.manifest.ui?.slots.join(", ") || t("goatApps.headless")}</dd>
+        </div>
+        <div>
+          <dt>{t("goatApps.import.namespace")}</dt>
+          <dd className="goat-app-mono">{preview.manifest.mcp.namespace}</dd>
+        </div>
+        <div>
+          <dt>{t("goatApps.import.capabilities")}</dt>
+          <dd data-preview-permissions="">{requested.join(" · ")}</dd>
+        </div>
+        <div>
+          <dt>{t("goatApps.import.tools")}</dt>
+          <dd className="goat-app-mono" data-preview-tools="">
+            {preview.manifest.mcp.tools.length > 0
+              ? preview.manifest.mcp.tools.map((tool) => tool.name).join(", ")
+              : t("goatApps.import.noTools")}
+          </dd>
+        </div>
+        {preview.bundleId ? (
+          <div>
+            <dt>{t("goatApps.import.bundleId")}</dt>
+            <dd className="goat-app-mono" data-preview-bundle-id="">
+              {preview.bundleId}
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+      {needsUnsupported(preview.manifest) ? <p role="note" data-app-unsupported="">{t("goatApps.bridge.unsupported")}</p> : null}
+
+      {sidecarSpec ? (
+        <div className="goat-app-sidecar-consent" data-sidecar-consent-card="" role="region" aria-label={t("goatApps.import.sidecarTitle")}>
+          <div className="goat-app-panel-title-row">
+            <ShieldCheckIcon size={15} />
+            <strong>{t("goatApps.import.sidecarTitle")}</strong>
+          </div>
+          <p className="goat-app-sidecar-copy">{t("goatApps.import.sidecarBody")}</p>
+          <code className="goat-app-code-line">
+            {t("goatApps.import.sidecarCommand", {
+              command: `${sidecarSpec.command} ${sidecarSpec.args.join(" ")}`.trim(),
+              idleSecs: sidecarSpec.idleTimeoutSecs,
+            })}
+          </code>
+          <label className="goat-app-checkbox-row">
+            <input type="checkbox" data-sidecar-consent-checkbox="" disabled={installing}
+              checked={sidecarConsent}
+              onChange={(e) => setSidecarConsent(e.target.checked)}/>
+            <span>{t("goatApps.import.sidecarConfirm")}</span>
+          </label>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function useImportSource(props: ImportProps) {
+  const [owner] = useState(() => goatAppsStore.generation);
+  const t = useWebT();
+  const [mode, setMode] = useState<ImportMode>("github");
+  const [repoUrl, setRepoUrl] = useState(props.initialRepoUrl ?? "");
+  const [commitSha, setCommitSha] = useState(props.initialCommitSha ?? "");
+  const [path, setPath] = useState("");
+  const [preview, setPreview] = useState<GitHubImportPreview | LocalImportPreview | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [sidecarConsent, setSidecarConsent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const local = mode === "local_dir";
+  const shaValid = isValidCommitSha(commitSha);
+
+  const clearPreview = () => {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    setPreviewing(false);
+    setPreview(null);
+    setSidecarConsent(false);
+    setError(null);
+  };
+
+  const chooseFolder = async () => {
+    clearPreview();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    const folder = await pickDesktopFolder();
+    if (!controller.signal.aborted && goatAppsStore.generation === owner && folder) setPath(folder);
+  };
+
+  const fetchPreview = useStableCallback(async () => {
+    if (installing || previewing || goatAppsStore.generation !== owner) return;
+    clearPreview();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    setPreviewing(true);
+    const options = { signal: controller.signal };
+    const res = local ? await previewLocalApp({ path }, options) : await previewGitHubApp({ repoUrl, commitSha }, options);
+    if (controller.signal.aborted || goatAppsStore.generation !== owner) return;
+    setPreviewing(false);
+    if (!res.ok) {
+      setError(res.code === "invalid_local_path" ? t("goatApps.import.localHint") : res.message);
+    } else {
+      setPreview(res.value);
+    }
+  });
+
+  const attachModalLifecycle = useStableCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    if (props.initialRepoUrl && props.initialCommitSha && shaValid) void fetchPreview();
+    const unsubscribe = goatAppsStore.subscribe(() => {
+      if (goatAppsStore.generation === owner) return;
+      clearPreview();
+      props.onClose();
+      unsubscribe();
+    });
+    return () => {
+      unsubscribe();
+      previewAbortRef.current?.abort();
+    };
+  });
+
+  const sidecarSpec = preview && isLevel2Runtime(preview.manifest.runtime) ? preview.manifest.runtime.sidecar : null;
+  const handleInstall = async () => {
+    if (installing || !preview || goatAppsStore.generation !== owner) return;
+    if (sidecarSpec && !sidecarConsent) {
+      setError(t("goatApps.import.sidecarConsentRequired"));
+      return;
+    }
+    setInstalling(true);
+    setError(null);
+    const source = "path" in preview ? { path: preview.path } : { repoUrl: preview.repoUrl, commitSha: preview.commitSha };
+    const res = await goatAppsStore.install({
+      ...source, bundleId: preview.bundleId, acceptSidecarConsent: !!sidecarSpec && sidecarConsent,
+    });
+    if (goatAppsStore.generation !== owner || previewAbortRef.current?.signal.aborted) return;
+    setInstalling(false);
+    if (!res.ok) {
+      if (res.code === "bundle_changed") {
+        clearPreview();
+        setError(t("goatApps.import.previewRequired"));
+      } else setError(res.message);
+      return;
+    }
+    props.onInstalled?.(res.value.manifest.id);
+    props.onClose();
+  };
+
+  const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingEvent(event)) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      props.onClose();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      void fetchPreview();
+    }
+  };
+
+  return { mode, repoUrl, commitSha, path, preview, previewing, sidecarConsent, error, installing, local, shaValid,
+    clearPreview, chooseFolder, fetchPreview, attachModalLifecycle, sidecarSpec, handleInstall,
+    onInputKeyDown, setPath, setMode, setRepoUrl, setCommitSha, setSidecarConsent };
+}

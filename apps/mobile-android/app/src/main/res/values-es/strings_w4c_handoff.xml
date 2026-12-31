@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w4c_handoff_solve">Resolver en el navegador</string>
+    <string name="w4c_handoff_done">Listo, reanudar agente</string>
+    <string name="w4c_need_captcha">Captcha</string>
+    <string name="w4c_need_sign_in">Inicio de sesión</string>
+    <string name="w4c_need_two_factor">Código de verificación</string>
+    <string name="w4c_need_payment">Pago</string>
+</resources>

@@ -2,6 +2,7 @@
 //! Chrome engine pinning, multi-profile diagnosis, `listTabs`, `claimTab`, `notify_turn_ended`,
 //! and mid-session disconnect semantics.
 
+use crate::direct_cdp::test_support::browser_policy;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -632,12 +633,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
 
     // 1) Set initial policy blocking bank.example BEFORE runtime connects -> synced on first connect.
     chrome
-        .apply_browser_policy(goat2_contracts::screen_relay::ScreenBrowserPolicy {
-            generation: 1,
-            agent_access: true,
-            blocked_browser_hosts: vec!["bank.example".to_owned()],
-            capture_redaction: None,
-        })
+        .apply_browser_policy(browser_policy(1, &["bank.example"]))
         .await;
 
     // 2) Claim user tab 404 WITHOUT expectedUrl/expectedOrigin -> live URL is bank.example ->
@@ -682,12 +678,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
     ));
 
     chrome
-        .apply_browser_policy(goat2_contracts::screen_relay::ScreenBrowserPolicy {
-            generation: 2,
-            agent_access: true,
-            blocked_browser_hosts: vec!["bank.example".to_owned(), "portal.test".to_owned()],
-            capture_redaction: None,
-        })
+        .apply_browser_policy(browser_policy(2, &["bank.example", "portal.test"]))
         .await;
     assert!(closed_tabs.lock().expect("lock").contains(&301));
     assert!(detached_tabs.lock().expect("lock").contains(&302));
@@ -739,12 +730,7 @@ async fn review_r1_p1_2_external_only_direct_cdp_port_never_launches_headless_on
     let port = DirectCdpTabPort::from_browser(
         browser,
         DirectCdpConfig::for_host(None, None),
-        goat2_contracts::screen_relay::ScreenBrowserPolicy {
-            generation: 1,
-            agent_access: true,
-            blocked_browser_hosts: Vec::new(),
-            capture_redaction: None,
-        },
+        browser_policy(1, &[]),
     )
     .await;
 

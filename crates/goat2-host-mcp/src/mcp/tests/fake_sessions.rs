@@ -897,15 +897,9 @@ impl_fake_host! {
             }
             "review_findings.record" => "review_findings.record",
             "review_findings.export" => "review_findings.export",
-            "cloud.capabilities" => "cloud.capabilities",
-            "cloud.preflight" => "cloud.preflight",
-            "cloud.status" => "cloud.status",
-            "cloud.start" => "cloud.start",
-            "cloud.sleep" => "cloud.sleep",
-            "cloud.wake" => "cloud.wake",
-            "cloud.keep_awake" => "cloud.keep_awake",
-            "cloud.raise_budget" => "cloud.raise_budget",
-            "cloud.stop" => "cloud.stop",
+            listed if listed.starts_with("cloud.") || listed.starts_with("goat_apps.") => {
+                entry(listed).and_then(|e| e["path"].as_str()).unwrap()
+            }
             "computer_use.request" => "computer_use.request",
             "computer_use.update" => "computer_use.update",
             "queue.list" => "queue.list",

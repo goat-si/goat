@@ -3,12 +3,12 @@
 
 mod support;
 
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use goat2_aside_acp::config::AsideAcpConfig;
 use serde_json::{Value, json};
-use support::{TestClient, cli_config};
+use support::{TestClient, cli_config, write_cli};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -19,18 +19,15 @@ impl Fixture {
     /// A signed-in CLI. `aside skills list` prints `skills.json` beside it and fails without that file.
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cli = dir.path().join("fake-aside");
-        std::fs::write(
-            &cli,
-            format!(
+        let cli = write_cli(
+            dir.path(),
+            &format!(
                 r#"#!/bin/sh
 root="{}"
 # One write per call: the bridge asks for usage and skills at the same time.
 call=$(printf '%s' "$*" | tr '\n' ' ')
 printf '%s \n' "$call" >> "$root/argv.log"
-[ "$*" != "usage --help" ] || exec echo "Usage: aside usage"
 case "$1" in
-  --version) echo 2.26.1229.110 ;;
   usage) echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}' ;;
   skills) if [ -f "$root/skills.json" ]; then cat "$root/skills.json"; else echo "unknown command" >&2; exit 1; fi ;;
   exec) echo "created new session: ses_1" >&2; printf done ;;
@@ -39,9 +36,7 @@ esac
 "#,
                 dir.path().display()
             ),
-        )
-        .expect("write cli");
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let config = AsideAcpConfig {
             account: Some("u3".to_owned()),
             aside_home: Some(dir.path().join("aside-home")),

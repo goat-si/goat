@@ -44,7 +44,9 @@ extension ThreadDetailViewModel {
     /// Requests that the composer editor become first responder and place the caret per `selection`.
     public func requestComposerFocus(selection: ComposerFocusRequest.Selection = .end) {
         // The hidden composer (a pending question) takes no focus; "Use template" still adds its text to the draft.
-        guard !isComposerSlotHidden else { return }
+        guard !ThreadComposerSlot.isHidden(messages: messages) else { return }
+        // Quote, "Use template" and the like go on in the composer, so Find makes room for it.
+        isFindOpen = false
         composerFocusSequence &+= 1
         composerFocusRequest = ComposerFocusRequest(id: composerFocusSequence, selection: selection)
     }

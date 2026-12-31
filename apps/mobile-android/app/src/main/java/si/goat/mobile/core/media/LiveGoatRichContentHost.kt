@@ -253,7 +253,14 @@ internal class LiveGoatRichContentHost(
     ): HostCallResult<Triple<String, String, String>> {
         val effectiveThreadId = threadId?.takeIf { it.isNotBlank() }
             ?: attachmentThreadByKey["${environmentId.trim()}::$cleanAttachmentId"]
-        val route = resolveMediaRoute(environmentId, effectiveThreadId)
+        // A bot chat can open from pool status before its thread card or the fleet list arrives.
+        val route = resolveMediaRoute(environmentId, effectiveThreadId) ?: effectiveThreadId?.let { thread ->
+            val scoped = HostScopedThreadId.parse(thread, environmentId)
+            val owner = scoped.environmentId
+            runtime.frames.fleetState.allHostStatuses().values.firstOrNull {
+                it.poolOwner?.isReady == true && it.poolOwner.nodeId == owner && runtime.isDirectlyConnected(it.environmentId)
+            }?.let { RichMediaRoute(it.environmentId, scoped.threadId, owner to owner) }
+        }
         if (route == null || route.rawThreadId.isBlank()) {
             return HostCallResult.Failure(
                 HostCallError(

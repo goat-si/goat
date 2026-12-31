@@ -3,10 +3,6 @@ package si.goat.mobile
 import si.goat.mobile.testsupport.EnabledControlScreen
 import si.goat.mobile.testsupport.InMemorySecretStore
 import si.goat.mobile.testsupport.foregroundApplication
-import androidx.compose.foundation.layout.Column
-import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
-import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
-import si.goat.mobile.features.bots.tab.botsSearchToggle
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Looper
@@ -21,7 +17,6 @@ import androidx.compose.ui.semantics.getOrNull
 import java.io.File
 import java.time.Duration
 import java.util.Locale
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -49,7 +44,6 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.RustThreadBaselineStore
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOptions
@@ -77,8 +71,6 @@ import si.goat.mobile.features.bots.chat.resolveGoatBotAttachmentFromUri
 import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
 import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
-import si.goat.mobile.features.bots.tab.BotsScreen
-import si.goat.mobile.features.bots.tab.BotsTabState
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxScreen
@@ -1192,11 +1184,14 @@ class Beta25BotsConnectorsInboxTest {
     @Test
     fun bo14_theSearchFindsABotByNameAndByItsLastLine() = runTest {
         val live = attachLive()
-        val ui = renderBots(live)
+        val ui = renderShell(live)
         ui.await("the roster") { ui.has("Scout") && ui.has("Archivist") }
-        assertFalse("No search row until it is asked for", ui.has("Clear bot search") || ui.fieldExists("Search bots"))
+        val row = ui.topOf("Scout")
+        assertFalse("No search until it is asked for", ui.has("Clear bot search") || ui.fieldExists("Search bots"))
         ui.click("Search bots")
-        assertTrue("The button closes the search now", ui.has("Cancel search"))
+        assertTrue("The search has its own way out", ui.has("Cancel search"))
+        assertFalse("It takes the place of the header", ui.has("Connect apps"))
+        assertEquals("The list stays where it is", row, ui.topOf("Scout"), 0.5f)
         ui.type("Search bots", "sco")
         ui.await("only Scout") { ui.has("Scout") && !ui.has("Archivist") }
         ui.type("Search bots", "nobody")
@@ -1232,6 +1227,17 @@ class Beta25BotsConnectorsInboxTest {
         assertEquals("One way in: ${ui.texts()}", 1, ui.texts().count { it.startsWith("Connect apps") })
         ui.click("Connect apps, sign-in needed")
         ui.await("the sheet") { ui.has("0 connected") }
+    }
+
+    @Test
+    fun theDockTakesWordsInPlace() = runTest {
+        val live = attachLive()
+        val ui = renderShell(live)
+        ui.await("the roster") { ui.has("Scout") }
+        ui.type("Message GOAT", "ship it")
+        assertTrue("No page opened: ${ui.texts()}", ui.has("Scout") && ui.isEnabled("Send message"))
+        ui.click("Send message")
+        ui.await("the page the dock opened sends it") { live.bridge.sentRpcs.count { "ship it" in it.paramsJson } == 1 }
     }
 
     @Test
@@ -1388,19 +1394,6 @@ class Beta25BotsConnectorsInboxTest {
     private fun renderShell(live: Live, bots: List<Pair<String, String>> = threeBots): Ui {
         emitBots(live, bots)
         return render { GoatWorkspaceApp(coreClient = live.client) }
-    }
-
-    private fun TestScope.renderBots(live: Live): Ui {
-        emitBots(live)
-        val state = BotsTabState(live.client, InMemoryFleetKeyValueStore(), CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)), {}, { _, _ -> }, { true })
-        // The shell puts the buttons and the field into the header of the tab.
-        return render {
-            Column {
-                BotsTabHeaderTrailing(searchOpen = state.searchOpen, onSearch = botsSearchToggle(live.client, state), onConnectApps = { state.connectAppsOpen = true }) { }
-                if (state.searchOpen) BotsInlineSearchRow(state)
-                BotsScreen(live.client, state, onOpenPairing = null, onManageMachines = null)
-            }
-        }
     }
 
     private suspend fun opened(chat: GoatBotFullService): GoatBotFullSnapshot = (chat.loadSnapshot() as M4CResult.Success).value
@@ -1637,6 +1630,8 @@ class Beta25BotsConnectorsInboxTest {
             }
             throw AssertionError("No '$label' after scrolling; saw ${texts()}")
         }
+
+        fun topOf(label: String): Float = nodes().first { node -> textsOf(node).any { it == label } }.boundsInRoot.top
 
         fun fieldExists(label: String): Boolean =
             nodes().any { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.SetText) != null }

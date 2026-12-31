@@ -105,6 +105,7 @@ declare namespace chrome {
       readonly pinned: boolean;
       readonly incognito: boolean;
       readonly discarded?: boolean;
+      readonly lastAccessed?: number;
       readonly status?: string;
       readonly groupId?: number;
     }

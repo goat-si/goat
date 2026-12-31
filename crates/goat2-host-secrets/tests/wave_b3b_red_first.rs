@@ -71,10 +71,8 @@ fn otp_handle_requires_snapshot_pinned_approval_and_blocks_cross_site_reuse_with
 
     // Cross-site approval MUST fail closed.
     let evil_pin = pin("snap-42", "https://evil.example.test");
-    assert_eq!(
-        store.approve(&handle, &thread, &evil_pin).unwrap_err(),
-        OtpHandleError::CrossSiteOriginMismatch
-    );
+    let got = store.approve(&handle, &thread, &evil_pin).unwrap_err();
+    assert_eq!(got, OtpHandleError::CrossSiteOriginMismatch);
 
     // Valid snapshot-pinned approval succeeds without echoing plaintext OTP.
     let receipt = store
@@ -192,11 +190,8 @@ fn keychain_wait_notice_threshold_is_1500ms_and_emits_waiting_then_auto_clears()
     waiting_rx
         .recv_timeout(Duration::from_secs(3))
         .expect("must emit non-blocking Waiting notice while OS call is blocked");
-    assert_eq!(
-        slow_events.lock().unwrap().len(),
-        1,
-        "only Waiting should be emitted before resolve"
-    );
+    let got = slow_events.lock().unwrap().len();
+    assert_eq!(got, 1, "only Waiting should be emitted before resolve");
 
     release_tx.send(()).unwrap();
     assert_eq!(join.join().unwrap().unwrap(), 7);

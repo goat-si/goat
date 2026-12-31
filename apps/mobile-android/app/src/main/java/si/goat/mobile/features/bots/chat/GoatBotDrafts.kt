@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -11,6 +12,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_ATTACHMENTS
 import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.preview.PreviewGoatCoreClient
@@ -26,6 +28,8 @@ internal class GoatBotDrafts(
     private val update: ((GoatBotFullUiState) -> GoatBotFullUiState) -> Unit,
 ) {
     private val attachments = HashMap<String, List<GoatBotDraftAttachment>>()
+    private val preparing = HashMap<String, Int>()
+    private val readErrors = HashMap<String, String>()
     private var openKey: String? = null
     private var following: Job? = null
 
@@ -46,10 +50,63 @@ internal class GoatBotDrafts(
 
     private fun quoteOf(key: String): QuotedMessage? = store.get(key).quote
 
+    /** Picker results and clipboard reads may finish after another tab has opened. */
+    fun importFiles(
+        key: String?, count: Int, limitMessage: String, onRead: () -> Unit,
+        resolve: suspend (Int) -> GoatBotAttachmentResolution,
+        complete: (List<GoatBotDraftAttachment>, String, String?) -> Unit,
+    ): Boolean {
+        if (key == null || count == 0) {
+            onRead()
+            return false
+        }
+        val start = newestKey(key)
+        val pending = preparing[start] ?: 0
+        val slots = (COMPOSER_MAX_ATTACHMENTS - attachments[start].orEmpty().size - pending).coerceIn(0, count)
+        if (slots == 0) {
+            onRead()
+            complete(emptyList(), start, limitMessage)
+            return false
+        }
+        preparing[start] = pending + slots
+        update { it }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val results = mutableListOf<GoatBotAttachmentResolution>()
+            try {
+                repeat(slots) { results += resolve(it) }
+            } finally {
+                val home = newestKey(key)
+                val left = (preparing[home] ?: 0) - slots
+                if (left > 0) preparing[home] = left else preparing.remove(home)
+                val error = results.firstNotNullOfOrNull { it.errorMessage } ?: limitMessage.takeIf { slots < count }
+                try {
+                    complete(results.mapNotNull { it.attachment }, home, error)
+                } finally {
+                    onRead()
+                }
+            }
+        }
+        return true
+    }
+
+    fun saveFilesElsewhere(key: String, open: GoatBotFullUiState, files: List<GoatBotDraftAttachment>, error: String?): Boolean {
+        if (isOf(key, open) && open.editingQueuedId == null) return false
+        val home = newestKey(key)
+        if (files.isNotEmpty()) attachments[home] = (attachments[home].orEmpty() + files).distinctBy { it.id }
+        if (error != null) readErrors[home] = error
+        return true
+    }
+
     /** [next] with the words of the chat it shows, when that is another chat than in [prev]. */
     fun follow(prev: GoatBotFullUiState, next: GoatBotFullUiState): GoatBotFullUiState {
         val from = prev.snapshot?.draftKey
         val to = next.snapshot?.draftKey ?: return next
+        val pending = to in preparing || (from != null && from in preparing && prev.snapshot.isSameChatAs(next.snapshot))
+        val error = readErrors[to]
+        return restore(prev, next.copy(preparingAttachments = pending, actionErrorMessage = error ?: next.actionErrorMessage), from, to)
+    }
+
+    private fun restore(prev: GoatBotFullUiState, next: GoatBotFullUiState, from: String?, to: String): GoatBotFullUiState {
         if (from == to) {
             // The change of a queued message ended, so the draft from before it is back.
             val endsEdit = prev.editingQueuedId != null && next.editingQueuedId == null && next.composerText.isEmpty()
@@ -84,10 +141,12 @@ internal class GoatBotDrafts(
         val key = state.snapshot?.draftKey ?: return
         val left = prev.snapshot?.draftKey
         if (left != null && left != key && prev.snapshot.isSameChatAs(state.snapshot)) {
+            preparing.remove(left)?.let { preparing[key] = (preparing[key] ?: 0) + it }
             forget(left)
             moved[left] = key
         }
         moved.remove(key)
+        readErrors.remove(key)
         if (key != openKey) agreedQuote = quoteOf(key)
         if (state.composerQuote != agreedQuote) {
             agreedQuote = state.composerQuote
@@ -227,16 +286,20 @@ internal class GoatBotDrafts(
     }
 }
 
+internal fun GoatBotFullSnapshot.canSubmitDraft(text: String, files: Int): Boolean {
+    if (files > 0 && attachmentRelayUnavailable) return false
+    val ready = isOnline && refusedBy == null && availability == GoatBotAvailability.READY
+    return GoatBotComposerRules.canSubmit(text, files, ready || keepsUnsent(text, files))
+}
+
 /** The state after the person typed [text]. Nothing else on screen depends on it, so the rows are not built again. */
 internal fun GoatBotFullUiState.typed(text: String): GoatBotFullUiState {
     if (composerText == text) return this
-    val snap = snapshot
-    val ready = snap?.isOnline == true && snap.refusedBy == null && snap.availability == GoatBotAvailability.READY
-    val hasDraft = text.isNotBlank() || attachments.isNotEmpty()
+    val hasDraft = preparingAttachments || text.isNotBlank() || attachments.isNotEmpty()
     return copy(
         composerText = text,
-        canSubmit = (ready || snap?.keepsUnsent(text, attachments.size) == true) && GoatBotComposerRules.canSubmit(text, attachments.size, true),
-        showsStopAction = !hasDraft && !snap?.activeRunId.isNullOrBlank(),
+        canSubmit = !preparingAttachments && snapshot?.canSubmitDraft(text, attachments.size) == true,
+        showsStopAction = !hasDraft && !snapshot?.activeRunId.isNullOrBlank(),
     )
 }
 

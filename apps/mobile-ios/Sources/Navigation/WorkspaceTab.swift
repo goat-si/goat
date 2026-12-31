@@ -49,11 +49,6 @@ public enum WorkspaceTab: String, CaseIterable, Identifiable, Sendable, Hashable
         self == .bots
     }
 
-    /// Exact RN `WorkspaceMuseDock` rule: Row 1 composer pill renders ONLY on Bots & Threads.
-    public var showsMuseComposer: Bool {
-        self == .bots || self == .threads
-    }
-
     /// Exact RN `WorkspaceMuseDock` placeholder copy for Row 1 composer pill.
     public var museComposerPlaceholder: String? {
         localizedMuseComposerPlaceholder(locale: GoatL10n.activeLocale)
@@ -68,11 +63,6 @@ public enum WorkspaceTab: String, CaseIterable, Identifiable, Sendable, Hashable
         case .inbox, .library:
             return nil
         }
-    }
-
-    /// Exact RN `WorkspaceMuseDock` outer radius: `28pt` with composer row, `30pt` tab bar only.
-    public var museDockCornerRadius: CGFloat {
-        showsMuseComposer ? 28 : 30
     }
 
     /// Exact Inbox attention dot rule: show `8pt` attention dot ONLY on `inbox` when `needsYou > 0`.

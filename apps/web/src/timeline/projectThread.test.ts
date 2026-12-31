@@ -345,6 +345,11 @@ describe("projectGoat2Thread", () => {
     expect(failed([]).visibleTurnItems.at(-1)!.item).toMatchObject({ type: "error", status: "failed", failure: { class: "unknown", message: "Codex exited (code 1)." } });
     const engineError = completed(3, "r1", "e1", { type: "error", failure: { class: "provider_error", message: "Rate limited", code: null, retryable: true } });
     expect(failed([engineError]).visibleTurnItems.filter((r) => r.item.type === "error").map((r) => r.sourceItemId)).toEqual(["e1"]);
+    const reason = "This AI account cannot receive Google Workspace data. Choose another provider for this chat.";
+    const kept = project(run1("hello", reqOpened(3, "resend:r1", "r1", { kind: "resend", summary: "The engine could not start. Retry or drop?", context: reason }), finished(4, "r1", "failed", reason)));
+    expect(notices(kept).join(" ")).toContain("Google Workspace");
+    expect(notices(kept).join(" ")).not.toContain("engine");
+    expect(kept.visibleTurnItems.some((r) => r.item.type === "error")).toBe(false);
   });
 
   it("groups a late item under its origin run, after that run's items", () => {

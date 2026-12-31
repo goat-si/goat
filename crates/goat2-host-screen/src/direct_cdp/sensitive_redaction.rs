@@ -231,6 +231,8 @@ pub(crate) fn redact_cross_frame_fragments(
         Text,
         Name,
         FieldValue,
+        Selected(usize),
+        Option(usize),
     }
 
     // Collect normalized non-empty textual fragments across all frames/elements.
@@ -254,16 +256,34 @@ pub(crate) fn redact_cross_frame_fragments(
                 segments.push((idx, FieldSlot::FieldValue, norm));
             }
         }
+        for (key, slot) in [
+            ("selected", FieldSlot::Selected as fn(usize) -> FieldSlot),
+            ("options", FieldSlot::Option),
+        ] {
+            let labels = el["field"][key].as_array();
+            for (at, label) in labels.into_iter().flatten().enumerate() {
+                let label = label.as_str().or(label["label"].as_str()).unwrap_or("");
+                let norm = normalize_for_secret_match(label).trim().to_owned();
+                if !norm.is_empty() {
+                    segments.push((idx, slot(at), norm));
+                }
+            }
+        }
     }
     if segments.is_empty() {
         return false;
     }
 
     let mut flagged: HashSet<(usize, FieldSlot)> = HashSet::new();
-    for sep in ["", " "] {
+    let is_label = |slot: &FieldSlot| matches!(slot, FieldSlot::Selected(_) | FieldSlot::Option(_));
+    // The labels of a list stand between the texts around it, which can hold the two halves of a secret.
+    for (sep, labels) in [("", true), (" ", true), ("", false), (" ", false)] {
+        let segments = segments
+            .iter()
+            .filter(|(_, slot, _)| labels || !is_label(slot));
         let mut joined = String::new();
-        let mut ranges: Vec<(usize, usize, usize, FieldSlot)> = Vec::with_capacity(segments.len());
-        for (seg_i, (elem_idx, slot, text)) in segments.iter().enumerate() {
+        let mut ranges: Vec<(usize, usize, usize, FieldSlot)> = Vec::new();
+        for (seg_i, (elem_idx, slot, text)) in segments.enumerate() {
             if seg_i > 0 && !sep.is_empty() {
                 joined.push_str(sep);
             }
@@ -281,13 +301,46 @@ pub(crate) fn redact_cross_frame_fragments(
             }
             for (m_start, _) in joined.match_indices(needle) {
                 let m_end = m_start + needle.len();
-                for &(r_start, r_end, elem_idx, slot) in &ranges {
-                    if r_start < m_end && r_end > m_start {
-                        flagged.insert((elem_idx, slot));
-                    }
+                let first = ranges.partition_point(|range| range.1 <= m_start);
+                let hit = ranges[first..].iter().take_while(|range| range.0 < m_end);
+                flagged.extend(hit.map(|range| (range.2, range.3)));
+            }
+        }
+    }
+    // Each label of a list can be the one next to what stands before or after the list.
+    let runs: Vec<_> = segments.chunk_by(|a, b| a.0 == b.0).collect();
+    let lists = |run: &[(usize, FieldSlot, String)]| run.iter().any(|part| is_label(&part.1));
+    for pair in runs
+        .windows(2)
+        .filter(|pair| lists(pair[0]) || lists(pair[1]))
+    {
+        for needle in needles.iter().filter(|needle| needle.chars().count() >= 4) {
+            for (at, _) in needle.char_indices().skip(1) {
+                let (start, end) = (needle[..at].trim_end(), needle[at..].trim_start());
+                let before: Vec<_> = pair[0].iter().filter(|p| p.2.ends_with(start)).collect();
+                if before.is_empty() || start.is_empty() || end.is_empty() {
+                    continue;
+                }
+                let after: Vec<_> = pair[1].iter().filter(|p| p.2.starts_with(end)).collect();
+                if !after.is_empty() {
+                    // The text beside a list is as it was without one.
+                    let both = before.into_iter().chain(after);
+                    let labels = both.filter(|part| is_label(&part.1));
+                    flagged.extend(labels.map(|part| (part.0, part.1)));
                 }
             }
         }
+    }
+    // A chosen label is listed too.
+    for run in runs.iter().filter(|run| lists(run)) {
+        let labels = || run.iter().filter(|part| is_label(&part.1));
+        let hidden = labels().filter(|part| flagged.contains(&(part.0, part.1)));
+        let hidden: HashSet<&str> = hidden.map(|part| part.2.as_str()).collect();
+        flagged.extend(
+            labels()
+                .filter(|p| hidden.contains(p.2.as_str()))
+                .map(|p| (p.0, p.1)),
+        );
     }
 
     if flagged.is_empty() {
@@ -302,6 +355,18 @@ pub(crate) fn redact_cross_frame_fragments(
                 FieldSlot::FieldValue => {
                     if let Some(field) = el.get_mut("field").and_then(Value::as_object_mut) {
                         field.insert("value".to_owned(), Value::String(replacement.to_owned()));
+                    }
+                }
+                FieldSlot::Selected(at) => el["field"]["selected"][at] = replacement.into(),
+                // Which labels of a list are hidden would tell what the secret is.
+                FieldSlot::Option(_) => {
+                    let field = el.get_mut("field").and_then(Value::as_object_mut);
+                    if let Some(field) = field
+                        && let Some(Value::Array(options)) = field.remove("options")
+                    {
+                        let more = field.get("moreOptions").and_then(Value::as_u64);
+                        let more = more.unwrap_or(0) + options.len() as u64;
+                        field.insert("moreOptions".into(), more.into());
                     }
                 }
             }

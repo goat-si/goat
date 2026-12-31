@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 final class ComposerKeyTextView: UITextView {
     let placeholderLabel = UILabel()
     var onReturn: ((ComposerReturnKeyModifiers) -> Void)?
-    var onPasteImages: (([ComposerPastedImagePayload]) -> Void)?
+    var beginImagePaste: (@MainActor (Int) -> ComposerImagePasteHandler?)?
     /// Asked with pasted text and the selected UTF-16 length before the text view inserts it.
     var onPasteText: ((_ text: String, _ selectionLength: Int) -> ComposerPasteHandling)?
     /// Where the picked references stand in a text.
@@ -72,12 +72,12 @@ final class ComposerKeyTextView: UITextView {
                 super.paste(sender)
                 return
             }
-            Task { @MainActor [weak self] in
+            guard let deliver = beginImagePaste?(rawInputs.count) else { return }
+            Task { @MainActor in
                 let payloads = await Task.detached(priority: .userInitiated) {
                     Self.encodeClipboardImagesOffMain(rawInputs)
                 }.value
-                guard !payloads.isEmpty else { return }
-                self?.onPasteImages?(payloads)
+                deliver(payloads)
             }
             return
         }

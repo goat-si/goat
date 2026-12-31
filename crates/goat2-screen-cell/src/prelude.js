@@ -330,18 +330,20 @@ const __secretRef = (secretRef) => {
   if (typeof secretRef !== 'string' || secretRef.length === 0)
     throw new ScreenError('invalid_argument', 'A secret reference must be a nonempty string; nothing was sent.', true);
 };
+// The first call says that the action goes on, so a host that pauses after a write does not pause between the two.
+let __goesOn = {};
 const __afterInput = async (first, next) => {
-  const done = await first();
-  const firstId = __doneCallIds.get(done);
+  let sent;
+  try { __goesOn = { continues: true }; sent = first(); } finally { __goesOn = {}; }
+  const firstId = __doneCallIds.get(await sent);
   try { return await next(); }
   catch (raw) {
     const error = __error(raw);
     const ids = [firstId, __errorCallIds.get(error)].filter((id) => Number.isSafeInteger(id));
     const message = 'Earlier screen calls were dispatched (call IDs ' + ids.join(', ') + '); the operation may have landed. ' + error.message;
-    const detail = { dispatchedCallIds: ids, cause: { code: error.code, message: error.message } };
-    const nextStep = 'Observe the target before retrying.';
-    const partial = new ScreenError('unknown_outcome', message, false, { detail, nextStep });
-    __rememberPartial(partial, __safeStringify({ code: 'unknown_outcome', message, nothingSent: false, detail, nextStep }));
+    const more = { detail: { dispatchedCallIds: ids, cause: { code: error.code, message: error.message } }, nextStep: 'Observe the target before retrying.' };
+    const partial = new ScreenError('unknown_outcome', message, false, more);
+    __rememberPartial(partial, __safeStringify({ code: 'unknown_outcome', message, nothingSent: false, ...more }));
     throw partial;
   }
 };
@@ -389,14 +391,14 @@ const __currentObservations = new Map();
 const __sharedObservations = new Map();
 const __lowInputResolvers = new WeakMap();
 const __lowTargetInputs = new Set(['click', 'right_click', 'hover', 'drag', 'scroll', 'select_text', 'select_option',
-  'set_value', 'press_key', 'type_text', 'select', 'tab_upload', 'tab_fill_secret']);
+  'set_value', 'press_key', 'type_text', 'tab_paste', 'select', 'tab_upload', 'tab_fill_secret']);
 const __legacy = (arg) =>
   arg !== null && typeof arg === 'object' && !Array.isArray(arg) && !__winPt(arg) &&
   ('ref' in arg || 'elementRef' in arg || 'point' in arg || 'x' in arg || 'selector' in arg || 'targetRef' in arg ||
     'sourceRef' in arg || 'deltaY' in arg || 'deltaX' in arg || 'mode' in arg || 'baseObservationId' in arg || 'urlIncludes' in arg || 'loadState' in arg);
 const __pointerMethods = new Set(['click', 'right_click', 'drag', 'scroll', 'move_cursor']);
 const __inputs = new Set(['click', 'right_click', 'hover', 'drag', 'scroll', 'select_text', 'set_value', 'press_key',
-  'type_text', 'select', 'tab_upload', 'tab_fill_secret', 'tab_fill_login', 'tab_fill_card', 'tab_fill_one_time_code', 'tab_dialog', 'tab_evaluate', 'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'bring_to_front', 'launch_app', 'invoke_menu', 'select_option']);
+  'type_text', 'tab_paste', 'select', 'tab_upload', 'tab_fill_secret', 'tab_fill_login', 'tab_fill_card', 'tab_fill_one_time_code', 'tab_dialog', 'tab_evaluate', 'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'bring_to_front', 'launch_app', 'invoke_menu', 'select_option']);
 
 // Site note origins: omitted (the bound tab's origin) or an http(s) origin; anything else is refused before sending.
 const __siteNoteOrigin = (origin) => {
@@ -529,6 +531,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
     preflight({ secretRef });
     return __afterInput(() => act('click', 'click', aimed), () => call('tab_fill_secret', { secretRef, ...__clicked(aimed) }));
   },
+  paste: async (text, target, options = {}) => __pasteText(tab, aim, act, text, target, options),
   upload: (target, files) => {
     if (!tab) throw new ScreenError('unsupported', 'Uploads are only available on tabs.', true);
     return call('tab_upload', { ...aim(target), files });
@@ -1013,8 +1016,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       throw new ScreenError('invalid_argument', 'Input exceeds the remaining call or argument limit; nothing was sent.', true);
   };
   // A tab's plain { x, y } object (nothing else) names a CSS viewport point.
-  const cssPt = (target) => tab && target !== null && typeof target === 'object' && !Array.isArray(target) &&
-    !__handles.has(target) && Reflect.ownKeys(target).length === 2 && 'x' in target && 'y' in target;
+  const cssPt = (target) => tab && __cssPoint(target);
   // Tab clicks keep their screenshot; any other tab input may scroll or change the page, so it retires it.
   const retire = () => { if (seen.image) seen.retired = true; seen.image = undefined; liveShots.clear(); };
   // Pictures whose pixels still show the page: every one taken since the last input that could move it.
@@ -1097,7 +1099,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       observationDirty = true;
       if (method !== 'click' && method !== 'right_click') retire();
     }
-    const reply = await __checked(method, { ...arg, targetRef: ref }, !tab && __batchable.has(method) && (__batchWithoutTarget.has(method) || arg.elementRef !== undefined || 'x' in arg));
+    const reply = await __checked(method, { ...arg, ...__goesOn, targetRef: ref }, !tab && __batchable.has(method) && (__batchWithoutTarget.has(method) || arg.elementRef !== undefined || 'x' in arg));
     const result = done(reply, arg, verify, throwOnRefusal);
     if (result && result.verdict === 'refused') {
       __remember({ call: name, verdict: 'refused', refusalCode: result.refusalCode, nothingSent: result.nothingSent });
@@ -1174,7 +1176,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     // Only an input that asked to wait says how the wait ended.
     const settle = !tab && isObj && arg.waitForSettle !== undefined && value.settle !== null && typeof value.settle === 'object'
       ? { settle: __settleShown(value.settle) } : {};
-    return { ok: true, verdict, ...hover, ...settle, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
+    return { ok: true, verdict, ...hover, ...settle, ...__fieldText(value), ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
 
   };
   const checkEmptyTarget = (target) => {
@@ -1378,7 +1380,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       const { destructive: _destructive, ...rest } = arg;
       arg = rest;
     }
-    if (['selector', 'ref', 'elementRef', 'point', 'x', 'y', 'targetRef', 'mode', 'name', 'role', 'id'].some((key) => key in arg))
+    if (['selector', 'target', 'ref', 'elementRef', 'point', 'x', 'y', 'targetRef', 'mode', 'name', 'role', 'id'].some((key) => key in arg))
       return legacyInput(method, arg, dispatch);
     const required = method === 'press_key' ? 'key' : 'text';
     if (typeof arg[required] !== 'string' || !arg[required].length)
@@ -1799,19 +1801,16 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return run();
     },
     type: (text, target, options = {}) => {
-      options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal', 'waitForSettle']);
-      if (typeof text !== 'string' || ['send', 'replace', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
-        throw new ScreenError('invalid_argument', 'type needs text and boolean options; nothing was sent.', true);
-      if (Array.isArray(target) || __winPt(target) || cssPt(target))
-        throw new ScreenError('invalid_argument', 'Click the point first, then type without a target.', true);
+      options = __only('type options', options, ['send', 'replace', 'verify', 'throwOnRefusal', ...(tab ? [] : ['waitForSettle'])]);
+      __checkText(tab, 'type', text, target, options);
       const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('type', 'type_text', {
           text,
           ...(target === undefined ? {} : aim(target)),
-          ...(!tab && options && options.replace === true ? { replace: true } : {}),
-          ...(!tab && options && options.send === true ? { send: true } : {}),
-          ...(!tab && options && options.verify === true ? { verify: true } : {}),
+          ...(options.replace === true ? { replace: true } : {}),
+          ...(!tab && options.send === true ? { send: true } : {}),
+          ...(!tab && options.verify === true ? { verify: true } : {}),
           ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       if (target !== undefined && needsImplicitObserve(target)) {
@@ -1859,9 +1858,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
         ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
-      const run = () => tab && actualTarget !== undefined
-        ? __afterInput(() => common.click(actualTarget), sendPress)
-        : sendPress();
+      const run = () => tab && actualTarget !== undefined ? __afterInput(() => common.click(actualTarget), sendPress) : sendPress();
       if (actualTarget !== undefined && needsImplicitObserve(actualTarget)) {
         preflight({ ...parsedKey, ...actualOpts });
         return ensureObserved().then(run);
@@ -2048,7 +2045,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
     call,
     observe,
     common,
-    select: (target, value) => surface.select(target, value),
+    // The tab's own paste and select: the public ones would read '>> nth=0' as a locator again.
+    own: {},
     observation: () => seen.observation,
     stale: (scope) => !seen.observation || observationDirty || observationScope !== scope,
   };
@@ -2445,8 +2443,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
     }
     return out;
   };
+  Object.assign(locatorPage.own, { paste: surface.paste, select: surface.select });
   // Each method's arguments are checked before normalizing could drop anything; a handle only fills a target slot.
-  const targetSlots = { click: [0], hover: [0], type: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], selectOption: [0], select: [0], fillSecret: [0], fillLogin: [1, 2], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
+  const targetSlots = { click: [0], hover: [0], type: [1], paste: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], selectOption: [0], select: [0], fillSecret: [0], fillLogin: [1, 2], fillCard: [1], fillOneTimeCode: [1], upload: [0] };
   for (const key of Object.keys(surface)) {
     const method = surface[key];
     if (typeof method !== 'function') continue;
@@ -2521,7 +2520,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
   const lowInput = (method, arg) => {
     __checkArgs([arg]);
     const { targetRef: _targetRef, ...rest } = arg;
-    const run = () => method === 'press_key' || method === 'type_text'
+    const run = () => ['press_key', 'type_text', 'tab_paste'].includes(method)
       ? legacyKeyboard(method, rest, lowSend)
       : legacyInput(method, rest, lowSend);
     if (!tab && method !== 'drag' && typeof rest.selector === 'string' && !seen.observation) {
@@ -3416,7 +3415,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'end_foreground', 'list_tabs', 'select_tab', 'open_tab', 'claim_tab', 'claim_external_tab', 'keep_tab',
     'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'close_tab', 'observe',
     'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'select_option', 'find_text', 'fetch_tab',
-    'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
+    'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_paste', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code', 'tab_emulate', 'tab_network', 'tab_ws_frames',
     'tab_analyze', 'tab_wait_for_function', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',
     'tab_clear_storage', 'tab_batch', 'read_site_note', 'write_site_note', 'app_fill_secret', 'app_fill_login',

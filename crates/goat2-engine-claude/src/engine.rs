@@ -905,6 +905,9 @@ mod bot_api_confinement_tests;
 mod claude_5_6_tests;
 #[cfg(test)]
 mod external_mcp_tests;
+#[cfg(all(test, unix))]
+#[path = "process/lineage_tests.rs"]
+mod idle_reclaim_tests;
 #[cfg(test)]
 mod parity_2026_12_06_tests;
 #[cfg(all(test, unix))]

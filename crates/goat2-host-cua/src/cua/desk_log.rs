@@ -15,9 +15,13 @@ mod log_reads;
 mod provenance;
 
 pub use app_admission::{
-    CleanRuns, app_is_revoked, is_full_access_app_run_with_views, is_full_access_app_thread,
+    CleanRuns, answer_words, app_is_revoked, edit_words, is_full_access_app_run_with_views,
+    is_full_access_app_thread, is_inside_run_with_views,
 };
-use app_admission::{is_late_input, is_unsent_agent_input};
+use app_admission::{
+    is_app_webhook, is_late_input, is_own_wake, is_side_chat_prompt, is_unsent_agent_input,
+    slim_words,
+};
 pub use ids::{
     ASK_PREFIX, PERSON_CARD_DEFAULT_TTL_MINUTES, REVOKED_PREFIX, approval_app, attempt_id,
     attempt_number, clamp_summary, foreground_request_id, is_attempt_of, is_person_cua_card,
@@ -66,6 +70,9 @@ fn slim_desk_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::I
     if is_remote_launch_input_candidate(input)
         || is_unsent_agent_input(input)
         || is_late_input(input)
+        || is_own_wake(input)
+        || is_app_webhook(input)
+        || is_side_chat_prompt(input)
     {
         // Preserve the sender key without untrusted content.
         slim.client_request_id = input.client_request_id.clone();
@@ -123,7 +130,7 @@ impl crate::gate_log::Selector for DeskEvents {
             LogEvent::RequestResolved(resolved) if is_desk_request(&resolved.request_id) => Some(
                 LogEvent::RequestResolved(crate::gate_log::slim_resolved(resolved)),
             ),
-            _ => None,
+            _ => slim_words(event),
         }
     }
 
@@ -193,7 +200,10 @@ impl crate::gate_log::Selector for DeskEvents {
                 _ => {}
             }
         }
-        let mut keep: Vec<bool> = retirable.iter().map(|retirable| !*retirable).collect();
+        // That a message was edited stays known as long as the message, which a later retry repeats.
+        let mut keep: Vec<bool> = (events.iter().zip(retirable))
+            .map(|(event, retirable)| !*retirable || matches!(event, LogEvent::InputChanged(_)))
+            .collect();
         for (key, (opened, resolved)) in &last_allow {
             if last_revoke
                 .get(key)
