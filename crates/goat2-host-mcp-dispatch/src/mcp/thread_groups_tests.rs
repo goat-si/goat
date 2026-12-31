@@ -32,19 +32,13 @@ fn reason(result: &SurfaceResult) -> String {
     }
 }
 
-/// Waits until `thread` has an active run and returns it.
+/// Waits until the engine has the turn of `thread`'s active run and returns the run. Before that
+/// the start waits on real git processes, while the paused clock runs through a stop's deadlines.
 async fn active_run(fx: &Fixture, thread: &ThreadId) -> goat2_contracts::RunId {
-    let mut cards = fx.host.subscribe_card_updates();
-    tokio::time::timeout(HANG_GUARD, async {
-        loop {
-            if let Some(run) = fx.host.store().card(thread).and_then(|c| c.active_run_id) {
-                return run;
-            }
-            let _ = cards.recv().await;
-        }
-    })
-    .await
-    .expect("the run starts")
+    let started = || !fx.fake.turn_texts(thread).is_empty();
+    eventually("the turn starts", started).await;
+    let card = fx.host.store().card(thread).expect("the thread's card");
+    card.active_run_id.expect("an active run")
 }
 
 fn force_shutdowns(fx: &Fixture, thread: &ThreadId) -> usize {

@@ -166,10 +166,12 @@ async fn run_stall_monitor(weak: crate::core::WeakHost) {
                 continue;
             };
             for m in &mut snap.members {
+                // Queue before card: a run starting between the two reads shows up in one of them.
+                let fold = host.inner.store.fold(&m.thread_key);
+                m.queued = fold.is_some_and(|f| !f.queued_inputs.is_empty());
                 let card = host.inner.store.card(&m.thread_key);
-                m.working = m.active
-                    && !m.muted
-                    && card.as_ref().is_some_and(|c| c.active_run_id.is_some());
+                let running = card.as_ref().is_some_and(|c| c.active_run_id.is_some());
+                m.working = m.active && !m.muted && running;
                 m.held = thread_held(&host, &m.thread_key);
                 m.remote = card.is_none();
             }
@@ -179,10 +181,7 @@ async fn run_stall_monitor(weak: crate::core::WeakHost) {
         }
         let interval = host.board().stall_poll_interval();
         drop(host);
-        tokio::select! {
-            _ = notify.notified() => {},
-            _ = tokio::time::sleep(interval) => {},
-        }
+        let _ = tokio::time::timeout(interval, notify.notified()).await;
     }
 }
 

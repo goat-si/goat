@@ -589,7 +589,7 @@ mod settings_writer_tests {
         let _hook_guard = SaveHookGuard;
         let writing = host.clone();
         let writer = std::thread::spawn(move || {
-            let done = writing.inner.providers.set_instance(
+            writing.inner.providers.set_instance(
                 &writing,
                 ProviderInstance {
                     instance_id: "codex".into(),
@@ -599,19 +599,22 @@ mod settings_writer_tests {
                 },
                 &Default::default(),
                 &[],
-            );
-            (done, Instant::now())
+            )
         });
         entered
             .recv_timeout(Duration::from_secs(5))
             .expect("first save never parked");
         settings::save_hook::set(None);
 
-        // While the save is parked: the state is free and a refresh answers on time with a list.
-        assert!(
-            host.inner.providers.try_state().is_some(),
-            "state held across the save"
-        );
+        // While the save is parked: the state gets free (another task may hold it for a moment)
+        // and a refresh answers on time with a list.
+        let state_free = async {
+            while host.inner.providers.try_state().is_none() {
+                tokio::task::yield_now().await;
+            }
+        };
+        (tokio::time::timeout(Duration::from_secs(5), state_free).await)
+            .expect("state held across the save");
         fake.set_probe_delay(Duration::from_millis(800));
         let refreshing = Instant::now();
         host.command(goat2_contracts::ClientFrame::RefreshProviders {
@@ -636,12 +639,8 @@ mod settings_writer_tests {
 
         // Release: the command answers only after the apply.
         release.send(()).unwrap();
-        let (done, answered_at) = writer.join().unwrap();
-        done.expect("saved");
-        assert!(
-            !codex(&host).enabled,
-            "applied before the answer: {answered_at:?}"
-        );
+        writer.join().unwrap().expect("saved");
+        assert!(!codex(&host).enabled, "applied before the answer");
         assert_eq!(codex(&host).probe.status, ServerProviderState::Disabled);
         // The refresh's probe (old, enabled settings) ends after the apply: stale, not applied.
         tokio::time::sleep(Duration::from_millis(1200)).await;

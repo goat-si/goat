@@ -1588,12 +1588,6 @@ async fn channel_wakes_only_its_subscribers_and_skips_done_members() {
 async fn host_stall_monitor_wakes_idle_member_on_unanswered_instruction_and_caps_at_three() {
     use goat2_host_ports::board::StallMonitorConfig;
     let t = setup().await;
-    t.host.board().set_stall_config(StallMonitorConfig {
-        grace_ms: 60,
-        alert_interval_ms: 80,
-        max_alerts_per_signature: 3,
-        dormant_after_ms: 60_000,
-    });
     let owner = start_user_thread(&t, "stall-owner", None).await;
     let board = create_board(&t, &owner, Wake::BoardOnly);
     let worker = start_user_thread(&t, "stall-worker", None).await;
@@ -1618,6 +1612,12 @@ async fn host_stall_monitor_wakes_idle_member_on_unanswered_instruction_and_caps
     t.fake
         .finish_turn(&worker, "read it and went idle without posting");
     eventually("worker idle again", || !running(&t, &worker)).await;
+    // Shrunk only now: no alert can come before the delivery wake has had its turn.
+    t.host.board().set_stall_config(StallMonitorConfig {
+        grace_ms: 60,
+        alert_interval_ms: 80,
+        ..StallMonitorConfig::default()
+    });
 
     // 0-token stall monitor detects unanswered instruction #seq and emits stall alert 1.
     let stall_wakes = |t: &T| -> Vec<InputAccepted> {
@@ -1663,15 +1663,9 @@ async fn host_stall_monitor_wakes_idle_member_on_unanswered_instruction_and_caps
     assert!(status.stall.dormant);
     let all_alerts = stall_wakes(&t);
     assert_eq!(all_alerts.len(), 3, "hard cap at 3 alerts");
-    let unique_ids: std::collections::HashSet<&str> = all_alerts
-        .iter()
-        .map(|a| a.client_request_id.as_str())
-        .collect();
-    assert_eq!(
-        unique_ids.len(),
-        3,
-        "each stall alert has a distinct request_id"
-    );
+    let ids = all_alerts.iter().map(|a| a.client_request_id.as_str());
+    let unique_ids: std::collections::HashSet<&str> = ids.collect();
+    assert_eq!(unique_ids.len(), 3, "each alert has its own request id");
 
     // Any new board post auto-resumes the monitor!
     post_as(&t, &as_owner, instruction("please respond now", "stall-i2")).await;
