@@ -74,8 +74,8 @@ pub(super) async fn after(
     }
 }
 
-/// A copy, cut or paste does not count: a pause would make the time longer in which a copy of the person looks like
-/// one of the agent. Neither does a secret fill, which holds the permit of the vault, nor the click that begins an
+/// A copy, cut or paste key does not count: a pause would make the time longer in which a copy of the person looks
+/// like one of the agent. [TabMethod::Paste] never touches the clipboard and does. Neither does a secret fill, which holds the permit of the vault, nor the click that begins an
 /// action of two calls, such as a key for a field.
 fn is_step(method: TabMethod, frame: &Value) -> bool {
     match method {
@@ -92,6 +92,7 @@ fn is_step(method: TabMethod, frame: &Value) -> bool {
         | TabMethod::Click
         | TabMethod::RightClick
         | TabMethod::TypeText
+        | TabMethod::Paste
         | TabMethod::SetValue
         | TabMethod::Select
         | TabMethod::Drag

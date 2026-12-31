@@ -635,7 +635,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type paste press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -699,7 +699,7 @@ fn low_level_target_inputs_refuse_missing_and_raw_targets() {
         let mut p = ChildProcess::new();
         let code = format!(
             r#"return await (async () => {{ const target = await screen.{kind}();
-          const names = 'click right_click hover drag scroll select_text set_value press_key type_text select tab_upload tab_fill_secret'.split(' ');
+          const names = 'click right_click hover drag scroll select_text set_value press_key type_text tab_paste select tab_upload tab_fill_secret'.split(' ');
           for (const name of names) {{
             if (typeof screen[name] !== 'function') return false;
             for (const arg of [{{targetRef:target.targetRef, ref:{{targetId:'one', observationId:'old', index:1}}}},
@@ -878,7 +878,7 @@ fn declared_target_slots_refuse_bad_targets_without_frames() {
           const slots = {{...{slots}, rightClick:[0], pressKey:[0], typeText:[0], select:[0]}};
           const samples = {{ click:[1], hover:[1], type:['x',1], press:['Enter',1], scroll:[1,'down'],
             setValue:[1,'x'], drag:[1,1], selectText:[1,'x'], selectOption:[1,'x'], fillSecret:[1,'secret'],
-            fillLogin:['secret',1], fillCard:['secret',1], fillOneTimeCode:['secret',1], upload:[1,[]],
+            fillLogin:['secret',1], fillCard:['secret',1], fillOneTimeCode:['secret',1], upload:[1,[]], paste:['x',1],
             rightClick:[1], pressKey:[1], typeText:[1], select:[1] }};
           return Object.keys(slots);"#
         );
@@ -911,7 +911,7 @@ fn declared_target_slots_refuse_bad_targets_without_frames() {
           if (typeof target[name] !== 'function') return true;
           for (const slot of slots[name]) for (const bad of [undefined, 0, {{}}, null, true, false, '', [], [1], [1,2,3], {{name:undefined}}, {{role:undefined}}, {{...observed.ref(1)}}]) {{
             if (name === 'scroll' && (bad === null || bad === undefined)) continue;
-            if (bad === undefined && ['type','press','fillLogin','fillCard','fillOneTimeCode'].includes(name)) continue;
+            if (bad === undefined && ['type','paste','press','fillLogin','fillCard','fillOneTimeCode'].includes(name)) continue;
             if (bad === undefined && ['pressKey','typeText','select','rightClick'].includes(name)) continue;
             if (bad !== null && typeof bad === 'object' && !Array.isArray(bad) && Object.keys(bad).length === 0 && ['pressKey','typeText'].includes(name)) continue;
             const args = samples[name].slice(); args[slot] = bad;
@@ -1727,7 +1727,10 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
 
           // CSS locator direct actions (fill/type/press) + filtered count/text/click.
           const f1 = await tab.locator('#user-name').fill('standard_user');
-          const t1 = await tab.locator('#note').type('hello');
+          const t1 = await tab.locator('#note').type('hello', { replace: true });
+          const pasted = [await tab.locator('#note').first().paste('<b>x</b>', { html: true }), await tab.paste('y'), { ok: await tab.locator('.size').nth(1).select('L') !== undefined }];
+          const noField = await (async () => tab.type('x', undefined, { replace: true }))().catch((e) => e.nothingSent && e.code);
+          const misnamed = await screen.tab_paste({ targetRef: tab.targetRef, target: '#note', text: 'x' }).catch((e) => e.nothingSent && e.code);
           const p1 = await tab.locator('#note').press('Enter');
           const todoCount = await tab.locator('.todo-list li').filter({ hasText: 'Buy milk' }).count();
           const todoText = await tab.locator('.todo-list li').filter({ hasText: 'Buy milk' }).first().text();
@@ -1754,11 +1757,10 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
 
           return {
             frozen, count, firstText,
-            c1Ok: c1.ok, cFilteredOk: cFiltered.ok,
-            f1Ok: f1.ok, t1Ok: t1.ok, p1Ok: p1.ok,
-            todoCount, todoText, capClickOk: capClick.ok,
+            allOk: [c1, cFiltered, f1, t1, p1, capClick, ...pasted].every((done) => done.ok),
+            cut: [t1.matches, typeof t1.fieldNote, 'matches' in f1, noField, misnamed], todo: [todoCount, todoText],
             refusedOk: refused.ok === false && refused.verdict === 'refused' && refused.refusalCode === 'target_obscured',
-            threwOnOptIn, smuggleRefused, badOptRefused,
+            optIns: [threwOnOptIn, smuggleRefused, badOptRefused],
           };
         })()"#,
     );
@@ -1796,7 +1798,10 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
       ["observe", {}, OBS-3],
       ["click", {"ref":{"backendNodeId":103}}, {"v":{},"c":"confirmed"}],
       ["set_value", {"selector":"#user-name","text":"standard_user"}, {"v":{},"c":"confirmed"}],
-      ["type_text", {"selector":"#note","text":"hello"}, {"v":{},"c":"confirmed"}],
+      ["type_text", {"selector":"#note","text":"hello","replace":true}, {"v":{"matches":false},"c":"confirmed"}],
+      ["tab_paste", {"selector":"#note >> nth=0","text":"<b>x</b>","html":true}, {"v":{},"c":"confirmed"}],
+      ["tab_paste", {"text":"y"}, {"v":{},"c":"confirmed"}],
+      ["select", {"selector":".size >> nth=1","value":"L"}, {"v":{},"c":"confirmed"}],
       ["click", {"selector":"#note"}, {"v":{},"c":"confirmed"}],
       ["press_key", {"key":"Enter"}, {"v":{},"c":"confirmed"}],
       ["tab_evaluate", {}, {"v":{"result":{"status":"ok","count":1}}}],
@@ -1826,18 +1831,11 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
             "frozen": true,
             "count": 2,
             "firstText": "Add to cart",
-            "c1Ok": true,
-            "cFilteredOk": true,
-            "f1Ok": true,
-            "t1Ok": true,
-            "p1Ok": true,
-            "todoCount": 1,
-            "todoText": "Buy milk",
-            "capClickOk": true,
+            "allOk": true,
+            "cut": [false, "string", false, "invalid_argument", "invalid_argument"],
+            "todo": [1, "Buy milk"],
             "refusedOk": true,
-            "threwOnOptIn": true,
-            "smuggleRefused": true,
-            "badOptRefused": true,
+            "optIns": [true, true, true],
         })
     );
 }

@@ -67,7 +67,7 @@ Pause after writes (fifth pull request):
 - `GOAT2_BROWSER_PACE_MS` on the host sets a pause of up to 5 seconds after each write on a tab. It is off by default.
 - The host holds the answer to the write back. The first version paused before a write. A review found that the element had been
   looked up by then, so a click could land on what the page had put in its place meanwhile.
-- Opening a tab, navigation, clicks, keys, text, fields, lists, drags and uploads pause. Copy, cut and paste do not, because a
+- Opening a tab, navigation, clicks, keys, text, fields, lists, drags and uploads pause. The keys for copy, cut and paste do not, because a
   copy of the person could pass for one of the agent for longer. Secret fills do not, because they hold the permit of the vault.
   `evaluate` and answers to dialogs do not either.
 - An action of two calls never pauses in the middle. The cell marks its first call. `tab.press("Enter", "#field")` pauses after
@@ -80,6 +80,19 @@ Pause after writes (fifth pull request):
   download that starts beside its click begins after the pause, so an attached Chrome can miss a small file.
 - An emergency stop during a pause reports the finished write as interrupted. After `screen.openTab` the site note is then not shown.
 - A shorter pause for loops over many pages follows with the helper for such loops. Nothing would use it yet.
+
+Replace and paste (sixth pull request):
+
+- `tab.type(text, target, { replace: true })` and `tab.paste(text, target?, { html })` reach the host's verified replace and
+  paste. Locators have both. A replace on a tab names its field, and the cell refuses one without before it sends anything.
+- When the field ends up with other text than given, the result says `matches: false` with a short note.
+- `tab.paste` pauses like typing. It brings its own text, so the reason for leaving out the paste key does not apply.
+- A review found that a locator with `.first()` called itself without end when it pasted, and before that when it selected. Locators
+  now use the tab's own methods. A low-level call that names its field `target` is refused, because the host would drop the name.
+- A temporary test, not kept, ran both against Chrome in plain fields, a field that cuts its text and an editor.
+- After an unknown outcome on a tab the rest of the cell does not run, also after an observation, although the message says
+  so. This is as before.
+- On Windows, a start as a scheduled task is refused when `GOAT2_BROWSER_PACE_MS` differs from the setting of the account.
 
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
