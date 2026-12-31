@@ -39,6 +39,8 @@
   var FIELD_TAGS = { INPUT: true, TEXTAREA: true, SELECT: true };
   // Longer than any name that is delivered.
   var MAX_NAME_TEXT = 16384;
+  // A read has the text of a component itself, and its names do not repeat it. Nor do those of fields.
+  var isRead = false;
   function squash(text) {
     return String(text || "").replace(/\s+/g, " ").trim();
   }
@@ -99,7 +101,7 @@
     var pieces = [];
     var room = MAX_NAME_TEXT;
     function add(node, shown, depth) {
-      var children = drawnIn(node);
+      var children = isRead ? childNodesOf(node) : drawnIn(node);
       for (var i = 0; i < children.length && room > 0; i += 1) {
         var child = children[i];
         if (nodeTypeOf(child) === 3) {
@@ -182,17 +184,21 @@
   }
 
   function labelForInput(el) {
+    var wasRead = isRead;
+    isRead = true;
     var all = allLabelTextsForInput(el, labelText);
+    isRead = wasRead;
     return all.length > 0 ? all[0] : "";
   }
 
-  // The name of an element that is no field. extra says that a read of the page has no such text there.
+  // The name of an element that is no field. words says that it repeats the texts in it, and extra that a read of the page
+  // has no such text there.
   function nameOf(el, tag, role) {
     var given = labelledByText(el, labelText) || (attributeOf(el, "aria-label") || "").trim();
     if (!given && tag === "IMG") given = drawnWords(attributeOf(el, "alt") || "", el).trim();
     if (given) return { name: given };
     var words = NAMED_BY_WORDS.test(role) ? visibleText(el) : "";
-    if (words) return { name: words };
+    if (words) return { name: words, words: true };
     var extra = (tag === "INPUT" && buttonWords(el)) || (tag === "SVG" && titleOf(el)) || (isActing(el, role) && attributeOf(el, "title")) || "";
     return { name: extra.trim(), extra: true };
   }
@@ -246,7 +252,7 @@
   function nameOfPair(label, control) {
     var words = labelText(label);
     var given = labelledByText(control, labelText) || (attributeOf(control, "aria-label") || attributeOf(control, "title") || "").trim();
-    return given.length > unmarked(words).length ? given : words;
+    return given.length > unmarked(words).length ? { name: given } : { name: words, words: true };
   }
 
   var TAG_ROLES = {
@@ -261,7 +267,8 @@
   };
   function computeRole(el) {
     // The first of several roles counts. A rich editor without a role of its own is a text box.
-    var explicit = (attributeOf(el, "role") || "").trim().toLowerCase().split(/\s+/)[0];
+    var explicit = (attributeOf(el, "role") || "").trim();
+    if (!isRead) explicit = explicit.toLowerCase().split(/\s+/)[0];
     if (explicit === "generic" && el.isContentEditable === true) return "textbox";
     if (explicit) return explicit;
     var tag = tagOf(el);
@@ -275,6 +282,12 @@
     return TAG_ROLES[tag] || (el.isContentEditable ? "textbox" : "generic");
   }
   var ACTING_ROLES = /^(?:button|link|heading|img|canvas|checkbox|radio|switch|tab|menuitem(?:checkbox|radio)?|option|dialog)$/;
+  // The roles whose names a read has too.
+  var READ_ROLES = /^(?:button|link|heading|img|canvas|checkbox|radio|tab|menuitem|dialog)$/;
+  function isReadName(el, role, named, ownText) {
+    var exact = (attributeOf(el, "role") || "").trim() || (tagOf(el) === "SVG" ? "generic" : role);
+    return !named.extra && (READ_ROLES.test(exact) || hasAttribute(el, "onclick") || el.tabIndex >= 0 || ownText !== "");
+  }
   function isActing(el, role) {
     return ACTING_ROLES.test(role) || hasAttribute(el, "onclick") || el.tabIndex >= 0;
   }

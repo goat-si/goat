@@ -1,6 +1,12 @@
   // How a page reads as text: the line, link, list item and table cell each run of text is in. Only ids and flags go
   // along with a text: words anywhere but in text and name are not searched for secrets.
   var reading = opts.read === true;
+  if (reading) {
+    // A name is a line of its own in a read, so only what has no words by itself gets one.
+    isRead = true;
+    NAMED_BY_WORDS = /^(?:button|link|heading)$/;
+    ACTING_ROLES = READ_ROLES;
+  }
   var flow = {};
   var lineNow = 1;
   var flowIds = 0;

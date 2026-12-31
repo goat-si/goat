@@ -213,56 +213,67 @@ pub(crate) fn redact_normalized_secrets_with_flags(
     out
 }
 
-/// Which of the texts hold the parts of a secret that is split over them in order, or None when that takes too long to
-/// tell. A text that comes with true can also stand between two parts.
-fn split_over(texts: &[(&str, bool)], secret: &str, left: &mut usize) -> Option<Vec<usize>> {
+/// Whether a text is too common to count as a part of a secret wherever it stands: a letter, or a number as in a calendar.
+fn is_short(text: &str) -> bool {
+    text.chars().count() < 2 || text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether a secret can be put together from these texts in any order.
+fn can_build(secret: &str, texts: &HashSet<&str>) -> bool {
+    let mut reached = BTreeSet::from([0]);
+    while let Some(at) = reached.pop_first() {
+        let rest = secret[at..].trim_start();
+        if rest.is_empty() {
+            return true;
+        }
+        let ends = rest.char_indices().map(|(end, c)| end + c.len_utf8());
+        let ends = ends.filter(|end| texts.contains(rest[..*end].trim_end()));
+        reached.extend(ends.map(|end| secret.len() - rest.len() + end));
+    }
+    false
+}
+
+/// Which of the texts hold the parts of a secret that is split over them, or None when that takes too long to tell. The
+/// texts with its parts stand next to each other. With gaps others may stand between, and then no part [is_short].
+fn split_over(texts: &[&str], secret: &str, gaps: bool, left: &mut usize) -> Option<Vec<usize>> {
     let size = secret.len();
-    let first = secret.chars().next()?;
+    let counts = |from: usize, to: usize| !gaps || !is_short(secret[from..to].trim());
     // How much of the secret is there after a text, when the texts before it gave the first `from` bytes.
     let mut after = |text: &str, from: usize| -> Option<Vec<usize>> {
-        let rest = secret[from..].trim_start();
-        *left = left.checked_sub(if from > 0 { 16 } else { 1 })?;
-        if from > 0 {
-            let on = rest
-                .starts_with(text)
-                .then(|| size - rest.len() + text.len());
-            return Some(
-                on.or(text.starts_with(rest).then_some(size))
-                    .into_iter()
-                    .collect(),
-            );
+        let mut all = Vec::new();
+        if from == 0 {
+            *left = left.checked_sub(size.min(text.len()))?;
+            let starts = secret.char_indices().map(|(at, _)| at).skip(1);
+            let starts = starts.take_while(|at| *at <= text.len() + 1);
+            all.extend(starts.filter(|at| text.ends_with(secret[..*at].trim_end())));
+            all.extend(text.contains(secret).then_some(size));
+        } else {
+            *left = left.checked_sub(16)?;
+            let rest = secret[from..].trim_start();
+            if rest.starts_with(text) {
+                all.push(size - rest.len() + text.len());
+            } else if text.starts_with(rest) {
+                all.push(size);
+            }
         }
-        if !text.contains(first) {
-            return Some(Vec::new());
-        }
-        *left = left.checked_sub(size)?;
-        let begins = |at: &usize| text.ends_with(secret[..*at].trim_end());
-        let starts = secret
-            .char_indices()
-            .map(|(at, _)| at)
-            .skip(1)
-            .filter(begins);
-        Some(
-            starts
-                .chain(text.contains(secret).then_some(size))
-                .collect(),
-        )
+        all.retain(|to| counts(from, *to));
+        Some(all)
     };
     let mut given = vec![BTreeSet::from([0])];
-    for (text, between) in texts {
+    for text in texts {
         let before = &given[given.len() - 1];
         let mut now = BTreeSet::from([0]);
         for from in before {
             now.extend(after(text, *from)?.into_iter().filter(|at| *at < size));
         }
-        if *between {
+        if gaps {
             now.extend(before);
         }
         given.push(now);
     }
     let mut parts = Vec::new();
     let mut wanted = BTreeSet::from([size]);
-    for (n, (text, between)) in texts.iter().enumerate().rev() {
+    for (n, text) in texts.iter().enumerate().rev() {
         let mut before = BTreeSet::from([size]);
         for from in &given[n] {
             if after(text, *from)?.iter().any(|at| wanted.contains(at)) {
@@ -270,7 +281,7 @@ fn split_over(texts: &[(&str, bool)], secret: &str, left: &mut usize) -> Option<
                 parts.push(n);
             }
         }
-        if *between {
+        if gaps {
             before.extend(&wanted);
         }
         before.remove(&0);
@@ -296,7 +307,8 @@ pub(crate) fn redact_cross_frame_fragments(
     enum FieldSlot {
         Text,
         Name,
-        Piece(usize),
+        /// A text the page draws and only a name says: before the row or after it.
+        Unsaid(&'static str, usize),
         FieldValue,
         Selected(usize),
         Option(usize),
@@ -305,6 +317,15 @@ pub(crate) fn redact_cross_frame_fragments(
     // Collect normalized non-empty textual fragments across all frames/elements.
     let mut segments: Vec<(usize, FieldSlot, String)> = Vec::new();
     for (idx, el) in elements.iter().enumerate() {
+        let unsaid = |key: &'static str| {
+            let texts = el[key].as_array().into_iter().flatten().enumerate();
+            texts.filter_map(move |(at, text)| {
+                let norm = normalize_for_secret_match(text[0].as_str()?);
+                let norm = norm.trim().to_owned();
+                (!norm.is_empty()).then_some((idx, FieldSlot::Unsaid(key, at), norm))
+            })
+        };
+        segments.extend(unsaid("unsaid"));
         if let Some(s) = el.get("text").and_then(Value::as_str) {
             let norm = normalize_for_secret_match(s).trim().to_owned();
             if !norm.is_empty() {
@@ -315,12 +336,6 @@ pub(crate) fn redact_cross_frame_fragments(
             let norm = normalize_for_secret_match(s).trim().to_owned();
             if !norm.is_empty() {
                 segments.push((idx, FieldSlot::Name, norm));
-            }
-        }
-        for (at, piece) in el["pieces"].as_array().into_iter().flatten().enumerate() {
-            let norm = normalize_for_secret_match(piece.as_str().unwrap_or(""));
-            if !norm.trim().is_empty() {
-                segments.push((idx, FieldSlot::Piece(at), norm.trim().to_owned()));
             }
         }
         if let Some(s) = el.pointer("/field/value").and_then(Value::as_str) {
@@ -342,33 +357,104 @@ pub(crate) fn redact_cross_frame_fragments(
                 }
             }
         }
+        segments.extend(unsaid("after"));
     }
     if segments.is_empty() {
         return false;
     }
 
-    // What stands around a name, a label or a dropped row can hold the two halves of a secret, and so can any two labels
-    // of two lists. Only the text of a row that is delivered ends a secret that has begun.
-    let ends =
-        |at: usize, slot: &FieldSlot| *slot == FieldSlot::Text && elements[at]["quiet"] != true;
-    let texts = segments
-        .iter()
-        .map(|(at, slot, text)| (text.as_str(), !ends(*at, slot)));
-    let texts: Vec<(&str, bool)> = texts.collect();
+    // Halves of a secret can stand around a name, a label or a text that only a name says, or be one, so the texts are
+    // searched with and without each of these. A name that repeats the words in it is not searched: they are.
+    let is_label = |slot: &FieldSlot| matches!(slot, FieldSlot::Selected(_) | FieldSlot::Option(_));
+    let unsaid = |at: usize, key: &str, n: usize| &elements[at][key][n];
+    // There are three ways for names and for unsaid texts: none, those of a read too, and all.
+    let stream = |names: u8, unsaid_too: u8, labels: bool| -> Vec<usize> {
+        let with = |n: &usize| match segments[*n] {
+            (_, FieldSlot::Text | FieldSlot::FieldValue, _) => true,
+            (at, FieldSlot::Name, _) => {
+                let is_known = elements[at]["words"] != true && elements[at]["aside"] != true;
+                let is_new = elements[at]["words"] != true;
+                elements[at]["own"] == true || names > 0 && is_known || names > 1 && is_new
+            }
+            (at, FieldSlot::Unsaid(key, n), _) => {
+                unsaid_too > 1 || unsaid_too > 0 && unsaid(at, key, n)[2] != true
+            }
+            _ => labels,
+        };
+        (0..segments.len()).filter(with).collect()
+    };
+    let ways = (0..18).map(|way| stream(way / 6, way / 2 % 3, way % 2 > 0));
+    let streams: HashSet<Vec<usize>> = ways.collect();
     let mut left = 50_000_000;
     let mut flagged: HashSet<(usize, FieldSlot)> = HashSet::new();
-    // Only secrets of 4 characters or more are searched for in parts: fewer span unrelated words.
-    for needle in needles.iter().filter(|needle| needle.chars().count() >= 4) {
-        let parts = split_over(&texts, needle, &mut left);
-        // What could not be searched is hidden.
-        let parts = parts.unwrap_or_else(|| (0..segments.len()).collect());
-        flagged.extend(parts.into_iter().map(|n| (segments[n].0, segments[n].1)));
+    let mut search = |stream: &[usize], gaps: bool| {
+        let texts: Vec<&str> = stream.iter().map(|n| segments[*n].2.as_str()).collect();
+        // Only secrets of 4 characters or more are searched for in parts: fewer span unrelated words.
+        for needle in needles.iter().filter(|needle| needle.chars().count() >= 4) {
+            let parts = split_over(&texts, needle, gaps, &mut left);
+            // What could not be searched is hidden.
+            let parts = parts.unwrap_or_else(|| (0..stream.len()).collect());
+            let parts = parts.into_iter().map(|n| &segments[stream[n]]);
+            // Texts far apart are only hidden where a name is all that says them.
+            let parts = parts
+                .filter(|part| !gaps || matches!(part.1, FieldSlot::Name | FieldSlot::Unsaid(..)));
+            flagged.extend(parts.map(|part| (part.0, part.1)));
+        }
+    };
+    streams.iter().for_each(|stream| search(stream, false));
+    search(&stream(2, 2, true), true);
+    // Short texts can be parts of a secret in any order. All that only a name says are hidden then: which of them the secret
+    // has would tell what it is.
+    let whole: HashSet<&str> = segments.iter().map(|part| part.2.as_str()).collect();
+    let mut codes = needles
+        .iter()
+        .filter(|needle| (4..=64).contains(&needle.len()));
+    if codes.any(|code| can_build(code, &whole)) {
+        let only_named = segments.iter().filter(|(at, slot, text)| {
+            is_short(text)
+                && match slot {
+                    FieldSlot::Name => {
+                        elements[*at]["aside"] == true && elements[*at]["own"] != true
+                    }
+                    FieldSlot::Unsaid(key, n) => unsaid(*at, key, *n)[2] == true,
+                    _ => false,
+                }
+        });
+        flagged.extend(only_named.map(|part| (part.0, part.1)));
     }
-    let is_label = |slot: &FieldSlot| matches!(slot, FieldSlot::Selected(_) | FieldSlot::Option(_));
-    let runs: Vec<_> = segments.chunk_by(|a, b| a.0 == b.0).collect();
+    // Each label of a list can be the one next to what stands before or after the list.
     let lists = |run: &[(usize, FieldSlot, String)]| run.iter().any(|part| is_label(&part.1));
+    let views = [stream(1, 1, true), stream(2, 2, true)];
+    let views = views.map(|view| {
+        view.iter()
+            .map(|n| segments[*n].clone())
+            .collect::<Vec<_>>()
+    });
+    let views = views
+        .each_ref()
+        .map(|view| view.chunk_by(|a, b| a.0 == b.0).collect::<Vec<_>>());
+    let pairs = views.iter().flat_map(|runs| runs.windows(2));
+    for pair in pairs.filter(|pair| lists(pair[0]) || lists(pair[1])) {
+        for needle in needles.iter().filter(|needle| needle.chars().count() >= 4) {
+            for (at, _) in needle.char_indices().skip(1) {
+                let (start, end) = (needle[..at].trim_end(), needle[at..].trim_start());
+                let before: Vec<_> = pair[0].iter().filter(|p| p.2.ends_with(start)).collect();
+                if before.is_empty() || start.is_empty() || end.is_empty() {
+                    continue;
+                }
+                let after: Vec<_> = pair[1].iter().filter(|p| p.2.starts_with(end)).collect();
+                if !after.is_empty() {
+                    // The text beside a list is as it was without one.
+                    let both = before.into_iter().chain(after);
+                    let labels = both.filter(|part| is_label(&part.1));
+                    flagged.extend(labels.map(|part| (part.0, part.1)));
+                }
+            }
+        }
+    }
     // A chosen label is listed too.
-    for run in runs.iter().filter(|run| lists(run)) {
+    let runs = segments.chunk_by(|a, b| a.0 == b.0);
+    for run in runs.filter(|run| lists(run)) {
         let labels = || run.iter().filter(|part| is_label(&part.1));
         let hidden = labels().filter(|part| flagged.contains(&(part.0, part.1)));
         let hidden: HashSet<&str> = hidden.map(|part| part.2.as_str()).collect();
@@ -382,39 +468,45 @@ pub(crate) fn redact_cross_frame_fragments(
     if flagged.is_empty() {
         return false;
     }
-    // A name can repeat what was found, around it, inside it and, as a whole text, anywhere.
+    // A name can repeat what was found, around it, inside it and, as a longer text, anywhere.
     let ids = elements.iter().enumerate();
     let ids = ids.filter_map(|(at, el)| Some((el["backendNodeId"].as_u64()?, at)));
     let places: HashMap<u64, usize> = ids.collect();
-    let up = |at: &usize| {
-        let parent = elements[*at]["parentBackendNodeId"].as_u64()?;
-        places.get(&parent).copied()
-    };
-    let around = |at: &usize| std::iter::successors(Some(*at), up).take(128);
-    let is_word = |slot: &FieldSlot| !is_label(slot) && *slot != FieldSlot::FieldValue;
+    let place = |id: &Value| places.get(&id.as_u64()?).copied();
+    let up = |at: &usize| place(&elements[*at]["parentBackendNodeId"]);
+    let around = |at: usize| std::iter::successors(Some(at), up).take(128);
     let mut found: HashMap<usize, Vec<&str>> = HashMap::new();
     let mut anywhere: HashSet<&str> = HashSet::new();
-    for (at, slot, text) in segments.iter().filter(|part| is_word(&part.1)) {
-        if flagged.contains(&(*at, *slot)) {
-            found.entry(*at).or_default().push(text);
-            anywhere.extend(Some(text.as_str()).filter(|text| text.chars().count() > 1));
+    for (at, slot, text) in segments.iter().filter(|p| flagged.contains(&(p.0, p.1))) {
+        let home = match slot {
+            FieldSlot::Text | FieldSlot::Name => Some(*at),
+            FieldSlot::Unsaid(key, n) => place(&unsaid(*at, key, *n)[1]),
+            _ => continue,
+        };
+        if let Some(home) = home {
+            found.entry(home).or_default().push(text);
         }
+        let least = if matches!(slot, FieldSlot::Unsaid(..)) {
+            2
+        } else {
+            4
+        };
+        anywhere.extend(Some(text.as_str()).filter(|text| text.chars().count() >= least));
     }
     let mut inside: HashMap<usize, Vec<&str>> = HashMap::new();
     for (at, texts) in &found {
-        for near in around(at) {
+        for near in around(*at) {
             inside.entry(near).or_default().extend(texts);
         }
     }
     let mut repeating = Vec::new();
-    for (at, slot, text) in &segments {
-        let is_name = matches!(slot, FieldSlot::Name | FieldSlot::Piece(_));
-        let near = || {
-            let outer = around(at).filter_map(|up| found.get(&up));
-            let mut near = outer.chain(inside.get(at)).flatten();
-            near.any(|part| text.contains(part))
-        };
-        if is_name && (anywhere.contains(text.as_str()) || near()) {
+    for (at, slot, name) in &segments {
+        let outer = around(*at).filter_map(|up| found.get(&up));
+        let mut near = outer.chain(inside.get(at)).flatten();
+        if *slot == FieldSlot::Name
+            && (near.any(|part| name.contains(part))
+                || anywhere.iter().any(|part| name.contains(part)))
+        {
             repeating.push((*at, FieldSlot::Name));
         }
     }
@@ -424,9 +516,8 @@ pub(crate) fn redact_cross_frame_fragments(
         if let Some(el) = elements.get_mut(elem_idx) {
             match slot {
                 FieldSlot::Text => el["text"] = Value::String(replacement.to_owned()),
-                FieldSlot::Name | FieldSlot::Piece(_) => {
-                    el["name"] = Value::String(replacement.to_owned())
-                }
+                FieldSlot::Name => el["name"] = Value::String(replacement.to_owned()),
+                FieldSlot::Unsaid(..) => {}
                 FieldSlot::FieldValue => {
                     if let Some(field) = el.get_mut("field").and_then(Value::as_object_mut) {
                         field.insert("value".to_owned(), Value::String(replacement.to_owned()));

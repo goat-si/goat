@@ -6,8 +6,6 @@
     reg = { elToId: new WeakMap(), idToEl: new Map(), nextId: 1 };
     globalThis[REG_KEY] = reg;
   }
-  // The labels that stand for a control the page hides. A click may count on them (PROBE_CHECKED_FN in checked.rs).
-  reg.labels = new WeakMap();
   function getOrAssignId(el) {
     var existing = reg.elToId.get(el);
     if (existing !== undefined) {
@@ -57,7 +55,6 @@
     ["article", "button", "checkbox", "combobox", "gridcell", "link", "listitem", "menuitem", "menuitemcheckbox",
       "menuitemradio", "option", "radio", "row", "switch", "tab", "treeitem"]
       .map(function (role) { return '[role="' + role + '"]'; }).join();
-  var matches = method(Element.prototype, "matches");
   function isInItem(el) {
     if (getComputedStyle(el).cursor === "pointer") return true;
     for (; el; el = assignedSlotOf(el) || parentElementOf(el) || rootNodeOf(el).host) if (matches(el, ITEMS)) return true;
@@ -272,6 +269,9 @@
   var skipInlineIframes = Boolean(opts && opts.skipInlineIframes);
   var elements = [];
   var omittedCap = 0;
+  var unsaid = [];
+  // Whether the walk is in the title of a picture.
+  var inTitle = false;
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
@@ -305,8 +305,9 @@
     function push(entry) {
       charsLeft -= sentSize(entry);
       var fits = elements.length < maxElements && charsLeft >= 0;
-      if (fits) elements.push(entry);
-      else omittedCap += 1;
+      if (!fits) omittedCap += 1;
+      else elements.push(entry);
+      if (fits && unsaid.length > 0) entry.unsaid = unsaid.splice(0);
       return fits;
     }
     function addText(node, parentId, raw) {
@@ -347,7 +348,7 @@
         var tr = frame.doc.createRange();
         tr.selectNodeContents(node);
         var trect = tr.getBoundingClientRect();
-        if (trect.width < 1 && trect.height < 1) return;
+        if (trect.width < 1 && trect.height < 1) return addUnsaid(parentId, slottedText, true);
         textBounds = tabBounds(trect);
       } catch (e) {}
       var textEntry = {
@@ -399,37 +400,44 @@
       if (!isOuter || NAMED_BY_WORDS.test(role)) pointerElements.add(el);
       return isOuter;
     }
-    // Words that a name says already. The host still searches them for the parts of a secret, and then drops the row.
-    function addQuiet(el, parentId, words) {
-      if (words) push({ frameId: frame.id, backendNodeId: getOrAssignId(el), parentBackendNodeId: parentId, role: "text", text: words, quiet: true });
+    // A text that is drawn here and only a name says. The host searches it for the parts of a secret and never delivers it.
+    // It goes with the next row. isOnlyNamed: without that name nothing would say it.
+    function addUnsaid(parentId, words, isOnlyNamed) {
+      if (!words) return;
+      unsaid.push([words, parentId, isOnlyNamed]);
+      charsLeft -= sentSize(words);
     }
     // The picture on a button says what the button's name says.
     function isIcon(el, parentId) {
-      if (tagOf(el) !== "SVG") return false;
+      if (tagOf(el) !== "SVG" || hasAttribute(el, "role") || hasAttribute(el, "aria-label")) return false;
       return (namesById.get(composedParentId(el, parentId)) || "").indexOf(titleOf(el) || "\n") >= 0;
     }
 
     // What the row of an element says. control is the hidden field that a label stands for.
     function describe(entry, current, control, fInfo, ownText) {
       var tag = tagOf(current);
-      if (control) {
-        reg.labels.set(current, control);
-        addQuiet(current, entry.parentBackendNodeId, directText(current));
-      }
+      if (control) addUnsaid(entry.backendNodeId, directText(current), false);
       if (fInfo) {
         entry.field = fInfo.field;
         if (fInfo.sensitive) {
           entry.sensitive = true;
         } else {
-          var fieldLabel = control ? nameOfPair(current, control) : labelForInput(current);
+          var pair = control ? nameOfPair(current, control) : { name: labelForInput(current) };
+          var fieldLabel = pair.name;
+          if (pair.words) entry.words = true;
+          if (control) entry.aside = true;
           if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
           if (fieldLabel) entry.name = fieldLabel;
           listOptions(current, entry.field);
         }
       } else {
-        var name = nameOf(current, tag, entry.role).name;
+        var named = nameOf(current, tag, entry.role);
+        var name = named.name;
         if (name) entry.name = name;
+        if (named.words) entry.words = true;
+        if (!isReadName(current, entry.role, named, ownText)) entry.aside = true;
         if (ownText && ownText !== unmarked(name)) entry.text = ownText;
+        else if (ownText) entry.own = true;
         if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
       }
     }
@@ -457,10 +465,6 @@
       if (!isDisplayed(current, style)) return;
       if (isTransparent(style) && !isUsableTransparent(current, tag, style)) return;
       var hiddenSelf = isHiddenSelf(style);
-      if (isPictureTitle(current)) {
-        if (!hiddenSelf && !inField) addQuiet(current, parentId, directText(current));
-        return;
-      }
       // The tools a page puts inside its editor are not part of the text.
       if (inField === "editable" && current.isContentEditable === false) inField = false;
 
@@ -493,8 +497,11 @@
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
       var hand = !reading && !inField && showsHand(current, style, role);
+      var wasInTitle = inTitle;
+      inTitle = inTitle || isPictureTitle(current);
 
-      if (!reading && !inField && !hiddenSelf && !repeatsParent && !isIcon(current, parentId) && (isInteractive || ownText) || reading && fInfo && !hiddenSelf) {
+      if (!reading && !inField && !hiddenSelf && (repeatsParent || inTitle)) addUnsaid(composedParentId(current, parentId), ownText, false);
+      else if (!reading && !inField && !hiddenSelf && !isIcon(current, parentId) && (isInteractive || ownText) || reading && fInfo && !hiddenSelf) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
@@ -544,16 +551,18 @@
       if (hasShadow) {
         watch(shadow);
         // Only a name around it shows this text.
-        if (!reading && !inField && !hiddenSelf && !fInfo) addQuiet(current, nextParentId, directText(shadow));
+        if (!reading && !inField && !hiddenSelf && !fInfo) addUnsaid(nextParentId, directText(shadow), true);
       }
       var kids = childNodesOf(shadow || current);
       for (var ci = 0; ci < kids.length; ci += 1) {
         walk(kids[ci], nextParentId, nextInField, depth + (hasShadow ? 2 : 1), false);
       }
+      inTitle = wasInTitle;
       if (reading && said === saidBefore && !fInfo && !inField) addName(current, tag, role, parentId);
     }
 
     walk(root, null, false, 0, false);
+    if (unsaid.length > 0 && elements.length > 0) elements[elements.length - 1].after = unsaid;
   }
 
   countUnseenChanges();

@@ -30,6 +30,7 @@
   var attributeOf = method(Element.prototype, "getAttribute");
   var hasAttribute = method(Element.prototype, "hasAttribute");
   var closestOf = method(Element.prototype, "closest");
+  var matches = method(Element.prototype, "matches");
   var boxOf = method(Element.prototype, "getBoundingClientRect");
   var rootNodeOf = method(Node.prototype, "getRootNode");
   // The root of an element that left the page can be an element.
@@ -185,7 +186,7 @@
     if (!native && !editable) return null;
     var type = tag === "INPUT" ? (attributeOf(el, "type") || "text").toLowerCase() : "";
     var tracked = isTracked(el);
-    if (!tracked && (type === "hidden" || type === "button" || type === "submit" || type === "reset" || type === "image")) return null;
+    if (!tracked && (type === "hidden" || type === "button" || type === "submit" || type === "reset" || (type === "image" && !isRead))) return null;
     var value = native && tag !== "SELECT" ? safeReadFieldValue(el, tag) : editable ? el.textContent || "" : "";
     var sensitive = tracked || (!NON_SENSITIVE_INPUT_TYPES[type] && holdsSecret(el, style, type, value));
     // Plain text drawn as a field is page text, unless what it is labelled with makes it a secret.
@@ -202,7 +203,7 @@
 
   function computeStates(el, rect, style) {
     var states = [];
-    if (el.matches(":disabled") || attributeOf(el, "aria-disabled") === "true") states.push("disabled");
+    if (matches(el, ":disabled") || attributeOf(el, "aria-disabled") === "true") states.push("disabled");
     if (el.checked === true || attributeOf(el, "aria-checked") === "true") states.push("checked");
     if (attributeOf(el, "aria-checked") === "mixed" || attributeOf(el, "aria-pressed") === "mixed") states.push("mixed");
     var exp = attributeOf(el, "aria-expanded");

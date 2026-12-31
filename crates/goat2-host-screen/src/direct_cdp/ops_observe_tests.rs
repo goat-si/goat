@@ -450,15 +450,12 @@ async fn a_page_has_these_rows() {
 <input type=submit value=Send><input type=submit><input type=reset><input type=image alt=Go src=x>"##,
         "heading Card pointer|paragraph Text pointer|generic in pointer|option One|menuitemcheckbox Mark|img Chart|button Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go pointer",
         r#"<button>Save<style>.x{color:red}</style><script>var y = 1</script><template>tpl</template><span style="display:none">gone</span><span style="visibility:hidden">unseen<i style="visibility:visible"> now</i></span><span hidden>attr</span></button>
-<h2>Plan <select><option>Free</option><option>Pro</option></select><span contenteditable>typed</span></h2>
-<label>Amount<select><option>EUR</option></select></label>
+<h2>Plan <select><option>Free</option><option>Pro</option></select><span contenteditable>typed</span></h2><label>Amount<select><option>EUR</option></select></label>
 <p id=hint style="display:none">Hidden hint<script>1</script></p><a href=/a aria-labelledby=hint>x</a>
 <div role=dialog aria-labelledby="t1 t2" tabindex=0><b id=t1>Delete</b> <b id=t2>file</b></div>
-<button><svg width=9 height=9><title>Close</title></svg></button>
-<label for=p2><span hidden>password</span>Word</label><input id=p2 value=zebra9>"#,
+<button><svg width=9 height=9><title>Close</title></svg></button><label for=p2><span hidden>password</span>Word</label><input id=p2 value=zebra9>"#,
         "button Save now Save|generic now|heading Plan|combobox select Free|textbox contenteditable|generic Amount|combobox Amount select EUR|link Hidden hint x pointer|dialog Delete file|generic Delete|generic file|button Close|generic Word|textbox text sensitive",
-        r#"<div style="visibility:hidden" tabindex=0>hidden words<button>hidden button</button>
-<button style="visibility:visible">shown button</button></div>
+        r#"<div style="visibility:hidden" tabindex=0>hidden words<button>hidden button</button><button style="visibility:visible">shown button</button></div>
 <div style="display:none"><button style="display:block">undisplayed</button></div><div hidden><button>attribute</button></div>
 <div id=h style="visibility:hidden">slotted words<b style="visibility:visible">slotted bold</b></div>
 <script>h.attachShadow({mode: "open"}).innerHTML = "<slot></slot>"</script>"#,
@@ -468,14 +465,12 @@ async fn a_page_has_these_rows() {
 <label>L <x-c></x-c><input type=checkbox hidden></label><fieldset disabled><label>Off<input type=checkbox hidden></label></fieldset>
 <script>const open = (e, html) => e.attachShadow({mode: "open"}).innerHTML = html; open(h, "<label><slot></slot><input type=checkbox hidden></label>"); open(document.querySelector("x-d"), "<button>Deep</button>")</script>"#,
         "button Slotted|generic S|button Deep|generic A|checkbox B checkbox|generic L|checkbox Off checkbox disabled",
-        "<details open tabindex=0 aria-label=One><summary>First</summary>shown</details>
-<details tabindex=0 aria-label=Two><summary>Second</summary>not yet</details>",
+        "<details open tabindex=0 aria-label=One><summary>First</summary>shown</details><details tabindex=0 aria-label=Two><summary>Second</summary>not yet</details>",
         "generic One shown expanded|generic First expanded|generic Two not yet collapsed|generic Second collapsed",
         "<button>Behind</button><dialog id=d><button>Inside</button></dialog><script>d.showModal()</script>",
         "button Behind occluded|dialog|button Inside focused",
         r#"<div contenteditable aria-label=password><span contenteditable=false id=a>sword</span><span>fish</span>
-<label contenteditable=false for=f><b>sword</b></label></div>
-<button aria-labelledby=a>Go</button><input id=f>
+<label contenteditable=false for=f><b>sword</b></label></div><button aria-labelledby=a>Go</button><input id=f>
 <div contenteditable aria-label=Notes><span contenteditable=false><b id=t>Table tools</b><button aria-labelledby=t>x</button></span></div>"#,
         "textbox contenteditable sensitive|button Go|textbox text|textbox Notes contenteditable|generic Table tools|button Table tools x",
     ];
@@ -504,9 +499,12 @@ async fn names_never_give_away_what_rows_hide() {
         <i aria-label=zebra tabindex=0></i><input type=reset><p role=option><i>fish</i> <i>x</i>|\
         <b>zebra</b><p role=switch aria-label=Dark></p><b>fish</b>|<b>zebra</b><label><input type=checkbox hidden aria-label=Keep></label><b>fish</b>|\
         <label>zebra <b>fish</b><input type=checkbox hidden></label>|<p role=option><i>copy</i><x-z></x-z></p><b>fish</b><script>document.querySelector('x-z').attachShadow({mode: 'open'}).innerHTML = 'zebra'</script>|\
-        <input type=button value=zebra><svg><title>x</title></svg><b>fish</b>|<label>zebra<input type=checkbox hidden aria-label='Keep me signed in'></label><b>fish</b>|\
+        <input type=password value=zq7wvk><input type=button value=zq7><svg><title>x</title></svg><b>wvk</b>|<label>zebra<input type=checkbox hidden aria-label='Keep me signed in'></label><b>fish</b>|\
         <svg aria-label=Logo><title>zebra</title></svg><b>fish</b>|<b id=z>zebra</b><b>fish</b><button aria-labelledby=z></button>|\
-        <svg style=-webkit-text-security:disc><title>zq7title</title></svg>|<input type=password value=zq7><p role=option>Code<b>zq7.</b></p><label>CVV<b>zq7:</b><input type=checkbox hidden></label><p role=tab><b>pin zq7</b><b>copy</b>";
+        <svg style=-webkit-text-security:disc><title>zq7title</title></svg>|<input type=password value=zq7><p role=option>Code<b>zq7.</b></p><label>CVV<b>zq7:</b><input type=checkbox hidden></label><p role=tab><b>pin zq7</b><b>copy</b>|\
+        <svg aria-label=Logo><title><b>zebra</b></title></svg><b>fish</b>|<script>document.cookie = 'session=zq7'</script><p role=option>Code<b>zq7</b></p>|\
+        <input type=password value=zqxwvk><x-o>z</x-o><x-o>q</x-o><x-o>x</x-o><x-o>w</x-o><x-o>v</x-o><x-o>k</x-o><script>for (const o of document.querySelectorAll('x-o')) { o.role = 'option'; \
+        o.attachShadow({mode: 'open'}).innerHTML = 'Go<i>' + o.textContent + '</i>' }</script>";
     let split = split.split('|');
     let split = split.map(|body| format!("<input type=password value=zebrafish>{body}"));
     let hidden = ["div role=option", "button", "div style=cursor:pointer", "label"].map(|tag| {
@@ -515,14 +513,24 @@ async fn names_never_give_away_what_rows_hide() {
     });
     for body in split.chain(hidden) {
         let Some(seen) = seen(body).await else { return };
-        assert_absent(&seen, "zebra|fish|\"bra|\"sh\"|zq7|zq 7");
+        assert_absent(&seen, "zebra|fish|\"bra|\"sh\"|zq7|zq 7|Goz|Gok");
     }
+    // Digits far apart are no code. Hiding just those of the code would tell it.
+    let keys = "<script>for (let i = 1; i < 32; i++) document.body.insertAdjacentHTML('beforeend', '<button>' + i + '</button><p role=option>' + i + '</p><a href=/x>' + i + '</a><input type=button value=' + i + '>');\
+        document.cookie = 'long=eyJ' + 'e1'.repeat(1900); document.body.append(...Array.from({length: 1500}, () => Object.assign(document.createElement('p'), {textContent: 'The tree'})))</script>";
+    let days: String = (1..32).map(|day| format!("<option>{day:02}")).collect();
+    let body = format!(
+        "<input type=password value=1590><input type=password value=0715><form>Find <input name=matches></form><select>{days}</select>{keys}"
+    );
+    let Some(seen) = seen(body).await else { return };
+    assert_absent(&seen, "REDACTED|moreOptions");
+    assert!(elements(&seen).len() > 1600, "{}", elements(&seen).len());
 }
 
 /// Where not everything fits, what can be used in view comes first. The rows keep the order of the page.
 #[tokio::test]
 async fn what_is_left_of_a_long_page_is_what_can_be_used() {
-    let body = "<label id=m>Above<input type=checkbox hidden></label><h2>Words</h2><button>Here</button><p style='margin-top:2000px'>End</p><label id=l><input type=checkbox><a href=#t>All the terms</a></label><script>scrollTo(0, 30)</script>";
+    let body = "<label id=m>Above<input type=checkbox hidden></label><h2>Words</h2><button>Here</button><p style='margin-top:2000px'>End</p><script>scrollTo(0, 30)</script>";
     let Some(page) = page(body).await else { return };
     for count in 1..4 {
         let limits = json!({"limits": {"elements": count}});
@@ -533,15 +541,14 @@ async fn what_is_left_of_a_long_page_is_what_can_be_used() {
     }
     // A label stands for the control the page hides.
     let label = json!({"kind": "selector", "selector": "#m"});
-    let click = json!({"op": "click", "target": label, "checked": true});
-    page.op(click).await;
+    let click = json!({"op": "click", "target": label, "tabRef": page.tab});
+    ok_parts(send(&page.port, click).await);
     assert!(has_state(named(&page.observe().await, "Above"), "checked"));
     let wait = json!({"op": "wait_for", "condition": {"target": label, "checked": true}});
     assert_eq!(page.op(wait).await["met"], true);
-    let mut linked =
-        json!({"op": "click", "target": {"kind": "selector", "selector": "#l"}, "checked": true});
-    linked["tabRef"] = page.tab.clone();
-    assert_eq!(refusal(send(&page.port, linked).await), "field_mismatch");
+    // What a label holds cannot be told for sure, so it is not brought to a state.
+    let off = json!({"op": "click", "target": label, "checked": false, "tabRef": page.tab});
+    assert_eq!(refusal(send(&page.port, off).await), "field_mismatch");
     page.port.shutdown().await;
 }
 
@@ -618,18 +625,13 @@ c.attachShadow({mode:"closed"}).innerHTML="<p style='-webkit-text-security:circl
 if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } else { const f = document.createElement("iframe"); f.src = "http://localhost:" + location.port; f.height = 500; document.body.append(f) }</script>"#;
     let Some(page) = page(body).await else { return };
     // No answer tells whether a guess is right, before or after an observation.
-    let no = Some("text_not_found");
-    let texts = [
-        ("Shown", None),
-        ("Code zq", no),
-        ("zq6xs", no),
-        ("Code zx", no),
-    ];
-    for (text, reason) in texts.iter().cycle().take(8) {
+    let texts = ["Shown", "Code zq", "zq6xs", "Code zx"];
+    for text in texts.iter().cycle().take(8) {
         let wait = json!({"op": "wait_for", "condition": {"text": text}, "timeoutMs": 600});
         let said = page.op(wait).await;
+        let reason = (*text != "Shown").then_some("text_not_found");
         assert_eq!(said["met"], reason.is_none(), "{text}");
-        assert_eq!(said["reason"].as_str(), *reason, "{text}");
+        assert_eq!(said["reason"].as_str(), reason, "{text}");
         page.observe().await;
     }
     assert!(!page.is("#s", "value", "zq6xs").await && !page.is("#t", "value", "Pinzq7").await);
