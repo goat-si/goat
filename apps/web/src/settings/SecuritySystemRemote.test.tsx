@@ -146,7 +146,7 @@ describe("Settings > Security & System on another machine", () => {
     expect(value()).toBe(before);
     expect(value()?.value).toBe("s3cret");
     // Leaving closes the form: its name comes back with it, the value never does.
-    await press("Close");
+    await act(async () => { container.querySelector<HTMLButtonElement>('[role="dialog"] [aria-label="Close"]')!.click(); });
     expect(value()).toBeNull();
     await press("Add secret");
     expect(container.querySelector<HTMLInputElement>('input[name="secretName"]')?.value).toBe("DEPLOY_KEY");
