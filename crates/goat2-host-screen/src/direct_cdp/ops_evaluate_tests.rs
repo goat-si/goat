@@ -9,7 +9,7 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
         (
             "text/html".to_owned(),
             vec![("Set-Cookie".to_owned(), "session=Zq81vXw2Lk9pRt5s; Path=/; HttpOnly".to_owned())],
-            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer <b></b><b>opaqueTokenValue12345678</b> ' + 'word '.repeat(500))</script></li><input type=password value='cafe&#x301; horse battery'><li>cafe&#x301; horse battery</li></body></html>".to_owned(),
+            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer <b></b><b>opaqueTokenValue12345678</b> ' + 'word '.repeat(500))</script></li><input type=password value='cafe&#x301; horse battery'><li aria-labelledby='q w'>cafe&#x301; horse battery</li><p id=q>Request</p><p id=w>Cookie: c=d</p></body></html>".to_owned(),
         )
     }))
     .await;
@@ -45,7 +45,7 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     let several = json!({"mode": "text", "steps": [{"kind": "css", "selector": "li"}]});
     let several = result(&format!("{locate}({several}, null)")).await;
     assert_eq!(
-        several["candidates"][2]["name"][0], "[REDACTED]",
+        several["candidates"][2]["name"][0], "Request\nCookie: [REDACTED]",
         "{several}"
     );
     // The rows of tab.extract come with the masked text around them, a row without a box included.

@@ -15,8 +15,11 @@
   // over 64 KB.
   const formsOf = (text) => {
     const own = text.toWellFormed();
-    const forms = [own, '\n', norm(own), '\n'];
-    return own === forms[2] || new TextEncoder().encode(JSON.stringify(forms)).length > 60000 ? [own, '\n'] : forms;
+    const fits = (forms) => new TextEncoder().encode(JSON.stringify(forms)).length <= 60000;
+    const both = [own, '\n', norm(own), '\n'];
+    if (own !== both[2] && fits(both)) return both;
+    // The lines still tell a header. Only runs of spaces go, which a long indented text is full of.
+    return [fits([own]) ? own : own.replace(/[^\S\r\n]+/g, ' '), '\n'];
   };
   const isRegex = (v) => v !== null && typeof v === 'object' && v.__goatRegex === true && typeof v.source === 'string';
   const regexCache = new Map();
@@ -292,7 +295,7 @@
     const nameOf = (el) => {
       const name = el.isContentEditable || el.matches(boxes) || el.querySelector('input, textarea, [contenteditable], ' + boxes) ? '' : accessibleName(el);
       if (name === '' || name.length > 80) return [];
-      const joined = (els) => Array.from(els || []).filter(Boolean).map(rawText).join(' ');
+      const joined = (els) => Array.from(els || []).filter(Boolean).map(rawText).join('\n');
       const named = (key) => joined((el.getAttribute(key) || '').trim().split(/\s+/).map((id) => lookupById(el, id)));
       const sources = [rawText(el), joined(el.labels), named('aria-labelledby'), named('aria-describedby'),
         joined(el.querySelectorAll(':scope > legend, :scope > caption, :scope > figcaption, :scope > title')),

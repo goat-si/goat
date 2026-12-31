@@ -149,16 +149,17 @@ const __ambiguous = (steps, count, candidates) => {
 const __missing = (steps, waitMs) =>
   new ScreenError('target_missing', 'Nothing matches ' + __describeSteps(steps) + (waitMs > 0 ? ' within ' + waitMs + ' ms' : '') + '; nothing was sent.', true);
 const __CUT = '…[truncated]';
-// Where the text goes on in the one-line form after a secret: at the next lines of 12 characters that stand there once,
-// or at the last lines.
-const __resume = (parts, from, line, at) => {
-  for (let k = from; k < parts.length; k += 1) {
+// Where the text goes on in the one-line form after a secret: at the next lines of 12 characters that stand there, or at
+// the last lines. A cell may not compute for long, so the search ends after a while and the rest stays hidden.
+const __resume = (parts, from, line, at, search) => {
+  for (let k = from; k < parts.length && search.left > 0; k += 1) {
     let end = k + 1;
     let run = parts[k];
     while (run.length < 12 && end < parts.length) run += ' ' + parts[end++];
-    if (run.endsWith(__CUT)) run = run.slice(0, -__CUT.length);
+    if (end === parts.length && run.endsWith(__CUT)) run = run.slice(0, -__CUT.length);
+    search.left -= 1;
     const found = run.length < 12 ? (line.endsWith(' ' + run) ? line.length - run.length - 1 : -1) : line.indexOf(' ' + run, Math.max(0, at - 1));
-    if (found >= at - 1 && found >= 0 && line.indexOf(' ' + run, found + 1) < 0) return { k, at: found + 1 };
+    if (found >= Math.max(0, at - 1)) return { k, at: found + 1 };
   }
   return undefined;
 };
@@ -170,9 +171,10 @@ const __textOfForms = (forms) => {
   const line = __normNfc(cut ? second.slice(0, -__CUT.length) : second);
   const parts = own.split(/[\r\n]+/).map(__normNfc).filter((part) => part !== '');
   const kept = [];
+  const search = { left: 1000 };
   for (let k = 0, at = 0; k < parts.length; k += 1) {
     // Desktop marks where it cut a text.
-    const part = parts[k].endsWith(__CUT) ? parts[k].slice(0, -__CUT.length) : parts[k];
+    const part = k === parts.length - 1 && parts[k].endsWith(__CUT) ? parts[k].slice(0, -__CUT.length) : parts[k];
     if (line.startsWith(part, at) && (part !== parts[k] || [undefined, ' '].includes(line[at + part.length]))) {
       kept.push(parts[k]);
       at += part.length + 1;
@@ -180,7 +182,7 @@ const __textOfForms = (forms) => {
     }
     if (cut && part.startsWith(line.slice(at))) return [...kept, line.slice(at) + __CUT].join(' ');
     kept.push('[REDACTED]');
-    const next = __resume(parts, k + 1, line, at);
+    const next = __resume(parts, k + 1, line, at, search);
     if (next === undefined) break;
     ({ at } = next);
     k = next.k - 1;
@@ -194,7 +196,7 @@ const __askPage = async (page, steps, mode) => {
   const matcher = steps.some((step) => __isRegexSpec(step.name ?? step.text ?? step.hasText)) ? __compileLinearRegex.toString() : 'null';
   const answer = await page.call('tab_evaluate', { expression: __LOCATOR_PAGE_FN + '(' + spec + ', ' + matcher + ')' });
   const found = answer ? answer.result : undefined;
-  if (!found || !['ok', 'missing', 'ambiguous', 'unreachable', 'invalid_selector'].includes(found.status))
+  if (!found || !['ok', 'missing', 'ambiguous', 'unreachable', 'invalid_selector'].includes(found.status) || (found.status === 'ok' && found[mode] === undefined))
     throw new ScreenError('unknown_outcome', 'The page gave the locator no readable answer. It may be masked after a secret on the page; use observe().', false);
   if (found.status === 'invalid_selector') throw __locatorProblem('Invalid CSS selector in locator');
   if (found.status === 'ambiguous')
