@@ -896,7 +896,7 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
 
 const PASTES: &str = r#"<!doctype html><p id="out">log:</p><input id="plain" value="ab">
 <input id="takes" value="ab" onpaste="event.preventDefault(); this.value += event.clipboardData.getData('text/plain')">
-<input id="adds" value="ab" onpaste="this.value += '+'"><textarea id="gaps"></textarea><input id="loud" value="ab" onpaste="event.preventDefault(); this.value = '#'"><input id="eats" value="ab" onpaste="event.preventDefault()">
+<input id="adds" value="ab" onpaste="this.value += '+'"><textarea id="gaps"></textarea><input id="kept" value="X1" onpaste="event.preventDefault(); this.value = 'X'"><input id="loud" value="ab" onpaste="event.preventDefault(); this.value = '#'"><input id="eats" value="ab" onpaste="event.preventDefault()">
 <div id="rich" contenteditable>ab</div><div id="html" contenteditable onpaste="event.preventDefault(); this.innerHTML = event.clipboardData.getData('text/html')">ab</div>
 <div class="cm-editor" id="code"><div contenteditable onpaste="event.preventDefault(); this.textContent = 'code:' + event.clipboardData.getData('text/plain')">ab</div></div>
 <input id="secret" type="password"><input id="turns" value="zz" onfocus="this.type = 'password'"><input id="leaves" value="ab" onpaste="secret.focus()">
@@ -910,7 +910,7 @@ const show = () => Array.from(document.querySelectorAll('input:not([type=checkbo
 async fn paste_goes_in_once_or_says_that_it_did_not() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, PASTES).await;
-    let lines = "<p>one</p>a<br>b<style>x{}</style>";
+    let lines = "<p>one</p>a<br><br>b<table><tr><td>c<td>&amp;d</table><style>x{}</style>";
     let cases = [
         ("#plain", "X", "ok"),
         ("", "X", "ok"),
@@ -919,6 +919,7 @@ async fn paste_goes_in_once_or_says_that_it_did_not() {
         ("#takes", "X", "ok"),
         ("#adds", "X", "ok"),
         ("#loud", "X", "differs"),
+        ("#kept", "X", "differs"),
         ("#rich", "<b>X</b>y", "ok"),
         ("#html", "<b>X</b>y", "ok"),
         ("#code", "X", "ok"),
@@ -948,7 +949,7 @@ async fn paste_goes_in_once_or_says_that_it_did_not() {
         "plain=abXX",
         "takes=abX",
         "adds=ab+X",
-        r"gaps=one\na\nb",
+        r"gaps=one\na\n\nb\nc\t&d",
         "eats=ab",
         "rich=abXy",
         "html=<b>X</b>y",
@@ -962,6 +963,12 @@ async fn paste_goes_in_once_or_says_that_it_did_not() {
     for quiet in ["event:secret", "event:turns", "event:off", "event:box"] {
         assert!(!text.contains(quiet), "{quiet}: {text}");
     }
+    // A site that forbids parsing HTML from text still gets the paste.
+    let strict = r#"<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><textarea id="to"></textarea>"#;
+    let (_strict, tab) = open_page(&port, strict).await;
+    let op =
+        json!({"op": "paste", "target": selector("#to"), "text": "<b>1 &lt; 2</b>", "html": true});
+    assert_outcomes(&port, &tab, [(op, "ok")]).await;
     port.shutdown().await;
 }
 
@@ -1242,11 +1249,8 @@ async fn a_selector_falls_back_to_open_shadow_roots_and_same_origin_frames() {
         let click = json!({"op": "click", "target": selector(id), "timeoutMs": 5000});
         ok_parts(run_op(&port, &tab, click).await);
     }
-    assert!(
-        read_until(&port, &tab, "log: top deep framed").await,
-        "{}",
-        page_text(&port, &tab).await
-    );
+    let logged = read_until(&port, &tab, "log: top deep framed").await;
+    assert!(logged, "{}", page_text(&port, &tab).await);
     assert_refusal(&port, &tab, click_on("#nowhere"), "field_mismatch").await;
     assert_refusal(&port, &tab, click_on("<<bad"), "field_mismatch").await;
     port.shutdown().await;
@@ -1280,11 +1284,8 @@ async fn ordinary_targets_still_take_clicks_and_drags_after_scrolling() {
     }
     let drag = json!({"op": "drag", "from": selector("#from"), "to": selector("#to")});
     ok_parts(run_op(&port, &tab, drag).await);
-    assert!(
-        read_until(&port, &tab, "log: wrapped icon row far dropped:low;").await,
-        "{}",
-        page_text(&port, &tab).await
-    );
+    let logged = read_until(&port, &tab, "log: wrapped icon row far dropped:low;").await;
+    assert!(logged, "{}", page_text(&port, &tab).await);
     port.shutdown().await;
 }
 

@@ -29,16 +29,20 @@
     var scope = scopeOf(field);
     return active && (active === field || scope.contains(active)) ? active : null;
   }
-  // The text of HTML with its lines kept, for a field that takes no HTML.
+  // The text of HTML with its lines kept, for a field that takes no HTML. Block tags end a line, however many meet.
   function plainOf(html) {
-    var page = new DOMParser().parseFromString(html, "text/html");
-    page.querySelectorAll("style,script,template").forEach(function(one) { one.remove(); });
-    page.querySelectorAll("br").forEach(function(one) { one.replaceWith("\n"); });
-    page.querySelectorAll("p,div,li,tr,h1,h2,h3,h4,h5,h6,blockquote,pre,section,article").forEach(function(one) {
-      one.before("\n");
-      one.after("\n");
-    });
-    return page.body.textContent.replace(/\n{2,}/g, "\n").replace(/^\n|\n$/g, "");
+    var text = html.replace(/<!--[^]*?-->|<(style|script|template)\b[^]*?<\/\1\s*>/gi, "").replace(/<br\b[^>]*>/gi, "\n")
+      .replace(/<t[dh]\b[^>]*>/gi, "\t").replace(/<\/?(?:p|div|li|tr|h[1-6]|blockquote|pre|section|article)\b[^>]*>/gi, "\u0001")
+      .replace(/<[^>]*>/g, "").replace(/\u0001+\t?/g, "\u0001").replace(/^\u0001|\u0001$/g, "").replace(/\u0001/g, "\n");
+    try { return new DOMParser().parseFromString("<pre>\n" + text + "</pre>", "text/html").body.textContent; } catch (_) {
+      // A site may forbid pages to parse HTML from text.
+      var named = { lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " ", amp: "&" };
+      return text.replace(/&(lt|gt|quot|#39|nbsp|amp);/g, function(_, name) { return named[name]; });
+    }
+  }
+  function selectedIn(el) {
+    if (isNative(el)) return el.selectionStart === null ? "" : el.value.slice(el.selectionStart, el.selectionEnd);
+    return String(el.ownerDocument.defaultView.getSelection());
   }
   function squash(text) { return plain(text).replace(/\s+/g, " ").trim().toLowerCase(); }
   function countOf(text, wanted) { return wanted === "" ? 0 : squash(text).split(wanted).length - 1; }
@@ -74,13 +78,15 @@
     if (args.html) data.setData("text/html", args.text);
     pin.before = textOf(scope);
     pin.wanted = squash(text);
+    // What the paste replaces no longer counts.
+    pin.had = countOf(pin.before, pin.wanted) - countOf(selectedIn(heldBy(pin.field)), pin.wanted);
     var event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData: data });
     var open = heldBy(pin.field).dispatchEvent(event);
     if (!open) return "handled";
     return drawn().then(function() {
       // A page that put the text in without cancelling the event gets it once. Any other change leaves it to the insert, as
       // in a browser.
-      if (!isLive(scope) || countOf(textOf(scope), pin.wanted) > countOf(pin.before, pin.wanted)) return "handled";
+      if (!isLive(scope) || (textOf(scope) !== pin.before && countOf(textOf(scope), pin.wanted) > pin.had)) return "handled";
       if (text === "") return "not_pasted";
       pin.before = textOf(scope);
       var late = check();
@@ -100,6 +106,7 @@
     if (!isLive(scope)) return "gone";
     var now = textOf(scope);
     if (now === pin.before) return "not_pasted";
-    return pin.wanted === "" || countOf(now, pin.wanted) > 0 ? "ok" : "differs";
+    // A code editor draws only the lines in view, so a long text may be there without being found.
+    return pin.wanted === "" || scope.matches(CODE_EDITORS) || countOf(now, pin.wanted) > pin.had ? "ok" : "differs";
   })();
 })
