@@ -132,6 +132,28 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(botArea.querySelector('[data-model-chip] button[aria-expanded="true"]')).not.toBeNull();
     expect(splitArea.querySelector('[data-model-chip] button[aria-expanded="true"]')).toBeNull();
   });
+  it("asks about a typed key before a bot chat, a thread or a side chat sends it, also to the main thread", async () => {
+    const bot = makeCard("t-bot-1");
+    const main = makeCard("t-main", { kind: "user", status: "idle" });
+    const side = makeCard("t-side", { kind: "user", sideChatOf: main.id, status: "idle" });
+    const { client } = connectedClient(bot);
+    const host = mount(client, <><BotChat bot={{ ...botRow(bot), state: "working" }} onOpenTask={vi.fn()} /><ThreadColumn card={main} onStarted={vi.fn()} /><ThreadColumn card={side} sideChatOf={main} onStarted={vi.fn()} /></>);
+    const outbox = () => client.getSnapshot().outbox.map((entry) => [(entry.target as { threadId?: string }).threadId, entry.text.replace(/^.* use/, "use")]);
+    const boxes = host.querySelectorAll<HTMLElement & { editor: { commands: { insertContent: (text: string) => void } } }>('[data-testid="composer-editor"]');
+    const sent: unknown[] = [];
+    for (const [index, target] of [bot, main, main].entries()) {
+      act(() => { boxes[index]!.editor.commands.insertContent("use ghp_abcdefghij1234567890klmnop"); });
+      await act(async () => {
+        if (index === 2) host.querySelector<HTMLButtonElement>("[data-send-to-main]")!.click();
+        else pressEnter(boxes[index]!);
+        await vi.dynamicImportSettled();
+      });
+      expect(outbox()).toEqual(sent);
+      await act(async () => { host.querySelector<HTMLButtonElement>('[data-shield-action="redact"]')!.click(); });
+      sent.push([target.id, "use [REDACTED:github-token]"]);
+      expect(outbox()).toEqual(sent);
+    }
+  });
   it("sends the selected runtime mode to the bot session thread", async () => {
     const { transport, client } = testClient();
     const card = makeCard("t-bot-1");

@@ -4,12 +4,15 @@ import { useSyncExternalStore } from "react";
 import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import type { WebTranslationKey } from "../i18n/index.ts";
 import type { SecretChipAttrs } from "./composerSecretRef.ts";
+import { knownSiteOf } from "./composerSecretSite.ts";
 import type { ComposerSecretMatch } from "./composerSecretIsolation.ts";
 
 export interface ShieldedKey {
   readonly name: string;
   readonly categoryKey: WebTranslationKey;
   readonly maskedPreview: string;
+  /** The site that the shape of the key names, or empty. */
+  readonly site: string;
 }
 
 export interface SecretShield {
@@ -18,17 +21,25 @@ export interface SecretShield {
   readonly keys: ReadonlyArray<ShieldedKey>;
 }
 
-/**
- * Puts the decided text into the message, with chips for the references that it names. False while the composer takes no
- * text, and then the text keeps waiting.
- */
-export type ShieldRelease = (text: string, chips: ReadonlyArray<SecretChipAttrs>, asPlainText: boolean) => boolean;
-
 interface Waiting {
   readonly text: string;
   readonly matches: ReadonlyArray<ComposerSecretMatch>;
   readonly asPlainText: boolean;
+  /** Only for a message: sends it again, once its keys are decided. */
+  readonly resend?: () => void;
 }
+
+export interface ShieldDecision {
+  readonly text: string;
+  /** For the references that the text now names. */
+  readonly chips: ReadonlyArray<SecretChipAttrs>;
+  readonly asPlainText: boolean;
+  /** The text stands in the message already. Only these parts of it change, and only while it is still the same. */
+  readonly inMessage?: { readonly was: string; readonly parts: ReadonlyArray<{ readonly start: number; readonly end: number; readonly text: string }> };
+}
+
+/** Puts the decided text into the message. False while the composer takes no text, and then the text keeps waiting. */
+export type ShieldRelease = (decision: ShieldDecision) => boolean;
 
 /** What a save or hold already reached, for a retry. It ends with the wait. */
 interface Progress {
@@ -47,6 +58,8 @@ const subscribe = subscribeToSet(listeners);
 let sequence = 0;
 /** Pastes that are still being checked for keys. */
 const checking = new Set<{ readonly scopeKey: string }>();
+/** Keys that the person let through as text, by composer, so that sending does not ask about them again. */
+const letThrough = new Map<string, Set<string>>();
 
 function emit(): void {
   for (const listener of listeners) listener();
@@ -54,7 +67,7 @@ function emit(): void {
 
 export function raiseSecretShield(scopeKey: string, purpose: SecretShield["purpose"], held: Waiting): void {
   const id = "shield_" + (sequence += 1);
-  const keys = new Map(held.matches.map((match) => [match.rawValue, { name: match.suggestedName, categoryKey: match.categoryKey, maskedPreview: match.maskedPreview }]));
+  const keys = new Map(held.matches.map((match) => [match.rawValue, { name: match.suggestedName, categoryKey: match.categoryKey, maskedPreview: match.maskedPreview, site: knownSiteOf(match.rawValue) }]));
   waiting.set(id, held);
   shields.set(scopeKey, [...(shields.get(scopeKey) ?? []), { id, purpose, keys: [...keys.values()] }]);
   emit();
@@ -70,6 +83,7 @@ export function beginShieldCheck(scopeKey: string): () => boolean {
 /** Ends one wait, or every wait and check of a composer that closes. The text is gone. */
 export function dropSecretShield(scopeKey: string, shieldId?: string): void {
   if (shieldId === undefined) {
+    letThrough.delete(scopeKey);
     for (const check of checking) if (check.scopeKey === scopeKey) checking.delete(check);
   }
   const all = shields.get(scopeKey) ?? [];
@@ -87,6 +101,29 @@ export function dropSecretShield(scopeKey: string, shieldId?: string): void {
 
 export function useSecretShield(scopeKey: string): SecretShield | null {
   return useSyncExternalStore(subscribe, () => shields.get(scopeKey)?.[0] ?? null, () => null);
+}
+
+/** The message that waits to be sent, if one does. */
+export function waitingMessage(scopeKey: string): string | null {
+  const shield = shields.get(scopeKey)?.find((candidate) => candidate.purpose === "send");
+  return shield ? (waiting.get(shield.id)?.text ?? null) : null;
+}
+
+/** Another way to send the same message was used last, for example to the main thread. */
+export function resendInstead(scopeKey: string, resend: () => void): void {
+  const shield = shields.get(scopeKey)?.find((candidate) => candidate.purpose === "send");
+  const held = shield && waiting.get(shield.id);
+  if (held) waiting.set(shield.id, { ...held, resend });
+}
+
+/** The message changed, so sending asks again. */
+export function dropWaitingMessage(scopeKey: string): void {
+  const shield = shields.get(scopeKey)?.find((candidate) => candidate.purpose === "send");
+  if (shield) dropSecretShield(scopeKey, shield.id);
+}
+
+export function wasLetThrough(scopeKey: string, value: string): boolean {
+  return letThrough.get(scopeKey)?.has(value) === true;
 }
 
 export function isShieldWaiting(shieldId: string): boolean {
@@ -120,32 +157,42 @@ export function replaceComposerSecrets(
   return parts.join("");
 }
 
-/** Releases what decide makes of the text. False when it still waits, or when a closed composer already ended the wait. */
-function settle(scopeKey: string, shieldId: string, insert: ShieldRelease, decide: (held: Waiting) => string, chips: ReadonlyArray<SecretChipAttrs> = []): boolean {
+/** Releases the text with every key replaced, or as it is without a replacement. False when it still waits, or when a closed composer already ended the wait. */
+function settle(scopeKey: string, shieldId: string, insert: ShieldRelease, replacement: ((match: ComposerSecretMatch) => string) | null, chips: ReadonlyArray<SecretChipAttrs> = []): boolean {
   const held = waiting.get(shieldId);
   if (!held) return false;
-  const text = decide(held);
-  if (text.trim() !== "" && !insert(text, chips, held.asPlainText)) return false;
+  const text = replacement ? replaceComposerSecrets(held.text, held.matches, replacement) : held.text;
+  const inMessage = held.resend ? { was: held.text, parts: replacement ? held.matches.map((match) => ({ start: match.start, end: match.end, text: replacement(match) })) : [] } : undefined;
+  if (text.trim() !== "" && !insert({ text, chips, asPlainText: held.asPlainText, ...(inMessage ? { inMessage } : {}) })) return false;
   dropSecretShield(scopeKey, shieldId);
+  held.resend?.();
   return true;
 }
 
 /** Releases the text with a chip for every key. Nothing happens while a key has none. */
 export function releaseWithChips(scopeKey: string, shieldId: string, insert: ShieldRelease, chips: ReadonlyMap<string, SecretChipAttrs>): boolean {
   if (waiting.get(shieldId)?.matches.some((match) => !chips.has(match.suggestedName))) return false;
-  return settle(scopeKey, shieldId, insert, (held) => replaceComposerSecrets(held.text, held.matches, (match) => chips.get(match.suggestedName)?.source ?? ""), [...chips.values()]);
+  return settle(scopeKey, shieldId, insert, (match) => chips.get(match.suggestedName)?.source ?? "", [...chips.values()]);
 }
 
 /** After a key went to an open card: the text around it stays, and a paste of only the key leaves nothing. */
 export function releaseAround(scopeKey: string, shieldId: string, insert: ShieldRelease): boolean {
-  return settle(scopeKey, shieldId, insert, (held) => replaceComposerSecrets(held.text, held.matches, () => ""));
+  return settle(scopeKey, shieldId, insert, () => "");
 }
 
 export function releaseRedacted(scopeKey: string, shieldId: string, insert: ShieldRelease): boolean {
-  return settle(scopeKey, shieldId, insert, (held) => replaceComposerSecrets(held.text, held.matches, (match) => "[REDACTED:" + match.ruleId + "]"));
+  return settle(scopeKey, shieldId, insert, (match) => "[REDACTED:" + match.ruleId + "]");
 }
 
 /** Only after the person chose to let the key through as text. */
 export function releaseAsIs(scopeKey: string, shieldId: string, insert: ShieldRelease): boolean {
-  return settle(scopeKey, shieldId, insert, (held) => held.text);
+  const held = waiting.get(shieldId);
+  if (!held) return false;
+  const allowed = letThrough.get(scopeKey) ?? new Set<string>();
+  const added = held.matches.map((match) => match.rawValue).filter((value) => !allowed.has(value));
+  for (const value of added) allowed.add(value);
+  letThrough.set(scopeKey, allowed);
+  if (settle(scopeKey, shieldId, insert, null)) return true;
+  for (const value of added) allowed.delete(value);
+  return false;
 }

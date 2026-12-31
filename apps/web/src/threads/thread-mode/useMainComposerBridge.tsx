@@ -1,5 +1,5 @@
 import { noteSentSecrets } from "../../composer/composerSecretUi.ts";
-import { useLatestRef } from "../../lib/useLatest.ts";
+import { useLatestRef, useStableCallback } from "../../lib/useLatest.ts";
 import { useEffect, useState } from "react";
 import { useV1ThreadComposerState } from "../../surfaces.ts";
 import type { ThreadCard } from "../../host/wire.ts";
@@ -88,10 +88,15 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   const toMainBlocked = sideChatOf === undefined ? null : mainComposer === null ? t("threadView.mainNotOpen") : mainComposer.blocked;
   const [sendingToMain, setSendingToMain] = useState(false);
   const canSendToMain = sideChatOf !== undefined && !editing && composer.hasContent && toMainBlocked === null && !sendingToMain;
-  const sendToMain = async () => {
+  // Stable, because a message with a key is sent later: the main thread may take no message any more by then.
+  const passToMain = useStableCallback(async () => {
+    if (!canSendToMain) {
+      if (toMainBlocked !== null) setError(toMainBlocked);
+      return;
+    }
     const snapshot = composer.snapshotForSend();
     const text = composer.buildSubmitPayload(snapshot.text).trim();
-    if (!canSendToMain || !mainComposer || !text) return;
+    if (!mainComposer || !text) return;
     // Side-chat chips always go inline: past the host's message limit the send stops here with the reason.
     const inlineRefusal = pastedTextInlineSendRefusal(`${FROM_SIDE_CHAT_PREFIX} ${text}`, snapshot.largePastes, undefined, locale);
     if (inlineRefusal) {
@@ -115,6 +120,9 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
         composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
       }
     })().finally(() => { if (mounted.current) setSendingToMain(false); });
+  });
+  const sendToMain = () => {
+    if (canSendToMain && inputRef.current?.holdForSecrets?.(undefined, () => void passToMain()) !== true) void passToMain();
   };
   const toMain = sideChatOf ? (
     // An icon button beside send (the side panel's composer is narrow); the name is in its aria-label.
@@ -123,7 +131,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
       data-send-to-main=""
       aria-label={toMainBlocked ? webT("thread.sendToMainBlocked", { reason: toMainBlocked }, locale) : webT("thread.sendToMain", undefined, locale)}
       aria-disabled={!canSendToMain}
-      onClick={() => void sendToMain()}
+      onClick={sendToMain}
       className="cursor-pointer transition-colors hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/[0.08]"
       style={{ alignItems: "center", background: "transparent", border: "0.5px solid var(--goat2-card-border, #E2E2E2)", borderRadius: 9999, display: "flex", flexShrink: 0, height: 28, justifyContent: "center", opacity: canSendToMain ? 1 : 0.4, padding: 0, width: 28 }}
     >
