@@ -202,10 +202,6 @@
   }
 
   var maxElements = opts.maxElements || 4096;
-  function scrolledTo(page) {
-    if (!page) return undefined;
-    return { x: page.scrollLeft, y: page.scrollTop, maxX: page.scrollWidth - page.clientWidth, maxY: page.scrollHeight - page.clientHeight };
-  }
   // A query is not looked at here (ops.rs filter_observation_by_query): a secret split over elements is only
   // recognised while all of them are there, and matching raw text would tell whether a hidden value holds the guess.
   function numberOpt(value, fallback) {
