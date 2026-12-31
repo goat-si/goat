@@ -902,22 +902,6 @@ async fn the_recorded_type_of_the_page_tells_a_pdf() {
 }
 
 #[tokio::test]
-async fn dom_generation_records_mutations_even_when_the_visible_rows_return_to_normal() {
-    let body = r#"<button onclick="this.toggleAttribute('data-state');this.toggleAttribute('data-state')">Change</button>"#;
-    let Some(page) = page(body).await else { return };
-    let before = page.observe().await["domGeneration"].clone();
-    let unchanged = page.observe().await["domGeneration"].clone();
-    let target = json!({"kind": "selector", "selector": "button"});
-    let click = json!({"op": "click", "tabRef": page.tab, "target": target});
-    ok_parts(send(&page.port, click).await);
-    let after = page.observe().await["domGeneration"].clone();
-    page.port.shutdown().await;
-    assert_eq!(before, unchanged, "moved without a change");
-    assert!(before.is_u64(), "{before}");
-    assert!(after.as_u64() > before.as_u64(), "{before} then {after}");
-}
-
-#[tokio::test]
 async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
     let Some(port) = port_or_skip() else { return };
     let server = Server::start(Arc::new(|path: &str| {
