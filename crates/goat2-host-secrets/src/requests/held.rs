@@ -225,7 +225,7 @@ impl SecretRequests {
         Ok(bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
     }
 
-    /// The scope a use of this ref needs now.
+    /// The scope a use of this ref needs now. It never fits a secret of a message.
     pub(super) async fn scope_of(
         &self,
         name: Option<&str>,
@@ -238,6 +238,24 @@ impl SecretRequests {
             self.ledger.scope(thread_id).await
         };
         scope.map_err(|_| Reason::LoadFailed.into())
+    }
+
+    /// [Self::scope_of] for a use that fills a page or an app. Only these may have a secret of a message: nothing else keeps
+    /// it from being stored or sent elsewhere.
+    pub(super) async fn fill_scope_of(
+        &self,
+        name: Option<&str>,
+        thread_id: &ThreadId,
+    ) -> Result<String, SecretRequestError> {
+        // Fails for a thread that is gone.
+        let scope = self.scope_of(name, thread_id).await?;
+        let stored = name.and_then(|name| self.stored(name).ok().flatten());
+        let own = message::message_scope(thread_id);
+        Ok(if stored.is_some_and(|s| s.scope == own) {
+            own
+        } else {
+            scope
+        })
     }
 
     /// Wipes a card's security code after its minute, also when nothing asks for the card any more.
