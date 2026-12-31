@@ -69,12 +69,6 @@ export function buildDebuggerApi(
       return resolvedApi.debugger.getTargets();
     },
     getTab: (tabId) => resolvedApi.tabs.get(tabId).catch(() => null),
-    ...(typeof resolvedApi.tabs.update === "function"
-      ? {
-          updateTab: (tabId: number, props: { readonly active?: boolean }) =>
-            resolvedApi.tabs.update?.(tabId, props) ?? Promise.resolve(undefined),
-        }
-      : {}),
     getWindow: (windowId) => resolvedApi.windows.get(windowId).catch(() => null),
     isAllowedFileSchemeAccess,
     getExtensionId: () => resolvedApi.runtime.id,

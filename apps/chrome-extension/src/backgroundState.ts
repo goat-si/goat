@@ -34,6 +34,7 @@ export interface PersistedSessionState {
   readonly quarantinedHosts: Readonly<Record<string, string>>;
   readonly profileLabel: string;
   readonly epoch: string | null;
+  readonly updatePending: boolean;
 }
 
 export interface BridgeStateDeps {
@@ -48,6 +49,8 @@ export interface BridgeStateDeps {
   readonly getCachedIdentity: () => ProfileIdentity | null;
   readonly setCachedIdentity: (identity: ProfileIdentity) => void;
   readonly setCachedFileSchemeAllowed: (allowed: boolean) => void;
+  readonly isUpdatePending: () => boolean;
+  readonly restoreUpdatePending: () => void;
 }
 
 function filterNumberRecord(obj: Record<string, unknown>): Record<string, number> {
@@ -210,6 +213,7 @@ export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promis
         : {}),
     };
     deps.tabLifecycle.rehydrate(snapshot);
+    if (data["updatePending"] === true) deps.restoreUpdatePending();
 
     if (Array.isArray(data["pausedTabIds"])) {
       const paused = data["pausedTabIds"].filter((v): v is number => typeof v === "number");
@@ -266,6 +270,7 @@ export async function persistSessionStateHelper(deps: BridgeStateDeps): Promise<
     quarantinedHosts: deps.urlGuard.getQuarantinedHosts(),
     profileLabel: deps.getCachedIdentity()?.profileLabel ?? "Profile",
     epoch: deps.nativePort.getEpoch(),
+    updatePending: deps.isUpdatePending(),
   };
   try {
     await sessionArea.set({ [SESSION_STATE_KEY]: state });

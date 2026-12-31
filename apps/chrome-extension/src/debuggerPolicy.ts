@@ -12,6 +12,9 @@ import type { SensitivePageKind } from "./sensitiveSurface.ts";
 
 export const CDP_PROTOCOL_VERSION = "1.3";
 export const IDLE_DETACH_MS = 30_000;
+/** After this many losses of the debugger within REATTACH_MS, only the next command takes the tab back. */
+export const MAX_REATTACH_LOSSES = 2;
+export const REATTACH_MS = 10_000;
 export const REATTACH_DEADLINE_MS = 2_000;
 export const REATTACH_BACKOFF_MS: readonly number[] = [50, 150, 400, 600];
 export const CAPTURE_SCREENSHOT_TIMEOUT_MS = 3_000;
@@ -32,11 +35,6 @@ export type TabDebuggerState =
 export const FILE_ACCESS_NEXT_STEP =
   "Open chrome://extensions -> GOAT Browser Bridge -> Details and enable 'Allow access to file URLs', then retry.";
 
-export type TabUpdateFn = (
-  tabId: number,
-  updateProperties: { readonly active?: boolean },
-) => Promise<chrome.tabs.Tab | null | undefined>;
-
 export interface DebuggerChromeApi {
   readonly attach: (target: ChromeDebuggee, version: string) => Promise<void>;
   readonly detach: (target: ChromeDebuggee) => Promise<void>;
@@ -47,7 +45,6 @@ export interface DebuggerChromeApi {
   ) => Promise<Record<string, unknown> | undefined>;
   readonly getTargets: () => Promise<ChromeDebuggerTargetInfo[]>;
   readonly getTab: (tabId: number) => Promise<chrome.tabs.Tab | null>;
-  readonly updateTab?: TabUpdateFn;
   readonly getWindow: (windowId: number) => Promise<chrome.windows.Window | null>;
   readonly isAllowedFileSchemeAccess: () => Promise<boolean>;
   readonly getExtensionId: () => string;
@@ -108,8 +105,13 @@ export interface AttachedTabRuntime {
   idleTimer: ReturnType<typeof setTimeout> | null;
   mainFrameId: string | null;
   hostEnabledNetwork: boolean;
-  /** Set on a payment or authorization page, and on one the network guard blocked. */
-  holdsLiveFrames: boolean;
+  /** The document of the main frame, null until it navigates while attached. */
+  mainLoaderId: string | null;
+  /** How often the page or a frame in it navigated, also without loading, or moved to another process while attached. */
+  navigations: number;
+  /** The page is a payment or authorization page, or one the network guard blocked: live frames of it stay here. */
+  isPageSensitive: boolean;
+  isPageBlocked: boolean;
   /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
   wentThroughHistoryAt: number | null;
 }
@@ -123,46 +125,12 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
     idleTimer: null,
     mainFrameId: null,
     hostEnabledNetwork: false,
-    holdsLiveFrames: false,
+    mainLoaderId: null,
+    navigations: 0,
+    isPageSensitive: false,
+    isPageBlocked: false,
     wentThroughHistoryAt: null,
   };
-}
-
-function resolveRuntimeTabsUpdate(): TabUpdateFn | null {
-  const g = globalThis as unknown as {
-    readonly browser?: { readonly tabs?: { readonly update?: TabUpdateFn } };
-    readonly chrome?: { readonly tabs?: { readonly update?: TabUpdateFn } };
-  };
-  const browserTabs = g.browser?.tabs;
-  const browserUpdate = browserTabs?.update;
-  if (typeof browserUpdate === "function") {
-    return (tabId, props) => browserUpdate.call(browserTabs, tabId, props);
-  }
-  const chromeTabs = g.chrome?.tabs;
-  const chromeUpdate = chromeTabs?.update;
-  if (typeof chromeUpdate === "function") {
-    return (tabId, props) => chromeUpdate.call(chromeTabs, tabId, props);
-  }
-  return null;
-}
-
-/**
- * Activate `tabId` inside its existing window via `chrome.tabs.update(tabId, { active: true })`.
- * NEVER calls `chrome.windows.update({ focused: true })`.
- */
-export async function activateTabWithoutFocusSteal(
-  tabId: number,
-  updateTab?: TabUpdateFn,
-): Promise<void> {
-  const fn = updateTab ?? resolveRuntimeTabsUpdate();
-  if (!fn) {
-    throw new BridgeOperationError({
-      code: "cdp_error",
-      message: "chrome.tabs.update is unavailable for non-focus-stealing tab activation.",
-      nothingSent: true,
-    });
-  }
-  await fn(tabId, { active: true });
 }
 
 /** Sanitize a CDP dialog frame URL (http/https only, stripping credentials, query, and fragment). */

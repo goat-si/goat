@@ -32,4 +32,3 @@ temporary probe: 59 calls of seven scripts went by name and none fell back to te
    page still works and only the saving is lost.
 5. `Accessibility.getFullAXTree` is listed for the browser suite and `sensitive_tracker` is catalogued for completeness. The
    host uses neither in an attached tab.
-6. `scripts/lane-merge.sh` selects the host crate for page scripts only, not for the method list.

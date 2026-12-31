@@ -62,6 +62,7 @@ struct ActiveSession {
     out_tx: mpsc::Sender<Vec<u8>>,
     pending: Arc<StdMutex<HashMap<String, PendingRpc>>>,
     attached_tabs: Arc<StdMutex<Vec<i64>>>,
+    documents: allowlist::TabDocuments,
     cancel_tx: watch::Sender<Option<&'static str>>,
 }
 
@@ -237,6 +238,7 @@ impl ChromeBridgeBrokerHandle {
         if let Some(effect) = effect.wire() {
             frame["effect"] = json!(effect);
         }
+        allowlist::name_document(&self.inner, profile_key, tab_id, &mut frame);
         if scripts_by_name {
             allowlist::name_script(&mut frame, method);
         }
@@ -608,6 +610,7 @@ async fn run_authenticated_session(
     let pending: Arc<StdMutex<HashMap<String, PendingRpc>>> =
         Arc::new(StdMutex::new(HashMap::new()));
     let attached_tabs: Arc<StdMutex<Vec<i64>>> = Arc::new(StdMutex::new(Vec::new()));
+    let documents = allowlist::TabDocuments::default();
     let (cancel_tx, mut cancel_rx) = watch::channel::<Option<&'static str>>(None);
 
     // Supersede any existing session for the same `instanceId` cleanly.
@@ -630,6 +633,7 @@ async fn run_authenticated_session(
                 out_tx: out_tx.clone(),
                 pending: pending.clone(),
                 attached_tabs: attached_tabs.clone(),
+                documents: documents.clone(),
                 cancel_tx,
             },
         );
@@ -724,6 +728,7 @@ async fn run_authenticated_session(
                                     &profile_key,
                                     &pending,
                                     &attached_tabs,
+                                    &documents,
                                     &out_tx,
                                     val,
                                 ).await;
@@ -798,6 +803,7 @@ async fn handle_inbound_message(
     profile_key: &str,
     pending: &Arc<StdMutex<HashMap<String, PendingRpc>>>,
     attached_tabs: &Arc<StdMutex<Vec<i64>>>,
+    documents: &allowlist::TabDocuments,
     out_tx: &mpsc::Sender<Vec<u8>>,
     msg: Value,
 ) {
@@ -869,7 +875,7 @@ async fn handle_inbound_message(
                 msg.get("tabId").and_then(Value::as_i64),
                 msg.get("method").and_then(Value::as_str),
             ) {
-                allowlist::follow_navigation(inner, profile_key, tab_id, &msg);
+                allowlist::follow_navigation(inner, documents, profile_key, tab_id, &msg);
                 if !allowlist::may_emit(inner, profile_key, tab_id, method) {
                     return;
                 }
