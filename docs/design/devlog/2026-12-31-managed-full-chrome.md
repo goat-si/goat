@@ -24,5 +24,15 @@ Base: `d72d3a7f713c6236bf3d16dfb49a0f3b35aece1a`.
   the sandbox off (1,394 passed). With its sandbox on, the browser rendered a page from a path that an AppArmor profile covers.
 - Thirteen safeguards were disabled one at a time, and a test failed each time.
 
+## Linux launch failures and the browser command
+
+- A browser that ends before it is ready is diagnosed from the end of its stderr. Agent tabs are refused with
+  `browser_blocked_by_apparmor`, `browser_sandbox_unavailable`, `browser_refuses_root` or `browser_needs_libraries`, each
+  with its own next step. `ldd` runs only after the loader reported a missing library.
+- A browser starts in its private profile folder, and its PATH holds only absolute folders.
+- `goat2-host browser status|install|update|remove` manages GOAT's own browser. `update` starts the new Chrome once and
+  removes the old `chrome-headless-shell` only when that worked. On a host whose AppArmor profile names only the old
+  binary, the old browser stays in use and the command prints the new profile.
+
 NOT RUN: installs and launches on macOS, Windows and Linux arm64.
 NOT RUN: the Edge sign-in feature switch in a real Edge. Microsoft documents it for WebView2.

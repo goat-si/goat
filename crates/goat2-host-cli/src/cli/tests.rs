@@ -31,56 +31,113 @@ fn parse_slice(args: &[&str]) -> Result<ParsedCli, super::args::ParseError> {
     parse(args.iter().copied())
 }
 
+/// The command of a line whose arguments hold no spaces.
+fn command(line: &str) -> CliCommand {
+    parse(line.split_whitespace()).unwrap().command
+}
+
+#[test]
+fn the_host_runs_its_browser_command_itself() {
+    let run = |line: &str| {
+        let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+        super::try_run_host_subcommand(&args)
+    };
+    for wrong in [
+        "",
+        "open",
+        "status remove",
+        "remove --data-dir",
+        "remove --data-dir --json",
+    ] {
+        assert_eq!(run(&format!("browser {wrong}")), Some(2), "{wrong}");
+    }
+    assert_eq!(run("chrome-bridge no-such-command"), Some(2));
+    assert_eq!(run("serve"), None);
+}
+
+/// It runs in a process of its own, without settings that name this computer's real browsers.
+#[cfg(unix)]
+#[test]
+fn an_update_keeps_the_old_browser_until_the_new_one_starts() {
+    use goat2_host_kit::chromium;
+    use std::os::unix::fs::PermissionsExt;
+    const ALONE: &str = "CLI_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = "cli::tests::an_update_keeps_the_old_browser_until_the_new_one_starts";
+        let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+        alone.args(["--exact", name]).env(ALONE, "1");
+        for key in [chromium::ENV_CACHE_DIR, chromium::ENV_MANAGED_CHROME] {
+            alone.env_remove(key);
+        }
+        let said = String::from_utf8(alone.output().unwrap().stdout).unwrap();
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let root = chromium::default_cache_root(data.path());
+    let chrome = chromium::current_shell_platform().unwrap();
+    let browsers = [chromium::legacy_shell(chrome), chrome].map(|kind| {
+        let path = chromium::pinned_shell(&root, kind);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    });
+    let run = |action: &str| {
+        let args = [
+            "browser",
+            action,
+            "--data-dir",
+            data.path().to_str().unwrap(),
+        ];
+        super::try_run_host_subcommand(&args.map(str::to_owned))
+    };
+    assert_eq!(run("update"), Some(EXIT_ERROR));
+    assert!(browsers.iter().all(|path| path.exists()));
+    assert_eq!(run("remove"), Some(EXIT_OK));
+    assert!(!browsers.iter().any(|path| path.exists()));
+}
+
 #[test]
 fn parses_all_subcommands_cleanly() {
     assert_eq!(
-        parse_slice(&["settings", "get"]).unwrap().command,
+        command("settings get"),
         CliCommand::SettingsGet { key: None }
     );
     assert_eq!(
-        parse_slice(&["settings", "get", "computerUseEnabled"])
-            .unwrap()
-            .command,
+        command("settings get computerUseEnabled"),
         CliCommand::SettingsGet {
             key: Some("computerUseEnabled".into()),
         }
     );
     assert_eq!(
-        parse_slice(&["settings", "set", "computerUseEnabled", "false"])
-            .unwrap()
-            .command,
+        command("settings set computerUseEnabled false"),
         CliCommand::SettingsSet {
             key: "computerUseEnabled".into(),
             value: "false".into(),
         }
     );
     assert_eq!(
-        parse_slice(&["provider", "list"]).unwrap().command,
+        command("provider list"),
         CliCommand::Provider(super::args::ProviderCommand::List {
             host: None,
             all_hosts: false,
         })
     );
     assert_eq!(
-        parse_slice(&["provider", "enable", "codex"])
-            .unwrap()
-            .command,
+        command("provider enable codex"),
         CliCommand::ProviderEnable {
             instance_id: "codex".into(),
         }
     );
     assert_eq!(
-        parse_slice(&["provider", "disable", "claude"])
-            .unwrap()
-            .command,
+        command("provider disable claude"),
         CliCommand::ProviderDisable {
             instance_id: "claude".into(),
         }
     );
     assert_eq!(
-        parse_slice(&["provider", "update", "claude", "--code-mode", "off"])
-            .unwrap()
-            .command,
+        command("provider update claude --code-mode off"),
         CliCommand::ProviderUpdate {
             instance_id: "claude".into(),
             enabled: None,
@@ -88,15 +145,7 @@ fn parses_all_subcommands_cleanly() {
         }
     );
     assert_eq!(
-        parse_slice(&[
-            "provider",
-            "update",
-            "--enabled=false",
-            "--code-mode=auto",
-            "codex",
-        ])
-        .unwrap()
-        .command,
+        command("provider update --enabled=false --code-mode=auto codex"),
         CliCommand::ProviderUpdate {
             instance_id: "codex".into(),
             enabled: Some(false),
@@ -104,56 +153,46 @@ fn parses_all_subcommands_cleanly() {
         }
     );
     assert_eq!(
-        parse_slice(&["provider", "default", "codex"])
-            .unwrap()
-            .command,
+        command("provider default codex"),
         CliCommand::ProviderDefault {
             instance_id: "codex".into(),
             model: None,
         }
     );
     assert_eq!(
-        parse_slice(&["provider", "default", "codex", "gpt-6-luna"])
-            .unwrap()
-            .command,
+        command("provider default codex gpt-6-luna"),
         CliCommand::ProviderDefault {
             instance_id: "codex".into(),
             model: Some("gpt-6-luna".into()),
         }
     );
     assert_eq!(
-        parse_slice(&["provider", "check"]).unwrap().command,
+        command("provider check"),
         CliCommand::ProviderCheck {
             instance_id: None,
             refresh_models: false,
         }
     );
     assert_eq!(
-        parse_slice(&["provider", "check", "codex", "--refresh-models"])
-            .unwrap()
-            .command,
+        command("provider check codex --refresh-models"),
         CliCommand::ProviderCheck {
             instance_id: Some("codex".into()),
             refresh_models: true,
         }
     );
     assert_eq!(
-        parse_slice(&["provider", "check", "--refresh-models", "claude"])
-            .unwrap()
-            .command,
+        command("provider check --refresh-models claude"),
         CliCommand::ProviderCheck {
             instance_id: Some("claude".into()),
             refresh_models: true,
         }
     );
     assert_eq!(
-        parse_slice(&["machines", "status"]).unwrap().command,
+        command("machines status"),
         CliCommand::MachinesStatus { node_id: None }
     );
     assert_eq!(
-        parse_slice(&["machine", "status", "workstation-1"])
-            .unwrap()
-            .command,
+        command("machine status workstation-1"),
         CliCommand::MachinesStatus {
             node_id: Some("workstation-1".into()),
         }
@@ -177,15 +216,7 @@ fn parses_all_subcommands_cleanly() {
         }
     );
     assert_eq!(
-        parse_slice(&[
-            "machines",
-            "connect",
-            "--interest=summary",
-            "--name=Lab",
-            "node-2",
-        ])
-        .unwrap()
-        .command,
+        command("machines connect --interest=summary --name=Lab node-2"),
         CliCommand::MachinesConnect {
             node_id: "node-2".into(),
             name: Some("Lab".into()),
@@ -193,47 +224,35 @@ fn parses_all_subcommands_cleanly() {
         }
     );
     assert_eq!(
-        parse_slice(&["machines", "trust", "abcdefghijklmnopqrstuvwxyz", "dev-1"])
-            .unwrap()
-            .command,
+        command("machines trust abcdefghijklmnopqrstuvwxyz dev-1"),
         CliCommand::MachinesTrust {
             pen_node_id: "abcdefghijklmnopqrstuvwxyz".into(),
             device_id: "dev-1".into(),
         }
     );
     assert_eq!(
-        parse_slice(&["machines", "forget", "dev-1"])
-            .unwrap()
-            .command,
+        command("machines forget dev-1"),
         CliCommand::MachinesForget {
             node_id: "dev-1".into(),
         }
     );
     assert_eq!(
-        parse_slice(&["computer-use", "on"]).unwrap().command,
+        command("computer-use on"),
         CliCommand::ComputerUse { enabled: true }
     );
     assert_eq!(
-        parse_slice(&["computer-use", "off"]).unwrap().command,
+        command("computer-use off"),
         CliCommand::ComputerUse { enabled: false }
     );
     assert_eq!(
-        parse_slice(&["computer-use", "install-driver"])
-            .unwrap()
-            .command,
+        command("computer-use install-driver"),
         CliCommand::ComputerUseInstallDriver
     );
-    assert_eq!(parse_slice(&["--help"]).unwrap().command, CliCommand::Help);
-    assert_eq!(
-        parse_slice(&["settings", "-h"]).unwrap().command,
-        CliCommand::Help
-    );
+    assert_eq!(command("--help"), CliCommand::Help);
+    assert_eq!(command("settings -h"), CliCommand::Help);
     assert!(super::args::HELP_TEXT.contains("-V, --version"));
-    assert_eq!(
-        parse_slice(&["--version"]).unwrap().command,
-        CliCommand::Version
-    );
-    assert_eq!(parse_slice(&["-V"]).unwrap().command, CliCommand::Version);
+    assert_eq!(command("--version"), CliCommand::Version);
+    assert_eq!(command("-V"), CliCommand::Version);
     let version_json = parse_slice(&["--version", "--json"]).unwrap();
     assert!(version_json.json);
     assert_eq!(version_json.command, CliCommand::Version);
@@ -241,9 +260,7 @@ fn parses_all_subcommands_cleanly() {
     assert!(short_version_json.json);
     assert_eq!(short_version_json.command, CliCommand::Version);
     assert_eq!(
-        parse_slice(&["update", "check", "--version", "1.2.3"])
-            .unwrap()
-            .command,
+        command("update check --version 1.2.3"),
         CliCommand::UpdateCheck {
             version: Some("1.2.3".into()),
             base_url: None,
@@ -277,79 +294,59 @@ async fn version_flags_render_text_and_json_cleanly() {
 
 #[test]
 fn global_flags_work_in_any_position() {
-    let leading = parse_slice(&[
-        "--json",
-        "--data-dir",
-        "/tmp/goat-a",
-        "settings",
-        "get",
-        "computerUseEnabled",
-    ])
-    .unwrap();
-    assert!(leading.json);
-    assert_eq!(leading.data_dir, Some(PathBuf::from("/tmp/goat-a")));
-    assert_eq!(
-        leading.command,
-        CliCommand::SettingsGet {
-            key: Some("computerUseEnabled".into()),
-        }
-    );
-
-    let middle = parse_slice(&[
-        "provider",
-        "--data-dir=/tmp/goat-b",
-        "check",
-        "--json",
-        "--refresh-models",
-        "codex",
-    ])
-    .unwrap();
-    assert!(middle.json);
-    assert_eq!(middle.data_dir, Some(PathBuf::from("/tmp/goat-b")));
-    assert_eq!(
-        middle.command,
-        CliCommand::ProviderCheck {
-            instance_id: Some("codex".into()),
-            refresh_models: true,
-        }
-    );
-
-    let trailing =
-        parse_slice(&["computer-use", "off", "--json", "--data-dir", "/tmp/goat-c"]).unwrap();
-    assert!(trailing.json);
-    assert_eq!(trailing.data_dir, Some(PathBuf::from("/tmp/goat-c")));
-    assert_eq!(trailing.command, CliCommand::ComputerUse { enabled: false });
+    let key = Some("computerUseEnabled".into());
+    let (instance_id, refresh_models) = (Some("codex".into()), true);
+    for (line, dir, expected) in [
+        (
+            "--json --data-dir /tmp/goat-a settings get computerUseEnabled",
+            "/tmp/goat-a",
+            CliCommand::SettingsGet { key },
+        ),
+        (
+            "provider --data-dir=/tmp/goat-b check --json --refresh-models codex",
+            "/tmp/goat-b",
+            CliCommand::ProviderCheck {
+                instance_id,
+                refresh_models,
+            },
+        ),
+        (
+            "computer-use off --json --data-dir /tmp/goat-c",
+            "/tmp/goat-c",
+            CliCommand::ComputerUse { enabled: false },
+        ),
+    ] {
+        let parsed = parse(line.split_whitespace()).unwrap();
+        assert!(parsed.json, "{line}");
+        assert_eq!(parsed.data_dir, Some(PathBuf::from(dir)));
+        assert_eq!(parsed.command, expected);
+    }
 }
 
 #[test]
 fn rejects_invalid_arguments_without_echoing_secret_values() {
-    let empty = parse_slice(&[]).unwrap_err();
-    assert_eq!(empty.code, "missing_command");
-    assert!(!empty.json);
-
-    let unknown = parse_slice(&["bogus", "--json"]).unwrap_err();
-    assert_eq!(unknown.code, "unknown_command");
-    assert!(unknown.json);
-
-    let missing_dir = parse_slice(&["--data-dir"]).unwrap_err();
-    assert_eq!(missing_dir.code, "invalid_arguments");
-
-    let empty_dir = parse_slice(&["--data-dir=", "provider", "list"]).unwrap_err();
-    assert_eq!(empty_dir.code, "invalid_arguments");
-
-    let bad_cu = parse_slice(&["computer-use", "maybe", "--json"]).unwrap_err();
-    assert_eq!(bad_cu.code, "invalid_arguments");
-    assert!(bad_cu.json);
-
-    let bad_interest =
-        parse_slice(&["machines", "connect", "node-1", "--interest", "invalid"]).unwrap_err();
-    assert_eq!(bad_interest.code, "invalid_interest");
-
-    let bad_pen = parse_slice(&["machines", "trust", "TOO_SHORT", "dev-1"]).unwrap_err();
-    assert_eq!(bad_pen.code, "invalid_pen_node_id");
-
-    let bad_provider = parse_slice(&["provider", "enable", "../escape"]).unwrap_err();
-    assert_eq!(bad_provider.code, "invalid_instance_id");
+    for (line, code, json) in [
+        ("", "missing_command", false),
+        ("bogus --json", "unknown_command", true),
+        ("--data-dir", "invalid_arguments", false),
+        ("--data-dir= provider list", "invalid_arguments", false),
+        ("computer-use maybe --json", "invalid_arguments", true),
+        (
+            "machines connect node-1 --interest invalid",
+            "invalid_interest",
+            false,
+        ),
+        (
+            "machines trust TOO_SHORT dev-1",
+            "invalid_pen_node_id",
+            false,
+        ),
+        ("provider enable ../escape", "invalid_instance_id", false),
+    ] {
+        let error = parse(line.split_whitespace()).unwrap_err();
+        assert_eq!(error.code, code, "{line}");
+        assert_eq!(error.json, json, "{line}");
+    }
 
     // Extra arg on settings set must not echo secret payloads back in the error.
     let extra_secret = parse_slice(&[
@@ -637,19 +634,9 @@ fn parses_service_and_update_subcommands() {
     use super::service_cmd::ServicePlatform;
 
     assert_eq!(
-        parse_slice(&[
-            "service",
-            "install",
-            "--dry-run",
-            "--platform",
-            "launchd",
-            "--host-bin",
-            "/usr/local/bin/goat2-host",
-            "--label",
-            "si.goat.custom",
-        ])
-        .unwrap()
-        .command,
+        command(
+            "service install --dry-run --platform launchd --host-bin /usr/local/bin/goat2-host --label si.goat.custom"
+        ),
         CliCommand::ServiceInstall {
             dry_run: true,
             platform: Some(ServicePlatform::Launchd),
@@ -659,15 +646,7 @@ fn parses_service_and_update_subcommands() {
     );
 
     assert_eq!(
-        parse_slice(&[
-            "service",
-            "uninstall",
-            "--dry-run",
-            "--platform=systemd",
-            "--label=goat2-alt",
-        ])
-        .unwrap()
-        .command,
+        command("service uninstall --dry-run --platform=systemd --label=goat2-alt"),
         CliCommand::ServiceUninstall {
             dry_run: true,
             platform: Some(ServicePlatform::Systemd),
@@ -676,9 +655,7 @@ fn parses_service_and_update_subcommands() {
     );
 
     assert_eq!(
-        parse_slice(&["service", "status", "--platform", "systemd"])
-            .unwrap()
-            .command,
+        command("service status --platform systemd"),
         CliCommand::ServiceStatus {
             platform: Some(ServicePlatform::Systemd),
             label: None,
@@ -687,7 +664,7 @@ fn parses_service_and_update_subcommands() {
 
     // Default `goat2 update` routes to UpdateCheck.
     assert_eq!(
-        parse_slice(&["update"]).unwrap().command,
+        command("update"),
         CliCommand::UpdateCheck {
             version: None,
             base_url: None,
@@ -695,17 +672,9 @@ fn parses_service_and_update_subcommands() {
         }
     );
     assert_eq!(
-        parse_slice(&[
-            "update",
-            "check",
-            "--version",
-            "2.1.0",
-            "--base-url=https://releases.example.com/goat2",
-            "--prefix",
-            "/opt/goat2",
-        ])
-        .unwrap()
-        .command,
+        command(
+            "update check --version 2.1.0 --base-url=https://releases.example.com/goat2 --prefix /opt/goat2"
+        ),
         CliCommand::UpdateCheck {
             version: Some("2.1.0".into()),
             base_url: Some("https://releases.example.com/goat2".into()),
@@ -713,18 +682,9 @@ fn parses_service_and_update_subcommands() {
         }
     );
     assert_eq!(
-        parse_slice(&[
-            "update",
-            "apply",
-            "--archive",
-            "/tmp/release.tar.gz",
-            "--sha256",
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "--prefix=/opt/goat2",
-            "--stage-only",
-        ])
-        .unwrap()
-        .command,
+        command(
+            "update apply --archive /tmp/release.tar.gz --sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --prefix=/opt/goat2 --stage-only"
+        ),
         CliCommand::UpdateApply {
             archive: Some(PathBuf::from("/tmp/release.tar.gz")),
             sha256: Some("a".repeat(64)),
@@ -996,24 +956,14 @@ fn parses_all_connect_subcommands_and_flags() {
         );
     }
     assert_eq!(
-        parse_slice(&["connect", "redeem", "goat-ab12-cd34"])
-            .unwrap()
-            .command,
+        command("connect redeem goat-ab12-cd34"),
         CliCommand::Connect(ConnectCommand::Redeem {
             code: "GOAT-AB12-CD34".into(),
             login_url: None,
         })
     );
     assert_eq!(
-        parse_slice(&[
-            "connect",
-            "redeem",
-            "GOAT-9999-AAAA",
-            "--login-url",
-            "https://auth.trygoat.ai"
-        ])
-        .unwrap()
-        .command,
+        command("connect redeem GOAT-9999-AAAA --login-url https://auth.trygoat.ai"),
         CliCommand::Connect(ConnectCommand::Redeem {
             code: "GOAT-9999-AAAA".into(),
             login_url: Some("https://auth.trygoat.ai".into()),
@@ -1025,34 +975,31 @@ fn parses_all_connect_subcommands_and_flags() {
 
 #[test]
 fn rejects_invalid_connect_arguments_without_echoing_join_tokens() {
-    assert!(parse_slice(&["connect", "status", "extra"]).is_err());
-    assert!(parse_slice(&["connect", "unknown"]).is_err());
-    assert!(parse_slice(&["connect", "invite", "--ttl", "5"]).is_err());
-    assert!(parse_slice(&["connect", "invite", "--ttl", "999999"]).is_err());
-    assert!(parse_slice(&["connect", "invite", "--ttl", "abc"]).is_err());
-    assert!(parse_slice(&["connect", "invite", "--ttl"]).is_err());
-    assert!(parse_slice(&["connect", "join"]).is_err());
-    assert!(parse_slice(&["connect", "join", "--unknown"]).is_err());
-    assert!(parse_slice(&["connect", "login", "--provider", "twitter"]).is_err());
-    assert!(
-        parse_slice(&[
-            "connect",
-            "login",
-            "--login-url",
-            "http://remote.example.com"
-        ])
-        .is_err()
-    );
-    assert!(parse_slice(&["connect", "login", "--login-url", "javascript:alert(1)"]).is_err());
-    assert!(parse_slice(&["connect", "logout", "--bogus"]).is_err());
-    assert!(parse_slice(&["connect", "logout", "--confirm-delete"]).is_err());
-    assert!(parse_slice(&["connect", "unbind", "extra"]).is_err());
-    assert!(parse_slice(&["connect", "leave", "--bogus"]).is_err());
-    assert!(parse_slice(&["connect", "revoke"]).is_err());
-    assert!(parse_slice(&["connect", "revoke", "--compromised"]).is_err());
-    assert!(parse_slice(&["connect", "revoke", "id-1", "id-2"]).is_err());
-    assert!(parse_slice(&["connect", "revoke", "../bad"]).is_err());
-    assert!(parse_slice(&["connect", "revoke", "--flag"]).is_err());
+    for line in [
+        "status extra",
+        "unknown",
+        "invite --ttl 5",
+        "invite --ttl 999999",
+        "invite --ttl abc",
+        "invite --ttl",
+        "join",
+        "join --unknown",
+        "login --provider twitter",
+        "login --login-url http://remote.example.com",
+        "login --login-url javascript:alert(1)",
+        "logout --bogus",
+        "logout --confirm-delete",
+        "unbind extra",
+        "leave --bogus",
+        "revoke",
+        "revoke --compromised",
+        "revoke id-1 id-2",
+        "revoke ../bad",
+        "revoke --flag",
+    ] {
+        let line = format!("connect {line}");
+        assert!(parse(line.split_whitespace()).is_err(), "{line}");
+    }
 
     // Invalid join token (contains space) must not be echoed in ParseError.
     let bad_tok = parse_slice(&["connect", "join", "SECRET_JOIN_CANARY with space"]).unwrap_err();
@@ -1486,29 +1433,8 @@ fn parses_slot_run_and_validates_flags_without_echoing_env_values() {
     );
 
     // Flags after `--` belong to the child command, not to `goat2` or `slot run`.
-    let full = parse_slice(&[
-        "--json",
-        "slot",
-        "run",
-        "--slot",
-        "worker_1.a-b",
-        "--dir=/tmp/work",
-        "--max-slots",
-        "8",
-        "--timeout-secs=60",
-        "--wait-secs",
-        "10",
-        "--env",
-        "FOO=bar=baz",
-        "--env=SECOND=2",
-        "--",
-        "echo",
-        "--slot",
-        "ignored",
-        "-h",
-        "--json",
-    ])
-    .unwrap();
+    let line = "--json slot run --slot worker_1.a-b --dir=/tmp/work --max-slots 8 --timeout-secs=60 --wait-secs 10 --env FOO=bar=baz --env=SECOND=2 -- echo --slot ignored -h --json";
+    let full = parse(line.split_whitespace()).unwrap();
     assert!(full.json);
     assert_eq!(
         full.command,
@@ -1565,28 +1491,23 @@ fn parses_slot_run_and_validates_flags_without_echoing_env_values() {
     }
 
     // Malformed --env errors MUST never echo secret values.
-    let no_eq = parse_slice(&[
-        "slot",
-        "run",
-        "--env",
-        "SUPER_SECRET_CANARY_NO_EQUALS",
-        "--",
-        "true",
-    ])
-    .unwrap_err();
-    assert_eq!(no_eq.code, "invalid_arguments");
-    assert!(!no_eq.message.contains("SUPER_SECRET_CANARY_NO_EQUALS"));
-
-    let bad_key = parse_slice(&[
-        "slot",
-        "run",
-        "--env=1BAD=secret-token-canary-998877",
-        "--",
-        "true",
-    ])
-    .unwrap_err();
-    assert_eq!(bad_key.code, "invalid_arguments");
-    assert!(!bad_key.message.contains("secret-token-canary-998877"));
+    for (env, secret) in [
+        (
+            "SUPER_SECRET_CANARY_NO_EQUALS",
+            "SUPER_SECRET_CANARY_NO_EQUALS",
+        ),
+        (
+            "1BAD=secret-token-canary-998877",
+            "secret-token-canary-998877",
+        ),
+    ] {
+        for flag in [&["--env", env][..], &[&format!("--env={env}")]] {
+            let args = [&["slot", "run"][..], flag, &["--", "true"]].concat();
+            let error = parse_slice(&args).unwrap_err();
+            assert_eq!(error.code, "invalid_arguments");
+            assert!(!error.message.contains(secret));
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -2054,47 +1975,26 @@ async fn slot_run_smart_env_scrubbing_preserves_benign_values_and_redacts_secret
 fn parses_new_domain_subcommands_and_aliases() {
     // config
     assert_eq!(
-        parse_slice(&["config", "keys"]).unwrap().command,
+        command("config keys"),
         CliCommand::Config(ConfigCommand::Keys)
     );
     assert_eq!(
-        parse_slice(&["config", "export", "--json"])
-            .unwrap()
-            .command,
+        command("config export --json"),
         CliCommand::Config(ConfigCommand::Export)
     );
 
     // mcp
+    assert_eq!(command("mcp list"), CliCommand::Mcp(McpCommand::List));
     assert_eq!(
-        parse_slice(&["mcp", "list"]).unwrap().command,
-        CliCommand::Mcp(McpCommand::List)
-    );
-    assert_eq!(
-        parse_slice(&["mcp", "get", "github"]).unwrap().command,
+        command("mcp get github"),
         CliCommand::Mcp(McpCommand::Get {
             name: "github".into(),
         })
     );
     assert_eq!(
-        parse_slice(&[
-            "mcp",
-            "add",
-            "fs",
-            "--stdio",
-            "npx",
-            "--arg",
-            "-y",
-            "--arg=@modelcontextprotocol/server-filesystem",
-            "--env",
-            "API_KEY=val1",
-            "--env=MODE=ro",
-            "--env-from-env",
-            "TOKEN_VAR",
-            "--env-from-env=CUSTOM_KEY=HOST_ENV_VAR",
-            "--disabled",
-        ])
-        .unwrap()
-        .command,
+        command(
+            "mcp add fs --stdio npx --arg -y --arg=@modelcontextprotocol/server-filesystem --env API_KEY=val1 --env=MODE=ro --env-from-env TOKEN_VAR --env-from-env=CUSTOM_KEY=HOST_ENV_VAR --disabled"
+        ),
         CliCommand::Mcp(McpCommand::AddStdio {
             name: "fs".into(),
             command: "npx".into(),
@@ -2139,25 +2039,22 @@ fn parses_new_domain_subcommands_and_aliases() {
         })
     );
     assert_eq!(
-        parse_slice(&["mcp", "enable", "fs"]).unwrap().command,
+        command("mcp enable fs"),
         CliCommand::Mcp(McpCommand::Enable { name: "fs".into() })
     );
     assert_eq!(
-        parse_slice(&["mcp", "disable", "fs"]).unwrap().command,
+        command("mcp disable fs"),
         CliCommand::Mcp(McpCommand::Disable { name: "fs".into() })
     );
     assert_eq!(
-        parse_slice(&["mcp", "remove", "fs"]).unwrap().command,
+        command("mcp remove fs"),
         CliCommand::Mcp(McpCommand::Remove { name: "fs".into() })
     );
 
     // bot / bots
+    assert_eq!(command("bot list"), CliCommand::Bot(BotCommand::List));
     assert_eq!(
-        parse_slice(&["bot", "list"]).unwrap().command,
-        CliCommand::Bot(BotCommand::List)
-    );
-    assert_eq!(
-        parse_slice(&["bots", "get", "main"]).unwrap().command,
+        command("bots get main"),
         CliCommand::Bot(BotCommand::Get {
             bot_id: "main".into(),
         })
@@ -2207,7 +2104,7 @@ fn parses_new_domain_subcommands_and_aliases() {
 
     // secret / secrets
     assert_eq!(
-        parse_slice(&["secret", "list"]).unwrap().command,
+        command("secret list"),
         CliCommand::Secret(SecretCommand::List)
     );
     for (args, source) in [
@@ -2234,9 +2131,7 @@ fn parses_new_domain_subcommands_and_aliases() {
         );
     }
     assert_eq!(
-        parse_slice(&["secret", "delete", "api_key"])
-            .unwrap()
-            .command,
+        command("secret delete api_key"),
         CliCommand::Secret(SecretCommand::Delete {
             name: "api_key".into(),
         })
@@ -2244,35 +2139,30 @@ fn parses_new_domain_subcommands_and_aliases() {
 
     // schedule / schedules
     assert_eq!(
-        parse_slice(&["schedule", "list"]).unwrap().command,
+        command("schedule list"),
         CliCommand::Schedule(ScheduleCommand::List)
     );
     assert_eq!(
-        parse_slice(&["schedules", "status"]).unwrap().command,
+        command("schedules status"),
         CliCommand::Schedule(ScheduleCommand::Status)
     );
     assert_eq!(
-        parse_slice(&["schedule", "run", "task-1"]).unwrap().command,
+        command("schedule run task-1"),
         CliCommand::Schedule(ScheduleCommand::Run {
             id: "task-1".into(),
         })
     );
     assert_eq!(
-        parse_slice(&["schedule", "delete", "task-1"])
-            .unwrap()
-            .command,
+        command("schedule delete task-1"),
         CliCommand::Schedule(ScheduleCommand::Delete {
             id: "task-1".into(),
         })
     );
 
     // ssh
+    assert_eq!(command("ssh list"), CliCommand::Ssh(SshCommand::List));
     assert_eq!(
-        parse_slice(&["ssh", "list"]).unwrap().command,
-        CliCommand::Ssh(SshCommand::List)
-    );
-    assert_eq!(
-        parse_slice(&["ssh", "status"]).unwrap().command,
+        command("ssh status"),
         CliCommand::Ssh(SshCommand::Status { host: None })
     );
     assert_eq!(
@@ -2286,13 +2176,11 @@ fn parses_new_domain_subcommands_and_aliases() {
 
     // channel / channels
     assert_eq!(
-        parse_slice(&["channel", "list"]).unwrap().command,
+        command("channel list"),
         CliCommand::Channel(ChannelCommand::List)
     );
     assert_eq!(
-        parse_slice(&["channels", "status", "--data-dir", "/tmp/goat-ch", "--json"])
-            .unwrap()
-            .command,
+        command("channels status --data-dir /tmp/goat-ch --json"),
         CliCommand::Channel(ChannelCommand::Status)
     );
 }

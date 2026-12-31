@@ -80,6 +80,11 @@ fn unavailable_with(
                 "While the Vault fence is on, GOAT uses only a browser that agents cannot change, and it has none on this host; nothing was sent.",
                 "Ask the person to remove GOAT2_BROWSER_HELPER_EXECUTABLE and GOAT2_CHROME_HEADLESS_SHELL_DIR if they are set, so that GOAT downloads its own browser, or to open the GOAT desktop app.",
             ),
+            Some(BrowserInstallNote::Failed(error)) if !downloads_are_on() => refused(
+                "browser_not_installed",
+                &format!("{error} Nothing was sent."),
+                "A person turned this off on purpose. Ask them to install Google Chrome or Chromium on this machine, or to remove that setting.",
+            ),
             Some(BrowserInstallNote::Failed(error)) => refused(
                 "browser_not_installed",
                 &format!(
@@ -100,6 +105,11 @@ fn unavailable_with(
         ),
         None => unavailable_default(),
     }
+}
+
+fn downloads_are_on() -> bool {
+    use goat2_host_kit::chromium::{ENV_AUTO_INSTALL, managed_chrome_enabled, switch_is_on};
+    managed_chrome_enabled() && switch_is_on(std::env::var_os(ENV_AUTO_INSTALL).as_deref())
 }
 
 fn vault_fence_is_on() -> bool {
@@ -210,7 +220,8 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         "unsupported_oopif_upload" => {
             "File upload inside a cross-origin out-of-process iframe is not supported over Chrome MV3; ask the person to upload the file directly."
         }
-        _ => "Nothing was sent; check the tab with observe() before trying again.",
+        _ => crate::direct_cdp::diagnostics::LaunchProblem::step(reason)
+            .unwrap_or("Nothing was sent; check the tab with observe() before trying again."),
     }
 }
 

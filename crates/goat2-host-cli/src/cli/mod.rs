@@ -6,6 +6,7 @@
 //! - [`EXIT_NEEDS_APPROVAL`] (`2`): host requires human approval before continuing.
 
 pub mod args;
+pub mod browser_cmd;
 pub mod client;
 pub mod computer_use_cmd;
 pub mod domains;
@@ -28,6 +29,17 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_ERROR: i32 = 1;
 /// Action requires human approval.
 pub const EXIT_NEEDS_APPROVAL: i32 = 2;
+
+/// Runs the `goat2-host` subcommands that need no host and returns their exit code.
+pub fn try_run_host_subcommand(args: &[String]) -> Option<i32> {
+    let (name, rest) = args.split_first()?;
+    match name.as_str() {
+        uninstall_cmd::HOST_SUBCOMMAND => Some(uninstall_cmd::run_in_host(rest)),
+        browser_cmd::HOST_SUBCOMMAND => Some(browser_cmd::run_in_host(rest)),
+        "chrome-bridge" => Some(goat2_host_screen::chrome_bridge::installer::run_cli(rest)),
+        _ => None,
+    }
+}
 
 /// Structured outcome of a CLI invocation.
 #[derive(Debug, Clone, PartialEq)]

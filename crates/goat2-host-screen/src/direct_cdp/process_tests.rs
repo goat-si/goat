@@ -237,6 +237,30 @@ mod with_a_fence {
         process.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn an_agent_is_told_why_the_browser_ended() {
+        use crate::direct_cdp::{DirectCdpConfig, DirectCdpTabPort, test_support};
+        assert_eq!(
+            fixed_folders("bin:/usr/bin::/a/../b:/bin".as_ref()),
+            "/usr/bin:/bin"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().display();
+        let script = format!(
+            "#!/bin/sh\npwd > '{place}/started-in'\necho 'error while loading shared libraries: libx.so' >&2\nexit 127\n"
+        );
+        let program = program(dir.path().join("browser"), &script);
+        for fenced in [false, true] {
+            let _seen = fenced.then(|| fence_for_this_thread(fence().shared()));
+            let config = DirectCdpConfig::for_host(Some(program.clone()), None);
+            let open = serde_json::json!({"op": "open", "url": "https://example.com/"});
+            let outcome = test_support::send(&DirectCdpTabPort::new(config), open).await;
+            assert_eq!(test_support::refusal(outcome), "browser_needs_libraries");
+            let started_in = std::fs::read_to_string(dir.path().join("started-in")).unwrap();
+            assert!(started_in.contains("goat2-cdp-"), "{started_in}");
+        }
+    }
+
     /// Whoever starts a browser with a port while a fence is there made a mistake, or the fence went on in between.
     #[tokio::test]
     async fn no_browser_with_a_port_stays() {
@@ -272,7 +296,7 @@ mod with_a_fence {
             end_browsers_with_a_port();
         };
         let ((error, took), ()) = tokio::join!(start(), ends);
-        assert!(matches!(error, LaunchError::Exited), "{error}");
+        assert!(matches!(error, LaunchError::Exited(None)), "{error}");
         assert!(took < Duration::from_secs(50));
         assert!(with_a_port().is_empty());
         let _seen = fence_for_this_thread(fence().shared());
@@ -346,6 +370,52 @@ fn sandbox_switches_match_the_helper() {
         let get = |key: &str| (key == name).then(|| value.into());
         assert_eq!(sandbox_disabled(&get), disabled, "{name}={value}");
     }
+}
+
+#[test]
+fn a_failed_start_names_its_cause_and_the_packages_to_install() {
+    use LaunchProblem::*;
+    let blocked = "[1:FATAL:zygote_host_impl_linux.cc:144] No usable sandbox! If you are";
+    let as_root = "[1:ERROR:zygote_host_impl_linux.cc:103] Running as root without --no-sandbox is";
+    let library = "chrome: error while loading shared libraries: libnss3.so: cannot open shared";
+    for (said, root, apparmor, problem, step) in [
+        (blocked, false, true, Some(AppArmor), "apparmor_parser"),
+        (blocked, false, false, Some(NoUserNamespaces), "containers"),
+        (blocked, true, true, Some(Root), "nonroot"),
+        (as_root, false, false, Some(Root), "nonroot"),
+        (
+            library,
+            false,
+            true,
+            Some(MissingLibraries),
+            "browser status",
+        ),
+        ("DevTools listening on ws://x", true, true, None, ""),
+    ] {
+        assert_eq!(LaunchProblem::find(said, root, apparmor), problem, "{said}");
+        let told = problem.and_then(|problem| LaunchProblem::step(problem.words().0));
+        assert!(told.unwrap_or_default().contains(step), "{told:?}");
+    }
+    let ldd = "\tlibcups.so.2 => not found\n\tlibc.so.6 => /lib/libc.so.6 (0x1)\n\tlibnss3.so => not found\n\t/tmp/x => not found\n";
+    let missing = diagnostics::not_found(ldd);
+    assert_eq!(missing, ["libcups.so.2", "libnss3.so"]);
+    let dpkg = tempfile::tempdir().unwrap();
+    let help = || diagnostics::library_help(&missing, dpkg.path());
+    assert!(help().ends_with("apt-get install libcups2 libnss3"));
+    std::fs::write(dpkg.path().join("libssl3t64.list"), "").unwrap();
+    assert!(help().ends_with("apt-get install libcups2t64 libnss3"));
+    assert!(diagnostics::library_help(&[], dpkg.path()).contains("could not name"));
+    let other = diagnostics::library_help(&missing, Path::new("/nonexistent"));
+    assert!(other.contains("libcups.so.2, libnss3.so") && !other.contains("apt-get"));
+}
+
+#[test]
+fn only_the_end_of_what_a_browser_says_is_kept() {
+    let mut said = String::new();
+    for line in ["first".to_owned(), "é".repeat(20_000), "last".to_owned()] {
+        diagnostics::remember(&mut said, &line);
+    }
+    assert!(said.len() <= 16 * 1024 && !said.contains("first") && said.ends_with("é\nlast\n"));
 }
 
 #[test]

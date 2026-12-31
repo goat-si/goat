@@ -186,9 +186,13 @@ pub fn installed(root: &Path, platform: ShellPlatform, version: &str) -> Option<
     (plain && is_plain_executable(&path)).then_some(path)
 }
 
-/// The version folders of one platform folder, in no order.
-fn versions(root: &Path, platform: ShellPlatform) -> Vec<String> {
-    std::fs::read_dir(root.join(platform.key))
+/// The version folders of one platform folder, in no order. None through a link.
+pub fn versions(root: &Path, platform: ShellPlatform) -> Vec<String> {
+    let folder = root.join(platform.key);
+    if !is_plain_dir(&folder) {
+        return Vec::new();
+    }
+    std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
@@ -208,8 +212,13 @@ pub fn older_versions(root: &Path, platform: ShellPlatform) -> Vec<String> {
 /// earlier host's shell wins, because the AppArmor profile of its machine may name only that binary. GOAT checked the
 /// size and SHA-256 of what it unpacked; this lookup does not hash it again.
 pub fn cached_shell(root: &Path, platform: ShellPlatform) -> Option<PathBuf> {
+    cached_browsers(root, platform).into_iter().next()
+}
+
+/// Every browser that [cached_shell] chooses from, the best first.
+pub fn cached_browsers(root: &Path, platform: ShellPlatform) -> Vec<PathBuf> {
     if !is_plain_dir(root) {
-        return None;
+        return Vec::new();
     }
     let mut found: Vec<(String, ShellPlatform)> = Vec::new();
     for kind in [legacy_shell(platform), platform] {
@@ -226,7 +235,8 @@ pub fn cached_shell(root: &Path, platform: ShellPlatform) -> Option<PathBuf> {
     });
     found
         .into_iter()
-        .find_map(|(version, kind)| installed(root, kind, &version))
+        .filter_map(|(version, kind)| installed(root, kind, &version))
+        .collect()
 }
 
 /// [cached_shell] for the pinned version only. `root` itself may be a link.
@@ -301,6 +311,36 @@ pub fn use_lock(executable: &Path) -> std::io::Result<Option<BrowserLock>> {
         return Err(std::io::ErrorKind::NotFound.into());
     }
     Ok(lock)
+}
+
+/// Why Chrome ended because of its own sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SandboxProblem {
+    Root,
+    Blocked,
+}
+
+impl SandboxProblem {
+    /// Reads what Chrome wrote to stderr.
+    pub fn find(stderr: &str, root: bool) -> Option<Self> {
+        let blocked = stderr.contains("No usable sandbox");
+        if stderr.contains("Running as root without --no-sandbox") || (root && blocked) {
+            return Some(Self::Root);
+        }
+        blocked.then_some(Self::Blocked)
+    }
+
+    /// What a person can do about it.
+    pub const fn help(self) -> &'static str {
+        match self {
+            Self::Root => {
+                "GOAT server is running as root; Chrome's sandbox cannot start. Run GOAT as a nonroot user. Otherwise set `GOAT_SERVER_BROWSER_SANDBOX=0` in the GOAT server's environment and restart the server; this disables Chrome's sandbox. `goat browser setup` cannot fix root sandboxing"
+            }
+            Self::Blocked => {
+                "This host blocks the sandbox GOAT's browser runs in (AppArmor on Ubuntu 23.10+). Install an AppArmor profile at /etc/apparmor.d/goat-chrome-headless-shell containing:\nabi <abi/4.0>,\ninclude <tunables/global>\nprofile goat-chrome-headless-shell /**/tools/chrome-headless-shell/*/*/{chrome,chrome-headless-shell} flags=(unconfined) {\n  userns,\n  include if exists <local/goat-chrome-headless-shell>\n  include if exists <local/t3-chrome-headless-shell>\n}\nThen run `sudo apparmor_parser -r /etc/apparmor.d/goat-chrome-headless-shell` and try again. If using a system browser, its executable needs a matching AppArmor profile"
+            }
+        }
+    }
 }
 
 const LINUX_BROWSERS: &[&str] = &[

@@ -20,6 +20,7 @@ pub(crate) mod browser_state;
 mod capabilities_ax_download_tests;
 #[cfg(test)]
 mod contract_tests;
+pub mod diagnostics;
 pub(crate) mod download_filename;
 pub(crate) mod download_folder;
 pub(crate) mod dynamic_secrets;

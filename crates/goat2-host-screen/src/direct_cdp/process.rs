@@ -8,6 +8,7 @@
 //! a shell puts in place before it becomes the browser (no `pre_exec` hook). [BrowserProcess] kills the process group
 //! (Unix) or closes its kill-on-close job (Windows) on shutdown and on drop.
 
+use super::diagnostics::{self, LaunchProblem};
 use super::profile_lock::{ProfileLock, probe_devtools_active_port};
 use super::stability::WsInstanceGuard;
 use super::transport::{CdpConnection, CdpError, CdpEvents};
@@ -51,7 +52,7 @@ pub(crate) enum LaunchError {
     #[error("the browser did not open its DevTools endpoint in time")]
     Timeout,
     #[error("the browser exited before it was ready")]
-    Exited,
+    Exited(Option<LaunchProblem>),
     #[error("the browser DevTools connection failed")]
     Connect(#[source] CdpError),
 }
@@ -155,18 +156,27 @@ fn end_browsers_with_a_port() {
 #[cfg(unix)]
 const BECOME_THE_BROWSER: &str = r#"exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null"#;
 
+/// How long the last words of a browser that ended are waited for.
+#[cfg(unix)]
+const LAST_WORDS: Duration = Duration::from_millis(500);
+
+/// PATH with only the folders that mean the same from every working directory.
+fn fixed_folders(path: &std::ffi::OsStr) -> std::ffi::OsString {
+    std::env::join_paths(goat2_engine_api::path_env::executable_folders(path)).unwrap_or_default()
+}
+
 /// The command for a launch, without its environment and pipes.
 fn browser_command(spec: &LaunchSpec) -> Command {
     use goat2_engine_api::spawn_guard::NoConsoleWindow as _;
+    // It starts in its profile folder.
+    let executable = goat2_host_kit::chromium::absolute(&spec.executable);
     #[cfg(unix)]
     if spec.by_pipe {
         let mut command = Command::new("/bin/sh");
-        command
-            .args(["-c", BECOME_THE_BROWSER])
-            .arg(&spec.executable);
+        command.args(["-c", BECOME_THE_BROWSER]).arg(executable);
         return command;
     }
-    let mut command = Command::new(&spec.executable);
+    let mut command = Command::new(executable);
     command.no_console_window();
     command
 }
@@ -378,7 +388,13 @@ impl BrowserProcess {
             else {
                 return Err(LaunchError::Spawn);
             };
-            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+            let last_words = tokio::spawn(async move {
+                let mut said = String::new();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    diagnostics::remember(&mut said, &line);
+                }
+                said
+            });
             let (connection, events) = CdpConnection::over_pipe_guarded(from, to, ws_guard);
             let version =
                 connection.call(None, "Browser.getVersion", serde_json::json!({}), deadline);
@@ -387,10 +403,16 @@ impl BrowserProcess {
                     process.touch_profile_heartbeat();
                     Ok((process, connection, events))
                 }
-                Err(CdpError::Closed) => Err(LaunchError::Exited),
+                Err(CdpError::Closed) => {
+                    let said = tokio::time::timeout(LAST_WORDS, last_words).await;
+                    let said = said.ok().and_then(Result::ok).unwrap_or_default();
+                    let problem = diagnostics::diagnose(&said, &spec.executable, deadline).await;
+                    Err(LaunchError::Exited(problem))
+                }
                 Err(error) => Err(error.into()),
             };
         }
+        let mut heard = String::new();
         let found = tokio::time::timeout_at(deadline, async {
             let port_file = || probe_devtools_active_port(process.profile_path(), PORT_FILE_PROBE);
             let said = async {
@@ -398,6 +420,7 @@ impl BrowserProcess {
                     if let Some(url) = parse_devtools_ws_url(&line) {
                         return Some(url);
                     }
+                    diagnostics::remember(&mut heard, &line);
                 }
                 port_file().await
             };
@@ -422,7 +445,10 @@ impl BrowserProcess {
         // On every error below, dropping `process` kills the tree and removes the profile.
         let url = match found {
             Ok(Some(url)) => url,
-            Ok(None) => return Err(LaunchError::Exited),
+            Ok(None) => {
+                let problem = diagnostics::diagnose(&heard, &spec.executable, deadline).await;
+                return Err(LaunchError::Exited(problem));
+            }
             Err(_) => return Err(LaunchError::Timeout),
         };
         // Keep draining stderr (never logged) so the browser never blocks on a full pipe.
@@ -466,6 +492,7 @@ impl BrowserProcess {
         command
             .args(launch_args(spec, profile_dir.path()))
             .env_clear()
+            .current_dir(profile_dir.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -475,7 +502,14 @@ impl BrowserProcess {
         }
         for key in ALLOWED_ENV_VARS {
             if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
+                command.env(
+                    key,
+                    if *key == "PATH" {
+                        fixed_folders(&value)
+                    } else {
+                        value
+                    },
+                );
             }
         }
         #[cfg(unix)]
