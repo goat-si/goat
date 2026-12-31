@@ -256,7 +256,8 @@ impl McpHost for McpSurface {
         c: &Caller,
         _: &ProjectCreateArgs,
     ) -> Result<(), SurfaceError> {
-        authorize_project_creator(c).map_err(|e| *e)
+        crate::bot::capabilities::authorize_local_owner(self, c, "Creating a project")
+            .map_err(|e| *e)
     }
     async fn project_create(&self, c: &Caller, a: ProjectCreateArgs) -> SurfaceResult {
         self.mcp_project_create(c, a).await

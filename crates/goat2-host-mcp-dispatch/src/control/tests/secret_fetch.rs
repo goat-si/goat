@@ -63,8 +63,7 @@ async fn person_run(mode: RuntimeMode) -> (Host, tempfile::TempDir, ThreadId, Ca
     let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
     let cwd = dir.path().display().to_string();
     let (id, caller) = start_person_run(&host, &codex, "secret-fetch", mode, &cwd).await;
-    // Even with this rule nothing but an enforced session skips the card.
-    save_key(&host, "SHOP_KEY", VaultAgentAccessPolicy::AutoUse);
+    save_key(&host, "SHOP_KEY", VaultAgentAccessPolicy::AskEveryTime);
     (host, dir, id, caller)
 }
 
@@ -81,9 +80,9 @@ async fn fetch_approved(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
     fetch(host, caller, args).await
 }
 
-/// Without the Vault fence no mode lets an agent use a saved secret on its own.
+/// The owner's rule holds in full access too.
 #[tokio::test]
-async fn full_access_asks_a_person_for_every_request() {
+async fn a_secret_with_an_ask_rule_asks_a_person_for_every_request() {
     let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
     let first = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
     resolve_request(&host, &id, &first, RequestOutcome::Accept).await;
@@ -97,36 +96,60 @@ async fn full_access_asks_a_person_for_every_request() {
     assert_eq!(code, ErrorCode::PermissionDenied);
 }
 
-/// The part of the gate that an enforced session reaches, on every system.
+/// In a person's full-access run, without the Vault fence. The request rules come after the gate.
 #[tokio::test]
-async fn only_the_sealed_rule_lets_an_agent_go_without_a_card() {
-    use VaultAgentAccessPolicy::{AlwaysAskOnce, AskEveryTime, NeverShare};
-    let (host, _dir, _id, _caller) = person_run(RuntimeMode::FullAccess).await;
-    save_key(&host, "ASK_KEY", AskEveryTime);
+async fn full_access_uses_a_secret_directly_unless_its_rule_asks() {
+    use VaultAgentAccessPolicy::{AlwaysAskOnce, AutoUse, NeverShare};
+    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+    save_key(&host, "AUTO_KEY", AutoUse);
     save_key(&host, "ONCE_KEY", AlwaysAskOnce);
     save_key(&host, "NEVER_KEY", NeverShare);
     save_raw(&host, "RAW_KEY");
-    let secrets = host.options().data_dir.join("secrets");
-    let digest = "a".repeat(64);
-    for (name, alone) in [
-        ("SHOP_KEY", true),
-        ("ASK_KEY", false),
-        ("ONCE_KEY", false),
-        ("NEVER_KEY", false),
-        ("RAW_KEY", false),
-        ("NO_SUCH_KEY", false),
-    ] {
-        let target = format!(
-            "{digest}
-GET
-api.example
-{name}"
-        );
-        let allowed = crate::control::gate::owner_allows_alone(&secrets, Some(&target));
-        assert_eq!(allowed, alone, "{name}");
+    let call = |name: &str, key: &str| {
+        let mut args = call_args();
+        (args["secret"], args["clientRequestId"]) = (json!(name), json!(key));
+        args
+    };
+    for name in ["AUTO_KEY", "RAW_KEY"] {
+        let (_, reason, _) = err_parts(fetch(&host, &caller, call(name, name)).await);
+        assert_eq!(reason, "host_not_allowed", "{name}");
     }
-    let allowed = |target| crate::control::gate::owner_allows_alone(&secrets, target);
-    assert!(!allowed(None) && !allowed(Some("SHOP_KEY")));
+    let (_, reason, _) = err_parts(fetch(&host, &caller, call("NEVER_KEY", "never")).await);
+    assert_eq!(reason, "secret_never_shared");
+    assert!(opened_grant_requests(&host, &id).is_empty());
+    for name in ["SHOP_KEY", "ONCE_KEY", "NO_SUCH_KEY"] {
+        needs_human_id(fetch(&host, &caller, call(name, name)).await, PATH);
+    }
+
+    // The list is a plain file. Without its rules the sealed ones still hold, and a record does not
+    // open for another site, which says nothing about its rule.
+    let list = (host.options().data_dir).join("secrets/managed-secrets.json");
+    let mut edited: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    for entry in edited["entries"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("vault");
+        entry["domain"] = match entry["name"].as_str() {
+            Some("RAW_KEY") => json!("api.example.invalid"),
+            _ => Value::Null,
+        };
+    }
+    std::fs::write(&list, edited.to_string()).unwrap();
+    for name in ["SHOP_KEY", "RAW_KEY"] {
+        needs_human_id(fetch(&host, &caller, call(name, "edited")).await, PATH);
+    }
+    let unattended = unattended_run(&host, &id).await;
+    needs_human_id(
+        fetch(&host, &unattended, call("AUTO_KEY", "wake")).await,
+        PATH,
+    );
+
+    // Other modes ask, and a Decline there holds after the thread is raised to full access.
+    let (host, _dir, id, caller) = person_run(RuntimeMode::Auto).await;
+    save_key(&host, "AUTO_KEY", AutoUse);
+    let asked = needs_human_id(fetch(&host, &caller, call("AUTO_KEY", "a")).await, PATH);
+    resolve_request(&host, &id, &asked, RequestOutcome::Decline).await;
+    raise_to_full_access(&host, &id, "raise").await;
+    let (_, reason, _) = err_parts(fetch(&host, &caller, call("AUTO_KEY", "b")).await);
+    assert_eq!(reason, "capability_denied");
 }
 
 #[tokio::test]
@@ -427,68 +450,6 @@ exec \"$@\"
             .unwrap();
     }
 
-    async fn reason(host: &Host, caller: &Caller, key: &str) -> String {
-        let mut args = call_args();
-        args["clientRequestId"] = json!(key);
-        match fetch(host, caller, args).await {
-            SurfaceResult::NeedsHuman { .. } => "asks".into(),
-            other => err_parts(other).1,
-        }
-    }
-
-    #[tokio::test]
-    async fn only_an_enforced_session_uses_a_secret_without_a_card() {
-        let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
-        let home = tempfile::tempdir().unwrap();
-        let now = host.runtime_of(&id).unwrap().process_generation;
-        turn(&host, true);
-        assert_eq!(reason(&host, &caller, "none").await, "asks");
-
-        // Its driver has not said yet that the program runs behind it.
-        let (_fence, state) = session(home.path(), &id, now, false).await;
-        put(&host, &id, state);
-        assert_eq!(reason(&host, &caller, "unconfirmed").await, "asks");
-
-        let other = tempfile::tempdir().unwrap();
-        let (_old, state) = session(other.path(), &id, now.wrapping_sub(1), true).await;
-        put(&host, &id, state);
-        assert_eq!(reason(&host, &caller, "older").await, "asks");
-
-        let last = tempfile::tempdir().unwrap();
-        let (_fence, state) = session(last.path(), &id, now, true).await;
-        put(&host, &id, state);
-        // The request rules come after the gate. On Linux a service that starts later is a gap, so no session counts there.
-        let passes = if cfg!(target_os = "macos") {
-            "host_not_allowed"
-        } else {
-            "asks"
-        };
-        assert_eq!(reason(&host, &caller, "enforced").await, passes);
-        // The owner's rule still holds in such a session. A raw value has none, so it asks.
-        save_key(&host, "ASK_KEY", VaultAgentAccessPolicy::AskEveryTime);
-        save_key(&host, "ONCE_KEY", VaultAgentAccessPolicy::AlwaysAskOnce);
-        save_raw(&host, "RAW_KEY");
-        for name in ["ASK_KEY", "ONCE_KEY", "RAW_KEY", "NO_SUCH_KEY"] {
-            let mut args = call_args();
-            (args["secret"], args["clientRequestId"]) = (json!(name), json!(name));
-            let asked = fetch(&host, &caller, args).await;
-            assert!(
-                matches!(asked, SurfaceResult::NeedsHuman { .. }),
-                "{name}: {asked:?}"
-            );
-        }
-        turn(&host, false);
-        assert_eq!(reason(&host, &caller, "off").await, "asks");
-        turn(&host, true);
-        assert_eq!(reason(&host, &caller, "on").await, passes);
-
-        // GOAT was updated under it.
-        let install = last.path().join("apps/goat/versions/1");
-        std::fs::remove_file(install.join("goat2-sandbox-exec")).unwrap();
-        std::fs::write(install.join("goat2-sandbox-exec"), "another").unwrap();
-        assert_eq!(reason(&host, &caller, "updated").await, "asks");
-    }
-
     /// The settings show the number and the reasons.
     #[tokio::test]
     async fn the_host_says_which_sessions_run_behind_it() {
@@ -527,31 +488,5 @@ exec \"$@\"
             (0, 1)
         };
         assert_eq!((shown.enforced, shown.not_enforced.len()), expected);
-    }
-
-    #[tokio::test]
-    async fn a_decline_and_a_run_without_a_person_still_count() {
-        let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
-        let home = tempfile::tempdir().unwrap();
-        turn(&host, true);
-        let asked = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
-        resolve_request(&host, &id, &asked, RequestOutcome::Decline).await;
-        let now = host.runtime_of(&id).unwrap().process_generation;
-        let (_fence, state) = session(home.path(), &id, now, true).await;
-        put(&host, &id, state);
-        let refused = reason(&host, &caller, "after").await;
-        if cfg!(target_os = "macos") {
-            assert_eq!(refused, "capability_denied");
-        }
-
-        let (host, _dir, person, _) = person_run(RuntimeMode::FullAccess).await;
-        let caller = unattended_run(&host, &person).await;
-        let id = caller.thread_id.clone();
-        turn(&host, true);
-        let now = host.runtime_of(&id).unwrap().process_generation;
-        let home = tempfile::tempdir().unwrap();
-        let (_fence, state) = session(home.path(), &id, now, true).await;
-        put(&host, &id, state);
-        assert_eq!(reason(&host, &caller, "routine").await, "asks");
     }
 }

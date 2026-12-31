@@ -16,27 +16,24 @@
 //!   modes require explicit single-call person approval, offer `Accept` /
 //!   `Decline` only (never `AcceptForSession`, and never silently covered by a prior
 //!   `settings.write` "Always allow"), and name `botId` in the `bot.update` approval prompt.
-//! - `machine.forget`: isolated single-target scope `machine.forget:<nodeId>` (`Accept` /
-//!   `Decline` only; never silently covered by a prior `settings.write` "Always allow" or by
-//!   forgetting a different machine). Always requires explicit human confirmation in every
-//!   runtime mode (never bypassed in `RuntimeMode::FullAccess`).
-//! - `machine.trust`: isolated single-call scope `machine.trust:<penNodeId>:<deviceId>`. Always
-//!   requires explicit person approval in every runtime mode (never bypassed in
-//!   `RuntimeMode::FullAccess`), offers `Accept` / `Decline` only (never `AcceptForSession`),
-//!   scopes the request to the exact `(penNodeId, deviceId)` binding, and names both identifiers
-//!   in the approval prompt.
-//! - `secret.fetch`: isolated scope `secret.fetch:<digest>` of the exact request, `Accept` /
-//!   `Decline` only. A person approves every request in every mode. The one exception is a session that runs
-//!   behind the Vault fence and counts as enforced, in full access and in a run a person stands behind. The prompt
-//!   names the secret, the method and the host, and nothing else of the request.
+//! - `machine.trust`, `machine.forget`, `storage.clean`, the mutating `pen.*` tools, and `workflow.run`
+//!   with paths outside its workspace: an isolated scope for the exact target or call, `Accept` /
+//!   `Decline` only, never covered by a prior "Always allow". `RuntimeMode::FullAccess` runs them
+//!   directly for a run the person stands behind (owner decision 2026-12-31).
+//! - `secret.fetch`: an isolated scope for the exact request, `Accept` / `Decline` only. In
+//!   a person's full access an explicit ask rule of the secret opens a card. No rule and "use without
+//!   asking" run directly. The card names the secret, the method and the host, and
+//!   nothing else of the request.
+//! - `machine.decommission`: a person approves the exact machine and plan in every runtime mode.
 
 use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{
     ApprovalDecision, ApprovalOption, InputSource, ItemId, LogEvent, ProviderRequestKind,
     RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RunId, RuntimeMode,
-    ThreadId, TurnItem, TurnItemBody, TurnItemStatus, VaultAgentAccessPolicy,
+    ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
+use goat2_host_secrets::vault::goes_without_card;
 use goat2_host_secrets::{ManagedSecretsVault, system_clock};
 use tokio::sync::OwnedMutexGuard;
 
@@ -197,7 +194,7 @@ impl GatePolicy {
                 let secret = format!("{:?}", call.secret);
                 Ok(Self {
                     scope: format!("{SECRET_FETCH_SCOPE}:{}", call.digest),
-                    // No mode skips this card. The Vault fence does ([may_use_secret_alone]).
+                    // The secret's own rule decides ([may_use_secret_alone]).
                     full_access_bypass: false,
                     allow_session: false,
                     // Always the same title: a Decline earlier in the run is found by it.
@@ -231,8 +228,7 @@ impl GatePolicy {
                 }
                 Ok(Self {
                     scope: format!("machine.trust:{pen_node_id}:{device_id}"),
-                    // Trust-root identity changes NEVER auto-approve in any runtime mode (2026-12-29 owner decision).
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Trust changed machine identity?".to_owned(),
                     detail: format!(
@@ -257,8 +253,7 @@ impl GatePolicy {
                 };
                 Ok(Self {
                     scope: format!("{MACHINE_FORGET_SCOPE}:{node_id}"),
-                    // Trust-root machine detach/forget NEVER auto-approves in any runtime mode (2026-12-29 owner decision).
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Allow this agent to forget a bound machine?".to_owned(),
                     detail: format!(
@@ -323,7 +318,11 @@ impl GatePolicy {
             // #4437: a decommission drains, wipes and detaches a machine: ALWAYS a person's explicit approval of this
             // exact machine and plan, in every runtime mode (never Always allow).
             "machine.decommission" => {
-                let Some((node_id, plan)) = target.and_then(|t| t.split_once('|')) else {
+                // A second line holds the machine's name. It is shown and does not change the scope.
+                let (bound, name) = target
+                    .map(|t| t.split_once('\n').unwrap_or((t, "")))
+                    .unwrap_or_default();
+                let Some((node_id, plan)) = bound.split_once('|') else {
                     return Err(SurfaceResult::err(
                         ErrorCode::InvalidRequest,
                         "invalid_request",
@@ -339,22 +338,26 @@ impl GatePolicy {
                         false,
                     ));
                 }
+                let short: String = node_id.chars().take(8).collect();
+                let machine = match name.trim() {
+                    "" => format!("'{node_id}'"),
+                    name => format!("'{}' ({short})", name.escape_debug()),
+                };
                 Ok(Self {
                     scope: format!("machine.decommission:{node_id}:{plan}"),
                     full_access_bypass: false,
                     allow_session: false,
-                    summary: format!("Decommission machine '{node_id}'?"),
+                    summary: format!("Decommission machine {machine}?"),
                     detail: format!(
-                        "The agent wants to run {path} on '{node_id}': drain it, then tear it down with {plan}. A plan that uninstalls it, takes it out of the mesh or forgets it first detaches its OpenCodex Child link (when this machine attached it) and revokes the OpenCodex links this machine recorded for it. Removed data cannot be restored. Approve only if this machine should be retired."
+                        "The agent wants to retire this machine: stop its work, then tear it down.\nMachine: {node_id}\nPlan: {plan}\nIf the plan uninstalls it, takes it out of the mesh or forgets it, its OpenCodex links end too. Removed data cannot be restored."
                     ),
                     handoff_title: format!(
-                        "Decommissioning '{node_id}' always requires a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
+                        "Decommissioning {machine} always requires a person's explicit approval. GOAT asked them on the needs-you card; call again with the same arguments once they answer."
                     ),
                 })
             }
-            // storage.clean deletes files: ALWAYS a person's approval of these exact items for this
-            // exact call (the router's digest binds the (id, token) pairs and clientRequestId),
-            // in every runtime mode, never Always allow.
+            // The router's digest binds the (id, token) pairs and clientRequestId, so an approval
+            // covers these exact items for this exact call.
             "storage.clean" => {
                 let Some((digest, plan)) =
                     target.and_then(|t| t.split_once('|')).filter(|(d, p)| {
@@ -370,13 +373,13 @@ impl GatePolicy {
                 };
                 Ok(Self {
                     scope: format!("storage.clean:{digest}"),
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Delete GOAT storage on this machine?".to_owned(),
                     detail: format!(
                         "The agent wants to run storage.clean to delete {plan}. Deleting cannot be undone. Approve only if these files should go."
                     ),
-                    handoff_title: "Deleting GOAT storage always requires a person's explicit approval of these exact items. GOAT asked them on the needs-you card; call again with the same arguments once they answer.".to_owned(),
+                    handoff_title: "Deleting GOAT storage requires a person's explicit approval of these exact items. GOAT asked them on the needs-you card; call again with the same arguments once they answer.".to_owned(),
                 })
             }
             _ => {
@@ -829,7 +832,7 @@ pub async fn fence_and_authorize_write(
         && may_use_secret_alone(host, caller, target).await
     {
         let passed = full_access::shortcut(host, caller, path, &policy, fenced).await?;
-        // The fence can end while the log was read.
+        // The owner can change the rule while the log was read.
         if may_use_secret_alone(host, caller, target).await {
             return Ok(passed);
         }
@@ -864,12 +867,10 @@ pub async fn fence_and_authorize_write(
     }
 }
 
-/// Whether this agent uses the secret of this request without a card: it cannot reach GOAT's data, a person stands behind
-/// its run, and the owner of the secret allows it.
+/// Whether this agent uses the secret of this request without a card: a person stands behind its full-access run, and the
+/// owner's rule for the secret allows it (owner 2026-12-31). The Vault fence is not needed.
 pub async fn may_use_secret_alone(host: &Host, caller: &Caller, target: Option<&str>) -> bool {
-    if !host.vault_fence_enforced(&caller.thread_id).await
-        || !crate::grants::full_access_person_run(host, caller).await
-    {
+    if !crate::grants::full_access_person_run(host, caller).await {
         return false;
     }
     let dir = host.options().data_dir.join("secrets");
@@ -879,14 +880,14 @@ pub async fn may_use_secret_alone(host: &Host, caller: &Caller, target: Option<&
 }
 
 /// Whether the owner lets agents use the secret of this request without asking, by its sealed rule.
-pub fn owner_allows_alone(secrets_dir: &std::path::Path, target: Option<&str>) -> bool {
+fn owner_allows_alone(secrets_dir: &std::path::Path, target: Option<&str>) -> bool {
     target
         .and_then(goat2_host_ports::mcp::secret_fetch::parse_secret_fetch_gate_target)
         .and_then(|target| {
             let vault = ManagedSecretsVault::open(secrets_dir, system_clock()).ok()?;
             vault.agent_access(target.secret).ok()
         })
-        .is_some_and(|access| access == VaultAgentAccessPolicy::AutoUse)
+        .is_some_and(|rule| goes_without_card(rule.as_ref()))
 }
 
 /// Pre-key authorization check for control-plane mutations.

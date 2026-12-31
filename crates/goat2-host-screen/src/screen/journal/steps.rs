@@ -546,9 +546,10 @@ impl CellJournalStore {
         path: &str,
         fingerprint: String,
         key: String,
-        result: Value,
+        mut result: Value,
     ) -> Result<(), String> {
         let now_ms = now_epoch_ms();
+        goat2_host_api::drop_one_time_invite(&mut result);
         let result_json = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_owned());
         let conn = self.conn.locked();
         let _ = self.ensure_lineage_locked(&conn, thread_id, lineage_id, now_ms);

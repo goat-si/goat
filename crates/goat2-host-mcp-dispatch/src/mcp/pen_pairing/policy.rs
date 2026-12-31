@@ -1,25 +1,17 @@
-//! Host-authoritative [ApprovalPolicy] and target resolution for R4 guided Pen pairing and
-//! VM attach/detach actions.
-//!
-//! Every action described here is unconditionally `ApprovalRiskClass::R4` (`leasable = false`,
-//! `requires_user_presence = true`, never auto-approved). Display fields and monotonic state
-//! revisions are computed strictly from live host state — never trusted from caller input.
+//! Target resolution for guided Pen pairing and VM attach/detach. What the approval card shows comes
+//! from live host state, never from caller input.
 
-use goat2_contracts::human_approval::{
-    ApprovalDisplayField, ApprovalRiskClass, MAX_APPROVAL_INTEGER, MAX_DISPLAY_VALUE_CHARS,
-};
-use goat2_host_ports::human_approval::{ActionDescription, ApprovalPolicy};
+use goat2_contracts::human_approval::MAX_DISPLAY_VALUE_CHARS;
 use goat2_host_ports::mcp::pen_pairing::{format_identity_fingerprint, scrub_pairing_secrets};
+use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::api::WsHost;
-use crate::core::{Host, WeakHost};
+use crate::core::Host;
 
-const R4_RISK_LABEL: &str = "R4 single-use confirmation (never leasable, no auto-approve)";
-
-/// Host-resolved target and identity metadata for an R4 guided pairing call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Host-resolved target and identity metadata for a guided pairing call, with the generation of the state it was
+/// read from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) enum ResolvedPairingAction {
     PairEnable {
         device_id: String,
@@ -93,7 +85,6 @@ pub(crate) enum ResolvedPairingAction {
 pub(crate) enum ResolveError {
     PenUnavailable,
     PhonesUnavailable,
-    LocalUiRequired,
     MachineNotFound,
     MachineAmbiguous,
     AlertNotFound,
@@ -112,10 +103,6 @@ impl ResolveError {
             Self::PhonesUnavailable => (
                 "phones_unavailable",
                 "Phone pairing is not available on this host.",
-            ),
-            Self::LocalUiRequired => (
-                "local_ui_required",
-                "Open GOAT on this machine to display the single-use pairing invite before confirming.",
             ),
             Self::MachineNotFound => (
                 "machine_not_found",
@@ -142,24 +129,6 @@ impl ResolveError {
                 "Unsupported or malformed pairing request.",
             ),
         }
-    }
-}
-
-pub(crate) struct PenPairingPolicy {
-    host: WeakHost,
-}
-
-impl PenPairingPolicy {
-    pub(crate) fn new(host: WeakHost) -> Self {
-        Self { host }
-    }
-}
-
-impl ApprovalPolicy for PenPairingPolicy {
-    fn describe(&self, action: &str, args: &Value) -> Option<ActionDescription> {
-        let host = self.host.upgrade()?;
-        let resolved = resolve_action(&host, action, args).ok()?;
-        Some(describe_resolved(&resolved))
     }
 }
 
@@ -473,314 +442,4 @@ pub(super) fn safe_display(raw: &str) -> String {
         collapsed
     };
     trimmed.chars().take(MAX_DISPLAY_VALUE_CHARS).collect()
-}
-
-fn field(label: &str, value: impl AsRef<str>) -> ApprovalDisplayField {
-    ApprovalDisplayField {
-        label: label.to_owned(),
-        value: safe_display(value.as_ref()),
-    }
-}
-
-/// Monotonically-mixed state revision: always combines the monotonic host generation counter
-/// (`bindings_gen` or `pairing_gen`) with the exact bound target identity so enable->disable->enable
-/// never repeats an earlier revision.
-fn state_revision_from(generation: u64, parts: &[&str]) -> u64 {
-    let mut hasher = Sha256::new();
-    hasher.update(b"goat2.pen_pairing.state_revision.v2");
-    hasher.update(generation.to_be_bytes());
-    for part in parts {
-        hasher.update((part.len() as u64).to_be_bytes());
-        hasher.update(part.as_bytes());
-    }
-    let digest = hasher.finalize();
-    let raw = u64::from_be_bytes(digest[..8].try_into().unwrap_or([0; 8]));
-    (raw & MAX_APPROVAL_INTEGER).max(1)
-}
-
-fn machine_display_fields(
-    action_summary: &str,
-    machine_name: &str,
-    device_id: &str,
-    pen_node_id: &str,
-    fingerprint: &str,
-    noise_fingerprint: Option<&str>,
-    reversibility: &str,
-) -> Vec<ApprovalDisplayField> {
-    let mut fields = vec![
-        field("Action", action_summary),
-        field("Risk", R4_RISK_LABEL),
-        field("Target machine", format!("{machine_name} ({device_id})")),
-        field("Pen node", pen_node_id),
-        field("Identity fingerprint", fingerprint),
-    ];
-    if let Some(noise_fp) = noise_fingerprint {
-        fields.push(field("Noise key fingerprint", noise_fp));
-    }
-    fields.push(field("Reversibility", reversibility));
-    fields
-}
-
-pub(crate) fn describe_resolved(resolved: &ResolvedPairingAction) -> ActionDescription {
-    match resolved {
-        ResolvedPairingAction::PairEnable {
-            device_id,
-            pen_node_id,
-            machine_name,
-            fingerprint,
-            noise_fingerprint,
-            currently_enabled,
-            bindings_gen,
-        } => ActionDescription {
-            risk_class: ApprovalRiskClass::R4,
-            subject: safe_display(&format!("enable:{device_id}:{pen_node_id}")),
-            display_fields: machine_display_fields(
-                "Reattach VM/machine to Pen mesh (enable link)",
-                machine_name,
-                device_id,
-                pen_node_id,
-                fingerprint,
-                noise_fingerprint.as_deref(),
-                "Reversible: detach anytime with pen.unpair_machine (mode=disable)",
-            ),
-            sink_digest: None,
-            state_revision: state_revision_from(
-                *bindings_gen,
-                &[
-                    "enable",
-                    device_id,
-                    pen_node_id,
-                    if *currently_enabled { "1" } else { "0" },
-                ],
-            ),
-        },
-        ResolvedPairingAction::PairRetrust {
-            device_id,
-            pen_node_id,
-            former_pen_node_id,
-            machine_name,
-            fingerprint,
-            former_fingerprint,
-            bindings_gen,
-        } => ActionDescription {
-            risk_class: ApprovalRiskClass::R4,
-            subject: safe_display(&format!(
-                "retrust:{former_pen_node_id}:{pen_node_id}:{device_id}"
-            )),
-            display_fields: vec![
-                field(
-                    "Action",
-                    "Re-trust changed Pen node identity for VM/machine",
-                ),
-                field("Risk", R4_RISK_LABEL),
-                field("Target machine", format!("{machine_name} ({device_id})")),
-                field(
-                    "Previous Pen node",
-                    format!("{former_pen_node_id} [{former_fingerprint}]"),
-                ),
-                field("New Pen node", pen_node_id),
-                field("Identity fingerprint", fingerprint),
-                field(
-                    "Reversibility",
-                    "Replaces previous Pen node binding; reversible by pen.unpair_machine (mode=forget)",
-                ),
-            ],
-            sink_digest: None,
-            state_revision: state_revision_from(
-                *bindings_gen,
-                &["retrust", device_id, former_pen_node_id, pen_node_id],
-            ),
-        },
-        ResolvedPairingAction::PairInvite {
-            machine_label,
-            local_machine_name,
-            local_node_id,
-            fingerprint,
-            bindings_gen,
-        } => ActionDescription {
-            risk_class: ApprovalRiskClass::R4,
-            subject: safe_display(&format!("invite:{machine_label}")),
-            display_fields: vec![
-                field(
-                    "Action",
-                    "Create 10-minute single-use Pen machine onboarding invite",
-                ),
-                field("Risk", R4_RISK_LABEL),
-                field("Target VM label", machine_label),
-                field(
-                    "Hub host",
-                    format!("{local_machine_name} ({local_node_id})"),
-                ),
-                field("Hub fingerprint", fingerprint),
-                field(
-                    "Reversibility",
-                    "Single-use invite expires in 10 minutes; attached VM can be detached anytime",
-                ),
-            ],
-            sink_digest: None,
-            state_revision: state_revision_from(
-                *bindings_gen,
-                &["invite", local_node_id, machine_label],
-            ),
-        },
-        ResolvedPairingAction::UnpairDisable {
-            device_id,
-            pen_node_id,
-            machine_name,
-            fingerprint,
-            noise_fingerprint,
-            currently_enabled,
-            bindings_gen,
-        } => ActionDescription {
-            risk_class: ApprovalRiskClass::R4,
-            subject: safe_display(&format!("disable:{device_id}:{pen_node_id}")),
-            display_fields: machine_display_fields(
-                "Soft-detach VM/machine from Pen mesh (disable link)",
-                machine_name,
-                device_id,
-                pen_node_id,
-                fingerprint,
-                noise_fingerprint.as_deref(),
-                "Reversible: keeps Pen binding; reattach with pen.pair_machine (mode=enable)",
-            ),
-            sink_digest: None,
-            state_revision: state_revision_from(
-                *bindings_gen,
-                &[
-                    "disable",
-                    device_id,
-                    pen_node_id,
-                    if *currently_enabled { "1" } else { "0" },
-                ],
-            ),
-        },
-        ResolvedPairingAction::UnpairForget {
-            device_id,
-            pen_node_id,
-            machine_name,
-            fingerprint,
-            noise_fingerprint,
-            bindings_gen,
-        } => ActionDescription {
-            risk_class: ApprovalRiskClass::R4,
-            subject: safe_display(&format!("forget:{device_id}:{pen_node_id}")),
-            display_fields: machine_display_fields(
-                "Hard-detach VM/machine from Pen mesh (forget binding)",
-                machine_name,
-                device_id,
-                pen_node_id,
-                fingerprint,
-                noise_fingerprint.as_deref(),
-                "Drops Pen binding, link, and cached cards; VM must re-pair with an invite to rejoin",
-            ),
-            sink_digest: None,
-            state_revision: state_revision_from(*bindings_gen, &["forget", device_id, pen_node_id]),
-        },
-        ResolvedPairingAction::PhoneInviteCreate {
-            local_machine_name,
-            local_node_id,
-            fingerprint,
-            paired_count,
-            pairing_gen,
-        } => ActionDescription {
-            risk_class: ApprovalRiskClass::R4,
-            subject: safe_display(&format!("phone_invite:{local_node_id}")),
-            display_fields: vec![
-                field("Action", "Open 2-minute phone pairing invite"),
-                field("Risk", R4_RISK_LABEL),
-                field(
-                    "Host machine",
-                    format!("{local_machine_name} ({local_node_id})"),
-                ),
-                field("Host fingerprint", fingerprint),
-                field(
-                    "Reversibility",
-                    "Single-use invite expires in 120 seconds; cancel anytime with pen.cancel_phone_invite",
-                ),
-            ],
-            sink_digest: None,
-            state_revision: state_revision_from(
-                *pairing_gen,
-                &["phone_invite", local_node_id, &paired_count.to_string()],
-            ),
-        },
-        ResolvedPairingAction::PhonePairingAnswer {
-            pairing_id,
-            invite_id,
-            phone_name,
-            platform,
-            sas_code,
-            accept,
-            pairing_gen,
-        } => ActionDescription {
-            risk_class: ApprovalRiskClass::R4,
-            subject: safe_display(&format!(
-                "phone_answer:{}:{pairing_id}",
-                if *accept { "accept" } else { "decline" }
-            )),
-            display_fields: vec![
-                field(
-                    "Action",
-                    if *accept {
-                        "Accept pending phone pairing request"
-                    } else {
-                        "Decline pending phone pairing request"
-                    },
-                ),
-                field("Risk", R4_RISK_LABEL),
-                field("Target phone", format!("{phone_name} ({platform})")),
-                field("6-digit SAS code", sas_code),
-                field("Pairing ID", pairing_id),
-                field(
-                    "Reversibility",
-                    if *accept {
-                        "Grants paired phone access; remove anytime in Settings > Machines > Devices"
-                    } else {
-                        "Declines this pairing request; phone can retry only with a new invite"
-                    },
-                ),
-            ],
-            sink_digest: None,
-            state_revision: state_revision_from(
-                *pairing_gen,
-                &[
-                    "phone_answer",
-                    pairing_id,
-                    invite_id,
-                    sas_code,
-                    phone_name,
-                    platform,
-                ],
-            ),
-        },
-        ResolvedPairingAction::PhoneInviteCancel {
-            invite_id,
-            local_machine_name,
-            local_node_id,
-            fingerprint,
-            pairing_gen,
-        } => ActionDescription {
-            risk_class: ApprovalRiskClass::R4,
-            subject: safe_display(&format!("phone_invite_cancel:{invite_id}")),
-            display_fields: vec![
-                field("Action", "Cancel live phone pairing invite"),
-                field("Risk", R4_RISK_LABEL),
-                field(
-                    "Host machine",
-                    format!("{local_machine_name} ({local_node_id})"),
-                ),
-                field("Invite ID", invite_id),
-                field("Host fingerprint", fingerprint),
-                field(
-                    "Reversibility",
-                    "Stops pairing immediately; open a new 2-minute invite anytime",
-                ),
-            ],
-            sink_digest: None,
-            state_revision: state_revision_from(
-                *pairing_gen,
-                &["phone_invite_cancel", invite_id, local_node_id],
-            ),
-        },
-    }
 }

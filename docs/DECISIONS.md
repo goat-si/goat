@@ -316,22 +316,18 @@ Newest at the bottom.
   `shareActiveThreadMcp` is ON by default for Aside accounts (explicit `"false"`, or legacy `null`/empty patch from older
   clients, turns it off and persists `"false"`). While on, GOAT gives each running Aside turn its own `goatTurn` ID, and
   only local full-access MCP calls carrying a valid `goatTurn` for that running turn act as that thread (calls omitting
-  `goatTurn` remain outside-client calls); turning it back on via `provider.update` still requires human approval.
-- **R4 trust-root pairing and VM attach/detach are agent-initiated and strictly single-use human-confirmed (`human_approval/1`)**
-  (owner, 2026-12-29; devlog [2026-12-29-ucp-r4-guided-pairing-popup](design/devlog/2026-12-29-ucp-r4-guided-pairing-popup.md)).
-  Pen VM/machine attach, reattach, re-trust, onboarding invite creation, detach/forget, and phone pairing invite creation,
-  cancellation, or acceptance are **never auto-approved** (even in `FullAccess` or `Auto`), **never leasable**
-  (`ApprovalRiskClass::R4`, always refused by `ScopedTaskLease`), and **never approvable by `DeviceKey`**. An agent may
-  initiate them through the lazy-catalog `pen.*` guided pairing tools; the target machine signs a single-use R4
-  `human_approval/1` confirmation offer displaying the exact target identity (machine/VM name, Pen node/key fingerprint or
-  6-digit SAS code, action summary, and reversibility), and executes the change only after a verified single-use human
-  confirmation, writing a structured audit record. Legacy `machine.trust` and `machine.forget` also require explicit
-  human confirmation in every runtime mode (`full_access_bypass: false`, `allow_session: false`, tap-only card) and migrate
-  onto `human_approval/1` once UCP PR-9 connects desktop/mobile popup signing (mutating `pen.*` tools ship behind the
-  default-off `GOAT2_ENABLE_R4_GUIDED_PAIRING` switch until PR-9 enables the popup; legacy `ssh.host_add` onboarding
-  remains an open follow-up pending owner disposition and R4 migration). Raw private keys and invite/QR secrets
-  never appear in logs, errors, or MCP responses (invite secrets travel only over the local-UI-only delivery channel, and
-  invite creation fails closed if no local UI listener is attached).
+  `goatTurn` remain outside-client calls); turning it back on via `provider.update` runs directly in a person's
+  full-access run and asks elsewhere (2026-12-31).
+- **Agents and bots of the owner control GOAT directly in `full-access`, with three guardrails** (owner, 2026-12-31;
+  devlog [2026-12-31-ctrl1-unified-owner-authority-gates-pen](design/devlog/2026-12-31-ctrl1-unified-owner-authority-gates-pen.md)).
+  Replaces the 2026-12-29 decision that kept trust-root pairing, `machine.trust` and `machine.forget` behind a person's
+  confirmation in every mode. A top-level User thread and a top-level conversation of an active local-owner bot have the
+  same authority. Gated writes run directly in a `full-access` run a person stands behind and open one approval card in
+  other modes and in scheduled or unattended runs. Three actions need a person in every mode: `vaultFenceEnabled`,
+  `machine.decommission` and `identity_set`. `secret.fetch` still asks for a secret whose owner chose an ask rule, and refuses
+  one that is never shared. With no rule or "use without asking" it runs directly, without the Vault fence. The `pen.*` pairing tools are on by default, use the same gate, and return
+  a new invite once in the tool answer. Receipts, logs, errors and status never keep it. The rule for agents is in
+  [AGENTS.md](../AGENTS.md#control-authority-and-approvals-owner-2026-12-31).
 - **Face ID / Touch ID biometric prompts and `biometry_current_set` hardware binding are permanently retired**
   (owner, 2026-12-29; devlog [2026-12-29-ucp-r4-guided-pairing-popup](design/devlog/2026-12-29-ucp-r4-guided-pairing-popup.md)).
   For `human_approval/1` (including R4 single-use VM/device pairing popups), an explicit 1-click in-app confirmation by the

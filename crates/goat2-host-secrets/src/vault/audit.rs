@@ -10,7 +10,7 @@ use goat2_contracts::{ThreadId, VaultAgentAccessPolicy, VaultAuditAction, VaultA
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::{ManagedSecretsVault, VaultError, blocking, managed_record};
+use super::{ManagedSecretsVault, VaultError, blocking, goes_without_card, managed_record};
 
 pub(super) const AUDIT_FILE: &str = "vault-audit.jsonl";
 /// The file before this one. The chain goes on from it.
@@ -138,12 +138,14 @@ impl ManagedSecretsVault {
         let listed = self.read_index()?.entries.into_iter().find(|e| e.id == id);
         let listed = listed.ok_or(VaultError::NotFound)?;
         let access = if self.core.is_item(&managed_record(&listed))? {
-            self.read_item(&listed)?.access
+            Some(self.read_item(&listed)?.access)
         } else {
-            VaultAgentAccessPolicy::AskEveryTime
+            // Only a value that opens has no rule. An item whose header was changed does not.
+            let value = self.core.open_record(&managed_record(&listed))?;
+            value.map(|_| None).ok_or(VaultError::NotFound)?
         };
-        if access == VaultAgentAccessPolicy::NeverShare
-            || (without_card && access != VaultAgentAccessPolicy::AutoUse)
+        if access == Some(VaultAgentAccessPolicy::NeverShare)
+            || (without_card && !goes_without_card(access.as_ref()))
         {
             return Err(VaultError::Refused);
         }

@@ -91,7 +91,9 @@ impl McpSurface {
     ) -> SurfaceResult {
         use crate::projects::frames::{FrameAnswer, HostThreads, ProjectFrame};
         use sha2::{Digest, Sha256};
-        if let Err(error) = authorize_project_creator(caller) {
+        if let Err(error) =
+            crate::bot::capabilities::authorize_local_owner(self, caller, "Creating a project")
+        {
             return (*error).into();
         }
         let projects = match self.forge_state().projects() {
@@ -180,14 +182,18 @@ impl McpSurface {
                 "Only a person can change project secrets",
             );
         }
-        if let Err(error) = authorize_project_updater(caller) {
+        if let Err(error) =
+            crate::bot::capabilities::authorize_local_owner(self, caller, "Updating a project")
+        {
             return (*error).into();
         }
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
-        if let Err(error) = authorize_project_updater(caller) {
+        if let Err(error) =
+            crate::bot::capabilities::authorize_local_owner(self, caller, "Updating a project")
+        {
             return (*error).into();
         }
         let projects = match self.forge_state().projects() {

@@ -13,12 +13,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
-use goat2_contracts::{SecretPlaintext, ThreadId, VaultAgentAccessPolicy};
+use goat2_contracts::{SecretPlaintext, ThreadId};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::vault::{ManagedSecretsVault, items::is_listed_by_name};
+use crate::vault::{ManagedSecretsVault, goes_without_card, items::is_listed_by_name};
 
 pub use address::is_public_address;
 pub use scrub::SecretScrubber;
@@ -134,7 +134,7 @@ pub struct ManagedSecretsVaultAdapter<'a> {
 
 impl<'a> ManagedSecretsVaultAdapter<'a> {
     /// `thread` is where the agent asks, for the Vault's history. With `without_card` no person was asked, so each read
-    /// gives the value only while its own record says "use without asking".
+    /// gives the value only while its own record says "use without asking" or has no rule.
     pub fn new(vault: &'a ManagedSecretsVault, thread: ThreadId, without_card: bool) -> Self {
         Self {
             vault,
@@ -173,7 +173,7 @@ impl SecretFetchVault for ManagedSecretsVaultAdapter<'_> {
         let named = self.vault.read_named(name);
         Ok(named
             .map_err(|_| SecretFetchError::VaultUnavailable)?
-            .filter(|named| !self.without_card || named.rule() == VaultAgentAccessPolicy::AutoUse)
+            .filter(|named| !self.without_card || goes_without_card(named.rule().as_ref()))
             .map(|named| {
                 let binding = SecretBinding {
                     entry_id: named.id,

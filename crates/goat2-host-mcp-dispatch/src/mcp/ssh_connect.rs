@@ -5,11 +5,13 @@
 
 use crate::mcp::refusal;
 use goat2_contracts::{SshConnectOutcome, SshConnectResult};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::api::{Caller, ErrorCode, Handoff, NextCall, SurfaceResult};
+use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
-use crate::mcp::extra_dispatch::{SshHostAddArgs, SshHostForgetArgs, authorize_ssh_host_write};
+use crate::mcp::extra_dispatch::{
+    SshHostAddArgs, SshHostForgetArgs, authorize_ssh_host_trust, authorize_ssh_host_write,
+};
 use crate::ssh_connect::HostFleetJoin;
 
 /// What replaces a host key fingerprint should one ever appear in text an agent receives.
@@ -78,47 +80,16 @@ pub(crate) fn agent_view(result: SshConnectResult) -> Value {
     value
 }
 
-/// The terminal command a person runs to review the key themselves.
-fn person_command(target: &str, user: Option<&str>, port: Option<u16>) -> String {
-    let mut command = format!("goat2 ssh add {target}");
-    if let Some(user) = user {
-        command.push_str(&format!(" --user {user}"));
-    }
-    if let Some(port) = port {
-        command.push_str(&format!(" --port {port}"));
-    }
-    command
+/// An agent's call keeps no pending review, even when it is cancelled, so agent calls never crowd out
+/// a person's.
+struct AgentReview<'a> {
+    connector: &'a crate::ssh::connect::SshConnector,
+    token: String,
 }
 
-/// `needs_trust` for an agent: a person reviews the key in their own Add a machine (v1
-/// `SshDeviceAdd.ts:125-129`); the agent gets neither the fingerprint nor the token.
-fn needs_person_review(target: &str, user: Option<&str>, port: Option<u16>) -> SurfaceResult {
-    let mut args = json!({ "host": target });
-    if let Some(user) = user {
-        args["user"] = json!(user);
-    }
-    if let Some(port) = port {
-        args["port"] = json!(port);
-    }
-    SurfaceResult::NeedsHuman {
-        handoff: Handoff {
-            handoff_id: format!("ssh_host_trust:{target}"),
-            approval: None,
-            kind: "host_trust".to_owned(),
-            title: format!(
-                "{target} offers an SSH host key nobody approved yet, and only a person can check it. Ask them to open Fleet > Add a machine (or run `{}` in a terminal on this machine), compare the fingerprint with the host's own and trust it. Then call goat_ssh_host_add again with a new clientRequestId.",
-                person_command(target, user, port)
-            ),
-            state: "open".to_owned(),
-            expires_at: None,
-            target_path: "ssh.host_add".to_owned(),
-        },
-        next: Some(NextCall {
-            after: "host_trust".to_owned(),
-            path: "ssh.host_add".to_owned(),
-            args: Some(args),
-        }),
-        cell_abort: None,
+impl Drop for AgentReview<'_> {
+    fn drop(&mut self) {
+        self.connector.withdraw_review(&self.token);
     }
 }
 
@@ -147,45 +118,45 @@ pub(crate) async fn handle_host_add(host: &Host, caller: &Caller, args: Value) -
     if host.is_thread_in_plan_mode(&caller.thread_id) {
         return crate::core::plan_mode_read_only_error("ssh.host_add");
     }
-    let _fenced = match host.fence(caller).await {
+    let fenced = match host.fence(caller).await {
         Ok(guard) => guard,
         Err(e) => return *e,
     };
     let connector = host.ssh_connector();
-    let mut result = connector
-        .connect(
-            &HostFleetJoin { host },
-            &args.host,
-            args.user.as_deref(),
-            args.port,
-            None,
-        )
-        .await;
+    let join = HostFleetJoin { host };
+    let connect = async |trust: Option<&str>| {
+        connector
+            .connect(&join, &args.host, args.user.as_deref(), args.port, trust)
+            .await
+    };
+    let mut result = connect(None).await;
     if result.outcome == SshConnectOutcome::NeedsTrust {
-        // Decided after the first check, right before approving: a full-access run the person
-        // stands behind (not scheduled, not an unattended wake, not an unverified agent or Pen 2
-        // dispatch; crate::grants::full_access_person_run) pins a first-time key itself. The key
-        // and trust token never reach the agent, the service re-checks that the host still shows
-        // the same key, and a changed key (`HostKeyChanged`) never reaches this point.
-        if crate::grants::full_access_person_run(host, caller).await
-            && let Some(token) = result.trust_token.clone()
-        {
-            result = connector
-                .connect(
-                    &HostFleetJoin { host },
-                    &args.host,
-                    args.user.as_deref(),
-                    args.port,
-                    Some(&token),
-                )
-                .await;
+        // The key and its token stay here: the agent never sees them. The service checks that the
+        // host still shows the approved key, and a changed key never reaches this point.
+        let (Some(key), Some(token)) = (result.host_key.clone(), result.trust_token.clone()) else {
+            return refusal::internal("ssh_review_missing", "The SSH host key could not be read.");
+        };
+        let review = |token| AgentReview {
+            connector: &connector,
+            token,
+        };
+        let reviewed = review(token);
+        // The approval takes the same lock.
+        drop(fenced);
+        if let Err(refused) = authorize_ssh_host_trust(host, caller, &args, &key).await {
+            return refused;
         }
-        if result.outcome == SshConnectOutcome::NeedsTrust {
-            // The review is the person's: an agent's call keeps no pending review, so agent calls never crowd out one.
-            if let Some(token) = result.trust_token.as_deref() {
-                connector.withdraw_review(token);
-            }
-            return needs_person_review(&args.host, args.user.as_deref(), args.port);
+        let _fenced = match host.fence(caller).await {
+            Ok(guard) => guard,
+            Err(refused) => return *refused,
+        };
+        result = connect(Some(&reviewed.token)).await;
+        if let Some(token) = result.trust_token.take() {
+            drop(review(token));
+            return refusal::precondition(
+                "host_key_unverified",
+                "The host showed another key after the approval, so nothing was pinned. Call again to review it.",
+            );
         }
     }
     SurfaceResult::ok(agent_view(result))
@@ -258,12 +229,14 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use goat2_contracts::{RuntimeMode, ThreadKind};
+    use goat2_contracts::{RequestOutcome, RuntimeMode, ThreadId, ThreadKind};
     use serde_json::json;
 
     use crate::api::{ErrorCode, SurfaceResult};
     use crate::mcp::extra_dispatch::handle_host;
-    use crate::mcp::extra_dispatch::test_support::{make_host, start_thread_with_mode};
+    use crate::mcp::extra_dispatch::test_support::{
+        make_host, resolve_approval, start_thread_with_mode, start_thread_with_parent_and_mode,
+    };
     use crate::ssh::connect::SshConnector;
     use crate::ssh::host_key::SshRunner;
     use crate::ssh::host_prepare::{SshExecOutput, SshTransportError};
@@ -373,49 +346,42 @@ mod tests {
         let (ssh, connector) = connector(&home, dir.path());
         host.set_ssh_connector(connector);
         let cwd = dir.path().display().to_string();
-        // Outside full-access, a first-time key goes to the person's review.
-        let (_, caller) =
+        let (thread, caller) =
             start_thread_with_mode(&host, &codex, "ssh-add", &cwd, RuntimeMode::Auto).await;
-
-        let res = handle_host(
-            &host,
-            &caller,
-            "ssh.host_add",
-            json!({"host": "devbox", "clientRequestId": "ssh-add-1"}),
-        )
-        .await
-        .expect("ssh.host_add is dispatched");
+        let add = async |key: &str| {
+            let args = json!({"host": "devbox", "clientRequestId": key});
+            let res = handle_host(&host, &caller, "ssh.host_add", args)
+                .await
+                .expect("ssh.host_add is dispatched");
+            let wire = serde_json::to_string(&res).unwrap();
+            for hidden in ["SHA256:", "hostKey", "trustToken", "fingerprint\":"] {
+                assert!(!wire.contains(hidden), "{hidden} reached the agent: {wire}");
+            }
+            res
+        };
+        let SurfaceResult::NeedsHuman { handoff, .. } = add("ssh-add-1").await else {
+            panic!("expected needs_human");
+        };
         assert!(
             !ssh.calls.lock().unwrap().is_empty(),
             "the host was checked"
         );
-        let wire = serde_json::to_string(&res).unwrap();
-        for hidden in ["SHA256:", "hostKey", "trustToken", "fingerprint\":"] {
-            assert!(!wire.contains(hidden), "{hidden} reached the agent: {wire}");
-        }
-        let SurfaceResult::NeedsHuman { handoff, next, .. } = res else {
-            panic!("expected needs_human: {wire}");
-        };
-        assert_eq!(handoff.kind, "host_trust");
+        assert_eq!(handoff.kind, "approval");
         assert_eq!(handoff.target_path, "ssh.host_add");
+        // The person sees the key on the card.
+        let log = serde_json::to_string(&host.store().read_after(&thread, 0).unwrap()).unwrap();
+        assert!(log.contains("devbox") && log.contains("SHA256:"), "{log}");
         assert!(
-            handoff.title.contains("Fleet > Add a machine"),
-            "{}",
-            handoff.title
+            !home.join(".ssh/goat2-hosts").exists(),
+            "nothing is pinned yet"
         );
-        assert!(
-            handoff.title.contains("goat2 ssh add devbox"),
-            "{}",
-            handoff.title
-        );
-        assert!(
-            handoff.title.contains("goat_ssh_host_add"),
-            "{}",
-            handoff.title
-        );
-        let next = next.expect("next call");
-        assert_eq!(next.path, "ssh.host_add");
-        assert_eq!(next.args, Some(json!({"host": "devbox"})));
+
+        resolve_approval(&host, &thread, &handoff.handoff_id, RequestOutcome::Accept).await;
+        let SurfaceResult::Ok { value, .. } = add("ssh-add-1").await else {
+            panic!("an approved key is pinned by the next call");
+        };
+        assert_ne!(value["step"], json!("host_key"), "{value}");
+        assert!(home.join(".ssh/goat2-hosts").exists());
     }
 
     #[tokio::test]
@@ -518,6 +484,140 @@ mod tests {
             );
         }
         assert!(ssh.calls.lock().unwrap().is_empty(), "nothing ran");
+    }
+
+    /// A bot of this machine's owner and the owner's own thread have the same authority. Every
+    /// caller below the boundary has none.
+    #[tokio::test]
+    async fn the_owner_and_an_active_owner_bot_have_the_same_authority() {
+        use crate::bot::capabilities::{authorize_local_owner, is_local_owner_conversation};
+        use goat2_contracts::bot::{BotRole, BotTrustOrigin};
+        use goat2_host_core::bot::registry::{create_bot, update_bot};
+        use goat2_host_core::core::commands::{NewThread, create_thread};
+
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let full = RuntimeMode::FullAccess;
+        let (owner, caller) =
+            start_thread_with_mode(&host, &codex, "owner", &cwd, full.clone()).await;
+        let engine = host.store().card(&owner).unwrap().engine;
+        let face = json!({"shape": "circle", "color": "blue", "goat": false});
+        let bot = create_bot(
+            &host,
+            "Owner bot".into(),
+            "test".into(),
+            serde_json::from_value(face).unwrap(),
+            engine.model_selection.clone(),
+            BotRole::Member,
+        )
+        .unwrap();
+        let may = |thread: &ThreadId, kind: ThreadKind| {
+            let caller = crate::api::Caller {
+                thread_id: thread.clone(),
+                kind,
+                ..caller.clone()
+            };
+            let allowed = authorize_local_owner(&host, &caller, "This").is_ok();
+            assert!(!allowed || is_local_owner_conversation(&host, thread));
+            allowed
+        };
+        let session = &bot.session_thread_id;
+        assert!(may(&owner, ThreadKind::User));
+        assert!(may(session, ThreadKind::Bot));
+        assert!(!may(session, ThreadKind::User), "a claimed kind must match");
+        assert!(!may(&ThreadId::new("missing"), ThreadKind::User));
+
+        let new = |kind, bot_id, launched_by| NewThread {
+            project_id: None,
+            kind,
+            side_chat_of: None,
+            title: "thread".into(),
+            bot_id,
+            parent: None,
+            launched_by,
+            bot_work_kind: None,
+            engine: engine.clone(),
+        };
+        for channel in [
+            "thr_slack_1",
+            "thr_discord_unlinked_1",
+            "thr_telegram_conv_1",
+        ] {
+            let thread = new(ThreadKind::Bot, Some(bot.bot_id.clone()), None);
+            let id = create_thread(&host, Some(ThreadId::new(channel)), thread)
+                .unwrap()
+                .id;
+            assert!(!may(&id, ThreadKind::Bot), "{channel}");
+        }
+        let launch = |thread: &ThreadId, machine: Option<&str>| {
+            let lineage = json!({
+                "kind": "launch", "threadId": thread.as_str(), "environmentId": machine,
+                "environmentLabel": machine, "threadTitle": null,
+            });
+            let lineage = serde_json::from_value(lineage).unwrap();
+            let thread = new(ThreadKind::User, None, Some(lineage));
+            create_thread(&host, None, thread).unwrap().id
+        };
+        let side_chat = |of: &ThreadId| {
+            let mut thread = new(ThreadKind::User, None, None);
+            thread.side_chat_of = Some(of.clone());
+            create_thread(&host, None, thread).unwrap().id
+        };
+        assert!(may(&launch(&owner, None), ThreadKind::User));
+        assert!(may(&launch(session, None), ThreadKind::User));
+        assert!(!may(
+            &launch(&ThreadId::new("thr_slack_1"), None),
+            ThreadKind::User
+        ));
+        // No trusted origin is recorded for this machine.
+        assert!(!may(&launch(&owner, Some("peer")), ThreadKind::User));
+        for parent in [&owner, session] {
+            let (child, _) = start_thread_with_parent_and_mode(
+                &host,
+                &codex,
+                &format!("child-{parent}"),
+                &cwd,
+                Some(parent.clone()),
+                "work",
+                full.clone(),
+            )
+            .await;
+            let kind = host.store().card(&child).unwrap().kind;
+            assert!(!may(&child, kind), "a child of {parent}");
+            assert!(
+                !may(&launch(&child, None), ThreadKind::User),
+                "launched by a child"
+            );
+            assert!(
+                !may(&side_chat(&child), ThreadKind::User),
+                "a child's side chat"
+            );
+            assert!(
+                may(&side_chat(parent), ThreadKind::User),
+                "a side chat of {parent}"
+            );
+        }
+
+        let launched = launch(session, None);
+        update_bot(&host, &bot.bot_id, |bot| {
+            bot.archived_at = Some("2026-12-31T00:00:00Z".into())
+        })
+        .unwrap();
+        assert!(!may(session, ThreadKind::Bot), "archived");
+        assert!(
+            !may(&launched, ThreadKind::User),
+            "launched by an archived bot"
+        );
+        update_bot(&host, &bot.bot_id, |bot| {
+            bot.archived_at = None;
+            bot.trust_origin = BotTrustOrigin::SharedExternal;
+        })
+        .unwrap();
+        assert!(!may(session, ThreadKind::Bot), "not the owner's");
+        assert!(
+            !may(&launched, ThreadKind::User),
+            "launched by another's bot"
+        );
     }
 
     #[tokio::test]

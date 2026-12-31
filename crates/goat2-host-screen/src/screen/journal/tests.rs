@@ -486,6 +486,31 @@ fn durable_sqlite_journal_persists_completed_unknown_and_pins_across_reopen() {
 }
 
 #[test]
+fn a_one_time_invite_is_neither_stored_nor_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CellJournalStore::open(&dir.path().join("journal.sqlite")).unwrap();
+    let (path, args) = ("pen.create_phone_invite", json!({"clientRequestId": "k"}));
+    let fp = step_fingerprint(path, &args);
+    let answer =
+        json!({"inviteCreated": true, "inviteId": "id", "invite": {"qr": "goat2://pair?s=ONCE"}});
+    store
+        .record_completed("t1", "lin", 0, path, fp, step_key("lin", 0), answer)
+        .unwrap();
+    let ReplayDecision::ReplayHit { result, .. } =
+        store.replay_or_admit("t1", "lin", 0, path, &args)
+    else {
+        panic!("expected a replay");
+    };
+    assert_eq!(result["inviteId"], "id");
+    assert_eq!(result["inviteAlreadyShown"], true);
+    drop(store);
+    for file in std::fs::read_dir(dir.path()).unwrap() {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("ONCE"));
+    }
+}
+
+#[test]
 fn abort_summary_redacts_first_then_truncates_utf8_korean_and_emoji_safely() {
     let store = CellJournalStore::new();
     for step in 0..5u32 {
