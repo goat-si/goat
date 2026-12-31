@@ -421,7 +421,7 @@ fn a_secret_resolves_only_for_exactly_its_own_site() {
     ];
     for (n, (domain, origin, matches)) in cases.into_iter().enumerate() {
         let entry = vault.create(secret(&format!("KEY_{n}"), domain)).unwrap();
-        match vault.resolve_for_origin(&entry.id, origin) {
+        match vault.resolve_for_origin(&entry.id, origin, &"thr_1".into()) {
             Ok(value) => {
                 assert!(matches, "{domain:?} {origin}");
                 assert_eq!(value.expose().as_slice(), CANARY_INITIAL.as_bytes());
@@ -433,7 +433,8 @@ fn a_secret_resolves_only_for_exactly_its_own_site() {
             }
         }
     }
-    let missing = vault.resolve_for_origin(&new_secret_id(), "https://example.com");
+    let missing =
+        vault.resolve_for_origin(&new_secret_id(), "https://example.com", &"thr_1".into());
     assert_eq!(missing.unwrap_err().code(), "not_found");
 }
 

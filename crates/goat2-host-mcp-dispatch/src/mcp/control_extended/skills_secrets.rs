@@ -491,16 +491,13 @@ pub(crate) async fn handle_secret_fetch_when(
 
     // Asked again right before the request goes out: the fence, the mode or the run may have ended meanwhile. What a person
     // approved is still approved.
-    let alone = crate::control::gate::may_use_secret_alone(host, caller, Some(&target)).await;
-    let gate = crate::control::gate::fence_and_authorize_write(
-        host,
-        caller,
-        "secret.fetch",
-        Some(&target),
-    );
-    if let Err(refused) = gate.await.map(drop) {
-        return refused;
-    }
+    let gate =
+        crate::control::gate::fence_and_authorize(host, caller, "secret.fetch", Some(&target));
+    // The fence itself is released here, as above.
+    let alone = match gate.await {
+        Ok((_, alone)) => alone,
+        Err(refused) => return refused,
+    };
     let request = SecretFetchRequest {
         secret: args.secret.clone(),
         url: args.url.clone(),

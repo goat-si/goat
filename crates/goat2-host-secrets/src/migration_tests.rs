@@ -35,12 +35,34 @@ const VALUES: [(&str, &str); 3] = [
     ("sec_0000000000000000000000000000000b", "CANARY-second"),
     ("sec_0000000000000000000000000000000c", "CANARY-third"),
 ];
+const EMPTY_INDEX: &str = r#"{"entries":[]}"#;
 const SEAL_KEY: [u8; 32] = *b"CANARY-oauth-seal-key-32-bytes!!";
 
 struct Folder {
     _temp: tempfile::TempDir,
     dir: PathBuf,
     keyring: FakeKeyring,
+}
+
+/// A new secret for every project, bound to no site.
+fn new_secret(name: &str, value: &str) -> CreateManagedSecretInput {
+    CreateManagedSecretInput {
+        name: name.into(),
+        scope: SecretScope::Global,
+        domain: None,
+        description: None,
+        value: SecretPlaintext::new(value),
+    }
+}
+
+fn read(vault: &ManagedSecretsVault, name: &str) -> Result<Option<String>, VaultError> {
+    let value = vault.read_secret_value_by_name(name)?;
+    Ok(value.map(|value| value.as_str().to_owned()))
+}
+
+/// Held, and not merely refused: Windows denies a lock on an append-only handle.
+fn is_held_elsewhere(file: &std::fs::File) -> bool {
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 impl Folder {
@@ -95,12 +117,7 @@ impl Folder {
     fn values(&self) -> Vec<Option<String>> {
         let vault = self.open().unwrap();
         (0..VALUES.len())
-            .map(|n| {
-                vault
-                    .read_secret_value_by_name(&format!("KEY_{n}"))
-                    .unwrap()
-                    .map(|value| value.as_str().to_owned())
-            })
+            .map(|n| read(&vault, &format!("KEY_{n}")).unwrap())
             .collect()
     }
 
@@ -125,6 +142,32 @@ impl Folder {
 
     fn index(&self) -> PathBuf {
         self.dir.join("managed-secrets.json")
+    }
+
+    /// How many keys the keyring holds.
+    fn keys(&self) -> usize {
+        self.keyring.keys.lock().unwrap().len()
+    }
+
+    /// The lock file as another process opens it.
+    fn lock_file(&self) -> std::fs::File {
+        let mut options = std::fs::File::options();
+        options.read(true).append(true);
+        options.open(self.dir.join("vault.lock")).unwrap()
+    }
+
+    /// Starts a rotation that stops once the next key is active and every record is still under the old one.
+    fn cut_off_rotation(&self, vault: &ManagedSecretsVault) {
+        stop_at("next-key-active", 0);
+        assert!(vault.rotate_master_key().is_err() && stopped());
+    }
+
+    /// A rotation is refused for values the index does not list, and leaves every file and key as it was.
+    fn refuses_to_rotate(&self, vault: &ManagedSecretsVault, case: &str) {
+        let before = self.snapshot();
+        let rotated = vault.rotate_master_key();
+        assert!(self.snapshot() == before, "{case}: a file or a key changed");
+        assert_eq!(rotated, Err(VaultError::UnlistedValues), "{case}");
     }
 
     /// Every file with its bytes, and every key in the keyring.
@@ -156,7 +199,7 @@ fn plaintext_is_sealed_on_the_first_open() {
     folder.has_every_value();
     assert!(plaintext_names(&folder.dir).unwrap().is_empty());
     assert!(!folder.dir.join(JOURNAL_FILE).exists());
-    assert_eq!(folder.keyring.keys.lock().unwrap().len(), 1);
+    assert_eq!(folder.keys(), 1);
 }
 
 #[test]
@@ -204,10 +247,7 @@ fn a_plaintext_changed_after_it_was_sealed_is_not_used() {
     assert!(read_journal(&folder.dir).unwrap().contains(&first));
     std::fs::write(folder.plaintext(&first), b"swapped").unwrap();
     let vault = folder.open().unwrap();
-    assert_eq!(
-        vault.read_secret_value_by_name("KEY_0"),
-        Err(VaultError::Storage)
-    );
+    assert_eq!(read(&vault, "KEY_0"), Err(VaultError::Storage));
     // The other records are unaffected, and removing the stray file brings the value back.
     assert!(vault.read_secret_value_by_name("KEY_1").unwrap().is_some());
     std::fs::remove_file(folder.plaintext(&first)).unwrap();
@@ -222,18 +262,14 @@ fn plaintext_beside_a_finished_vault_is_refused_until_the_person_sets_a_value() 
     std::fs::write(folder.plaintext(&first), b"downgraded").unwrap();
     let vault = folder.open().unwrap();
     assert_eq!(vault.status().unwrap().plaintext_left, 1);
-    assert_eq!(
-        vault.read_secret_value_by_name("KEY_0"),
-        Err(VaultError::Storage)
-    );
+    assert_eq!(read(&vault, "KEY_0"), Err(VaultError::Storage));
     assert!(folder.plaintext(&first).exists(), "never taken in silently");
 
     vault
         .rotate(VALUES[0].0, SecretPlaintext::new("set-again"))
         .unwrap();
     assert!(!folder.plaintext(&first).exists());
-    let value = vault.read_secret_value_by_name("KEY_0").unwrap().unwrap();
-    assert_eq!(value.as_str(), "set-again");
+    assert_eq!(read(&vault, "KEY_0"), Ok(Some("set-again".into())));
     assert_eq!(vault.status().unwrap().plaintext_left, 0);
 }
 
@@ -278,15 +314,14 @@ fn a_rotation_keeps_records_this_version_does_not_know() {
     std::fs::write(&newer, b"sealed by a newer version").unwrap();
     vault.rotate_master_key().unwrap();
     assert!(newer.exists());
-    assert_eq!(folder.keyring.keys.lock().unwrap().len(), 2, "with its key");
+    assert_eq!(folder.keys(), 2, "with its key");
 }
 
 #[test]
 fn a_failed_change_during_a_rotation_keeps_the_old_value() {
     let folder = Folder::old();
     let vault = folder.open().unwrap();
-    stop_at("next-key-active", 0);
-    assert!(vault.rotate_master_key().is_err());
+    folder.cut_off_rotation(&vault);
     // The metadata write fails after the change finished the rotation and dropped the old key.
     stop_at("value-replaced", 0);
     let changed = vault.rotate(VALUES[0].0, SecretPlaintext::new("CANARY-lost-change"));
@@ -300,13 +335,7 @@ fn a_failed_create_leaves_nothing() {
     let vault = folder.open().unwrap();
     let before = folder_names(&folder.dir).unwrap().len();
     stop_at("value-replaced", 0);
-    let created = vault.create(CreateManagedSecretInput {
-        name: "NEW".into(),
-        scope: SecretScope::Global,
-        domain: None,
-        description: None,
-        value: SecretPlaintext::new("CANARY-new"),
-    });
+    let created = vault.create(new_secret("NEW", "CANARY-new"));
     assert!(created.is_err() && stopped());
     assert_eq!(folder_names(&folder.dir).unwrap().len(), before);
     assert_eq!(vault.list().unwrap().len(), VALUES.len());
@@ -318,7 +347,7 @@ fn an_item_cut_off_anywhere_leaves_a_vault_that_works() {
     let item = || VaultItem {
         name: "ITEM".into(),
         domain: None,
-        access: goat2_contracts::VaultAgentAccessPolicy::AutoUse,
+        access: Some(goat2_contracts::VaultAgentAccessPolicy::AutoUse),
         payload: VaultPayload::Secret("CANARY-item".into()),
     };
     for point in ["items-allowed", "value-replaced", "generation-written"] {
@@ -353,16 +382,7 @@ fn other_processes_wait_until_the_metadata_is_written() {
             &record,
             &SEAL_KEY,
             || {
-                let other = std::fs::File::options()
-                    .read(true)
-                    .append(true)
-                    .open(folder.dir.join("vault.lock"))
-                    .unwrap();
-                // Held, and not merely refused: Windows denies a lock on an append-only handle.
-                assert!(matches!(
-                    other.try_lock(),
-                    Err(std::fs::TryLockError::WouldBlock)
-                ));
+                assert!(is_held_elsewhere(&folder.lock_file()));
                 Ok(())
             },
             || panic!("nothing failed"),
@@ -380,10 +400,7 @@ fn the_vault_lock_is_private_and_held_by_one_at_a_time() {
         let held = core.hold().unwrap();
         assert!(goat2_engine_api::private_fs::is_private_as_made(&path).unwrap());
         let other = std::fs::File::options().read(true).open(&path).unwrap();
-        assert!(matches!(
-            other.try_lock(),
-            Err(std::fs::TryLockError::WouldBlock)
-        ));
+        assert!(is_held_elsewhere(&other));
         drop(held);
         other.lock().unwrap();
     }
@@ -521,26 +538,36 @@ fn a_record_that_does_not_open_keeps_the_previous_key() {
     let good = std::fs::read_to_string(&index).unwrap();
     std::fs::write(&index, good.replacen("API.example.com", "evil.example", 1)).unwrap();
     vault.rotate_master_key().unwrap();
-    assert_eq!(folder.keyring.keys.lock().unwrap().len(), 2);
+    assert_eq!(folder.keys(), 2);
     assert_eq!(vault.rotate_master_key(), Err(VaultError::Storage));
     // With the metadata back, the value is still there and the rotation ends.
     std::fs::write(&index, good).unwrap();
     folder.has_every_value();
-    assert_eq!(folder.keyring.keys.lock().unwrap().len(), 1);
+    assert_eq!(folder.keys(), 1);
 }
 
 #[test]
-fn a_lost_index_never_costs_a_record_its_key() {
-    let folder = Folder::old();
-    let vault = folder.open().unwrap();
-    let good = std::fs::read(folder.index()).unwrap();
-    std::fs::remove_file(folder.index()).unwrap();
-    let before = folder.snapshot();
-    let rotated = vault.rotate_master_key();
-    assert!(folder.snapshot() == before, "a file or a key changed");
-    assert_eq!(rotated, Err(VaultError::UnlistedValues));
-    std::fs::write(folder.index(), good).unwrap();
-    folder.has_every_value();
+fn a_rotation_refuses_a_lost_index_before_it_finishes_an_earlier_one() {
+    for (case, cut_off, lost) in [
+        ("no index", false, None),
+        ("empty index", false, Some(EMPTY_INDEX)),
+        ("no index, cut off", true, None),
+        ("empty index, cut off", true, Some(EMPTY_INDEX)),
+    ] {
+        let folder = Folder::old();
+        let vault = folder.open().unwrap();
+        if cut_off {
+            folder.cut_off_rotation(&vault);
+        }
+        let good = std::fs::read(folder.index()).unwrap();
+        match lost {
+            Some(empty) => std::fs::write(folder.index(), empty).unwrap(),
+            None => std::fs::remove_file(folder.index()).unwrap(),
+        }
+        folder.refuses_to_rotate(&vault, case);
+        std::fs::write(folder.index(), good).unwrap();
+        folder.has_every_value();
+    }
 }
 
 #[test]
@@ -550,37 +577,9 @@ fn a_rotation_refuses_values_an_index_made_again_does_not_list() {
     let good = std::fs::read(folder.index()).unwrap();
     std::fs::remove_file(folder.index()).unwrap();
     // The next secret makes the index again, without the three older ones.
-    vault
-        .create(CreateManagedSecretInput {
-            name: "NEW".into(),
-            scope: SecretScope::Global,
-            domain: None,
-            description: None,
-            value: SecretPlaintext::new("CANARY-new"),
-        })
-        .unwrap();
-    let before = folder.snapshot();
-    let rotated = vault.rotate_master_key();
-    assert!(folder.snapshot() == before, "a file or a key changed");
-    assert_eq!(rotated, Err(VaultError::UnlistedValues));
-    let new = vault.read_secret_value_by_name("NEW").unwrap().unwrap();
-    assert_eq!(new.as_str(), "CANARY-new");
-    std::fs::write(folder.index(), good).unwrap();
-    folder.has_every_value();
-}
-
-#[test]
-fn a_rotation_refuses_unlisted_values_before_it_finishes_an_earlier_one() {
-    let folder = Folder::old();
-    let vault = folder.open().unwrap();
-    stop_at("next-key-active", 0);
-    assert!(vault.rotate_master_key().is_err() && stopped());
-    let good = std::fs::read(folder.index()).unwrap();
-    std::fs::write(folder.index(), r#"{"entries":[]}"#).unwrap();
-    let before = folder.snapshot();
-    let rotated = vault.rotate_master_key();
-    assert!(folder.snapshot() == before, "a file or a key changed");
-    assert_eq!(rotated, Err(VaultError::UnlistedValues));
+    vault.create(new_secret("NEW", "CANARY-new")).unwrap();
+    folder.refuses_to_rotate(&vault, "made again");
+    assert_eq!(read(&vault, "NEW"), Ok(Some("CANARY-new".into())));
     std::fs::write(folder.index(), good).unwrap();
     folder.has_every_value();
 }
@@ -589,21 +588,20 @@ fn a_rotation_refuses_unlisted_values_before_it_finishes_an_earlier_one() {
 fn finishing_an_interrupted_rotation_keeps_values_the_index_does_not_list() {
     let folder = Folder::old();
     let vault = folder.open().unwrap();
-    stop_at("next-key-active", 0);
-    assert!(vault.rotate_master_key().is_err() && stopped());
+    folder.cut_off_rotation(&vault);
     let good = std::fs::read(folder.index()).unwrap();
-    std::fs::write(folder.index(), r#"{"entries":[]}"#).unwrap();
+    std::fs::write(folder.index(), EMPTY_INDEX).unwrap();
     // Opening the vault finishes the rotation without a call to rotate.
     assert!(folder.open().unwrap().status().unwrap().rotating);
     for (id, _) in VALUES {
         let sealed = folder.dir.join(format!("{VALUE_KEY_PREFIX}{id}.vault"));
         assert!(sealed.exists(), "{id} was deleted");
     }
-    assert_eq!(folder.keyring.keys.lock().unwrap().len(), 2, "with its key");
+    assert_eq!(folder.keys(), 2, "with its key");
     // With the metadata back, the rotation ends.
     std::fs::write(folder.index(), good).unwrap();
     folder.has_every_value();
-    assert_eq!(folder.keyring.keys.lock().unwrap().len(), 1);
+    assert_eq!(folder.keys(), 1);
 }
 
 #[test]
@@ -612,15 +610,9 @@ fn a_missing_key_or_changed_state_is_unavailable_and_never_replaced() {
     folder.open().unwrap();
     let state = folder.dir.join("vault-state.json");
     let good = std::fs::read_to_string(&state).unwrap();
-    let input = || CreateManagedSecretInput {
-        name: "NEW".into(),
-        scope: SecretScope::Global,
-        domain: None,
-        description: None,
-        value: SecretPlaintext::new("CANARY-new"),
-    };
     let refused = |what: &str| {
-        let result = folder.open().and_then(|vault| vault.create(input()));
+        let vault = folder.open();
+        let result = vault.and_then(|vault| vault.create(new_secret("NEW", "CANARY-new")));
         assert_eq!(result.unwrap_err(), VaultError::Unavailable, "{what}");
         folder.has_no_plaintext();
     };
@@ -654,25 +646,17 @@ fn the_keychain_that_took_a_key_is_recorded_and_asked_again() {
     let folder = Folder::old();
     *folder.keyring.tier.lock().unwrap() = Some(KeychainTier::LoginKeychain);
     let vault = folder.open().unwrap();
-    assert_eq!(
-        vault.status().unwrap().keychain_tier,
-        Some(KeychainTier::LoginKeychain)
-    );
+    let tier = || vault.status().unwrap().keychain_tier;
+    let login = Some(KeychainTier::LoginKeychain);
+    assert_eq!(tier(), login);
     folder.keyring.asked_tiers.lock().unwrap().clear();
     folder.has_every_value();
     let asked = folder.keyring.asked_tiers.lock().unwrap().clone();
-    assert!(
-        asked
-            .iter()
-            .all(|t| *t == Some(KeychainTier::LoginKeychain))
-    );
+    assert!(!asked.is_empty() && asked.iter().all(|t| *t == login));
     // After the signing fix, a rotation moves the vault to the better keychain.
     *folder.keyring.tier.lock().unwrap() = Some(KeychainTier::DataProtection);
     vault.rotate_master_key().unwrap();
-    assert_eq!(
-        vault.status().unwrap().keychain_tier,
-        Some(KeychainTier::DataProtection)
-    );
+    assert_eq!(tier(), Some(KeychainTier::DataProtection));
 }
 
 #[test]
@@ -685,25 +669,16 @@ fn two_first_writers_share_one_vault() {
             scope.spawn(move || {
                 let vault = folder.open().unwrap();
                 start.wait();
-                vault
-                    .create(CreateManagedSecretInput {
-                        name: format!("KEY_{n}"),
-                        scope: SecretScope::Global,
-                        domain: None,
-                        description: None,
-                        value: SecretPlaintext::new(format!("value-{n}")),
-                    })
-                    .unwrap();
+                let new = new_secret(&format!("KEY_{n}"), &format!("value-{n}"));
+                vault.create(new).unwrap();
             });
         }
     });
-    assert_eq!(folder.keyring.keys.lock().unwrap().len(), 1);
+    assert_eq!(folder.keys(), 1);
     let vault = folder.open().unwrap();
     for n in 0..4 {
-        let value = vault
-            .read_secret_value_by_name(&format!("KEY_{n}"))
-            .unwrap();
-        assert_eq!(value.unwrap().as_str(), format!("value-{n}"));
+        let value = read(&vault, &format!("KEY_{n}"));
+        assert_eq!(value, Ok(Some(format!("value-{n}"))));
     }
 }
 
@@ -711,16 +686,9 @@ fn two_first_writers_share_one_vault() {
 fn another_process_holding_the_vault_is_waited_for_then_reported() {
     let folder = Folder::old();
     let vault = folder.open().unwrap();
-    let other = std::fs::File::options()
-        .read(true)
-        .append(true)
-        .open(folder.dir.join("vault.lock"))
-        .unwrap();
+    let other = folder.lock_file();
     other.lock().unwrap();
-    assert_eq!(
-        vault.read_secret_value_by_name("KEY_0"),
-        Err(VaultError::Unavailable)
-    );
+    assert_eq!(read(&vault, "KEY_0"), Err(VaultError::Unavailable));
     drop(other);
     assert!(vault.read_secret_value_by_name("KEY_0").unwrap().is_some());
 }

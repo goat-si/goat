@@ -214,8 +214,10 @@ pub async fn send_once(
     })?;
 
     let (item, site) = (order.item_id.clone(), order.canonical_origin.clone());
+    let thread = order.thread_id.clone();
     let value = tokio::task::spawn_blocking(move || {
-        ManagedSecretsVault::open(vault.secrets_dir, vault.clock)?.resolve_for_origin(&item, &site)
+        let vault = ManagedSecretsVault::open(vault.secrets_dir, vault.clock)?;
+        vault.resolve_for_origin(&item, &site, &thread)
     })
     .await
     .unwrap_or(Err(VaultError::Unavailable.into()))

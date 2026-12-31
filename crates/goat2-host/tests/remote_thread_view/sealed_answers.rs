@@ -587,6 +587,53 @@ async fn a_browser_that_the_host_cannot_place_cannot_pick_a_saved_item() {
     asked.mesh.close().await;
 }
 
+#[tokio::test]
+async fn only_a_person_uses_the_vault_commands() {
+    let asked = asked_for(Some("https://shop.example")).await;
+    let id = asked.save_item().await;
+    let ask = async |sender, kind: &str| {
+        let frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "id": id, "field": "value",
+            "threadId": asked.thread, "value": SECRET_CANARY, "patch": {"agentAccess": "auto_use"}});
+        let frame = serde_json::from_value::<ClientFrame>(frame).unwrap();
+        let host = &asked.mesh.b.host;
+        match frame.is_local_window_vault() {
+            true => host.sealed_secret_command(sender, frame).await,
+            false => host.vault_command(sender, frame).await,
+        }
+    };
+    let (window, own_phone) = (SealedSender::LocalWindow, phone(OWN_PHONE, 3));
+    for (sender, kind, reason) in [
+        (
+            SealedSender::WebSession,
+            "update_secret_metadata",
+            "not_allowed",
+        ),
+        (SealedSender::Browser, "list_vault_audit", "not_allowed"),
+        (own_phone.clone(), "reveal_secret_field", "not_allowed"),
+        (own_phone.clone(), "unlock_vault", "not_allowed"),
+        // This computer cannot ask the person to confirm yet.
+        (
+            window.clone(),
+            "reveal_secret_field",
+            "confirmation_required",
+        ),
+        (window.clone(), "unlock_vault", "confirmation_required"),
+        // Nothing could unlock a Vault without a passphrase again.
+        (window.clone(), "lock_vault", "not_available"),
+        (window, "hold_composer_secret", "not_available"),
+    ] {
+        let refused = ask(sender, kind).await.unwrap_err();
+        assert_eq!(refused.reason, reason, "{kind}");
+    }
+    let changed = ask(own_phone.clone(), "update_secret_metadata").await;
+    let changed = json!(changed.unwrap().secret.unwrap());
+    assert_eq!(changed["vault"]["agentAccess"], "auto_use");
+    let history = ask(own_phone, "list_vault_audit").await.unwrap();
+    let history = json!(history.vault.unwrap());
+    assert_eq!(history["entries"][0]["action"], "changed", "{history}");
+    asked.mesh.close().await;
+}
+
 /// Every frame about secrets, with the reason an agent run gets. A new frame fails here until it is added.
 const SECRET_FRAMES: [(&str, &str); 18] = [
     ("answer_secret_envelope", "not_available"),

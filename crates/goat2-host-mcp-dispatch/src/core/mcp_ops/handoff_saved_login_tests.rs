@@ -88,7 +88,7 @@ async fn handoff_create_blocks_raw_login_when_vault_matches_until_fill_login_or_
     let item = VaultItem {
         name: "acme_staging_login".to_owned(),
         domain: Some("acme-guard.example.com".to_owned()),
-        access: goat2_contracts::VaultAgentAccessPolicy::AskEveryTime,
+        access: Some(goat2_contracts::VaultAgentAccessPolicy::AskEveryTime),
         payload: VaultPayload::Login(login),
     };
     vault

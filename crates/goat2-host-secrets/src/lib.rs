@@ -68,6 +68,7 @@ pub mod state_seal;
 pub mod store;
 mod value_cache;
 pub mod vault;
+pub mod vault_commands;
 
 // Moved out of goat2-host (PART_HOT Wave 1a): the old in-crate paths `crate::secrets::...` and
 // `crate::test_self_exe` keep resolving in this crate's tests and in

@@ -805,6 +805,18 @@ pub async fn fence_and_authorize_write(
     path: &str,
     target: Option<&str>,
 ) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
+    let passed = fence_and_authorize(host, caller, path, target).await;
+    passed.map(|(fenced, _)| fenced)
+}
+
+/// [fence_and_authorize_write], and whether nobody was asked because the owner of the secret lets agents use it.
+#[allow(clippy::result_large_err)] // reason: the SurfaceResult goes back to the MCP caller unchanged
+pub async fn fence_and_authorize(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    target: Option<&str>,
+) -> Result<(OwnedMutexGuard<()>, bool), SurfaceResult> {
     // Capture task-local Code Mode call context BEFORE spawning blocking work so concurrent outer
     // calls on the same thread never inherit it, and scope approvals strictly to this single call
     // `(lineage_id, step_index, fingerprint)` with `allow_session = false` without mutating
@@ -824,7 +836,10 @@ pub async fn fence_and_authorize_write(
         && (!full_access::lifted_for_person(path, target)
             || crate::grants::full_access_person_run(host, caller).await)
     {
-        return full_access::shortcut(host, caller, path, &policy, fenced).await;
+        return Ok((
+            full_access::shortcut(host, caller, path, &policy, fenced).await?,
+            false,
+        ));
     }
 
     if path == "secret.fetch"
@@ -834,7 +849,7 @@ pub async fn fence_and_authorize_write(
         let passed = full_access::shortcut(host, caller, path, &policy, fenced).await?;
         // The owner can change the rule while the log was read.
         if may_use_secret_alone(host, caller, target).await {
-            return Ok(passed);
+            return Ok((passed, true));
         }
         return Err(crate::grants::mode_changed());
     }
@@ -859,7 +874,7 @@ pub async fn fence_and_authorize_write(
     let standing = standing.map_err(|_| unavailable())?;
 
     match standing {
-        Standing::Allowed => Ok(fenced),
+        Standing::Allowed => Ok((fenced, false)),
         Standing::Declined => Err(declined(&policy.scope)),
         Standing::Pending(id) | Standing::Ask(id) => {
             Err(needs_human(&id, path, &policy.handoff_title))
@@ -869,7 +884,7 @@ pub async fn fence_and_authorize_write(
 
 /// Whether this agent uses the secret of this request without a card: a person stands behind its full-access run, and the
 /// owner's rule for the secret allows it (owner 2026-12-31). The Vault fence is not needed.
-pub async fn may_use_secret_alone(host: &Host, caller: &Caller, target: Option<&str>) -> bool {
+async fn may_use_secret_alone(host: &Host, caller: &Caller, target: Option<&str>) -> bool {
     if !crate::grants::full_access_person_run(host, caller).await {
         return false;
     }

@@ -153,11 +153,11 @@ fn a_vault_describes_only_the_items_of_one_site_and_no_secret() {
         let item = VaultItem {
             name,
             domain,
-            access,
+            access: Some(access),
             payload,
         };
         let sent = vault.create_item(SecretScope::Global, None, item).unwrap();
-        let resolved = vault.resolve_for_origin(&sent.id, SITE);
+        let resolved = vault.resolve_for_origin(&sent.id, SITE, &"thr_1".into());
         assert_eq!(resolved.is_ok(), sent.name == "KEY", "{}", sent.name);
     }
     let found = describe(vault.items_for_origin(SITE).unwrap(), SITE, "node-a", "Mac");

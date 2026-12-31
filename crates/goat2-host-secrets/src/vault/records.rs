@@ -210,6 +210,8 @@ pub(crate) struct VaultCore {
     files: VaultFiles,
     keys: Arc<VaultKeys>,
     process_lock: Arc<Mutex<()>>,
+    /// A person can lock these records ([Self::set_locked]). Other records under the same key stay open.
+    person_locks: bool,
 }
 
 /// Both locks of a folder, held for one operation.
@@ -235,7 +237,36 @@ impl VaultCore {
             files,
             keys,
             process_lock,
+            person_locks: false,
         }
+    }
+
+    pub(crate) fn locked_by_a_person(self) -> Self {
+        Self {
+            person_locks: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn is_locked(&self) -> bool {
+        self.person_locks && self.keys.person_lock.is_locked()
+    }
+
+    /// Only a vault with a passphrase, because nothing could open another one again.
+    pub(crate) fn lock(&self) -> Result<(), VaultError> {
+        let _held = self.hold()?;
+        if self.kind() != VaultBackendKind::PassphraseKdf || self.read_state()?.is_none() {
+            return Err(VaultError::Unavailable);
+        }
+        self.keys.person_lock.lock();
+        Ok(())
+    }
+
+    pub(crate) fn open_lock(&self, passphrase: HostSecret<String>) -> Result<(), VaultError> {
+        let is_right = || self.verify_passphrase(passphrase);
+        self.keys
+            .person_lock
+            .open(std::time::Instant::now, is_right)
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -310,6 +341,9 @@ impl VaultCore {
     /// The vault's keys, with any migration or rotation finished. `None` when there is no vault
     /// yet and `create` is false. Call with the locks held.
     fn unlock(&self, create: bool) -> Result<Option<Unlocked<'_>>, VaultError> {
+        if self.is_locked() {
+            return Err(VaultError::Locked);
+        }
         let mut unlocked = match self.read_state()? {
             Some(state) => {
                 let unlocked = Unlocked::existing(self, state)?;
@@ -384,20 +418,32 @@ impl VaultCore {
         format: Format,
         record: &RecordRef,
     ) -> Result<Option<HostSecret<Vec<u8>>>, VaultError> {
-        blocking(|| {
-            let _held = self.hold()?;
-            let Some(unlocked) = self.unlock(false)? else {
-                return Ok(None);
-            };
-            self.refuse_plaintext_beside(record)?;
-            unlocked.open_sealed_record(format, record)
-        })
+        blocking(|| self.open_record_held(&self.hold()?, format, record))
+    }
+
+    /// [Self::open_record_as] for a caller that holds the Vault for more than this.
+    pub(crate) fn open_record_held(
+        &self,
+        _held: &Held<'_>,
+        format: Format,
+        record: &RecordRef,
+    ) -> Result<Option<HostSecret<Vec<u8>>>, VaultError> {
+        let Some(unlocked) = self.unlock(false)? else {
+            return Ok(None);
+        };
+        self.refuse_plaintext_beside(record)?;
+        unlocked.open_sealed_record(format, record)
     }
 
     /// Whether the record says it is a typed item. Needs no key.
     pub(crate) fn is_item(&self, record: &RecordRef) -> Result<bool, VaultError> {
+        Ok(self.format_of(record)? == Some(Format::Item))
+    }
+
+    /// What the record says it is. None when there is no record or it is damaged. Needs no key.
+    pub(crate) fn format_of(&self, record: &RecordRef) -> Result<Option<Format>, VaultError> {
         let sealed = self.files.read(&sealed_name(&record.name))?;
-        Ok(sealed.is_some_and(|sealed| Format::of(&sealed) == Ok(Format::Item)))
+        Ok(sealed.and_then(|sealed| Format::of(&sealed).ok()))
     }
 
     /// This record's 32 random bytes, made on first use. An older GOAT that ran here since the
@@ -440,7 +486,7 @@ impl VaultCore {
 
     /// After the migration, a plaintext file under a record's name was put there by something
     /// else (an older GOAT, or someone replacing the value). It is never read.
-    fn refuse_plaintext_beside(&self, record: &RecordRef) -> Result<(), VaultError> {
+    pub(crate) fn refuse_plaintext_beside(&self, record: &RecordRef) -> Result<(), VaultError> {
         if migration::plaintext_path(&self.dir, &record.name).exists() {
             tracing::warn!(
                 record = record.name,

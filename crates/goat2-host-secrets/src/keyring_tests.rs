@@ -206,22 +206,19 @@ fn a_backend_is_chosen_explicitly_or_from_a_system_keyring_and_never_guessed() {
     let phrase = "a long passphrase";
     assert_eq!(chosen(None, None, None, true), "Keyring");
     assert_eq!(chosen(Some("keyring"), None, None, false), "Keyring");
-    assert_eq!(
-        chosen(Some("external-provider-only"), None, None, true),
-        "ExternalProviderOnly"
-    );
-    assert_eq!(
-        chosen(Some("ephemeral-memory-only"), None, None, true),
-        "EphemeralMemory"
-    );
-    assert_eq!(
-        chosen(Some("env-key"), Some(&hex), None, true),
-        "EnvKey(<redacted>)"
-    );
-    assert_eq!(
-        chosen(Some("passphrase-kdf"), None, Some(phrase), true),
-        "PassphraseKdf(<redacted>)"
-    );
+    for (name, key, passphrase, backend) in [
+        ("external-provider-only", None, None, "ExternalProviderOnly"),
+        ("ephemeral-memory-only", None, None, "EphemeralMemory"),
+        ("env-key", Some(&*hex), None, "EnvKey(<redacted>)"),
+        (
+            "passphrase-kdf",
+            None,
+            Some(phrase),
+            "PassphraseKdf(<redacted>)",
+        ),
+    ] {
+        assert_eq!(chosen(Some(name), key, passphrase, true), backend);
+    }
     // Headless and unset, a name this build does not know, and missing or bad key material.
     for (name, key, passphrase, keyring) in [
         (None, None, None, false),
@@ -393,6 +390,33 @@ fn master_keys_are_random_and_redacted() {
     assert_eq!(format!("{one:?}"), "VaultMasterKey(<redacted>)");
 }
 
+type Probe = std::thread::JoinHandle<Result<(), KeychainProbeFailure>>;
+
+/// A lookup that has said it waits, and goes on waiting until the sender releases it.
+fn waiting_probe(operation: &'static str) -> (mpsc::Sender<()>, Probe) {
+    let (release, released) = mpsc::channel::<()>();
+    let (wait_tx, wait_rx) = mpsc::channel::<()>();
+    let probe = std::thread::spawn(move || {
+        run_with_keychain_wait_notice(
+            operation,
+            Duration::from_millis(10),
+            Duration::from_secs(5),
+            move |notice| {
+                if notice.phase == KeychainWaitPhase::Waiting {
+                    let _ = wait_tx.send(());
+                }
+            },
+            move || {
+                released.recv().unwrap();
+                Ok(())
+            },
+        )
+    });
+    let waits = wait_rx.recv_timeout(Duration::from_secs(3));
+    waits.expect(operation);
+    (release, probe)
+}
+
 #[test]
 fn real_vault_operations_surface_classified_keychain_failures_and_raii_wait_subscription() {
     let dir = tempfile::tempdir().unwrap();
@@ -405,39 +429,23 @@ fn real_vault_operations_surface_classified_keychain_failures_and_raii_wait_subs
     .expect("open vault");
     assert_eq!(vault.last_keychain_failure(), None);
 
-    // BiometricAuthRequired flows directly through real vault key creation/load.
-    *keyring.refuse_failure.lock().unwrap() = Some(KeychainProbeFailure::BiometricAuthRequired);
-    let err = vault
-        .create(crate::vault::CreateManagedSecretInput {
-            name: "api_key".into(),
+    // Each failure flows directly through real vault key creation/load, and stays distinct from the others.
+    for (name, failure) in [
+        ("api_key", KeychainProbeFailure::BiometricAuthRequired),
+        ("api_key_2", KeychainProbeFailure::KeychainLocked),
+    ] {
+        *keyring.refuse_failure.lock().unwrap() = Some(failure);
+        let refused = vault.create(crate::vault::CreateManagedSecretInput {
+            name: name.into(),
             scope: goat2_contracts::SecretScope::Global,
             domain: None,
             description: None,
-            value: goat2_contracts::SecretPlaintext::new("canary-bio-1"),
-        })
-        .unwrap_err();
-    assert_eq!(err, crate::vault::VaultError::Unavailable);
-    assert_eq!(
-        vault.last_keychain_failure(),
-        Some(KeychainProbeFailure::BiometricAuthRequired)
-    );
-
-    // KeychainLocked flows directly and is distinct from BiometricAuthRequired and CredentialMissing.
-    *keyring.refuse_failure.lock().unwrap() = Some(KeychainProbeFailure::KeychainLocked);
-    let err2 = vault
-        .create(crate::vault::CreateManagedSecretInput {
-            name: "api_key_2".into(),
-            scope: goat2_contracts::SecretScope::Global,
-            domain: None,
-            description: None,
-            value: goat2_contracts::SecretPlaintext::new("canary-lock-2"),
-        })
-        .unwrap_err();
-    assert_eq!(err2, crate::vault::VaultError::Unavailable);
-    assert_eq!(
-        vault.last_keychain_failure(),
-        Some(KeychainProbeFailure::KeychainLocked)
-    );
+            value: goat2_contracts::SecretPlaintext::new("canary"),
+        });
+        let unavailable = Err(crate::vault::VaultError::Unavailable);
+        assert_eq!(refused, unavailable, "{name}");
+        assert_eq!(vault.last_keychain_failure(), Some(failure));
+    }
 
     // Lifecycle-bound subscriber receives wait notices asynchronously via the bounded non-blocking
     // dispatcher while alive and unregisters on drop.
@@ -445,58 +453,22 @@ fn real_vault_operations_surface_classified_keychain_failures_and_raii_wait_subs
     let sub = subscribe_keychain_wait_notices(Arc::new(move |notice| {
         let _ = notice_tx.send(notice);
     }));
-    let (tx, rx) = mpsc::channel::<()>();
-    let (wait_tx, wait_rx) = mpsc::channel::<()>();
-    let join = std::thread::spawn(move || {
-        run_with_keychain_wait_notice(
-            "raii-sub-probe",
-            Duration::from_millis(10),
-            Duration::from_secs(5),
-            move |notice| {
-                if notice.phase == KeychainWaitPhase::Waiting {
-                    let _ = wait_tx.send(());
-                }
-            },
-            move || {
-                rx.recv().unwrap();
-                Ok::<_, KeychainProbeFailure>(())
-            },
-        )
-    });
-    wait_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (release, probe) = waiting_probe("raii-sub-probe");
     let first_notice = notice_rx
         .recv_timeout(Duration::from_secs(3))
         .expect("expected Waiting notice via non-blocking subscriber");
     assert_eq!(first_notice.phase, KeychainWaitPhase::Waiting);
-    tx.send(()).unwrap();
-    join.join().unwrap().unwrap();
+    release.send(()).unwrap();
+    probe.join().unwrap().unwrap();
     let second_notice = notice_rx
         .recv_timeout(Duration::from_secs(3))
         .expect("expected Cleared notice via non-blocking subscriber");
     assert_eq!(second_notice.phase, KeychainWaitPhase::Cleared);
 
     drop(sub);
-    let (tx2, rx2) = mpsc::channel::<()>();
-    let (wait_tx2, wait_rx2) = mpsc::channel::<()>();
-    let join2 = std::thread::spawn(move || {
-        run_with_keychain_wait_notice(
-            "raii-sub-dropped",
-            Duration::from_millis(10),
-            Duration::from_secs(5),
-            move |notice| {
-                if notice.phase == KeychainWaitPhase::Waiting {
-                    let _ = wait_tx2.send(());
-                }
-            },
-            move || {
-                rx2.recv().unwrap();
-                Ok::<_, KeychainProbeFailure>(())
-            },
-        )
-    });
-    wait_rx2.recv_timeout(Duration::from_secs(3)).unwrap();
-    tx2.send(()).unwrap();
-    join2.join().unwrap().unwrap();
+    let (release, probe) = waiting_probe("raii-sub-dropped");
+    release.send(()).unwrap();
+    probe.join().unwrap().unwrap();
     assert!(
         notice_rx.try_recv().is_err(),
         "dropped KeychainWaitSubscription must receive no further notices"

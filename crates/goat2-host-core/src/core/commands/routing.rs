@@ -27,32 +27,6 @@ pub(super) fn box_bot_channel_command<'a>(
     })
 }
 
-#[inline(never)]
-pub(super) fn box_managed_secret_command<'a>(
-    host: &'a Host,
-    frame: Command,
-    caller_run: Option<CallerRun>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
-    Box::pin(async move {
-        let person = secrets::NotFromRun::check(caller_run.as_ref())?;
-        if let Command::SecretProviders {
-            machine: None,
-            request,
-            ..
-        } = frame
-        {
-            let users = crate::projects::secret_providers::Users {
-                projects: host.inner.forge.projects().as_deref().ok(),
-                settings: &host.settings_store().get(),
-                reader: &**host.secret_reader(),
-            };
-            let accounts = host.inner.secrets.provider_accounts();
-            return crate::projects::secret_providers::answer(accounts, users, request).await;
-        }
-        handle_managed_secret_command(host, person, frame).await
-    })
-}
-
 /// Defense in depth: a settings/provider command targeting another machine must be routed via
 /// `remote_settings_rpc` (never silently applied to the local host). Kept out of
 /// [handle_merge_back_inner] so it does not add a `CommandReply` slot to its debug stack frame.
@@ -327,28 +301,6 @@ pub(super) fn box_remote_side_chat_fork<'a>(
 }
 
 #[inline(never)]
-pub(super) fn box_remote_secret_answer<'a>(
-    host: &'a Host,
-    frame: Command,
-    from_run: bool,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
-    Box::pin(remote_secret_answer(host, frame, from_run))
-}
-
-#[inline(never)]
-pub(super) fn box_answer_secret_request<'a>(
-    host: &'a Host,
-    person: secrets::NotFromRun,
-    thread_id: ThreadId,
-    request_id: goat2_contracts::RequestId,
-    answer: goat2_contracts::SecretRequestAnswer,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
-    Box::pin(answer_secret_request(
-        host, person, thread_id, request_id, answer,
-    ))
-}
-
-#[inline(never)]
 pub(super) fn box_forge_execute_read<'a>(
     host: &'a Host,
     request: crate::forge::ws::ForgeReadRequest,
@@ -467,17 +419,6 @@ pub(super) fn spawn_change_or_send_task(
         let reply = remember(&owned_host, task_key.clone(), args, executed, false, false);
         finish.answer(reply);
     })
-}
-
-pub(super) fn is_managed_secret_command(frame: &Command) -> bool {
-    matches!(
-        frame,
-        Command::ListSecrets { .. }
-            | Command::CreateSecret { .. }
-            | Command::RotateSecret { .. }
-            | Command::RevokeSecret { .. }
-            | Command::SecretProviders { .. }
-    )
 }
 
 pub(super) fn is_reserved_read_command(frame: &Command) -> bool {
@@ -874,33 +815,6 @@ pub(super) async fn remote_side_chat_fork(
     Ok(Box::pin(remote_control_command(host, frame, false))
         .await
         .map_err(|refused| refused.error))
-}
-
-/// A person's answer to a secret request of a thread on another machine: it goes to that machine
-/// only, over the direct peer link (`ui_thread_control.secret_answers/1`), and like a local answer
-/// never into this host's dedupe cache, in-flight table, command lock or log (docs/structure/71
-/// I-3). The owner runs it through its own secret path. A run never answers for another machine.
-#[inline(never)]
-pub(super) async fn remote_secret_answer(
-    host: &Host,
-    frame: Command,
-    from_run: bool,
-) -> CommandReply {
-    if from_run {
-        return Err(command_error(
-            Reason::NotAllowed,
-            "a run cannot answer a secret request of another machine",
-        ));
-    }
-    if frame.client_request_id().is_none_or(str::is_empty) {
-        return Err(command_error(
-            Reason::InvalidRequest,
-            "clientRequestId is empty",
-        ));
-    }
-    Box::pin(remote_control_command(host, frame, false))
-        .await
-        .map_err(|refused| refused.error)
 }
 
 /// A person's MCP app request for a thread on another machine (`ui_thread_control.mcp_apps/1`): it goes to that

@@ -40,7 +40,7 @@ fn save_key(host: &Host, name: &str, access: VaultAgentAccessPolicy) {
     let item = VaultItem {
         name: name.into(),
         domain: None,
-        access,
+        access: Some(access),
         payload: VaultPayload::ApiKey(key),
     };
     let scope = goat2_contracts::SecretScope::Global;

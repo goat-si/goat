@@ -18,6 +18,16 @@ use goat2_host_secrets::state_seal::{
 };
 use goat2_host_secrets::{LoginDelivery, SecretValue};
 
+fn pin(snapshot_id: &str, origin: &str) -> OtpSnapshotPin {
+    OtpSnapshotPin {
+        snapshot_id: snapshot_id.into(),
+        origin: origin.into(),
+        tab_id: "tab-1".into(),
+        frame_id: None,
+        surface_generation: Some(7),
+    }
+}
+
 #[test]
 fn otp_handle_requires_snapshot_pinned_approval_and_blocks_cross_site_reuse_without_leaking_code() {
     let store = OtpHandleStore::new();
@@ -40,28 +50,27 @@ fn otp_handle_requires_snapshot_pinned_approval_and_blocks_cross_site_reuse_with
     assert!(!format!("{handle:?}").contains(canary_code));
     assert!(OtpHandle::parse(token).is_some());
 
-    let pin = OtpSnapshotPin {
-        snapshot_id: "snap-42".into(),
-        origin: origin.into(),
-        tab_id: "tab-1".into(),
-        frame_id: None,
-        surface_generation: Some(7),
+    let approved = pin("snap-42", origin);
+    // Why a fill is refused. A refused fill MUST never release OTP bytes.
+    let refusal = |live_origin: &str, live_pin: &OtpSnapshotPin| {
+        let mut released = false;
+        let fill = store.consume_for_fill(&handle, &thread, live_origin, live_pin, |_code| {
+            released = true;
+            Ok::<_, ()>(LoginDelivery::Complete)
+        });
+        assert!(!released, "{live_origin} {live_pin:?}");
+        match fill {
+            Err(OtpUseError::Handle(error)) => error,
+            other => panic!("not refused: {other:?}"),
+        }
     };
 
     // Unapproved fill MUST fail closed.
-    let unapproved = store.consume_for_fill(&handle, &thread, origin, &pin, |_code| {
-        Ok::<_, ()>(LoginDelivery::Complete)
-    });
-    assert!(matches!(
-        unapproved,
-        Err(OtpUseError::Handle(OtpHandleError::ApprovalRequired))
-    ));
+    let unapproved = refusal(origin, &approved);
+    assert_eq!(unapproved, OtpHandleError::ApprovalRequired);
 
     // Cross-site approval MUST fail closed.
-    let evil_pin = OtpSnapshotPin {
-        origin: "https://evil.example.test".into(),
-        ..pin.clone()
-    };
+    let evil_pin = pin("snap-42", "https://evil.example.test");
     assert_eq!(
         store.approve(&handle, &thread, &evil_pin).unwrap_err(),
         OtpHandleError::CrossSiteOriginMismatch
@@ -69,46 +78,23 @@ fn otp_handle_requires_snapshot_pinned_approval_and_blocks_cross_site_reuse_with
 
     // Valid snapshot-pinned approval succeeds without echoing plaintext OTP.
     let receipt = store
-        .approve(&handle, &thread, &pin)
+        .approve(&handle, &thread, &approved)
         .expect("approve matching snapshot");
     assert!(receipt.approved);
     assert_eq!(receipt.handle, handle);
     assert_eq!(receipt.snapshot_id, "snap-42");
     assert!(!format!("{receipt:?}").contains(canary_code));
 
-    // Cross-site fill attempt after approval MUST fail closed and never release OTP bytes.
-    let mut released_cross_site = false;
-    let cross_site = store.consume_for_fill(
-        &handle,
-        &thread,
-        "https://attacker.example.test",
-        &pin,
-        |_code| {
-            released_cross_site = true;
-            Ok::<_, ()>(LoginDelivery::Complete)
-        },
-    );
-    assert!(!released_cross_site);
-    assert!(matches!(
-        cross_site,
-        Err(OtpUseError::Handle(OtpHandleError::CrossSiteOriginMismatch))
-    ));
+    // Cross-site fill attempt after approval MUST fail closed.
+    let cross_site = refusal("https://attacker.example.test", &approved);
+    assert_eq!(cross_site, OtpHandleError::CrossSiteOriginMismatch);
 
     // Wrong snapshot pin MUST fail closed.
-    let stale_pin = OtpSnapshotPin {
-        snapshot_id: "snap-999".into(),
-        ..pin.clone()
-    };
-    let stale = store.consume_for_fill(&handle, &thread, origin, &stale_pin, |_code| {
-        Ok::<_, ()>(LoginDelivery::Complete)
-    });
-    assert!(matches!(
-        stale,
-        Err(OtpUseError::Handle(OtpHandleError::SnapshotMismatch))
-    ));
+    let stale = refusal(origin, &pin("snap-999", origin));
+    assert_eq!(stale, OtpHandleError::SnapshotMismatch);
 
     // Pre-typing refusal refunds handle so legitimate fill still works once.
-    let pre_refused = store.consume_for_fill(&handle, &thread, origin, &pin, |_code| {
+    let pre_refused = store.consume_for_fill(&handle, &thread, origin, &approved, |_code| {
         Ok::<_, ()>(LoginDelivery::None)
     });
     assert_eq!(pre_refused.unwrap(), LoginDelivery::None);
@@ -116,7 +102,7 @@ fn otp_handle_requires_snapshot_pinned_approval_and_blocks_cross_site_reuse_with
     // Legitimate fill on matching originating origin + snapshot pin delivers code and spends handle.
     let mut delivered = String::new();
     let filled = store
-        .consume_for_fill(&handle, &thread, origin, &pin, |code| {
+        .consume_for_fill(&handle, &thread, origin, &approved, |code| {
             delivered = code.expose().to_owned();
             Ok::<_, ()>(LoginDelivery::Complete)
         })
@@ -125,64 +111,37 @@ fn otp_handle_requires_snapshot_pinned_approval_and_blocks_cross_site_reuse_with
     assert_eq!(delivered, canary_code);
 
     // Reuse after spend MUST fail closed.
-    let reuse = store.consume_for_fill(&handle, &thread, origin, &pin, |_code| {
-        Ok::<_, ()>(LoginDelivery::Complete)
-    });
-    assert!(matches!(
-        reuse,
-        Err(OtpUseError::Handle(OtpHandleError::HandleUnavailable))
-    ));
+    let reuse = refusal(origin, &approved);
+    assert_eq!(reuse, OtpHandleError::HandleUnavailable);
 }
 
 #[test]
 fn keychain_probe_classifies_biometric_and_locked_distinct_from_missing() {
+    use KeychainProbeFailure::{BiometricAuthRequired, CredentialMissing, KeychainLocked};
     // macOS Security.framework OSStatus codes
-    assert_eq!(
-        classify_macos_status(-25300),
-        KeychainProbeFailure::CredentialMissing
-    );
-    assert_eq!(
-        classify_macos_status(-25308),
-        KeychainProbeFailure::KeychainLocked
-    );
-    assert_eq!(
-        classify_macos_status(-25291),
-        KeychainProbeFailure::KeychainLocked
-    );
-    assert_eq!(
-        classify_macos_status(-25293),
-        KeychainProbeFailure::BiometricAuthRequired
-    );
-    assert_eq!(
-        classify_macos_status(-128),
-        KeychainProbeFailure::BiometricAuthRequired
-    );
-    assert_eq!(
-        classify_macos_status(-25260),
-        KeychainProbeFailure::BiometricAuthRequired
-    );
+    for (code, expected) in [
+        (-25300, CredentialMissing),
+        (-25308, KeychainLocked),
+        (-25291, KeychainLocked),
+        (-25293, BiometricAuthRequired),
+        (-128, BiometricAuthRequired),
+        (-25260, BiometricAuthRequired),
+    ] {
+        assert_eq!(classify_macos_status(code), expected, "macOS {code}");
+    }
 
     // Linux Secret Service & Windows Credential Manager classification
-    assert_eq!(
-        classify_linux_secret_service_error(true, false),
-        KeychainProbeFailure::KeychainLocked
-    );
-    assert_eq!(
-        classify_linux_secret_service_error(false, true),
-        KeychainProbeFailure::BiometricAuthRequired
-    );
-    assert_eq!(
-        classify_windows_cred_error(1168),
-        KeychainProbeFailure::CredentialMissing
-    );
-    assert_eq!(
-        classify_windows_cred_error(1223),
-        KeychainProbeFailure::BiometricAuthRequired
-    );
-    assert_eq!(
-        classify_windows_cred_error(5),
-        KeychainProbeFailure::KeychainLocked
-    );
+    let linux = classify_linux_secret_service_error;
+    assert_eq!(linux(true, false), KeychainLocked);
+    assert_eq!(linux(false, true), BiometricAuthRequired);
+    for (code, expected) in [
+        (1168, CredentialMissing),
+        (1223, BiometricAuthRequired),
+        (5, KeychainLocked),
+    ] {
+        let found = classify_windows_cred_error(code);
+        assert_eq!(found, expected, "Windows {code}");
+    }
 }
 
 #[test]
@@ -284,29 +243,17 @@ fn aead_browser_state_seal_hides_plaintext_and_rejects_tamper_or_scope_change() 
     assert_eq!(opened.cookies[0].value, cookie_canary);
     assert_eq!(opened.storage[0].local_storage[0].1, storage_canary);
 
-    // Wrong session binding fails closed.
-    assert_eq!(
-        open_browser_state(&key, "sess-other", &origins, &envelope).unwrap_err(),
-        StateSealError::DecryptionFailed
-    );
-    // Wrong origin scope binding fails closed.
-    assert_eq!(
-        open_browser_state(
-            &key,
-            "sess-1",
-            &["https://evil.example.test".to_owned()],
-            &envelope
-        )
-        .unwrap_err(),
-        StateSealError::DecryptionFailed
-    );
-    // Tampered ciphertext fails closed.
+    let other_origins = ["https://evil.example.test".to_owned()];
     let mut tampered = envelope.clone();
     tampered.ciphertext_b64.push('A');
-    assert_eq!(
-        open_browser_state(&key, "sess-1", &origins, &tampered).unwrap_err(),
-        StateSealError::DecryptionFailed
-    );
+    for (what, session, origins, envelope) in [
+        ("wrong session", "sess-other", &origins[..], &envelope),
+        ("wrong origin scope", "sess-1", &other_origins, &envelope),
+        ("tampered ciphertext", "sess-1", &origins, &tampered),
+    ] {
+        let opened = open_browser_state(&key, session, origins, envelope);
+        assert_eq!(opened, Err(StateSealError::DecryptionFailed), "{what}");
+    }
 }
 
 #[tokio::test]
@@ -382,13 +329,7 @@ async fn secret_requests_code_answer_mints_opaque_otp_handle_without_exposing_pl
     assert!(handle.as_str().starts_with("[otp-handle:"));
     assert!(!handle.as_str().contains(otp_canary));
 
-    let pin = OtpSnapshotPin {
-        snapshot_id: "snap-code-1".into(),
-        origin: origin.into(),
-        tab_id: "tab-1".into(),
-        frame_id: None,
-        surface_generation: Some(1),
-    };
+    let pin = pin("snap-code-1", origin);
     let receipt = service
         .approve_otp_handle(&handle, &thread, &pin)
         .expect("approve minted handle");

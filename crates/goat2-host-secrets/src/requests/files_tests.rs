@@ -1,5 +1,6 @@
 use super::files::TurnFiles;
 use super::*;
+use std::time::Duration;
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -24,8 +25,21 @@ impl SecretRequestLedger for NoRequests {
 }
 
 fn service(store_dir: &Path) -> SecretRequests {
+    service_at(store_dir, system_clock())
+}
+
+fn service_at(store_dir: &Path, clock: Clock) -> SecretRequests {
     let store = Arc::new(HeldStore::open(store_dir).unwrap());
-    SecretRequests::new(store, Arc::new(NoRequests), None, system_clock()).unwrap()
+    SecretRequests::new(store, Arc::new(NoRequests), None, clock).unwrap()
+}
+
+/// A file in the folder of thr_a with a timer, which runs from the next [settle].
+fn delivered(service: &SecretRequests) -> PathBuf {
+    let dir = service.ensure_turn_files_dir(&"thr_a".into()).unwrap();
+    let file = dir.join(A);
+    std::fs::write(&file, b"v").unwrap();
+    service.schedule_removal(file.clone());
+    file
 }
 
 async fn settle() {
@@ -34,48 +48,38 @@ async fn settle() {
     }
 }
 
+async fn pass(seconds: u64) {
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    settle().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_delivered_file_goes_after_its_hour_without_a_sweep() {
     let data = tempfile::tempdir().unwrap();
     let service = service(&data.path().join("secrets"));
-    let dir = service.ensure_turn_files_dir(&"thr_a".into()).unwrap();
-    assert_eq!(dir, data.path().join("secret-files/thr_a"));
-    let file = dir.join(A);
-    std::fs::write(&file, b"v").unwrap();
-    service.schedule_removal(file.clone());
+    let file = delivered(&service);
+    assert_eq!(file, data.path().join("secret-files/thr_a").join(A));
     // The timer does not keep the service alive, and works after it is gone.
     drop(service);
     settle().await;
-    tokio::time::advance(std::time::Duration::from_secs(3500)).await;
-    settle().await;
+    pass(3500).await;
     assert!(file.exists());
-    tokio::time::advance(std::time::Duration::from_secs(101)).await;
-    settle().await;
+    pass(101).await;
     assert!(!file.exists());
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_file_goes_soon_after_the_computer_wakes_up() {
     let data = tempfile::tempdir().unwrap();
-    let secrets = data.path().join("secrets");
     let slept = Arc::new(std::sync::atomic::AtomicI64::new(0));
     let (clock, system) = (slept.clone(), system_clock());
-    let service = SecretRequests::new(
-        Arc::new(HeldStore::open(&secrets).unwrap()),
-        Arc::new(NoRequests),
-        None,
-        Arc::new(move || system() + clock.load(std::sync::atomic::Ordering::SeqCst)),
-    )
-    .unwrap();
-    let dir = service.ensure_turn_files_dir(&"thr_a".into()).unwrap();
-    let file = dir.join(A);
-    std::fs::write(&file, b"v").unwrap();
-    service.schedule_removal(file.clone());
+    let clock: Clock = Arc::new(move || system() + clock.load(Ordering::SeqCst));
+    let service = service_at(&data.path().join("secrets"), clock);
+    let file = delivered(&service);
     settle().await;
     // Asleep for eight hours: only the wall clock moved.
-    slept.store(8 * SECRET_FILE_TTL_MS, std::sync::atomic::Ordering::SeqCst);
-    tokio::time::advance(std::time::Duration::from_secs(61)).await;
-    settle().await;
+    slept.store(8 * SECRET_FILE_TTL_MS, Ordering::SeqCst);
+    pass(61).await;
     assert!(!file.exists());
 }
 
@@ -83,22 +87,12 @@ async fn a_file_goes_soon_after_the_computer_wakes_up() {
 async fn a_timer_leaves_a_newer_file_at_the_same_path() {
     let data = tempfile::tempdir().unwrap();
     let service = service(&data.path().join("secrets"));
-    let file = service
-        .ensure_turn_files_dir(&"thr_a".into())
-        .unwrap()
-        .join(A);
-    std::fs::write(&file, b"old").unwrap();
-    service.schedule_removal(file.clone());
+    let file = delivered(&service);
     settle().await;
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-    std::fs::File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_modified(later)
-        .unwrap();
-    tokio::time::advance(std::time::Duration::from_secs(3601)).await;
-    settle().await;
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    let newer = std::fs::File::options().write(true).open(&file).unwrap();
+    newer.set_modified(later).unwrap();
+    pass(3601).await;
     assert!(file.exists());
 }
 
@@ -115,8 +109,7 @@ async fn files_an_earlier_process_left_get_timers_in_both_layouts() {
     let _service = service(&secrets);
     settle().await;
     assert!(new.join(A).exists() && earlier.join(A).exists());
-    tokio::time::advance(std::time::Duration::from_secs(3601)).await;
-    settle().await;
+    pass(3601).await;
     assert!(!new.join(A).exists() && !earlier.join(A).exists());
 }
 

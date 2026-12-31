@@ -2,6 +2,7 @@
 
 use goat2_host_mesh::secret_intake::command::{secret_request_command_error, unavailable};
 use goat2_host_mesh::secret_intake::plain::{PlainAnswer, store_on_record};
+use goat2_host_secrets::vault_commands::VaultPlace;
 
 use super::*;
 
@@ -102,171 +103,14 @@ pub(super) fn ready_for_answer(
     })
 }
 
-pub(super) fn vault_command_error(err: crate::secrets::VaultError) -> CommandError {
-    use crate::secrets::VaultError;
-    use goat2_contracts::AgentSurfaceErrorCode;
-    let (code, reason) = match err {
-        VaultError::InvalidName => (AgentSurfaceErrorCode::InvalidRequest, "invalid_name"),
-        VaultError::InvalidDomain
-        | VaultError::InvalidDescription
-        | VaultError::EmptyValue
-        | VaultError::ValueTooLarge
-        | VaultError::Refused
-        | VaultError::InvalidId => (AgentSurfaceErrorCode::InvalidRequest, "invalid_request"),
-        VaultError::AlreadyExists => (AgentSurfaceErrorCode::Conflict, "already_exists"),
-        VaultError::NotFound => (AgentSurfaceErrorCode::NotFound, "secret_not_found"),
-        VaultError::CapacityReached => (
-            AgentSurfaceErrorCode::ResourceExhausted,
-            "resource_exhausted",
-        ),
-        VaultError::Unavailable => (AgentSurfaceErrorCode::Unavailable, "not_available"),
-        VaultError::Storage | VaultError::UnlistedValues => {
-            (AgentSurfaceErrorCode::Internal, "internal")
-        }
-    };
-    CommandError {
-        code,
-        reason: reason.to_owned(),
-        message: err.to_string(),
-        retryable: false,
-        details: None,
-    }
-}
-
-pub(super) async fn run_vault_op<T, F>(host: &Host, op: F) -> Result<T, CommandError>
-where
-    T: Send + 'static,
-    F: FnOnce(crate::secrets::ManagedSecretsVault) -> Result<T, crate::secrets::VaultError>
-        + Send
-        + 'static,
-{
+/// Where this host's Vault is, while the host still answers commands.
+#[allow(clippy::result_large_err)] // reason: CommandError is the command router's wire error type
+pub(super) fn vault_place(host: &Host) -> Result<VaultPlace, CommandError> {
     if host.is_shutting_down() {
         return Err(command_error(Reason::NotAvailable, "host is shutting down"));
     }
-    let dir = host.options().data_dir.join("secrets");
-    let clock = host.inner.secrets.secret_clock().clone();
-    tokio::task::spawn_blocking(move || {
-        let vault = crate::secrets::ManagedSecretsVault::open(dir, clock)?;
-        op(vault)
-    })
-    .await
-    .map_err(|_| command_error(Reason::Internal, "secrets vault task failed"))?
-    .map_err(vault_command_error)
-}
-
-pub(super) async fn handle_managed_secret_command(
-    host: &Host,
-    _: NotFromRun,
-    frame: Command,
-) -> CommandReply {
-    match frame {
-        Command::ListSecrets {
-            client_request_id, ..
-        } => {
-            if client_request_id.is_empty() {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "clientRequestId is empty",
-                ));
-            }
-            list_managed_secrets(host).await
-        }
-        Command::CreateSecret {
-            client_request_id,
-            name,
-            scope,
-            domain,
-            description,
-            value,
-            ..
-        } => {
-            if client_request_id.is_empty() {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "clientRequestId is empty",
-                ));
-            }
-            create_managed_secret(
-                host,
-                crate::secrets::CreateManagedSecretInput {
-                    name,
-                    scope,
-                    domain,
-                    description,
-                    value,
-                },
-            )
-            .await
-        }
-        Command::RotateSecret {
-            client_request_id,
-            id,
-            value,
-            ..
-        } => {
-            if client_request_id.is_empty() {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "clientRequestId is empty",
-                ));
-            }
-            rotate_managed_secret(host, id, value).await
-        }
-        Command::RevokeSecret {
-            client_request_id,
-            id,
-            ..
-        } => {
-            if client_request_id.is_empty() {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "clientRequestId is empty",
-                ));
-            }
-            revoke_managed_secret(host, id).await
-        }
-        _ => Err(command_error(
-            Reason::InvalidRequest,
-            "not a secret command",
-        )),
-    }
-}
-
-pub(super) async fn list_managed_secrets(host: &Host) -> CommandReply {
-    let secrets = run_vault_op(host, |vault| vault.list()).await?;
-    Ok(CommandValue {
-        secrets: Some(Box::new(secrets)),
-        ..CommandValue::default()
-    })
-}
-
-pub(super) async fn create_managed_secret(
-    host: &Host,
-    input: crate::secrets::CreateManagedSecretInput,
-) -> CommandReply {
-    let entry = run_vault_op(host, move |vault| vault.create(input)).await?;
-    Ok(CommandValue {
-        secret: Some(Box::new(entry)),
-        ..CommandValue::default()
-    })
-}
-
-pub(super) async fn rotate_managed_secret(
-    host: &Host,
-    id: String,
-    value: goat2_contracts::SecretPlaintext,
-) -> CommandReply {
-    let entry = run_vault_op(host, move |vault| vault.rotate(&id, value)).await?;
-    Ok(CommandValue {
-        secret: Some(Box::new(entry)),
-        ..CommandValue::default()
-    })
-}
-
-pub(super) async fn revoke_managed_secret(host: &Host, id: String) -> CommandReply {
-    let revoked = run_vault_op(host, move |vault| vault.revoke(&id)).await?;
-    Ok(CommandValue {
-        revoked_secret_id: Some(Box::new(revoked)),
-        ..CommandValue::default()
+    Ok(VaultPlace {
+        secrets_dir: host.options().data_dir.join("secrets"),
+        clock: host.inner.secrets.secret_clock().clone(),
     })
 }

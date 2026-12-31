@@ -43,7 +43,7 @@ impl Vault {
         let item = VaultItem {
             name,
             domain,
-            access,
+            access: Some(access),
             payload,
         };
         let vault = (self.opener())().unwrap();

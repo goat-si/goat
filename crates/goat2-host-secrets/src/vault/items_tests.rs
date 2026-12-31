@@ -11,7 +11,7 @@ fn item(name: &str, domain: Option<&str>, payload: VaultPayload) -> VaultItem {
     VaultItem {
         name: name.into(),
         domain: domain.map(Into::into),
-        access: VaultAgentAccessPolicy::AskEveryTime,
+        access: Some(VaultAgentAccessPolicy::AskEveryTime),
         payload,
     }
 }
@@ -125,9 +125,10 @@ fn items_are_sealed_whole_and_each_kind_gives_only_its_own_value() {
     // Another machine gets neither.
     let refused = ResolveSecretError::Vault(VaultError::Refused);
     for entry in [&signed_in, &paid] {
-        let sent = place
-            .vault
-            .resolve_for_origin(&entry.id, "https://shop.example");
+        let sent =
+            place
+                .vault
+                .resolve_for_origin(&entry.id, "https://shop.example", &"thr_1".into());
         assert_eq!(sent.unwrap_err(), refused);
     }
     // The password alone, without the user name beside it.
@@ -158,7 +159,7 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     };
     let place = Place::new();
     let mut never = api_key("NEVER", "api.example");
-    never.access = VaultAgentAccessPolicy::NeverShare;
+    never.access = Some(VaultAgentAccessPolicy::NeverShare);
     let never = place.save(never).unwrap();
     let asked = place.save(api_key("ASKED", "api.example")).unwrap();
     let shop = place
@@ -196,7 +197,12 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     assert_eq!(read("ASKED").unwrap().as_deref(), Some("api.example"));
     assert_eq!((read("NEVER"), read("SHOP")), (Ok(None), Ok(None)));
     assert_eq!(read("RAW"), Err(SecretFetchError::VaultUnavailable));
-    let resolve = |id: &str, site: &str| place.vault.resolve_for_origin(id, site).unwrap_err();
+    let resolve = |id: &str, site: &str| {
+        place
+            .vault
+            .resolve_for_origin(id, site, &"thr_1".into())
+            .unwrap_err()
+    };
     let refused = ResolveSecretError::Vault(VaultError::Refused);
     assert_eq!(resolve(&never.id, "https://api.example"), refused);
     for id in [&asked.id, &shop.id] {
@@ -232,7 +238,7 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     let access = |name: &str| place.vault.agent_access(name).unwrap().unwrap();
     use VaultAgentAccessPolicy::{AskEveryTime, AutoUse};
     let mut auto = api_key("AUTO", "api.example");
-    auto.access = AutoUse;
+    auto.access = Some(AutoUse);
     place.save(auto).unwrap();
     for (name, rule) in [
         ("AUTO", AutoUse),
@@ -294,7 +300,7 @@ fn an_item_is_checked_before_it_is_saved() {
         item
     };
     let mut unknown = api_key("API", "api.example");
-    unknown.access = VaultAgentAccessPolicy::Unknown("later".into());
+    unknown.access = Some(VaultAgentAccessPolicy::Unknown("later".into()));
     for (item, error) in [
         (api_key(" ", "api.example"), VaultError::InvalidName),
         (
@@ -544,7 +550,9 @@ fn an_allowed_host_is_one_exact_name() {
         ("https://files.example:8443", false),
         ("http://files.example", false),
     ] {
-        let resolved = place.vault.resolve_for_origin(&key.id, origin);
+        let resolved = place
+            .vault
+            .resolve_for_origin(&key.id, origin, &"thr_1".into());
         assert_eq!(resolved.is_ok(), allowed, "{origin}");
     }
     let thread = goat2_contracts::ThreadId::new("thr_1");
@@ -564,7 +572,7 @@ fn an_allowed_host_is_one_exact_name() {
     });
     let refused = place
         .vault
-        .resolve_for_origin(&key.id, "https://evil.example");
+        .resolve_for_origin(&key.id, "https://evil.example", &"thr_1".into());
     assert_eq!(refused.unwrap_err(), ResolveSecretError::OriginMismatch);
     assert_eq!(
         place
@@ -629,13 +637,19 @@ fn no_value_leaves_before_its_use_is_written_down() {
     let url = url::Url::parse("https://api.example/private?q=1").unwrap();
 
     // A refused use is not one.
-    place.vault.resolve_for_origin(&shop.id, SITE).unwrap_err();
     place
         .vault
-        .resolve_for_origin(&key.id, "https://other.example")
+        .resolve_for_origin(&shop.id, SITE, &"thr_1".into())
+        .unwrap_err();
+    place
+        .vault
+        .resolve_for_origin(&key.id, "https://other.example", &"thr_1".into())
         .unwrap_err();
     assert_eq!(history().len(), 3, "only the three that were created");
-    place.vault.resolve_for_origin(&raw.id, SITE).unwrap();
+    place
+        .vault
+        .resolve_for_origin(&raw.id, SITE, &"thr_1".into())
+        .unwrap();
     let (api, _) = adapter.read_secret_value("API").unwrap().unwrap();
     adapter.record_use(&api, &url).unwrap();
     let (plain, _) = alone.read_secret_value("RAW").unwrap().unwrap();
@@ -654,14 +668,14 @@ fn no_value_leaves_before_its_use_is_written_down() {
             ]
         })
         .collect();
-    // The site alone, without the address. Only an agent's own request names its thread.
+    // The site alone, without the address. A use names the thread it was for.
     let line = |action: &str, id: &str, thread: &str, site: &str| {
         [action, id, thread, site].map(String::from)
     };
     assert_eq!(
         lines,
         [
-            line("filled", &raw.id, "", SITE),
+            line("filled", &raw.id, "thr_1", SITE),
             line("filled", &key.id, "thr_1", SITE),
             line("filled", &raw.id, "thr_1", SITE),
             line("changed", &raw.id, "", ""),
@@ -693,7 +707,7 @@ fn no_value_leaves_before_its_use_is_written_down() {
     let (read, _) = adapter.read_secret_value("GONE").unwrap().unwrap();
     place.vault.revoke(&gone.id).unwrap();
     let mut never = api_key("NEVER", "api.example");
-    never.access = VaultAgentAccessPolicy::NeverShare;
+    never.access = Some(VaultAgentAccessPolicy::NeverShare);
     let never = place.save(never).unwrap();
     let before = history().len();
     let refused = place.vault.record_use(&never.id, None, SITE, false);
@@ -716,7 +730,221 @@ fn no_value_leaves_before_its_use_is_written_down() {
 
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    let refused = place.vault.resolve_for_origin(&key.id, SITE).unwrap_err();
+    let refused = place
+        .vault
+        .resolve_for_origin(&key.id, SITE, &"thr_1".into())
+        .unwrap_err();
     assert_eq!(refused, ResolveSecretError::Vault(VaultError::Storage));
     assert!(adapter.record_use(&api, &url).is_err());
+}
+
+#[test]
+fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
+    use VaultAgentAccessPolicy::{AskEveryTime, AutoUse};
+    let place = Place::new();
+    let vault = &place.vault;
+    let raw = vault.create(secret("RAW", Some("api.example"))).unwrap();
+    let change = |id: &str, patch: &str| {
+        let patch = serde_json::from_str(patch).expect(patch);
+        vault.update_metadata(id, patch)
+    };
+    let value = || vault.read_secret_value_by_name("KEY").unwrap().unwrap();
+
+    // A name and a description do not make it an item.
+    let patch = r#"{"name": "KEY", "description": "for the shop"}"#;
+    let named = change(&raw.id, patch).unwrap();
+    assert_eq!((&*named.name, named.vault), ("KEY", None));
+    assert_eq!(value().as_str(), CANARY_INITIAL);
+    let one_site = change(&raw.id, r#"{"allowedHosts": ["cdn.example"]}"#);
+    assert_eq!(one_site, Err(VaultError::Refused));
+    // A kind alone sets no rule that nobody chose. From now on an older GOAT refuses this vault.
+    assert_eq!(place.state_version(), 2);
+    let kind = change(&raw.id, r#"{"itemKind": "api_key"}"#).unwrap();
+    assert_eq!(place.state_version(), 3);
+    assert_eq!(kind.vault.unwrap().agent_access, None);
+    assert_eq!(vault.read_named("KEY").unwrap().unwrap().access, None);
+    // A name that somebody put into the list is not sealed by another change.
+    place.edit_list(|list| list["entries"][0]["name"] = "FORGED".into());
+    let described = change(&raw.id, r#"{"description": "x"}"#).unwrap();
+    assert_eq!(described.name, "KEY");
+    let patch =
+        r#"{"agentAccess": "auto_use", "allowedHosts": ["CDN.example"], "description": ""}"#;
+    assert_eq!(change(&raw.id, patch).unwrap().description, None);
+    let sealed = vault.read_named("KEY").unwrap().unwrap();
+    assert_eq!(
+        (sealed.rule(), &*sealed.allowed_hosts),
+        (Some(AutoUse), &["cdn.example".into()][..])
+    );
+    assert_eq!(sealed.domain.as_deref(), Some("api.example"));
+    assert_eq!(value().as_str(), CANARY_INITIAL);
+    for (site, found) in [("api", 1), ("cdn", 1), ("www", 0)] {
+        let listed = vault.items_for_origin(&format!("https://{site}.example"));
+        assert_eq!(listed.unwrap().len(), found, "{site}");
+    }
+    // Only what the change names is different.
+    let asks = change(&raw.id, r#"{"agentAccess": "ask_every_time"}"#).unwrap();
+    let shown = asks.vault.unwrap();
+    assert_eq!(
+        (shown.agent_access, &*shown.allowed_hosts),
+        (Some(AskEveryTime), &["cdn.example".into()][..])
+    );
+
+    let mut unruled = card("Visa");
+    unruled.access = None;
+    let paid = place.save(unruled).unwrap();
+    let rule = paid.vault.as_ref().unwrap().agent_access.clone();
+    assert_eq!(rule, Some(AskEveryTime));
+    let both = vault.create(secret("BOTH", None)).unwrap();
+    change(
+        &both.id,
+        r#"{"itemKind": "api_key", "allowedHosts": ["cdn.example"]}"#,
+    )
+    .unwrap();
+    let shop = place.save(login("Shop", None, "ann")).unwrap();
+    let other = vault.create(secret("OTHER", None)).unwrap();
+    let list = vault.list().unwrap();
+    for (id, patch, error) in [
+        (
+            &paid.id,
+            r#"{"agentAccess": "auto_use"}"#,
+            VaultError::Refused,
+        ),
+        (&paid.id, r#"{"itemKind": "secret"}"#, VaultError::Refused),
+        (&shop.id, r#"{"itemKind": "api_key"}"#, VaultError::Refused),
+        (&raw.id, r#"{"itemKind": "secret"}"#, VaultError::Refused),
+        (&raw.id, r#"{"name": " "}"#, VaultError::InvalidName),
+        (&raw.id, r#"{"name": "other"}"#, VaultError::AlreadyExists),
+        (
+            &raw.id,
+            r#"{"allowedHosts": ["*.example"]}"#,
+            VaultError::InvalidDomain,
+        ),
+    ] {
+        assert_eq!(change(id, patch), Err(error), "{patch}");
+    }
+    assert_eq!(vault.list().unwrap(), list);
+    // An older GOAT left a newer value beside the sealed one. Nobody may delete it unseen.
+    let left = crate::migration::plaintext_path(place.dir.path(), &managed_record(&other).name);
+    fs::write(&left, "newer").unwrap();
+    let auto = change(&other.id, r#"{"agentAccess": "auto_use"}"#);
+    assert_eq!(auto, Err(VaultError::Storage));
+    assert_eq!(fs::read(&left).unwrap(), b"newer");
+    change(&raw.id, r#"{"itemKind": "secret", "allowedHosts": []}"#).unwrap();
+    for id in [&paid.id, &raw.id] {
+        change(id, r#"{"agentAccess": "never_share"}"#).unwrap();
+    }
+    assert_eq!(vault.read_secret_value_by_name("KEY"), Ok(None));
+    no_file_holds(place.dir.path(), CANARY_INITIAL);
+}
+
+#[test]
+fn a_shown_code_and_every_use_stand_in_the_history() {
+    let place = Place::new();
+    let setup = || crate::authenticator::parse_setup_key("JBSWY3DP").unwrap();
+    let mut with_code = login("Shop", Some("shop.example"), "ann");
+    login_in(&mut with_code).totp = Some(setup());
+    let shop = place.save(with_code).unwrap();
+    let codes = place
+        .save(item("Codes", None, VaultPayload::TotpOnly(setup())))
+        .unwrap();
+    let key = place.save(api_key("API", "api.example")).unwrap();
+    let now = 1_764_637_200_000;
+    let code = crate::authenticator::generate_code(&setup(), now as u64).unwrap();
+    for id in [&shop.id, &codes.id] {
+        let (shown, until) = place.vault.current_code(id).unwrap();
+        assert_eq!((shown.as_str(), until), (&*code, now + 30_000));
+    }
+    assert_eq!(place.vault.current_code(&key.id), Err(VaultError::Refused));
+
+    for _ in 0..120 {
+        place
+            .vault
+            .resolve_for_origin(&key.id, "https://api.example", &"thr_1".into())
+            .unwrap();
+    }
+    let history = |id, cursor| place.vault.history(id, cursor).unwrap();
+    let (first, next) = history(None, None);
+    let (rest, end) = history(None, next.as_deref());
+    assert_eq!((first.len(), rest.len(), end), (100, 25, None));
+    let actions: Vec<_> = rest
+        .iter()
+        .rev()
+        .map(|entry| entry.action.as_str())
+        .collect();
+    let expected = "created created created code_shown code_shown filled";
+    assert_eq!(actions[..6].join(" "), expected);
+    assert_eq!(history(Some(&shop.id), None).0.len(), 2);
+    assert_eq!(history(None, Some("unknown")), (Vec::new(), None));
+    // In quotes: the digits alone can stand in a hash by chance.
+    no_file_holds(place.dir.path(), &format!("\"{code}\""));
+
+    // An entry whose value is gone, but not its line in the list, was not used.
+    fs::remove_file(sealed_path(place.dir.path(), &key.id)).unwrap();
+    let gone = place
+        .vault
+        .record_use(&key.id, None, "https://api.example", false);
+    assert_eq!(gone, Err(VaultError::NotFound));
+}
+
+#[tokio::test]
+async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
+    const SITE: &str = "https://api.example";
+    let dir = tempfile::tempdir().unwrap();
+    let phrase = |text: &str| HostSecret::new(text.to_owned());
+    let keys = VaultBackend::PassphraseKdf(phrase("correct horse")).into_keys();
+    let (path, same) = (dir.path().to_path_buf(), keys.clone());
+    let clock = fixed_clock(1_764_637_200_000).0;
+    let opener = Arc::new(move || {
+        ManagedSecretsVault::open_with_keys(path.clone(), clock.clone(), same.clone())
+    });
+    // Each command opens the Vault anew.
+    let open = || opener().unwrap();
+    assert_eq!(
+        open().lock(),
+        Err(VaultError::Unavailable),
+        "no passphrase yet"
+    );
+    let raw = open().create(secret("KEY", Some("api.example"))).unwrap();
+    let early = open();
+    early.lock().unwrap();
+    for vault in [early, open()] {
+        assert!(vault.is_locked());
+        assert_eq!(vault.list().unwrap().len(), 1);
+        let site = vault.resolve_for_origin(&raw.id, SITE, &"thr_1".into());
+        let locked = ResolveSecretError::Vault(VaultError::Locked);
+        assert_eq!(site.unwrap_err(), locked);
+        let auto = serde_json::from_str(r#"{"agentAccess": "auto_use"}"#).unwrap();
+        let refused = [
+            vault.read_secret_value_by_name("KEY").err(),
+            vault.rotate(&raw.id, "new".into()).err(),
+            vault.current_code(&raw.id).err(),
+            vault.create(secret("NEW", None)).err(),
+            vault.revoke(&raw.id).err(),
+            vault.update_metadata(&raw.id, auto).err(),
+        ];
+        assert_eq!(refused, [Some(VaultError::Locked); 6]);
+    }
+    let items = crate::saved_items::SavedItems::with_vault(opener.clone(), Arc::new(|_| true));
+    let kind = goat2_contracts::SecretRequestKind::Secret;
+    let offer = items.offer(&"thr_1".into(), &kind, Some(SITE)).await;
+    let skip = goat2_contracts::VaultSkipReason::VaultLocked;
+    assert_eq!(offer.skip, Some(skip));
+    // The MCP sign-ins use the same key and go on.
+    let other = VaultCore::new(dir.path(), keys.unwrap());
+    assert!(other.open_record(&managed_record(&raw)).unwrap().is_some());
+
+    open().unlock(phrase("correct horse")).unwrap();
+    assert!(open().read_secret_value_by_name("KEY").unwrap().is_some());
+    open().lock().unwrap();
+    open().unlock(phrase("wrong horse")).unwrap();
+    let soon = open().unlock(phrase("correct horse"));
+    assert_eq!(
+        (soon, open().is_locked()),
+        (Err(VaultError::TryLater), true)
+    );
+
+    let place = Place::new();
+    place.vault.create(secret("KEY", None)).unwrap();
+    assert_eq!(place.vault.lock(), Err(VaultError::Unavailable));
+    assert!(!place.vault.is_locked());
 }

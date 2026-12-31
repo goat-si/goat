@@ -1,15 +1,6 @@
-use super::super::tests::{FakeOp, work};
+use super::super::tests::{FakeOp, with_work};
 use super::*;
 use serde_json::{Value, json};
-use std::sync::Arc;
-
-fn accounts(op: Arc<FakeOp>) -> (tempfile::TempDir, ProviderAccounts) {
-    let dir = tempfile::tempdir().unwrap();
-    let accounts = ProviderAccounts::with_run(dir.path(), "op", op);
-    let start = accounts.list().unwrap();
-    accounts.set(&work(), &start.revision).unwrap();
-    (dir, accounts)
-}
 
 fn listed(id: &str, title: &str, category: &str) -> Value {
     json!({
@@ -23,7 +14,7 @@ fn listed(id: &str, title: &str, category: &str) -> Value {
 
 async fn list(items: Value) -> OnePasswordItems {
     let op = FakeOp::new(Ok(items.to_string().into_bytes()));
-    accounts(op).1.items("work", None).await.unwrap()
+    with_work(op).1.items("work", None).await.unwrap()
 }
 
 #[tokio::test]
@@ -54,7 +45,7 @@ async fn keeps_only_what_a_reference_needs() {
 #[tokio::test]
 async fn asks_op_for_the_list_and_nothing_else() {
     let op = FakeOp::new(Ok(b"[]".to_vec()));
-    let (_dir, accounts) = accounts(op.clone());
+    let (_dir, accounts, _) = with_work(op.clone());
     accounts.items("work", None).await.unwrap();
     accounts.items("work", Some("Other vault")).await.unwrap();
     let calls = op.calls.lock().unwrap().clone();
@@ -132,11 +123,8 @@ async fn errors_are_fixed_sentences() {
         (Err(RunFailure::TooLarge), E::TooLarge),
         (Ok(b"{\"canary\":1}".to_vec()), E::Unreadable),
     ] {
-        let found = accounts(FakeOp::new(answer))
-            .1
-            .items("work", None)
-            .await
-            .unwrap_err();
+        let (_dir, accounts, _) = with_work(FakeOp::new(answer));
+        let found = accounts.items("work", None).await.unwrap_err();
         assert_eq!(found, error);
         assert!(!found.to_string().contains("canary") && !format!("{found:?}").contains("canary"));
     }
@@ -145,7 +133,7 @@ async fn errors_are_fixed_sentences() {
 #[tokio::test]
 async fn unknown_accounts_and_option_like_vaults_start_nothing() {
     let op = FakeOp::new(Ok(b"[]".to_vec()));
-    let (_dir, accounts) = accounts(op.clone());
+    let (_dir, accounts, _) = with_work(op.clone());
     let refused = |error| Err(OnePasswordItemsError::Account(error));
     assert_eq!(
         accounts.items("none", None).await,

@@ -445,7 +445,13 @@ impl WsHost for Host {
         if matches!(command, Command::RemoteVault { .. }) {
             return Box::pin(remote_vault::from_connection(self, sender, command)).await;
         }
+        if command.is_local_window_vault() {
+            return self.vault_command(sender, command).await;
+        }
         Box::pin(secret_intake::from_connection(self, sender, command)).await
+    }
+    async fn vault_command(&self, sender: SealedSender, command: Command) -> CommandReply {
+        Box::pin(routing_vault::vault_command(self, sender, command)).await
     }
     async fn command_from_phone_connection(
         &self,

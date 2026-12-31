@@ -113,6 +113,11 @@ fn an_older_copy_of_the_folder_is_refused_and_the_newer_one_opens_again() {
     let first = add(&vault, "FIRST").unwrap();
     let older = place.copy("older");
     vault.revoke(&first).unwrap();
+    // The revoked value does not come back, also when nothing else changed after it.
+    let revoked = place.copy("revoked");
+    place.put_back(&older);
+    assert_eq!(value(&place.open(), "FIRST"), Err(VaultError::Unavailable));
+    place.put_back(&revoked);
     add(&vault, "SECOND").unwrap();
     let newer = place.copy("newer");
 
@@ -124,20 +129,6 @@ fn an_older_copy_of_the_folder_is_refused_and_the_newer_one_opens_again() {
     }
     place.put_back(&newer);
     has(&place.open(), "SECOND");
-}
-
-#[test]
-fn a_revoked_value_does_not_come_back_with_an_older_copy() {
-    let place = Place::new();
-    let vault = place.open();
-    let id = add(&vault, "REVOKED").unwrap();
-    let older = place.copy("older");
-    vault.revoke(&id).unwrap();
-    place.put_back(&older);
-    assert_eq!(
-        value(&place.open(), "REVOKED"),
-        Err(VaultError::Unavailable)
-    );
 }
 
 #[test]
@@ -427,34 +418,26 @@ fn a_revoke_works_without_the_key_store() {
 }
 
 #[test]
-fn a_rotation_keeps_the_generation_going() {
-    let place = Place::new();
-    let vault = place.open();
-    add(&vault, "KEPT").unwrap();
-    let older = place.copy("older");
-    vault.rotate_master_key().unwrap();
-    has(&place.open(), "KEPT");
-    add(&place.open(), "NEXT").unwrap();
-    place.put_back(&older);
-    assert_eq!(value(&place.open(), "KEPT"), Err(VaultError::Unavailable));
-}
-
-#[test]
-fn a_rotation_that_keeps_the_old_key_is_counted_too() {
-    let place = Place::new();
-    let vault = place.open();
-    add(&vault, "KEPT").unwrap();
-    let older = place.copy("older");
-    fs::write(
-        place.dir.join("something-newer.vault"),
-        b"from a newer version",
-    )
-    .unwrap();
-    vault.rotate_master_key().unwrap();
-    assert_eq!(place.keys(), 2);
-    has(&place.open(), "KEPT");
-    place.put_back(&older);
-    assert_eq!(value(&place.open(), "KEPT"), Err(VaultError::Unavailable));
+fn a_rotation_keeps_the_generation_going_and_is_counted_itself() {
+    // A record of a newer version makes the rotation keep the old key, so only the count refuses the older copy.
+    for (newer_record, keys, change_after) in [(false, 1, true), (true, 2, false)] {
+        let place = Place::new();
+        let vault = place.open();
+        add(&vault, "KEPT").unwrap();
+        let older = place.copy("older");
+        if newer_record {
+            fs::write(place.dir.join("something-newer.vault"), b"newer").unwrap();
+        }
+        vault.rotate_master_key().unwrap();
+        assert_eq!(place.keys(), keys);
+        has(&place.open(), "KEPT");
+        if change_after {
+            add(&place.open(), "NEXT").unwrap();
+        }
+        place.put_back(&older);
+        let old = value(&place.open(), "KEPT");
+        assert_eq!(old, Err(VaultError::Unavailable), "{keys} keys");
+    }
 }
 
 #[test]
@@ -540,76 +523,59 @@ fn an_unnamed_key_that_cannot_be_deleted_stays_staged_for_the_next_write() {
 fn a_passphrase_is_checked_against_the_file_alone() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("secrets");
-    let phrase = |text: &str| HostSecret::new(text.to_owned());
+    const RIGHT: &str = "correct horse battery";
+    const WRONG: &str = "correct horse batterz";
     let open = |text: &str| {
-        let backend = VaultBackend::PassphraseKdf(phrase(text));
+        let backend = VaultBackend::PassphraseKdf(HostSecret::new(text.to_owned()));
         ManagedSecretsVault::open_with_backend(&dir, clock(), backend).unwrap()
     };
-    let vault = open("correct horse battery");
-    let early = vault.verify_passphrase(phrase("correct horse battery"));
+    let verify = |vault: &ManagedSecretsVault, text: &str| {
+        vault.verify_passphrase(HostSecret::new(text.to_owned()))
+    };
+    let vault = open(RIGHT);
+    let early = verify(&vault, RIGHT);
     assert_eq!(early, Err(VaultError::Unavailable), "there is no vault yet");
     add(&vault, "KEPT").unwrap();
 
     // The cached key opens nothing for a wrong candidate, and asking changes nothing.
     let files = || {
-        let names = folder_names(&dir).unwrap();
-        let read = |name: &String| fs::read(dir.join(name)).unwrap();
+        let names = folder_names(&dir).unwrap().into_iter();
         names
-            .iter()
-            .map(|name| (name.clone(), read(name)))
-            .collect::<BTreeMap<_, _>>()
+            .map(|name| (fs::read(dir.join(&name)).unwrap(), name))
+            .collect::<std::collections::BTreeSet<_>>()
     };
     let before = files();
-    assert_eq!(
-        vault.verify_passphrase(phrase("correct horse batterz")),
-        Ok(false)
-    );
-    assert_eq!(
-        vault.verify_passphrase(phrase("correct horse battery")),
-        Ok(true)
-    );
+    assert_eq!(verify(&vault, WRONG), Ok(false));
+    assert_eq!(verify(&vault, RIGHT), Ok(true));
     assert_eq!(vault.last_keychain_failure(), None);
     assert!(files() == before);
 
     // A process set up with the wrong passphrase: the right one verifies and still unlocks nothing.
-    let wrong = open("correct horse batterz");
+    let wrong = open(WRONG);
     assert_eq!(value(&wrong, "KEPT"), Err(VaultError::Unavailable));
     let failure = wrong.last_keychain_failure();
     assert!(failure.is_some());
-    assert_eq!(
-        wrong.verify_passphrase(phrase("correct horse battery")),
-        Ok(true)
-    );
+    assert_eq!(verify(&wrong, RIGHT), Ok(true));
     assert_eq!(wrong.last_keychain_failure(), failure);
     assert_eq!(value(&wrong, "KEPT"), Err(VaultError::Unavailable));
 
     // While another process holds the vault.
-    let core = VaultCore::new(
-        &dir,
-        VaultBackend::EnvKey(HostSecret::new([5; 32]))
-            .into_keys()
-            .unwrap(),
-    );
+    let other_backend = VaultBackend::EnvKey(HostSecret::new([5; 32]));
+    let core = VaultCore::new(&dir, other_backend.into_keys().unwrap());
     let held = core.hold().unwrap();
-    assert_eq!(
-        vault.verify_passphrase(phrase("correct horse battery")),
-        Ok(true)
-    );
+    assert_eq!(verify(&vault, RIGHT), Ok(true));
     drop(held);
 
     // A damaged file is no wrong passphrase.
     let names = folder_names(&dir).unwrap();
-    let wrapped = names
-        .iter()
-        .find(|name| name.ends_with(".wrapped"))
-        .unwrap();
+    let mut names = names.iter();
+    let wrapped = names.find(|name| name.ends_with(".wrapped")).unwrap();
     fs::write(dir.join(wrapped), b"torn").unwrap();
-    let damaged = vault.verify_passphrase(phrase("correct horse battery"));
-    assert_eq!(damaged, Err(VaultError::Unavailable));
+    assert_eq!(verify(&vault, RIGHT), Err(VaultError::Unavailable));
 
     let place = Place::new();
     let other = place.open();
     add(&other, "KEPT").unwrap();
-    let not_a_passphrase = other.verify_passphrase(phrase("correct horse battery"));
+    let not_a_passphrase = verify(&other, RIGHT);
     assert_eq!(not_a_passphrase, Err(VaultError::Unavailable));
 }

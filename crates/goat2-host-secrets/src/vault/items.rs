@@ -35,7 +35,9 @@ pub struct VaultItem {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    pub access: VaultAgentAccessPolicy,
+    /// None until the owner sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<VaultAgentAccessPolicy>,
     pub payload: VaultPayload,
 }
 
@@ -169,7 +171,7 @@ impl VaultItem {
         };
         VaultItemMetadataSummary {
             item_kind: Some(self.kind()),
-            agent_access: Some(self.access.clone()),
+            agent_access: self.access.clone(),
             allowed_hosts: self.allowed_hosts().to_vec(),
             has_previous_password: login.is_some_and(|l| !l.previous_passwords.is_empty()),
             has_totp: totp_only || login.is_some_and(|login| login.totp.is_some()),
@@ -212,11 +214,57 @@ impl VaultItem {
         Ok(())
     }
 
+    /// Makes a secret an API key or the other way round. Every other kind holds different fields.
+    pub(super) fn change_kind(self, kind: &VaultItemKind) -> Result<Self, VaultError> {
+        if self.kind() == *kind {
+            return Ok(self);
+        }
+        let payload = match (self.payload, kind) {
+            (VaultPayload::Secret(value), VaultItemKind::ApiKey) => {
+                let allowed_hosts = Vec::new();
+                VaultPayload::ApiKey(ApiKeyPayload {
+                    value,
+                    allowed_hosts,
+                })
+            }
+            (VaultPayload::ApiKey(key), VaultItemKind::Secret) if key.allowed_hosts.is_empty() => {
+                VaultPayload::Secret(key.value)
+            }
+            _ => return Err(VaultError::Refused),
+        };
+        Ok(Self { payload, ..self })
+    }
+
+    /// Only an API key has other hosts.
+    pub(super) fn set_allowed_hosts(&mut self, hosts: Vec<String>) -> Result<(), VaultError> {
+        match &mut self.payload {
+            VaultPayload::ApiKey(key) => key.allowed_hosts = hosts,
+            _ if hosts.is_empty() => {}
+            _ => return Err(VaultError::Refused),
+        }
+        Ok(())
+    }
+
+    /// Where its sign-in codes come from.
+    pub(super) fn code_setup(&self) -> Option<&AuthenticatorSetup> {
+        match &self.payload {
+            VaultPayload::Login(login) => login.totp.as_ref(),
+            VaultPayload::TotpOnly(setup) => Some(setup),
+            _ => None,
+        }
+    }
+
     /// The item with its texts in the form that is stored.
-    fn checked(mut self) -> Result<Self, VaultError> {
+    pub(super) fn checked(mut self) -> Result<Self, VaultError> {
         self.name = validate_name(&self.name)?;
         self.domain = validate_domain(self.domain.as_deref())?;
-        if matches!(self.access, VaultAgentAccessPolicy::Unknown(_)) {
+        if self.kind() == VaultItemKind::PaymentCard && self.access.is_none() {
+            self.access = Some(VaultAgentAccessPolicy::AskEveryTime);
+        }
+        // Nobody lets an agent pay without being asked.
+        let pays_alone = self.kind() == VaultItemKind::PaymentCard
+            && self.access == Some(VaultAgentAccessPolicy::AutoUse);
+        if pays_alone || matches!(self.access, Some(VaultAgentAccessPolicy::Unknown(_))) {
             return Err(VaultError::Refused);
         }
         if let Some(value) = self.single_value() {
@@ -296,6 +344,13 @@ pub(crate) fn is_never_shared(entry: &ManagedSecretEntry) -> bool {
 pub(crate) fn fits_site(kind: &VaultItemKind, domain: Option<&str>, origin: &str) -> bool {
     let pays_anywhere = *kind == VaultItemKind::PaymentCard && domain.is_none();
     pays_anywhere || saved_for_origin(domain, origin)
+}
+
+/// [fits_site] by the list alone, with the other hosts of an API key.
+pub(crate) fn is_listed_for(entry: &ManagedSecretEntry, origin: &str) -> bool {
+    let mut hosts = entry.vault.iter().flat_map(|vault| &vault.allowed_hosts);
+    fits_site(&listed_kind(entry), entry.domain.as_deref(), origin)
+        || hosts.any(|host| saved_for_origin(Some(host), origin))
 }
 
 /// What two items may not share.

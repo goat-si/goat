@@ -6,11 +6,18 @@
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 
-use goat2_contracts::{ThreadId, VaultAgentAccessPolicy, VaultAuditAction, VaultAuditEntry};
+use goat2_contracts::{
+    SecretPlaintext, ThreadId, VaultAgentAccessPolicy, VaultAuditAction, VaultAuditEntry,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::{ManagedSecretsVault, VaultError, blocking, goes_without_card, managed_record};
+use super::envelope::Format;
+use super::items::VaultItem;
+use super::{
+    ManagedSecretsVault, VaultError, blocking, goes_without_card, managed_record, validate_id,
+};
+use crate::authenticator::generate_code;
 
 pub(super) const AUDIT_FILE: &str = "vault-audit.jsonl";
 /// The file before this one. The chain goes on from it.
@@ -18,6 +25,8 @@ const EARLIER_FILE: &str = "vault-audit.1.jsonl";
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// Far more than one line, which holds two ids and a site.
 const TAIL_BYTES: u64 = 64 * 1024;
+/// Lines of one answer to a client.
+const PAGE: usize = 100;
 
 #[derive(Serialize, Deserialize)]
 struct Line {
@@ -55,8 +64,12 @@ impl Line {
     }
 }
 
-/// The size of a history file and its last bytes, or None when there is no file.
 fn read_tail(path: &Path) -> std::io::Result<Option<(u64, Vec<u8>)>> {
+    read_end(path, TAIL_BYTES)
+}
+
+/// The size of a history file and its last bytes, or None when there is no file.
+fn read_end(path: &Path, most: u64) -> std::io::Result<Option<(u64, Vec<u8>)>> {
     let len = match std::fs::symlink_metadata(path) {
         Ok(found) if found.is_file() => found.len(),
         Ok(_) => return Err(std::io::Error::other("the history is not a file")),
@@ -65,8 +78,8 @@ fn read_tail(path: &Path) -> std::io::Result<Option<(u64, Vec<u8>)>> {
     };
     let mut tail = Vec::new();
     let mut file = std::fs::File::open(path)?;
-    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))?;
-    file.take(TAIL_BYTES).read_to_end(&mut tail)?;
+    file.seek(SeekFrom::Start(len.saturating_sub(most)))?;
+    file.take(most).read_to_end(&mut tail)?;
     Ok(Some((len, tail)))
 }
 
@@ -86,15 +99,19 @@ fn append(dir: &Path, entry: VaultAuditEntry) -> std::io::Result<()> {
     let full = current
         .as_ref()
         .is_some_and(|(len, _)| *len >= MAX_FILE_BYTES);
-    let starts_file = full || current.is_none();
-    // A crash can come right after a full file moved aside.
-    let tail = match current {
-        Some((_, tail)) => tail,
-        None => read_tail(&dir.join(EARLIER_FILE))?.map_or_else(Vec::new, |(_, tail)| tail),
+    let tail = current.map_or_else(Vec::new, |(_, tail)| tail);
+    let starts_file = full || tail.is_empty();
+    let last_in = |tail: &[u8]| {
+        let mut lines = tail.rsplit(|byte| *byte == b'\n');
+        lines.find_map(Line::read)
     };
-    let last = tail.rsplit(|byte| *byte == b'\n').find_map(Line::read);
-    if last.is_none() && !tail.is_empty() {
-        tracing::warn!("the Vault's history is damaged, so its chain starts again");
+    let mut last = last_in(&tail);
+    if last.is_none() {
+        if !tail.is_empty() {
+            tracing::warn!("the Vault's history is damaged, so its chain leaves lines out");
+        }
+        // Also after a crash between moving a full file aside and the first line of the next one.
+        last = read_tail(&dir.join(EARLIER_FILE))?.and_then(|(_, tail)| last_in(&tail));
     }
     let line = Line::after(last.as_ref(), entry).map_err(std::io::Error::other)?;
     let mut text = Vec::new();
@@ -106,13 +123,38 @@ fn append(dir: &Path, entry: VaultAuditEntry) -> std::io::Result<()> {
     serde_json::to_writer(&mut text, &line)?;
     text.push(b'\n');
     let mut file = goat2_engine_api::private_fs::open_private_append(&path)?;
-    file.write_all(&text)?;
-    file.sync_all()?;
+    // Before the first line, so that a failure leaves an empty file and the next line tries again.
     #[cfg(unix)]
     if starts_file {
         std::fs::File::open(dir)?.sync_all()?;
     }
-    Ok(())
+    file.write_all(&text)?;
+    file.sync_all()
+}
+
+/// Up to [PAGE] entries, the newest first, and the cursor of the next page: the hash of the last line shown.
+fn page(
+    dir: &Path,
+    id: Option<&str>,
+    cursor: Option<&str>,
+) -> std::io::Result<(Vec<VaultAuditEntry>, Option<String>)> {
+    let mut lines = Vec::new();
+    for name in [EARLIER_FILE, AUDIT_FILE] {
+        let text = read_end(&dir.join(name), u64::MAX)?.map_or_else(Vec::new, |(_, text)| text);
+        lines.extend(text.split(|byte| *byte == b'\n').filter_map(Line::read));
+    }
+    if lines.windows(2).any(|pair| pair[1].prev != pair[0].hash) {
+        tracing::warn!("the Vault's history has changed or missing lines");
+    }
+    if let Some(cursor) = cursor {
+        let shown = lines.iter().position(|line| line.hash == cursor);
+        lines.truncate(shown.unwrap_or(0));
+    }
+    lines.retain(|line| id.is_none() || line.entry.item_id.as_deref() == id);
+    let more = lines.len() > PAGE;
+    let shown: Vec<_> = lines.into_iter().rev().take(PAGE).collect();
+    let next = shown.last().filter(|_| more).map(|line| line.hash.clone());
+    Ok((shown.into_iter().map(|line| line.entry).collect(), next))
 }
 
 impl ManagedSecretsVault {
@@ -126,42 +168,85 @@ impl ManagedSecretsVault {
         origin: &str,
         without_card: bool,
     ) -> Result<(), VaultError> {
+        let to = (thread.cloned(), Some(origin.to_owned()));
+        self.write_use(id, VaultAuditAction::Filled, to, |item| {
+            let access = item.and_then(|item| item.access);
+            if access == Some(VaultAgentAccessPolicy::NeverShare)
+                || (without_card && !goes_without_card(access.as_ref()))
+            {
+                return Err(VaultError::Refused);
+            }
+            Ok(())
+        })
+    }
+
+    /// The sign-in code of an entry for a person, and when it ends.
+    pub fn current_code(&self, id: &str) -> Result<(SecretPlaintext, i64), VaultError> {
+        let id = validate_id(id)?;
+        self.write_use(&id, VaultAuditAction::CodeShown, (None, None), |item| {
+            let item = item.ok_or(VaultError::Refused)?;
+            let setup = item.code_setup().ok_or(VaultError::Refused)?;
+            let now = (self.clock)();
+            let millis = u64::try_from(now).map_err(|_| VaultError::Storage)?;
+            let code = generate_code(setup, millis).ok_or(VaultError::Storage)?;
+            let period = i64::try_from(setup.period.max(1)).map_err(|_| VaultError::Storage)?;
+            let period = period.saturating_mul(1000);
+            Ok((code.into(), (now / period + 1).saturating_mul(period)))
+        })
+    }
+
+    /// The history, the newest first, of one entry or of all of them.
+    pub fn history(
+        &self,
+        id: Option<&str>,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<VaultAuditEntry>, Option<String>), VaultError> {
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
+        page(&self.dir, id, cursor).map_err(|error| {
+            tracing::warn!(kind = ?error.kind(), "the Vault's history could not be read");
+            VaultError::Storage
+        })
+    }
+
+    /// Gives what take makes of the sealed item, None for a raw value, once the use is written down. Nothing can change the
+    /// entry in between.
+    fn write_use<T>(
+        &self,
+        id: &str,
+        action: VaultAuditAction,
+        (thread_id, origin): (Option<ThreadId>, Option<String>),
+        take: impl FnOnce(Option<VaultItem>) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
         let at = goat2_engine_api::rfc3339_ms((self.clock)());
-        let entry = VaultAuditEntry {
+        let line = VaultAuditEntry {
             at: at.clone(),
-            action: VaultAuditAction::Filled,
+            action,
             item_id: Some(id.to_owned()),
-            thread_id: thread.cloned(),
-            origin: Some(origin.to_owned()),
+            thread_id,
+            origin,
         };
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let listed = self.read_index()?.entries.into_iter().find(|e| e.id == id);
-        let listed = listed.ok_or(VaultError::NotFound)?;
-        let access = if self.core.is_item(&managed_record(&listed))? {
-            Some(self.read_item(&listed)?.access)
-        } else {
-            // Only a value that opens has no rule. An item whose header was changed does not.
-            let value = self.core.open_record(&managed_record(&listed))?;
-            value.map(|_| None).ok_or(VaultError::NotFound)?
-        };
-        if access == Some(VaultAgentAccessPolicy::NeverShare)
-            || (without_card && !goes_without_card(access.as_ref()))
-        {
-            return Err(VaultError::Refused);
-        }
         blocking(|| {
-            let _held = self.core.hold()?;
+            let held = self.core.hold()?;
             let mut index = self.read_index()?;
-            // Another process may have deleted it meanwhile.
-            let used = index.entries.iter_mut().find(|entry| entry.id == id);
-            used.ok_or(VaultError::NotFound)?.last_used_at = Some(at);
-            append(&self.dir, entry).map_err(|error| {
+            let entry = index.entries.iter_mut().find(|entry| entry.id == id);
+            let entry = entry.ok_or(VaultError::NotFound)?;
+            let record = managed_record(entry);
+            // Only a value that opens has no rule. An item whose header was changed does not.
+            let format = self.core.format_of(&record)?.ok_or(VaultError::NotFound)?;
+            let sealed = self.core.open_record_held(&held, format, &record)?;
+            let sealed = sealed.ok_or(VaultError::NotFound)?;
+            let item = (format == Format::Item).then(|| VaultItem::from_sealed(&sealed));
+            let item = item.transpose()?;
+            let taken = take(item)?;
+            entry.last_used_at = Some(at);
+            append(&self.dir, line).map_err(|error| {
                 tracing::warn!(kind = ?error.kind(), "a use of the Vault could not be written down");
                 VaultError::Storage
             })?;
             // Only for display, so a list that cannot be written holds up nothing.
             let _ = self.write_index(&index);
-            Ok(())
+            Ok(taken)
         })
     }
 
@@ -250,23 +335,31 @@ mod tests {
         (&grown)
             .write_all(&[b"\n", &whole[..], &whole[..]].concat())
             .unwrap();
-        let before = Line::read(
-            whole
-                .trim_ascii_end()
-                .rsplit(|b| *b == b'\n')
-                .next()
-                .unwrap(),
-        )
-        .unwrap();
-        // The second time as after a crash right behind the move.
-        for id in ["e", "f"] {
+        let last = |text: &[u8]| text.rsplit(|b| *b == b'\n').find_map(Line::read).unwrap();
+        let before = last(&whole);
+        // The next file is new, then missing after a crash behind the move, then empty, then damaged.
+        for (id, left) in [
+            ("e", None),
+            ("f", Some("")),
+            ("g", Some("damaged\n")),
+            ("h", Some("")),
+        ] {
             append(dir.path(), entry(id)).unwrap();
-            let next = Line::read(std::fs::read(&path).unwrap().trim_ascii_end()).unwrap();
-            assert_eq!((next.seq, &next.prev), (before.seq + 1, &before.hash));
-            std::fs::remove_file(&path).unwrap();
+            let next = last(&std::fs::read(&path).unwrap());
+            assert_eq!(
+                (next.seq, &next.prev),
+                (before.seq + 1, &before.hash),
+                "{id}"
+            );
+            // The pages go on into the file before.
+            assert!(!page(dir.path(), Some("b"), None).unwrap().0.is_empty());
+            match left {
+                None => std::fs::remove_file(&path).unwrap(),
+                Some(text) => std::fs::write(&path, text).unwrap(),
+            }
         }
         // Nothing to go on from: uses are still written down.
-        append(dir.path(), entry("g")).unwrap();
+        std::fs::remove_file(dir.path().join(EARLIER_FILE)).unwrap();
         let hash = Line::digest(u64::MAX, "", &entry("z")).unwrap();
         let last = json!({"seq": u64::MAX, "prev": "", "hash": hash, "entry": entry("z")});
         for text in ["damaged\n".to_owned(), format!("{last}\n")] {

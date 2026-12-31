@@ -58,6 +58,15 @@ pub(super) fn work() -> OnePasswordAccount {
     }
 }
 
+/// A folder where [work] is set, its accounts with this op, and the revision they have now.
+pub(super) fn with_work(op: Arc<FakeOp>) -> (tempfile::TempDir, ProviderAccounts, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = ProviderAccounts::with_run(dir.path(), "op", op);
+    let start = accounts.list().unwrap().revision;
+    let revision = accounts.set(&work(), &start).unwrap().revision;
+    (dir, accounts, revision)
+}
+
 fn file(dir: &tempfile::TempDir) -> PathBuf {
     dir.path().join(PROVIDERS_FILE)
 }
@@ -131,94 +140,52 @@ fn a_damaged_file_is_reported_and_left_alone() {
 
 #[test]
 fn a_field_that_op_could_read_as_an_option_is_refused() {
+    use ProviderAccountsError as E;
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        file(&dir),
-        json!({ "aws": { "kind": "aws_secrets_manager" } }).to_string(),
-    )
-    .unwrap();
+    let aws = json!({ "aws": { "kind": "aws_secrets_manager" } });
+    std::fs::write(file(&dir), aws.to_string()).unwrap();
     let accounts = accounts(&dir);
     let revision = accounts.list().unwrap().revision;
     type Edit = fn(&mut OnePasswordAccount);
-    let cases: [(Edit, ProviderAccountsError); 7] = [
-        (
-            |a| a.id = "../work".into(),
-            ProviderAccountsError::InvalidId,
-        ),
-        (
-            |a| a.label = Some(" ".into()),
-            ProviderAccountsError::InvalidLabel,
-        ),
-        (
-            |a| a.label = Some("a\nb".into()),
-            ProviderAccountsError::InvalidLabel,
-        ),
-        (
-            |a| a.account = "--help".into(),
-            ProviderAccountsError::InvalidAccount,
-        ),
-        (
-            |a| a.vault = Some("-".into()),
-            ProviderAccountsError::InvalidVault,
-        ),
-        (
-            |a| a.vault = Some("--help".into()),
-            ProviderAccountsError::InvalidVault,
-        ),
-        (|a| a.id = "aws".into(), ProviderAccountsError::NameTaken),
+    let cases: [(Edit, E); 7] = [
+        (|a| a.id = "../work".into(), E::InvalidId),
+        (|a| a.label = Some(" ".into()), E::InvalidLabel),
+        (|a| a.label = Some("a\nb".into()), E::InvalidLabel),
+        (|a| a.account = "--help".into(), E::InvalidAccount),
+        (|a| a.vault = Some("-".into()), E::InvalidVault),
+        (|a| a.vault = Some("--help".into()), E::InvalidVault),
+        (|a| a.id = "aws".into(), E::NameTaken),
     ];
     for (edit, error) in cases {
         let mut account = work();
         edit(&mut account);
-        assert_eq!(accounts.set(&account, &revision), Err(error));
+        assert_eq!(accounts.set(&account, &revision), Err(error), "{account:?}");
     }
     let aws = accounts.remove("aws", &revision);
-    assert_eq!(aws, Err(ProviderAccountsError::NotFound));
+    assert_eq!(aws, Err(E::NotFound));
     assert_eq!(accounts.list().unwrap().revision, revision);
 }
 
 #[tokio::test]
 async fn a_test_asks_for_the_vault_and_reads_no_item() {
-    let dir = tempfile::tempdir().unwrap();
     let op = FakeOp::new(Ok(b"{}".to_vec()));
-    let accounts = ProviderAccounts::with_run(dir.path(), "op", op.clone());
-    let revision = accounts.list().unwrap().revision;
-    let revision = accounts.set(&work(), &revision).unwrap().revision;
-    assert_eq!(
-        accounts.test("work").await,
-        Ok(SecretProviderTestResult::Ok)
-    );
+    let (_dir, accounts, revision) = with_work(op.clone());
+    let passed = Ok(SecretProviderTestResult::Ok);
+    assert_eq!(accounts.test("work").await, passed);
     let any_vault = OnePasswordAccount {
         vault: None,
         ..work()
     };
     accounts.set(&any_vault, &revision).unwrap();
-    assert_eq!(
-        accounts.test("work").await,
-        Ok(SecretProviderTestResult::Ok)
-    );
-    assert_eq!(
-        accounts.test("home").await,
-        Err(ProviderAccountsError::NotFound)
-    );
-    assert_eq!(
-        *op.calls.lock().unwrap(),
-        [
-            vec![
-                "vault",
-                "get",
-                "Dev",
-                "--account=team.1password.com",
-                "--format=json"
-            ],
-            vec![
-                "vault",
-                "list",
-                "--account=team.1password.com",
-                "--format=json"
-            ],
-        ]
-    );
+    assert_eq!(accounts.test("work").await, passed);
+    let unknown = accounts.test("home").await;
+    assert_eq!(unknown, Err(ProviderAccountsError::NotFound));
+    let expected = [
+        "vault get Dev --account=team.1password.com --format=json",
+        "vault list --account=team.1password.com --format=json",
+    ]
+    .map(|args| args.split(' ').collect::<Vec<_>>());
+    assert_eq!(*op.calls.lock().unwrap(), expected);
 }
 
 #[tokio::test]
@@ -239,25 +206,19 @@ async fn a_failed_test_says_why_when_that_is_clear() {
         ),
         (failed("[ERROR] something new"), Test::Failed),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let accounts = ProviderAccounts::with_run(dir.path(), "op", op);
-        let revision = accounts.list().unwrap().revision;
-        accounts.set(&work(), &revision).unwrap();
+        let (_dir, accounts, _) = with_work(op);
         assert_eq!(accounts.test("work").await, Ok(expected));
     }
 }
 
 #[tokio::test]
 async fn a_second_test_waits_for_nothing() {
-    let dir = tempfile::tempdir().unwrap();
     let op = Arc::new(FakeOp {
         answer: Ok(Vec::new()),
         calls: Mutex::default(),
         gate: Some(tokio::sync::Semaphore::new(0)),
     });
-    let accounts = ProviderAccounts::with_run(dir.path(), "op", op.clone());
-    let revision = accounts.list().unwrap().revision;
-    accounts.set(&work(), &revision).unwrap();
+    let (_dir, accounts, _) = with_work(op.clone());
     let first = accounts.test("work");
     let second = async {
         while op.calls.lock().unwrap().is_empty() {

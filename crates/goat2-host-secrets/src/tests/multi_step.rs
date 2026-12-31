@@ -165,7 +165,7 @@ async fn a_picked_login_or_card_fills_like_a_typed_one() {
         let item = VaultItem {
             name: "Shop".into(),
             domain: Some(ORIGIN.into()),
-            access: goat2_contracts::VaultAgentAccessPolicy::AlwaysAskOnce,
+            access: Some(goat2_contracts::VaultAgentAccessPolicy::AlwaysAskOnce),
             payload,
         };
         let scope = goat2_contracts::SecretScope::Global;

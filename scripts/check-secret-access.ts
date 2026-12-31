@@ -9,6 +9,8 @@ export const SECRET_ACCESS_SYMBOLS = [
   "load_sealed_connector_secret",
   "open_record",
   "open_record_as",
+  "open_record_held",
+  "current_code",
   "open_item",
   "read_item",
   "read_named",
@@ -92,6 +94,7 @@ const SERVICE_METHODS = new Set<string>([
 export const VAULT_PRIVATE_SYMBOLS: ReadonlySet<string> = new Set([
   "open_record",
   "open_record_as",
+  "open_record_held",
   "open_item",
   "read_item",
   "read_named",

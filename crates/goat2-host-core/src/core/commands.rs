@@ -54,6 +54,7 @@ mod refresh;
 mod remote_vault;
 pub(super) mod reset_bot_memory;
 mod routing;
+mod routing_vault;
 pub mod secret_intake;
 mod secrets;
 mod send;
@@ -86,6 +87,7 @@ use self::refresh::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::refresh::*;
 pub use self::routing::*;
+use self::routing_vault::*;
 use self::secrets::*;
 pub(crate) use self::send::*;
 pub use self::send::{AgentSendError, send_with_agent_attachments};
