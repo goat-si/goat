@@ -12,14 +12,10 @@ final class SecretSealingRouteTests: XCTestCase {
     }
 
     func testAPinnedMachineWithACheckedOfferIsSealed() async throws {
-        let world = SealedWorld()
-        world.pinMac()
-        world.reply(offer: world.offer())
+        let world = SealedWorld.sealing()
         let check = try await world.open()
         guard case .sealed(let machine) = check.reply else { return XCTFail("\(check.reply)") }
-        XCTAssertEqual(machine.name, "Studio")
-        XCTAssertEqual(machine.hub, "Hub")
-        XCTAssertEqual(machine.nodeID, "macnode")
+        XCTAssertEqual([machine.name, machine.hub, machine.nodeID], ["Studio", "Hub", "macnode"])
         XCTAssertEqual(check.ticket?.deviceID, "phone-at-hub", "the phone's id at the hub")
         try await world.send(check)
         XCTAssertEqual(world.sent("answer_secret_envelope").count, 1)
@@ -82,9 +78,7 @@ final class SecretSealingRouteTests: XCTestCase {
     }
 
     func testWhatTheScreenShowsHasToMatchTheOffer() async throws {
-        let world = SealedWorld()
-        world.pinMac()
-        world.reply(offer: world.offer())
+        let world = SealedWorld.sealing()
         world.facts.origin = "https://b.example"
         let check = try await world.open()
         XCTAssertEqual(check.reply, .offerRefused)
@@ -193,13 +187,25 @@ final class SecretSealingRouteTests: XCTestCase {
         }
     }
 
+    func testSavedCardsComeOverADirectConnectionOnly() async throws {
+        let world = SealedWorld(), thread = "\(world.hub)::thr-1", site = "https://shop.example"
+        world.facts = SecretRequestFacts(kind: "card", origin: site)
+        world.reply(kind: "direct_encrypted", extra: ["vaultChoices": [["id": "sec_1", "name": "Visa", "origin": site]]])
+        let check = try await world.client.openSecretIntake(threadID: thread, requestID: "r1", request: world.facts)
+        XCTAssertEqual(check.choices, [], "a card is no answer by reference")
+        let card = try XCTUnwrap(check.cards.items.first), pin = try XCTUnwrap(check.pin)
+        try await world.client.answerThreadSecretRequest(threadID: thread, requestID: "r1", card: card, code: "123", pin: pin)
+        let sent = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(world.sent("answer_secret_request")[0]))
+        XCTAssertEqual(sent["answer"] as? [String: String], ["type": "use_saved_card", "vaultItemId": "sec_1", "cvc": "123"])
+        let behindHub = try await world.open()
+        XCTAssertEqual(behindHub.cards, SavedCards(), "a hub could make them up to get the code")
+    }
+
     // MARK: Sending
 
     func testAClosedPromptSendsNothing() async throws {
         for (error, expected) in [(SecretApprovalError.cancelled, SealedAnswerError.cancelled), (.refused, .ownerNotConfirmed)] {
-            let world = SealedWorld()
-            world.pinMac()
-            world.reply(offer: world.offer())
+            let world = SealedWorld.sealing()
             world.client.secretSigner = FakeApprovalSigner(error: error)
             let check = try await world.open()
             do { try await world.send(check); XCTFail("sent") } catch { XCTAssertEqual(error as? SealedAnswerError, expected) }
@@ -209,9 +215,7 @@ final class SecretSealingRouteTests: XCTestCase {
     }
 
     func testAReferenceStopsBeforeItIsSealed() async throws {
-        let world = SealedWorld()
-        world.pinMac()
-        world.reply(offer: world.offer())
+        let world = SealedWorld.sealing()
         let check = try await world.open()
         for value in ["op://Work/npm/token", "  OP://damaged"] {
             do { try await world.send(check, submission: InboxSecretSubmission(value: value)); XCTFail(value) }
@@ -222,9 +226,7 @@ final class SecretSealingRouteTests: XCTestCase {
     }
 
     func testAnUnclearResultIsSaidAsSuch() async throws {
-        let world = SealedWorld()
-        world.pinMac()
-        world.reply(offer: world.offer(), receipt: false)
+        let world = SealedWorld.sealing(receipt: false)
         let check = try await world.open()
         do { try await world.send(check); XCTFail("clear") } catch { XCTAssertEqual(error as? SealedAnswerError, .unclear) }
         XCTAssertEqual(world.sent("answer_secret_envelope").count, 1)
@@ -232,9 +234,7 @@ final class SecretSealingRouteTests: XCTestCase {
     }
 
     func testAConnectionThatChangedDuringThePromptGetsNothing() async throws {
-        let world = SealedWorld()
-        world.pinMac()
-        world.reply(offer: world.offer())
+        let world = SealedWorld.sealing()
         let check = try await world.open()
         let client = world.client, hub = world.hub
         client.secretSigner = FakeApprovalSigner(whileOpen: { client.lock.withLock { client.socketIDByEnv[hub] = "s-new" } })
@@ -309,9 +309,7 @@ final class SealedSecretFlowTests: XCTestCase {
 
     func testASealedRouteSendsOneEnvelopeAndNothingElse() async throws {
         let host = Host(sealed)
-        XCTAssertFalse(sealed.locksInput)
-        XCTAssertTrue(sealed.isProtected)
-        XCTAssertFalse(sealed.allowsPhoneVaultSave)
+        XCTAssertEqual([sealed.locksInput, sealed.isProtected, sealed.allowsPhoneVaultSave], [false, true, false])
         let sent = await (try host.flow()).send(submission, saveAs: "KEY", seen: sealed)
         XCTAssertTrue(sent)
         XCTAssertEqual([host.sealedSends, host.plainSends], [1, 0])

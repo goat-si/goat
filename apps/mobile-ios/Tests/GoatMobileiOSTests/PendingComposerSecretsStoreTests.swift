@@ -11,8 +11,7 @@ final class PendingComposerSecretsStoreTests: XCTestCase {
     private let secret = ["test", "only", "value"].joined(separator: "-")
 
     func testValuesSurviveAShortVisitElsewhereAndAreDroppedAfterTwoMinutes() {
-        let clock = TestClock()
-        let store = PendingComposerSecretsStore(retention: SecretRetention(now: { clock.now }))
+        let clock = TestClock(), store = PendingComposerSecretsStore(retention: SecretRetention(now: { clock.now }))
         let chip = store.add(name: "API_KEY", value: secret, to: "t1")
         store.leave("t1")
         clock.advance(119)
@@ -45,8 +44,7 @@ final class PendingComposerSecretsStoreTests: XCTestCase {
 
     func testAChipAddedDuringASendStaysInTheComposer() {
         let store = PendingComposerSecretsStore()
-        let first = store.add(name: "A", value: secret, to: "t1")
-        let second = store.add(name: "A", value: secret, to: "t1")
+        let first = store.add(name: "A", value: secret, to: "t1"), second = store.add(name: "A", value: secret, to: "t1")
         XCTAssertEqual(second.name, "A_2")
         store.markDispatched([first.id], in: "t1", openRequestIDs: [])
         XCTAssertEqual(store.chips(in: "t1").map(\.name), ["A_2"])
@@ -67,8 +65,7 @@ final class PendingComposerSecretsStoreTests: XCTestCase {
     }
 
     func testRequestFormsFollowTheSameLimit() {
-        let clock = TestClock()
-        let store = SecretRequestDraftStore(retention: SecretRetention(now: { clock.now }))
+        let clock = TestClock(), store = SecretRequestDraftStore(retention: SecretRetention(now: { clock.now }))
         store.setForm(SecretRequestForm(value: secret), scope: "t1", requestID: "r1")
         store.leave("t1")
         clock.advance(30)

@@ -104,6 +104,14 @@ final class SealedWorld {
         reply()
     }
 
+    /// The machine behind the hub is pinned, and its offer is good.
+    static func sealing(receipt: Bool = true) -> SealedWorld {
+        let world = SealedWorld()
+        world.pinMac()
+        world.reply(offer: world.offer(), receipt: receipt)
+        return world
+    }
+
     static func record(_ environmentID: String, _ nodeID: String, _ key: UInt8, _ name: String) -> PersistedPairedMachineRecord {
         PersistedPairedMachineRecord(environmentID: environmentID, nodeID: nodeID, displayName: name, remoteNoisePubB64: testKey(key),
                                      relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct")

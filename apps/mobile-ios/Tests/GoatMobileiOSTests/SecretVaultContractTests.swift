@@ -142,6 +142,23 @@ final class SecretVaultContractTests: XCTestCase {
         XCTAssertEqual(failed, .failed)
     }
 
+    func testSavedCardsAreTheOnesOfTheSiteThatCanBeToldApart() throws {
+        let start = String(repeating: "Work Visa ", count: 8), site = "https://shop.example"
+        func offered(_ names: [String], origin: String? = "https://shop.example") throws -> SavedCards {
+            let choices = names.enumerated().map { ["id": "sec_\($0)", "name": $1, "origin": site] }
+                + [["id": "op", "name": "Other vault", "origin": site, "provider": "1password"], ["id": "b", "name": "Other site", "origin": "https://b.example"], ["id": "c", "name": "No site"]]
+            let raw = LiveGoatCoreClientProjections.encodeJSON(["secretIntake": ["routeTrust": ["kind": "local"], "offer": ["meta": ["kind": "card"]], "vaultChoices": choices]])
+            return SavedCards(try LiveGoatCoreClient.parseSecretIntake(raw).choices, origin: origin)
+        }
+        let long = try offered([start + "1234", start + "5678"])
+        XCTAssertEqual(long.items.map(\.name), [start + "1234", start + "5678"])
+        XCTAssertFalse(long.lookAlike)
+        let alike = try offered(["Work Visa", "Home  Visa", "Home Ｖisa", "Travel", "Travel\u{FE0E}", "\u{FE0E}", String(repeating: "x", count: 129)])
+        XCTAssertEqual(alike.items.map(\.name), ["Work Visa"])
+        XCTAssertTrue(alike.lookAlike)
+        XCTAssertEqual(try offered(["Work Visa"], origin: nil), SavedCards())
+    }
+
     func testChoiceAnswerIsAReferenceWithoutAnyValue() throws {
         let wire = LiveGoatCoreClient.encodeVaultReferenceAnswer(VaultChoiceItem(id: "sec_1", name: "Key", username: "jun"))
         XCTAssertEqual(wire as NSDictionary, ["type": "reference", "reference": ["provider": "local_vault", "reference": "sec_1"]] as NSDictionary)
