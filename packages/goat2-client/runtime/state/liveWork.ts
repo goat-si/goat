@@ -3,26 +3,20 @@
 import {
   isKnownTurnItem,
   type LiveWorkItem,
-  type ThreadLiveWork,
   type TurnItem,
-  type WorkflowRunSnapshot,
 } from "@goat2/contracts-rs";
-import { ENDED, isItemOfWork, loggedNativeSubagents, millis, type SubagentItem, type ThreadWorkInput } from "@goat2/client/ending-work";
+import { ENDED, isItemOfWork, liveWorkDriver, loggedNativeSubagents, millis, type SubagentItem, type ThreadWorkInput } from "@goat2/client/ending-work";
 
-export type { ThreadWorkInput } from "@goat2/client/ending-work";
+export { liveWorkDriver, type ThreadWorkInput } from "@goat2/client/ending-work";
 
 type RunningItems = Readonly<Record<string, TurnItem>>;
 
 export const isWorkflowWork = (work: LiveWorkItem): boolean => work.kind === "workflow" || work.workflow !== undefined;
 
-/** The engine's name as turn items and agent keys write it. */
-export const liveWorkDriver = (work: Pick<LiveWorkItem, "driver">): string =>
-  typeof work.driver === "string" ? work.driver : JSON.stringify(work.driver);
-
 /** The stored end is newer than what the live list says: the list only has not caught up yet. */
-function endedInLog(work: LiveWorkItem, logged: ReadonlyMap<string, SubagentItem>): boolean {
-  const item = logged.get(work.taskId);
-  return item !== undefined && isItemOfWork(work, item) && ENDED.has(item.status) && millis(item.updatedAt) >= millis(work.updatedAt);
+function endedInLog(work: LiveWorkItem, logged: ReturnType<typeof loggedNativeSubagents>): boolean {
+  const item = logged.get(work.taskId)?.findLast(call => isItemOfWork(work, call));
+  return item !== undefined && ENDED.has(item.status) && millis(item.updatedAt) >= millis(work.updatedAt);
 }
 
 export interface CurrentWork {
@@ -45,8 +39,9 @@ export function currentWork(view: ThreadWorkInput): ReadonlyArray<CurrentWork> {
 
 /** The tasks a workflow started: its card stands for them. A subagent's own subagents are shown like any other. */
 function withoutWorkflowAgents(current: ReadonlyArray<CurrentWork>): ReadonlyArray<CurrentWork> {
-  const workflows = new Set(current.flatMap(({ work }) => (isWorkflowWork(work) ? [work.taskId] : [])));
-  return workflows.size === 0 ? current : current.filter(({ work }) => work.parentTaskId === undefined || !workflows.has(work.parentTaskId));
+  const scope = (work: LiveWorkItem, id: string) => JSON.stringify([liveWorkDriver(work), work.runId, id]);
+  const workflows = new Set(current.flatMap(({ work }) => (isWorkflowWork(work) ? [scope(work, work.taskId)] : [])));
+  return workflows.size === 0 ? current : current.filter(({ work }) => work.parentTaskId === undefined || !workflows.has(scope(work, work.parentTaskId)));
 }
 
 const sameWork = (work: LiveWorkItem, item: SubagentItem | undefined): SubagentItem | undefined =>
@@ -101,44 +96,11 @@ export function runningWithLiveWork(input: ThreadWorkInput & { readonly threadId
   }
   const merged: Record<string, TurnItem> = { ...running };
   for (const { work } of current) {
-    const base = sameWork(work, bySubagent.get(work.taskId)) ?? sameWork(work, logged.get(work.taskId));
+    const base = sameWork(work, bySubagent.get(work.taskId)) ?? logged.get(work.taskId)?.findLast(call => isItemOfWork(work, call));
     const item = liveItem(input.threadId, work, base, ordinal++);
     merged[item.id] = item;
   }
   return merged;
-}
-
-export interface NativeWorkflow {
-  readonly driver: string;
-  /** The task as the host names it: a member's `parentTaskId`. */
-  readonly subagentId: string;
-  readonly run: WorkflowRunSnapshot;
-  readonly runId: string | null;
-  readonly status: string;
-  readonly live: boolean;
-  readonly updatedAt: string;
-}
-
-/** Every workflow the thread knows, stored and running, by subagent id. The live one wins while it runs. */
-export function threadWorkflows(input: ThreadWorkInput & { readonly running: RunningItems }): ReadonlyMap<string, NativeWorkflow> {
-  const workflows = new Map<string, NativeWorkflow>();
-  const add = (item: SubagentItem) => {
-    if (item.workflow === undefined) return;
-    workflows.set(item.subagentId, {
-      driver: item.driver, subagentId: item.subagentId, run: item.workflow, runId: item.runId, status: item.status,
-      live: false, updatedAt: item.updatedAt,
-    });
-  };
-  for (const item of loggedNativeSubagents(input.lines).values()) add(item);
-  for (const item of Object.values(input.running)) if (isKnownTurnItem(item) && item.type === "subagent") add(item);
-  for (const { work } of currentWork(input)) {
-    if (work.workflow === undefined) continue;
-    workflows.set(work.taskId, {
-      driver: liveWorkDriver(work), subagentId: work.taskId, run: work.workflow, runId: work.runId ?? workflows.get(work.taskId)?.runId ?? null,
-      status: work.status, live: true, updatedAt: work.updatedAt,
-    });
-  }
-  return workflows;
 }
 
 /** One running task as a list row of the sidebar needs it. */

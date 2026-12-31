@@ -2,7 +2,7 @@ import type { LiveWorkItem, LogLine, ThreadLiveWork, TurnItem } from "@goat2/con
 import { describe, expect, it } from "vitest";
 
 import { endingWorkAfter, endingWorkWithLine } from "@goat2/client/ending-work";
-import { currentWork, liveWorkTasks, runningWithLiveWork, threadWorkflows } from "./liveWork.ts";
+import { currentWork, liveWorkTasks, runningWithLiveWork } from "./liveWork.ts";
 
 const at = (second: number) => `2026-12-27T10:00:${String(second).padStart(2, "0")}Z`;
 const workflow = { taskId: "task", workflowName: "Review", status: "running", phases: [], agents: [], unphasedCounts: { total: 0, queued: 0, running: 0, completed: 0, failed: 0 } };
@@ -120,16 +120,22 @@ describe("work whose stored item is still to come", () => {
 
 describe("live work lists", () => {
   it("counts a workflow once for the sidebar", () => {
-    expect(liveWorkTasks({ lines: [], liveWork: live(work("wf", { workflow }), work("a", { parentTaskId: "wf" }), work("b", { title: "Explore" })) })).toEqual([
-      { taskId: "wf", kind: "workflow", title: "Review" }, { taskId: "b", kind: "subagent", title: "Explore" },
+    expect(liveWorkTasks({ lines: [], liveWork: live(work("wf", { workflow }), work("a", { parentTaskId: "wf" }),
+      work("b", { title: "Explore", driver: "codex", parentTaskId: "wf" }), work("c", { parentTaskId: "wf", runId: "other" })) })).toEqual([
+      { taskId: "wf", kind: "workflow", title: "Review" }, { taskId: "b", kind: "subagent", title: "Explore" }, { taskId: "c", kind: "subagent", title: null },
     ]);
   });
 
-  it("knows stored workflows and prefers the live one while it runs", () => {
-    const stored = ended(row("call-1", "wf", { status: "completed", updatedAt: at(2), workflow: { ...workflow, status: "completed" } }));
-    const only = [...threadWorkflows({ liveWork: null, running: {}, lines: [stored] }).values()];
-    expect(only).toMatchObject([{ subagentId: "wf", live: false, run: { status: "completed" } }]);
-    const both = [...threadWorkflows({ liveWork: live(work("wf", { workflow })), running: {}, lines: [stored] }).values()];
-    expect(both).toMatchObject([{ live: true, status: "running" }]);
+  it("keeps a live call when another driver or run ended the same item id", () => {
+    const late = ended(row("call", "agent", { status: "completed", updatedAt: at(9) }));
+    const next = work("agent", { itemId: "call", runId: "r2" });
+    const other = work("agent", { itemId: "call", driver: "codex", runId: "r1" });
+    expect(currentWork({ liveWork: live(next, other), lines: [late] }).map(x => x.work)).toEqual([next, other]);
+    const prior = work("agent", { itemId: "call", runId: "r1" });
+    const different = ended(row("call", "agent", { status: "completed", runId: "r2", updatedAt: at(9) }));
+    expect(currentWork({ liveWork: live(prior), lines: [late, different] })).toEqual([]);
+    expect(endingWorkAfter({ endingWork: [prior], lines: [] }, live(next, other))).toEqual([prior]);
+    const registry = work("agent", { ...other, driver: { acpRegistry: { agentId: "example" } } });
+    expect(endingWorkWithLine([registry], ended(row("call", "agent", { status: "completed", updatedAt: at(9), driver: "acpRegistry" })))).toBeNull();
   });
 });

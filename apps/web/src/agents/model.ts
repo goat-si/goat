@@ -1,3 +1,6 @@
+import type { LiveWorkItem, NativeAgentSummary, WorkflowRunSnapshot } from '@goat2/contracts-rs'
+import { liveWorkDriver, type SubagentItem } from '@goat2/client/ending-work'
+
 export type AgentOrigin = 'app_owned' | 'provider_native'
 export type AgentLifecycle = 'queued' | 'running' | 'done' | 'failed' | 'interrupted' | 'unknown'
 
@@ -8,9 +11,13 @@ export interface AgentEntry {
   childThreadId: string | null
   /** Scoped identity for reading; childThreadId remains the command target. */
   viewThreadId?: string
+  parentItemId?: string | null
+  parentTaskId?: string
   itemId: string | null
+  itemAliases?: readonly string[]
   runId: string | null
   driver: string | null
+  registryDriver?: Extract<LiveWorkItem['driver'], object>
   subagentId: string | null
   title: string | null
   task: string | null
@@ -18,6 +25,7 @@ export interface AgentEntry {
   model: string | null
   effort: string | null
   lifecycle: AgentLifecycle
+  waiting?: true
   needsYou: boolean
   createdAt: number | null
   updatedAt: number | null
@@ -42,11 +50,18 @@ export interface AgentEntry {
 export interface NativeAgentRecord {
   epoch: string
   nativeKey: string
+  parentItemId?: string | null
+  parentTaskId?: string
   itemId: string
   firstItemId?: string | undefined
+  itemAliases?: readonly string[]
+  workflow?: WorkflowRunSnapshot | undefined
+  live?: LiveWorkItem
+  ending?: boolean
   runId?: string | null
   ordinal?: number | null
   driver: string
+  registryDriver?: Extract<LiveWorkItem['driver'], object>
   subagentId: string
   childThreadId: string | null
   status: string
@@ -61,6 +76,44 @@ export interface NativeAgentRecord {
   lastAt: number
 }
 
+export const nativeRecordKey = (driver: string, id: string) => JSON.stringify([driver, id])
+
+export const nativeRunKey = (driver: string | null, runId: string | null | undefined, id: string) =>
+  JSON.stringify([driver, runId, id])
+
+/** The store resolves the ACP slug against the thread's engine at the time of the item. */
+export function nativeItemDriver(item: SubagentItem, seq: number, summaries?: readonly NativeAgentSummary[], live?: readonly LiveWorkItem[]) {
+  if (item.driver !== 'acpRegistry') return item.driver
+  const candidates = (summaries ?? []).filter(a => typeof a.driver === 'object' && a.subagentId === item.subagentId)
+  const anchor = candidates.find(a => a.firstSeq === seq || a.lastSeq === seq)
+  if (anchor) return liveWorkDriver(anchor)
+  const owners = candidates.filter(a => a.runId === item.runId && (!seq || (a.firstSeq < seq && seq < a.lastSeq)))
+  const [owner, ambiguous] = owners
+  if (owner && !ambiguous) return liveWorkDriver(owner)
+  const [call, other] = (live ?? []).filter(work => typeof work.driver === 'object' && work.taskId === item.subagentId &&
+    work.runId === item.runId && work.itemId === item.id)
+  return call && !other ? liveWorkDriver(call) : item.driver
+}
+
+/** First item is thread-wide for request matching. Graph edges only use items of the selected run. */
+export class NativeItemAliases {
+  private readonly ids = new Map<string, Set<string>>()
+
+  add(record: NativeAgentRecord) {
+    const key = nativeRunKey(record.driver, record.runId, record.subagentId)
+    const ids = this.ids.get(key) ?? new Set<string>()
+    if (record.itemId) ids.add(record.itemId)
+    if (record.itemAliases) for (const id of record.itemAliases) ids.add(id)
+    else if (record.firstItemId) ids.add(record.firstItemId)
+    this.ids.set(key, ids)
+  }
+
+  of(record: NativeAgentRecord) {
+    const ids = this.ids.get(nativeRunKey(record.driver, record.runId, record.subagentId))
+    return ids ? [...ids].filter(id => id !== record.itemId) : []
+  }
+}
+
 export interface RecoveredNativeSnapshot {
   epoch: string
   entries: ReadonlyMap<string, NativeAgentRecord>
@@ -72,6 +125,7 @@ export interface AgentProjection {
   entries: readonly AgentEntry[]
   counts: { total: number; running: number; needsYou: number; failed: number; done: number }
   loading: boolean
+  nativeHistoryPending?: boolean
   stale: boolean
   complete: boolean
   nativeAgentsTruncated: boolean

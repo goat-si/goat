@@ -4,11 +4,31 @@
 // names its run), so an item is (runId, itemId). v1's timeline keys a row by its item id alone, so the timeline gets one
 // id per (run, item): the first run that completes an id keeps it as is (every thread without reuse is unchanged), and a
 // later run's item with the same id becomes <itemId>@run:<runId>. Whatever asks the host about a row parses it back.
+import { isItemOfWork, type SubagentItem } from "@goat2/client/ending-work";
+import type { LiveWorkItem } from "@goat2/contracts-rs";
+import { threadKeyParts } from "../host/threadIdentity.ts";
+
 const RUN_SEPARATOR = "@run:";
 
 /** A later run's id for an item id an earlier run already used. */
 export function qualifiedItemId(itemId: string, runId: string): string {
   return itemId + RUN_SEPARATOR + runId;
+}
+
+export function matchesWorkflowWork(
+  threadId: string,
+  item: Pick<SubagentItem, "id" | "threadId" | "runId" | "driver" | "subagentId">,
+  work: Pick<LiveWorkItem, "driver" | "taskId" | "runId" | "itemId">,
+): boolean {
+  if (work.taskId !== item.subagentId || (item.threadId !== threadId && item.threadId !== threadKeyParts(threadId)?.threadId)) return false;
+  if (isItemOfWork(work, item)) return true;
+  const { runId, itemId } = work;
+  if (runId === undefined) return false;
+  // Recreate the projected address exactly. A host item id can itself contain "@run:".
+  const fork = item.runId === JSON.stringify([threadId, runId]);
+  if (!fork && item.runId !== runId) return false;
+  if (itemId !== undefined && item.id !== (fork ? JSON.stringify([threadId, itemId, runId]) : qualifiedItemId(itemId, runId))) return false;
+  return isItemOfWork(work, { driver: item.driver, id: itemId ?? item.id, runId });
 }
 
 /** A timeline row's item id as the host knows it, with the run it names (null: the run that used the id first). */

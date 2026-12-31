@@ -8,16 +8,16 @@ import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { MergeBackControl } from "./MergeBackControl";
-import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
+import { resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
+import { workerTree, isSubagent } from "./workerTree.ts";
 import { useLocalNodeId } from "../state/fleetSnapshot.ts";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
-
-type Translate = ReturnType<typeof useWebT>;
+import { useWebT } from "../i18n/index.ts";
+import { agentLineageStatus, cardLineageStatus, childLifecycle, lineageStatusLabel } from "./lineageStatus.ts";
 import { useProviderEntries } from "../providers/context";
 import { useAgents } from "./useAgents";
 import { agentName as agentTitleName } from "./agentTitle";
 import type { AgentEntry } from "./model";
-import { isFailedStartHold } from "../host/cardSelectors.ts";
+import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { V1AgentProviderIcon } from "./V1AgentInlineRow";
 import { V1AgentTimeLabel } from "./V1AgentTimeLabel";
 import { ThreadDetailsSection } from "../components/chat/ThreadDetailsSection";
@@ -111,47 +111,11 @@ function readDelegatedFrom(card: ThreadCard): CardLaunchedBy | null {
   return raw;
 }
 
-// localNodeId: a child whose launcher another machine names (its card missing) is never listed under a same-id thread here.
-function isChildOfCard(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, localNodeId: string | null): boolean {
-  return matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "direct_or_delegated", localNodeId });
-}
-
 function peerLabelOf(card: ThreadCard): string | null {
   const name = card.machine?.name?.trim();
   if (name) return name;
   const nodeId = card.machine?.nodeId?.trim();
   return nodeId || null;
-}
-
-// GOAT 1 1:1 (launchFold.ts:74-95, threadLaunchState.ts:55-85): only a top-level thread whose launchedBy names this
-// thread is "Launched"; a child with card.parent is a task.create subagent and counts under the agents rows instead.
-function isLaunchedThreadOf(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, localNodeId: string | null): boolean {
-  return candidate.archivedAt === null && matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "launched_non_delegated", localNodeId });
-}
-
-function cardLineageStatus(card: ThreadCard): string {
-  if (card.fenced !== undefined && card.fenced !== null) return "failed";
-  if (card.workspace?.preparation === "failed") return "failed";
-  if (card.status === "failed") return "failed";
-  if (isFailedStartHold(card)) return "failed";
-  if (card.status === "needs_you" || card.needsYou !== null) return "waiting";
-  if (card.activeRunId || card.status === "running") return "running";
-  if (card.status === "queued") return "queued";
-  if (card.latestRunOutcome === "failed") return "failed";
-  if (card.latestRunOutcome === "interrupted") return "interrupted";
-  if (card.latestRunOutcome === "completed" || card.latestAnswerExcerpt.length > 0) return "completed";
-  return "idle";
-}
-
-function lineageStatusLabel(status: string, t: Translate): string {
-  const key: WebTranslationKey = status === "running" ? "lineage.status.running"
-    : status === "queued" ? "agents.status.queued"
-    : status === "waiting" ? "agents.row.status.waiting"
-    : status === "completed" ? "lineage.status.done"
-    : status === "failed" ? "agents.status.failed"
-    : status === "interrupted" ? "agents.status.stopped"
-    : "agents.row.status.idle";
-  return t(key);
 }
 
 function lineageStatusDotClass(status: string): string | null {
@@ -385,66 +349,9 @@ function NeedsYouDot() {
   );
 }
 
-function agentLineageStatus(agent: AgentEntry): string {
-  if (agent.needsYou) return "waiting";
-  switch (agent.lifecycle) {
-    case "running":
-      return "running";
-    case "queued":
-      return "queued";
-    case "done":
-      return "completed";
-    case "failed":
-      return "failed";
-    case "interrupted":
-      return "interrupted";
-    default:
-      return "idle";
-  }
-}
-
 function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): AgentEntry {
   const archived = child.archivedAt !== null;
   const activeRunId = child.activeRunId ?? null;
-  const failedStart = !archived && isFailedStartHold(child);
-  const status = archived
-    ? child.latestRunOutcome ?? "unknown"
-    : activeRunId
-      ? "running"
-      : failedStart
-        ? "failed"
-        : child.status === "needs_you"
-          ? "unknown"
-          : child.status === "idle"
-            ? child.latestRunOutcome ?? "unknown"
-            : child.status;
-  let lifecycle: AgentEntry["lifecycle"];
-  switch (status) {
-    case "queued":
-      lifecycle = "queued";
-      break;
-    case "pending":
-    case "running":
-    case "waiting":
-    case "needs_you":
-      lifecycle = "running";
-      break;
-    case "completed":
-      lifecycle = "done";
-      break;
-    case "failed":
-      lifecycle = "failed";
-      break;
-    case "cancelled":
-    case "interrupted":
-    case "interrupted_by_restart":
-    case "stopped_by_person":
-      lifecycle = "interrupted";
-      break;
-    default:
-      lifecycle = "unknown";
-      break;
-  }
   const updatedMs = Date.parse(child.updatedAt);
   const remotePeerLabel = readDelegatedFrom(child) !== null ? peerLabelOf(child) : null;
   return {
@@ -462,8 +369,8 @@ function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): Ag
     providerInstanceId: child.engine.providerInstanceId,
     model: child.engine.modelSelection.model,
     effort: null,
-    lifecycle,
-    needsYou: !archived && !failedStart && (child.needsYou !== null || child.status === "needs_you"),
+    lifecycle: childLifecycle(child),
+    needsYou: !archived && cardNeedsYouCount(child) > 0,
     createdAt: null,
     updatedAt: Number.isFinite(updatedMs) ? updatedMs : null,
     summary: child.latestAnswerExcerpt || null,
@@ -597,6 +504,28 @@ function PreviousAgentRow({
   );
 }
 
+function lineageRows(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, entries: readonly AgentEntry[], localNodeId: string | null) {
+  const threadId = threadKey(card.id, card.machine);
+  const direct = workerTree(card, cards, [], localNodeId).children;
+  const launchedRows: LaunchedRow[] = direct.flatMap(({ card: child, key }) =>
+    child && !isSubagent(child) ? [{
+      threadId: key, title: child.title || child.id, status: cardLineageStatus(child),
+      updatedAt: child.updatedAt, unread: child.unread === true,
+    }] : [],
+  );
+  const childKey = (entry: AgentEntry) => entry.viewThreadId ?? (entry.childThreadId ? threadKey(entry.childThreadId, card.machine) : null);
+  const launchedIds = new Set(launchedRows.map(row => row.threadId));
+  const subagentEntries = entries.filter(entry => {
+    const key = childKey(entry);
+    return !key || !launchedIds.has(key);
+  });
+  const known = new Set(subagentEntries.map(childKey));
+  for (const { card: child, key } of direct) {
+    if (child && isSubagent(child) && !known.has(key)) subagentEntries.push(cardToFallbackAgentEntry(child, threadId));
+  }
+  return { launchedRows, subagentEntries };
+}
+
 export function V1AgentsDetailsSection({
   threadId,
   card,
@@ -634,40 +563,8 @@ export function V1AgentsDetailsSection({
     setPreviousVisibleCount(THREAD_LINEAGE_INITIAL_COUNT);
   }
 
-  const launchedRows: LaunchedRow[] = Object.values(cards)
-    .filter((candidate) => isLaunchedThreadOf(candidate, threadId, card, cards, localNodeId))
-    .map((candidate) => ({
-      threadId: threadKey(candidate.id, candidate.machine),
-      title: candidate.title || candidate.id,
-      status: cardLineageStatus(candidate),
-      updatedAt: candidate.updatedAt,
-      unread: candidate.unread === true,
-    }))
-    .sort(compareLaunchedRows);
-
-  const launchedIds = new Set(launchedRows.map((row) => row.threadId));
-
-  const subagentEntries: AgentEntry[] = client
-    ? projection.entries.filter((entry) => {
-        const key = entry.viewThreadId ?? entry.childThreadId;
-        return !(key !== null && launchedIds.has(key));
-      })
-    : [];
-  const projectedChildIds = new Set(
-    subagentEntries.map((entry) => entry.viewThreadId ?? entry.childThreadId).filter(Boolean),
-  );
-  for (const child of Object.values(cards)) {
-    const childKey = threadKey(child.id, child.machine);
-    if (
-      isChildOfCard(child, threadId, card, cards, localNodeId) &&
-      !launchedIds.has(childKey) &&
-      !projectedChildIds.has(childKey)
-    ) {
-      subagentEntries.push(cardToFallbackAgentEntry(child, threadId));
-      projectedChildIds.add(childKey);
-    }
-  }
-
+  const { launchedRows, subagentEntries } = lineageRows(card, cards, projection.entries, localNodeId);
+  launchedRows.sort(compareLaunchedRows);
   const activeAgents = subagentEntries
     .filter((entry) => entry.lifecycle === "running" || entry.lifecycle === "queued")
     .sort(compareActiveAgents);
