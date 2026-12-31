@@ -1205,8 +1205,8 @@ class Beta25BotsConnectorsInboxTest {
         live.snapshot.put("connectors", JSONArray().put(connector("linear", "connected")).put(connector("notion", "connected"))).put("catalog", JSONArray())
         val ui = renderShell(live)
         ui.await("the roster") { ui.has("Scout") }
-        assertFalse("A card or an open sheet: ${ui.texts()}", ui.has("Let your bots work with mail, calendars and documents.") || ui.has("2 connected"))
         ui.click("More actions")
+        assertFalse("A card or an open sheet: ${ui.texts()}", ui.has("Let your bots work with mail, calendars and documents.") || ui.has("2 connected"))
         assertEquals("One way in: ${ui.texts()}", 1, ui.texts().count { it.startsWith("Connect apps") })
         ui.click("Connect apps")
         ui.await("the sheet") { ui.has("2 connected") }
