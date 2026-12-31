@@ -275,6 +275,21 @@
       push(textEntry);
     }
 
+    var UNREAD_TAGS = Object.assign({ TITLE: true, DESC: true }, TEXTLESS_TAGS);
+    // The hand over a card shows over everything in it. Only the outermost element says so, with the words of a small one.
+    function handOver(el, style, isInteractive) {
+      if (style.cursor !== "pointer") return null;
+      var isOuter = !pointerElements.has(flatParent(el));
+      var card = isOuter && !isInteractive ? cardWords(el) : "";
+      if (!isOuter || isInteractive || card) pointerElements.add(el);
+      return isOuter ? { card: card } : null;
+    }
+    // The picture on a button says what the button's name says.
+    function isIcon(el, parentId) {
+      if (tagOf(el) !== "SVG") return false;
+      return (namesById.get(composedParentId(el, parentId)) || "").indexOf(titleOf(el) || "\n") >= 0;
+    }
+
     // What the row of an element says. control is the hidden field that a label stands for.
     function describe(entry, current, control, fInfo, ownText, card) {
       var tag = tagOf(current);
@@ -317,7 +332,7 @@
       if (nodeTypeOf(node) !== 1) return;
       var current = node;
       var tag = tagOf(current);
-      if (TEXTLESS_TAGS[tag] || tag === "TITLE" || tag === "DESC") return;
+      if (UNREAD_TAGS[tag]) return;
 
       var style = frame.win.getComputedStyle(current);
       if (!isDisplayed(current, style)) return;
@@ -380,15 +395,10 @@
       var repeatsParent =
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
-      // The hand over a card shows over everything in it. Only the outermost element says so.
-      var pointed = !reading && !inField && style.cursor === "pointer";
-      var isOuter = pointed && !pointerElements.has(flatParent(current));
-      var card = isOuter && !isInteractive ? cardWords(current) : "";
-      if (pointed && (!isOuter || isInteractive || card)) pointerElements.add(current);
-      // The picture on a button says what the button's name says.
-      var isIcon = tag === "SVG" && (namesById.get(composedParentId(current, parentId)) || "").indexOf(titleOf(current) || "\n") >= 0;
+      var hand = reading || inField ? null : handOver(current, style, isInteractive);
+      var card = hand ? hand.card : "";
 
-      if (!reading && !inField && !hiddenSelf && !repeatsParent && !isIcon && (isInteractive || ownText || card) || reading && fInfo && !hiddenSelf) {
+      if (!reading && !inField && !hiddenSelf && !repeatsParent && !isIcon(current, parentId) && (isInteractive || ownText || card) || reading && fInfo && !hiddenSelf) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
@@ -398,7 +408,7 @@
           var rect = boxOf(current);
           var bounds = tabBounds(rect);
           var states = computeStates(control || current, rect, style);
-          if (isOuter) states.push("pointer");
+          if (hand) states.push("pointer");
           if (isInteractive && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");
 
           var entry = {
