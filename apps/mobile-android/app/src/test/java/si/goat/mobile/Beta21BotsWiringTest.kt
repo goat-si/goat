@@ -552,6 +552,7 @@ class Beta21BotsWiringTest {
         fun composerIsThere() = run { idle(); nodes().any { "Send message" in it.labels() && it.layoutInfo.isPlaced } }
         typeInComposer("half a thought")
         assertTrue(composerIsThere())
+        tap("More actions")
         tap("Find in chat")
         assertFalse(composerIsThere())
         assertEquals("half a thought", viewModel.uiState.value.composerText)
