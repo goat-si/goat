@@ -16,6 +16,8 @@ use goat2_host::thread_actions::title::{
     ALREADY_PENDING, GENERATION_FAILED, NO_MESSAGES, TIMED_OUT,
 };
 
+#[path = "support/send_input.rs"]
+mod send_input;
 #[path = "support/start_thread.rs"]
 mod start_thread;
 
@@ -39,6 +41,7 @@ async fn open_in(dir: tempfile::TempDir, deadline: Duration) -> T {
         .collect();
     let fake = FakeEngine::new(FakeScript::default());
     let opts = HostOptions {
+        bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
         title_deadline: deadline,
         memory_sample: Duration::from_secs(3600),
         auto_settle_after: None,
@@ -245,13 +248,7 @@ async fn failures_are_fixed_sentences_on_the_card_never_thread_errors() {
         .set_text_answer(Some(Err("codex: secret detail".into())), Duration::ZERO);
     t.host.command(regenerate_frame("f-1", &id)).await.unwrap();
     eventually("failed", || outcome(&t, &id).is_some()).await;
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
 
     // An answer that does not match the schema.
     t.fake
@@ -265,23 +262,12 @@ async fn failures_are_fixed_sentences_on_the_card_never_thread_errors() {
                 .is_some_and(|r| r.request_id.as_str() != "")
     })
     .await;
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
 
     // The deadline: the answer is held, so the job's deadline is the only way the call can end.
     let short = open(Duration::from_millis(300)).await;
     let late = answered_thread(&short, "deadline").await;
-    short.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Late", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&short, "Late");
     short.fake.hold_text();
     short
         .host
@@ -303,12 +289,7 @@ async fn failures_are_fixed_sentences_on_the_card_never_thread_errors() {
     );
 
     // A model answering "New thread" or the same title changes nothing.
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "New thread", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "New thread");
     t.host.command(regenerate_frame("f-4", &id)).await.unwrap();
     eventually("unchanged", || {
         card(&t, &id).title_regeneration.is_none()
@@ -322,12 +303,7 @@ async fn failures_are_fixed_sentences_on_the_card_never_thread_errors() {
 async fn a_thread_without_messages_or_a_provider_without_text_generation_fails_plainly() {
     let t = open(Duration::from_secs(10)).await;
     let empty = start_thread(&t, "empty", None).await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "X", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "X");
     t.host
         .command(regenerate_frame("e-1", &empty))
         .await
@@ -342,13 +318,7 @@ async fn a_thread_without_messages_or_a_provider_without_text_generation_fails_p
     t.fake.set_text_answer(None, Duration::ZERO);
     t.host.command(regenerate_frame("u-1", &id)).await.unwrap();
     eventually("failed", || outcome(&t, &id).is_some()).await;
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
 
     let missing = t
         .host
@@ -456,14 +426,8 @@ async fn the_context_follows_delivery_with_queued_edits_and_without_cancelled_in
         card(&t, &id).status == goat2_contracts::ThreadStatus::Running
     })
     .await;
-    let send = |key: &str, text: &str| {
-        frame(
-            serde_json::json!({"type": "send_input", "reqId": "r", "clientRequestId": key,
-            "threadId": id, "text": text, "mode": "followup"}),
-        )
-    };
-    t.host.command(send("q-2", "second ask")).await.unwrap();
-    t.host.command(send("q-3", "dropped ask")).await.unwrap();
+    send(&t, &id, "q-2", "second ask").await;
+    send(&t, &id, "q-3", "dropped ask").await;
     let queued = t.host.store().fold(&id).unwrap().queued_inputs;
     assert_eq!(queued.len(), 2);
     let (second, dropped) = (queued[0].input_id.clone(), queued[1].input_id.clone());
@@ -492,12 +456,7 @@ async fn the_context_follows_delivery_with_queued_edits_and_without_cancelled_in
         card(&t, &id).status != goat2_contracts::ThreadStatus::Running
     })
     .await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Ordered", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "Ordered");
     t.host
         .command(regenerate_frame("order-1", &id))
         .await
@@ -762,6 +721,25 @@ async fn start_untitled(t: &T, key: &str, text: &str) -> ThreadId {
         .unwrap()
 }
 
+async fn send(t: &T, id: &ThreadId, key: &str, text: &str) {
+    t.host
+        .command(send_input::send_input(
+            id,
+            "r",
+            key,
+            text,
+            goat2_contracts::InputMode::Followup,
+        ))
+        .await
+        .unwrap();
+}
+
+fn rename(id: &ThreadId, title: &str) -> ClientFrame {
+    frame(serde_json::json!({
+        "type": "rename_thread", "reqId": "r", "clientRequestId": format!("rn-{id}"), "threadId": id, "title": title
+    }))
+}
+
 /// The background-model calls for titles (a completed run's next-prompt suggestion call is not one).
 fn text_calls(t: &T) -> Vec<String> {
     t.fake
@@ -781,12 +759,7 @@ fn text_calls(t: &T) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_message_titles_an_untitled_thread_and_an_explicit_title_is_kept() {
     let t = open(Duration::from_secs(10)).await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Sidebar Flicker", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "Sidebar Flicker");
     let id = start_untitled(&t, "auto", "the sidebar flickers when I switch threads").await;
     eventually("titled", || card(&t, &id).title == "Sidebar Flicker").await;
     assert_eq!(card(&t, &id).title_source, Some(TitleSource::Auto));
@@ -821,14 +794,7 @@ async fn a_person_s_rename_before_the_first_title_arrives_is_kept() {
     t.fake.hold_text();
     let id = start_untitled(&t, "person", "fix the login page").await;
     eventually("generation started", || !text_calls(&t).is_empty()).await;
-    t.host
-        .command(
-            serde_json::from_value(serde_json::json!({"type": "rename_thread", "reqId": "r",
-            "clientRequestId": "rn", "threadId": id, "title": "Login Work"}))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+    t.host.command(rename(&id, "Login Work")).await.unwrap();
     t.fake.release_text();
     eventually("done", || outcome(&t, &id).is_some()).await;
     assert_eq!(
@@ -848,7 +814,6 @@ async fn the_first_title_is_tried_three_times_then_fails_quietly() {
     // slowly the start returns; the upper bound only catches a hang.
     let start = Instant::now();
     let id = start_untitled(&t, "retry", "plan the release").await;
-    let status = card(&t, &id).status;
     while outcome(&t, &id).is_none() {
         assert!(start.elapsed() < Duration::from_secs(60), "no completion");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -858,15 +823,8 @@ async fn the_first_title_is_tried_three_times_then_fails_quietly() {
         start.elapsed() >= Duration::from_secs(6),
         "2 s and 4 s apart"
     );
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
     assert_eq!(card(&t, &id).title, "plan the release");
-    let _ = status;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -884,13 +842,7 @@ async fn a_refused_first_title_is_tried_once() {
     let id = start_untitled(&t, "refused", "plan the release").await;
     eventually("done", || outcome(&t, &id).is_some()).await;
     assert_eq!(text_calls(&t).len(), 1, "a refusal is not retried");
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
     assert_eq!(card(&t, &id).title, "plan the release");
 }
 
@@ -904,12 +856,7 @@ async fn a_first_message_sent_after_an_empty_start_is_titled_once_in_its_own_app
     // Review P2 on 93fa2a1ed4: v1 requests the title on any first thread.message.send
     // (Orchestrator.ts:5277-5310), in the same commit as the message.
     let t = open(Duration::from_secs(10)).await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Release Plan", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "Release Plan");
     let id = t
         .host
         .command(frame(serde_json::json!({
@@ -922,13 +869,7 @@ async fn a_first_message_sent_after_an_empty_start_is_titled_once_in_its_own_app
         .unwrap();
     assert!(card(&t, &id).title_regeneration.is_none());
     assert!(text_calls(&t).is_empty(), "no message, no title");
-    t.host
-        .command(frame(serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "first", "threadId": id,
-            "text": "plan the release", "mode": "followup"
-        })))
-        .await
-        .unwrap();
+    send(&t, &id, "first", "plan the release").await;
     // The request and the message are one append: consecutive lines with the batch's one time.
     let log = lines(&t, &id);
     let request = log
@@ -948,13 +889,7 @@ async fn a_first_message_sent_after_an_empty_start_is_titled_once_in_its_own_app
     })
     .await;
     // A second message is not a first message: no new request.
-    t.host
-        .command(frame(serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "second", "threadId": id,
-            "text": "and the changelog", "mode": "followup"
-        })))
-        .await
-        .unwrap();
+    send(&t, &id, "second", "and the changelog").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(text_calls(&t).len(), 1);
     assert!(card(&t, &id).title_regeneration.is_none());
@@ -966,38 +901,23 @@ async fn a_greeting_s_title_gives_way_once_to_the_first_message_with_a_task() {
     // with task content asks the model once; greetings around it never do. Every decision is
     // written with its message, so the card right after each command is the proof.
     let t = open(Duration::from_secs(10)).await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Login Bug Fix", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "Login Bug Fix");
     let id = start_untitled(&t, "greet", "hi").await;
     assert_eq!(card(&t, &id).title, "hi");
     assert_eq!(card(&t, &id).title_source, Some(TitleSource::Auto));
-    let send = |key: &'static str, text: &'static str| {
-        t.host.command(frame(serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": key, "threadId": id,
-            "text": text, "mode": "followup"
-        })))
-    };
-    send("again", "ok thanks").await.unwrap();
+    send(&t, &id, "again", "ok thanks").await;
     assert!(
         card(&t, &id).title_regeneration.is_none(),
         "a greeting asks nothing"
     );
     assert_eq!(card(&t, &id).title, "hi");
-    send("task", "fix the login bug in the auth module")
-        .await
-        .unwrap();
+    send(&t, &id, "task", "fix the login bug in the auth module").await;
     assert!(
         card(&t, &id).title_regeneration.is_some(),
         "the task asks for a title"
     );
     eventually("titled", || card(&t, &id).title == "Login Bug Fix").await;
-    send("later", "and add a regression test for it")
-        .await
-        .unwrap();
+    send(&t, &id, "later", "and add a regression test for it").await;
     assert!(card(&t, &id).title_regeneration.is_none(), "titled once");
     eventually("the runs finish", || {
         card(&t, &id).latest_run_completed_at.is_some() && card(&t, &id).active_run_id.is_none()
@@ -1007,22 +927,85 @@ async fn a_greeting_s_title_gives_way_once_to_the_first_message_with_a_task() {
 
     // A title the person chose is never replaced, even a greeting-like one.
     let named = start_untitled(&t, "named", "hello").await;
-    t.host
-        .command(frame(serde_json::json!({
-            "type": "rename_thread", "reqId": "r", "clientRequestId": "rename", "threadId": named,
-            "title": "hey"
-        })))
-        .await
-        .unwrap();
-    t.host
-        .command(frame(serde_json::json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "named-task", "threadId": named,
-            "text": "plan the release", "mode": "followup"
-        })))
-        .await
-        .unwrap();
+    t.host.command(rename(&named, "hey")).await.unwrap();
+    send(&t, &named, "named-task", "plan the release").await;
     assert!(card(&t, &named).title_regeneration.is_none());
     assert_eq!(card(&t, &named).title, "hey");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_chats_title_the_first_task_but_keep_a_person_s_name() {
+    use goat2_host::core::actor::{Msg, NewInput};
+    let t = open(Duration::from_secs(30)).await;
+    let bot = t.host.roster_main().unwrap();
+    let tab = |key: &str, title: Option<&str>| {
+        t.host.command(frame(serde_json::json!({
+            "type": "bot_chat_tab", "reqId": "r", "clientRequestId": key, "botId": bot.bot_id,
+            "action": {"op": "open", "title": title}
+        })))
+    };
+    answer_title(&t, "Release Plan");
+    let id = tab("new", None).await.unwrap().thread_id.unwrap();
+    assert_eq!(card(&t, &id).title, bot.name);
+    assert!(card(&t, &id).title_regeneration.is_none());
+    send(&t, &id, "first", "plan the release").await;
+    assert!(card(&t, &id).title_regeneration.is_some() || outcome(&t, &id).is_some());
+    eventually("tab titled", || outcome(&t, &id).is_some()).await;
+    assert_eq!(card(&t, &id).title, "Release Plan");
+    assert_eq!(card(&t, &id).title_source, Some(TitleSource::Auto));
+
+    let named = tab("named", Some(&bot.name))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    send(&t, &named, "greeting", "hi").await;
+    assert_eq!(card(&t, &named).title, bot.name);
+    assert_eq!(card(&t, &named).title_source, Some(TitleSource::Person));
+
+    let renamed = tab("renamed", None).await.unwrap().thread_id.unwrap();
+    t.host
+        .command(rename(&renamed, "New thread"))
+        .await
+        .unwrap();
+    send(&t, &renamed, "request", "plan the release").await;
+    assert!(card(&t, &renamed).title_regeneration.is_none());
+    assert_eq!(card(&t, &renamed).title, "New thread");
+
+    let routine = tab("bound", None).await.unwrap().thread_id.unwrap();
+    let wake = NewInput::system("Check the queue".into(), "routine".into());
+    goat2_host::core::commands::ask(&t.host, &routine, |tx| Msg::Input(wake, tx))
+        .await
+        .unwrap();
+    eventually("routine finished", || {
+        card(&t, &routine).latest_run_completed_at.is_some()
+    })
+    .await;
+    assert_eq!(card(&t, &routine).title, bot.name);
+    assert!(card(&t, &routine).title_regeneration.is_none() && outcome(&t, &routine).is_none());
+    send(&t, &routine, "direct", "plan the release").await;
+    assert!(card(&t, &routine).title_regeneration.is_some() || outcome(&t, &routine).is_some());
+    eventually("first direct title", || {
+        card(&t, &routine).title == "Release Plan"
+    })
+    .await;
+
+    let main = bot.session_thread_id;
+    send(&t, &main, "hello", "  hi  ").await;
+    assert_eq!(card(&t, &main).title, "hi");
+    assert!(card(&t, &main).title_regeneration.is_none());
+    t.fake.hold_text();
+    send(&t, &main, "task", "plan the release").await;
+    assert!(card(&t, &main).title_regeneration.is_some());
+    t.host.command(rename(&main, "hi")).await.unwrap();
+    t.fake.release_text();
+    eventually("rename kept", || outcome(&t, &main).is_some()).await;
+    assert_eq!(
+        outcome(&t, &main),
+        Some((TitleRegenerationOutcome::Unchanged, None))
+    );
+    assert_eq!(card(&t, &main).title, "hi");
+    assert_eq!(card(&t, &main).title_source, Some(TitleSource::Person));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1153,12 +1136,7 @@ async fn host_title_regeneration_works_with_non_codex_engine_claude() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_title_waits_until_the_first_run_reached_its_engine() {
     let t = open(Duration::from_secs(30)).await;
-    t.fake.set_text_answer(
-        Some(Ok(
-            serde_json::json!({"title": "Release Plan", "needsRefinement": false}),
-        )),
-        Duration::ZERO,
-    );
+    answer_title(&t, "Release Plan");
     t.fake.hold_starts(true);
     let id = start_untitled(&t, "first-start", "plan the release train for friday").await;
     eventually("the thread's process start is held", || {

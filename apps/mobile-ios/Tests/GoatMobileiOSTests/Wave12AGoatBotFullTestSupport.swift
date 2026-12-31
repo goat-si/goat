@@ -4,7 +4,7 @@ import XCTest
 
 /// Deterministic GoatBotFullServicing double: calls can be held at named gates and released by the test, every call is
 /// counted, and tests await arrivals instead of sleeping.
-actor ScriptedGoatBotService: GoatBotFullServicing {
+actor ScriptedGoatBotService: GoatBotFullServicing, GoatBotChatTabRenaming {
     var bots: [GoatBotFullBot]
     var chats: [String: GoatBotChatSnapshot]
     var homes: [String: GoatBotHomeSnapshot]
@@ -117,6 +117,7 @@ actor ScriptedGoatBotService: GoatBotFullServicing {
         return GoatBotChat(id: "chat-opened", title: "New chat")
     }
 
+    func renameChatTab(botID: String, chatID: String, title: String) async throws { try await enter("renameChatTab") }
     func closeChat(botID: String, chatID: String) async throws { try await enter("closeChat") }
     func dismissBriefing(botID: String, briefingID: String) async throws { try await enter("dismissBriefing") }
 

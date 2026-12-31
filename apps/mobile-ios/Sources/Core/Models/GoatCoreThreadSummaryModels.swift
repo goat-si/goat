@@ -113,6 +113,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let externalJob: ExternalJobRef?
     /// Where the card of this row ended (`appliedSeq`), so a read ends there too. Zero when the card named none.
     public let cardSequence: UInt64
+    /// Host attribution for the title (`person`, `auto`, or an unknown future value).
+    public let titleSource: String?
 
     public var runState: ThreadRunState { status.runState }
 
@@ -387,7 +389,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             organizedParent: organizedParent,
             childCounts: childCounts ?? self.childCounts,
             externalJob: externalJob,
-            cardSequence: cardSequence
+            cardSequence: cardSequence,
+            titleSource: titleSource
         )
         (copy.lastActivityAt, copy.createdAt, copy.cardUpdatedAt, copy.isOwnerGone) = (lastActivityAt, createdAt, cardUpdatedAt, isOwnerGone)
         (copy.codexSessionID, copy.worksInWorktree, copy.isBusyOnHost, copy.place) = (codexSessionID, worksInWorktree, isBusyOnHost, place)
@@ -427,7 +430,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         organizedParent: ThreadOrganizedParentOverride = .unspecified,
         childCounts: ThreadChildCounts = .zero,
         externalJob: ExternalJobRef? = nil,
-        cardSequence: UInt64 = 0
+        cardSequence: UInt64 = 0,
+        titleSource: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -461,5 +465,6 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.childCounts = childCounts
         self.externalJob = externalJob
         self.cardSequence = cardSequence
+        self.titleSource = titleSource
     }
 }

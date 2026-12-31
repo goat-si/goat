@@ -17,7 +17,7 @@ final class Build26AppClientTests: XCTestCase {
 
     private func hub() async throws -> Fixtures.Hub {
         try await Fixtures().hub([
-            ["type": "host_status", "botTools": true, "botSkillsDenylist": true, "botTurnEconomy": true, "botCacheKeepwarm": true,
+            ["type": "host_status", "botChatTabs": true, "botTools": true, "botSkillsDenylist": true, "botTurnEconomy": true, "botCacheKeepwarm": true,
              "executionMachineDefaults": true],
             ["type": "settings", "settings": ["proactiveBot": ["enabled": true]]],
         ])
@@ -30,11 +30,43 @@ final class Build26AppClientTests: XCTestCase {
         await model.start()
         await GoatBotFullTestHarness.settle(model)
         let chat = try XCTUnwrap(model.chatID)
+        XCTAssertFalse(model.showsChatSwitcher)
+        func publish(_ title: String, _ sequence: Int, _ source: String, to target: GoatBotFullViewModel? = nil) async throws {
+            let card = Fixtures.card(chat, title: title, status: "ready", extra: ["appliedSeq": sequence, "titleSource": source])
+            await Fixtures().emit([card], hub)
+            let recipient = target ?? model
+            recipient.syncWorkspaceContext(from: try await hub.client.loadWorkspaceSnapshot(), includesHomeWork: false)
+        }
+        try await publish("Generated", 5, "auto")
+        XCTAssertEqual(model.chats.first?.title, "Generated")
+        XCTAssertTrue(model.showsChatSwitcher)
         let renamed = await model.renameChatTab(chat, title: " Release review ")
         XCTAssertTrue(renamed, model.banner ?? "")
         XCTAssertEqual(hub.calls("rename_thread").last as NSDictionary?, ["threadId": Fixtures.chat, "title": "Release review"])
+        try await publish("Delayed generation", 6, "auto")
         XCTAssertEqual(model.chats.first { $0.id == chat }?.title, "Release review")
+        try await publish("Remote review", 8, "person")
+        XCTAssertEqual(model.chats.first?.title, "Remote review")
+        try await publish("Delayed generation", 6, "auto")
+        XCTAssertEqual(model.chats.first?.title, "Remote review")
+        let refreshed = await model.refreshBotProfile()
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(model.chats.first?.title, "Remote review")
         model.cancelAllTasks()
+
+        let service = ScriptedGoatBotService(bots: [try XCTUnwrap(model.bot)])
+        let delayed = GoatBotFullViewModel(service: service)
+        await delayed.start()
+        await service.hold("renameChatTab")
+        let reply = Task { await delayed.renameChatTab(chat, title: "Initial choice") }
+        await service.arrived("renameChatTab")
+        try await publish("Initial choice", 9, "person", to: delayed)
+        try await publish("Later choice", 10, "person", to: delayed)
+        await service.release("renameChatTab")
+        let accepted = await reply.value
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(delayed.chats.first?.title, "Later choice")
+        delayed.cancelAllTasks()
     }
 
     func testAnEditedMessageKeepsThreadLinksAndNamesTheQueueItSaw() async throws {

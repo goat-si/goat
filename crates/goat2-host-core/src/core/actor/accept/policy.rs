@@ -207,6 +207,7 @@ impl Actor {
             accepted.clone(),
         );
         let (ceiling, title_req) = (runtime_mode_ceiling.cloned(), title_request.clone());
+        let bot_chat = self.bot_conversation;
         let outcome = goat2_host_ports::core::queue_revision::run_blocking_with_deadline(
             guard,
             "write_accepted",
@@ -234,6 +235,15 @@ impl Actor {
                 }
                 let mut title_jobs = title_req
                     .as_ref()
+                    .filter(|_| {
+                        if !bot_chat {
+                            return true;
+                        }
+                        // Hub imports keep the name but lose its source, even for an unused tab.
+                        let dir = host.board().threads_root().join(id.as_str());
+                        let marker = dir.join(hub_files::HUB_SOURCE_MARKER).symlink_metadata();
+                        matches!(marker, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                    })
                     .map(|_| {
                         host.inner
                             .text_jobs
