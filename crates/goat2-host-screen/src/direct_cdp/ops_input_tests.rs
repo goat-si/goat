@@ -1263,17 +1263,13 @@ impl CdpTransport for DragBrowser {
                 message: "not found".to_owned(),
             }),
             "Page.createIsolatedWorld" => Ok(json!({"executionContextId": 9})),
-            "Runtime.callFunctionOn"
-                if params["functionDeclaration"]
-                    == crate::direct_cdp::scripts::SETTLE_TARGET_FN =>
-            {
-                // The page leaves while the last check before the input is on its way.
-                if params["arguments"][0]["value"]["last"] == true {
+            "Runtime.callFunctionOn" => {
+                // The page leaves while the target is scrolled into view.
+                if params["functionDeclaration"] == crate::direct_cdp::scripts::CENTER_BY_ID_FN {
                     self.navigate("loader-2");
                 }
-                Ok(json!({"result": {"value": "still"}}))
+                Ok(json!({"result": {"value": self.source}}))
             }
-            "Runtime.callFunctionOn" => Ok(json!({"result": {"value": self.source}})),
             _ => Ok(json!({})),
         }
     }
@@ -1383,27 +1379,24 @@ async fn a_checked_retry_does_not_press_a_replacement_control() {
     assert!(text.contains("replaced"), "{text}");
 }
 
-/// Buttons that move in every way: into place, for ever, in place, slowly, for a moment, and after a scroll.
+/// Controls that move in every way: into place, for ever, in place, slowly, for a moment, and one a bar slides over.
 const MOVING: &str = r#"<!doctype html><body style="margin:0;height:4000px"><style>
 @keyframes slide { from { transform: translateX(-8000px) } }
 @keyframes jump { to { transform: translateX(900px) } }
-@keyframes pulse { to { transform: scale(1.4) } }
+@keyframes pulse { to { transform: scale(1.4) } } @keyframes rise { to { transform: translateY(40px) } }
 @keyframes toast { 0%, 100% { transform: translateX(-3000px) } 10%, 90% { transform: none } }
-button { position: absolute; left: 300px } #drawer.open { animation: slide 1s linear } #drawer button { width: 10px; padding: 0 }
+button, a { position: absolute; left: 300px } #drawer.open { animation: slide 1s linear } #drawer button { width: 10px; padding: 0 }
 #jumps { top: 100px; left: 0; animation: jump 150ms linear infinite alternate }
-#pulses { top: 200px; animation: pulse 300ms infinite alternate } #zooms { top: 300px; animation: pulse 20s }
-.open ~ #toasts { top: 400px; animation: toast 6s } #shifts { top: 1500px }
-#late, #cover { position: absolute; top: 3000px; left: 400px; width: 20px; height: 60px; padding: 0; background: #ccc }</style>
-<div id="drawer"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="zooms">Zooms</button>
-<button id="toasts">Undo</button><button id="shifts">Shifts</button><form><input name="parentElement" hidden>
-<input name="getRootNode" hidden><button type="button" id="late">Late</button></form><div id="cover" hidden></div>
-<p id="out" style="position:fixed;bottom:0">log:</p><script>
+#pulses { top: 200px; animation: pulse 300ms infinite alternate } #flat { top: 300px; width: 90px; animation: rise 20s }
+.open ~ #toasts { top: 400px; animation: toast 6s } #low { top: 3970px }
+#bar { position: fixed; bottom: 0; width: 100%; height: 60px; background: #ccc; transform: translateY(60px); transition: transform 150ms }</style>
+<div id="drawer"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="toasts">Undo</button>
+<a id="flat"><i style="position:absolute;width:90px;height:40px;background:#ccc"></i></a>
+<form><input name="parentElement" hidden><input name="getRootNode" hidden><button type="button" id="low">Low</button></form>
+<div id="bar"></div><p id="out" style="position:fixed;top:0">log:</p><script>
 for (let i = 0; i < 60; i++) drawer.innerHTML += '<button id="d' + i + '" style="left:' + i * 10 + 'px">.</button>';
-onclick = (e) => { out.textContent += ' ' + (e.target.id || 'page'); };
-const arrive = () => { onscroll = null;
-  late.animate([{ transform: 'translateX(-300px)' }, {}], 500);
-  cover.animate([], 200).onfinish = () => { cover.hidden = false; }; };
-onscroll = () => { onscroll = arrive; requestAnimationFrame(() => { shifts.style.top = '1560px'; }); };
+onclick = (e) => { out.textContent += ' ' + (e.target.closest('[id]')?.id || 'page'); };
+onscroll = () => { bar.style.transform = scrollY ? 'none' : ''; };
 </script></body>"#;
 
 #[tokio::test]
@@ -1414,26 +1407,26 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
     ok_parts(run("drawer.className = 'open'").await);
     ok_parts(run_op(&port, &tab, click_on("#d30")).await);
     let started = Instant::now();
-    for still_enough in ["#toasts", "#pulses", "#zooms", "#shifts"] {
-        ok_parts(run_op(&port, &tab, click_on(still_enough)).await);
+    for slow_enough in ["#toasts", "#pulses", "#flat", "#low"] {
+        assert_outcomes(&port, &tab, [(click_on(slow_enough), "ok")]).await;
     }
     let took = started.elapsed();
     assert!(took.as_millis() < 2500, "{took:?}");
-    assert_refusal(&port, &tab, click_on("#late"), "scrolled_occluded").await;
     ok_parts(run("scrollTo(0, 0)").await);
     assert_refusal(&port, &tab, click_on("#jumps"), "field_mismatch").await;
     let text = page_text(&port, &tab).await;
-    let log = "log: d30 toasts pulses zooms shifts\"";
+    let log = "log: d30 toasts pulses flat low\"";
     assert!(text.contains(log), "{text}");
     ok_parts(run("void (out.animate([], 700).onfinish = () => alert('Hi'))").await);
     assert_refusal(&port, &tab, click_on("#jumps"), "dialog_open").await;
     port.shutdown().await;
 }
 
-/// Rows, the first under a layer that is part of it. The page behind ?next has no layer.
-const COVERED_ROWS: &str = r#"<!doctype html><body><div><b>Ann</b> <button id="ann">Drop</button>
-<div id="cover" style="position:fixed;inset:0;background:#ccc">Loading</div></div>
-<div id="bob"><b>Bob</b> <button>Drop</button></div><p id="out">log:</p><script>if (location.search) cover.remove();
+/// Rows with two buttons that say the same, the first row under a layer that is part of it. The page behind ?next has
+/// no layer.
+const COVERED_ROWS: &str = r#"<!doctype html><body><div><b>Ann</b> <button id="ann">Drop</button><button>Drop</button>
+<i id="done">45%</i><div id="cover" style="position:fixed;inset:0;background:#ccc">Loading</div></div>
+<div id="bob"><b>Bob</b> <button>Drop</button><button>Drop</button></div><p id="out">log:</p><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.previousElementSibling.textContent; };
 const then = (change) => { out.animate([], 700).onfinish = change; };
 const reuse = () => { document.querySelector('b').textContent = 'Eve'; };
@@ -1444,19 +1437,18 @@ const reuse = () => { document.querySelector('b').textContent = 'Eve'; };
 #[tokio::test]
 async fn a_waiting_click_by_ref_never_reaches_another_row_or_document() {
     let Some(port) = port_or_skip() else { return };
+    let loaded =
+        "then(() => { done.textContent = '90%'; bob.remove(); cover.replaceWith('In stock') })";
     let renamed = "then(() => { ann.textContent = 'Drop now'; cover.remove() })";
+    let reused = "then(() => { reuse(); cover.remove() })";
     let slides =
         "cover.remove(); then(reuse); document.body.animate([{ translate: '-9000px' }, {}], 1500)";
     for (change, by_ref, expected) in [
         ("0", false, "occluded"),
-        ("then(() => cover.replaceWith('In stock'))", true, "ok"),
-        ("then(() => { bob.remove(); cover.remove() })", true, "ok"),
-        (
-            "then(() => { reuse(); cover.remove() })",
-            true,
-            "stale_reference",
-        ),
+        (loaded, true, "ok"),
+        (reused, true, "stale_reference"),
         (slides, true, "stale_reference"),
+        (slides, false, "ok"),
         (renamed, true, "stale_reference"),
         (renamed, false, "ok"),
         (
@@ -1475,10 +1467,10 @@ async fn a_waiting_click_by_ref_never_reaches_another_row_or_document() {
         let wait = if change == "0" { 600 } else { 5000 };
         let click = json!({"op": "click", "target": target, "timeoutMs": wait});
         assert_outcomes(&port, &tab, [(click, expected)]).await;
-        let log = if expected == "ok" {
-            "log: Ann"
-        } else {
-            "log:\""
+        let log = match expected {
+            "ok" if change == slides => "log: Eve",
+            "ok" => "log: Ann",
+            _ => "log:\"",
         };
         assert!(read_until(&port, &tab, log).await, "{change}");
     }

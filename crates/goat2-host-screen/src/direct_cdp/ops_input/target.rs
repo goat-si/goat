@@ -13,6 +13,12 @@ pub(crate) enum Target {
     ScreenshotPoint(f64, f64),
 }
 
+impl Target {
+    pub(super) fn is_ref(&self) -> bool {
+        matches!(self, Self::Ref(_))
+    }
+}
+
 /// Whether a point is a pixel of the last screenshot rather than a CSS viewport point.
 pub(super) fn is_screenshot_point(p: &Value) -> bool {
     let named = |key: &str| {

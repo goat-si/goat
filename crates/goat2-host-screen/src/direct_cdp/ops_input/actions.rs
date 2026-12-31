@@ -107,7 +107,7 @@ pub(super) async fn run_click(
         opens_chooser: false,
     };
     let hit = HitTest {
-        by_ref: matches!(target, Target::Ref(_)),
+        by_ref: target.is_ref(),
         until: timeout_ms.map(|_| wait_until),
         ..click.hit()
     };
@@ -115,7 +115,11 @@ pub(super) async fn run_click(
         if handle.with_tab(|tab| tab.doc_generation) != document {
             return effect.fail("stale_reference");
         }
-        match resolve_point(handle, &aimed, Some(hit), effect).await {
+        // A try that fails sent nothing but a scroll, which does not make the outcome of the next one unknown.
+        let mut scroll = Effect::default();
+        let tried = resolve_point(handle, &aimed, Some(hit), &mut scroll).await;
+        effect.started |= scroll.started;
+        match tried {
             Ok(landing) => break landing,
             Err(o)
                 if !effect.started
@@ -191,9 +195,10 @@ pub(super) async fn run_hover(
 pub(super) async fn focus_by_click(
     handle: &TabHandle,
     target: &Target,
+    by_ref: bool,
     effect: &mut Effect,
 ) -> Result<Keyboard, Value> {
-    let landing = resolve_typed(handle, target, effect).await?;
+    let landing = resolve_typed(handle, target, by_ref, effect).await?;
     if landing.element.is_some()
         && input_kind(&landing.on, landing.element, true).await != Some(json!("pinned"))
     {
@@ -264,7 +269,7 @@ pub(super) async fn run_type_text(
         return super::replace_field(handle, target, &text, effect).await;
     }
     let keyboard = match target {
-        Some(target) => match focus_by_click(handle, &target, effect).await {
+        Some(target) => match focus_by_click(handle, &target, target.is_ref(), effect).await {
             Ok(focused) => focused,
             Err(o) => return o,
         },
@@ -308,7 +313,7 @@ pub(super) async fn run_press_key(
             let Some(target) = parse_target(Some(raw)) else {
                 return refused("params_not_allowed");
             };
-            match focus_by_click(handle, &target, effect).await {
+            match focus_by_click(handle, &target, target.is_ref(), effect).await {
                 Ok(focused) => (focused.on, focused.element),
                 Err(outcome) => return outcome,
             }
@@ -369,11 +374,12 @@ pub(super) async fn run_scroll(
 async fn replace_text(
     handle: &TabHandle,
     target: &Target,
+    by_ref: bool,
     text: &str,
     translation: Option<(bool, bool)>,
     effect: &mut Effect,
 ) -> Value {
-    let mut keyboard = match focus_by_click(handle, target, effect).await {
+    let mut keyboard = match focus_by_click(handle, target, by_ref, effect).await {
         Ok(focused) => focused,
         Err(o) => return o,
     };
@@ -397,7 +403,7 @@ pub(super) async fn run_set_value(
         return refused("params_not_allowed");
     };
     if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
-        return replace_text(handle, &target, &text, None, effect).await;
+        return replace_text(handle, &target, false, &text, None, effect).await;
     }
     let (on, id) = match resolve_element(handle, &target).await {
         Ok(found) => found,
@@ -457,7 +463,8 @@ pub(super) async fn run_set_value(
         Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
         Ok(Value::String(s)) if s == "rich_editor" => {
             let translation = Some((translate_enter, translate_tab));
-            replace_text(handle, &Target::Ref(id), &text, translation, effect).await
+            let by_ref = target.is_ref();
+            replace_text(handle, &Target::Ref(id), by_ref, &text, translation, effect).await
         }
         Ok(_) => refused("field_mismatch"),
         Err(_) => lost_channel(),
