@@ -232,15 +232,23 @@ impl Actor {
         if crate::bot::capabilities::passes_limits_on(&self.host, &owner) {
             return Err(thread_actions::refuse(detach::CARRIES_LIMITS.into()));
         }
-        // Private connector content is followed over the link: keep the mark on both ends.
+        // Private connector content is followed over the link: keep the mark on both ends. So is who started it all.
         self.host.carry_private_output(&owner, &self.id);
+        let origin_client = detach::outside_origin(&self.id, |id| store.card(id));
         let seq = store.last_seq(&owner).unwrap_or(0);
         let dispatch = self.host.inner.mesh.remote_dispatch();
         let card = dispatch.cut_local_launch(&self.id, seq, || {
             let mut refused = missing();
             let written = self.host.append_decided(&self.id, |card| {
                 match detach::decide(card, running, ceiling.as_ref()) {
-                    Ok(change) => return vec![LogEvent::ThreadChanged(Box::new(change))],
+                    Ok(change) => {
+                        let origin_client = origin_client.clone();
+                        let change = goat2_contracts::ThreadChanged {
+                            origin_client,
+                            ..change
+                        };
+                        return vec![LogEvent::ThreadChanged(Box::new(change))];
+                    }
                     Err(refusal) => refused = refusal,
                 }
                 Vec::new()
@@ -329,7 +337,12 @@ impl Actor {
         // (no steer) and is the engine's own (no edit). Cancel and reorder apply as usual.
         let continuation = |id: &InputId| self.continuations.iter().any(|(c, _)| c == id);
         let events = match edit {
-            QueueEdit::Edit { input_id, text, .. } => {
+            QueueEdit::Edit {
+                input_id,
+                text,
+                is_outside,
+                ..
+            } => {
                 let q = find_queued(&pending, &input_id)?;
                 queue_policy::editable(q, Some(&text))?;
                 if continuation(&input_id) {
@@ -338,10 +351,21 @@ impl Actor {
                         "an engine continuation cannot be edited",
                     );
                 }
-                vec![LogEvent::InputChanged(InputChanged {
+                // The message keeps the name of whoever sent it. Its new words are the owner's once they are written.
+                let words = crate::cua::desk_log::edit_words(&input_id);
+                let (host, thread) = (self.host.clone(), self.id.clone());
+                let note = |are_theirs| {
+                    let screen = host.screen_state();
+                    screen.note_owner_words(&thread, words.clone(), are_theirs);
+                };
+                note(false);
+                let events = vec![LogEvent::InputChanged(InputChanged {
                     text: Some(text),
                     ..input_changed(input_id)
-                })]
+                })];
+                self.write_command_async(events).await?;
+                note(!is_outside);
+                return Ok(());
             }
             QueueEdit::Cancel { input_id, .. } => {
                 let q = find_queued(&pending, &input_id)?;

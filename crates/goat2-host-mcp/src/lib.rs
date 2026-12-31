@@ -12,6 +12,8 @@
 //! `crate::core::*` paths.
 
 pub mod external_mailbox;
+pub mod goat_app_servers;
+pub mod goat_app_sidecars;
 pub mod human_approval_lease;
 mod mcp;
 pub mod oauth;

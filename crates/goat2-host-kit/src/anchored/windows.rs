@@ -185,6 +185,21 @@ impl HeldFolder {
         Self::hold(&top)
     }
 
+    /// The folder at an absolute path that is resolved already. A link on the way is refused, and so is `..`.
+    pub fn at(path: &Path) -> io::Result<Self> {
+        let mut folder = Self::top_of(path)?;
+        for component in path.components() {
+            match component {
+                Component::Prefix(_) | Component::RootDir => {}
+                Component::Normal(name) => folder = folder.child(name)?,
+                Component::CurDir | Component::ParentDir => {
+                    return Err(io::Error::from(io::ErrorKind::InvalidInput));
+                }
+            }
+        }
+        Ok(folder)
+    }
+
     fn hold(path: &Path) -> io::Result<Self> {
         let handle = OpenOptions::new()
             // Only a handle that can read keeps others from renaming the folder.

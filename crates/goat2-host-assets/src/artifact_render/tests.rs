@@ -244,7 +244,7 @@ fn a_local_html_version_renders_and_other_kinds_do_not() {
         render.content_sha256,
         f.store.read(&id, None).unwrap().version.content_sha256
     );
-    let (html, ancestor) = f.svc.serve(&token(&render), "index.html").unwrap();
+    let (html, ancestor) = f.svc.serve(&token(&render), "index.html", false).unwrap();
     assert!(
         html.starts_with(egress_lockdown_bootstrap()),
         "every rendered artifact frame receives zero-exfil runtime lockdown ahead of author HTML"
@@ -259,11 +259,11 @@ fn a_local_html_version_renders_and_other_kinds_do_not() {
     );
     assert_eq!(ancestor, FrameAncestor::Origin("goat2://app".into()));
     assert_eq!(
-        f.svc.serve(&token(&render), "other.html"),
+        f.svc.serve(&token(&render), "other.html", false),
         Err(RenderError::NotFound)
     );
     assert_eq!(
-        f.svc.serve(&"0".repeat(64), "index.html"),
+        f.svc.serve(&"0".repeat(64), "index.html", false),
         Err(RenderError::NotFound)
     );
     let md = create(&f.store, ArtifactKind::Markdown, false, "# x");
@@ -280,7 +280,7 @@ fn a_local_html_version_renders_and_other_kinds_do_not() {
     // The URL ends with its TTL.
     f.now.store(T0 + ARTIFACT_RENDER_TTL_MS, Ordering::SeqCst);
     assert_eq!(
-        f.svc.serve(&token(&render), "index.html"),
+        f.svc.serve(&token(&render), "index.html", false),
         Err(RenderError::NotFound)
     );
 }
@@ -301,7 +301,7 @@ fn a_pruned_version_stops_rendering() {
         })
         .unwrap();
     assert_eq!(
-        f.svc.serve(&token(&render), "index.html"),
+        f.svc.serve(&token(&render), "index.html", false),
         Err(RenderError::NotFound)
     );
 }
@@ -318,7 +318,7 @@ fn storage_round_trips_through_an_owner_handle_and_the_frame_gets_the_bootstrap(
     let render = open(&f, &owner(1), &id, true);
     assert!(render.capabilities.storage);
     let handle = render.bridge_handle.clone().unwrap();
-    let (html, _) = f.svc.serve(&token(&render), "index.html").unwrap();
+    let (html, _) = f.svc.serve(&token(&render), "index.html", false).unwrap();
     assert!(html.starts_with("<!doctype html><script>"), "{html}");
     assert!(
         html.contains("__goatSandboxEgressLocked") && html.contains("goat.bridge.hello"),
@@ -334,7 +334,7 @@ fn storage_round_trips_through_an_owner_handle_and_the_frame_gets_the_bootstrap(
             serde_json::json!({"frameGeneration": g, "key": "k", "value": "v"})
         )
         .unwrap(),
-        serde_json::json!({"ok": true})
+        serde_json::json!({"ok": true, "rev": 1, "value": {"rev": 1}})
     );
     assert_eq!(
         call(
@@ -348,7 +348,7 @@ fn storage_round_trips_through_an_owner_handle_and_the_frame_gets_the_bootstrap(
     );
     assert_eq!(
         call(&f, h, "keys", serde_json::json!({"frameGeneration": g})).unwrap(),
-        serde_json::json!({"keys": ["k"]})
+        serde_json::json!({"keys": ["k"], "value": ["k"]})
     );
     assert_eq!(
         call(
@@ -358,7 +358,7 @@ fn storage_round_trips_through_an_owner_handle_and_the_frame_gets_the_bootstrap(
             serde_json::json!({"frameGeneration": g, "key": "k"})
         )
         .unwrap(),
-        serde_json::json!({"deleted": true})
+        serde_json::json!({"deleted": true, "value": true})
     );
     // Deleting the artifact deletes its storage and ends the bridge.
     f.store
@@ -436,7 +436,7 @@ fn a_served_artifact_has_no_declarative_shadow_root_for_the_parser() {
     let id = create(&f.store, ArtifactKind::Html, true, page);
     for storage in [false, true] {
         let render = open(&f, &owner(1), &id, storage);
-        let (html, _) = f.svc.serve(&token(&render), "index.html").unwrap();
+        let (html, _) = f.svc.serve(&token(&render), "index.html", false).unwrap();
         assert!(html.starts_with(&format!("<!doctype html>{}", egress_lockdown_bootstrap())));
         assert!(html.ends_with("<div><template shadowrootmodx=closed><p>x</p></template></div>"));
     }
@@ -454,7 +454,7 @@ fn storage_the_artifact_did_not_declare_is_not_granted() {
         .bridge_handle
         .clone()
         .expect("a handle naming no bridge");
-    let (html, _) = f.svc.serve(&token(&render), "index.html").unwrap();
+    let (html, _) = f.svc.serve(&token(&render), "index.html", false).unwrap();
     assert!(
         html.starts_with(egress_lockdown_bootstrap()) && html.ends_with("<p>x</p>"),
         "egress lockdown is injected even without storage"
@@ -517,10 +517,7 @@ fn values_over_256_kib_bad_bodies_and_closed_connections_are_refused() {
             "set",
             serde_json::json!({"frameGeneration": g, "key": "big", "value": "x".repeat(max + 1)})
         ),
-        Err(StorageRefusal {
-            status: 400,
-            code: "value_too_large"
-        })
+        Err(StorageRefusal::new(400, "value_too_large"))
     );
     assert_eq!(
         f.svc.storage(Some(&h), "set", b"not json").map(|a| a.value),
@@ -577,7 +574,7 @@ fn values_over_256_kib_bad_bodies_and_closed_connections_are_refused() {
         Err(StorageRefusal::FORBIDDEN)
     );
     assert_eq!(
-        f.svc.serve(&token(&again), "index.html"),
+        f.svc.serve(&token(&again), "index.html", false),
         Err(RenderError::NotFound)
     );
 }
@@ -600,13 +597,7 @@ fn the_thirty_first_write_in_a_minute_is_rate_limited() {
     for i in 0..30 {
         set(i).unwrap();
     }
-    assert_eq!(
-        set(30),
-        Err(StorageRefusal {
-            status: 429,
-            code: "rate_limited"
-        })
-    );
+    assert_eq!(set(30), Err(StorageRefusal::new(429, "rate_limited")));
     // Reads are not writes.
     assert!(
         call(
@@ -650,12 +641,12 @@ fn verified_remote_texts_stay_within_their_memory_budget() {
     }
     // The oldest went to make room; the newest serves.
     assert_eq!(
-        f.svc.serve(&urls[0], "index.html"),
+        f.svc.serve(&urls[0], "index.html", false),
         Err(RenderError::NotFound)
     );
     assert_eq!(
         f.svc
-            .serve(urls.last().unwrap(), "index.html")
+            .serve(urls.last().unwrap(), "index.html", false)
             .unwrap()
             .0
             .len(),
@@ -751,10 +742,7 @@ fn a_storage_write_below_the_free_space_floor_answers_507() {
             "set",
             serde_json::json!({"frameGeneration": g, "key": "k", "value": "w"}),
         ),
-        Err(StorageRefusal {
-            status: 507,
-            code: "disk_space_low"
-        })
+        Err(StorageRefusal::new(507, "disk_space_low"))
     );
     assert_eq!(
         call(
@@ -774,6 +762,6 @@ fn a_storage_write_below_the_free_space_floor_answers_507() {
             serde_json::json!({"frameGeneration": g, "key": "k"})
         )
         .unwrap(),
-        serde_json::json!({"deleted": true})
+        serde_json::json!({"deleted": true, "value": true})
     );
 }

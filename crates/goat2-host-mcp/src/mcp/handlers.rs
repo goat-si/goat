@@ -683,7 +683,8 @@ async fn run_handler(
                 .await
         }
         p if goat2_host_ports::mcp::provider_lifecycle::handles(p)
-            || goat2_host_ports::mcp::pen_pairing::handles(p) =>
+            || goat2_host_ports::mcp::pen_pairing::handles(p)
+            || goat2_host_ports::mcp::goat_apps::handles(p) =>
         {
             match host.dispatch_extra(caller, p, args).await {
                 Some(result) => result,

@@ -361,6 +361,9 @@ impl Actor {
                 ),
             );
         }
+        let words = crate::cua::desk_log::answer_words(&r.request_id);
+        let screen = self.host.screen_state();
+        screen.note_owner_words(&self.id, words, r.answered_by.is_none());
         if request.kind == RequestKind::UsageLimit {
             let mut events = self.withdraw_usage_limit_events("dismissed");
             for event in &mut events {

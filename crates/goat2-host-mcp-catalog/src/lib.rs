@@ -14,7 +14,7 @@ pub mod shapes;
 
 pub use catalog::SOURCES;
 pub use registry::{
-    entry, is_resource, listed, listed_contract_schema, not_a_resource, registry,
+    APP_TOOL, entry, is_resource, listed, listed_contract_schema, not_a_resource, registry,
     unknown_name_search, unknown_path_message, version,
 };
 pub use sanitizer::{

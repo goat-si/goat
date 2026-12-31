@@ -72,6 +72,7 @@ pub mod genui;
 pub mod git_sync;
 pub mod goal;
 pub mod goat1_import;
+pub mod goat_app;
 pub mod google_ai_transfer;
 pub mod google_disconnect;
 pub mod handoff_request;

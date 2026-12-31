@@ -58,18 +58,22 @@ pub(crate) fn note_client_name(host: &Host, client: &ClientTokenGrant, name: &st
     }
 }
 
-/// How an outside client is shown. `agent` is what this call says it is.
+/// How an outside client is shown. `agent` is what this call says it is. Without a store its key is a new one, which no
+/// other launch has: the mark is there all the same, because it closes GOAT apps to the thread.
 fn origin_client(
-    store: &ExternalJobStore,
+    store: Option<&ExternalJobStore>,
     client: &ClientTokenGrant,
     agent: Option<&str>,
 ) -> OriginClient {
-    let key = store.origin_key(&client.token_id);
+    let key = store.map_or_else(
+        || crate::util::new_id("oc"),
+        |store| store.origin_key(&client.token_id),
+    );
     let headers = active_caller_headers().unwrap_or_default();
     let hint = agent
         .and_then(agent_hint)
         .or_else(|| headers.agent.clone())
-        .or_else(|| store.client_name(&key));
+        .or_else(|| store?.client_name(&key));
     let label = client_label(&client.label, crate::auth::active_remote_mcp().is_some());
     OriginClient {
         key,
@@ -84,7 +88,7 @@ fn origin_client(
 pub(crate) struct LaunchPlan {
     /// None when this host's store does not open: the thread starts without a job.
     store: Option<Arc<ExternalJobStore>>,
-    origin: Option<OriginClient>,
+    origin: OriginClient,
     placement: Placement,
     parent: Option<(ThreadId, RuntimeMode)>,
     /// Why a retry's parent is refused now. Its thread is already made, so the launch finishes in a job.
@@ -164,10 +168,8 @@ pub(crate) async fn plan(
             None
         }
     };
-    let origin = store
-        .as_ref()
-        .map(|store| origin_client(store, &client, args.agent.as_deref()));
-    if let (Some(store), Some(origin), Some(explicit)) = (&store, &origin, &explicit) {
+    let origin = origin_client(store.as_deref(), &client, args.agent.as_deref());
+    if let (Some(store), Some(explicit)) = (&store, &explicit) {
         let exists = |thread: &JobThread| views::thread_exists(host, thread);
         store
             .check_launch(&origin.key, explicit, &exists)
@@ -359,8 +361,13 @@ fn repo_label(url: &str) -> String {
 }
 
 impl LaunchPlan {
-    /// Put the thread just made on this machine under its parent or in its job, before its first input.
-    pub(crate) fn place(&self, host: &Host, card: &ThreadCard) -> Placed {
+    /// Put the thread just made on this machine under its parent or in its job, before its first input. Refused when the
+    /// thread would not say who started it.
+    pub(crate) fn place(
+        &self,
+        host: &Host,
+        card: &ThreadCard,
+    ) -> Result<Placed, Box<SurfaceResult>> {
         let mut placed = Placed {
             job: None,
             parent_refused: self.parent_refused.clone(),
@@ -371,8 +378,8 @@ impl LaunchPlan {
             match moved {
                 SurfaceResult::Error { error } => placed.parent_refused = Some(error.message),
                 _ => {
-                    self.stamp(host, card, None);
-                    return placed;
+                    stamp(host, card, &self.origin, None)?;
+                    return Ok(placed);
                 }
             }
         }
@@ -381,8 +388,9 @@ impl LaunchPlan {
             placement.project_id = card.project_id.clone();
         }
         placed.job = self.bind(host, &placement, &JobThread::local(card.id.clone()));
-        self.stamp(host, card, placed.job.as_ref().map(|job| &job.job_id));
-        placed
+        let job = placed.job.as_ref().map(|job| &job.job_id);
+        stamp(host, card, &self.origin, job)?;
+        Ok(placed)
     }
 
     /// The same for a thread another machine made: this host remembers it and labels its card here. Nothing is sent.
@@ -420,9 +428,9 @@ impl LaunchPlan {
     }
 
     fn bind(&self, host: &Host, placement: &Placement, thread: &JobThread) -> Option<JobRow> {
-        let (store, origin) = (self.store.as_ref()?, self.origin.as_ref()?);
+        let store = self.store.as_ref()?;
         let exists = |thread: &JobThread| views::thread_exists(host, thread);
-        match store.bind(origin, placement, thread, views::now_ms(), &exists) {
+        match store.bind(&self.origin, placement, thread, views::now_ms(), &exists) {
             Ok(job) => Some(job),
             Err(error) => {
                 tracing::warn!(thread = %thread.thread_id, reason = %error.message, "a launched thread got no external job");
@@ -430,22 +438,33 @@ impl LaunchPlan {
             }
         }
     }
+}
 
-    /// Write the client and the job on the thread's card, once.
-    fn stamp(&self, host: &Host, card: &ThreadCard, job: Option<&ExternalJobId>) {
-        let Some(origin) = &self.origin else { return };
-        if card.origin_client.is_some() && card.external_job_id.as_ref() == job {
-            return;
-        }
-        let change = ThreadChanged {
-            origin_client: Some(origin.clone()),
-            external_job_id: job.cloned(),
-            ..ThreadChanged::default()
-        };
-        if let Err(error) = host.append(&card.id, vec![LogEvent::ThreadChanged(Box::new(change))]) {
-            tracing::warn!(thread = %card.id, %error, "a launched thread's client was not recorded");
-        }
+/// Writes the client that started a thread, and the job of the thread, on its card, once.
+pub(crate) fn stamp(
+    host: &Host,
+    card: &ThreadCard,
+    origin: &OriginClient,
+    job: Option<&ExternalJobId>,
+) -> Result<(), Box<SurfaceResult>> {
+    if card.origin_client.is_some() && card.external_job_id.as_ref() == job {
+        return Ok(());
     }
+    let change = ThreadChanged {
+        origin_client: Some(origin.clone()),
+        external_job_id: job.cloned(),
+        ..ThreadChanged::default()
+    };
+    let written = host.append(&card.id, vec![LogEvent::ThreadChanged(Box::new(change))]);
+    written.map(drop).map_err(|error| {
+        let message = format!("GOAT could not record who started the thread: {error}");
+        Box::new(SurfaceResult::err(
+            ErrorCode::Internal,
+            "internal",
+            message,
+            true,
+        ))
+    })
 }
 
 fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>> {
@@ -505,7 +524,7 @@ async fn create(
 ) -> Result<SurfaceResult, Box<SurfaceResult>> {
     let args: JobCreateArgs = decode(args)?;
     let (store, client, _) = own(surface, caller)?;
-    let origin = origin_client(&store, &client, args.agent.as_deref());
+    let origin = origin_client(Some(&store), &client, args.agent.as_deref());
     let new = NewJob {
         job_key: args.job_key,
         title: args.title,

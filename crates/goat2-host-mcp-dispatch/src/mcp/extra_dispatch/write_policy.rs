@@ -813,6 +813,9 @@ pub(crate) async fn authorize_extra_write(
         p if goat2_host_ports::mcp::cloud::is_write(p) => {
             return cloud::authorize(host, caller, p, args).await;
         }
+        goat2_host_ports::mcp::goat_apps::MANAGE => {
+            return crate::goat_apps::authorize(host, caller, args).await;
+        }
         _ => return Ok(()),
     }
 
