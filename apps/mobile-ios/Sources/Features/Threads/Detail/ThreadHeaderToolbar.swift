@@ -131,15 +131,15 @@ struct ThreadHeaderToolbar: ToolbarContent {
             }
         }
         let trailingItems = Self.visualTrailingItems(from: items)
+        // Finish has no row in the menu, so a side chat keeps its two items at any width.
+        let fold = trailingItems.contains(.sideChatFinish)
+            ? ThreadHeaderCompactBudget.Fold(visible: trailingItems, overflow: [])
+            : ThreadHeaderCompactBudget.fold(visualItems: trailingItems, usableWidth: usableWidth)
         if Self.usesUnifiedCompactTrailingItem(usesSplitView: usesSplitView, itemCount: trailingItems.count) {
             ToolbarItem(placement: Self.placement) {
-                let isSideChatBar = trailingItems.contains(.sideChatFinish)
                 let showLabeledFinish = ThreadSideChatHeaderBudget.showsLabeledFinish(
                     usableWidth: usableWidth, isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
                 )
-                let fold = isSideChatBar
-                    ? ThreadHeaderCompactBudget.Fold(visible: trailingItems, overflow: [])
-                    : ThreadHeaderCompactBudget.fold(visualItems: trailingItems, usableWidth: usableWidth)
                 HStack(spacing: ThreadHeaderCompactBudget.slotSpacing) {
                     ForEach(fold.visible) { item in
                         if item == .sideChatFinish {
@@ -162,7 +162,6 @@ struct ThreadHeaderToolbar: ToolbarContent {
             }
         } else {
             ToolbarItemGroup(placement: Self.placement) {
-                let fold = ThreadHeaderCompactBudget.fold(visualItems: trailingItems, usableWidth: usableWidth)
                 ForEach(fold.visible) { item in
                     itemView(item, overflow: fold.overflow)
                         .tint(tint)

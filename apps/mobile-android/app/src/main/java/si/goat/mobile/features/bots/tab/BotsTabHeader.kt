@@ -53,7 +53,8 @@ fun BotsTabHeaderTrailing(
             Box {
                 WorkspaceHeaderIconButton(
                     imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = stringResource(R.string.b34_more_actions),
+                    // A menu that is closed does not say what waits in it.
+                    contentDescription = stringResource(R.string.b34_more_actions).let { if (showReauthDot) "$it, $connectLabel" else it },
                     onClick = { menuOpen = true },
                 )
                 if (showReauthDot) ReauthDot(Modifier.align(Alignment.TopEnd).offset(x = (-7).dp, y = 7.dp))

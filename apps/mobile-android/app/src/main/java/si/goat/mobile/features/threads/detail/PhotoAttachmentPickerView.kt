@@ -208,6 +208,7 @@ fun PhotoAttachmentPickerSheet(
         ) {
             GoatSheetHeader(
                 title = "Add photo",
+                onClose = onDismiss,
                 // PHIL-02: silent at 0 attached.
                 subtitle = if (draftState.items.isEmpty()) null else "${draftState.items.size} / ${draftState.maxCount}",
                 parentPadding = 16.dp,

@@ -96,7 +96,7 @@ fun GoatSheetGrabber(
 fun GoatSheetHeader(
     title: String,
     modifier: Modifier = Modifier,
-    onClose: (() -> Unit)? = null,
+    onClose: (() -> Unit)?,
     closeIsBack: Boolean = false,
     closeContentDescription: String = stringResource(if (closeIsBack) R.string.action_back else R.string.action_close),
     subtitle: String? = null,

@@ -205,3 +205,7 @@ waits for the owner.
 - Found by a scan of every header: the terminal had a third button for Close terminal, which its menu already had, and a file in an archive on
   Android had a third one for the source, which is now the same switch as in other files.
 - Cost: Files, Git, Search and Connect apps need one tap more than before.
+- Review of `91d88ba5d28`: approved, with two P2. The Android photo sheet and the sheet for secrets had no close button, and now have one. Android
+  `GoatSheetHeader` has no default for close any more, so no sheet can leave it out by accident. In a very narrow split view a side chat could lose
+  Finish, and now always keeps it.
+- The Android menu in Bots says aloud that an app needs a sign-in, as on iOS.
