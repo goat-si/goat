@@ -120,21 +120,34 @@ pub fn home_before_isolation() -> Option<std::path::PathBuf> {
         .map(Into::into)
 }
 
+/// For a test that starts a test program again with nothing but a home: clears the environment of `cmd` and names
+/// `home`. Without this, [isolate_home] gives the program a home of its own.
+pub fn with_only_home<'a>(
+    cmd: &'a mut std::process::Command,
+    home: &std::path::Path,
+) -> &'a mut std::process::Command {
+    let names = [OWN_HOME, "HOME", "XDG_RUNTIME_DIR"];
+    cmd.env_clear().envs(names.map(|name| (name, home)))
+}
+
 /// Gives this process, and every program it starts, an empty home folder of its own, and removes inherited names of a
-/// person's folders (XDG_*_HOME, GOAT2_DATA_DIR, GOAT2_HOME). The folder goes when the process ends, unless it is
-/// killed. A program that a test started keeps the home it was given: it finds the variable of that test, or a home in
-/// a folder of `tempfile`. Any other home may be a person's. If the folder cannot be made, no test runs. Whoever wants
-/// a test to run in a home they prepared names it in GOAT2_TESTKIT_HOME as well.
+/// person's folders (XDG_*, GOAT2_DATA_DIR, GOAT2_HOME) and of their session bus. The folder goes when the process
+/// ends, unless it is killed. A program that a test started finds GOAT2_TESTKIT_HOME and keeps the home it was given.
+/// Whoever wants a test to run in a home they prepared names it there. If the folder cannot be made, no test runs.
 ///
-/// Why: tests held the update and install locks of whoever ran them, and on Linux a launcher switch in a temp folder
-/// asked that person's running hosts to end their fenced agent sessions (2027-01-01).
+/// On Linux the folder is the runtime folder too. Without one, the host looks for the account's own, and the systemd
+/// it finds there names the account's real home whatever HOME says.
+///
+/// Why: tests held the update and install locks of whoever ran them, left lock files among their systemd units, and on
+/// Linux a launcher switch in a temp folder asked that person's running hosts to end their fenced agent sessions
+/// (2027-01-01).
 ///
 /// Like [isolate_git_config], it already ran before `main` in every test binary that links this crate.
 pub fn isolate_home() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let given = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        if std::env::var_os(OWN_HOME).is_some() || given.is_some_and(|home| is_of_a_test(&home)) {
+        let of_a_test = std::env::var_os(OWN_HOME).map(std::path::PathBuf::from);
+        if of_a_test.is_some_and(|home| home.is_dir()) {
             return;
         }
         let before = std::env::var_os(HOME);
@@ -150,6 +163,8 @@ pub fn isolate_home() {
                 "XDG_DATA_HOME",
                 "XDG_STATE_HOME",
                 "XDG_CACHE_HOME",
+                "XDG_RUNTIME_DIR",
+                "DBUS_SESSION_BUS_ADDRESS",
                 "GOAT2_DATA_DIR",
                 "GOAT2_HOME",
             ] {
@@ -157,6 +172,9 @@ pub fn isolate_home() {
             }
             for name in [OWN_HOME, "HOME", HOME] {
                 std::env::set_var(name, &folder);
+            }
+            if cfg!(target_os = "linux") {
+                std::env::set_var("XDG_RUNTIME_DIR", &folder);
             }
             let made_by = std::process::id();
             let _ = OWN.set(OwnHome {
@@ -168,12 +186,6 @@ pub fn isolate_home() {
             atexit(remove_own_home);
         }
     });
-}
-
-/// Whether `home` is in a folder that `tempfile` made (`.tmp` and six more characters).
-fn is_of_a_test(home: &std::path::Path) -> bool {
-    home.iter()
-        .any(|part| part.len() == 10 && part.as_encoded_bytes().starts_with(b".tmp"))
 }
 
 /// This crate's folder in the lanes' scratch root (AGENTS.md).

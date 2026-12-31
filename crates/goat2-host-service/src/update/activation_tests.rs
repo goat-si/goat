@@ -80,9 +80,7 @@ fn shared_launcher_lock_and_service_activation() {
             .unwrap();
         assert!(copied.success());
         let output = output_of_fresh(
-            Command::new(exe)
-                .env_clear()
-                .env("HOME", home.path())
+            goat2_host_testkit::with_only_home(&mut Command::new(exe), home.path())
                 .env("PATH", &fake_bin)
                 .env("GOAT_LOCK_TEST_MODE", mode)
                 .arg("--exact")
@@ -129,9 +127,7 @@ fn update_refuses_a_locked_prefix_before_recovery() {
     if std::env::var_os("GOAT_PREFIX_LOCK_TEST").is_none() {
         let home = tempfile::tempdir().unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child
-            .env_clear()
-            .env("HOME", home.path())
+        goat2_host_testkit::with_only_home(&mut child, home.path())
             .env("GOAT_PREFIX_LOCK_TEST", "1");
         // Without them the temp folder is the Windows folder. The real profile stays out.
         #[cfg(windows)]
@@ -264,9 +260,8 @@ fn gc_keeps_a_version_named_by_a_custom_config_unit() {
     const CHILD: &str = "GOAT2_TEST_GC_CONFIG_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let home = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .env_clear()
-            .env("HOME", home.path())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        let status = goat2_host_testkit::with_only_home(&mut child, home.path())
             .env("XDG_CONFIG_HOME", home.path().join("custom"))
             .env(CHILD, "1")
             .args([
@@ -596,9 +591,8 @@ fn a_crash_during_the_unmanaged_restart_keeps_the_new_launchers() {
 }
 #[cfg(unix)]
 fn run_isolated(test: &str, child: &str, home: &Path, fake_bin: &Path) {
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .env_clear()
-        .env("HOME", home)
+    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+    let status = goat2_host_testkit::with_only_home(&mut again, home)
         .env("PATH", format!("{}:/usr/bin:/bin", fake_bin.display()))
         .env(child, "1")
         .args(["--exact", test, "--nocapture"])

@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use goat2_host_testkit::{private_tempdir, test_self_exe};
+use goat2_host_testkit::{private_tempdir, test_self_exe, with_only_home};
 
 /// Set on the re-run of this test with a shell's variables that name the user's own node.
 const PROBE: &str = "GOAT2_TESTKIT_PEN_ENV_PROBE";
@@ -58,7 +58,14 @@ const HOME_PROBE: &str = "GOAT2_TESTKIT_HOME_PROBE";
 
 #[test]
 fn a_test_program_never_has_the_home_of_the_person_who_runs_it() {
-    const NAMES: [&str; 4] = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "GOAT2_DATA_DIR"];
+    const NAMES: [&str; 6] = [
+        "HOME",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "GOAT2_DATA_DIR",
+    ];
     if std::env::var_os(HOME_PROBE).is_some() {
         let found = NAMES.map(|name| std::env::var(name).unwrap_or_default());
         std::fs::write(Path::new(&found[0]).join("left-by-a-test"), "x").unwrap();
@@ -74,27 +81,27 @@ fn a_test_program_never_has_the_home_of_the_person_who_runs_it() {
         let (_, found) = said.split_once("found=").expect("the probe's answer");
         found.split('|').map(str::to_owned).collect()
     };
-    // Not in a folder of tempfile, which a test may have chosen.
-    let person = format!("person-{}", std::process::id());
-    let person = Path::new(env!("CARGO_TARGET_TMPDIR")).join(person);
-    std::fs::create_dir_all(&person).unwrap();
+    let person = private_tempdir();
     let mut shell = Command::new(test_self_exe());
-    shell.env_remove("GOAT2_TESTKIT_HOME");
-    let seen = found(shell.envs(NAMES.map(|name| (name, &person))));
+    // What an earlier run may have left in the shell counts for nothing.
+    shell.env("GOAT2_TESTKIT_HOME", person.path().join("gone"));
+    let seen = found(shell.envs(NAMES.map(|name| (name, person.path()))));
     let left = std::fs::read_dir(&person).unwrap().count();
-    std::fs::remove_dir_all(&person).unwrap();
     assert_eq!(left, 0, "the test wrote into the person's home");
-    assert!(!seen.contains(&person.display().to_string()), "{seen:?}");
+    let theirs = person.path().display().to_string();
+    assert!(!seen.contains(&theirs), "{seen:?}");
     assert!(!Path::new(&seen[0]).exists(), "{} stayed", seen[0]);
+    // An unset runtime folder would lead to the account's own systemd.
+    assert!(!cfg!(target_os = "linux") || seen[1] == seen[0], "{seen:?}");
 
     // A test decides for the programs it starts, also for one that gets nothing but a home.
     let chosen = private_tempdir();
-    for has_nothing_else in [false, true] {
-        let mut child = Command::new(test_self_exe());
-        if has_nothing_else {
-            child.env_clear();
-        }
-        let home = found(child.env("HOME", chosen.path())).remove(0);
-        assert_eq!(Path::new(&home), chosen.path());
+    let mut inherits = Command::new(test_self_exe());
+    let mut bare = Command::new(test_self_exe());
+    for child in [
+        inherits.env("HOME", chosen.path()),
+        with_only_home(&mut bare, chosen.path()),
+    ] {
+        assert_eq!(Path::new(&found(child)[0]), chosen.path());
     }
 }
