@@ -103,6 +103,13 @@ fn fleet_aggregation_dedups_overlapping_hubs_and_sums_disjoint_meshes() {
         12_000,
         0.42,
     );
+    let quarter =
+        parse_scoped_fleet_usage_payload("env-a", "Hub A", &hub_a, "2026-09-23", "2026-12-21", 0)
+            .unwrap();
+    assert!(
+        quarter.machines.iter().all(|m| m.totals.is_none()),
+        "a missing window is not another window"
+    );
     // Hub B overlaps on peer-1 (must NOT double-count totals, omittedMachines takes max(3, 5) = 5).
     let hub_b_overlapping = sample_fleet_payload(
         json!([

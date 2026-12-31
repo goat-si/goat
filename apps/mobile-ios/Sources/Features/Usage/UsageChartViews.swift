@@ -6,7 +6,7 @@ struct UsageChartCard: View {
     @Bindable var viewModel: UsageViewModel
 
     var body: some View {
-        let series = chartSeries
+        let series = viewModel.merged
         let selection = usageChartSelection(columns: series.columns, selectedKey: viewModel.selectedDayKey)
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
@@ -51,7 +51,7 @@ struct UsageChartCard: View {
                 UsageHeatmapGrid(heatmap: heatmap, metric: viewModel.metric, selectedDayKey: viewModel.selectedDayKey) { key in
                     viewModel.tapDay(key)
                 }
-            } else if series.columns.contains(where: { $0.total > 0 }) {
+            } else if series.scaleMax > 0 {
                 if let inspected = selection.inspected {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -83,6 +83,8 @@ struct UsageChartCard: View {
                 }
                 UsageColumnChart(
                     columns: series.columns,
+                    bands: series.bands,
+                    scaleMax: series.scaleMax,
                     kind: viewModel.displayedChartKind == .line ? .line : .bar,
                     metric: viewModel.metric,
                     selectedDayKey: viewModel.selectedDayKey,
@@ -96,7 +98,7 @@ struct UsageChartCard: View {
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
                 SettingsWrapFlowLayout(spacing: 12, lineSpacing: 6) {
-                    ForEach(usageProviderBands(series.columns)) { band in
+                    ForEach(series.bands) { band in
                         HStack(spacing: 4) {
                             Circle().fill(usageProviderInk(band.provider, palette: palette)).frame(width: 8, height: 8)
                             Text(band.provider.label)
@@ -131,45 +133,13 @@ struct UsageChartCard: View {
         let count = viewModel.merged.totals.sessions
         return count == 1 ? GoatL10n.sourceText("Across 1 session") : GoatL10n.sourceText("Across \(UsageFormatting.formatCount(count)) sessions")
     }
-
-    private var chartSeries: (columns: [UsageChartColumn], heatmap: UsageHeatmap?) {
-        let merged = viewModel.merged
-        let window = viewModel.window
-        let useHourly = viewModel.range == .oneDay && (hourlyCoversDays(hourly: merged.hourly, daily: merged.daily) || merged.daily.isEmpty)
-        let columns: [UsageChartColumn]
-        if useHourly {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let buckets = merged.hourly.map { bucket in
-                var bucket = bucket
-                let date = formatter.date(from: bucket.key) ?? ISO8601DateFormatter().date(from: bucket.key)
-                if let date { bucket.key = usageISO8601(date) }
-                return bucket
-            }
-            let hours = usageDayHours(now: viewModel.now, timeZone: viewModel.timeZone)
-            columns = zip(hours, buildChartColumns(keys: hours.map(usageISO8601), buckets: buckets, metric: viewModel.metric)).map { date, column in
-                var column = column
-                column.label = formatUsageHour(date, timeZone: viewModel.timeZone)
-                return column
-            }
-        } else {
-            let days = trimLeadingIdleDays(
-                enumerateUsageDays(sinceDay: window.sinceDay, untilDay: window.untilDay),
-                daily: merged.daily,
-                trim: viewModel.range == .all
-            )
-            columns = groupUsageChartColumns(buildChartColumns(keys: days, buckets: merged.daily, metric: viewModel.metric))
-        }
-        let heatmap = viewModel.displayedChartKind == .heatmap
-            ? buildUsageHeatmap(range: viewModel.range, metric: viewModel.metric, daily: merged.daily, now: viewModel.now, timeZone: viewModel.timeZone)
-            : nil
-        return (columns, heatmap)
-    }
 }
 
 struct UsageColumnChart: View {
     @Environment(\.goatPalette) private var palette
     var columns: [UsageChartColumn]
+    var bands: [UsageChartBand]
+    var scaleMax: Double
     var kind: UsageChartKind
     var metric: UsageChartMetric
     var selectedDayKey: String?
@@ -184,12 +154,12 @@ struct UsageColumnChart: View {
         let provider = GoatL10n.sourceText("Provider")
         Chart {
             if kind == .line {
-                ForEach(usageProviderBands(columns)) { band in
-                    ForEach(band.points) { point in
-                        AreaMark(x: .value(when, point.key), yStart: .value(bottom, point.bottom),
-                                 yEnd: .value(top, point.top), series: .value(provider, band.provider.rawValue))
+                ForEach(bands) { band in
+                    ForEach(Array(band.points.enumerated()), id: \.offset) { index, point in
+                        AreaMark(x: .value(when, columns[index].key), yStart: .value(bottom, point[0]),
+                                 yEnd: .value(top, point[1]), series: .value(provider, band.provider.rawValue))
                             .foregroundStyle(usageProviderInk(band.provider, palette: palette).opacity(0.3))
-                        LineMark(x: .value(when, point.key), y: .value(metric.label, point.top),
+                        LineMark(x: .value(when, columns[index].key), y: .value(metric.label, point[1]),
                                  series: .value(provider, band.provider.rawValue))
                             .foregroundStyle(usageProviderInk(band.provider, palette: palette))
                     }
@@ -210,12 +180,18 @@ struct UsageColumnChart: View {
                     )
                     .foregroundStyle(usageProviderInk(segment.provider, palette: palette).opacity(selection.opacity(for: column)))
                 }
+                // Usage of a provider this version does not know.
+                if column.unnamed > 0 {
+                    BarMark(x: .value(when, column.key), y: .value(metric.label, column.unnamed))
+                        .foregroundStyle(palette.border.color.opacity(selection.opacity(for: column)))
+                }
                 }
             }
         }
         // Every column keeps its slot, idle hours and days included (RN draws one column per key,
         // UsageDailyChart.tsx); without the domain Swift Charts only lays out keys that have a mark.
         .chartXScale(domain: columns.map(\.key))
+        .chartYScale(domain: 0...scaleMax)
         .chartXAxis(.hidden)
         .chartOverlay { proxy in
             GeometryReader { geometry in
@@ -350,7 +326,7 @@ struct UsageHeatmapGrid: View {
             HStack(alignment: .top, spacing: CGFloat(layout.gap)) {
                 ForEach(0..<heatmap.weeks, id: \.self) { week in
                     VStack(spacing: CGFloat(layout.gap)) {
-                        ForEach(days(in: week)) { day in
+                        ForEach(heatmap.days(in: week)) { day in
                             Button {
                                 guard day.inRange else { return }
                                 onTap(day.date)
@@ -376,10 +352,6 @@ struct UsageHeatmapGrid: View {
         }
     }
 
-    private func days(in week: Int) -> [UsageHeatmapDay] {
-        heatmap.days.filter { $0.week == week }.sorted { $0.weekday < $1.weekday }
-    }
-
     private func weekday(_ row: Int) -> String {
         let symbols = GoatDateFormatters.shortWeekdaySymbols()
         guard symbols.indices.contains(row) else { return "" }
@@ -388,8 +360,8 @@ struct UsageHeatmapGrid: View {
 
     private func monthName(_ month: UsageHeatmapMonth) -> String {
         let names = GoatDateFormatters.shortMonthSymbols()
-        guard names.indices.contains(month.month) else { return "" }
-        return names[month.month]
+        guard names.indices.contains(month.month - 1) else { return "" }
+        return names[month.month - 1]
     }
 
     private func value(_ day: UsageHeatmapDay) -> String {

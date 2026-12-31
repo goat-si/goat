@@ -2,6 +2,7 @@ package si.goat.mobile.features.usage
 
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DecimalStyle
@@ -78,14 +79,14 @@ object UsageFormatting {
     fun formatDuration(millis: Long): String {
         if (millis <= 0L) return "0m"
         if (millis < 60_000L) return "<1m"
-        return RustWave2UsageQueueAdapter.calculateResetCountdown(null, millis, 0L, null, null).durationLabel
+        return RustWave2UsageQueueAdapter.calculateResetCountdown(millis, 0L)?.durationLabel.orEmpty()
     }
 
     fun formatResetCountdown(resetsAtEpochMs: Long?, nowEpochMs: Long): String? {
         val resetsAt = resetsAtEpochMs ?: return null
         val delay = resetsAt - nowEpochMs
         if (delay in 1L until 60_000L) return "↻ <1m"
-        return RustWave2UsageQueueAdapter.calculateResetCountdown(null, resetsAt, nowEpochMs, null, null).quotaResetSuffix
+        return RustWave2UsageQueueAdapter.calculateResetCountdown(resetsAt, nowEpochMs)?.quotaResetSuffix
     }
 
     fun formatDayShort(dayIso: String, locale: Locale = Locale.getDefault()): String {
@@ -100,12 +101,8 @@ object UsageFormatting {
         return runCatching { LocalDate.parse(dayIso).format(cachedFormatter(pattern, loc)) }.getOrDefault(dayIso)
     }
 
-    fun formatHourLabel(hourIso: String, zoneId: ZoneId, locale: Locale = Locale.getDefault()): String {
-        val loc = activeLocale(locale)
-        return runCatching {
-            Instant.parse(hourIso).atZone(zoneId).format(cachedFormatter("HH:00", loc, standardDigits = true))
-        }.getOrDefault(hourIso)
-    }
+    fun formatHourLabel(hour: Int, locale: Locale = Locale.getDefault()): String =
+        LocalTime.of(hour, 0).format(cachedFormatter("HH:00", activeLocale(locale), standardDigits = true))
 
     fun formatResetDateTime(epochMs: Long, zoneId: ZoneId, locale: Locale = Locale.getDefault()): String {
         val loc = activeLocale(locale)

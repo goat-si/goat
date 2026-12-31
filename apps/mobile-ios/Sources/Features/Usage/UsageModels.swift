@@ -1,7 +1,7 @@
 import Foundation
 
 /// `usageProviders.ts:4-31`.
-public enum UsageProviderKind: String, Sendable, Equatable, Hashable, CaseIterable, Identifiable {
+public enum UsageProviderKind: String, Codable, Sendable, Equatable, Hashable, CaseIterable, Identifiable {
     case codex, claude, grok, cursor, opencode, antigravity, pi, omo, muse
 
     public var id: String { rawValue }
@@ -25,7 +25,7 @@ public enum UsageProviderKind: String, Sendable, Equatable, Hashable, CaseIterab
     }
 }
 
-public struct UsageProviderAmount: Sendable, Equatable, Identifiable {
+public struct UsageProviderAmount: Codable, Sendable, Equatable, Identifiable {
     public var provider: UsageProviderKind
     public var totalTokens: Int
     public var costUsd: Double
@@ -38,7 +38,7 @@ public struct UsageProviderAmount: Sendable, Equatable, Identifiable {
     }
 }
 
-public struct UsageBucket: Sendable, Equatable, Identifiable {
+public struct UsageBucket: Codable, Sendable, Equatable, Identifiable {
     public var key: String
     public var totalTokens: Int
     public var costUsd: Double
@@ -77,7 +77,13 @@ public struct UsageSpeedCost: Sendable, Equatable {
 }
 
 /// Totals section. `UsageRouteSections.tsx:422-486`.
-public struct UsageTotals: Sendable, Equatable {
+public struct UsageTotals: Codable, Sendable, Equatable {
+    /// The names of the shared core, which has no cost by type or speed.
+    private enum CodingKeys: String, CodingKey {
+        case totalTokens, costUsd, sessions, cachedInputTokens, uncachedInputTokens, cacheCreationTokens
+        case outputTokens, reasoningTokens, cacheSavingsUsd, unpricedShare, records
+    }
+
     public var totalTokens: Int
     public var costUsd: Double
     public var sessions: Int
@@ -125,7 +131,7 @@ public struct UsageTotals: Sendable, Equatable {
     public static let zero = UsageTotals()
 }
 
-public struct UsageModelRow: Sendable, Equatable, Identifiable {
+public struct UsageModelRow: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var provider: UsageProviderKind
     public var model: String
@@ -188,17 +194,12 @@ public struct UsageLimitWindow: Sendable, Equatable, Identifiable {
     /// `packages/shared/src/usageLimits.ts:640-655`, routed through Rust `usageCalculateResetCountdown`.
     public func evenPaceRemaining(now: Date) -> Int? {
         guard let resetsAt, let minutes = windowDurationMins, minutes.isFinite, minutes > 0 else { return nil }
-        if let cd = UsageRustBridge.resetCountdown(
+        return UsageRustBridge.resetCountdown(
             resetsAtEpochMs: Int64(saturating: (resetsAt.timeIntervalSince1970 * 1000).rounded()),
             nowEpochMs: Int64((now.timeIntervalSince1970 * 1000).rounded()),
             observedAtEpochMs: observedAt.map { Int64(saturating: ($0.timeIntervalSince1970 * 1000).rounded()) },
             windowDurationMins: Int32(clamping: Int(saturating: minutes.rounded()))
-        ), let pct = cd.evenPaceRemainingPct {
-            return pct
-        }
-        let remaining = resetsAt.timeIntervalSince(now) / (minutes * 60)
-        guard remaining.isFinite else { return nil }
-        return Int((min(1, max(0, remaining)) * 100).rounded())
+        )?.evenPaceRemainingPct
     }
 }
 

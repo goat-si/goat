@@ -33,7 +33,6 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.usage.UsageSnapshotData
 import si.goat.mobile.features.usage.UsageWindowRequest
 import si.goat.mobile.core.models.WorkspaceSnapshot
-import si.goat.mobile.features.usage.widget.DEFAULT_ALLOWED_WIDGET_SCHEMES
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetStore
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
@@ -199,7 +198,6 @@ class AndroidTF5EWidgetRobolectricTest {
     @Test
     fun s10_08_widgetUsesBuildConfigAppSchemeAndAllowsPreviewScheme() {
         assertEquals(BuildConfig.APP_SCHEME, SubscriptionUsageWidgetProvider.defaultWidgetAppScheme())
-        assertTrue("goat2-native-preview" in DEFAULT_ALLOWED_WIDGET_SCHEMES)
         assertEquals(
             "goat2-native-preview://settings/usage?tab=limits",
             sanitizeWidgetDeepLink("goat2-native-preview://settings/usage?tab=limits"),

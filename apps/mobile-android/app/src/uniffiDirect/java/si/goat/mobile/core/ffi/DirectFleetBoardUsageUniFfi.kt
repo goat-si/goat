@@ -8,8 +8,9 @@ import expo.modules.goatpenrs.core.FfiKvDurability
 import expo.modules.goatpenrs.core.FfiKvWrite
 import expo.modules.goatpenrs.core.FleetProjectorHandle
 import expo.modules.goatpenrs.core.NativeClientHandle
-import expo.modules.goatpenrs.core.usageAggregateFleetJson as nativeUsageAggregateFleetJson
 import expo.modules.goatpenrs.core.usageProjectLedgerJson as nativeUsageProjectLedgerJson
+import expo.modules.goatpenrs.core.usageProjectSeriesJson as nativeUsageProjectSeriesJson
+import expo.modules.goatpenrs.core.usageRangeDays as nativeUsageRangeDays
 import si.goat.mobile.features.usage.RustUsageQueueEnvelope
 
 internal data class RustFleetApplyOutcome(
@@ -57,7 +58,7 @@ internal interface RustThreadBaselineStore {
 /**
  * Direct compile-time UniFFI adapters (zero reflection, 100% R8-safe) for Beta 13 Wave A4 & B3:
  * - `FleetProjectorHandle` (`fleet_ffi.rs`)
- * - `usage_project_ledger_json` & `usage_aggregate_fleet_json` (`usage_queue.rs`)
+ * - `usage_project_ledger_json` (`usage_queue.rs`)
  * - `CacheShellHandle` KV (`shell-store.sqlite`, 7-day TTL)
  * - `ConversationCache` thread baselines (`conversations.sqlite`)
  */
@@ -68,14 +69,12 @@ internal object DirectFleetBoardUsageUniFfi {
     @Volatile internal var shellKvStoreFactoryOverride: ((NativeClientBridge) -> RustShellKvStore?)? = null
     @Volatile internal var threadBaselineStoreFactoryOverride: ((NativeClientBridge) -> RustThreadBaselineStore?)? = null
     @Volatile internal var usageProjectLedgerOverride: ((String, String, String, String, String, Long, String?) -> RustUsageQueueEnvelope?)? = null
-    @Volatile internal var usageAggregateFleetOverride: ((String, String?, Long) -> RustUsageQueueEnvelope?)? = null
 
     internal fun resetForTests() {
         fleetProjectorFactoryOverride = null
         shellKvStoreFactoryOverride = null
         threadBaselineStoreFactoryOverride = null
         usageProjectLedgerOverride = null
-        usageAggregateFleetOverride = null
     }
 
     fun createFleetProjector(): RustFleetProjectorHandle? {
@@ -129,18 +128,17 @@ internal object DirectFleetBoardUsageUniFfi {
         }
     }
 
-    fun usageAggregateFleetJson(
-        environmentsJson: String,
-        fleetOverviewJson: String?,
-        nowEpochMs: Long,
-    ): RustUsageQueueEnvelope? {
-        usageAggregateFleetOverride?.let { return it(environmentsJson, fleetOverviewJson, nowEpochMs) }
-        return try {
-            val env = nativeUsageAggregateFleetJson(environmentsJson, fleetOverviewJson, nowEpochMs)
-            RustUsageQueueEnvelope(env.schemaVersion, env.kind, env.payloadJson)
-        } catch (_: Throwable) {
-            null
-        }
+    /** The first and the last day of a range. */
+    fun usageRangeDays(range: String, today: String): Pair<String, String>? = try {
+        nativeUsageRangeDays(range, today).let { it.sinceDay to it.untilDay }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun usageProjectSeriesJson(environmentsJson: String, range: String, metric: String, today: String): String? = try {
+        nativeUsageProjectSeriesJson(environmentsJson, range, metric, today)
+    } catch (_: Throwable) {
+        null
     }
 }
 

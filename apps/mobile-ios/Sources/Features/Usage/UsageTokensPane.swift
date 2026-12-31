@@ -296,13 +296,12 @@ struct UsageProvidersSection: View {
     var viewModel: UsageViewModel
 
     var body: some View {
-        let rows = providerRows(viewModel.merged.providers, metric: viewModel.metric)
+        let rows = viewModel.merged.providers
         if rows.isEmpty {
             EmptyView()
         } else {
             Section {
                 ForEach(rows) { row in
-                    let share = providerShare(row, providers: rows, metric: viewModel.metric)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Circle().fill(usageProviderInk(row.provider, palette: palette)).frame(width: 10, height: 10)
@@ -319,12 +318,12 @@ struct UsageProvidersSection: View {
                             Capsule().fill(palette.foregroundMuted.color.opacity(0.15))
                                 .overlay(alignment: .leading) {
                                     Capsule().fill(usageProviderInk(row.provider, palette: palette))
-                                        .frame(width: geometry.size.width * CGFloat(min(1, max(0, share))))
+                                        .frame(width: geometry.size.width * CGFloat(row.share))
                                 }
                         }.frame(height: 4)
                         Text(viewModel.metric == .cost
-                            ? GoatL10n.sourceText("\(UsageFormatting.formatPercent(share)) of cost · \(UsageFormatting.formatTokens(row.totalTokens)) tokens")
-                            : GoatL10n.sourceText("\(UsageFormatting.formatPercent(share)) of tokens · \(UsageFormatting.formatUsd(row.costUsd))"))
+                            ? GoatL10n.sourceText("\(UsageFormatting.formatPercent(row.share)) of cost · \(UsageFormatting.formatTokens(row.totalTokens)) tokens")
+                            : GoatL10n.sourceText("\(UsageFormatting.formatPercent(row.share)) of tokens · \(UsageFormatting.formatUsd(row.costUsd))"))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -349,12 +348,12 @@ struct UsageTotalsSection: View {
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let totals = viewModel.merged.totals
-        let active = viewModel.range == .oneDay ? viewModel.merged.activeHourCount : viewModel.merged.activeDayCount
+        let active = viewModel.merged.hourly ? viewModel.merged.activeHourCount : viewModel.merged.activeDayCount
         let observed = totals.uncachedInputTokens + totals.cachedInputTokens
         let cachedShare = observed == 0 ? 0 : Double(totals.cachedInputTokens) / Double(observed)
         let perPeriod = usageProcessedTokensDetail(tokens: totals.totalTokens, sessions: totals.sessions, activeCount: active,
             isSnapshot: viewModel.showsLiveThreadSnapshots, periodOnly: viewModel.periodOnlyModel != nil,
-            isPast24Hours: viewModel.range == .oneDay) ?? ""
+            isPast24Hours: viewModel.merged.hourly) ?? ""
         let savingsDetail = totals.costUsd > 0
             ? GoatL10n.sourceText("\(String(format: "%.1f", totals.cacheSavingsUsd / totals.costUsd))x the raw cost")
             : GoatL10n.sourceText("vs full input rates")
@@ -407,11 +406,7 @@ struct UsageModelsSection: View {
     var viewModel: UsageViewModel
 
     var body: some View {
-        let models = viewModel.merged.models.sorted { lhs, rhs in
-            let left = viewModel.metric == .cost ? (lhs.costUsd ?? -1) : Double(lhs.totalTokens)
-            let right = viewModel.metric == .cost ? (rhs.costUsd ?? -1) : Double(rhs.totalTokens)
-            return left > right
-        }
+        let models = viewModel.merged.models
         if models.isEmpty {
             EmptyView()
         } else {
@@ -424,7 +419,7 @@ struct UsageModelsSection: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(model.model)
                                 .foregroundStyle(palette.foreground.color)
-                            Text(modelDetail(model, models: models))
+                            Text(modelDetail(model))
                                 .font(GoatTokens.Typography.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -444,24 +439,20 @@ struct UsageModelsSection: View {
         }
     }
 
-    private func modelDetail(_ model: UsageModelRow, models: [UsageModelRow]) -> String {
-        let tokenTotal = models.reduce(0) { $0 + $1.totalTokens }
-        let costTotal = models.reduce(0.0) { $0 + ($1.costUsd ?? 0) }
-        let tokenShare = tokenTotal == 0 ? 0 : Double(model.totalTokens) / Double(tokenTotal)
-        let costShare = costTotal == 0 ? 0 : (model.costUsd ?? 0) / costTotal
+    private func modelDetail(_ model: UsageShare<UsageModelRow>) -> String {
         if viewModel.metric == .tokens {
             if model.costUsd == nil {
-                return GoatL10n.sourceText("\(UsageFormatting.formatPercent(tokenShare)) of tokens · no known rates")
+                return GoatL10n.sourceText("\(UsageFormatting.formatPercent(model.share)) of tokens · no known rates")
             }
-            return GoatL10n.sourceText("\(UsageFormatting.formatPercent(tokenShare)) of tokens · \(UsageFormatting.formatUsd(model.costUsd ?? 0))")
+            return GoatL10n.sourceText("\(UsageFormatting.formatPercent(model.share)) of tokens · \(UsageFormatting.formatUsd(model.costUsd ?? 0))")
         }
         if model.costUsd == nil {
             return GoatL10n.sourceText("no known rates · \(UsageFormatting.formatTokens(model.totalTokens)) tokens")
         }
-        return GoatL10n.sourceText("\(UsageFormatting.formatPercent(costShare)) of cost · \(UsageFormatting.formatTokens(model.totalTokens)) tokens")
+        return GoatL10n.sourceText("\(UsageFormatting.formatPercent(model.share)) of cost · \(UsageFormatting.formatTokens(model.totalTokens)) tokens")
     }
 
-    private func primary(_ model: UsageModelRow) -> String {
+    private func primary(_ model: UsageShare<UsageModelRow>) -> String {
         if viewModel.metric == .tokens {
             return UsageFormatting.formatTokens(model.totalTokens)
         }

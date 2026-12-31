@@ -119,62 +119,6 @@ extension LiveGoatCoreClient {
         return UsageResetCreditResult(outcome: outcome, warning: warning)
     }
 
-    /// Parses full `resetCredits` wire payload (matching Android `LiveGoatCoreClientUsageAndCatalog.kt:540-585`).
-    static func parseResetCreditsWire(
-        _ obj: [String: Any]?,
-        environmentID: String?,
-        providerInstanceID: String?,
-        canManage: Bool = true
-    ) -> UsageResetCredits? {
-        guard let obj else { return nil }
-        let rawCount: Int? = (obj["availableCount"] as? Int)
-            ?? (obj["availableCount"] as? NSNumber).map(\.intValue)
-        guard let count = rawCount, count >= 0 else { return nil }
-        let nextExpiresAt = RFC3339FastParser.parseDate(obj["nextExpiresAt"] as? String)
-        let expiresIn = (obj["expiresIn"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? nextExpiresAt.map { UsageFormatting.formatDuration(max(0, $0.timeIntervalSinceNow * 1000)) }
-        let nextCreditID = (obj["nextCreditId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let rawOptions = obj["options"] as? [[String: Any]] ?? []
-        var options: [UsageResetCreditOption] = []
-        for item in rawOptions {
-            guard let cid = (item["creditId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty,
-                  let label = (item["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty else {
-                continue
-            }
-            let optCount = max(0, (item["availableCount"] as? Int) ?? (item["availableCount"] as? NSNumber)?.intValue ?? 0)
-            let optExpires = RFC3339FastParser.parseDate(item["expiresAt"] as? String)
-            let optDesc = (item["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            options.append(UsageResetCreditOption(
-                creditID: cid,
-                label: label,
-                availableCount: optCount,
-                expiresAt: optExpires,
-                confirmDescription: optDesc
-            ))
-        }
-        if options.isEmpty, let nextCreditID, count > 0 {
-            var option = UsageResetCreditOption(
-                creditID: nextCreditID,
-                label: "Reset window",
-                availableCount: count,
-                expiresAt: nextExpiresAt
-            )
-            option.usesDefaultLabel = true
-            options.append(option)
-        }
-        let wireManage = (obj["canManage"] as? Bool) ?? canManage
-        return UsageResetCredits(
-            availableCount: count,
-            expiresIn: expiresIn,
-            canManage: wireManage,
-            nextCreditID: nextCreditID ?? options.first?.creditID,
-            nextExpiresAt: nextExpiresAt,
-            options: options,
-            environmentID: environmentID,
-            providerInstanceID: providerInstanceID
-        )
-    }
-
     /// Hydrates environment/manageability context onto limits merged from `LiveProviderAccountsStore`
     /// so a connected host that advertises \`resetCreditCapability\` can redeem banked reset credits. Any other host shows the
     /// balance only, whatever its limits payload says.

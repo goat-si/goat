@@ -108,72 +108,29 @@ public struct UsageWindow: Sendable, Equatable {
     public var untilDay: String
     public var timeZone: String
     public var resolution: String
-    public var sinceTime: String?
-    public var untilTime: String?
 
     public init(
         sinceDay: String,
         untilDay: String,
         timeZone: String,
-        resolution: String,
-        sinceTime: String? = nil,
-        untilTime: String? = nil
+        resolution: String
     ) {
         self.sinceDay = sinceDay
         self.untilDay = untilDay
         self.timeZone = timeZone
         self.resolution = resolution
-        self.sinceTime = sinceTime
-        self.untilTime = untilTime
     }
 }
 
-public let usageAllTimeSinceDay = "2000-01-01"
-
+/// The days of a range, ending with today in this time zone. Only today without the shared core.
 public func usageRangeWindow(_ range: UsageRange, now: Date = Date(), timeZone: TimeZone = .current) -> UsageWindow {
-    let zoneID = timeZone.identifier
-    if range == .all {
-        var window = makeUsageWindow(days: 1, now: now, timeZone: timeZone, resolution: "day")
-        window.sinceDay = usageAllTimeSinceDay
-        window.timeZone = zoneID
-        return window
-    }
-    if range != .oneDay {
-        let days = range == .thirtyDays ? 30 : 7
-        var window = makeUsageWindow(days: days, now: now, timeZone: timeZone, resolution: "day")
-        window.timeZone = zoneID
-        return window
-    }
-    let today = makeUsageWindow(days: 1, now: now, timeZone: timeZone, resolution: "day")
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = timeZone
-    let midnight = calendar.startOfDay(for: now)
-    let untilSeconds = (now.timeIntervalSince1970 / 60).rounded(.down) * 60
-    let until = Date(timeIntervalSince1970: max(untilSeconds, midnight.timeIntervalSince1970 + 60))
+    let today = usageDayKey(now, timeZone: timeZone)
+    let days = UsageRustBridge.days(of: range, today: today)
     return UsageWindow(
-        sinceDay: today.untilDay,
-        untilDay: today.untilDay,
-        timeZone: zoneID,
-        resolution: "hour",
-        sinceTime: usageISO8601(midnight),
-        untilTime: usageISO8601(until)
-    )
-}
-
-func makeUsageWindow(days: Int, now: Date, timeZone: TimeZone, resolution: String) -> UsageWindow {
-    let untilDay = usageDayKey(now, timeZone: timeZone)
-    let parts = untilDay.split(separator: "-").compactMap { Int($0) }
-    let year = parts.count > 0 ? parts[0] : 0
-    let month = parts.count > 1 ? parts[1] : 1
-    let day = parts.count > 2 ? parts[2] : 1
-    var utc = Calendar(identifier: .gregorian)
-    utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-    let start = utc.date(from: DateComponents(year: year, month: month, day: day - (days - 1))) ?? now
-    return UsageWindow(
-        sinceDay: usageDayKey(start, timeZone: utc.timeZone),
-        untilDay: untilDay,
+        sinceDay: days?.since ?? today,
+        untilDay: days?.until ?? today,
         timeZone: timeZone.identifier,
-        resolution: resolution
+        resolution: range == .oneDay ? "hour" : "day"
     )
 }
 
@@ -182,13 +139,6 @@ func usageDayKey(_ date: Date, timeZone: TimeZone) -> String {
     calendar.timeZone = timeZone
     let parts = calendar.dateComponents([.year, .month, .day], from: date)
     return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
-}
-
-func usageISO8601(_ date: Date) -> String {
-    let formatter = ISO8601DateFormatter()
-    formatter.timeZone = TimeZone(secondsFromGMT: 0)
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter.string(from: date)
 }
 
 /// `usageEnvironmentSelection.ts:4-16`. Null means every current environment, including ones connected later.

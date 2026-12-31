@@ -185,7 +185,7 @@ fn ledger_projection_parses_buckets_totals_limits_and_fallback_merge() {
     // Out-of-range day 2026-12-01 filtered out.
     assert_eq!(summary.daily.len(), 2);
     assert_eq!(summary.hourly.len(), 1);
-    assert_eq!(summary.hourly[0].key, "2026-12-20T11:00:00.000Z");
+    assert_eq!(summary.hourly[0].key, "2026-12-20T11");
     // Primary + deduplicated fallback limits merged; exhausted window elevates status to Blocked.
     assert_eq!(summary.limits.len(), 2);
     assert_eq!(summary.limits[0].id, "codex-work");
@@ -369,8 +369,8 @@ fn fleet_aggregation_and_widget_projection_match_mobile_contracts() {
         ""
     );
     assert_eq!(
-        sanitize_widget_deep_link("goat2-native://settings/usage?tab=limits"),
-        "goat2-native://settings/usage?tab=limits"
+        sanitize_widget_deep_link("goat2-native-preview://settings/usage?tab=limits"),
+        "goat2-native-preview://settings/usage?tab=limits"
     );
 }
 
@@ -444,7 +444,7 @@ fn cgate_regression_ledger_models_dedup_null_restores_and_blank_account_key() {
     assert_eq!(summary.models.len(), 1);
     assert_eq!(summary.models[0].id, "codex:gpt-5");
     assert_eq!(summary.models[0].total_tokens, 3000);
-    assert!((summary.models[0].cost_usd - 0.30).abs() < 1e-9);
+    assert!((summary.models[0].cost_usd.unwrap() - 0.30).abs() < 1e-9);
     assert_eq!(summary.limits.len(), 2);
     assert_eq!(summary.limits[0].id, "real-id");
     assert_eq!(summary.limits[0].windows[0].restores_percent, None);

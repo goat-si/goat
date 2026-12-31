@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -162,6 +163,7 @@ class Beta10KoAndParallel20HostTest {
             clock = { nowMs },
             zoneId = utc,
             autoLoad = true,
+            seriesDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
         advanceUntilIdle()
         assertEquals(UsageTab.LIMITS, vm.uiState.value.tab)
@@ -209,6 +211,7 @@ class Beta10KoAndParallel20HostTest {
             clock = { nowMs },
             zoneId = utc,
             autoLoad = true,
+            seriesDispatcher = UnconfinedTestDispatcher(testScheduler),
         )
         advanceUntilIdle()
         cancelVm.refresh()
@@ -673,7 +676,7 @@ class Beta10KoAndParallel20HostTest {
         Locale.setDefault(Locale.US)
         assertEquals("Dec 19", UsageFormatting.formatDayShort("2026-12-19"))
         assertEquals("Sat, Dec 19, 2026", UsageFormatting.formatDayLong("2026-12-19"))
-        assertEquals("09:00", UsageFormatting.formatHourLabel("2026-12-19T09:00:00Z", utc))
+        assertEquals("09:00", UsageFormatting.formatHourLabel(9))
         assertEquals("Dec 19, 2026, 5:05 AM", UsageFormatting.formatResetDateTime(resetEpoch, utc))
         assertEquals("1.25K", UsageFormatting.formatTokens(1_250L))
         assertEquals("$1,240", UsageFormatting.formatUsd(1240.0))
@@ -688,7 +691,7 @@ class Beta10KoAndParallel20HostTest {
         assertTrue("Expected Korean long date containing '2026년 12월 19일', got '$koDayLong'", koDayLong.contains("2026년 12월 19일"))
         assertTrue("Expected Korean reset timestamp containing '2026년 12월 19일', got '$koReset'", koReset.contains("2026년 12월 19일"))
         assertNotEquals("Dec 19", koDayShort)
-        assertEquals("09:00", UsageFormatting.formatHourLabel("2026-12-19T09:00:00Z", utc))
+        assertEquals("09:00", UsageFormatting.formatHourLabel(9))
         assertEquals("1.25K", UsageFormatting.formatTokens(1_250L))
         assertEquals("$1,240", UsageFormatting.formatUsd(1240.0))
         assertEquals("12,345", UsageFormatting.formatCount(12_345))
@@ -702,7 +705,7 @@ class Beta10KoAndParallel20HostTest {
             assertEquals("0%", UsageFormatting.formatPercent(Double.NaN))
             assertEquals("0%", UsageFormatting.formatPercent(-1.0))
             assertNull(UsageFormatting.formatRatio(Double.NaN, 10.0))
-            assertEquals("09:00", UsageFormatting.formatHourLabel("2026-12-19T09:00:00Z", utc))
+            assertEquals("09:00", UsageFormatting.formatHourLabel(9))
         }
     }
 }

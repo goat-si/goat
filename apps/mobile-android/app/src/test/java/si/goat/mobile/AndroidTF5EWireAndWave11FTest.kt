@@ -1103,6 +1103,7 @@ class AndroidTF5EWireAndWave11FTest {
             clock = { 1_797_645_300_000L },
             zoneId = ZoneId.of("UTC"),
             autoLoad = false,
+            seriesDispatcher = dispatcher,
         )
         vm.load(refresh = false)
         advanceUntilIdle()
@@ -1169,7 +1170,8 @@ class AndroidTF5EWireAndWave11FTest {
                 "query_usage" -> JSONObject()
                     .put(
                         "usageLedger",
-                        JSONObject().put("all", JSONObject().put("totals", JSONObject().put("totalTokens", 42_000L))),
+                        JSONObject().put("today", JSONObject()).put("week7d", JSONObject()).put("month30d", JSONObject())
+                            .put("all", JSONObject().put("totals", JSONObject().put("totalTokens", 42_000L).put("effectiveCostUsd", 1.25))),
                     )
                     .put(
                         "usageLedgerScope",
@@ -1184,9 +1186,7 @@ class AndroidTF5EWireAndWave11FTest {
                                             "totals",
                                             JSONObject().put(
                                                 "all",
-                                                JSONObject()
-                                                    .put("totalTokens", 42_000L)
-                                                    .put("effectiveCostUsd", 1.25),
+                                                JSONObject().put("totalTokens", 42_000L).put("effectiveCostUsd", 1.25),
                                             ),
                                         ),
                                 ),

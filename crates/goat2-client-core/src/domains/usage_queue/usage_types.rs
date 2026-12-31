@@ -190,7 +190,8 @@ pub struct UsageModelRow {
     pub provider: UsageProviderKind,
     pub model: String,
     pub total_tokens: i64,
-    pub cost_usd: f64,
+    /// None when the price of the model is not known.
+    pub cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,6 +204,18 @@ pub struct UsageBucket {
     pub sessions: i32,
     #[serde(default)]
     pub by_provider: Vec<UsageProviderAmount>,
+}
+
+impl UsageBucket {
+    pub(super) fn empty(key: &str) -> Self {
+        Self {
+            key: key.to_owned(),
+            total_tokens: 0,
+            cost_usd: 0.0,
+            sessions: 0,
+            by_provider: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

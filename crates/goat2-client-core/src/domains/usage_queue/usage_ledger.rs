@@ -15,7 +15,8 @@ use super::usage_types::{
 };
 use super::usage_widget::is_valid_hex_color;
 
-pub const USAGE_ALL_TIME_SINCE_DAY: &str = "1970-01-01";
+/// No agent history predates this day. A window that starts here or earlier covers all time.
+pub const USAGE_ALL_TIME_SINCE_DAY: &str = "2000-01-01";
 
 /// Projects a raw `query_usage` RPC JSON payload into a canonical `UsageEnvironmentSummary`.
 #[allow(clippy::too_many_arguments)] // reason: mirrors iOS/Android ledger projection signature without redundant input wrapper
@@ -140,7 +141,7 @@ fn select_usage_bucket<'a>(
     since_day: &str,
     until_day: &str,
 ) -> &'a Map<String, Value> {
-    if since_day == USAGE_ALL_TIME_SINCE_DAY
+    if (!since_day.is_empty() && since_day <= USAGE_ALL_TIME_SINCE_DAY)
         && let Some(all) = ledger.get("all").and_then(Value::as_object)
     {
         return all;
@@ -239,6 +240,14 @@ fn resolved_cost_usd(agg: &Map<String, Value>) -> f64 {
     }
 }
 
+/// None when no event had a price, as `priceLedgerAggregate` in packages/usage-model/src/ledger.ts decides.
+fn known_cost_usd(agg: &Map<String, Value>) -> Option<f64> {
+    let cost = resolved_cost_usd(agg);
+    let priced =
+        json_i64(agg.get("pricedEventCount")) > 0 || json_f64(agg.get("reportedCostUsd")) > 0.0;
+    (priced || cost > 0.0).then_some(cost)
+}
+
 fn parse_usage_totals(agg: Option<&Map<String, Value>>, session_count: i32) -> UsageTotals {
     let Some(agg) = agg else {
         return UsageTotals {
@@ -324,17 +333,18 @@ fn parse_usage_models(rows: Option<&Vec<Value>>) -> Vec<UsageModelRow> {
         };
         let id = format!("{}:{model}", provider.id());
         let tokens = json_i64(agg.get("totalTokens")).max(0);
-        let cost = resolved_cost_usd(agg);
+        let cost = known_cost_usd(agg);
         let entry = by_id.entry(id.clone()).or_insert_with(|| UsageModelRow {
             id,
             provider,
             model: model.to_owned(),
             total_tokens: 0,
-            cost_usd: 0.0,
+            cost_usd: None,
         });
         entry.total_tokens = entry.total_tokens.saturating_add(tokens);
-        let sum = entry.cost_usd + cost;
-        entry.cost_usd = if sum.is_finite() { sum } else { f64::MAX };
+        if let Some(cost) = cost {
+            entry.cost_usd = Some((entry.cost_usd.unwrap_or(0.0) + cost).min(f64::MAX));
+        }
     }
     let mut out: Vec<UsageModelRow> = by_id.into_values().collect();
     out.sort_by(|a, b| {
@@ -432,16 +442,11 @@ fn parse_usage_hourly(rows: Option<&Vec<Value>>) -> Vec<UsageBucket> {
         let Some(agg) = obj.get("aggregate").and_then(Value::as_object) else {
             continue;
         };
-        let key = if hour.contains(':') {
-            hour.to_owned()
-        } else {
-            format!("{hour}:00:00.000Z")
-        };
         let tokens = json_i64(agg.get("totalTokens")).max(0);
         let cost = resolved_cost_usd(agg);
         let sessions = json_i32(obj.get("sessionCount")).max(0);
         let entry = grouped
-            .entry(key)
+            .entry(hour.to_owned())
             .or_insert_with(|| (0, 0.0, 0, BTreeMap::new()));
         entry.0 = entry.0.saturating_add(tokens);
         entry.1 += cost;

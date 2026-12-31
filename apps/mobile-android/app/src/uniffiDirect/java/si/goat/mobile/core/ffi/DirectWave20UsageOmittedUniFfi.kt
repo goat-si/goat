@@ -17,6 +17,7 @@ import expo.modules.goatpenrs.core.turnDiffParseStatJson as nativeTurnDiffParseS
 import expo.modules.goatpenrs.core.usageAggregateFleetWithCollapse as nativeUsageAggregateFleetWithCollapse
 import expo.modules.goatpenrs.core.usageCollapseLimitPeers as nativeUsageCollapseLimitPeers
 import expo.modules.goatpenrs.core.usageFormatOmittedMachinesNotice as nativeUsageFormatOmittedMachinesNotice
+import expo.modules.goatpenrs.core.usageParseDirectMachinePayload as nativeUsageParseDirectMachinePayload
 import expo.modules.goatpenrs.core.usageParseOmittedMachinesJson as nativeUsageParseOmittedMachinesJson
 import expo.modules.goatpenrs.core.usageParsePeerScopedPayload as nativeUsageParsePeerScopedPayload
 import expo.modules.goatpenrs.core.usageParseScopedFleetPayload as nativeUsageParseScopedFleetPayload
@@ -80,6 +81,17 @@ internal object DirectWave20UsageOmittedUniFfi : Wave20UsageOmittedFfi {
             untilDay,
             nowEpochMs,
         ))
+    }
+
+    override fun usageParseDirectMachinePayload(
+        nodeId: String,
+        machineName: String,
+        rawJson: String,
+        sinceDay: String,
+        untilDay: String,
+        nowEpochMs: Long,
+    ): RustFfiOutcome<RustPeerScopedUsageResult, RustUsageOmittedError> = outcome {
+        m.mapPeerScopedUsageResult(nativeUsageParseDirectMachinePayload(nodeId, machineName, rawJson, sinceDay, untilDay, nowEpochMs))
     }
 
     override fun usageAggregateFleetWithCollapse(

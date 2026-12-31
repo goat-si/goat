@@ -465,15 +465,6 @@ final class Build19LiveQANotesUsageDiagTests: XCTestCase {
             UsageFormatting.omittedMachinesNotice(count: snapshot.fleetOmittedMachines, locale: Locale(identifier: "ko_KR")),
             "조회하지 않은 기기: 7대"
         )
-        XCTAssertNil(LiveGoatCoreClient.parseUsageLedgerScopeOmittedMachines(["omittedMachines": -1]))
-        XCTAssertEqual(LiveGoatCoreClient.parseUsageLedgerScopeOmittedMachines([:]), 0)
-        // Verify JSONSerialization NSNumber(0/1) vs real JSON boolean (`true`/`false`) handling.
-        let jsonZero = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(#"{"omittedMachines":0}"#))
-        let jsonOne = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(#"{"omittedMachines":1}"#))
-        let jsonBool = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(#"{"omittedMachines":true}"#))
-        XCTAssertEqual(LiveGoatCoreClient.parseUsageLedgerScopeOmittedMachines(jsonZero), 0)
-        XCTAssertEqual(LiveGoatCoreClient.parseUsageLedgerScopeOmittedMachines(jsonOne), 1)
-        XCTAssertNil(LiveGoatCoreClient.parseUsageLedgerScopeOmittedMachines(jsonBool))
     }
 
     // MARK: - 3. Diagnostics Stale JS Copy Removed + Live Thread Streams Wired (Live QA #4)

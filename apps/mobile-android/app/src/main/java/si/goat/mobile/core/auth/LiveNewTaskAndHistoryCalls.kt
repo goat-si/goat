@@ -4,7 +4,6 @@ import si.goat.mobile.core.rpc.freshCid
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import si.goat.mobile.core.models.ALL_TIME_USAGE_WINDOW
-import si.goat.mobile.core.models.usageTotalsKey
 import si.goat.mobile.features.threads.detail.ComposerContextWire
 import si.goat.mobile.features.threads.newtask.LiveNewTaskBranchCalls
 import si.goat.mobile.features.threads.newtask.LiveNewTaskDefaults
@@ -28,6 +27,8 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.RustBackfillMachineRef
+import si.goat.mobile.core.ffi.RustFleetHubUsageInput
+import si.goat.mobile.core.ffi.RustPairedNodeMapping
 import si.goat.mobile.core.media.LiveAttachmentUpload
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -78,8 +79,8 @@ import si.goat.mobile.features.usage.UsageFleetMachine
 import si.goat.mobile.features.usage.UsageFleetOverview
 import si.goat.mobile.features.usage.UsageFleetThread
 import si.goat.mobile.features.usage.UsageFleetThreadState
-import si.goat.mobile.features.usage.UsageMachineLedgerReport
 import si.goat.mobile.features.usage.UsageMachineLedgerStatus
+import si.goat.mobile.features.usage.UsageRustPayloads
 import si.goat.mobile.features.usage.UsageScopedTarget
 import si.goat.mobile.features.usage.UsageWindowRequest
 import java.util.UUID
@@ -563,83 +564,63 @@ internal class LiveNewTaskAndHistoryCalls(
         target: UsageScopedTarget, refresh: Boolean, window: UsageWindowRequest? = null,
     ): CoreValueResult<ScopedUsageLedgerData> {
         val requested = window ?: ALL_TIME_USAGE_WINDOW
-        val directEnvId = (target as? UsageScopedTarget.Machine)?.nodeId?.takeIf(runtime::isConnected)
-        val params = JSONObject().apply {
-            if (refresh) put("refresh", true)
-            when (target) {
-                UsageScopedTarget.Fleet -> put("fleet", true)
-                is UsageScopedTarget.Machine -> if (directEnvId == null) put("machine", runtime.machineRefJson(target.nodeId))
-            }
-        }
-        val viaHostLabel = directEnvId?.let { id -> runtime.workspaceFlow.value.hosts.firstOrNull { it.id == id }?.name }
-            ?: runtime.workspaceFlow.value.activeEnvironmentName ?: "Host"
-        return when (val res = runtime.performCanonicalRpc(directEnvId, LiveGoatCoreClient.METHOD_QUERY_USAGE, params, null)) {
-            is CoreValueResult.Failure -> {
-                val lower = res.message.lowercase()
-                if (listOf("unknown_frame", "not_available", "unsupported", "invalid_request").any(lower::contains)) {
-                    CoreValueResult.Success(ScopedUsageLedgerData(status = ScopedLedgerResultStatus.UNSUPPORTED, viaHostLabel = viaHostLabel))
-                } else res
-            }
-            is CoreValueResult.Success -> {
-                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val ledger = root.optJSONObject("usageLedger") ?: root.optJSONObject("value")?.optJSONObject("usageLedger") ?: root.optJSONObject("snapshot")
-                val reportObj = root.optJSONObject("usageLedgerScope") ?: root.optJSONObject("value")?.optJSONObject("usageLedgerScope")
-                val targetEnvId = if (target is UsageScopedTarget.Machine) target.nodeId else (directEnvId ?: runtime.activeEnvironmentId ?: "fleet")
-                val targetLabel = if (target is UsageScopedTarget.Machine) target.name.ifBlank { target.nodeId } else "All machines"
-                val summary = ledger?.let {
-                    runtime.frames.usageAndCatalog.parseLedgerToEnvironmentSummary(
-                        targetEnvId, targetLabel, targetEnvId,
-                        directEnvId != null || runtime.workspaceFlow.value.hosts.any { h -> h.isOnline },
-                        it, requested,
-                    )
-                }
-                CoreValueResult.Success(
-                    ScopedUsageLedgerData(
-                        status = ScopedLedgerResultStatus.READY, viaHostLabel = viaHostLabel, summary = summary,
-                        machines = parseScopedMachineReports(reportObj?.optJSONArray("machines"), usageTotalsKey(requested)),
-                        omittedMachines = reportObj?.optInt("omittedMachines", 0)?.coerceAtLeast(0) ?: 0,
-                    ),
-                )
-            }
+        return when (target) {
+            UsageScopedTarget.Fleet -> queryFleetUsage(requested, refresh)
+            is UsageScopedTarget.Machine -> queryMachineUsage(target, requested, refresh)
         }
     }
 
-    private fun parseScopedMachineReports(arr: JSONArray?, totalsKey: String = "all"): List<UsageMachineLedgerReport> = buildList(arr?.length() ?: 0) {
-        for (i in 0 until (arr?.length() ?: 0)) {
-            val obj = arr?.optJSONObject(i) ?: continue
-            val machineObj = obj.optJSONObject("machine")
-            val nodeId = machineObj?.optString("nodeId", "")?.trim().orEmpty().ifEmpty { continue }
-            val status = when (obj.optString("status", "").trim().lowercase()) {
-                "reporting" -> UsageMachineLedgerStatus.REPORTING
-                "unsupported" -> UsageMachineLedgerStatus.UNSUPPORTED
-                else -> UsageMachineLedgerStatus.UNREACHABLE
-            }
-            val totals = obj.optJSONObject("totals")?.optJSONObject(totalsKey)
-            add(
-                UsageMachineLedgerReport(
-                    nodeId = nodeId,
-                    name = machineObj?.optString("name", nodeId)?.trim().orEmpty().ifEmpty { nodeId },
-                    status = status,
-                    totalTokens = totals?.takeIf { it.has("totalTokens") && !it.isNull("totalTokens") }?.optLong("totalTokens"),
-                    costUsd = totals?.takeIf { it.has("effectiveCostUsd") && !it.isNull("effectiveCostUsd") }?.optDouble("effectiveCostUsd")?.takeIf { !it.isNaN() },
-                ),
+    private suspend fun queryMachineUsage(
+        target: UsageScopedTarget.Machine, window: UsageWindowRequest, refresh: Boolean,
+    ): CoreValueResult<ScopedUsageLedgerData> {
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(null, target.nodeId, target.name)
+        val params = JSONObject().apply {
+            if (refresh) put("refresh", true)
+            machineRef?.let { put("machine", it) }
+        }
+        val via = usageHostLabel(transportEnv)
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_QUERY_USAGE, params, null)) {
+            is CoreValueResult.Failure ->
+                if (res.saysUnsupported()) CoreValueResult.Success(ScopedUsageLedgerData(ScopedLedgerResultStatus.UNSUPPORTED, via)) else res
+            is CoreValueResult.Success -> CoreValueResult.Success(
+                UsageRustPayloads.machine(target, direct = machineRef == null, via, res.value, window, System.currentTimeMillis()),
             )
         }
     }
+
+    /** Asks every connected host that knows other computers, and the active host when none does. */
+    private suspend fun queryFleetUsage(window: UsageWindowRequest, refresh: Boolean): CoreValueResult<ScopedUsageLedgerData> {
+        val hubs = runtime.frames.fleetState.allMachines()
+            .filterNot { it.isLocalHub || runtime.isDirectlyConnected(it.nodeId) }.map { it.hubEnvironmentId }.distinct()
+            .filter(runtime::isDirectlyConnected)
+            .ifEmpty { listOfNotNull(runtime.activeEnvironmentId) }.take(MAX_USAGE_HUBS)
+        val params = JSONObject().put("fleet", true).apply { if (refresh) put("refresh", true) }
+        val answers = coroutineScope {
+            hubs.map { hub -> async { hub to runtime.performCanonicalRpc(hub, LiveGoatCoreClient.METHOD_QUERY_USAGE, JSONObject(params.toString()), null) } }.awaitAll()
+        }
+        val payloads = answers.mapNotNull { (hub, res) -> (res as? CoreValueResult.Success)?.let { RustFleetHubUsageInput(hub, usageHostLabel(hub), it.value) } }
+        if (payloads.isEmpty()) {
+            val failures = answers.mapNotNull { (_, res) -> res as? CoreValueResult.Failure }
+            return failures.firstOrNull { !it.saysUnsupported() }
+                ?: if (failures.isEmpty()) CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+                else CoreValueResult.Success(ScopedUsageLedgerData(ScopedLedgerResultStatus.UNSUPPORTED, usageHostLabel(hubs.first())))
+        }
+        val paired = runtime.allHostsProvider().filter { it.nodeId.isNotBlank() }.map { RustPairedNodeMapping(it.nodeId, it.environmentId) }
+        return CoreValueResult.Success(UsageRustPayloads.fleet(payloads, paired, window, System.currentTimeMillis()))
+    }
+
+    private fun usageHostLabel(environmentId: String?): String =
+        runtime.workspaceFlow.value.hosts.firstOrNull { it.id == environmentId }?.name ?: runtime.workspaceFlow.value.activeEnvironmentName ?: "Host"
+
+    private fun CoreValueResult.Failure.saysUnsupported(): Boolean =
+        message.lowercase().let { text -> listOf("unknown_frame", "not_available", "unsupported", "invalid_request").any(text::contains) }
 
     suspend fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> {
         val workspace = runtime.workspaceFlow.value
         val hosts = workspace.hosts
         val threadsByEnv = workspace.threads.groupBy { HostScopedThreadId.parse(it.id, it.environmentId).environmentId }
-        val reportByNode = HashMap<String, UsageMachineLedgerReport>()
-        if (hosts.any { it.isOnline || runtime.isConnected(it.id) }) {
-            val fleetResp = runtime.performCanonicalRpc(null, LiveGoatCoreClient.METHOD_QUERY_USAGE, JSONObject().put("fleet", true), null)
-            if (fleetResp is CoreValueResult.Success) {
-                val root = runCatching { JSONObject(fleetResp.value) }.getOrNull()
-                val reportObj = root?.optJSONObject("usageLedgerScope") ?: root?.optJSONObject("value")?.optJSONObject("usageLedgerScope")
-                parseScopedMachineReports(reportObj?.optJSONArray("machines")).forEach { reportByNode[it.nodeId] = it }
-            }
-        }
+        val fleet = if (hosts.any { it.isOnline || runtime.isConnected(it.id) }) queryFleetUsage(ALL_TIME_USAGE_WINDOW, refresh = false) else null
+        val reportByNode = (fleet as? CoreValueResult.Success)?.value?.machines.orEmpty().associateBy { it.nodeId }
         val machines = hosts.map { host ->
             val envThreads = threadsByEnv[host.id].orEmpty().filter { it.isRunning || it.needsAttention }.map { t ->
                 UsageFleetThread(
@@ -769,3 +750,6 @@ internal const val NEW_TASK_UPLOAD_FAILED = "attachment_upload_failed"
 
 /** A pull request checkout may fetch from the forge first. */
 private const val PULL_REQUEST_CHECKOUT_TIMEOUT_MS = 120_000L
+
+/** The most answers the shared core adds up in one call. */
+private const val MAX_USAGE_HUBS = 64

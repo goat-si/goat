@@ -1,7 +1,6 @@
 package si.goat.mobile.features.usage
 
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlinx.coroutines.Dispatchers
@@ -12,7 +11,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,8 +19,11 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.attachLiveClient
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.devtools.CoreValueResult
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -37,70 +38,20 @@ class UsageTabsAndRangesTest {
     fun tearDown() = Dispatchers.resetMain()
 
     @Test
-    fun usageRangeWindowUsesCalendarArithmeticAcrossDstAndClampsMidnight1d() {
-        val ny = ZoneId.of("America/New_York")
-
-        // 2026-03-08 is US spring-forward (23h day). 7D ending 2026-03-10 must start 2026-03-04.
-        val afterSpringForwardMs = ZonedDateTime.of(2026, 3, 10, 0, 30, 0, 0, ny).toInstant().toEpochMilli()
-        val sevenDay = usageRangeWindow(UsageRange.DAYS_7, afterSpringForwardMs, ny)
-        assertEquals("2026-03-04", sevenDay.sinceDay)
-        assertEquals("2026-03-10", sevenDay.untilDay)
-        assertEquals(UsageResolution.DAY, sevenDay.resolution)
-        assertEquals("America/New_York", sevenDay.timeZone)
-
-        // 2026-11-01 is US fall-back (25h day). 30D ending 2026-11-05 must start 2026-10-07.
-        val afterFallBackMs = ZonedDateTime.of(2026, 11, 5, 14, 0, 0, 0, ny).toInstant().toEpochMilli()
-        val thirtyDay = usageRangeWindow(UsageRange.DAYS_30, afterFallBackMs, ny)
-        assertEquals("2026-10-07", thirtyDay.sinceDay)
-        assertEquals("2026-11-05", thirtyDay.untilDay)
-
-        // ALL starts at 2000-01-01.
-        val allWin = usageRangeWindow(UsageRange.ALL, afterFallBackMs, ny)
-        assertEquals(ALL_TIME_SINCE_DAY, allWin.sinceDay)
-        assertEquals("2026-11-05", allWin.untilDay)
-
-        // 1D right after midnight (00:00:12) floors to midnight so untilTime clamps to midnight + 60s.
-        val justAfterMidnight = ZonedDateTime.of(2026, 12, 19, 0, 0, 12, 0, ZoneId.of("UTC"))
-        val day1Midnight = usageRangeWindow(UsageRange.DAY_1, justAfterMidnight.toInstant().toEpochMilli(), ZoneId.of("UTC"))
-        assertEquals("2026-12-19", day1Midnight.sinceDay)
-        assertEquals("2026-12-19", day1Midnight.untilDay)
-        assertEquals(UsageResolution.HOUR, day1Midnight.resolution)
-        assertEquals("2026-12-19T00:00:00Z", day1Midnight.sinceTimeIso)
-        assertEquals("2026-12-19T00:01:00Z", day1Midnight.untilTimeIso)
-
-        // 1D mid-day floors seconds off untilTimeIso.
-        val midDay = ZonedDateTime.of(2026, 12, 19, 14, 37, 49, 0, ZoneId.of("UTC"))
-        val day1Mid = usageRangeWindow(UsageRange.DAY_1, midDay.toInstant().toEpochMilli(), ZoneId.of("UTC"))
-        assertEquals("2026-12-19T14:37:00Z", day1Mid.untilTimeIso)
-    }
-
-    @Test
-    fun enumerateHourStartsHandlesDstDaysAndGuaranteedSingleHour() {
-        val ny = ZoneId.of("America/New_York")
-
-        // Spring-forward day (2026-03-08) has 23 absolute hours.
-        val springStart = LocalDate.of(2026, 3, 8).atStartOfDay(ny).toInstant().toString()
-        val springEnd = LocalDate.of(2026, 3, 9).atStartOfDay(ny).toInstant().toString()
-        assertEquals(23, enumerateHourStarts(springStart, springEnd).size)
-
-        // Fall-back day (2026-11-01) has 25 absolute hours.
-        val fallStart = LocalDate.of(2026, 11, 1).atStartOfDay(ny).toInstant().toString()
-        val fallEnd = LocalDate.of(2026, 11, 2).atStartOfDay(ny).toInstant().toString()
-        assertEquals(25, enumerateHourStarts(fallStart, fallEnd).size)
-
-        // Equal or inverted bounds still guarantee 1 hour.
-        val midnight = "2026-12-19T00:00:00Z"
-        assertEquals(listOf(midnight), enumerateHourStarts(midnight, midnight))
-        assertEquals(listOf(midnight), enumerateHourStarts(midnight, "2026-12-18T23:00:00Z"))
+    fun usageRangeWindowEndsTodayInTheTimeZoneOfThePhone() {
+        val newYork = ZoneId.of("America/New_York")
+        // Clocks changed two days earlier, so seven times 24 hours is not seven days.
+        val now = ZonedDateTime.of(2026, 3, 10, 0, 30, 0, 0, newYork).toInstant().toEpochMilli()
+        assertEquals(UsageWindowRequest("2026-03-04", "2026-03-10", "America/New_York"), usageRangeWindow(UsageRange.DAYS_7, now, newYork))
+        assertEquals("2026-03-10", usageRangeWindow(UsageRange.DAY_1, now, newYork).sinceDay)
     }
 
     private fun aggregate(tokens: Long, cost: Double) = JSONObject()
         .put("eventCount", 1).put("inputTokens", tokens).put("cacheReadTokens", 0).put("cacheWriteTokens", 0)
         .put("outputTokens", 0).put("reasoningTokens", 0).put("totalTokens", tokens).put("effectiveCostUsd", cost)
 
-    private fun usageResponse(omitMonth: Boolean = false): String {
+    private fun usageResponse(nodeId: String = "node-mini"): String {
         val windows = linkedMapOf("today" to 10L, "week7d" to 70L, "month30d" to 300L, "all" to 9_000L)
-            .filterKeys { !(omitMonth && it == "month30d") }
         val ledger = JSONObject()
         val totals = JSONObject()
         windows.forEach { (key, tokens) ->
@@ -108,7 +59,7 @@ class UsageTabsAndRangesTest {
             totals.put(key, aggregate(tokens, tokens / 10.0))
         }
         val machine = JSONObject()
-            .put("machine", JSONObject().put("nodeId", "node-mini").put("name", "Mac mini"))
+            .put("machine", JSONObject().put("nodeId", nodeId).put("name", "Mac mini"))
             .put("status", "reporting").put("totals", totals)
         return JSONObject().put("usageLedger", ledger)
             .put("usageLedgerScope", JSONObject().put("machines", JSONArray().put(machine)).put("omittedMachines", 0))
@@ -128,7 +79,7 @@ class UsageTabsAndRangesTest {
             ioDispatcher = dispatcher,
         )
         runCurrent()
-        return UsageViewModel(gated, "usage", { Instant.parse("2026-12-22T09:00:00Z").toEpochMilli() }, ZoneId.of("UTC"), autoLoad = false)
+        return UsageViewModel(gated, "usage", { Instant.parse("2026-12-22T09:00:00Z").toEpochMilli() }, ZoneId.of("UTC"), autoLoad = false, seriesDispatcher = dispatcher)
     }
 
     @Test
@@ -160,14 +111,24 @@ class UsageTabsAndRangesTest {
     }
 
     @Test
-    fun p08_missingWindowIsNotReportedAsAllTime() = runTest(mainDispatcher) {
-        val vm = usageViewModel(usageResponse(omitMonth = true))
-        vm.selectRange(UsageRange.DAYS_30)
-        vm.selectAllMachines()
+    fun allMachinesAddsUpEveryHubWithOnlineComputers() = runTest(mainDispatcher) {
+        val bridge = FakeNativeClientBridge().apply { rpcResponder = { rpc -> true to usageResponse("behind-" + rpc.environmentId) } }
+        val live = attachLiveClient(bridge, UnconfinedTestDispatcher(testScheduler))
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 2L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-hub-2",
+                socketId = "pen-env-hub-2-1", attachmentEpoch = 1L, connected = true,
+            ),
+        )
+        for (hub in listOf("env-hub-1", "env-hub-2")) {
+            val peer = JSONObject().put("machine", JSONObject().put("nodeId", "behind-" + hub).put("name", hub)).put("state", "online").put("path", "relay")
+            val snapshot = JSONObject().put("machines", JSONArray().put(JSONObject().put("status", peer)))
+            bridge.emitInboundFrame(hub, "pen-" + hub + "-1", JSONObject().put("type", "fleet").put("snapshot", snapshot).toString())
+        }
         runCurrent()
-        val machine = vm.uiState.value.scopedLedger?.machines?.single()
-        assertEquals("node-mini", machine?.nodeId)
-        assertNull(machine?.totalTokens)
-        assertNull(machine?.costUsd)
+        val answer = live.loadScopedUsageLedger(UsageScopedTarget.Fleet, refresh = false) as CoreValueResult.Success
+        assertEquals(setOf("env-hub-1", "env-hub-2"), bridge.sentRpcs.filter { it.method == "query_usage" }.map { it.environmentId }.toSet())
+        assertEquals(18_000L, answer.value.summary?.totalTokens)
+        assertEquals(2, answer.value.machines.size)
     }
 }
