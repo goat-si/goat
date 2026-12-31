@@ -11,6 +11,20 @@ import si.goat.mobile.features.threads.joinedRequest
 internal object ThreadPageMerge {
     private const val COPY_ID_PREFIX = "notified-"
 
+    /** The provider may repeat a person's pasted report on a different page from its accepted input. */
+    fun withReportUploads(rows: List<ThreadFeedItem>, otherPage: List<ThreadFeedItem>): List<ThreadFeedItem> {
+        if (rows.none { it.isInternalDelivery && it.body.trimStart().startsWith("<remote_reports>") }) return rows
+        val uploads = otherPage.filter { it.kind == ThreadMessageKind.USER && it.attachments.isNotEmpty() }.associateBy { it.id }
+        return if (uploads.isEmpty()) rows else rows.map { row -> withReportUpload(row, uploads[row.id]) }
+    }
+
+    fun withReportUpload(row: ThreadFeedItem, original: ThreadFeedItem?): ThreadFeedItem {
+        if (original?.kind != ThreadMessageKind.USER || !row.isInternalDelivery || row.recordedSenderThreadId != null ||
+            original.attachments.isEmpty() || row.id != original.id || row.body != original.body || !row.body.trimStart().startsWith("<remote_reports>")
+        ) return row
+        return original.copy(seq = row.seq, runId = row.runId ?: original.runId, readAtEpochMs = row.readAtEpochMs ?: original.readAtEpochMs)
+    }
+
     /**
      * Newest first. The page decides about the lines it covers. Around it stay the older rows, and what is newer than the page: a
      * line that arrived while the page was on its way, or a row that [stays] because it still runs and has no place in the log yet.

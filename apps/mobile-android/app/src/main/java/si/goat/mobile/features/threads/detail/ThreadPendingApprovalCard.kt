@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.endCaptureOnRemoval
 import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.features.threads.ApprovalPresentation
 import si.goat.mobile.features.threads.PendingApproval
@@ -145,7 +146,8 @@ internal fun ThreadPendingApprovalCard(
                 Text(if (approval.computerUseApp != null) presentation.title else approvalTitle(presentation.title), style = PendingTitleStyle, color = colors.foreground)
             }
             Column(
-                modifier = Modifier.heightIn(max = if (compact) 100.dp else 200.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier.heightIn(max = if (compact) 100.dp else 200.dp)
+                    .endCaptureOnRemoval(approval.requestId).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
             ) {
                 approval.detail?.takeIf { it.isNotBlank() }?.let { detail ->

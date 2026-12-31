@@ -429,9 +429,13 @@ internal object LiveGoatCoreClientFeedParser {
             val existing = target[sameIdIdx]
             // Older paginated history or lower seq must not regress a newer item (e.g., `todo_list` across reloads).
             val incomingOlder = prepend || (item.seq != null && existing.seq != null && item.seq < existing.seq)
-            if (incomingOlder) return
-            val preservedReadAt = item.readAtEpochMs ?: existing.readAtEpochMs
-            target[sameIdIdx] = if (preservedReadAt != item.readAtEpochMs) item.copy(readAtEpochMs = preservedReadAt) else item
+            if (incomingOlder) {
+                target[sameIdIdx] = ThreadPageMerge.withReportUpload(existing, item)
+                return
+            }
+            val newer = ThreadPageMerge.withReportUpload(item, existing)
+            val preservedReadAt = newer.readAtEpochMs ?: existing.readAtEpochMs
+            target[sameIdIdx] = if (preservedReadAt != newer.readAtEpochMs) newer.copy(readAtEpochMs = preservedReadAt) else newer
         } else if (prepend) target.add(0, item) else target.add(item)
     }
 

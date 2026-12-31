@@ -27,6 +27,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.secrets.rememberHeldSecretRequest
 import si.goat.mobile.features.secrets.rememberSecretCardConnections
+import si.goat.mobile.designsystem.components.endCaptureOnRemoval
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.navigation.LocalGoatNavigator
 
@@ -73,11 +74,13 @@ internal fun ThreadPendingRequestSlot(
     val bothPresent = presentCount > 1
     val maxSlotHeight = pendingRequestSlotMaxHeightDp(screenHeightDp, bothPresent).dp
     val maxQuestionHeight = maxSlotHeight
+    val scroll = rememberScrollState()
     Column(Modifier.goatChatColumn()) {
         Column(
             modifier = Modifier
                 .heightIn(max = maxSlotHeight)
-                .verticalScroll(rememberScrollState())
+                .endCaptureOnRemoval(scroll)
+                .verticalScroll(scroll)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = if (bothPresent) 8.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (bothPresent) 8.dp else 12.dp),

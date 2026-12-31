@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.components.endCaptureOnRemoval
 
 /** Terminal output as plain text (iOS `ThreadLiveCommandOutput`, `ThreadRunningToolRowView.swift`). */
 internal object ThreadLiveCommandOutput {
@@ -167,6 +168,7 @@ internal fun ThreadCommandOutputBlock(output: String, running: Boolean, modifier
             .fillMaxWidth()
             .background(colors.groupedCard.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
             .heightIn(max = ThreadWorkLogMetrics.OutputMaxHeight)
+            .endCaptureOnRemoval(scroll)
             .verticalScroll(scroll)
             .padding(horizontal = 8.dp, vertical = 6.dp),
     )

@@ -1,5 +1,12 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalScrollCaptureInProgress
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.OutboxMessageItem
@@ -57,6 +64,20 @@ internal fun filterVisibleFeedRows(
             else -> true
         }
     }
+}
+
+/** Compose draws the same scroll target for every tile. Folding a command can detach that target mid-capture. */
+@Composable
+internal fun rememberVisibleFeedRows(
+    listState: LazyListState,
+    rows: List<ThreadFeedRow>,
+    hasRichScopeThreadId: Boolean,
+): List<ThreadFeedRow> {
+    val visible = remember(rows, hasRichScopeThreadId) { filterVisibleFeedRows(rows, hasRichScopeThreadId) }
+    val displayed = remember(listState, hasRichScopeThreadId) { mutableStateOf(visible, referentialEqualityPolicy()) }
+    if (LocalScrollCaptureInProgress.current) return displayed.value
+    SideEffect { displayed.value = visible }
+    return visible
 }
 
 /** Where [isTarget] is in the list, counted from the newest row. The list leaves some of [rows] out, so their own index does not fit. */

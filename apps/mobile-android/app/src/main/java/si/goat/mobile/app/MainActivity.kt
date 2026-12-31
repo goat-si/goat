@@ -1,6 +1,7 @@
 package si.goat.mobile.app
 
 import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
+import si.goat.mobile.designsystem.components.ScrollCaptureComposeView
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -11,9 +12,10 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Choreographer
 import android.view.View
+import android.view.ViewGroup
 import java.util.Locale
 import androidx.activity.addCallback
-import androidx.activity.compose.setContent
+import androidx.activity.compose.setContent as setActivityContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -275,6 +277,14 @@ class MainActivity : FragmentActivity() {
                     }
             }
         }
+    }
+
+    internal fun setContent(content: @Composable () -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return setActivityContent(content = content)
+        // Match ComponentActivity.setContent: replacing the root view loses keyboard focus.
+        val root = findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        if (root is ScrollCaptureComposeView) root.content = content
+        else setContentView(ScrollCaptureComposeView(this, content))
     }
 
     private fun scheduleAfterFirstFrame(contentView: View, action: () -> Unit) {
