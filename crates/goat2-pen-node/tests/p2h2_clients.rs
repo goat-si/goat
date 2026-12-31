@@ -94,12 +94,14 @@ async fn a_browser_reaches_its_own_service_by_its_listing_only() {
     let entry = [H::entry(&browser)];
     // No list yet: whether a browser is paired is unknown, so the mesh is not replaced.
     assert!(h.services.has_solo_blocker(now_ms()) && !h.services.phone_reachable(now_ms()));
-    assert_eq!(browsers.list(1, &entry).await["t"], "clients");
+    assert_eq!(browsers.list(1, &[]).await["t"], "clients");
+    assert!(!h.services.has_solo_blocker(now_ms()), "no browser paired");
+    assert_eq!(browsers.list(2, &entry).await["t"], "clients");
     // Remote use needs the relays, also with no phone paired.
     assert!(h.services.phone_reachable(now_ms()) && h.services.has_solo_blocker(now_ms()));
     assert_eq!(h.services.client_by_id(&entry[0].id), None);
     let id = encode_b64url(&[7u8; 12]);
-    assert_eq!(browsers.vouch(1).await["t"], "refused");
+    assert_eq!(browsers.vouch(2).await["t"], "refused");
     assert_eq!(
         browsers.invite(&id, &[7; 32], now_ms() + 300_000).await["t"],
         "refused"
@@ -132,14 +134,19 @@ async fn a_browser_reaches_its_own_service_by_its_listing_only() {
     assert_eq!(j["client"]["id"], entry[0].id.as_str());
     s.send_data(b"hello").await.unwrap();
     assert_eq!(s.recv_data().await.unwrap(), b"hello");
-    assert_eq!(browsers.list(2, &[]).await["t"], "clients");
-    assert_eq!(s.closed().await, close_code::NOT_ADMITTED);
+    // A browser's third session takes the place of its first: its budget is not the phones'.
+    let _second = dial().await.unwrap();
+    let third = dial().await.unwrap();
+    assert_eq!(s.closed().await, close_code::REPLACED);
+    program.line(2).await;
+    assert_eq!(browsers.list(3, &[]).await["t"], "clients");
+    assert_eq!(third.closed().await, close_code::NOT_ADMITTED);
     assert!(h.account.push_revoked.lock().unwrap().is_empty());
 
     // An account deletion clears both lists and names the phone alone as a push device.
-    browsers.list(3, &entry).await;
+    browsers.list(4, &entry).await;
     let s = dial().await.unwrap();
-    program.line(1).await;
+    program.line(3).await;
     let deleted = h.services.revoke_all_service_clients_with_ids().await;
     assert_eq!(deleted, (2, 1, vec![H::entry(&phone).id]));
     assert_eq!(s.closed().await, close_code::NOT_ADMITTED);
@@ -271,7 +278,8 @@ async fn the_addrs_desk_answers_a_listed_phone_only() {
     // Listed as a browser, which is no phone.
     let stranger = PenIdentity::generate().unwrap();
     let (mut browsers, _) = Holder::register(&h.node, h.program.port, "goat2-chrome").await;
-    browsers.list(1, &[H::entry(&stranger)]).await;
+    let listed = browsers.list(1, &[H::entry(&stranger)]).await;
+    assert_eq!(listed["t"], "clients");
     assert_eq!(
         h.open(&stranger, KIND_SESSION, &ask, None).await.err(),
         Some(Refused::Code(4401))
