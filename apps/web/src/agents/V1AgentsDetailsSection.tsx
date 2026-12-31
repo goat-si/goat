@@ -10,9 +10,8 @@ import { useOptionalHostClient } from "../host/HostProvider";
 import { MergeBackControl } from "./MergeBackControl";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
 import { useLocalNodeId } from "../state/fleetSnapshot.ts";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
-
-type Translate = ReturnType<typeof useWebT>;
+import { useWebT } from "../i18n/index.ts";
+import { agentLineageStatus, cardLineageStatus, lineageStatusLabel } from "./lineageStatus.ts";
 import { useProviderEntries } from "../providers/context";
 import { useAgents } from "./useAgents";
 import { agentName as agentTitleName } from "./agentTitle";
@@ -127,31 +126,6 @@ function peerLabelOf(card: ThreadCard): string | null {
 // thread is "Launched"; a child with card.parent is a task.create subagent and counts under the agents rows instead.
 function isLaunchedThreadOf(candidate: ThreadCard, parentThreadId: string, parentCard: ThreadCard, cards: Readonly<Record<string, ThreadCard>>, localNodeId: string | null): boolean {
   return candidate.archivedAt === null && matchesThreadParent(candidate, parentThreadId, cards, { parentCard, matchMode: "launched_non_delegated", localNodeId });
-}
-
-function cardLineageStatus(card: ThreadCard): string {
-  if (card.fenced !== undefined && card.fenced !== null) return "failed";
-  if (card.workspace?.preparation === "failed") return "failed";
-  if (card.status === "failed") return "failed";
-  if (isFailedStartHold(card)) return "failed";
-  if (card.status === "needs_you" || card.needsYou !== null) return "waiting";
-  if (card.activeRunId || card.status === "running") return "running";
-  if (card.status === "queued") return "queued";
-  if (card.latestRunOutcome === "failed") return "failed";
-  if (card.latestRunOutcome === "interrupted") return "interrupted";
-  if (card.latestRunOutcome === "completed" || card.latestAnswerExcerpt.length > 0) return "completed";
-  return "idle";
-}
-
-function lineageStatusLabel(status: string, t: Translate): string {
-  const key: WebTranslationKey = status === "running" ? "lineage.status.running"
-    : status === "queued" ? "agents.status.queued"
-    : status === "waiting" ? "agents.row.status.waiting"
-    : status === "completed" ? "lineage.status.done"
-    : status === "failed" ? "agents.status.failed"
-    : status === "interrupted" ? "agents.status.stopped"
-    : "agents.row.status.idle";
-  return t(key);
 }
 
 function lineageStatusDotClass(status: string): string | null {
@@ -383,24 +357,6 @@ function NeedsYouDot() {
       className="inline-block size-1.5 shrink-0 rounded-full bg-info"
     />
   );
-}
-
-function agentLineageStatus(agent: AgentEntry): string {
-  if (agent.needsYou) return "waiting";
-  switch (agent.lifecycle) {
-    case "running":
-      return "running";
-    case "queued":
-      return "queued";
-    case "done":
-      return "completed";
-    case "failed":
-      return "failed";
-    case "interrupted":
-      return "interrupted";
-    default:
-      return "idle";
-  }
 }
 
 function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): AgentEntry {

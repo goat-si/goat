@@ -1,4 +1,7 @@
 {
+  "lineage.workerGraph": "ワーカーグラフ",
+  "lineage.orchestrator": "オーケストレーター",
+  "lineage.launchError": "起動したスレッドを読み込めませんでした。",
   "lineage.collapsePreviousAria": "以前のエージェントの一覧を折りたたむ",
   "lineage.doneCount": "完了 {count}",
   "lineage.expandPreviousAria": "以前のエージェントの一覧を展開",

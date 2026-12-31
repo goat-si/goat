@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { blankCard, item } from '../host/fakeHost.ts'
 import { apply, emptyState, emptyThread } from '../host/store.ts'
 import type { NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
+import { workerTree } from './workerTree.ts'
 import { projectAgents } from './project.ts'
 
 const at = '2026-11-30T00:00:00Z'
@@ -11,6 +12,18 @@ const state = () => ({ ...emptyState(), cardsCaughtUp: true, threads: { p: { ...
 const project = (s: ReturnType<typeof state>, recoveredNative: RecoveredNativeSnapshot, running?: { epoch: string; items: Record<string, ReturnType<typeof item>> }) => projectAgents({ state: s, parentThreadId: 'p', recoveredNative, ...(running ? { running } : {}) })
 
 describe('projectAgents', () => {
+  it('nests historical subagents by item within a run and retains orphaned and cyclic workers', () => {
+    const root = blankCard('p', 'user', 'Root', at, { botId: null, parent: null, model: 'm', cwd: '/' })
+    const projection = project(state(), snapshot([
+      record({ subagentId: 'child', itemId: 'c', parentItemId: 'i', status: 'completed' }),
+      record({ subagentId: 'other', runId: 'other', itemId: 'o', parentItemId: 'i' }),
+      record({ subagentId: 'self', itemId: 'x', parentItemId: 'x' }),
+      record(),
+    ]))
+    const tree = workerTree(root, { p: root }, projection.entries, null)
+    expect(tree.children.map(node => node.agent?.subagentId)).toEqual(['other', 'self', 's'])
+    expect(tree.children[2]?.children[0]?.agent).toMatchObject({ subagentId: 'child', lifecycle: 'done' })
+  })
   it('keeps the delegated task when a later round re-registers the child (GOAT 1 subagent prompt), timing from the current round', () => {
     // The host records child.started again for each thread.send and each message typed into the child (goat2-host-core
     // mcp_ops.rs thread.send, actor.rs human follow-up), with that message as its task (owner bug 2026-12-05: "ㄱㄱ").

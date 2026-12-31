@@ -138,7 +138,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     const old = candidates.get(key)
     if (old && old.nativeKey === record.nativeKey && old.runId === record.runId && old.lastSeq === record.lastSeq
       && (!old.itemId || !record.itemId || old.itemId === record.itemId)) {
-      candidates.set(key, { ...old, itemId: old.itemId || record.itemId, firstItemId: old.firstItemId || record.firstItemId,
+      candidates.set(key, { ...old, parentItemId: old.parentItemId ?? record.parentItemId ?? null, itemId: old.itemId || record.itemId, firstItemId: old.firstItemId || record.firstItemId,
         ordinal: old.ordinal ?? record.ordinal ?? null, childThreadId: old.childThreadId ?? record.childThreadId,
         title: old.title ?? record.title, task: old.task ?? record.task, provider: old.provider ?? record.provider,
         model: old.model ?? record.model, summary: old.summary ?? record.summary ?? null,
@@ -160,7 +160,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   const fromItem = (item: TurnItem, seq: number): NativeAgentRecord | null => {
     if (!isKnownTurnItem(item) || item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== parentId) return null
     if (!epoch) return null
-    return { epoch, nativeKey: keyOf(item.driver, item.subagentId), itemId: item.id, runId: item.runId, ordinal: item.ordinal, driver: item.driver, subagentId: item.subagentId,
+    return { epoch, nativeKey: keyOf(item.driver, item.subagentId), itemId: item.id, parentItemId: item.parentItemId, runId: item.runId, ordinal: item.ordinal, driver: item.driver, subagentId: item.subagentId,
       childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt, provider: item.providerInstanceId, model: item.model ?? null, summary: item.result ?? item.progress ?? null,
       firstSeq: seq, lastSeq: seq, firstAt: time(item.startedAt) ?? time(item.updatedAt) ?? 0, lastAt: time(item.updatedAt) ?? 0 }
   }
@@ -194,6 +194,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     if (old && terminal(old.status) && old.lastAt >= at) continue
     if (ended) ending.add(work.taskId)
     candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', firstItemId: known?.firstItemId || known?.itemId, ordinal: old?.ordinal ?? null,
+      ...(work.parentTaskId ? { parentTaskId: work.parentTaskId } : {}), parentItemId: old?.parentItemId ?? null,
       runId: work.runId ?? old?.runId ?? null, driver, subagentId: work.taskId, childThreadId: old?.childThreadId ?? null, status: work.status,
       title: work.workflow?.workflowName ?? work.title ?? old?.title ?? null, task: old?.task ?? null,
       provider: old?.provider ?? state.cards[parentThreadId]?.engine.providerInstanceId ?? null, model: old?.model ?? null, summary: work.progress ?? work.lastToolSummary ?? old?.summary ?? null,
@@ -209,6 +210,8 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     if (record.childThreadId && cards.has(record.childThreadId)) continue
     const workflow = workflowAgents?.workflows.get(record.subagentId)
     entries.push({ key: nativeAgentKey(parentThreadId, record.driver, record.subagentId), ...(workflow ? { isWorkflow: true as const } : {}), origin: 'provider_native', parentThreadId,
+      ...(record.parentItemId ? { parentItemId: record.parentItemId } : {}),
+      ...(record.parentTaskId ? { parentTaskId: record.parentTaskId } : {}),
       childThreadId: record.childThreadId, itemId: record.itemId || null, runId: record.runId || null, driver: record.driver, subagentId: record.subagentId, title: workflow?.run.workflowName ?? record.title,
       // A workflow's prompt is its script.
       task: workflow ? null : record.task, providerInstanceId: record.provider, model: record.model, effort: null, lifecycle: lifecycle(record.status), needsYou: (!!record.itemId && requestItems.has(record.itemId)) || (!!record.firstItemId && requestItems.has(record.firstItemId)) || requestKeys.has(keyOf(record.driver, record.subagentId)),

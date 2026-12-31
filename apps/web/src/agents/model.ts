@@ -8,6 +8,8 @@ export interface AgentEntry {
   childThreadId: string | null
   /** Scoped identity for reading; childThreadId remains the command target. */
   viewThreadId?: string
+  parentItemId?: string | null
+  parentTaskId?: string
   itemId: string | null
   runId: string | null
   driver: string | null
@@ -42,6 +44,8 @@ export interface AgentEntry {
 export interface NativeAgentRecord {
   epoch: string
   nativeKey: string
+  parentItemId?: string | null
+  parentTaskId?: string
   itemId: string
   firstItemId?: string | undefined
   runId?: string | null

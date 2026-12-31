@@ -1,4 +1,7 @@
 {
+  "lineage.workerGraph": "Grafo de agentes",
+  "lineage.orchestrator": "Orquestrador",
+  "lineage.launchError": "Não foi possível carregar as conversas iniciadas.",
   "lineage.collapsePreviousAria": "Recolher a lista de agentes anteriores",
   "lineage.doneCount": "{count} concluídos",
   "lineage.expandPreviousAria": "Expandir a lista de agentes anteriores",

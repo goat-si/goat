@@ -182,10 +182,11 @@ function StartedThreadTelemetry({ card, density }: { readonly card: ThreadCard; 
   return <StartedThreadTelemetryActive card={card} showMachineLoad={density === "full"} />;
 }
 
-function Details({ card, threadId, agents, density, stamp }: {
+function Details({ card, threadId, agents, workerGraph, density, stamp }: {
   readonly card: ThreadCard;
   readonly threadId: string;
   readonly agents?: ReactNode;
+  readonly workerGraph?: ReactNode;
   readonly density: "full" | "compact" | "essential";
   readonly stamp?: ReactNode;
 }) {
@@ -299,6 +300,7 @@ function Details({ card, threadId, agents, density, stamp }: {
     {card.machine ? null : <><DeferredComputerUseAppsSection threadId={threadId} />
     <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission /></>}
     {/* PRD part3/sidebar.md: Workspace -> Version Control -> usage -> input history -> Agents -> Automations. */}
+    {workerGraph}
     {density === "full" ? agents : null}
     {density === "full" ? <DeferredThreadAutomationsPanel environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} /> : null}
     {stamp ? <div className="mx-2 my-2 select-text overflow-x-auto text-xs text-muted-foreground" data-thread-build-info="">{stamp}</div> : null}
@@ -312,11 +314,12 @@ interface StartedThreadDetailsProps {
   readonly card: ThreadCard;
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly agents?: ReactNode;
+  readonly workerGraph?: ReactNode;
 }
 
 /** Reserve the details column while the card loads so the composer stays mounted
  * at its final width. Preview sessions wait for the card. Cloud sessions supply details directly. */
-export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp, details }: Omit<StartedThreadDetailsProps, "card" | "cards"> & { readonly cards?: StartedThreadDetailsProps["cards"]; readonly card: ThreadCard | null; readonly children: ReactNode; readonly stamp?: ReactNode; readonly details?: (density: ThreadDetailsDensity) => ReactNode }) {
+export function V1StartedThreadCanvas({ threadId, card, agents, workerGraph, children, stamp, details }: Omit<StartedThreadDetailsProps, "card" | "cards"> & { readonly cards?: StartedThreadDetailsProps["cards"]; readonly card: ThreadCard | null; readonly children: ReactNode; readonly stamp?: ReactNode; readonly details?: (density: ThreadDetailsDensity) => ReactNode }) {
   const { anchor, handle, presentation, onPresentationChange } = useStartedThreadDetails();
   const ref = startedThreadRef(threadId);
   const open = useRightPanelStore((state) => selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, ref, presentation));
@@ -331,7 +334,7 @@ export function V1StartedThreadCanvas({ threadId, card, agents, children, stamp,
       {children}
       <ThreadDetailsCard threadRef={startedThreadRef(threadId)} anchor={anchor} handle={handle} onPresentationChange={onPresentationChange}>
         {(density) => details ? details(density) : card ? <ThreadDetailsCloseContext value={() => closeStartedThreadPopover(threadId)}>
-          <Details card={card} threadId={threadId} agents={agents} density={density} stamp={stamp} />
+          <Details card={card} threadId={threadId} agents={agents} workerGraph={workerGraph} density={density} stamp={stamp} />
         </ThreadDetailsCloseContext> : <div data-thread-details-pending="" aria-hidden="true" className="h-12" />}
       </ThreadDetailsCard>
     </ChatCanvas>

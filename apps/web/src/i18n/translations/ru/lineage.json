@@ -1,4 +1,7 @@
 {
+  "lineage.workerGraph": "Граф агентов",
+  "lineage.orchestrator": "Оркестратор",
+  "lineage.launchError": "Не удалось загрузить запущенные ветки.",
   "lineage.collapsePreviousAria": "Свернуть список предыдущих агентов",
   "lineage.doneCount": "Готово: {count}",
   "lineage.expandPreviousAria": "Развернуть список предыдущих агентов",

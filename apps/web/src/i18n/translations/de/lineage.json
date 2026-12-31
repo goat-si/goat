@@ -1,4 +1,7 @@
 {
+  "lineage.workerGraph": "Agentengraph",
+  "lineage.orchestrator": "Orchestrator",
+  "lineage.launchError": "Gestartete Threads konnten nicht geladen werden.",
   "lineage.collapsePreviousAria": "Liste früherer Agenten einklappen",
   "lineage.doneCount": "{count} fertig",
   "lineage.expandPreviousAria": "Liste früherer Agenten ausklappen",

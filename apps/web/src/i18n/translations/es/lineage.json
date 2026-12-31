@@ -1,4 +1,7 @@
 {
+  "lineage.workerGraph": "Grafo de agentes",
+  "lineage.orchestrator": "Orquestador",
+  "lineage.launchError": "No se pudieron cargar los hilos iniciados.",
   "lineage.collapsePreviousAria": "Contraer la lista de agentes anteriores",
   "lineage.doneCount": "{count} terminados",
   "lineage.expandPreviousAria": "Expandir la lista de agentes anteriores",

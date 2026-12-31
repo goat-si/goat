@@ -1,4 +1,7 @@
 {
+  "lineage.workerGraph": "Graphe des agents",
+  "lineage.orchestrator": "Orchestrateur",
+  "lineage.launchError": "Impossible de charger les fils lancés.",
   "lineage.collapsePreviousAria": "Réduire la liste des agents précédents",
   "lineage.doneCount": "{count} terminés",
   "lineage.expandPreviousAria": "Développer la liste des agents précédents",

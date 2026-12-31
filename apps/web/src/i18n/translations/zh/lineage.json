@@ -1,4 +1,7 @@
 {
+  "lineage.workerGraph": "工作节点图",
+  "lineage.orchestrator": "编排器",
+  "lineage.launchError": "无法加载已启动的线程。",
   "lineage.collapsePreviousAria": "收起之前的代理列表",
   "lineage.doneCount": "{count} 个已完成",
   "lineage.expandPreviousAria": "展开之前的代理列表",

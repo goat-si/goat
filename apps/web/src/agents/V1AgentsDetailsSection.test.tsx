@@ -12,6 +12,9 @@ import { knowLocalNode } from "../test/localFleet.ts";
 import { blankCard, FakeHost, type FakeWorld, item, line } from "../host/fakeHost.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
+import { WorkerGraph } from "./WorkerGraph.tsx";
+import { workerTree } from "./workerTree.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import { V1AgentsDetailsSection } from "./V1AgentsDetailsSection.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -176,6 +179,62 @@ function selectedAgent(panel: ReturnType<typeof rightPanel>) {
 function click(button: HTMLButtonElement | null | undefined) {
   act(() => button?.click());
 }
+
+describe("Worker graph", () => {
+  it("follows scoped launch, delegate and child edges, cutting cycles and excluding promotions", () => {
+    const machine = { nodeId: "peer-b", name: "Peer B" };
+    const root = parentThread("t-origin", "Origin");
+    const remote = remoteLaunch("worker", "worker", "Remote", "delegate_task", machine);
+    const launch = remoteLaunch("launch", "user", "Launched", "thread_launch", machine);
+    const child = makeCard("nested", { machine, parent: { threadId: "worker", byItemId: "i" } });
+    const cards = [root, remote, launch, child, makeCard("worker"),
+      makeCard("unrelated", { parent: { threadId: "worker", byItemId: "j" } }),
+      makeCard("promoted", { launchedBy: { threadId: root.id, kind: "promotion" } }),
+      makeCard("archived", { archivedAt: AT, launchedBy: { threadId: root.id, kind: "launch" } }),
+    ];
+    const held = Object.fromEntries(cards.map(card => [threadKey(card.id, card.machine), card]));
+    const tree = workerTree(root, held, [], "peer-a");
+    expect(tree.children.map(node => node.card)).toEqual([remote, launch]);
+    expect(tree.children[0]?.children.map(node => node.card)).toEqual([child]);
+    const updated = { ...held, [threadKey(child.id, machine)]: { ...child, latestRunOutcome: "completed" as const } };
+    expect(workerTree(root, updated, [], "peer-a").children[0]?.children[0]?.card?.latestRunOutcome).toBe("completed");
+    expect(workerTree(root, held, [], "other").children).toEqual([]);
+    const cycle = { ...root, parent: { threadId: root.id, byItemId: "self" } };
+    expect(workerTree(cycle, { [root.id]: cycle }, [], null).children).toEqual([]);
+  });
+
+  it("opens a completed native worker from the keyboard-focusable graph", async () => {
+    const card = parentThread("graph", "Coordinator");
+    const lines = [created(card), runStarted(), nativeAgentLine(card.id, 3, "item", {
+      subagentId: "audit", title: "Auditor", prompt: "Review", result: "OK", status: "completed",
+    })];
+    const world = { epoch: "epoch-test-1", bots: [], projects: [], threads: {
+      graph: { card: { ...card, epoch: "epoch-test-1", appliedSeq: lines.length }, lines },
+    } };
+    const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: "test" });
+    const unwatch = client.watchThread(card.id);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => { act(() => root.unmount()); unwatch(); client.close(); container.remove(); };
+    act(() => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <WorkerGraph card={card} threadId={card.id} onOpenThread={vi.fn()} />
+    </HostProvider>));
+    const toggle = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    click(toggle);
+    const region = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    await vi.waitFor(() => expect(region.textContent).toContain("Auditor"));
+    const worker = region.querySelector<HTMLButtonElement>('button[title="Auditor"]')!;
+    expect(worker.textContent).toContain("Done");
+    worker.focus();
+    expect(document.activeElement).toBe(worker);
+    click(worker);
+    expect(selectedAgent(rightPanel(card.id))).toBe("native:graph:codex:audit");
+    click(toggle);
+    expect(region.isConnected).toBe(false);
+  });
+});
 
 describe("V1AgentsDetailsSection (Lineage)", () => {
   it("renders Lineage · N running, active running agents, Previous agents with failed count, and closes popover on click", async () => {

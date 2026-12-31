@@ -1,4 +1,7 @@
 {
+  "lineage.workerGraph": "워커 그래프",
+  "lineage.orchestrator": "오케스트레이터",
+  "lineage.launchError": "시작한 스레드를 불러오지 못했습니다.",
   "lineage.collapsePreviousAria": "이전 에이전트 목록 접기",
   "lineage.doneCount": "완료 {count}개",
   "lineage.expandPreviousAria": "이전 에이전트 목록 펼치기",

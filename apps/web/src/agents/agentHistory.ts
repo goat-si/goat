@@ -85,7 +85,7 @@ export class AgentHistoryRecovery {
         if (item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== (threadKeyParts(this.threadId)?.threadId ?? this.threadId)) continue
         const key = JSON.stringify([item.driver, item.subagentId])
         const old = entries.get(key)
-        const record: NativeAgentRecord = { epoch: current.token.epoch, nativeKey: key, itemId: item.id,
+        const record: NativeAgentRecord = { epoch: current.token.epoch, nativeKey: key, itemId: item.id, parentItemId: item.parentItemId,
           firstItemId: item.id, runId: line.runId, ordinal: item.ordinal, driver: item.driver, subagentId: item.subagentId,
           childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt,
           provider: item.providerInstanceId, model: null, summary: item.result ?? item.progress ?? null,

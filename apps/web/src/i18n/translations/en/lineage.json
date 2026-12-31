@@ -1,4 +1,7 @@
 {
+  "lineage.workerGraph": "Worker graph",
+  "lineage.orchestrator": "Orchestrator",
+  "lineage.launchError": "Could not load launched threads.",
   "lineage.collapsePreviousAria": "Collapse previous agents list",
   "lineage.doneCount": "{count} done",
   "lineage.expandPreviousAria": "Expand previous agents list",

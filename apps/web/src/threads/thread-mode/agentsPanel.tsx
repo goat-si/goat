@@ -1,6 +1,5 @@
 // The agents surface of the thread right panel and the native subagent main view (split from ThreadMode.tsx).
-import { localizeHostError } from "../../i18n/hostErrors";
-import { useEffect, useRef, useState } from "react";
+import { useAgentHistory } from "../../agents/useAgentHistory.ts";
 import { V1Boundary } from "../../surfaces.ts";
 import { useProviderEntries } from "../../providers/context.tsx";
 import { FENCED_TEXT } from "../../host/store.ts";
@@ -9,7 +8,6 @@ import { followUpModeOf } from "../../host/followUpMode.ts";
 import { useAgents } from "../../agents/useAgents.ts";
 import { AgentsSurface } from "../../agents/AgentsSurface.tsx";
 import { createStopAgentsPort } from "../../agents/stopAgents.ts";
-import { AgentHistoryRecovery } from "../../agents/agentHistory.ts";
 import { AgentDetail, type LoadAgentDetail } from "../../agents/AgentDetail.tsx";
 import { loadChildThreadDetail } from "../../agents/loadChildThreadDetail.ts";
 import { loadNativeAgentDetail } from "../../agents/loadNativeDetail.ts";
@@ -26,15 +24,7 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
   const projection = useAgents(client, threadId);
   const stopAgents = createStopAgentsPort(client, threadId);
   const providers = useProviderEntries();
-  const [error, setError] = useState<string | null>(null);
-  const recoveryRef = useRef<AgentHistoryRecovery | null>(null);
-  useEffect(() => {
-    setError(null);
-    const recovery = new AgentHistoryRecovery(client, threadId, (e) => setError(e.message));
-    recoveryRef.current = recovery;
-    recovery.start();
-    return () => { recoveryRef.current = null; recovery.close(); };
-  }, [client, threadId]);
+  const { error, retry } = useAgentHistory(client, threadId);
   // AgentDetail's load effect depends on it: React Compiler caches it on client and threadId, the values it reads.
   const loadDetail: LoadAgentDetail = async (agent, signal, onUpdate) => {
     if (agent.origin === "provider_native") {
@@ -51,7 +41,7 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
     const target = card ? { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) } : { threadId: child };
     client.sendMessage(target, text, followUpModeOf(card));
   };
-  return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error ? localizeHostError(error) : error} onRetryHistory={() => { setError(null); recoveryRef.current?.retry(); }} />;
+  return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error} onRetryHistory={retry} />;
 }
 
 // Native subagents have no GOAT child thread. The v1 provider bar and timeline are shown in the main column.
