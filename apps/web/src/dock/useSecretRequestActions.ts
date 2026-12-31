@@ -240,6 +240,9 @@ export type SecretSendError =
   | "name_taken"
   | "save_failed"
   | "vault_locked"
+  | "login_taken"
+  | "details_refused"
+  | "save_not_allowed"
   | "decline_failed"
   | "answer_failed"
   | "answer_failed_after_save";
@@ -268,6 +271,16 @@ function vaultDomain(origin: string | null): string | undefined {
   return url.protocol === "https:" && url.port === "" ? url.hostname : origin;
 }
 
+/** SIGN_IN_SECRET_MIN_LENGTH of the host. */
+const SHORTEST_PASSWORD = 4;
+
+const SAVE_ERRORS: Readonly<Partial<Record<string, SecretSendError>>> = {
+  vault_locked: "vault_locked",
+  invalid_request: "details_refused",
+  not_allowed: "save_not_allowed",
+  not_authorized: "save_not_allowed",
+};
+
 /** What the vault keeps of a typed login or card. It has no place for a security code. */
 function vaultItemContent(answer: SecretRequestAnswer): NewVaultItemContent | null {
   if (answer.type === "save_login") {
@@ -292,13 +305,17 @@ async function saveToVault(context: SendContext, save: SecretVaultSave, answer: 
   if (content) {
     // The command cannot name another machine, so it would save on this one.
     if (target.machine) return "save_failed";
+    // The request refuses a shorter password, and then the vault would keep it.
+    if (content.type === "login" && content.password.length < SHORTEST_PASSWORD) return "details_refused";
     const result = await client.command({
       type: "create_vault_item",
       item: { name: save.name, description: save.description, content, ...(domain ? { domain } : {}) },
     });
     if (!result.ok) {
       const reason = result.error?.reason;
-      return reason === "already_exists" ? "name_taken" : reason === "vault_locked" ? "vault_locked" : "save_failed";
+      // The vault tells logins of a site apart by the user name, so another name for the item does not help.
+      if (reason === "already_exists") return content.type === "login" && domain ? "login_taken" : "name_taken";
+      return SAVE_ERRORS[reason ?? ""] ?? "save_failed";
     }
     saved.current = { name: save.name, value };
     return null;

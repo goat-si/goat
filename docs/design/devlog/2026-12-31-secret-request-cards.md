@@ -21,7 +21,11 @@ The card in a thread that asks for a password, a code or a payment card.
 ## Known limits
 
 - A login or a card for another machine cannot be saved there, because `create_vault_item` cannot name a machine.
-- When the Vault is locked, nothing is saved or sent and the card says so. It does not keep the value to save it later.
+- When the Vault is locked, saving is not offered. The card does not keep a value to save it later.
+- A browser that is not on this computer is offered saving too, because the host reports `vaultItems` to every connection. The host refuses
+  it, and the card says to turn saving off.
+- A new password for a login that is already saved cannot replace the old one from the card.
+- When the reply to a save is lost, the page says to try again, and the next try reports that the item exists.
 - A code that the host refuses gets the general message that the request could not be submitted.
 - For a card the page says "Multiple accounts are saved for this site" when several cards fit.
 - No host sends the reason `sandbox_bypass`. The page still hides the saved items for it, as the native apps do. Taking it out has to

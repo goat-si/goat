@@ -48,8 +48,6 @@ import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import { LockIcon } from "../solar";
 import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
-import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { OnePasswordReferenceHelp } from "../../secrets/OnePasswordReferenceHelp.tsx";
 import { readReference, useOnePassword } from "../../secrets/onePasswordStore.ts";
@@ -58,6 +56,7 @@ import { SecretBrowserPreviewFrame } from "../../secrets/SecretBrowserPreviewFra
 import { SecretReceipt, secretReceiptText } from "../../secrets/SecretReceipt.tsx";
 import { EMPTY_CARD, SecretCardFields, SecretLoginFields, SecretValueField } from "../../secrets/SecretRequestFields.tsx";
 import { secretAnswer } from "../../secrets/secretAnswer.ts";
+import { SecretSaveOption } from "../../secrets/SecretSaveOption.tsx";
 import { SecretSystemHeader } from "../../secrets/SecretSystemHeader.tsx";
 import { SecretVaultChoices } from "../../secrets/SecretVaultChoices.tsx";
 
@@ -101,6 +100,9 @@ const ERROR_KEYS: Readonly<Partial<Record<SecretSendError, WebTranslationKey>>> 
   name_taken: "secret.error.nameTaken",
   save_failed: "secret.error.save",
   vault_locked: "secret.skip.vaultLocked",
+  login_taken: "secret.error.loginTaken",
+  details_refused: "secret.error.detailsRefused",
+  save_not_allowed: "secret.error.saveNotAllowed",
   decline_failed: "secret.error.decline",
   answer_failed: "secret.error.submit",
   answer_failed_after_save: "secret.error.savedNotSent",
@@ -237,7 +239,6 @@ function SecretRequestCardContent({
   const secretId = useId();
   const usernameId = useId();
   const setupKeyId = useId();
-  const saveNameId = useId();
   const privacyId = useId();
   const errorId = useId();
   const panelRef = usePanelThreadRef(scopeThreadRef(environmentId, item.threadId));
@@ -308,7 +309,8 @@ function SecretRequestCardContent({
     actions.canSave &&
     !isReference &&
     !savedCard &&
-    vaultSkip !== "sandbox_bypass";
+    vaultSkip !== "sandbox_bypass" &&
+    vaultSkip !== "vault_locked";
   const saves = offersSave && saveOn;
   const suggested = suggestedVaultChoice({
     origin: item.siteOrigin,
@@ -508,43 +510,16 @@ function SecretRequestCardContent({
       {isReference ? <p className="text-xs text-muted-foreground">{t("composer.addSecretReferenceNote")}</p> : null}
 
       {offersSave ? (
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
-            <span>
-              {actions.machine ? t("secret.vault.saveRemote", { machine: machineName }) : t("secret.vault.saveLocal")}
-            </span>
-            <Switch
-              size="sm"
-              data-secret-save-toggle=""
-              aria-label={
-                actions.machine ? t("secret.vault.saveRemote", { machine: machineName }) : t("secret.vault.saveLocal")
-              }
-              checked={saveOn}
-              disabled={!canEnter}
-              onCheckedChange={setSaveOn}
-            />
-          </div>
-          {saves ? (
-            <div>
-              <label htmlFor={saveNameId} className="mb-1 block text-xs text-muted-foreground">
-                {t("secret.vault.name")}
-              </label>
-              <Input
-                id={saveNameId}
-                value={vaultName}
-                autoComplete="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                disabled={!canEnter}
-                aria-invalid={!saveNameValid || error === "name_taken" || undefined}
-                onChange={(event) => setVaultName(event.currentTarget.value)}
-              />
-              {kind === "card" ? <p className="mt-1 text-xs text-muted-foreground">{t("secret.vault.codeNotSaved")}</p> : null}
-            </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">{t("secret.vault.onceNote")}</p>
-          )}
-        </div>
+        <SecretSaveOption
+          machineName={actions.machine ? machineName : undefined}
+          isCard={kind === "card"}
+          on={saveOn}
+          onToggle={setSaveOn}
+          name={vaultName}
+          onName={setVaultName}
+          nameInvalid={!saveNameValid || error === "name_taken"}
+          disabled={!canEnter}
+        />
       ) : null}
 
       {errorKey ? (

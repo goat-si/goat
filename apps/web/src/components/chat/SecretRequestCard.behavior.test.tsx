@@ -494,23 +494,29 @@ describe("saving a new value", () => {
   });
 
   it("saves a typed card without its security code, and a login with its setup key", async () => {
-    const reasons = ["vault_locked", "already_exists"];
+    const failures: Record<string, ReadonlyArray<readonly [string, string]>> = {
+      card: [["vault_locked", "is locked"], ["already_exists", "already has DEPLOY_KEY"], ["invalid_request", "not accepted"]],
+      login: [["already_exists", "a login for this user name"], ["not_allowed", "This browser may not save"]],
+    };
+    const reasons: string[] = [];
     const create: Handler = () => (reasons.length > 0 ? { ok: false, error: { reason: reasons.shift()!, message: "" } } : { ok: true });
     const typed: Record<string, readonly string[]> = { card: ["4111111111111111", "12", "2030", "123", "Mina Kim"], login: ["mina", VALUE, "JBSWY3DPEHPK3PXP"] };
     const contents: unknown[] = [];
     for (const kind of ["card", "login"]) {
-      const host = makeHost({ secrets: true, vaultItems: true }, { create_vault_item: create });
+      let accept = false;
+      const host = makeHost({ secrets: true, vaultItems: true }, { create_vault_item: create, answer_secret_request: () => ({ ok: accept }) });
       await mount(host, { kind, siteOrigin: ORIGIN });
       typed[kind]!.forEach((value, index) => typeInto(document.querySelectorAll<HTMLInputElement>("[data-secret-request-card] input")[index]!, value));
       await click("[data-secret-save-toggle]");
-      if (kind === "card") {
-        for (const said of ["is locked", "already has DEPLOY_KEY"]) {
-          await submit();
-          expect([find('[role="alert"]')?.textContent, answers(host)]).toEqual([expect.stringContaining(said), []]);
-        }
+      for (const [reason, said] of failures[kind]!) {
+        reasons.push(reason);
+        await submit();
+        expect([find('[role="alert"]')?.textContent, answers(host)]).toEqual([expect.stringContaining(said), []]);
       }
       await submit();
-      expect(host.sent.slice(-2).map((body) => body.type)).toEqual(["create_vault_item", "answer_secret_request"]);
+      accept = true;
+      await submit();
+      expect(host.sent.slice(-3).map((body) => body.type)).toEqual(["create_vault_item", "answer_secret_request", "answer_secret_request"]);
       expect(sfind("receipt")?.dataset.secretReceipt).toBe("saved_to_vault");
       contents.push(host.of("create_vault_item").at(-1)!.item);
     }
@@ -519,6 +525,18 @@ describe("saving a new value", () => {
       { ...item, content: { type: "payment_card", number: "4111111111111111", expiryMonth: "12", expiryYear: "2030", name: "Mina Kim" } },
       { ...item, content: { type: "login", username: "mina", password: VALUE, authenticatorSetupKey: "JBSWY3DPEHPK3PXP" } },
     ]);
+    // The request would refuse a short password after the vault took it.
+    const short = makeHost({ secrets: true, vaultItems: true });
+    await mount(short, { kind: "login", siteOrigin: ORIGIN, vaultChoices: [{ id: "s1", name: "Work" }] });
+    ["mina", "x"].forEach((value, index) => typeInto(document.querySelectorAll<HTMLInputElement>("[data-secret-request-card] input")[index]!, value));
+    await click("[data-secret-save-toggle]");
+    await submit();
+    expect(short.sent).toEqual([]);
+    // A picked item is not saved again.
+    await click('[data-secret-vault-choice="s1"]');
+    expect([short.of("create_vault_item"), answers(short)]).toEqual([[], refAnswer("s1")]);
+    await mount(makeHost({ secrets: true, vaultItems: true }), { kind: "login", vaultSkip: "vault_locked" });
+    expect(sfind("save-toggle")).toBeNull();
     // The command cannot name another machine.
     await mount(makeHost({ secrets: true, remoteSecrets: true, vaultItems: true }), { kind: "login" }, STUDIO);
     expect(sfind("save-toggle")).toBeNull();
