@@ -9,44 +9,28 @@ use std::sync::Arc;
 
 #[test]
 fn targets_parse_like_the_helper() {
+    let node = |id: u64| json!({"kind": "ref", "elementRef": {"backendNodeId": id}});
+    let at = |point: Value| json!({"kind": "point", "point": point});
+    let space = |space: &str| at(json!({"x": 400, "y": 300, "coordinateSpace": space}));
+    let region = json!({"x": 400, "y": 300, "observationId": "obs-1", "regionId": "reg-1"});
+    let shot = || Some(Target::ScreenshotPoint(400.0, 300.0));
+    let empty = json!({"kind": "selector", "selector": ""});
     for (raw, target) in [
-        (
-            json!({"kind": "ref", "elementRef": {"backendNodeId": 7}}),
-            Some(Target::Ref(7)),
-        ),
-        (
-            json!({"kind": "ref", "elementRef": {"backendNodeId": 0}}),
-            None,
-        ),
-        (
-            json!({"kind": "point", "point": {"x": 1.5, "y": 2}}),
-            Some(Target::Point(1.5, 2.0)),
-        ),
-        (json!({"kind": "selector", "selector": ""}), None),
+        (node(7), Some(Target::Ref(7))),
+        (node(0), None),
+        (at(json!({"x": 1.5, "y": 2})), Some(Target::Point(1.5, 2.0))),
+        (empty, None),
         (json!({"kind": "nope"}), None),
-        (
-            json!({"kind": "point", "point": {"x": 400, "y": 300, "coordinateSpace": "screenshot"}}),
-            Some(Target::ScreenshotPoint(400.0, 300.0)),
-        ),
-        (
-            json!({"kind": "point", "point": {"x": 400, "y": 300, "observationId": "obs-1", "regionId": "reg-1"}}),
-            Some(Target::ScreenshotPoint(400.0, 300.0)),
-        ),
-        (
-            json!({"kind": "point", "point": {"x": 400, "y": 300, "coordinateSpace": "css"}}),
-            Some(Target::Point(400.0, 300.0)),
-        ),
+        (space("screenshot"), shot()),
+        (at(region), shot()),
+        (space("css"), Some(Target::Point(400.0, 300.0))),
     ] {
         assert_eq!(parse_target(Some(&raw)), target, "{raw}");
     }
-    assert_eq!(
-        parse_role_selector(r#"role=button[name="Go \"now\""]"#),
-        Some(("button".to_owned(), Some("Go \"now\"".to_owned())))
-    );
-    assert_eq!(
-        parse_role_selector("role=Link"),
-        Some(("link".to_owned(), None))
-    );
+    let role = |role: &str, name: Option<&str>| Some((role.to_owned(), name.map(str::to_owned)));
+    let quoted = parse_role_selector(r#"role=button[name="Go \"now\""]"#);
+    assert_eq!(quoted, role("button", Some("Go \"now\"")));
+    assert_eq!(parse_role_selector("role=Link"), role("link", None));
     assert_eq!(parse_role_selector("button.primary"), None);
     assert_eq!(parse_role_selector("role=a b"), None);
 
@@ -153,6 +137,16 @@ async fn open_page(
     (server, tab)
 }
 
+async fn assert_refusal(
+    port: &crate::direct_cdp::port::DirectCdpTabPort,
+    tab: &Value,
+    op: Value,
+    expected: &str,
+) {
+    let outcome = run_op(port, tab, op.clone()).await;
+    assert_eq!(refusal(outcome), expected, "{op}");
+}
+
 fn selector(s: &str) -> Value {
     json!({"kind": "selector", "selector": s})
 }
@@ -168,34 +162,22 @@ async fn input_ops_drive_a_real_page() {
         "{clicked:?}"
     );
     assert!(page_text(&port, &tab).await.contains("clicked2"));
+    let field = |op: &str, id: &str, key: &str, value: Value| json!({"op": op, "target": selector(id), (key): value});
+    let chord = json!({"op": "press_key", "key": "k", "modifiers": ["ctrl"]});
+    let drag = json!({"op": "drag", "steps": 5,
+        "from": {"kind": "point", "point": {"x": 320, "y": 30}},
+        "to": {"kind": "point", "point": {"x": 480, "y": 180}}});
+    let typed = field("type_text", "#name", "text", json!("hello"));
+    let set = field("set_value", "#name", "text", json!("replaced"));
+    let picked = field("select", "#pick", "label", json!("Beta"));
     for (op, shows) in [
         // A role selector resolves through the observation.
-        (
-            json!({"op": "click", "target": selector(r#"role=button[name="Press me"]"#)}),
-            "clicked1",
-        ),
-        (
-            json!({"op": "type_text", "target": selector("#name"), "text": "hello"}),
-            "typed:hello",
-        ),
-        (
-            json!({"op": "set_value", "target": selector("#name"), "text": "replaced"}),
-            "typed:replaced",
-        ),
-        (
-            json!({"op": "select", "target": selector("#pick"), "label": "Beta"}),
-            "picked:b",
-        ),
-        (
-            json!({"op": "press_key", "key": "k", "modifiers": ["ctrl"]}),
-            "key:k+ctrl",
-        ),
-        (
-            json!({"op": "drag", "steps": 5,
-                "from": {"kind": "point", "point": {"x": 320, "y": 30}},
-                "to": {"kind": "point", "point": {"x": 480, "y": 180}}}),
-            "dragged:5",
-        ),
+        (click_on(r#"role=button[name="Press me"]"#), "clicked1"),
+        (typed, "typed:hello"),
+        (set, "typed:replaced"),
+        (picked, "picked:b"),
+        (chord, "key:k+ctrl"),
+        (drag, "dragged:5"),
     ] {
         ok_parts(run_op(&port, &tab, op).await);
         assert!(page_text(&port, &tab).await.contains(shows), "{shows}");
@@ -204,22 +186,12 @@ async fn input_ops_drive_a_real_page() {
     assert!(read_until(&port, &tab, "scrolled:").await);
 
     // Refusals happen before any effect.
-    for (op, reason) in [
-        (click_on("#missing"), "field_mismatch"),
-        (
-            json!({"op": "click", "target": selector("#b"), "count": 4}),
-            "params_not_allowed",
-        ),
-        (
-            json!({"op": "press_key", "key": "NotAKey"}),
-            "params_not_allowed",
-        ),
-        (
-            json!({"op": "select", "target": selector("#pick")}),
-            "params_not_allowed",
-        ),
-    ] {
-        assert_eq!(refusal(run_op(&port, &tab, op).await), reason);
+    let quadruple = field("click", "#b", "count", json!(4));
+    let unknown_key = json!({"op": "press_key", "key": "NotAKey"});
+    let no_choice = json!({"op": "select", "target": selector("#pick")});
+    assert_refusal(&port, &tab, click_on("#missing"), "field_mismatch").await;
+    for op in [quadruple, unknown_key, no_choice] {
+        assert_refusal(&port, &tab, op, "params_not_allowed").await;
     }
     port.shutdown().await;
 }
@@ -648,12 +620,14 @@ async fn a_covered_or_clipped_target_is_refused_and_never_clicked() {
     let (_server, tab) = open_page(&port, LAYERS).await;
     ok_parts(run_op(&port, &tab, click_on("#plain")).await);
     assert!(read_until(&port, &tab, "log: plain").await);
-    for (id, reason) in [
-        ("#covered", "occluded"),
-        ("#clipped", "scrolled_not_in_viewport"),
-    ] {
-        assert_eq!(refusal(run_op(&port, &tab, click_on(id)).await), reason);
-    }
+    assert_refusal(&port, &tab, click_on("#covered"), "occluded").await;
+    assert_refusal(
+        &port,
+        &tab,
+        click_on("#clipped"),
+        "scrolled_not_in_viewport",
+    )
+    .await;
     ok_parts(run_op(&port, &tab, click_on("#flat")).await);
     // The hit test walks into shadow roots, open and closed: a free button there takes the click, a covered one does not.
     for (label, reason) in [
@@ -789,6 +763,8 @@ async fn select_refuses_what_is_unclear_and_reports_what_the_page_did() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, LISTS).await;
     let decomposed: String = "한국".nfd().collect();
+    let both = json!({"index": 1, "value": "us"});
+    let two = json!({"values": ["us", "kr"]});
     let cases = [
         ("#off", json!({"value": "a"}), "field_mismatch"),
         ("#many", json!({"value": "y"}), "field_mismatch"),
@@ -798,16 +774,8 @@ async fn select_refuses_what_is_unclear_and_reports_what_the_page_did() {
         ("#one", json!({"label": "Same"}), "ambiguous_option"),
         ("#one", json!({"value": "Atlantis"}), "params_not_allowed"),
         ("#one", json!({"index": 8}), "params_not_allowed"),
-        (
-            "#one",
-            json!({"index": 1, "value": "us"}),
-            "params_not_allowed",
-        ),
-        (
-            "#one",
-            json!({"values": ["us", "kr"]}),
-            "params_not_allowed",
-        ),
+        ("#one", both, "params_not_allowed"),
+        ("#one", two, "params_not_allowed"),
         ("#many", json!({"values": ["x", "z"]}), "ok"),
         ("#one", json!({"label": "United States"}), "ok"),
         ("#one", json!({"label": decomposed}), "ok"),
@@ -1024,11 +992,7 @@ async fn a_layer_of_the_parent_page_covers_targets_inside_its_frames() {
             } else {
                 json!({"op": "click", "target": target})
             };
-            assert_eq!(
-                refusal(run_op(&port, &tab, input.clone()).await),
-                "occluded",
-                "{label} {cross_host:?}"
-            );
+            assert_refusal(&port, &tab, input.clone(), "occluded").await;
             ok_parts(run_op(&port, &tab, show(true)).await);
             ok_parts(run_op(&port, &tab, input).await);
             ref_to(&port, &tab, after).await;
@@ -1108,8 +1072,7 @@ async fn set_value_and_select_text_refuse_what_the_field_cannot_hold() {
         ("#clock", "25:00"),
         ("#count", "many"),
     ] {
-        let refused = refusal(run_op(&port, &tab, set(id, text)).await);
-        assert_eq!(refused, "field_mismatch", "{id} {text}");
+        assert_refusal(&port, &tab, set(id, text), "field_mismatch").await;
     }
     for (id, text) in [("#day", "2027-01-02"), ("#clock", "10:15"), ("#day", "")] {
         ok_parts(run_op(&port, &tab, set(id, text)).await);
@@ -1122,8 +1085,7 @@ async fn set_value_and_select_text_refuse_what_the_field_cannot_hold() {
     assert!(!page_text(&port, &tab).await.contains("box-input"));
     let select =
         |id: &str, text: &str| json!({"op": "select_text", "target": selector(id), "text": text});
-    let refused = refusal(run_op(&port, &tab, select("#mail", "example")).await);
-    assert_eq!(refused, "field_mismatch");
+    assert_refusal(&port, &tab, select("#mail", "example"), "field_mismatch").await;
     ok_parts(run_op(&port, &tab, select("#words", "beta")).await);
     port.shutdown().await;
 }
@@ -1212,10 +1174,7 @@ async fn closed_shadow_controls_take_select_select_text_and_checked() {
     // A ref the last observation did not hand out stays closed.
     let foreign = json!({"kind": "ref", "elementRef": {"backendNodeId": 1_000_000_001u64}});
     let refused = json!({"op": "select", "target": foreign, "label": "Beta"});
-    assert_eq!(
-        refusal(run_op(&port, &tab, refused).await),
-        "field_mismatch"
-    );
+    assert_refusal(&port, &tab, refused, "field_mismatch").await;
     port.shutdown().await;
 }
 
@@ -1249,16 +1208,9 @@ async fn a_checked_click_reads_its_state_back_and_retries_once() {
         assert!(value.get("suspected_noop").is_none(), "{id} {value}");
     }
     let (_, value) = ok_parts(run_op(&port, &tab, set("#never", true)).await);
-    let value = value.unwrap();
-    assert_eq!(
-        (
-            &value["pressed"],
-            &value["checked"],
-            &value["suspected_noop"]
-        ),
-        (&json!(true), &json!(false), &json!(true)),
-        "{value}"
-    );
+    let mut value = value.unwrap();
+    let states = ["pressed", "checked", "suspected_noop"].map(|key| value[key].take());
+    assert_eq!(states, [json!(true), json!(false), json!(true)]);
     assert!(
         read_until(&port, &tab, "never:2").await,
         "one retry, no more"
@@ -1297,14 +1249,8 @@ async fn a_selector_falls_back_to_open_shadow_roots_and_same_origin_frames() {
         "{}",
         page_text(&port, &tab).await
     );
-    assert_eq!(
-        refusal(run_op(&port, &tab, click_on("#nowhere")).await),
-        "field_mismatch"
-    );
-    assert_eq!(
-        refusal(run_op(&port, &tab, click_on("<<bad")).await),
-        "field_mismatch"
-    );
+    assert_refusal(&port, &tab, click_on("#nowhere"), "field_mismatch").await;
+    assert_refusal(&port, &tab, click_on("<<bad"), "field_mismatch").await;
     port.shutdown().await;
 }
 const WINDING_PAGE: &str = r#"<!doctype html><html style="scroll-behavior:smooth"><body style="margin:0;height:5000px">
@@ -1332,11 +1278,7 @@ async fn ordinary_targets_still_take_clicks_and_drags_after_scrolling() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, WINDING_PAGE).await;
     for id in ["#wrapped", "#icon", "#row", "#far"] {
-        let clicked = run_op(&port, &tab, click_on(id)).await;
-        assert!(
-            matches!(clicked, ScreenTabOutcome::Ok { .. }),
-            "{id}: {clicked:?}"
-        );
+        ok_parts(run_op(&port, &tab, click_on(id)).await);
     }
     let drag = json!({"op": "drag", "from": selector("#from"), "to": selector("#to")});
     ok_parts(run_op(&port, &tab, drag).await);
