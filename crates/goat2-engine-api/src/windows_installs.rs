@@ -13,6 +13,9 @@
 //!
 //! - `agy`: `https://antigravity.google/cli/install.ps1`: `$TARGET_DIR = Join-Path
 //!   $env:LOCALAPPDATA "agy\bin"`, `$binaryPath = Join-Path $TARGET_DIR "agy.exe"` (#4456).
+//! - `aside`: `https://releases.aside.com/install.ps1` (read 2026-12-31): `$InstallDirectory` =
+//!   `$env:ASIDE_CLI_INSTALL_DIR` when set, else `%LOCALAPPDATA%\Aside\CLI`, with `current`, a junction
+//!   to the active version's folder holding `aside.exe`.
 //! - `codex`: OpenAI's standalone installer `https://chatgpt.com/codex/install.ps1` (the Codex
 //!   README): `$defaultVisibleBinDir = Join-Path $env:LOCALAPPDATA "Programs\OpenAI\Codex\bin"`, a
 //!   junction to the current release's `bin` holding `codex.exe` (`CODEX_INSTALL_DIR` moves it).
@@ -36,6 +39,12 @@ use std::path::{Path, PathBuf};
 /// executable below it, in the order they are tried.
 const INSTALLED_CLIS: &[(&str, &str, &[&str])] = &[
     ("agy", "LOCALAPPDATA", &["agy", "bin", "agy.exe"]),
+    ("aside", "ASIDE_CLI_INSTALL_DIR", &["current", "aside.exe"]),
+    (
+        "aside",
+        "LOCALAPPDATA",
+        &["Aside", "CLI", "current", "aside.exe"],
+    ),
     ("claude", "USERPROFILE", &[".local", "bin", "claude.exe"]),
     (
         "codex",
@@ -246,6 +255,7 @@ mod tests {
         let machine = Machine::new();
         let installs = [
             ("agy", machine.local().join("agy/bin/agy.exe")),
+            ("aside", machine.local().join("Aside/CLI/current/aside.exe")),
             (
                 "codex",
                 machine.local().join("Programs/OpenAI/Codex/bin/codex.exe"),

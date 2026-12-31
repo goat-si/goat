@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use super::account_health::is_api_key;
 use super::capability_manifest::{
-    build_capability_manifest, derive_auth_source, derive_login_state,
+    account_signed_out, build_capability_manifest, derive_auth_source, derive_login_state,
 };
 use super::{MIN_SECRET_CHARS, Providers};
 
@@ -425,7 +425,9 @@ pub fn build_mcp_provider_list(
                 if !provider.probe.installed {
                     constraints.push("Provider executable is not installed.");
                 }
-                if provider.probe.status != ServerProviderState::Ready {
+                if provider.probe.status != ServerProviderState::Ready
+                    && !account_signed_out(&provider.probe)
+                {
                     constraints.push("Provider is not ready.");
                 }
                 if provider.probe.auth.status == ServerProviderAuthStatus::Unauthenticated {
@@ -777,7 +779,7 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
     full.as_object_mut()
         .unwrap()
         .extend(entry.as_object().unwrap().clone());
-    let entry: ServerProviderEntry = serde_json::from_value(full).unwrap();
+    let mut entry: ServerProviderEntry = serde_json::from_value(full).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let local = Providers::open(dir.path(), std::collections::BTreeMap::new());
     let inherited = ModelSelection {
@@ -785,10 +787,10 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
         model: "m".into(),
         options: None,
     };
-    let list = |settings: Option<&HostSettings>| {
+    let list = |entry: &ServerProviderEntry, settings: Option<&HostSettings>| {
         build_mcp_provider_list(
             McpProviderListInput {
-                providers: std::slice::from_ref(&entry),
+                providers: std::slice::from_ref(entry),
                 local_providers: &local,
                 remote_machine: Some(json!({"nodeId": "device-b", "name": "Mac B"})),
                 redaction_values: Vec::new(),
@@ -805,7 +807,7 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
         )["providers"][0]
             .take()
     };
-    let row = list(Some(&HostSettings::default()));
+    let row = list(&entry, Some(&HostSettings::default()));
     assert_eq!(row["canRunChildTask"], true, "{row}");
     assert_eq!(
         row["constraints"],
@@ -834,11 +836,17 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
         (&json!(false), &json!(false))
     );
     // Without the settings of its machine neither is known.
-    let row = list(None);
+    let row = list(&entry, None);
     assert_eq!(
         (&row["isDriverDefault"], &row["paused"]),
         (&Value::Null, &Value::Null)
     );
+    // An Aside that is closed takes no child task, one whose account is signed out does.
+    entry.probe.status = ServerProviderState::Warning;
+    entry.probe.auth.status = ServerProviderAuthStatus::Unknown;
+    assert_eq!(list(&entry, None)["canRunChildTask"], false);
+    entry.probe.message = Some("This Aside account is signed out.".into());
+    assert_eq!(list(&entry, None)["canRunChildTask"], true);
 }
 
 #[test]

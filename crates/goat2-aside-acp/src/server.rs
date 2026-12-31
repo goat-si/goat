@@ -18,6 +18,7 @@ use crate::remote::RemoteControlClient;
 use crate::session_delete::admit_and_spawn_delete;
 use crate::session_options::{handle_set_config_option, handle_set_mode};
 use crate::state::{ActiveSessionJournalEntry, StateStore, StoredSessionRecord};
+use crate::status;
 use crate::steer::TurnPrompts;
 use crate::turn::handle_session_prompt;
 use crate::turn_id::{OpenPrompts, Scrubber};
@@ -158,8 +159,10 @@ impl ServerContext {
             // The model files are cheap to read again, unlike the usage call that verified the account.
             if catalog.transport_mode == TransportMode::CliFallback {
                 let remote_error = catalog.remote_error.take();
+                let cli_version = catalog.cli_version.take();
                 catalog = self.local_catalog(catalog.usage, catalog.diagnostic);
                 catalog.remote_error = remote_error;
+                catalog.cli_version = cli_version;
                 *self.catalog.lock().await = Some((host_id.clone(), catalog.clone()));
             }
             return (host_id, catalog);
@@ -182,11 +185,13 @@ impl ServerContext {
 
     /// The catalog of the CLI transport, with the reason when the CLI gave no usage.
     async fn cli_catalog(&self) -> AsideCatalog {
-        let (usage, diagnostic) = match cli::probe_usage(&self.config).await {
+        let (usage, diagnostic) = match status::check_account(&self.config).await {
             Ok(usage) => (Some(usage), None),
             Err(error) => (None, Some(error.diagnostic())),
         };
-        self.local_catalog(usage, diagnostic)
+        let mut catalog = self.local_catalog(usage, diagnostic);
+        catalog.cli_version = status::cli(&self.config).await.ok().map(|cli| cli.version);
+        catalog
     }
 
     fn local_catalog(
@@ -364,10 +369,18 @@ impl ServerContext {
     }
 
     /// Stops the runs that dead bridge processes left behind. An entry goes only after its stop
-    /// succeeded, so a failure is tried again.
+    /// succeeded, so a failure is tried again. The CLI would open a closed Aside for it, so such an
+    /// entry waits until Aside runs, or until the next turn of its session.
     pub(crate) async fn sweep_orphaned_sessions(&self) {
         let orphans = || self.state.list_orphaned_active_sessions();
-        for entry in orphans().unwrap_or_default() {
+        let mut left = orphans().unwrap_or_default();
+        let remote = TransportMode::RemoteControl.as_str();
+        if left.iter().any(|entry| entry.transport != remote)
+            && !status::can_stop(&self.config).await
+        {
+            left.retain(|entry| entry.transport == remote);
+        }
+        for entry in left {
             // A held lock means that a live process runs a turn of that session.
             let Ok(Some(_lock)) = self.state.try_lock_session(&entry.acp_session_id) else {
                 continue;

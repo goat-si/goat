@@ -223,6 +223,19 @@ fn a_second_sign_in_of_one_account_is_found_and_shown_on_the_later_entry() {
 #[test]
 fn a_signed_out_default_gives_its_place_to_the_next_open_account() {
     let f = fixture();
+    // An Aside account that is signed out still runs some models: used when no other one is ready.
+    for (id, chosen) in [("codex", "work"), ("work", "home"), ("home", "codex")] {
+        let text = "This Aside account is signed out.";
+        let row = refresh::status_only(ServerProviderState::Warning, text);
+        f.providers
+            .state
+            .lock()
+            .unwrap()
+            .probes
+            .insert(id.into(), row);
+        assert_eq!(f.chosen().as_deref(), Some(chosen));
+    }
+    let f = fixture();
     let default = || {
         f.settings
             .get()

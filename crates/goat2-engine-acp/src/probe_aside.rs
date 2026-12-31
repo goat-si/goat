@@ -3,21 +3,24 @@
 //! 4-state readiness probe:
 //! 1. `aside-acp` bridge binary missing -> `installed: false`, `Error`.
 //! 2. Neither `aside` CLI installed nor `ASIDE_API_TOKEN` configured -> `installed: false`,
-//!    `Warning`, actionable install/token guidance.
+//!    `Warning`, sign-in `Unknown`, actionable install/token guidance.
 //! 3. Live ACP probe session opened via `factory.clone().for_probe()` against `aside-acp`,
 //!    models + `providerSources` + verification metadata extracted, probe session closed cleanly
 //!    within a bounded teardown timeout -> `Ready` ONLY when verified (`remote_control` when a
 //!    token is configured, or live CLI verification otherwise).
 //! 4. Probe session fails or falls back unverified / rejects configured token -> `installed: true`,
-//!    `Warning`, `Unauthenticated`, with exact-value token + pattern redaction.
+//!    `Warning`, with exact-value token + pattern redaction. `Unauthenticated` only when Aside or the
+//!    token's service said so, else `Unknown` with the reason.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use goat2_contracts::{
-    CatalogFreshness, ProviderCreditsSnapshot, ProviderInstanceId, ProviderProbeResult,
-    ProviderUsageSnapshot, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState,
+    CatalogFreshness, ProviderCreditsSnapshot, ProviderInstanceId, ProviderLoginState,
+    ProviderProbeResult, ProviderUsageSnapshot, ServerProviderAuth, ServerProviderAuthStatus,
+    ServerProviderState,
 };
-use goat2_engine_api::{ProbeOutcome, ProbeUsageUpdate};
+use goat2_engine_api::{ProbeOutcome, ProbeUsageUpdate, aside_cli};
 use goat2_secret_redaction::{redact_diagnostic, redact_exact_needles, replacement};
 use serde_json::Value;
 
@@ -27,25 +30,40 @@ use super::models::{
 };
 use super::registry::normalize_registry_commands;
 use super::support::{
-    auth_status, command_environments, resolve_executable, resolve_provider_probe_timeout,
+    auth_status, command_environments, env_get, resolve_executable, resolve_provider_probe_timeout,
     safe_process_cwd,
 };
 use super::{ProbeConfig, checked_at_now, effective_command, probe_spec};
 use crate::engine::AcpEngineFactory;
+use crate::stderr::{home_directories, sanitize_stderr_excerpt};
 use crate::wire::find_model_config_option;
 
-/// Longer than the bridge waits for Remote Control and then for `aside usage` (goat2-aside-acp remote.rs
-/// 17 s, cli.rs 19 s), and 6 s under the host's bound on one check.
+/// Longer than the bridge waits for Remote Control and then for the CLI (goat2-aside-acp remote.rs
+/// 17 s, status.rs 19 s), and 6 s under the host's bound on one check.
 const ASIDE_PROBE_TIMEOUT_MS: u64 = 38_000;
 const MAX_CREDIT_BALANCE_CHARS: usize = 32;
+const MAX_REASON_CHARS: usize = 240;
+const ACCOUNT_SIGNED_OUT: &str = "This Aside account is signed out";
+
+/// Whether a row, also one of another machine, says that turns on connected providers still work while
+/// the account is signed out. The text tells it from a check that still runs and from older hosts, whose
+/// rows for a closed Aside have the same states.
+pub fn account_signed_out(probe: &ProviderProbeResult) -> bool {
+    probe.installed
+        && probe.status == ServerProviderState::Warning
+        && probe.auth.status == ServerProviderAuthStatus::Unknown
+        && (probe.message.as_deref()).is_some_and(|text| text.starts_with(ACCOUNT_SIGNED_OUT))
+}
 
 fn empty_probe(
     installed: bool,
     status: ServerProviderState,
-    auth: ServerProviderAuth,
+    mut auth: ServerProviderAuth,
     message: Option<String>,
     binary_path: Option<String>,
 ) -> ProviderProbeResult {
+    // A check that failed is no sign-out.
+    auth.login_state = installed.then_some(ProviderLoginState::Error);
     ProviderProbeResult {
         installed,
         version: None,
@@ -63,6 +81,20 @@ fn empty_probe(
         catalog_freshness: None,
         catalog_fetched_at: None,
     }
+}
+
+/// The first line of what the CLI said, without addresses and home folders.
+fn cli_reason(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+    let line = sanitize_stderr_excerpt(line.unwrap_or_default(), &home_directories());
+    let words = line
+        .split_whitespace()
+        .map(|word| match word.contains('@') {
+            true => "[redacted]",
+            false => word,
+        });
+    let reason = words.collect::<Vec<_>>().join(" ");
+    reason.chars().take(MAX_REASON_CHARS).collect()
 }
 
 fn configured_aside_api_token(
@@ -223,17 +255,19 @@ pub async fn check_aside_provider_status_with_usage(
     };
     let bridge_display = resolved_bridge.to_string_lossy().into_owned();
 
-    let aside_cli = resolve_executable(std::path::Path::new("aside"), Some(&cwd), &environment);
-    if aside_cli.is_none() && !has_token {
+    let variables = |name: &str| env_get(&environment, name).map(OsString::from);
+    if aside_cli::find(&variables).is_none() && !has_token {
+        let message = if aside_cli::app_installed(&variables) {
+            "The Aside app is installed, but its CLI is not. Install the CLI in Aside under Settings > Developers, then check again."
+        } else {
+            "Install the Aside desktop app and CLI from https://aside.com, or paste an Aside Remote Control API token in Settings > Providers > Aside."
+        };
         return ProbeOutcome {
             probe: empty_probe(
                 false,
                 ServerProviderState::Warning,
-                auth_status(ServerProviderAuthStatus::Unauthenticated),
-                Some(
-                    "Install the Aside desktop app and CLI from https://aside.com, or paste an Aside Remote Control API token in Settings > Providers > Aside."
-                        .to_owned(),
-                ),
+                auth_status(ServerProviderAuthStatus::Unknown),
+                Some(message.to_owned()),
                 Some(bridge_display),
             ),
             usage: ProbeUsageUpdate::Clear,
@@ -269,7 +303,7 @@ pub async fn check_aside_provider_status_with_usage(
                 probe: empty_probe(
                     true,
                     ServerProviderState::Warning,
-                    auth_status(ServerProviderAuthStatus::Unauthenticated),
+                    auth_status(ServerProviderAuthStatus::Unknown),
                     Some(detail),
                     Some(bridge_display),
                 ),
@@ -284,7 +318,6 @@ pub async fn check_aside_provider_status_with_usage(
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or(bridge_display);
 
-    let init = probe.session.initialize_info();
     let setup = probe.session.session_setup();
     let available_commands = probe.session.available_commands().unwrap_or_default();
     probe.close().await;
@@ -329,11 +362,16 @@ pub async fn check_aside_provider_status_with_usage(
         .and_then(|m| m.pointer("/diagnostic/kind"))
         .and_then(Value::as_str);
 
-    let version = init
-        .agent_version
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
+    let reason = model_meta
+        .and_then(|m| m.pointer("/diagnostic/message"))
+        .and_then(Value::as_str)
+        .map(cli_reason)
+        .filter(|reason| !reason.is_empty());
+
+    // Aside's own version. The bridge's says nothing to a person.
+    let version = model_meta
+        .and_then(|m| m.get("cliVersion"))
+        .and_then(Value::as_str)
         .map(str::to_owned);
     let has_available_source = live.provider_sources.iter().any(|source| source.available);
     let has_live_models = !live.models.is_empty();
@@ -350,15 +388,26 @@ pub async fn check_aside_provider_status_with_usage(
     let unverified_fallback = catalog_verified != Some(true);
     let ready = has_available_source && has_live_models && !token_rejected && !unverified_fallback;
 
-    // A closed browser says nothing about the sign-in.
-    let browser_closed = !ready && !token_rejected && diagnostic == Some("browser_closed");
+    let signed_out = token_rejected || matches!(diagnostic, Some("signed_out" | "auth_required"));
+    // Turns on a connected provider still work, and GOAT cannot see every one, so this blocks nothing.
+    let account_signed_out = matches!(
+        diagnostic,
+        Some("account_signed_out" | "other_account_signed_in")
+    );
     let mut auth = if ready {
         auth_status(ServerProviderAuthStatus::Authenticated)
-    } else if browser_closed {
-        auth_status(ServerProviderAuthStatus::Unknown)
-    } else {
+    } else if signed_out {
         auth_status(ServerProviderAuthStatus::Unauthenticated)
+    } else {
+        auth_status(ServerProviderAuthStatus::Unknown)
     };
+    if auth.status == ServerProviderAuthStatus::Unknown {
+        // Unset, the host would call each of these a sign-out.
+        auth.login_state = Some(match account_signed_out {
+            true => ProviderLoginState::LoggedOut,
+            false => ProviderLoginState::Error,
+        });
+    }
     if let Some(source) = primary_source {
         auth.label = Some(account_label(&source.label, model_meta));
     }
@@ -378,20 +427,28 @@ pub async fn check_aside_provider_status_with_usage(
             "Aside Remote Control token could not be verified. Check your token in Settings > Providers > Aside and ensure Remote Control is enabled in Aside."
                 .to_owned()
         }))
-    } else if browser_closed {
-        Some("The Aside browser is closed. Open Aside, then check again.".to_owned())
-    } else if !ready && diagnostic == Some("signed_out") {
-        Some(
-            "Aside is signed out. Sign in inside Aside or run `aside login`, then check again."
-                .to_owned(),
-        )
-    } else if unverified_fallback || status == ServerProviderState::Warning {
-        Some(
-            "Aside is installed, but no active model source could be verified. Enable Remote Control in Aside Settings > Developers and set ASIDE_API_TOKEN, or sign in via `aside login`."
-                .to_owned(),
-        )
-    } else {
+    } else if ready {
         None
+    } else {
+        Some(match (diagnostic, reason) {
+            (Some("browser_closed"), _) => {
+                "The Aside browser is closed. Open Aside, then check again.".to_owned()
+            }
+            (Some("signed_out"), _) => {
+                "Aside is signed out. Sign in inside Aside, or run `aside login` for a remote host, then check again."
+                    .to_owned()
+            }
+            (Some("account_signed_out"), _) => {
+                format!("{ACCOUNT_SIGNED_OUT}. Models of connected providers still work. Sign in inside Aside to use Aside's own models.")
+            }
+            (Some("other_account_signed_in"), _) => {
+                format!("{ACCOUNT_SIGNED_OUT}, but another account on this machine is signed in. Choose that one in Settings > Providers > Aside, or sign in to this one again. Models of connected providers still work.")
+            }
+            (Some("cli_outdated"), Some(reason)) => reason,
+            (Some(_), Some(reason)) => format!("GOAT could not check the Aside account: {reason}"),
+            _ => "Aside is installed, but no active model source could be verified. Enable Remote Control in Aside Settings > Developers and set ASIDE_API_TOKEN, or sign in via `aside login`."
+                .to_owned(),
+        })
     };
 
     let now = checked_at_now();
@@ -406,10 +463,10 @@ pub async fn check_aside_provider_status_with_usage(
             }
             None => ProbeUsageUpdate::Unchanged,
         }
-    } else if browser_closed {
-        ProbeUsageUpdate::Unchanged
-    } else {
+    } else if signed_out || account_signed_out {
         ProbeUsageUpdate::Clear
+    } else {
+        ProbeUsageUpdate::Unchanged
     };
     let probe = ProviderProbeResult {
         installed: true,

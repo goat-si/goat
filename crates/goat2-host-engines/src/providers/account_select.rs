@@ -3,18 +3,19 @@
 //! choosing the account of a session that names none.
 
 use goat2_contracts::{
-    AccountSelector, HostSettings, ProviderAccountHealth, ServerProviderAuth,
-    ServerProviderAuthStatus,
+    AccountClosedReason, AccountHealthStatus, AccountSelector, HostSettings, ProviderAccountHealth,
+    ServerProviderAuth, ServerProviderAuthStatus,
 };
 use goat2_engine_api::{AccountSignal, now_ms};
 
 use super::account_health::{
     AccountCandidate, AccountFacts, AccountKind, AccountSelectionDecision, CooldownBook,
-    HealthFile, choose, classify, evaluate, is_api_key, is_limit, worth_showing,
+    HealthFile, choose, classify, evaluate, is_api_key, is_limit, takes_work, worth_showing,
 };
 use super::account_identity::{
     AccountExpectation, AccountMatchOutcome, SignIn, UnconfirmedReason, match_account, same_account,
 };
+use super::capability_manifest::account_signed_out;
 use super::*;
 
 /// Under the data dir, readable by this user only: instance ids, reasons and times.
@@ -421,7 +422,7 @@ impl Providers {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state
+        let mut candidates: Vec<AccountCandidate> = state
             .instances
             .iter()
             .filter(|i| i.enabled && among(i) && self.check_instance_allowed(i).is_ok())
@@ -448,7 +449,21 @@ impl Providers {
                     offers_model: model.is_none_or(|m| offers(&i.driver, probe, m)),
                 })
             })
-            .collect()
+            .collect();
+        // A signed-out Aside account runs only some models, so it gives its place to one that is ready.
+        let row = |c: &AccountCandidate| state.probes.get(&c.instance_id);
+        if candidates.iter().any(|c| {
+            let ready = row(c).is_some_and(|p| p.status == ServerProviderState::Ready);
+            ready && c.offers_model && takes_work(&c.health)
+        }) {
+            for c in &mut candidates {
+                if takes_work(&c.health) && row(c).is_some_and(account_signed_out) {
+                    c.health.status = AccountHealthStatus::Closed;
+                    c.health.closed_reason = Some(AccountClosedReason::SignedOut);
+                }
+            }
+        }
+        candidates
     }
 
     /// While the person has a subscription of selector's provider, new work costs nothing extra: the built-in slot, a

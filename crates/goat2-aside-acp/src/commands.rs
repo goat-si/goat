@@ -32,7 +32,7 @@ pub(crate) struct AsideSkill {
     scope: Option<String>,
 }
 
-/// Starts finding the skills. A found list is kept for the life of the bridge.
+/// Starts finding the skills. A list from Aside is kept for the life of the bridge, one from disk is not.
 pub(crate) fn find_skills(ctx: &Arc<ServerContext>) -> JoinHandle<Vec<AsideSkill>> {
     let (config, found) = (ctx.config.clone(), Arc::clone(&ctx.skills));
     tokio::spawn(async move {
@@ -40,8 +40,20 @@ pub(crate) fn find_skills(ctx: &Arc<ServerContext>) -> JoinHandle<Vec<AsideSkill
             .get_or_try_init(|| discover(config))
             .await
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_else(|on_disk| on_disk)
     })
+}
+
+/// What had to wait for Aside, now that a turn ran in it.
+pub(crate) fn catch_up(ctx: &Arc<ServerContext>, session_id: &str) {
+    if ctx.config.local_app.is_none() {
+        return;
+    }
+    if !ctx.skills.initialized() {
+        advertise(ctx, session_id.to_owned(), find_skills(ctx));
+    }
+    let ctx = Arc::clone(ctx);
+    tokio::spawn(async move { ctx.sweep_orphaned_sessions().await });
 }
 
 /// Sends the session's commands once the skills are known. The answer that opened the session does not
@@ -86,20 +98,26 @@ fn command_list(skills: &[AsideSkill]) -> Vec<Value> {
 }
 
 /// Merges what the CLI lists with visible built-in skill headers on disk (CLI metadata and
-/// disablement flags win). Returns an error when neither yields any skill so a later session retries.
-async fn discover(config: AsideAcpConfig) -> Result<Vec<AsideSkill>, ()> {
+/// disablement flags win). Without an answer of the CLI, the ones on disk are the error, so a later
+/// session asks again.
+async fn discover(config: AsideAcpConfig) -> Result<Vec<AsideSkill>, Vec<AsideSkill>> {
     let disk_config = config.clone();
     let (cli_reply, disk_entries) = tokio::join!(
         cli::list_skills(&config),
         tokio::task::spawn_blocking(move || builtin_headers(&disk_config)),
     );
+    let answered = cli_reply.is_ok();
     let cli_entries: Vec<Value> = cli_reply
         .ok()
         .and_then(|reply| reply.get("skills").unwrap_or(&reply).as_array().cloned())
         .unwrap_or_default();
     let disk_entries = disk_entries.unwrap_or_default();
     let merged = merge_discovered(cli_entries, disk_entries);
-    (!merged.is_empty()).then_some(merged).ok_or(())
+    if answered && !merged.is_empty() {
+        Ok(merged)
+    } else {
+        Err(merged)
+    }
 }
 
 fn merge_discovered(cli_entries: Vec<Value>, disk_entries: Vec<Value>) -> Vec<AsideSkill> {

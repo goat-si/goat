@@ -20,6 +20,8 @@ use goat2_aside_acp::remote::{
 };
 use serde_json::{Value, json};
 use support::cli_config;
+#[cfg(unix)]
+use support::fake_cli;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
@@ -30,15 +32,6 @@ async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
         let _ = axum::serve(listener, app).await;
     });
     (format!("http://{addr}"), task)
-}
-
-#[cfg(unix)]
-fn fake_cli(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("fake-aside");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    path
 }
 
 #[test]

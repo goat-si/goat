@@ -84,6 +84,7 @@ pub struct AsideCatalog {
     pub remote_error: Option<String>,
     /// Why the Aside CLI did not answer (closed browser, signed out, ...).
     pub diagnostic: Option<AsideDiagnostic>,
+    pub cli_version: Option<String>,
     /// The model a new session starts with; the first one when unset or not in the catalog.
     pub preferred: Option<PreferredModel>,
 }
@@ -308,6 +309,7 @@ impl AsideCatalog {
             catalog_verified,
             remote_error: None,
             diagnostic: None,
+            cli_version: None,
             preferred: Some(preferred),
         }
     }
@@ -450,6 +452,7 @@ impl AsideCatalog {
             catalog_verified: true,
             remote_error: None,
             diagnostic: None,
+            cli_version: None,
             preferred: None,
         }
     }
@@ -594,6 +597,9 @@ impl AsideCatalog {
         }
         if let Some(diagnostic) = &self.diagnostic {
             model_meta.insert("diagnostic".to_owned(), json!(diagnostic));
+        }
+        if let Some(version) = &self.cli_version {
+            model_meta.insert("cliVersion".to_owned(), json!(version));
         }
         if let Some(usage) = &self.usage {
             model_meta.insert("usage".to_owned(), json!(usage));

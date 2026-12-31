@@ -215,6 +215,9 @@ async fn run_prompt(
         record_summary_turn(&mut live.recent_summary, &said, &answer);
     }
     ctx.persist_session(session_id).await?;
+    if snap.transport == TransportMode::CliFallback {
+        crate::commands::catch_up(ctx, session_id);
+    }
     Ok(stop_reason)
 }
 

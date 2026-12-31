@@ -20,7 +20,22 @@ pub fn cli_config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
         state_dir: dir.join("state"),
         models_config_path: dir.join("missing-models.toml"),
         aside_home: None,
+        local_app: None,
     }
+}
+
+/// What GOAT asks every CLI first.
+#[cfg(unix)]
+const VERSION: &str = r#"case "$*" in --version) exec echo 2.26.1229.110 ;; "usage --help") exec echo "Usage: aside usage" ;; esac"#;
+
+#[cfg(unix)]
+#[allow(dead_code)]
+pub fn fake_cli(dir: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-aside");
+    std::fs::write(&path, format!("#!/bin/sh\n{VERSION}\n{body}\n")).expect("write script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
 }
 
 pub struct TestClient {

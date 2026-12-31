@@ -5,6 +5,7 @@ use goat2_contracts::{
     ProviderLoginState, ProviderPlanMode, ProviderProbeResult, RuntimeMode, ServerProviderAuth,
     ServerProviderAuthStatus, ServerProviderCli, ServerProviderState,
 };
+pub use goat2_engine_acp::probe::aside::account_signed_out;
 
 /// Drivers whose native runtime provides built-in Code Mode without host fallback.
 pub fn supports_native_code_mode(driver: &str) -> bool {

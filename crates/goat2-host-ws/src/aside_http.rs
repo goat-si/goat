@@ -238,9 +238,9 @@ fn map_config_err(err: AsideConfigError) -> (StatusCode, &'static str, String) {
 fn map_aside_err(err: &AsideError) -> (StatusCode, &'static str) {
     match err {
         AsideError::InvalidSelection { .. } => (StatusCode::BAD_REQUEST, "invalid_request"),
-        AsideError::Auth { .. } | AsideError::SignedOut { .. } => {
-            (StatusCode::UNAUTHORIZED, "aside_unauthorized")
-        }
+        AsideError::Auth { .. }
+        | AsideError::SignedOut { .. }
+        | AsideError::AccountSignedOut { .. } => (StatusCode::UNAUTHORIZED, "aside_unauthorized"),
         AsideError::RateLimit { .. } => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         AsideError::RemoteUnavailable { code, .. } => match code.as_str() {
             "NO_API_TOKEN" => (StatusCode::BAD_REQUEST, "no_api_token"),
@@ -251,9 +251,9 @@ fn map_aside_err(err: &AsideError) -> (StatusCode, &'static str) {
         AsideError::Offline { .. } | AsideError::BrowserClosed { .. } => {
             (StatusCode::SERVICE_UNAVAILABLE, "aside_offline")
         }
-        AsideError::Cancelled { .. } | AsideError::Internal { .. } => {
-            (StatusCode::BAD_GATEWAY, "aside_error")
-        }
+        AsideError::Cancelled { .. }
+        | AsideError::CliOutdated { .. }
+        | AsideError::Internal { .. } => (StatusCode::BAD_GATEWAY, "aside_error"),
     }
 }
 

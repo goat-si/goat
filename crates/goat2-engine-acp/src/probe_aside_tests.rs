@@ -103,25 +103,31 @@ async fn probe_reports_missing_bridge_and_missing_cli_cleanly() {
         let res = check_aside_provider_status(&factory, &config).await;
         assert!(!res.installed);
         assert_eq!(res.status, ServerProviderState::Warning);
-        assert!(
-            res.message
-                .unwrap_or_default()
-                .contains("https://aside.com")
-        );
+        // The text depends on whether this machine has the Aside app.
+        assert!(res.message.unwrap_or_default().contains("CLI"));
     }
 }
 
+/// A session whose model option carries `meta`.
 #[cfg(unix)]
-#[tokio::test]
-async fn probe_fails_closed_on_unverified_fallback_and_rejected_token_with_redaction() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake_aside_cli = dir.path().join("aside");
-    write_executable(&fake_aside_cli, "#!/bin/sh\nexit 0\n");
+fn session_with(meta: &str) -> String {
+    format!(
+        r#"{{"sessionId":"acp_probe_1","modes":{{"currentModeId":"full-access","availableModes":[{{"id":"guard","name":"Guard"}},{{"id":"full-access","name":"Full Access"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"aside/normal","options":[{{"group":"Aside","name":"Aside","options":[{{"value":"aside/normal","name":"Normal","_meta":{{"subProvider":"Aside","sourceId":"aside"}}}}]}}],"_meta":{meta}}}]}}"#
+    )
+}
 
-    let write_fake_bridge = |name: &str, meta_json: &str| {
-        let path = dir.path().join(name);
-        let script = format!(
-            r#"#!/bin/sh
+/// A bridge that answers with `session`, with an Aside CLI on PATH.
+#[cfg(unix)]
+fn fake_bridge(
+    dir: &std::path::Path,
+    name: &str,
+    session: &str,
+    token: &str,
+) -> (AcpEngineFactory, ProbeConfig) {
+    write_executable(&dir.join("aside"), "#!/bin/sh\nexit 0\n");
+    let path = dir.join(name);
+    let script = format!(
+        r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | /usr/bin/awk -F'"id":' '{{split($2,a,/[,}}]/); gsub(/^[[:space:]]+|[[:space:]]+$/,"",a[1]); print a[1]}}')
   [ -n "$id" ] || continue
@@ -130,7 +136,7 @@ while IFS= read -r line; do
   printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"aside-acp","version":"0.1.0"}},"agentCapabilities":{{"loadSession":false,"sessionCapabilities":{{"delete":{{}}}}}},"authMethods":[]}}}}\n' "$id"
   ;;
 *'"session/new"'*)
-  printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"acp_probe_1","modes":{{"currentModeId":"full-access","availableModes":[{{"id":"guard","name":"Guard"}},{{"id":"full-access","name":"Full Access"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"aside/normal","options":[{{"group":"Aside","name":"Aside","options":[{{"value":"aside/normal","name":"Normal","_meta":{{"subProvider":"Aside","sourceId":"aside"}}}}]}}],"_meta":{meta_json}}}]}}}}\n' "$id"
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" '{session}'
   ;;
 *)
   printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
@@ -138,83 +144,50 @@ while IFS= read -r line; do
   esac
 done
 "#
-        );
-        write_executable(&path, &script);
-        factory_without_graces(path)
-    };
+    );
+    write_executable(&path, &script);
+    (factory_without_graces(path), config_with_cli(dir, token))
+}
 
-    // 1. Unverified fallback without token must report Warning / Unauthenticated, never Ready.
-    let factory = write_fake_bridge(
-        "aside-acp-unverified",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":false}"#,
-    );
-    let config = config_with_cli(dir.path(), "");
-    let res = check_aside_provider_status(&factory, &config).await;
-    assert!(res.installed, "msg={:?}", res.message);
-    assert_eq!(
-        res.status,
-        ServerProviderState::Warning,
-        "msg={:?}",
-        res.message
-    );
-    assert_eq!(res.auth.status, ServerProviderAuthStatus::Unauthenticated);
-    assert_eq!(
-        res.catalog_freshness,
-        Some(CatalogFreshness::CuratedFallback)
-    );
-
-    // 2. Configured opaque token that fell back to CLI must fail closed and redact the token.
+#[cfg(unix)]
+#[tokio::test]
+async fn probe_is_ready_only_when_verified_and_signed_out_only_when_told() {
+    use ServerProviderAuthStatus::{Unauthenticated, Unknown};
+    let dir = tempfile::tempdir().unwrap();
+    // Only a refused token is a proven sign-out. The other answers prove nothing, and are never Ready.
     let opaque_token = "opaque_test_token_77665544";
-    let factory_rejected = write_fake_bridge(
-        "aside-acp-rejected",
-        &format!(
-            r#"{{"providerSources":[{{"id":"aside","label":"Aside","available":true}}],"transport":"cli_fallback","catalogVerified":true,"remoteError":"401 Unauthorized for {opaque_token}"}}"#
-        ),
+    let source = r#""providerSources":[{"id":"aside","label":"Aside","available":true}]"#;
+    let rejected = format!(
+        r#"{{{source},"transport":"cli_fallback","catalogVerified":true,"remoteError":"401 Unauthorized for {opaque_token}"}}"#
     );
-    let config_rejected = config_with_cli(dir.path(), opaque_token);
-    let res_rejected = check_aside_provider_status(&factory_rejected, &config_rejected).await;
-    assert_eq!(res_rejected.status, ServerProviderState::Warning);
-    assert_eq!(
-        res_rejected.auth.status,
-        ServerProviderAuthStatus::Unauthenticated
-    );
-    let msg = res_rejected.message.unwrap_or_default();
-    assert!(!msg.contains(opaque_token), "opaque token leaked: {msg}");
-    assert!(
-        msg.contains("[REDACTED]"),
-        "expected redaction marker: {msg}"
-    );
+    let unverified = format!(r#"{{{source},"transport":"cli_fallback","catalogVerified":false}}"#);
+    let unsaid = format!(r#"{{{source},"transport":"cli_fallback"}}"#);
+    let empty = r#"{"providerSources":[],"transport":"remote_control","catalogVerified":true}"#;
+    let check = async |name: &str, meta: &str, token: &str| {
+        let (factory, config) = fake_bridge(dir.path(), name, &session_with(meta), token);
+        check_aside_provider_status(&factory, &config).await
+    };
+    for (name, meta, token, auth) in [
+        ("unverified", unverified.as_str(), "", Unknown),
+        ("unsaid", &unsaid, "", Unknown),
+        ("empty", empty, opaque_token, Unknown),
+        ("rejected", &rejected, opaque_token, Unauthenticated),
+    ] {
+        let res = check(name, meta, token).await;
+        assert!(res.installed, "{name}: {:?}", res.message);
+        assert_eq!(res.status, ServerProviderState::Warning, "{name}");
+        assert_eq!(res.auth.status, auth, "{name}");
+        assert_eq!(
+            res.catalog_freshness,
+            Some(CatalogFreshness::CuratedFallback)
+        );
+        let msg = res.message.unwrap_or_default();
+        assert!(!msg.contains(opaque_token), "opaque token leaked: {msg}");
+        assert_eq!(msg.contains("[REDACTED]"), name == "rejected", "{msg}");
+    }
 
-    // 3. Missing catalogVerified must also fail closed (never treated as verified).
-    let factory_missing = write_fake_bridge(
-        "aside-acp-missing-verified",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback"}"#,
-    );
-    let res_missing = check_aside_provider_status(&factory_missing, &config).await;
-    assert_eq!(res_missing.status, ServerProviderState::Warning);
-    assert_eq!(
-        res_missing.auth.status,
-        ServerProviderAuthStatus::Unauthenticated
-    );
-
-    // 4. Empty providerSources must fail closed even when catalogVerified is true.
-    let factory_empty = write_fake_bridge(
-        "aside-acp-empty-sources",
-        r#"{"providerSources":[],"transport":"remote_control","catalogVerified":true}"#,
-    );
-    let res_empty = check_aside_provider_status(&factory_empty, &config_rejected).await;
-    assert_eq!(res_empty.status, ServerProviderState::Warning);
-    assert_eq!(
-        res_empty.auth.status,
-        ServerProviderAuthStatus::Unauthenticated
-    );
-
-    // 5. Verified remote_control catalog reports Ready / Authenticated / Live + provider_sources.
-    let factory_ok = write_fake_bridge(
-        "aside-acp-verified",
-        r#"{"providerSources":[{"id":"opencodex","label":"Opencodex","available":true}],"transport":"remote_control","catalogVerified":true}"#,
-    );
-    let res_ok = check_aside_provider_status(&factory_ok, &config_rejected).await;
+    let verified = r#"{"providerSources":[{"id":"opencodex","label":"Opencodex","available":true}],"transport":"remote_control","catalogVerified":true}"#;
+    let res_ok = check("verified", verified, opaque_token).await;
     assert_eq!(res_ok.status, ServerProviderState::Ready);
     assert_eq!(res_ok.auth.status, ServerProviderAuthStatus::Authenticated);
     assert_eq!(res_ok.catalog_freshness, Some(CatalogFreshness::Live));
@@ -277,31 +250,7 @@ async fn the_model_picker_offers_no_session_mode_and_runtime_modes_still_map() {
             "configOptions": options
         });
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("session.json"), session.to_string()).unwrap();
-        for (name, body) in [
-            ("aside", "exit 0".to_owned()),
-            (
-                "aside-acp",
-                format!(
-                    r#"while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | awk -F'"id":' '{{split($2,a,/[,}}]/); print a[1]}}')
-  [ -n "$id" ] || continue
-  case "$line" in
-*'"initialize"'*) result='{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[]}}' ;;
-*'"session/new"'*) result=$(cat "{}/session.json") ;;
-*) result='{{}}' ;;
-  esac
-  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
-done"#,
-                    dir.path().display()
-                ),
-            ),
-        ] {
-            let path = dir.path().join(name);
-            write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
-        }
-        let factory = factory_without_graces(dir.path().join("aside-acp"));
-        let config = config_with_cli(dir.path(), "");
+        let (factory, config) = fake_bridge(dir.path(), "aside-acp", &session.to_string(), "");
         let result = check_aside_provider_status(&factory, &config).await;
         assert_eq!(
             result.status,
@@ -455,99 +404,56 @@ fn aside_usage_meta_to_snapshot_suppresses_weekly_windows_and_keeps_spendable_cr
 #[cfg(unix)]
 #[tokio::test]
 async fn check_aside_provider_status_with_usage_tracks_ready_closed_and_unauthenticated_states() {
+    use ProbeUsageUpdate::{Clear, Unchanged};
     let dir = tempfile::tempdir().unwrap();
-    let fake_aside_cli = dir.path().join("aside");
-    write_executable(&fake_aside_cli, "#!/bin/sh\nexit 0\n");
-
-    let run_with_meta = |name: &str, meta_json: &str| {
-        let session_path = dir.path().join(format!("{name}.json"));
-        let session_json = format!(
-            r#"{{"sessionId":"acp_probe_u","configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"aside/normal","options":[{{"value":"aside/normal","name":"Normal"}}],"_meta":{meta_json}}}]}}"#
-        );
-        std::fs::write(&session_path, session_json).unwrap();
-        let path = dir.path().join(name);
-        let script = format!(
-            r#"#!/bin/sh
-while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | /usr/bin/awk -F'"id":' '{{split($2,a,/[,}}]/); gsub(/^[[:space:]]+|[[:space:]]+$/,"",a[1]); print a[1]}}')
-  [ -n "$id" ] || continue
-  case "$line" in
-*'"initialize"'*)
-  printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[]}}}}\n' "$id"
-  ;;
-*'"session/new"'*)
-  result=$(cat "{}")
-  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
-  ;;
-*)
-  printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
-  ;;
-  esac
-done
-"#,
-            session_path.display()
-        );
-        write_executable(&path, &script);
-        factory_without_graces(path)
-    };
-
     let id = ProviderInstanceId::new("aside");
-    let base_config = config_with_cli(dir.path(), "");
-
-    // 1. Browser closed -> Unknown auth, Unchanged usage (never wipes cached dashboard).
-    let closed_factory = run_with_meta(
-        "aside-acp-closed",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":false,"diagnostic":{"kind":"browser_closed","message":"Aside isn't running"}}"#,
-    );
-    let closed = check_aside_provider_status_with_usage(&closed_factory, &base_config, &id).await;
-    assert_eq!(closed.probe.auth.status, ServerProviderAuthStatus::Unknown);
-    assert_eq!(closed.usage, ProbeUsageUpdate::Unchanged);
-
-    // 2. Signed out -> Unauthenticated, Clear usage.
-    let signed_out_factory = run_with_meta(
-        "aside-acp-signed-out",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":false,"diagnostic":{"kind":"signed_out","message":"Sign in first"}}"#,
-    );
+    // The host keeps its cached dashboard on Unchanged and wipes it on Clear.
+    let aside = r#"{"id":"aside","label":"Aside","available":true}"#;
+    let closed =
+        r#""catalogVerified":false,"diagnostic":{"kind":"browser_closed","message":"off"}"#;
     let signed_out =
-        check_aside_provider_status_with_usage(&signed_out_factory, &base_config, &id).await;
-    assert_eq!(
-        signed_out.probe.auth.status,
-        ServerProviderAuthStatus::Unauthenticated
-    );
-    assert_eq!(signed_out.usage, ProbeUsageUpdate::Clear);
-
-    // 3. Ready without `usage` object -> Unchanged (preserves prior snapshot on omitted billing).
-    let no_usage_factory = run_with_meta(
-        "aside-acp-no-usage",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":true}"#,
-    );
-    let no_usage =
-        check_aside_provider_status_with_usage(&no_usage_factory, &base_config, &id).await;
-    assert_eq!(no_usage.probe.status, ServerProviderState::Ready);
-    assert_eq!(no_usage.usage, ProbeUsageUpdate::Unchanged);
-
-    // 4. Ready with empty `usage: {}` -> Clear (account explicitly reports no weekly/credit quota).
-    let empty_usage_factory = run_with_meta(
-        "aside-acp-empty-usage",
-        r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":true,"usage":{}}"#,
-    );
-    let empty_usage =
-        check_aside_provider_status_with_usage(&empty_usage_factory, &base_config, &id).await;
-    assert_eq!(empty_usage.probe.status, ServerProviderState::Ready);
-    assert_eq!(empty_usage.usage, ProbeUsageUpdate::Clear);
-
-    // 5. Ready with exhausted built-in Free · Weekly and no add-on credits -> Ready + Authenticated,
-    //    Clear usage (never emits blocking weekly window; clears stale windows from older host runs).
-    let free_exhausted_factory = run_with_meta(
-        "aside-acp-free-exhausted",
-        r#"{"providerSources":[{"id":"anthropic","label":"Anthropic","available":true},{"id":"aside","label":"Aside Free","available":true}],"transport":"cli_fallback","catalogVerified":true,"usage":{"planSlug":"free","planName":"Free","usedPercent":100,"remainingPercent":0,"resetsAt":"2027-01-01T00:00:00Z"}}"#,
-    );
-    let free_exhausted =
-        check_aside_provider_status_with_usage(&free_exhausted_factory, &base_config, &id).await;
-    assert_eq!(free_exhausted.probe.status, ServerProviderState::Ready);
-    assert_eq!(
-        free_exhausted.probe.auth.status,
-        ServerProviderAuthStatus::Authenticated
-    );
-    assert_eq!(free_exhausted.usage, ProbeUsageUpdate::Clear);
+        r#""catalogVerified":false,"diagnostic":{"kind":"signed_out","message":"Sign in first"}"#;
+    let account_out =
+        r#""catalogVerified":false,"diagnostic":{"kind":"account_signed_out","message":"out"}"#;
+    let odd =
+        r#""catalogVerified":false,"diagnostic":{"kind":"internal","message":"odd a@b.co answer"}"#;
+    // The plan is used up, with no add-on credits: no blocking weekly window.
+    let exhausted = r#""catalogVerified":true,"usage":{"planSlug":"free","planName":"Free","usedPercent":100,"remainingPercent":0,"resetsAt":"2027-01-01T00:00:00Z"}"#;
+    let both = format!(r#"{{"id":"anthropic","label":"Anthropic","available":true}},{aside}"#);
+    let verified = r#""catalogVerified":true"#;
+    let no_quota = r#""catalogVerified":true,"usage":{}"#;
+    for (name, sources, meta, auth, usage) in [
+        ("closed", aside, closed, "unknown", Unchanged),
+        ("signed-out", aside, signed_out, "unauthenticated", Clear),
+        // Connected providers still work, so this one must not block a start.
+        ("account-out", aside, account_out, "unknown", Clear),
+        ("odd", aside, odd, "unknown", Unchanged),
+        ("no-usage", aside, verified, "authenticated", Unchanged),
+        ("empty-usage", aside, no_quota, "authenticated", Clear),
+        ("exhausted", &both, exhausted, "authenticated", Clear),
+    ] {
+        let meta =
+            format!(r#"{{"providerSources":[{sources}],"transport":"cli_fallback",{meta}}}"#);
+        let (factory, config) = fake_bridge(dir.path(), name, &session_with(&meta), "");
+        let checked = check_aside_provider_status_with_usage(&factory, &config, &id).await;
+        let probe = checked.probe;
+        assert_eq!(serde_json::json!(probe.auth.status), auth, "{name}");
+        let login = (auth == "unknown").then_some(match usage {
+            Clear => ProviderLoginState::LoggedOut,
+            _ => ProviderLoginState::Error,
+        });
+        assert_eq!(probe.auth.login_state, login, "{name}");
+        assert_eq!(account_signed_out(&probe), name == "account-out", "{name}");
+        assert_eq!(
+            probe.status == ServerProviderState::Ready,
+            auth == "authenticated",
+            "{name}"
+        );
+        assert_eq!(checked.usage, usage, "{name}");
+        let message = probe.message.unwrap_or_default();
+        assert!(
+            name != "odd" || message.ends_with("odd [redacted] answer"),
+            "{message}"
+        );
+    }
 }

@@ -31,7 +31,9 @@ async fn fake_cli_full_lifecycle_streaming_handoff_cancel_delete_and_orphan_swee
         &format!(
             r#"#!/bin/sh
 echo "ARGV: $*" >> "{log}"
+[ "$*" != "usage --help" ] || exec echo "Usage: aside usage"
 case "$1" in
+  --version) echo 2.26.1229.110 ;;
   usage)
     echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}'
     exit 0
