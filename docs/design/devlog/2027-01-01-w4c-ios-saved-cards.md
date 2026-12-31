@@ -43,13 +43,27 @@ Tests with the same steps were merged and shortened to make room. No check was t
 
 ## Review
 
-An independent review of the first version found that an older check could still send, that a tap on the close button did not stop an answer at once, that
-a renamed card kept its code, and that a damaged provider was read as the Vault. The second round found that a pick which a newer check had dropped
-could still be sent when the card came back before the last check. The same conditions now hold before and after the question. The third round found that two windows of an iPad share the form of a request, so one
-could pick the card again or change the code while the other one sent. An answer now ends when the form is not the one of the tap any more, also when the same card was picked again. All of this
-is fixed.
+Four rounds of independent review. The last one is GO.
+
+- First: an older check could still send, a tap on the close button did not stop an answer at once, a renamed card kept its code, and a damaged provider
+  was read as the Vault.
+- Second: a pick which a newer check had dropped could still be sent when the card came back before the last check. The same conditions now hold before
+  and after the question.
+- Third: two windows of an iPad share the form of a request, so one could pick the card again or change the code while the other one sent. An answer now
+  ends when the form is not the one of the tap any more, also when the same card was picked again.
 
 ## Verification Proofs
 
+Mac, Debug build for the arm64 simulator with the Rust library, at `c09fc2b208`. Later commits change only this file.
+
+- 443 tests in 42 suites passed, none failed or skipped. The eight suites of secret requests have 93 of them. The rest are the suites around requests,
+  the inbox and the string catalog.
+- The new tests fail when any one of these is taken out: the check that the card is still offered, the check that the entry is still the one of the tap,
+  the rule for names that look the same.
+- The sheet was rendered headless in Light and Dark, and also in Korean, with the largest accessibility text and 320 pt wide. All names are readable to
+  their end, and every row is more than 44 pt high.
 - `check-discipline`, `check-ratchets`, `check-native-mobile-ratchets` and `check-surface-parity` passed on Linux.
-- NOT RUN: every build and test of the iPhone app. They need a Mac, and no Mac build may run until the Nightly release is finished.
+- NOT RUN: the system question itself, VoiceOver, two windows on an iPad, a real phone, a live computer, the whole iPhone test suite, a Release build.
+
+Seen on the way and not changed: with the largest accessibility text the label of the "Send once" button is cut. The button is shared and older than
+this change.
