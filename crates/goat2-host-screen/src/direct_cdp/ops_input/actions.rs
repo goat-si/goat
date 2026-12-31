@@ -24,7 +24,7 @@ fn is_not_yet_actionable(outcome: &Value) -> bool {
         )
 }
 
-fn text_param(request: &Map<String, Value>) -> Option<String> {
+pub(super) fn text_param(request: &Map<String, Value>) -> Option<String> {
     let text = request.get("text")?.as_str()?;
     (text.encode_utf16().count() <= MAX_TEXT_UNITS).then(|| text.to_owned())
 }

@@ -18,8 +18,19 @@ pub(crate) const REPLACE_FIELD_FN: &str = concat!(
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_fields.js"),
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_names.js"),
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/secret_field.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/field_target.js"),
     "return (\n",
     include_str!("../../../../packages/browser-core/src/page-scripts/replace_field.js"),
+    "\n)(opts, node);\n})"
+);
+pub(crate) const PASTE_VIRTUAL_FN: &str = concat!(
+    "(function (opts, node) {\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_fields.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_names.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/secret_field.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/field_target.js"),
+    "return (\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/paste_virtual.js"),
     "\n)(opts, node);\n})"
 );
 pub(crate) const QUERY_SELECTOR_FN: &str =

@@ -345,6 +345,7 @@ async fn dispatch_step(
                 | TabMethod::RightClick
                 | TabMethod::Hover
                 | TabMethod::TypeText
+                | TabMethod::Paste
                 | TabMethod::PressKey
                 | TabMethod::Scroll
                 | TabMethod::SetValue

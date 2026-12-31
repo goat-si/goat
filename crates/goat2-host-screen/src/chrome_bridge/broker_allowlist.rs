@@ -34,6 +34,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("observe", scripts::OBSERVE_FN),
     ("page_wait", scripts::PAGE_WAIT_FN),
     ("page_witness", scripts::PAGE_WITNESS_FN),
+    ("paste_virtual", scripts::PASTE_VIRTUAL_FN),
     ("print_text", scripts::PRINT_TEXT_FN),
     ("query_selector", scripts::QUERY_SELECTOR_FN),
     ("replace_field", scripts::REPLACE_FIELD_FN),

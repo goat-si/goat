@@ -197,7 +197,7 @@ async fn dispatch_core(
         "read_page" => read_page(handle, request).await,
         "screenshot" => ops_screenshot::screenshot(handle, request).await,
         "click" | "hover" | "type_text" | "press_key" | "scroll" | "set_value" | "drag"
-        | "select" | "select_text" => {
+        | "select" | "select_text" | "paste" => {
             super::ops_input::run(handle, op, request, upload_roots).await
         }
         "wait_for" | "verify_state" | "wait_for_function" | "dom_settle" => {

@@ -945,6 +945,80 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
     port.shutdown().await;
 }
 
+const PASTES: &str = r#"<!doctype html><p id="out">log:</p><input id="plain" value="ab">
+<input id="takes" value="ab" onpaste="event.preventDefault(); this.value += event.clipboardData.getData('text/plain')">
+<input id="adds" value="ab" onpaste="this.value += '+'"><input id="eats" value="ab" onpaste="event.preventDefault()">
+<div id="rich" contenteditable>ab</div><div id="html" contenteditable onpaste="event.preventDefault(); this.innerHTML = event.clipboardData.getData('text/html')">ab</div>
+<div class="cm-editor" id="code"><div contenteditable onpaste="event.preventDefault(); this.textContent = 'code:' + event.clipboardData.getData('text/plain')">ab</div></div>
+<input id="secret" type="password"><input id="turns" value="zz" onfocus="this.type = 'password'"><input id="leaves" value="ab" onpaste="secret.focus()">
+<input id="slips" value="ab"><input id="off" disabled><input id="box" type="checkbox"><button id="go">Go</button><input id="asks" value="ab" onpaste="confirm('Sure?')">
+<script>addEventListener('beforeinput', (e) => { if (e.target === slips) secret.focus(); }, true);
+document.addEventListener('paste', (e) => out.textContent += ' event:' + e.target.id, true);
+const show = () => Array.from(document.querySelectorAll('input:not([type=checkbox]), [contenteditable]'), (at) => (at.id || 'code') + '=' + (at.value ?? at.innerHTML)).join(' ');</script>"#;
+
+/// paste hands the page its event first, inserts only what the page left alone, and never touches a secret field.
+#[tokio::test]
+async fn paste_goes_in_once_or_says_that_it_did_not() {
+    let Some(port) = port_or_skip() else { return };
+    let (_server, tab) = open_page(&port, PASTES).await;
+    let mut wrong = Vec::new();
+    for (id, html, expected) in [
+        ("#plain", false, "ok"),
+        ("", false, "ok"),
+        ("#takes", false, "ok"),
+        ("#adds", false, "ok"),
+        ("#rich", true, "ok"),
+        ("#html", true, "ok"),
+        ("#code", false, "ok"),
+        ("#eats", false, "lost_channel"),
+        ("#leaves", false, "lost_channel"),
+        ("#slips", false, "lost_channel"),
+        ("#turns", false, "redaction_refused"),
+        ("#secret", false, "redaction_refused"),
+        ("#off", false, "field_mismatch"),
+        ("#box", false, "field_mismatch"),
+        ("#go", false, "field_mismatch"),
+        ("#asks", false, "lost_channel"),
+    ] {
+        let mut op =
+            json!({"op": "paste", "text": if html { "<b>X</b>y" } else { "X" }, "html": html});
+        if !id.is_empty() {
+            op["target"] = selector(id);
+        }
+        let outcome = serde_json::to_value(run_op(&port, &tab, op).await).unwrap();
+        let said = outcome["reason"].as_str().or(outcome["kind"].as_str());
+        if said != Some(expected) {
+            wrong.push(format!("{id}: {said:?}, not {expected}"));
+        }
+        ok_parts(run_op(&port, &tab, json!({"op": "observe"})).await);
+        if id == "#asks" {
+            ok_parts(run_op(&port, &tab, json!({"op": "dialog", "accept": true})).await);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let read = json!({"op": "evaluate", "expression": "out.textContent + ' ' + show()"});
+    let (_, value) = ok_parts(run_op(&port, &tab, read).await);
+    let text = value.unwrap().to_string();
+    for holds in [
+        "plain=abXX",
+        "takes=abX",
+        "adds=ab+",
+        "eats=ab",
+        "rich=abXy",
+        "html=<b>X</b>y",
+        "code=code:X",
+        "secret= ",
+        "slips=ab ",
+        "leaves=ab ",
+    ] {
+        assert!(text.contains(holds), "{holds}: {text}");
+    }
+    for quiet in ["event:secret", "event:turns", "event:off", "event:box"] {
+        assert!(!text.contains(quiet), "{quiet}: {text}");
+    }
+    port.shutdown().await;
+}
+
 const FRAME_HOLDER: &str = r#"<!doctype html><body style="margin:0">
 <iframe src="__CROSS__/frame" style="position:absolute;left:50px;top:50px;width:400px;height:200px"></iframe>
 <iframe src="/frame?name=same" style="position:absolute;left:500px;top:50px;width:400px;height:200px"></iframe>

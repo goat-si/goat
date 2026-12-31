@@ -44,6 +44,7 @@ fn javascript_functions_parse_when_node_available() {
         CENTER_BY_ID_FN,
         SELECT_OPTION_BY_ID_FN,
         REPLACE_FIELD_FN,
+        PASTE_VIRTUAL_FN,
         SELECT_TEXT_BY_ID_FN,
         PAGE_WAIT_FN,
         PAGE_WITNESS_FN,

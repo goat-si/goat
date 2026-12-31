@@ -21,7 +21,7 @@ impl CellActions {
         }
         match method {
             Open | Navigate | Reload => self.open = true,
-            Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
+            Back | Forward | Click | RightClick | Hover | TypeText | Paste | PressKey | Scroll
             | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate | FillSecret
             | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote | Emulate | Route
             | Unroute | ClearStorage | Batch => {
@@ -56,6 +56,7 @@ impl CellActions {
             RightClick => "rightClick",
             Hover => "hover",
             TypeText => "typeText",
+            Paste => "paste",
             PressKey => "pressKey",
             Scroll => "scroll",
             SetValue => "setValue",
