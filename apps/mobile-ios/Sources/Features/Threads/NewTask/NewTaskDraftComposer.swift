@@ -149,6 +149,7 @@ struct NewTaskDraftComposer: View {
             onHide: { viewModel.text = ComposerSecretScanner.replacingSecrets(in: viewModel.text) { $0.suggestedName } },
             onSend: { Task { await viewModel.send() } }
         ))
+        .ownsKeyboard()
         .modifier(
             NewTaskDraftAttachmentPickers(
                 viewModel: viewModel,

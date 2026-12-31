@@ -198,7 +198,6 @@ public struct NewTaskProjectScreen: View {
 
     private var searchField: some View {
         let style = GoatChromeStyleResolver.searchField(palette: palette, isEnabled: true)
-        let showsClear = !searchText.isEmpty
         return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .medium))
@@ -223,22 +222,10 @@ public struct NewTaskProjectScreen: View {
             .accessibilityLabel(GoatL10n.sourceText("Search projects"))
             .frame(maxWidth: .infinity, minHeight: GoatChromeMetrics.minimumTouchTarget, alignment: .leading)
 
-            if showsClear {
-                Button {
-                    searchText = ""
-                    isSearchFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(style.icon.color)
-                        .goatMinTouchTarget()
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(GoatL10n.sourceText("Clear project search"))
-            }
+            GoatSearchClearButton(text: $searchText, focus: $isSearchFocused)
         }
         .padding(.leading, 14)
-        .padding(.trailing, showsClear ? 4 : 14)
+        .padding(.trailing, 4)
         .frame(minHeight: GoatChromeMetrics.minimumTouchTarget)
         .background(
             Capsule()

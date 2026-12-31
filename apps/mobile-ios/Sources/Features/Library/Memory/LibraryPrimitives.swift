@@ -225,6 +225,8 @@ struct LibrarySearchField: View {
     let placeholder: String
     let accessibilityLabel: String
     @Binding var text: String
+    let onExit: () -> Void
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         HStack(spacing: 8) {
@@ -236,27 +238,19 @@ struct LibrarySearchField: View {
                 .font(.subheadline)
                 .foregroundStyle(palette.foreground.color)
                 .textFieldStyle(.plain)
+                .focused($isFocused)
+                .submitLabel(.search)
                 .accessibilityLabel(accessibilityLabel)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 #endif
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(GoatL10n.sourceText("Clear search"))
-            }
+            GoatSearchClearButton(text: $text, focus: $isFocused, onExit: onExit)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .task { isFocused = true }
         .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(

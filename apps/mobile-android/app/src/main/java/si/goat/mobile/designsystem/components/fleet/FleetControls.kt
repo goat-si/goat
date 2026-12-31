@@ -1,5 +1,11 @@
 package si.goat.mobile.designsystem.components.fleet
 
+import si.goat.mobile.designsystem.components.GoatSearchClearButton
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +43,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 @Composable
 internal fun FleetSearchField(value: String, onValueChange: (String) -> Unit, label: String, clearLabel: String) {
     val colors = GoatTheme.colors
+    var focused by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
         .clip(RoundedCornerShape(16.dp)).background(colors.card).border(1.dp, colors.border, RoundedCornerShape(16.dp))
         .heightIn(min = 48.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically,
@@ -45,11 +52,9 @@ internal fun FleetSearchField(value: String, onValueChange: (String) -> Unit, la
         BasicTextField(value = value, onValueChange = onValueChange, singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground), cursorBrush = SolidColor(colors.foreground),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-            modifier = Modifier.weight(1f).semantics { contentDescription = label },
+            modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = label },
             decorationBox = { inner -> Box { if (value.isEmpty()) Text(label, color = colors.foregroundMuted, style = MaterialTheme.typography.bodyMedium); inner() } })
-        if (value.isNotEmpty()) IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Outlined.Close, clearLabel, Modifier.size(16.dp), tint = colors.foregroundMuted)
-        } else Spacer(Modifier.width(12.dp))
+        GoatSearchClearButton(value, focused, onClear = { onValueChange("") }, clearLabel = clearLabel)
     }
 }
 

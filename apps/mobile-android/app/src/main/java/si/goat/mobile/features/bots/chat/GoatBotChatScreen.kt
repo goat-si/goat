@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
+import si.goat.mobile.designsystem.components.hideKeyboardOnTap
+import si.goat.mobile.designsystem.components.ownsKeyboard
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import si.goat.mobile.features.quotes.LocalQuoteHighlight
@@ -317,6 +320,7 @@ private fun GoatBotChatScreenContent(
 
     Column(
         modifier = modifier
+            .ownsKeyboard()
             .fillMaxSize()
             .background(colors.screen)
             .windowInsetsPadding(WindowInsets.statusBars)
@@ -327,6 +331,7 @@ private fun GoatBotChatScreenContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .zIndex(1f)
+                .hideKeyboardOnTap()
                 .background(colors.screen)
                 .testTag("goat-bot-header-backdrop"),
         ) {
@@ -378,16 +383,18 @@ private fun GoatBotChatScreenContent(
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
         }
-        GoatBotChatTopBanners {
-            BotPoolFailoverBanner(snapshot)
-            BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
+        Box(Modifier.hideKeyboardOnTap()) {
+            GoatBotChatTopBanners {
+                BotPoolFailoverBanner(snapshot)
+                BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
+            }
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (!transcript.hasAnyRows) {
                 PullToRefreshBox(
                     isRefreshing = state.isRefreshing,
                     onRefresh = viewModel::pullRefresh,
-                    modifier = Modifier.fillMaxSize().testTag("goat-bot-chat-ptr"),
+                    modifier = Modifier.fillMaxSize().dismissKeyboardOnChatTouch().testTag("goat-bot-chat-ptr"),
                 ) {
                     GoatBotEmptyChat(
                         state = state,

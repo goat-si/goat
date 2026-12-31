@@ -1,5 +1,9 @@
 package si.goat.mobile.features.prs.sheets
 
+import si.goat.mobile.designsystem.components.GoatSearchClearButton
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.clickable
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.prs.ui.rememberRetained
@@ -378,10 +382,12 @@ private fun ReviewerSearchInput(
 ) {
     val tr = appCopy()
     val colors = GoatTheme.colors
+    var focused by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         singleLine = true,
+        trailingIcon = { GoatSearchClearButton(value, focused, onClear = { onValueChange("") }) },
         placeholder = {
             Text(
                 text = tr(placeholder),
@@ -404,6 +410,7 @@ private fun ReviewerSearchInput(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = GoatTokens.MinTouchTarget)
+            .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = tr(accessibilityLabel) },
     )
 }

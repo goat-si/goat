@@ -394,7 +394,6 @@ public struct GoatSearchField: View {
             palette: palette,
             isEnabled: environmentIsEnabled
         )
-        let showsClearButton = !text.isEmpty && environmentIsEnabled
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .medium))
@@ -412,24 +411,10 @@ public struct GoatSearchField: View {
             .tint(palette.focus.color)
             .focused($isFieldFocused)
             .frame(maxWidth: .infinity, minHeight: GoatChromeMetrics.minimumTouchTarget, alignment: .leading)
-            if showsClearButton {
-                Button {
-                    text = ""
-                    isFieldFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(style.icon.color)
-                        .goatMinTouchTarget()
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(
-                    GoatL10n.sourceText("Clear search", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-                )
-            }
+            if environmentIsEnabled { GoatSearchClearButton(text: $text, focus: $isFieldFocused) }
         }
         .padding(.leading, 12)
-        .padding(.trailing, showsClearButton ? 2 : 12)
+        .padding(.trailing, 2)
         .frame(minHeight: GoatChromeMetrics.minimumTouchTarget)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)

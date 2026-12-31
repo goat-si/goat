@@ -48,6 +48,7 @@ public struct GoatBotChatView: View {
             }
         }
         .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
+        .ownsKeyboard()
         .environment(\.liveHtmlSendPrompt, staticLayout ? nil : viewModel.liveHtmlSendPrompt)
         .task {
             guard !staticLayout else { return }

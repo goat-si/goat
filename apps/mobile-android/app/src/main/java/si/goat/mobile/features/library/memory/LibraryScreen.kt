@@ -1,5 +1,15 @@
 package si.goat.mobile.features.library.memory
 
+import si.goat.mobile.designsystem.components.requestFocusWhenShown
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.runtime.LaunchedEffect
+import si.goat.mobile.designsystem.components.GoatSearchClearButton
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -125,16 +135,19 @@ fun LibraryScreen(
     }
     Column(modifier = modifier.fillMaxSize()) {
         if (current.searchOpen) {
+            var focused by remember { mutableStateOf(false) }
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { focus.requestFocusWhenShown() }
             OutlinedTextField(
                 value = current.query,
                 onValueChange = { search.query = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { contentDescription = searchAccessibility },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = searchAccessibility },
                 placeholder = { Text(libraryText(current.segment.placeholder)) },
                 singleLine = true,
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = if (current.query.isNotEmpty()) ({
-                    IconButton(onClick = { search.query = "" }) { Icon(Icons.Rounded.Close, contentDescription = libraryText("Clear search")) }
-                }) else null,
+                trailingIcon = {
+                    GoatSearchClearButton(current.query, focused, onClear = { search.query = "" }, clearLabel = libraryText("Clear search"), onExit = search::toggleSearch)
+                },
             )
         }
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {

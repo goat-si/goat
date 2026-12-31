@@ -134,7 +134,7 @@ public struct ThreadsTabView: View {
                 )
             }
             if viewModel.isSearchPresented {
-                ThreadsSearchField(text: $viewModel.searchQuery)
+                ThreadsSearchField(text: $viewModel.searchQuery, onExit: toggleSearch)
                 if !viewModel.pager.isPending, let reader = workspace.client as? any ThreadSearchGapsReading {
                     HistorySearchUnavailableHostsView(hosts: reader.searchUnavailableHosts(query: viewModel.searchQuery))
                         .padding(.horizontal, 16)

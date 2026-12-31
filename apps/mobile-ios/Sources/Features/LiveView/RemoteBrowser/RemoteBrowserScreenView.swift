@@ -40,6 +40,7 @@ public struct RemoteBrowserScreenView: View {
             }
         }
         .background(palette.sheet.color.ignoresSafeArea(edges: .bottom))
+        .ownsKeyboard()
         .task {
             if managesLifecycle, viewModel.loadState == .idle { await viewModel.load() }
         }

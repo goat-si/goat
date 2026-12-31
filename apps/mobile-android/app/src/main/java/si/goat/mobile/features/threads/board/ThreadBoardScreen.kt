@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.board
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -103,7 +104,7 @@ fun ThreadBoardSheet(
     }
     ModalBottomSheet(
         onDismissRequest = dismissSheet,
-        modifier = modifier,
+        modifier = modifier.clearFocusOnOutsideTouch(),
         sheetState = sheetState,
         containerColor = colors.screen,
         sheetMaxWidth = 880.dp,

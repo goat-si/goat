@@ -1,5 +1,7 @@
 package si.goat.mobile.features.pairing.fleet
 
+import si.goat.mobile.designsystem.components.GoatSearchClearButton
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -397,6 +399,7 @@ fun FleetSwitcherSheetContent(
                     )
                     val searchLabel = stringResource(R.string.fleet_search)
                     val clearSearchLabel = stringResource(R.string.fleet_clear)
+                    var searchFocused by remember { mutableStateOf(false) }
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },
@@ -407,6 +410,7 @@ fun FleetSwitcherSheetContent(
                             .weight(1f)
                             .heightIn(min = 44.dp)
                             .testTag("fleet-search-input")
+                            .onFocusChanged { searchFocused = it.isFocused }
                             .semantics { contentDescription = searchLabel },
                         decorationBox = { inner ->
                             Box(contentAlignment = Alignment.CenterStart) {
@@ -421,22 +425,7 @@ fun FleetSwitcherSheetContent(
                             }
                         },
                     )
-                    if (query.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .size(GoatTokens.MinTouchTarget)
-                                .semantics { contentDescription = clearSearchLabel }
-                                .clickable(role = Role.Button) { query = "" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cancel,
-                                contentDescription = null,
-                                tint = colors.foregroundTertiary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
+                    GoatSearchClearButton(query, searchFocused, onClear = { query = "" }, clearLabel = clearSearchLabel)
                 }
             }
 

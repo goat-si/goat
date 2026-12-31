@@ -148,7 +148,6 @@ public struct NewTaskBranchScreen: View {
 
     private var searchField: some View {
         let style = GoatChromeStyleResolver.searchField(palette: palette, isEnabled: !model.isCheckingOut)
-        let showsClear = !model.query.isEmpty
         return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .medium))
@@ -174,22 +173,10 @@ public struct NewTaskBranchScreen: View {
             .accessibilityLabel(GoatL10n.sourceText("Find a branch"))
             .frame(maxWidth: .infinity, minHeight: GoatChromeMetrics.minimumTouchTarget, alignment: .leading)
 
-            if showsClear && !model.isCheckingOut {
-                Button {
-                    model.updateQuery("")
-                    isSearchFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(style.icon.color)
-                        .goatMinTouchTarget()
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(GoatL10n.sourceText("Clear branch search"))
-            }
+            if !model.isCheckingOut { GoatSearchClearButton(text: queryBinding, focus: $isSearchFocused) }
         }
         .padding(.leading, 14)
-        .padding(.trailing, showsClear ? 4 : 14)
+        .padding(.trailing, 4)
         .frame(minHeight: GoatChromeMetrics.minimumTouchTarget)
         .background(
             Capsule()

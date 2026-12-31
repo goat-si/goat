@@ -1,5 +1,6 @@
 package si.goat.mobile.designsystem.components.fleet
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -59,7 +60,7 @@ fun FleetSwitcherSheet(
     fun close() { query = ""; filter = FleetFilter.ALL; onClose() }
     val list = buildFleetSwitcherListItems(machines, query, filter, pinnedIds, recentIds, allowAllOption, preserveOrder)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = ::close, sheetState = sheetState, containerColor = colors.screen,
+    ModalBottomSheet(onDismissRequest = ::close, modifier = Modifier.clearFocusOnOutsideTouch(), sheetState = sheetState, containerColor = colors.screen,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
     if (confirmHub && standby != null && currentHub != null) {
         val note = if (laptopPattern.containsMatchIn(standby.label)) "\n\n" + stringResource(R.string.fleet_hub_laptop) else ""

@@ -94,7 +94,45 @@ final class Build33StoreConsentTests: XCTestCase {
 
     // MARK: Nothing leaves before Agree
 
+    func testAThreadThatLoadsAfterTheFirstQuestionAsksOnlyOnce() async {
+        gate.store.agree(to: AIDataRecipient(computerID: "mac-studio", computerName: nil, providers: [])) // Says nothing about a named one.
+        let model = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
+        Task { await model.agreesToAIData() }
+        await waitForQuestion(in: model.draftKey)
+        gate.answer(model.draftKey, agrees: true)
+        await model.load()
+        XCTAssertFalse(gate.needsQuestion(model.aiDataRecipient), "Loading the thread asks nothing again")
+    }
+
+    func testANameThatArrivesLateKeepsTheOpenQuestion() {
+        XCTAssertTrue(
+            AIDataRecipient(imageModel: nil, among: ["openai::a", "google::b"], computerID: "mac", computerName: nil)
+                .isSame(as: AIDataRecipient(imageModel: nil, among: ["google::b", "openai::a"], computerID: "mac", computerName: nil))
+        )
+        XCTAssertFalse(gate.allows(AIDataRecipient(computerID: "mac", computerName: nil, drivers: ["claudeAgent"]), in: "s") {})
+        let opened = gate.question(in: "s")?.id
+        XCTAssertFalse(gate.allows(claude(), in: "s") {})
+        XCTAssertEqual(gate.question(in: "s")?.id, opened, "The sheet does not close and open again")
+    }
+
     func testAThreadSendsNothingUntilThePersonAgrees() async throws {
+        // What the saved thread says never answers for an account picked since, nor for another computer.
+        let picked = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
+        await picked.load()
+        gate.store.agree(to: picked.aiDataRecipient)
+        picked.composerConfig.providerInstanceID = "work-account"
+        picked.composerConfig.modelID = "work-model"
+        let elsewhere = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "elsewhere", client: PreviewGoatCoreClient())
+        for (model, computer) in [(picked, "mac-studio"), (elsewhere, "elsewhere")] {
+            let asked = Task { await model.agreesToAIData() }
+            await waitForQuestion(in: model.draftKey)
+            XCTAssertEqual(gate.question(in: model.draftKey)?.recipient.computerID, computer)
+            gate.answer(model.draftKey, agrees: false)
+            let agreed = await asked.value
+            XCTAssertFalse(agreed)
+        }
+        gate.store.withdrawAll()
+
         // The sample thread waits for an answer, and then no message goes out at all.
         let client = TestGoatCoreClient(messagesByThreadID: ["thr-ios-scaffold": [
             ThreadMessageItem(id: "m1", role: .assistant, authorLabel: "GOAT", body: "Ready", timestampLabel: "", isStreaming: false),
@@ -124,6 +162,24 @@ final class Build33StoreConsentTests: XCTestCase {
         model.draftText = "Second"
         let again = await model.sendDraft()
         XCTAssertTrue(again, "The same computer and provider do not ask twice")
+
+        // A model picked while the message still waits does not get it.
+        let shown = model.composerConfig
+        for viaCard in [true, false] {
+            model.composerConfig = shown
+            model.isSending = viaCard
+            if !viaCard {
+                let photo = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+                try Data([1]).write(to: photo)
+                model.stagedAttachments = [.init(id: "p", fileName: "a.png", mimeType: "image/png", sizeLabel: "1 B", localURI: photo.absoluteString)]
+            }
+            let waits = Task { viaCard ? await model.sendCardPrompt("From a card") : await model.sendDraft() }
+            for _ in 0..<50 where viaCard || !model.isSending { await Task.yield() }
+            model.composerConfig.providerInstanceID = "work-account"
+            if viaCard { model.isSending = false }
+            _ = await waits.value
+            XCTAssertEqual(client.sentConfigurations.last, shown, "card: \(viaCard)")
+        }
     }
 
     func testABotChatKeepsNothingToSendUntilThePersonAgrees() {

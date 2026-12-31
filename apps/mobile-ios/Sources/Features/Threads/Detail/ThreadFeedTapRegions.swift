@@ -19,9 +19,19 @@ public enum ThreadFeedTapRegions {
 enum ThreadFeedTapRegionKind {
     case area
     case excluded
+    case ownKeyboard
 }
 
 extension View {
+    /// A screen or a composer that decides itself when its keyboard closes. A tap in it is no tap outside a field.
+    func ownsKeyboard() -> some View {
+        #if canImport(UIKit)
+        background(ThreadFeedTapRegionMarker(kind: .ownKeyboard))
+        #else
+        self
+        #endif
+    }
+
     /// Space where a tap closes the keyboard like a tap on the feed (the gaps of the pending card slot).
     func threadFeedTapArea() -> some View {
         #if canImport(UIKit)
@@ -87,6 +97,15 @@ final class ThreadFeedTapRegionRegistry {
         markers.allObjects.compactMap { marker in
             guard marker.kind == kind, marker.window === window, !marker.isHiddenInHierarchy else { return nil }
             return marker.convert(marker.bounds, to: window)
+        }
+    }
+
+    /// Only pieces of the layer that was touched count: a sheet over a chat is not the chat.
+    func keepsKeyboard(at location: CGPoint, touched: UIView, in window: UIWindow) -> Bool {
+        let layer = window.subviews.last { touched.isDescendant(of: $0) }
+        return markers.allObjects.contains { marker in
+            marker.kind != .area && marker.window === window && !marker.isHiddenInHierarchy
+                && layer.map(marker.isDescendant(of:)) ?? false && marker.convert(marker.bounds, to: window).contains(location)
         }
     }
 }

@@ -266,6 +266,7 @@ fun ThreadsInlineSearchRow(
             onClear = { field.cleared(); onClear() },
             autoFocus = true,
             focusRequester = focus,
+            onExit = onCancelSearch,
         )
     }
 }

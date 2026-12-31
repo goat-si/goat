@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.terminal
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import si.goat.mobile.R
 import androidx.compose.ui.res.stringResource
 import android.content.Context
@@ -232,7 +233,7 @@ fun TerminalComposeSheet(
         containerColor = colors.card,
         contentColor = colors.foreground,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        modifier = modifier,
+        modifier = modifier.clearFocusOnOutsideTouch(),
     ) {
         Column(
             modifier = Modifier

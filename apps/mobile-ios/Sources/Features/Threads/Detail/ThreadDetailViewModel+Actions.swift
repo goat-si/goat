@@ -171,6 +171,8 @@ extension ThreadDetailViewModel {
         if draftReachesAIProvider {
             guard await agreesToAIData() else { return false }
         }
+        // The message goes to the model shown now, also when another one is picked before it leaves.
+        let configuration = composerConfig
         if editingQueuedEntry != nil {
             return await saveEditedQueuedMessage()
         }
@@ -247,7 +249,7 @@ extension ThreadDetailViewModel {
             if compactsFirst {
                 defer { releaseHeldDraft() }
                 let compact = try await client.dispatchMessage(
-                    threadID: actionThreadID, text: "/compact", attachments: [], configuration: composerConfig, dispatchMode: .auto
+                    threadID: actionThreadID, text: "/compact", attachments: [], configuration: configuration, dispatchMode: .auto
                 )
                 // The message waits in the queue behind a compaction that waits there.
                 if case .queued(let kept) = compact.message.localTime {
@@ -258,7 +260,7 @@ extension ThreadDetailViewModel {
                 threadID: actionThreadID,
                 text: trimmed,
                 attachments: attachmentsSnapshot,
-                configuration: composerConfig,
+                configuration: configuration,
                 dispatchMode: compactsFirst ? .queue : dispatchMode,
                 clientRequestID: requestID,
                 quote: quote

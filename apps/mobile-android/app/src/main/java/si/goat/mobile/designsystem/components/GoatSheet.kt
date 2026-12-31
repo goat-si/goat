@@ -252,7 +252,7 @@ fun GoatModalSheet(
     )
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        modifier = modifier,
+        modifier = modifier.clearFocusOnOutsideTouch(),
         sheetState = sheetState,
         shape = shape,
         containerColor = colors.sheet,

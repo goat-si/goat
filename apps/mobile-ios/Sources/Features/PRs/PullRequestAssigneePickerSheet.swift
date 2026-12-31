@@ -81,12 +81,9 @@ public struct PullRequestAssigneePickerSheet: View {
     }
 
     private var searchField: some View {
-        TextField(PullRequestExtendedL10n.searchPlaceholder(locale: effectiveLocale), text: $query)
-            .font(GoatTokens.Typography.body)
-            .foregroundStyle(palette.foreground.color)
+        GoatSearchField(PullRequestExtendedL10n.searchPlaceholder(locale: effectiveLocale), text: $query)
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(palette.card.color)
+            .padding(.vertical, 8)
     }
 
     @ViewBuilder

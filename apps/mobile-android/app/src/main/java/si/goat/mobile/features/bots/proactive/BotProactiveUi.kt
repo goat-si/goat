@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.proactive
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -219,6 +220,7 @@ private fun DraftReviewSheet(review: BotDraftReview, controller: BotProactiveCon
     val dismissable by rememberUpdatedState(!review.sending)
     ModalBottomSheet(
         onDismissRequest = controller::closeReview,
+        modifier = Modifier.clearFocusOnOutsideTouch(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { dismissable }),
         containerColor = colors.screen,
         contentColor = colors.foreground,

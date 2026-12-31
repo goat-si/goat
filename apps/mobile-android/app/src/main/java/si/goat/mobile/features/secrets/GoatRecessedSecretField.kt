@@ -1,5 +1,6 @@
 package si.goat.mobile.features.secrets
 
+import si.goat.mobile.designsystem.components.ownsKeyboard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -139,6 +140,8 @@ fun GoatRecessedSecretField(
         )
         Row(
             modifier = Modifier
+                // Paste and reveal act on the field.
+                .ownsKeyboard()
                 .fillMaxWidth()
                 .heightIn(min = GoatLayout.MinTouchTarget)
                 .alpha(if (enabled) 1f else LockedAlpha)

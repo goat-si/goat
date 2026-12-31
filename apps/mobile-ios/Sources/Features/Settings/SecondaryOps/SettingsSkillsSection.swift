@@ -3,6 +3,7 @@ import SwiftUI
 /// Built-in & Global Skills listing, scope filtering, search, rescan, and inspection section.
 /// Embedded in Settings > Agent behavior and Settings > Paired hosts > Machine detail.
 public struct SettingsSkillsSection: View {
+    @FocusState private var searchFocused: Bool
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable private var model: SettingsSkillsModel
@@ -27,20 +28,12 @@ public struct SettingsSkillsSection: View {
                         .foregroundStyle(palette.iconMuted.color)
                         .accessibilityHidden(true)
                     TextField(GoatL10n.sourceText("Filter skills by name, slug, or plugin", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), text: $model.searchQuery)
+                        .focused($searchFocused)
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         #endif
-                    if !model.searchQuery.isEmpty {
-                        Button {
-                            model.searchQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(palette.iconMuted.color)
-                        }
-                        .buttonStyle(.settingsRowAction)
-                        .accessibilityLabel(GoatL10n.sourceText("Clear skills filter", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-                    }
+                    GoatSearchClearButton(text: $model.searchQuery, focus: $searchFocused)
                 }
                 .listRowBackground(palette.card.color)
             }

@@ -74,7 +74,7 @@ public struct HistorySearchSheetView: View {
     @ViewBuilder
     private var searchField: some View {
         let placeholder = FindL10n.searchPastMessages(locale: effectiveLocale)
-        Group {
+        HStack(spacing: 8) {
             if staticRendering {
                 Text(viewModel.query.isEmpty ? placeholder : viewModel.query)
                     .foregroundStyle(viewModel.query.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
@@ -95,11 +95,12 @@ public struct HistorySearchSheetView: View {
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
                 #endif
+                GoatSearchClearButton(text: Binding(get: { viewModel.query }, set: { viewModel.updateQuery($0) }), focus: $isQueryFocused)
             }
         }
         .font(.system(size: 16))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.leading, 12)
+        .padding(.trailing, staticRendering ? 12 : 4)
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)

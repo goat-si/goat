@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.find
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -155,7 +156,7 @@ fun HistorySearchSheet(
 
     ModalBottomSheet(
         onDismissRequest = onClose,
-        modifier = modifier,
+        modifier = modifier.clearFocusOnOutsideTouch(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.screen,
         shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),

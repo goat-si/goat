@@ -26,7 +26,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -69,6 +68,7 @@ fun GoatSearchField(
     modifier: Modifier = Modifier,
     autoFocus: Boolean = false,
     onSubmit: () -> Unit = {},
+    onExit: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val focusManager = LocalFocusManager.current
@@ -102,7 +102,7 @@ fun GoatSearchField(
                     .clip(shape)
                     .background(colors.card, shape)
                     .border(GoatLayout.BorderWidth, if (focused) colors.focus else colors.border, shape)
-                    .padding(start = 16.dp, end = if (query.isEmpty()) 16.dp else 4.dp),
+                    .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -124,24 +124,7 @@ fun GoatSearchField(
                     }
                     innerTextField()
                 }
-                if (query.isNotEmpty()) {
-                    val clearSearch = stringResource(R.string.fleet_clear)
-                    Box(
-                        modifier = Modifier
-                            .size(GoatLayout.MinTouchTarget)
-                            .clip(CircleShape)
-                            .semantics { contentDescription = clearSearch }
-                            .clickable(role = Role.Button, onClick = { onQueryChange("") }),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Cancel,
-                            contentDescription = null,
-                            tint = colors.iconMuted,
-                            modifier = Modifier.size(GoatLayout.HeaderIconSize),
-                        )
-                    }
-                }
+                GoatSearchClearButton(query, focused, onClear = { onQueryChange("") }, onExit = onExit)
             }
         },
     )

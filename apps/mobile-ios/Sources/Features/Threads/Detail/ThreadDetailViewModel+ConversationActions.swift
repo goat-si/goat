@@ -105,6 +105,8 @@ extension ThreadDetailViewModel {
             return false
         }
         guard await agreesToAIData(in: aiDataFeedScope) else { return false }
+        // The model the person agreed to, also when another one is picked while the message waits.
+        let configuration = composerConfig
         let sends = Self.cardSends.state(for: self)
         // A second tap on the same button while its message is on the way.
         guard sends.waiting.insert(text).inserted else { return false }
@@ -126,7 +128,7 @@ extension ThreadDetailViewModel {
         let optimistic = await showSentMessage(text, requestID: requestID)
         do {
             let result = try await client.dispatchMessage(
-                threadID: actionThreadID, text: text, attachments: [], configuration: composerConfig,
+                threadID: actionThreadID, text: text, attachments: [], configuration: configuration,
                 dispatchMode: ComposerSendPresentation.dispatchMode(trailingControlInput, action: .primary),
                 clientRequestID: requestID
             )

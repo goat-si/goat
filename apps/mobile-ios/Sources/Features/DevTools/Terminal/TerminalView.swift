@@ -60,6 +60,7 @@ public struct TerminalView: View {
     public var body: some View {
         content
             .background(theme.backgroundColor.color.ignoresSafeArea())
+            .ownsKeyboard()
             .tint(theme.foregroundColor.color)
             .navigationTitle(t(.title))
             .modifier(TerminalHeaderTitleModifier(subtitle: headerSubtitle, theme: theme))

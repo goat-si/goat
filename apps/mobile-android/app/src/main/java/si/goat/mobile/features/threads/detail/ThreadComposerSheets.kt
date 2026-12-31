@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
@@ -172,6 +173,7 @@ internal fun ComposerModelPickerSheet(
 
     ModalBottomSheet(
         onDismissRequest = ::finish,
+        modifier = Modifier.clearFocusOnOutsideTouch(),
         sheetState = sheetState,
         containerColor = colors.screen,
         shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),

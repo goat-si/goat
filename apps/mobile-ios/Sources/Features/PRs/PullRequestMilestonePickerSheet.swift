@@ -49,12 +49,9 @@ public struct PullRequestMilestonePickerSheet: View {
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                TextField(PullRequestExtendedL10n.searchPlaceholder(locale: effectiveLocale), text: $query)
-                    .font(GoatTokens.Typography.body)
-                    .foregroundStyle(palette.foreground.color)
+                GoatSearchField(PullRequestExtendedL10n.searchPlaceholder(locale: effectiveLocale), text: $query)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(palette.card.color)
+                    .padding(.vertical, 8)
                 Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
                 contentBody
             }

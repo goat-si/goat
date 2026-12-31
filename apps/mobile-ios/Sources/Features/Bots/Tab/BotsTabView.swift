@@ -44,7 +44,7 @@ public struct BotsTabView: View {
         VStack(spacing: 0) {
             header
             if searchable, isSearchOpen {
-                WorkspaceSearchField(BotL10n.searchBots(effectiveLocale), text: $searchText, autoFocus: true, onClear: closeSearch)
+                WorkspaceSearchField(BotL10n.searchBots(effectiveLocale), text: $searchText, autoFocus: true, onExit: closeSearch)
             }
             content
                 .scrollIndicators(.hidden)

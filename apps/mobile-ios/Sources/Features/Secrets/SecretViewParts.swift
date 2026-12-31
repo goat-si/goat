@@ -196,6 +196,8 @@ struct SecretEntryField: View {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card.color))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
         .privacySensitive()
+        // Paste and reveal act on the field.
+        .ownsKeyboard()
     }
 
     @ViewBuilder private var field: some View {

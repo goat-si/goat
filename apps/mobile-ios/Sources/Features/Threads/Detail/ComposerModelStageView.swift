@@ -3,6 +3,7 @@ import SwiftUI
 /// Stage 2: the same sheet expanded upward. Provider dock, one raised hero card with its own search line and the
 /// models, and the effort deck plus dropdowns pinned in the thumb zone (RN `ThreadSettingsModelStage`).
 struct ComposerModelStageView: View {
+    @FocusState private var searchFocused: Bool
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.composerFavoritesSync) private var stars
@@ -219,19 +220,9 @@ struct ComposerModelStageView: View {
                 .textInputAutocapitalization(.never)
                 #endif
                 .submitLabel(.search)
+                .focused($searchFocused)
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            if !state.searchQuery.isEmpty {
-                Button {
-                    state.searchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .goatMinTouchTarget()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(ComposerPickerL10n.clearSearch(copyLocale))
-            }
+            GoatSearchClearButton(text: $state.searchQuery, focus: $searchFocused)
             modelFilterMenu
         }
         .padding(.leading, 14)

@@ -114,7 +114,8 @@ public struct LibraryTabView: View {
                 LibrarySearchField(
                     placeholder: LibraryTabModel.searchPlaceholder(for: segment),
                     accessibilityLabel: LibraryTabModel.searchAccessibilityLabel(for: segment),
-                    text: $model.searchQuery
+                    text: $model.searchQuery,
+                    onExit: { withAnimation(.snappy(duration: 0.2)) { model.toggleSearch() } }
                 )
             }
             segmentedControl

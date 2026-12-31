@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.designsystem.components.ownsKeyboard
 import si.goat.mobile.features.threads.detail.DesktopTarget
 import si.goat.mobile.features.threads.composer.MentionPicksStore
 import si.goat.mobile.features.threads.agents.TriggerCandidate
@@ -278,6 +279,7 @@ internal fun NewTaskDraftComposerBar(
 
     Column(
         modifier = Modifier
+            .ownsKeyboard()
             .goatChatColumn()
             .padding(top = 4.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
