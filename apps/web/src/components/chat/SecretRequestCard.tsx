@@ -310,7 +310,8 @@ function SecretRequestCardContent({
     !isReference &&
     !savedCard &&
     vaultSkip !== "sandbox_bypass" &&
-    vaultSkip !== "vault_locked";
+    // A lock that arrives later must not turn "save and send" into "send".
+    (saveOn || vaultSkip !== "vault_locked");
   const saves = offersSave && saveOn;
   const suggested = suggestedVaultChoice({
     origin: item.siteOrigin,

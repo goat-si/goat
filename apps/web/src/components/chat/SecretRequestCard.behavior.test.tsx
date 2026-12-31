@@ -496,7 +496,7 @@ describe("saving a new value", () => {
   it("saves a typed card without its security code, and a login with its setup key", async () => {
     const failures: Record<string, ReadonlyArray<readonly [string, string]>> = {
       card: [["vault_locked", "is locked"], ["already_exists", "already has DEPLOY_KEY"], ["invalid_request", "not accepted"]],
-      login: [["already_exists", "a login for this user name"], ["not_allowed", "This browser may not save"]],
+      login: [["already_exists", "a login for this user name"], ["not_allowed", "This browser may not save"], ["not_authorized", "This browser may not save"]],
     };
     const reasons: string[] = [];
     const create: Handler = () => (reasons.length > 0 ? { ok: false, error: { reason: reasons.shift()!, message: "" } } : { ok: true });
@@ -528,14 +528,32 @@ describe("saving a new value", () => {
     // The request would refuse a short password after the vault took it.
     const short = makeHost({ secrets: true, vaultItems: true });
     await mount(short, { kind: "login", siteOrigin: ORIGIN, vaultChoices: [{ id: "s1", name: "Work" }] });
-    ["mina", "x"].forEach((value, index) => typeInto(document.querySelectorAll<HTMLInputElement>("[data-secret-request-card] input")[index]!, value));
+    ["mina", "abc"].forEach((value, index) => typeInto(document.querySelectorAll<HTMLInputElement>("[data-secret-request-card] input")[index]!, value));
     await click("[data-secret-save-toggle]");
     await submit();
     expect(short.sent).toEqual([]);
+    typeInto(passwordInput(), "abcd");
+    await submit();
+    expect(short.sent.map((body) => body.type)).toEqual(["create_vault_item", "answer_secret_request"]);
+    await mount(short, { kind: "login", siteOrigin: ORIGIN, vaultChoices: [{ id: "s1", name: "Work" }] });
+    await click("[data-secret-save-toggle]");
+    short.sent.length = 0;
     // A picked item is not saved again.
     await click('[data-secret-vault-choice="s1"]');
     expect([short.of("create_vault_item"), answers(short)]).toEqual([[], refAnswer("s1")]);
     await mount(makeHost({ secrets: true, vaultItems: true }), { kind: "login", vaultSkip: "vault_locked" });
+    expect(sfind("save-toggle")).toBeNull();
+    // A lock that arrives while saving is on keeps the switch, and nothing goes out without being saved.
+    let skip = "no_secret";
+    const locking = intakeHost(() => trust("local", {}, { vaultSkip: skip }), { secrets: true }, { create_secret: () => ({ ok: false, error: { reason: "vault_locked", message: "" } }) });
+    await mount(locking, { siteOrigin: ORIGIN });
+    await click("[data-secret-save-toggle]");
+    skip = "vault_locked";
+    await typeAndSubmit();
+    await submit();
+    expect([sfind("vault-skip")?.dataset.secretVaultSkip, sfind("save-toggle") !== null, answers(locking)]).toEqual(["vault_locked", true, []]);
+    await mount(makeHost({ secrets: true, vaultItems: true }), { kind: "card", siteOrigin: ORIGIN, vaultChoices: [{ id: "s1", name: "Work" }] });
+    await click('[data-secret-vault-choice="s1"]');
     expect(sfind("save-toggle")).toBeNull();
     // The command cannot name another machine.
     await mount(makeHost({ secrets: true, remoteSecrets: true, vaultItems: true }), { kind: "login" }, STUDIO);
