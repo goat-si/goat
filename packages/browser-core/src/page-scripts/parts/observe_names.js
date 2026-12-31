@@ -61,8 +61,9 @@
   // looks at each short text between two marks and takes the marks out (keep_short_texts_apart in redact_observe.rs).
   var MARK = "\uFDD0";
   function marked(words) {
-    var short = words.trim();
-    return short && short.length < 4 ? words.replace(short, function () { return MARK + short + MARK; }) : words;
+    var short = squash(unmarked(words));
+    if (!short || short.length > 3) return words;
+    return (/^\s/.test(words) ? " " : "") + MARK + short + MARK + (/\s$/.test(words) ? " " : "");
   }
   function unmarked(text) {
     return text.split(MARK).join("");
@@ -81,7 +82,7 @@
   }
   // The text a person sees in root, without what its fields hold. A label that is hidden as a whole still names what
   // points at it, so everything in a hidden root counts.
-  function visibleText(root) {
+  function visibleText(root, between) {
     var ofElement = nodeTypeOf(root) === 1;
     if (ofElement && (FIELD_TAGS[tagOf(root)] || root.isContentEditable === true)) return "";
     var rootStyle = ofElement ? frame.win.getComputedStyle(root) : null;
@@ -105,7 +106,7 @@
       }
     }
     add(root, true, 0);
-    return squash(pieces.join(""));
+    return squash(pieces.join(between || ""));
   }
 
   function directText(el) {
@@ -179,10 +180,57 @@
   function nameOf(el, tag, role) {
     var name = labelledByText(el, labelText) || (attributeOf(el, "aria-label") || "").trim();
     if (!name && tag === "IMG") name = drawnWords(attributeOf(el, "alt") || "", el).trim();
-    if (!name && (role === "button" || role === "link" || role === "heading")) {
+    if (!name && tag === "INPUT") name = buttonWords(el);
+    if (!name && tag === "SVG") name = titleOf(el);
+    if (!name && NAMED_BY_WORDS.test(role)) {
       name = visibleText(el) || (shadowRootOf(el) ? visibleText(shadowRootOf(el)) : "");
     }
-    return name;
+    return name || (attributeOf(el, "title") || "").trim();
+  }
+  var NAMED_BY_WORDS = /^(?:button|link|heading|option|tab|menuitem(?:checkbox|radio)?|switch|checkbox|radio)$/;
+  // What a button made of an input says. The browser fills in the usual words.
+  function buttonWords(el) {
+    var type = (attributeOf(el, "type") || "").toLowerCase();
+    var words = type === "image" ? attributeOf(el, "alt") : safeReadFieldValue(el, "INPUT");
+    var usual = { submit: "Submit", image: "Submit", reset: "Reset" };
+    return drawnWords(words || "", el).trim() || (Object.prototype.hasOwnProperty.call(usual, type) ? usual[type] : "");
+  }
+  // The words an SVG picture shows on hover.
+  function titleOf(svg) {
+    for (var child = firstChildOf(svg); child; child = nextSiblingOf(child)) {
+      if (nodeTypeOf(child) === 1 && tagOf(child) === "TITLE") return rawText(child);
+    }
+    return "";
+  }
+
+  // Reading a page for hidden controls and cards may take this long in all.
+  var searchUntil = Date.now() + 500;
+  var ACTS = /^(?:button|link|checkbox|radio|switch|tab|menuitem(?:checkbox|radio)?|option|combobox|listbox|slider|spinbutton|textbox|searchbox)$/;
+  function acts(el) {
+    return Boolean(FIELD_TAGS[tagOf(el)]) || ACTS.test(computeRole(el)) || hasAttribute(el, "onclick") || el.tabIndex >= 0;
+  }
+  // Whether a label holds something to use besides its own control, or too much to tell.
+  function othersIn(label, control) {
+    var all = label.ownerDocument.createTreeWalker(label, NodeFilter.SHOW_ELEMENT);
+    for (var count = 0, el = all.nextNode(); el; count += 1, el = all.nextNode()) {
+      if (count >= 400 || Date.now() > searchUntil || (el !== control && acts(el))) return true;
+    }
+    return false;
+  }
+  var controlOf = native(HTMLLabelElement.prototype, "control");
+  // The upload, checkbox or radio button that a page hides and lets people use through this label.
+  function hiddenControl(label) {
+    var control = tagOf(label) === "LABEL" ? controlOf(label) : null;
+    if (!control || tagOf(control) !== "INPUT") return null;
+    if (!/^(?:file|checkbox|radio)$/.test((attributeOf(control, "type") || "").toLowerCase())) return null;
+    return control.checkVisibility({ visibilityProperty: true }) || othersIn(label, control) ? null : control;
+  }
+  // The words of a small box that a person can click as a whole, such as a card. They stand in blocks of their own, so a
+  // space goes between them.
+  function cardWords(el) {
+    if (tagOf(el) === "BODY" || Date.now() > searchUntil) return "";
+    var words = visibleText(el, " ");
+    return unmarked(words).length <= 100 ? words : "";
   }
 
   var TAG_ROLES = {
@@ -193,12 +241,15 @@
   };
   var INPUT_ROLES = {
     checkbox: "checkbox", radio: "radio", button: "button", submit: "button", reset: "button", file: "button",
-    search: "searchbox", range: "slider", number: "spinbutton"
+    search: "searchbox", range: "slider", number: "spinbutton", image: "button"
   };
   function computeRole(el) {
-    var explicit = (attributeOf(el, "role") || "").trim();
+    // The first of several roles counts. A rich editor without a role of its own is a text box.
+    var explicit = (attributeOf(el, "role") || "").trim().toLowerCase().split(/\s+/)[0];
+    if (explicit === "generic" && el.isContentEditable === true) return "textbox";
     if (explicit) return explicit;
     var tag = tagOf(el);
+    if (tag === "SVG" && titleOf(el)) return "img";
     if (tag === "A" && hasAttribute(el, "href")) return "link";
     if (tag === "SELECT") return el.multiple ? "listbox" : "combobox";
     if (tag === "INPUT") {
@@ -207,7 +258,7 @@
     }
     return TAG_ROLES[tag] || (el.isContentEditable ? "textbox" : "generic");
   }
-  var ACTING_ROLES = /^(?:button|link|heading|img|canvas|checkbox|radio|tab|menuitem|dialog)$/;
+  var ACTING_ROLES = /^(?:button|link|heading|img|canvas|checkbox|radio|switch|tab|menuitem(?:checkbox|radio)?|option|dialog)$/;
   function isActing(el, role) {
     return ACTING_ROLES.test(role) || hasAttribute(el, "onclick") || el.tabIndex >= 0;
   }

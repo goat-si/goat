@@ -42,6 +42,14 @@ Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, w
 - Options use only what the texts of a page leave of the text budget, and a page read has none. In a first version a table with a country list in each row lost a third of its text.
 - The rule for a password in an address did not match after a digit or a plus sign. Any character but a letter may now stand before the address.
 
+## Names, labels and what comes first
+
+- Every button, option, menu item and titled picture has a name now. A submit button without words is named as the browser draws it.
+- A page often hides its upload field, checkbox or radio button and shows only the label. The label is now the row of that control when it holds nothing else to use. A checked click on it reads the control.
+- The hand cursor is inherited, so each text in a card looked clickable. Only the outermost element says so. A small card has one row with its words. When any text in the card is masked, the name of the card is hidden, because it repeats the texts with spaces between them.
+- When not all rows fit, what can be used in view stays first, then what else is in view. The choice is made after masking.
+- The direct engine gives the scroll position as scrolled. The key scroll means the offset that element boxes include, and its boxes count from the viewport.
+
 ## Lessons
 
 - Most independent reviews failed the version they read, each on a real leak or an unbounded cost.

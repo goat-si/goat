@@ -116,11 +116,10 @@
     return INPUT_KINDS.indexOf(type) >= 0 ? type : "other";
   }
   function optionLabel(option) {
-    // An option can hold elements, and some of them can be dots.
-    for (var child = attributeOf(option, "label") ? null : firstChildOf(option); child; child = nextSiblingOf(child)) {
-      if (nodeTypeOf(child) === 1) return unmarked(visibleText(option));
-    }
-    return drawnWords(option.label || option.textContent || "", option).trim();
+    var label = drawnWords(option.label || option.textContent || "", option).trim();
+    // An option can hold elements, and some of them can be dots or in a slot. The marks say so to the host.
+    var shown = attributeOf(option, "label") ? "" : visibleText(option);
+    return shown.indexOf("••••••••") >= 0 || shown.indexOf(MARK) >= 0 ? shown : label;
   }
   var MAX_OPTIONS = 50;
   // An option as it is listed, by its place in el.options, which selecting by index counts in too, or null when hidden.
@@ -180,7 +179,7 @@
     if (!native && !editable) return null;
     var type = tag === "INPUT" ? (attributeOf(el, "type") || "text").toLowerCase() : "";
     var tracked = isTracked(el);
-    if (!tracked && (type === "hidden" || type === "button" || type === "submit" || type === "reset")) return null;
+    if (!tracked && (type === "hidden" || type === "button" || type === "submit" || type === "reset" || type === "image")) return null;
     var value = native && tag !== "SELECT" ? safeReadFieldValue(el, tag) : editable ? el.textContent || "" : "";
     var sensitive = tracked || (!NON_SENSITIVE_INPUT_TYPES[type] && holdsSecret(el, style, type, value));
     // Plain text drawn as a field is page text, unless what it is labelled with makes it a secret.
@@ -220,7 +219,6 @@
     if (cur && cur !== "false") states.push("active");
     var rootNode = rootNodeOf(el);
     if (frame.doc.activeElement === el || (rootNode && rootNode.activeElement === el)) states.push("focused");
-    if (style && style.cursor === "pointer") states.push("pointer");
     if (rect.width === 0 && rect.height === 0) {
       states.push("offscreen");
     } else {

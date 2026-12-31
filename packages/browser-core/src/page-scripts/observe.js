@@ -114,6 +114,10 @@
   }
 
   var maxElements = opts.maxElements || 4096;
+  function scrolledTo(page) {
+    if (!page) return undefined;
+    return { x: page.scrollLeft, y: page.scrollTop, maxX: page.scrollWidth - page.clientWidth, maxY: page.scrollHeight - page.clientHeight };
+  }
   // A query is not looked at here (ops.rs filter_observation_by_query): a secret split over elements is only
   // recognised while all of them are there, and matching raw text would tell whether a hidden value holds the guess.
   function numberOpt(value, fallback) {
@@ -185,6 +189,8 @@
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
+  // Elements that show a hand, from the outermost one that is delivered on.
+  var pointerElements = new WeakSet();
   var frames = [{ frameId: rootFrameId, parentFrameId: null, url: location.href }];
   var frameIndex = 1;
   // Frame ids inside a child-frame walk carry that frame's id, so they never repeat the tab's own.
@@ -286,7 +292,7 @@
       if (nodeTypeOf(node) !== 1) return;
       var current = node;
       var tag = tagOf(current);
-      if (TEXTLESS_TAGS[tag]) return;
+      if (TEXTLESS_TAGS[tag] || tag === "TITLE" || tag === "DESC") return;
 
       var style = frame.win.getComputedStyle(current);
       if (!isDisplayed(current, style)) return;
@@ -333,8 +339,9 @@
         frames.push(frameEntry);
       }
 
-      var role = computeRole(current);
-      var fInfo = inField ? null : fieldInfo(current, style);
+      var control = reading || inField ? null : hiddenControl(current);
+      var role = computeRole(control || current);
+      var fInfo = inField ? null : fieldInfo(control || current, control ? frame.win.getComputedStyle(control) : style);
       var shadow = shadowRootOf(current);
       var hasShadow = Boolean(shadow);
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
@@ -343,12 +350,20 @@
       var saidBefore = said;
       var nextParentId = parentId;
       var nextInField = inField;
-      if (fInfo) nextInField = fInfo.field.kind === "contenteditable" && !fInfo.sensitive ? "editable" : "closed";
+      if (fInfo && !control) nextInField = fInfo.field.kind === "contenteditable" && !fInfo.sensitive ? "editable" : "closed";
       // The words of a button or a link in a box of their own say nothing its name does not.
       var repeatsParent =
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
-      if (!reading && !inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText) || reading && fInfo && !hiddenSelf) {
+      // The hand over a card shows over everything in it. Only the outermost element says so.
+      var pointed = !reading && !inField && style.cursor === "pointer";
+      var isOuter = pointed && !pointerElements.has(flatParent(current));
+      var card = isOuter && !isInteractive ? cardWords(current) : "";
+      if (pointed && (!isOuter || isInteractive || card)) pointerElements.add(current);
+      // The picture on a button says what the button's name says.
+      var isIcon = tag === "SVG" && (namesById.get(composedParentId(current, parentId)) || "").indexOf(titleOf(current) || "\n") >= 0;
+
+      if (!reading && !inField && !hiddenSelf && !repeatsParent && !isIcon && (isInteractive || ownText || card) || reading && fInfo && !hiddenSelf) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
@@ -357,7 +372,8 @@
           var parentBackendNodeId = composedParentId(current, parentId);
           var rect = boxOf(current);
           var bounds = tabBounds(rect);
-          var states = computeStates(current, rect, style);
+          var states = computeStates(control || current, rect, style);
+          if (isOuter) states.push("pointer");
           if (isInteractive && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");
 
           var entry = {
@@ -375,13 +391,17 @@
             if (fInfo.sensitive) {
               entry.sensitive = true;
             } else {
-              var fieldLabel = labelForInput(current);
+              var fieldLabel = labelForInput(control || current);
               if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
               if (fieldLabel) entry.name = fieldLabel;
               listOptions(current, entry.field);
             }
           } else {
             var name = nameOf(current, tag, role);
+            if (!name && card && unmarked(card) !== ownText) {
+              name = card;
+              entry.isCard = true;
+            }
             if (name) entry.name = name;
             if (ownText && ownText !== unmarked(name)) entry.text = ownText;
             if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
@@ -422,6 +442,7 @@
 
   return {
     domGeneration: reg.generation,
+    scrolled: rootFrameId === "main" ? scrolledTo(document.scrollingElement) : undefined,
     url: location.href.slice(0, MAX_ADDRESS),
     title: (document.title || "").slice(0, MAX_ADDRESS),
     contentType: isPdf ? "application/pdf" : undefined,

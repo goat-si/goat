@@ -171,10 +171,10 @@ impl Page {
         read["text"].as_str().unwrap().to_owned()
     }
 
-    /// Whether a role selector is in this state now.
-    async fn is(&self, selector: &str, state: &str) -> bool {
+    /// Whether the element of a selector has this state or value now.
+    async fn is(&self, selector: &str, key: &str, wanted: &str) -> bool {
         let target = json!({"kind": "selector", "selector": selector});
-        let condition = json!({"target": target, "state": state});
+        let condition = json!({"target": target, key: wanted});
         let answer = self.op(json!({"op": "verify_state", "condition": condition}));
         answer.await["met"] == true
     }
@@ -219,9 +219,7 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
         ("#o", "zq5", false),
         ("summary", "x", true),
     ] {
-        let target = json!({"kind": "selector", "selector": id});
-        let check = json!({"op": "verify_state", "condition": {"target": target, "value": value}});
-        assert_eq!(page.op(check).await["met"], met, "{id}");
+        assert_eq!(page.is(id, "value", value).await, met, "{id}");
     }
     for guess in ["hunter2", "hunter2secret", "zebra", "zq5"] {
         for key in ["text", "name"] {
@@ -245,14 +243,11 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
         }
     }
     // What is delivered can be searched, in the page and in the closed root alike.
-    let names = |found: Vec<Value>| -> Vec<String> {
-        let name = |e: &Value| e["name"].as_str().unwrap_or("").to_owned();
-        found.iter().map(name).collect()
-    };
-    let saves = names(page.query(json!({"name": "SAVE", "role": "button"})).await);
+    let saves = page.query(json!({"name": "SAVE", "role": "button"})).await;
+    let saves: Vec<&Value> = saves.iter().map(|e| &e["name"]).collect();
     assert_eq!(saves, ["Save draft", "Closed save"]);
-    let discards = names(page.query(json!({"text": "discard"})).await);
-    assert_eq!(discards[0], "Discard");
+    let discards = page.query(json!({"text": "discard"})).await;
+    assert_eq!(discards[0]["name"], "Discard");
     // A hidden field is found by its role only.
     let fields = page.query(json!({"role": "textbox"})).await;
     assert!(fields.len() == 1 && fields[0]["omitted"] == "sensitive");
@@ -440,9 +435,27 @@ async fn a_closed_shadow_element_cut_by_the_edge_keeps_its_center() {
     assert_eq!(center, Ok((20.0, 6.0)));
 }
 
+/// Each page and then all its rows: what can be used says what it is, also where the page hides the control itself, a name is
+/// made of the words a person sees, and what is hidden has no row.
 #[tokio::test]
-async fn transparent_native_inputs_are_observed_and_other_transparent_things_are_not() {
-    let body = r#"<style>.t{opacity:0}</style>
+async fn a_page_has_these_rows() {
+    let row = |e: &Value| {
+        let (field, omitted) = (&e["field"], &e["omitted"]);
+        let words = [
+            &e["role"],
+            &e["name"],
+            &e["text"],
+            &field["kind"],
+            &field["selected"][0],
+            omitted,
+        ];
+        let mut words: Vec<&str> = words.into_iter().filter_map(Value::as_str).collect();
+        let states = e["states"].as_array().into_iter().flatten();
+        words.extend(states.filter_map(Value::as_str));
+        words.join(" ")
+    };
+    let pages = [
+        r#"<style>.t{opacity:0}</style>
 <input type=checkbox class=t aria-label="clear check" style="width:0;height:0">
 <input type=radio class=t aria-label="clear radio">
 <input type=file class=t aria-label="clear file">
@@ -451,31 +464,77 @@ async fn transparent_native_inputs_are_observed_and_other_transparent_things_are
 <input class=t aria-label="nowhere" style="width:0;height:0;border:0;padding:0">
 <input class=t aria-label="untouchable" style="pointer-events:none">
 <input type=checkbox class=t aria-label="not displayed" style="display:none">
-<button class=t>clear button</button><p class=t>clear words</p>"#;
-    let Some(seen) = seen(body).await else { return };
-    for name in "clear check|clear radio|clear file|clear text|Boxless labelled".split('|') {
-        assert!(named(&seen, name)["field"].is_object(), "{name}");
-    }
-    let gone = "nowhere|untouchable|not displayed|clear button|clear words";
-    assert_absent(&seen, gone);
-}
-
-#[tokio::test]
-async fn a_field_is_one_element_whatever_it_holds() {
-    let body = r#"<select aria-label=Country><optgroup label=EU><option>France</option><option selected>Spain</option></optgroup></select>
+<button class=t>clear button</button><p class=t>clear words</p>"#,
+        "checkbox clear check checkbox offscreen|radio clear radio radio|button clear file file|textbox clear text text|generic Boxless labelled|textbox Boxless labelled text offscreen",
+        r#"<select aria-label=Country><optgroup label=EU><option>France</option><option selected>Spain</option></optgroup></select>
 <div contenteditable aria-label=Editor><p>One <b>bold</b></p><ul><li tabindex=0>Item</li></ul>
 <div contenteditable=false><button>Insert table</button></div></div>
-<div contenteditable aria-label="API key"><p>k-77</p><div contenteditable=false><button>Copy k-77</button></div></div>"#;
-    let Some(seen) = seen(body).await else { return };
-    let row = |e: &Value| {
-        let name = e["name"].as_str().or(e["omitted"].as_str());
-        format!("{} {}", e["role"].as_str().unwrap(), name.unwrap_or(""))
-    };
-    let rows: Vec<String> = elements(&seen).iter().map(row).collect();
-    // The tools a page puts inside an editor are no part of its text.
-    let expected = "combobox Country|textbox Editor|button Insert table|textbox sensitive";
-    assert_eq!(rows.join("|"), expected, "{seen}");
-    assert_eq!(named(&seen, "Country")["field"]["selected"][0], "Spain");
+<div contenteditable aria-label="API key"><p>k-77</p><div contenteditable=false><button>Copy k-77</button></div></div>"#,
+        "combobox Country select Spain|textbox Editor contenteditable|button Insert table|textbox contenteditable sensitive",
+        r##"<div style=cursor:pointer><h4>Card</h4><p>Text <i>in</i></p></div><div role=OPTION>One</div><div role="menuitemcheckbox x">Mark</div>
+<svg width=9 height=9><title>Chart</title></svg><button><svg width=9 height=9><title>Close</title></svg></button><i title=Tip tabindex=0></i>
+<label>Upload<input type=file hidden></label><label for=c><b>Accept</b></label><input type=checkbox id=c style=display:none>
+<label>Two <input type=checkbox hidden><button>In</button></label><div contenteditable role=generic aria-label=Msg>Draft</div>
+<input type=submit value=Send><input type=submit><input type=reset><input type=image alt=Go src=x>"##,
+        "generic Card Text in pointer|heading Card|paragraph Text|generic in|option One|menuitemcheckbox Mark|img Chart|button Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go pointer",
+        r#"<button>Save<style>.x{color:red}</style><script>var y = 1</script><template>tpl</template><span style="display:none">gone</span><span style="visibility:hidden">unseen<i style="visibility:visible"> now</i></span><span hidden>attr</span></button>
+<h2>Plan <select><option>Free</option><option>Pro</option></select><span contenteditable>typed</span></h2>
+<label>Amount<select><option>EUR</option></select></label>
+<p id=hint style="display:none">Hidden hint<script>1</script></p><a href=/a aria-labelledby=hint>x</a>
+<div role=dialog aria-labelledby="t1 t2" tabindex=0><b id=t1>Delete</b> <b id=t2>file</b></div>
+<button><svg width=9 height=9><title>Close</title></svg></button>
+<label for=p2><span hidden>password</span>Word</label><input id=p2 value=zebra9>"#,
+        "button Save now Save|generic now|heading Plan|combobox select Free|textbox contenteditable|generic Amount|combobox Amount select EUR|link Hidden hint x pointer|dialog Delete file|generic Delete|generic file|button Close|generic Word|textbox text sensitive",
+        r#"<div style="visibility:hidden" tabindex=0>hidden words<button>hidden button</button>
+<button style="visibility:visible">shown button</button></div>
+<div style="display:none"><button style="display:block">undisplayed</button></div>
+<div hidden><button>attribute</button></div>
+<div id=h style="visibility:hidden">slotted words<b style="visibility:visible">slotted bold</b></div>
+<script>h.attachShadow({mode: "open"}).innerHTML = "<slot></slot>"</script>"#,
+        "button shown button|generic slotted bold",
+        "<details open tabindex=0 aria-label=One><summary>First</summary>shown</details>
+<details tabindex=0 aria-label=Two><summary>Second</summary>not yet</details>",
+        "generic One shown expanded|generic First expanded|generic Two not yet collapsed|generic Second collapsed",
+        "<button>Behind</button><dialog id=d><button>Inside</button></dialog><script>d.showModal()</script>",
+        "button Behind occluded|dialog|button Inside focused",
+    ];
+    for page in pages.chunks(2) {
+        let (body, expected) = (page[0], page[1]);
+        let Some(seen) = seen(body).await else { return };
+        let rows: Vec<String> = elements(&seen).iter().map(row).collect();
+        assert_eq!(rows.join("|"), expected);
+        let ids: Vec<&Value> = elements(&seen)
+            .iter()
+            .map(|e| &e["backendNodeId"])
+            .collect();
+        let mut parents = elements(&seen).iter().map(|e| &e["parentBackendNodeId"]);
+        assert!(
+            parents.all(|up| up.is_null() || ids.contains(&up)),
+            "{seen}"
+        );
+    }
+}
+
+/// Where not everything fits, what can be used in view comes first. The rows keep the order of the page.
+#[tokio::test]
+async fn what_is_left_of_a_long_page_is_what_can_be_used() {
+    let body = "<label>Above<input type=checkbox hidden></label><p>Words</p><button>Here</button><p style='margin-top:2000px'>End</p><script>scrollTo(0, 30)</script>";
+    let Some(page) = page(body).await else { return };
+    let few = |count: u64| page.observe_with(json!({"limits": {"elements": count}}));
+    for (count, expected) in [(1, "Here"), (2, "Words Here"), (3, "Above Words Here")] {
+        let seen = few(count).await;
+        let words = elements(&seen)
+            .iter()
+            .map(|e| e["name"].as_str().or(e["text"].as_str()).unwrap());
+        assert_eq!(words.collect::<Vec<_>>().join(" "), expected);
+        assert!(seen["truncated"] == true && seen["scrolled"]["y"] == 30);
+    }
+    // A label stands for the control the page hides.
+    let label = json!({"kind": "selector", "selector": "label"});
+    page.op(json!({"op": "click", "target": label, "checked": true}))
+        .await;
+    assert!(has_state(named(&page.observe().await, "Above"), "checked"));
+    page.port.shutdown().await;
 }
 
 /// A list says what can be chosen, by the place selecting by index counts in, and never a secret it is split over.
@@ -485,7 +544,7 @@ async fn a_select_lists_its_options_by_their_index() {
 <optgroup label=x disabled><option>Blue</option></optgroup></select><select aria-label=Long id=l></select>
 <select aria-label=Split><option>x</option><option>zebra</option><option>fish</option></select><input type=password value=0730>
 <select aria-label=Hour><option>06<option>07<option>08</select><select aria-label=Minute><option>15<option>30</select><p>x</p>
-<b>zebra</b><select><option>One</option></select><b>fish</b><p>x</p><b>at 07</b><select aria-label=Gate><option>Pick<option>30</select><p>x</p>
+<b>zebra</b><select><option>One</option></select><b>fish</b><div style=cursor:pointer><p>zebra</p><p>fish</p></div><div style=cursor:pointer><i>Go</i> <i>zebra</i></div><b>fish</b><p>x</p><b>at 07</b><select aria-label=Gate><option>Pick<option>30</select><p>x</p>
 <select><option>zebra<option>x</select><select><option>fish<option>x</select><select aria-label=password><option>zq1</option></select>
 <select aria-label=Huge id=h></select><select aria-label=Mixed id=t><option></select><script>for (let i = 0; i < 80; i++) l.add(new Option("n" + i, i, false, i === 70));
 h.innerHTML = "<option hidden>".repeat(40000) + "<option selected>End"; h.options[0].hidden = false;
@@ -540,7 +599,8 @@ async fn options_only_use_the_text_budget_that_is_left() {
 async fn text_drawn_as_dots_is_never_read() {
     let body = r#"<style>.d,.q::details-content{-webkit-text-security:disc}</style><main><p>Pin <b class=d>zq71kx</b></p><p class=d>zq72kx <i>zq73kx</i></p>
 <button>Copy <s class=d>zq74kx</s></button><button aria-labelledby=l></button><u id=l class=d>zq75kx</u><div id=o>zq76kx</div><div id=c></div>
-<h2>Code <x-s>zq</x-s><style> </style><x-s>7</x-s><i><x-s>v</x-s>w</i></h2><h3>Code<x-s>zq7</x-s></h3><p>Code <x-s id=s>zq6xs</x-s></p><button><x-s id=n>zq7named</x-s></button><details class=q open><summary>More</summary>zq7inside</details><img class=d alt=zq7pic src=x>
+<h2>Code <x-s>zq</x-s><style> </style><x-s>7</x-s><i><x-s>v</x-s>w</i></h2><h3>Code<x-s>zq7</x-s></h3><h4>Code<x-s>q
+7</x-s></h4><h5>Code<x-s>q&#xfdd0;8</x-s></h5><select id=t size=4 style=appearance:base-select><option selected>Pin<x-s>zq</x-s><x-s>7</x-s></select><p>Code <x-s id=s>zq6xs</x-s></p><button><x-s id=n>zq7named</x-s></button><details class=q open><summary>More</summary>zq7inside</details><img class=d alt=zq7pic src=x>
 <select size=3><option class=d>zq7option</option><optgroup class=d label=g><option selected>zq7group</option></optgroup></select>
 <select><option>x<b class=d>zq7part</b></option></select><table><tr class=d><td>zq77kx<td>zq78kx</table><p class=d>a<span style="-webkit-text-security:none">Shown</span></p></main>
 <script>o.attachShadow({mode:"open"}).innerHTML="<p class=d style='-webkit-text-security:square'><slot></slot></p>";
@@ -550,7 +610,6 @@ c.attachShadow({mode:"closed"}).innerHTML="<p style='-webkit-text-security:circl
 if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } else { const f = document.createElement("iframe"); f.src = "http://localhost:" + location.port; f.height = 500; document.body.append(f) }</script>"#;
     let Some(page) = page(body).await else { return };
     // No answer tells whether a guess is right, before or after an observation.
-    let value = json!({"value": "zq6xs", "target": {"kind": "selector", "selector": "#s"}});
     let [part, whole, wrong, plain] =
         ["Code zq", "zq6xs", "Code zx", "Shown"].map(|text| json!({"text": text}));
     let no = Some("text_not_found");
@@ -562,8 +621,7 @@ if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } e
         assert_eq!(said["reason"].as_str(), *reason, "{condition}");
         page.observe().await;
     }
-    let wait = json!({"op": "verify_state", "condition": value});
-    assert_eq!(page.op(wait).await["met"], false);
+    assert!(!page.is("#s", "value", "zq6xs").await && !page.is("#t", "value", "Pinzq7").await);
     // The same page in a frame of another site.
     let framed = || async { page.observe().await.to_string().matches("Shown").count() == 2 };
     assert!(eventually(framed).await);
@@ -572,7 +630,8 @@ if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } e
     let read = page.read("text").await;
     page.port.shutdown().await;
     for said in [&seen, &read] {
-        assert!(!said.contains("zq7") && !said.contains("zq6"), "{said}");
+        let mut hidden = ["zq7", "zq6", "q 7", "q8"].iter();
+        assert!(hidden.all(|word| !said.contains(word)), "{said}");
         let shown = ["Pin", "Shown", "•"].iter().all(|word| said.contains(word));
         assert!(shown, "{said}");
     }
@@ -593,26 +652,6 @@ h.attachShadow({mode: "closed"}).innerHTML = "<b style='-webkit-text-security:di
     page.port.shutdown().await;
     assert!(mentions(&seen, "Here") && !mentions(&seen, "zq"), "{seen}");
     assert_eq!(seen["frames"][1]["omitted"], "cross_origin", "{seen}");
-}
-
-#[tokio::test]
-async fn names_are_made_of_the_text_a_person_sees() {
-    let body = r#"<button>Save<style>.x{color:red}</style><script>var y = 1</script><template>tpl</template><span style="display:none">gone</span><span style="visibility:hidden">unseen<i style="visibility:visible"> now</i></span><span hidden>attr</span></button>
-<h2>Plan <select><option>Free</option><option>Pro</option></select><span contenteditable>typed</span></h2>
-<label>Amount<select><option>EUR</option></select></label>
-<p id=hint style="display:none">Hidden hint<script>1</script></p><a href=/a aria-labelledby=hint>x</a>
-<div role=dialog aria-labelledby="t1 t2" tabindex=0><b id=t1>Delete</b> <b id=t2>file</b></div>
-<button><svg width=9 height=9><title>Close</title></svg></button>
-<label for=p2><span hidden>password</span>Word</label><input id=p2 value=zebra9>"#;
-    let Some(seen) = seen(body).await else { return };
-    let names = "button=Save now|heading=Plan|combobox=Amount|link=Hidden hint|dialog=Delete file|button=Close";
-    for (role, name) in names.split('|').filter_map(|pair| pair.split_once('=')) {
-        assert_eq!(named(&seen, name)["role"], role, "{name}: {seen}");
-    }
-    // A hidden word still tells that a field holds a secret.
-    let fields = elements(&seen).iter().map(|e| &e["omitted"]);
-    let hidden = fields.filter(|omitted| *omitted == "sensitive").count();
-    assert_eq!(hidden, 1, "{seen}");
 }
 
 #[tokio::test]
@@ -775,38 +814,6 @@ async fn a_read_keeps_what_has_no_words_of_its_own() {
 }
 
 #[tokio::test]
-async fn a_visible_child_of_a_hidden_element_is_observed() {
-    let body = r#"<div style="visibility:hidden" tabindex=0>hidden words<button>hidden button</button>
-<button style="visibility:visible">shown button</button></div>
-<div style="display:none"><button style="display:block">undisplayed</button></div>
-<div hidden><button>attribute</button></div>
-<div id=h style="visibility:hidden">slotted words<b style="visibility:visible">slotted bold</b></div>
-<script>h.attachShadow({mode: "open"}).innerHTML = "<slot></slot>"</script>"#;
-    let Some(seen) = seen(body).await else { return };
-    let shown = named(&seen, "shown button");
-    assert_eq!(shown["parentBackendNodeId"], Value::Null);
-    assert!(mentions(&seen, "slotted bold"));
-    let gone = "hidden words|hidden button|undisplayed|attribute|slotted words";
-    assert_absent(&seen, gone);
-}
-
-#[tokio::test]
-async fn details_say_whether_they_are_open() {
-    let body = "<details open tabindex=0 aria-label=One><summary>First</summary>shown</details>
-<details tabindex=0 aria-label=Two><summary>Second</summary>not yet</details>";
-    let Some(seen) = seen(body).await else { return };
-    for (name, summary, open) in [("One", "First", true), ("Two", "Second", false)] {
-        let details = named(&seen, name);
-        assert_eq!(has_state(details, "expanded"), open, "{details}");
-        assert_eq!(has_state(details, "collapsed"), !open, "{details}");
-        let mut rows = elements(&seen).iter();
-        let summary = rows.find(|e| e["text"] == summary).unwrap();
-        let state = if open { "expanded" } else { "collapsed" };
-        assert!(has_state(summary, state), "not {state}: {summary}");
-    }
-}
-
-#[tokio::test]
 async fn elements_wholly_covered_by_a_painted_layer_are_occluded() {
     let body = r#"<style>button,input,.at{position:absolute;width:100px;height:30px;left:20px}</style>
 <button style="top:20px">Under sheet</button><button style="top:20px;left:300px">Beside sheet</button>
@@ -821,8 +828,7 @@ async fn elements_wholly_covered_by_a_painted_layer_are_occluded() {
 <div style="position:absolute;left:300px;top:300px;width:200px;height:40px;background:#eee"></div>
 <button style="top:3000px">Far below</button>"#;
     let Some(page) = page(body).await else { return };
-    let framed = |seen: &Value| mentions(seen, "Framed free");
-    assert!(eventually(|| async { framed(&page.observe().await) }).await);
+    assert!(eventually(|| async { mentions(&page.observe().await, "Framed free") }).await);
     let seen = page.observe().await;
     let covered = elements(&seen).iter().filter(|e| has_state(e, "occluded"));
     let names: Vec<&str> = covered.map(|e| e["name"].as_str().unwrap_or("")).collect();
@@ -831,17 +837,9 @@ async fn elements_wholly_covered_by_a_painted_layer_are_occluded() {
     // The waits read these states.
     let under = "role=button[name=\"Under sheet\"]";
     let beside = "role=button[name=\"Beside sheet\"]";
-    assert!(page.is(under, "hidden").await && !page.is(under, "visible").await);
-    assert!(page.is(beside, "visible").await && !page.is(beside, "hidden").await);
+    assert!(page.is(under, "state", "hidden").await && !page.is(under, "state", "visible").await);
+    assert!(page.is(beside, "state", "visible").await && !page.is(beside, "state", "hidden").await);
     page.port.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_modal_dialog_covers_the_page_behind_it() {
-    let body = "<button>Behind</button><dialog id=d><button>Inside</button></dialog><script>d.showModal()</script>";
-    let Some(seen) = seen(body).await else { return };
-    assert!(has_state(named(&seen, "Behind"), "occluded"), "{seen}");
-    assert!(!has_state(named(&seen, "Inside"), "occluded"), "{seen}");
 }
 
 const VIEWER: &str = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html";
@@ -905,16 +903,13 @@ async fn the_recorded_type_of_the_page_tells_a_pdf() {
 async fn dom_generation_records_mutations_even_when_the_visible_rows_return_to_normal() {
     let body = r#"<button onclick="this.toggleAttribute('data-state');this.toggleAttribute('data-state')">Change</button>"#;
     let Some(page) = page(body).await else { return };
-    let before = page.observe().await["domGeneration"].clone();
-    let unchanged = page.observe().await["domGeneration"].clone();
+    let generation = || async { page.observe().await["domGeneration"].as_u64() };
+    let before = generation().await;
+    assert!(before.is_some() && before == generation().await);
     let target = json!({"kind": "selector", "selector": "button"});
-    let click = json!({"op": "click", "tabRef": page.tab, "target": target});
-    ok_parts(send(&page.port, click).await);
-    let after = page.observe().await["domGeneration"].clone();
+    page.op(json!({"op": "click", "target": target})).await;
+    assert!(generation().await > before);
     page.port.shutdown().await;
-    assert_eq!(before, unchanged, "moved without a change");
-    assert!(before.is_u64(), "{before}");
-    assert!(after.as_u64() > before.as_u64(), "{before} then {after}");
 }
 
 #[tokio::test]

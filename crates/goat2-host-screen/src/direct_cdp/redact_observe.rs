@@ -112,10 +112,12 @@ impl ObserveLimits {
         let limits = self;
         let count = observation["elements"].as_array().map_or(0, Vec::len);
         let extra = count.saturating_sub(limits.max_elements);
+        let kept = observation["elements"].as_array().filter(|_| extra > 0);
+        let kept = kept.map(|all| most_useful(all, limits.max_elements));
         let mut at = 0;
         Self::retain(observation, |_| {
             at += 1;
-            at <= limits.max_elements
+            kept.as_ref().is_none_or(|kept| kept.contains(&(at - 1)))
         });
         let mut truncated = observation["truncated"] == true;
         let mut budget = limits.max_text_chars;
@@ -188,6 +190,25 @@ impl ObserveLimits {
     }
 }
 
+/// The places of the elements to keep when not all of them fit: what can be used in view, then what else is in view, then
+/// the rest, each in the order of the page. A read keeps its order alone. Runs on what is delivered, so the choice tells
+/// nothing about a hidden text.
+fn most_useful(all: &[Value], most: usize) -> HashSet<usize> {
+    let rank = |element: &Value| {
+        let states = element["states"].as_array();
+        if element["flow"].is_object() {
+            0
+        } else if states.is_some_and(|all| all.iter().any(|state| state == "offscreen")) {
+            2
+        } else {
+            u8::from(!crate::direct_cdp::ops::is_interactive_element(element))
+        }
+    };
+    let mut places: Vec<usize> = (0..all.len()).collect();
+    places.sort_by_key(|at| rank(&all[*at]));
+    places.into_iter().take(most).collect()
+}
+
 pub(crate) fn lower_limits(
     requested: Option<&goat2_contracts::screen_relay::ScreenTabObserveLimits>,
 ) -> ObserveLimits {
@@ -238,23 +259,42 @@ const MARK: char = '\u{fdd0}';
 impl ObserveLimits {
     /// Hides each short text that is a secret by itself and takes the marks out. Joined to others it would not be found: a code
     /// with each digit in a slot of its own reads whole in its heading.
-    pub(crate) fn keep_short_texts_apart(raw: &mut Value, secrets: &DynamicSecrets) {
-        let short = secrets.sensitive_values.iter().map(|value| value.trim());
-        let short: HashSet<&str> = short.filter(|value| value.len() < 4).collect();
+    pub(crate) fn keep_short_texts_apart(raw: &mut Value, secrets: &mut DynamicSecrets) {
+        let values = &mut secrets.sensitive_values;
+        let unmarked = values.iter().filter(|value| value.contains(MARK));
+        let unmarked: Vec<String> = unmarked.map(|value| value.replace(MARK, "")).collect();
+        values.extend(unmarked);
+        let short = values.iter().map(|value| one_spaced(value));
+        let short: HashSet<String> = short.filter(|value| value.len() < 4).collect();
+        let judge = |text: &mut Value| {
+            let Some(marked) = text.as_str().filter(|text| text.contains(MARK)) else {
+                return;
+            };
+            let mut joined = String::with_capacity(marked.len());
+            for part in marked.split(MARK) {
+                if !part.is_empty() && short.contains(part.trim()) {
+                    joined.push('•');
+                } else {
+                    joined.push_str(part);
+                }
+            }
+            *text = json!(joined);
+        };
         for element in raw["elements"].as_array_mut().into_iter().flatten() {
             for key in ["name", "text"] {
-                let Some(text) = element[key].as_str().filter(|text| text.contains(MARK)) else {
-                    continue;
-                };
-                let mut joined = String::with_capacity(text.len());
-                for part in text.split(MARK) {
-                    if !part.is_empty() && short.contains(part.trim()) {
-                        joined.push('•');
+                element.get_mut(key).map(judge);
+            }
+            for key in ["selected", "options"] {
+                let labels = element
+                    .get_mut("field")
+                    .and_then(|field| field.get_mut(key));
+                for label in labels.and_then(Value::as_array_mut).into_iter().flatten() {
+                    judge(if label.is_object() {
+                        &mut label["label"]
                     } else {
-                        joined.push_str(part);
-                    }
+                        label
+                    });
                 }
-                element[key] = json!(joined);
             }
         }
     }
@@ -550,9 +590,16 @@ pub(crate) fn finalize_observation(
         let _ =
             redact_cross_frame_fragments(&mut elements, &redactor.secret_values(), "[REDACTED]");
     }
+    unname_masked_cards(raw, &mut elements);
     let total: usize = reasons.values().fold(0usize, |a, b| a.saturating_add(*b));
     let reference = json!({"threadId":clean(raw["ref"]["threadId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"tabId":clean(raw["ref"]["tabId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"generation":raw["ref"]["generation"].as_u64().unwrap_or(0)});
     let mut result = json!({"version":1,"ref":reference,"surfaceGeneration":raw["surfaceGeneration"].as_u64().unwrap_or(0),"url":url,"title":title,"frames":frames,"elements":elements,"truncated":truncated,"omitted":{"total":total,"byReason":reasons},"limits":limits});
+    if let Some(scrolled) = raw["scrolled"].as_object() {
+        let numbers = scrolled.iter().filter(|(_, at)| at.is_number());
+        result["scrolled"] = numbers
+            .map(|(axis, at)| (axis.clone(), at.clone()))
+            .collect();
+    }
     if raw["contentType"] == "application/pdf" {
         result["contentType"] = json!("application/pdf");
     }
@@ -565,6 +612,39 @@ pub(crate) fn finalize_observation(
         result["truncated"] = json!(truncated);
     }
     (result, truncated)
+}
+
+/// Takes the name off every card that holds a masked text. The name repeats the texts in the card with spaces between them,
+/// where a secret that is split over them, or over the card and what stands beside it, is not found.
+fn unname_masked_cards(raw: &Value, elements: &mut [Value]) {
+    let id = |element: &Value| element["backendNodeId"].as_u64();
+    let all = raw["elements"].as_array().into_iter().flatten();
+    let mut cards: HashSet<u64> = all
+        .filter(|element| element["isCard"] == true)
+        .filter_map(id)
+        .collect();
+    if cards.is_empty() {
+        return;
+    }
+    let up = |element: &Value| Some((id(element)?, element["parentBackendNodeId"].as_u64()?));
+    let parents: HashMap<u64, u64> = elements.iter().filter_map(up).collect();
+    let mut masked = HashSet::new();
+    for element in elements.iter() {
+        let words = [&element["name"], &element["text"]];
+        let mut words = words.into_iter().filter_map(Value::as_str);
+        if words.any(|words| words.contains("[REDACTED]")) {
+            let mut at = id(element);
+            while let Some(node) = at.filter(|node| masked.insert(*node)) {
+                at = parents.get(&node).copied();
+            }
+        }
+    }
+    cards.retain(|card| masked.contains(card));
+    for element in elements {
+        if id(element).is_some_and(|id| cards.contains(&id)) {
+            element["name"] = json!("[REDACTED]");
+        }
+    }
 }
 
 fn field_kind(v: &Value) -> &str {
