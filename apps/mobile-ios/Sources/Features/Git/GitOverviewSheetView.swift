@@ -344,7 +344,6 @@ public struct GitOverviewSheetView: View {
 /// (RN `SHEET_GLASS_HEADER_OPTIONS` / `SheetHeader.tsx:31-57`, P7T2a-09).
 struct GitNativeSheetHeaderModifier: ViewModifier {
     @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
     let title: String
     var subtitle: String? = nil
     var closeAccessibilityLabel: String? = nil

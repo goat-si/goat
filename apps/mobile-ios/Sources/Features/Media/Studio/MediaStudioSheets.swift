@@ -403,7 +403,6 @@ public struct MediaStudioProvidersSheet: View {
 
 private struct MediaStudioSheetContainer<Content: View>: View {
     @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
     let title: String
     let onClose: () -> Void
     @ViewBuilder let content: () -> Content
