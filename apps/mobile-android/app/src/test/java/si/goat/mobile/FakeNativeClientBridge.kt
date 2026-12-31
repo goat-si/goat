@@ -92,6 +92,8 @@ internal open class FakeNativeClientBridge : NativeClientBridge {
     var subscribeError: Throwable? = null
     /** Gives every subscription an id of its own, as the Rust client does. */
     var numbersSubscriptions = false
+    /** Runs when a subscription is on its way and nobody knows its id yet. */
+    var onSubscribe: (() -> Unit)? = null
     /** Runs while a connection is being set up. */
     var onTransportOffer: (() -> Unit)? = null
     /** Runs when a new connection has taken the place of an older one, before it is set up. */
@@ -276,13 +278,15 @@ internal open class FakeNativeClientBridge : NativeClientBridge {
         subscribeError?.let { throw it }
         wireEventLog.add("subscribe:$topic")
         sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson, cursor, socketId, attachmentEpoch))
+        val id = if (numbersSubscriptions) "sub-${sentSubscriptions.size}" else "sub-$scopeId"
+        onSubscribe?.invoke()
         return NativeRpcOutboundFrame(
             environmentId = environmentId,
             socketId = socketId,
             attachmentEpoch = attachmentEpoch,
             requestId = null,
             clientRequestId = null,
-            subscriptionId = if (numbersSubscriptions) "sub-${sentSubscriptions.size}" else "sub-$scopeId",
+            subscriptionId = id,
             payloadJson = paramsJson ?: "{}",
         )
     }

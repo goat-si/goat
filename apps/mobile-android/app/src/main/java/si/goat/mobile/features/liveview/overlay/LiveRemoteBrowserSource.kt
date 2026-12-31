@@ -4,10 +4,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -17,6 +23,7 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.features.liveview.devicepreview.DeviceHardwareButton
 import si.goat.mobile.features.liveview.devicepreview.DeviceInput
 import si.goat.mobile.features.liveview.devicepreview.DeviceTouchPhase
@@ -98,6 +105,15 @@ private fun parseLiveViewControlReply(
         viewportHeight = viewportHeight,
     ) to openedTabId
 }
+
+/** Pictures a second the full view asks for. Above 10 a host may follow the page's own screencast, which can bring WebP. */
+private const val FULL_VIEW_MAX_FPS = 60
+
+/** How often a view without a picture asks for one. */
+private const val RETRY_MS = 1_000L
+
+/** Tells the streams of two views apart, also when one closes while the other opens. */
+private val FEEDS = AtomicLong()
 
 internal class LiveRemoteBrowserSource(
     private val coreClient: GoatCoreClient,
@@ -295,34 +311,50 @@ internal class LiveRemoteBrowserSource(
         val subscriptionLock = Any()
         var currentSubId: String? = null
         var frameListener: AutoCloseable? = null
+        var subscribedTab: String? = null
+        /** Counts the streams, and moves on when one ends. What an older one still brings must not touch the view any more. */
+        var generation = 0L
+        /** The stream ended with its socket, or its machine went away. */
+        var isCut = false
         var closed = false
-        var needsResubscribe = false
-        var subscriptionGeneration = 0L
+        val feedId = FEEDS.incrementAndGet()
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        val connScope = CoroutineScope(SupervisorJob() + (liveRpc?.liveViewDispatcher ?: Dispatchers.IO))
+        fun streamTab(tabId: String?): String? = if (surface == RemoteBrowserSurface.BROWSER) tabId?.trim()?.ifEmpty { null } else null
+        fun wantedTab(): String? = streamTab(viewModel.uiState.value.selectedTabId)
 
-        fun subscribeForTab(tabId: String?): Boolean {
-            val cleanTabId = if (surface == RemoteBrowserSurface.BROWSER) tabId?.trim()?.ifEmpty { null } else null
+        fun endStream(isClosing: Boolean = false) {
+            val (listener, subId) = synchronized(subscriptionLock) {
+                if (isClosing) closed = true
+                generation += 1
+                (frameListener to currentSubId).also { frameListener = null; currentSubId = null }
+            }
+            listener?.close()
+            subId?.let { liveRpc?.unsubscribeLiveViewTopic(envId, it) }
+        }
+
+        /** Only one call at a time: first the opening of the view, then [keepStream]. */
+        fun subscribeForTab(cleanTabId: String?): Boolean {
+            endStream()
+            val ownGeneration = synchronized(subscriptionLock) {
+                if (closed) return false
+                isCut = false
+                subscribedTab = cleanTabId
+                viewModel.onStreamStarts()
+                generation
+            }
             val tabSuffix = cleanTabId?.let { ":$it" }.orEmpty()
-            val scopeId = "preview:$surfaceName:${target.transportEnvironmentId.orEmpty()}::${target.rawThreadId}$tabSuffix"
+            // The full view and the thread's card can show one tab. Each has its own stream, at its own rate.
+            val isFullView = surface == RemoteBrowserSurface.BROWSER && viewModel.followsTabs
+            val stream = if (isFullView) "preview-full" else "preview"
+            val scopeId = "$stream:$surfaceName:${target.transportEnvironmentId.orEmpty()}::${target.rawThreadId}$tabSuffix#$feedId"
             val params = JSONObject().apply {
                 put("threadId", target.rawThreadId)
                 put("surface", surfaceName)
                 cleanTabId?.let { put("tabId", it) }
                 target.machineRefJson?.let { put("machine", it) }
+                if (isFullView) put("frameCap", JSONObject().put("maxFps", FULL_VIEW_MAX_FPS))
             }
-            val oldListener: AutoCloseable?
-            val oldSubId: String?
-            val myGen: Long
-            synchronized(subscriptionLock) {
-                if (closed) return false
-                myGen = ++subscriptionGeneration
-                oldListener = frameListener
-                frameListener = null
-                oldSubId = currentSubId
-                currentSubId = null
-            }
-            oldListener?.close()
-            oldSubId?.let { liveRpc?.unsubscribeLiveViewTopic(envId, it) }
-
             val assignedSubId = liveRpc?.subscribeLiveViewTopicWithId(
                 scopeId = scopeId,
                 environmentId = envId,
@@ -330,6 +362,11 @@ internal class LiveRemoteBrowserSource(
                 params = params,
             ) ?: return false
             val newListener = liveRpc?.registerPreviewFrameListener(assignedSubId) { root ->
+                /** Under one lock with the end of the stream, so a picture that was still being read cannot come after it. */
+                fun show(frame: RemoteBrowserFrame) = synchronized(subscriptionLock) {
+                    // The person can have chosen another tab whose own stream has not started yet.
+                    if (generation == ownGeneration) viewModel.onFrame(frame) { streamTab(it) == cleanTabId }
+                }
                 val event = root.optJSONObject("event") ?: root
                 when (event.optString("type", "").lowercase(Locale.US)) {
                     "frame" -> {
@@ -369,7 +406,7 @@ internal class LiveRemoteBrowserSource(
                                 null
                             }
                         }
-                        viewModel.onFrame(
+                        show(
                             RemoteBrowserFrame.Image(
                                 seq = event.optLong("seq", 0L),
                                 width = width,
@@ -380,36 +417,63 @@ internal class LiveRemoteBrowserSource(
                                 bytes = bytes,
                                 capturedAtMs = capturedAt,
                                 cursor = cursor,
+                                // A view of a selected tab goes on with its last picture when it opens again. One of the newest tab does not.
+                                stream = if (cleanTabId == null && surface == RemoteBrowserSurface.BROWSER) (feedId shl 32) + ownGeneration else ownGeneration,
                             ),
                         )
                     }
                     "unavailable" -> {
                         val reason = event.optString("reason", "unavailable").ifBlank { "unavailable" }
                         if (reason == "disconnected") {
-                            synchronized(subscriptionLock) { needsResubscribe = true }
-                            viewModel.onDisconnected()
+                            synchronized(subscriptionLock) {
+                                if (generation != ownGeneration) return@registerPreviewFrameListener
+                                generation += 1
+                                isCut = true
+                                viewModel.onDisconnected()
+                            }
+                            wake.trySend(Unit)
                         } else {
-                            viewModel.onFrame(RemoteBrowserFrame.Unavailable(reason))
+                            show(RemoteBrowserFrame.Unavailable(reason))
                         }
                     }
                 }
             }
-            var leakCleanup = false
             synchronized(subscriptionLock) {
-                if (closed || subscriptionGeneration != myGen) {
-                    leakCleanup = true
-                } else {
-                    currentSubId = assignedSubId
-                    frameListener = newListener
-                    needsResubscribe = false
+                currentSubId = assignedSubId
+                frameListener = newListener
+                if (!closed) return true
+            }
+            endStream()
+            return false
+        }
+
+        fun isAway(): Boolean {
+            val hosts = coreClient.workspace.value.hosts.filter { envId == null || it.id == envId }
+            return hosts.isNotEmpty() && hosts.none { it.isOnline }
+        }
+
+        /**
+         * Asks again whenever the view has no stream of the tab it shows. A connection can go and come back without a change that is seen
+         * here, so while there is none it also looks by itself.
+         */
+        suspend fun keepStream() {
+            while (true) {
+                val tab = wantedTab()
+                val change = merge(wake.receiveAsFlow(), viewModel.uiState.filter { streamTab(it.selectedTabId) != tab }.map { })
+                val hasStream = synchronized(subscriptionLock) { currentSubId != null && !isCut && subscribedTab == tab }
+                if (isAway()) {
+                    endStream()
+                    synchronized(subscriptionLock) {
+                        if (!closed && viewModel.uiState.value.streamUnavailableReason != "disconnected") viewModel.onDisconnected()
+                    }
+                } else if (hasStream) {
+                    change.first()
+                    continue
+                } else if (subscribeForTab(tab)) {
+                    continue // The tab can have changed, or the socket gone, in the meantime.
                 }
+                withTimeoutOrNull(RETRY_MS) { change.first() }
             }
-            if (leakCleanup) {
-                newListener?.close()
-                liveRpc?.unsubscribeLiveViewTopic(envId, assignedSubId)
-                return false
-            }
-            return true
         }
 
         val controlListener = liveRpc?.registerLiveViewControlListener(target.rawThreadId) { controlObj ->
@@ -456,55 +520,9 @@ internal class LiveRemoteBrowserSource(
             viewModel.onTabs(known + listOfNotNull(uncertain?.let { RemoteBrowserTab(it, RemoteBrowserTabOwner.OTHER) }), ownersReady = true)
         }
 
-        var activeTabId = viewModel.uiState.value.selectedTabId ?: viewModel.uiState.value.control.tabId
-        val initialOk = subscribeForTab(activeTabId)
-        val connScope = CoroutineScope(SupervisorJob() + (liveRpc?.liveViewDispatcher ?: Dispatchers.IO))
-        if (!initialOk) {
-            synchronized(subscriptionLock) { needsResubscribe = true }
-            viewModel.onFrame(RemoteBrowserFrame.Unavailable("disconnected"))
-        }
-        // S9-04 + Beta .9 P1: Always observe workspace online state for both cold-start recovery
-        // AND mid-session disconnect -> reconnect re-subscription.
-        // 3-state mapping: 0 = unknown/empty hosts (no false disconnect), 1 = online, 2 = explicitly offline.
-        connScope.launch {
-            var sawOnline = initialOk
-            coreClient.workspace
-                .map { ws ->
-                    val matching = if (envId == null) ws.hosts else ws.hosts.filter { it.id == envId }
-                    when {
-                        matching.isEmpty() -> 0
-                        matching.any { it.isOnline } -> 1
-                        else -> 2
-                    }
-                }
-                .distinctUntilChanged()
-                .collect { hostState ->
-                    if (hostState == 1) {
-                        sawOnline = true
-                        val (shouldSub, tab) = synchronized(subscriptionLock) {
-                            (!closed && (currentSubId == null || needsResubscribe)) to activeTabId
-                        }
-                        if (shouldSub) {
-                            subscribeForTab(viewModel.uiState.value.selectedTabId ?: tab)
-                        }
-                    } else if (hostState == 2 && sawOnline) {
-                        val staleListener: AutoCloseable?
-                        val staleSubId: String?
-                        synchronized(subscriptionLock) {
-                            if (closed) return@collect
-                            subscriptionGeneration += 1L
-                            needsResubscribe = true
-                            staleListener = frameListener
-                            frameListener = null
-                            staleSubId = currentSubId
-                            currentSubId = null
-                        }
-                        staleListener?.close()
-                        staleSubId?.let { liveRpc?.unsubscribeLiveViewTopic(envId, it) }
-                        viewModel.onDisconnected()
-                    }
-                }
-        }
+        if (!subscribeForTab(wantedTab())) viewModel.onFrame(RemoteBrowserFrame.Unavailable("disconnected"))
+        connScope.launch { keepStream() }
+        connScope.launch { coreClient.workspace.collect { wake.trySend(Unit) } }
         threadServices?.takeIf { viewModel.followsTabs }?.let { services ->
             val named = HostScopedThreadId.parse(threadId)
             connScope.launch {
@@ -517,40 +535,10 @@ internal class LiveRemoteBrowserSource(
                 connScope.launch { combine(services.liveTabs(envId.orEmpty(), target.rawThreadId), pictureSaysGone, ::Pair).collect { (list, gone) -> followTabs(list, gone) } }
             }
         }
-        if (surface == RemoteBrowserSurface.BROWSER) {
-            connScope.launch {
-                viewModel.uiState
-                    .map { it.selectedTabId }
-                    .distinctUntilChanged()
-                    .collect { nextTab ->
-                        val changed = synchronized(subscriptionLock) {
-                            if (closed || nextTab == activeTabId) false else {
-                                activeTabId = nextTab
-                                true
-                            }
-                        }
-                        if (changed) {
-                            subscribeForTab(nextTab)
-                        }
-                    }
-            }
-        }
         return AutoCloseable {
             connScope.cancel()
-            val listenerToClose: AutoCloseable?
-            val subToClose: String?
-            synchronized(subscriptionLock) {
-                closed = true
-                listenerToClose = frameListener
-                frameListener = null
-                subToClose = currentSubId
-                currentSubId = null
-            }
-            listenerToClose?.close()
+            endStream(isClosing = true)
             controlListener?.close()
-            subToClose?.let { subId ->
-                liveRpc?.unsubscribeLiveViewTopic(envId, subId)
-            }
         }
     }
 }

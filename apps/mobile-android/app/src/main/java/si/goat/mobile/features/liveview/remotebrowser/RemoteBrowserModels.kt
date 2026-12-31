@@ -63,11 +63,13 @@ sealed interface RemoteBrowserFrame {
         val bytes: ByteArray,
         val capturedAtMs: Long? = null,
         val cursor: RemoteBrowserCursor? = null,
+        /** Tells the pictures of one stream from those of the next. */
+        val stream: Long = 0L,
     ) : RemoteBrowserFrame {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Image) return false
-            return seq == other.seq &&
+            return seq == other.seq && stream == other.stream &&
                 width == other.width &&
                 height == other.height &&
                 viewportWidth == other.viewportWidth &&

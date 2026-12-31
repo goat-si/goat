@@ -242,19 +242,8 @@ class AndroidTF5EWireAndWave11FTest {
         val client = FakeLiveRpcClient(rpcHandler = { _, method, params, _ ->
             when (method) {
                 "subscribe_board" -> CoreValueResult.Success(
-                    JSONObject().put(
-                        "boardSubscription",
-                        JSONObject().put(
-                            "summary",
-                            JSONObject()
-                                .put("boardId", "brd_1")
-                                .put("epoch", "ep-1")
-                                .put("highWater", 2L)
-                                .put("activeMemberCount", 1)
-                                .put("readOnly", true)
-                                .put("tombstoned", false),
-                        ),
-                    ).toString(),
+                    JSONObject().put("boardSubscription", JSONObject().put("summary", JSONObject().put("boardId", "brd_1").put("epoch", "ep-1")
+                        .put("highWater", 2L).put("activeMemberCount", 1).put("readOnly", true).put("tombstoned", false))).toString(),
                 )
                 "board_action" -> {
                     val action = params.getJSONObject("action").getString("action")
@@ -266,10 +255,7 @@ class AndroidTF5EWireAndWave11FTest {
                                     "boardAction",
                                     JSONObject().put("action", "read").put(
                                         "result",
-                                        JSONObject()
-                                            .put("boardId", "brd_1")
-                                            .put("epoch", "ep-1")
-                                            .put("highWater", 5L)
+                                        JSONObject().put("boardId", "brd_1").put("epoch", "ep-1").put("highWater", 5L)
                                             .put(
                                                 "events",
                                                 JSONArray()
@@ -295,10 +281,7 @@ class AndroidTF5EWireAndWave11FTest {
                                             .put(
                                                 "resolvedReceipts",
                                                 JSONArray().put(
-                                                    JSONObject()
-                                                        .put("eventId", "ev-1")
-                                                        .put("memberId", "m-1")
-                                                        .put("state", "resolved"),
+                                                    JSONObject().put("eventId", "ev-1").put("memberId", "m-1").put("state", "resolved"),
                                                 ),
                                             ),
                                     ),
@@ -314,13 +297,8 @@ class AndroidTF5EWireAndWave11FTest {
                                         "memberships",
                                         JSONArray()
                                             .put(
-                                                JSONObject()
-                                                    .put("memberId", "m-1")
-                                                    .put("threadKey", "thr-1")
-                                                    .put("origin", "owner")
-                                                    .put("active", true)
-                                                    .put("muted", true)
-                                                    .put("alias", "lead"),
+                                                JSONObject().put("memberId", "m-1").put("threadKey", "thr-1").put("origin", "owner")
+                                                    .put("active", true).put("muted", true).put("alias", "lead"),
                                             )
                                             .put(
                                                 JSONObject()
@@ -457,28 +435,12 @@ class AndroidTF5EWireAndWave11FTest {
         val client = FakeLiveRpcClient(rpcHandler = { _, method, _, _ ->
             when (method) {
                 "live_view_take_control" -> CoreValueResult.Success(
-                    JSONObject().put(
-                        "liveViewControl",
-                        JSONObject()
-                            .put("controller", "you")
-                            .put("canOperate", true)
-                            .put("generation", 9L)
-                            .put("tabId", "tab-7")
-                            .put("viewportWidth", 1280)
-                            .put("viewportHeight", 800),
-                    ).toString(),
+                    JSONObject().put("liveViewControl", JSONObject().put("controller", "you").put("canOperate", true).put("generation", 9L)
+                        .put("tabId", "tab-7").put("viewportWidth", 1280).put("viewportHeight", 800)).toString(),
                 )
                 "live_view_navigate" -> CoreValueResult.Success(
-                    JSONObject()
-                        .put("openedTabId", "tab-8")
-                        .put(
-                            "liveViewControl",
-                            JSONObject()
-                                .put("controller", "you")
-                                .put("canOperate", true)
-                                .put("generation", 10L)
-                                .put("tabId", "tab-8"),
-                        ).toString(),
+                    JSONObject().put("openedTabId", "tab-8")
+                        .put("liveViewControl", JSONObject().put("controller", "you").put("canOperate", true).put("generation", 10L).put("tabId", "tab-8")).toString(),
                 )
                 else -> CoreValueResult.Success("{}")
             }
@@ -504,17 +466,17 @@ class AndroidTF5EWireAndWave11FTest {
         assertEquals("raw-thr-42", subCall.third?.getString("threadId"))
         assertEquals("tab-7", subCall.third?.getString("tabId"))
         assertEquals("peer-uuid-9", subCall.third?.getJSONObject("machine")?.getString("nodeId"))
+        // Only the full view asks for a fast stream. The thread's card stays slow.
+        assertEquals(60, subCall.third?.getJSONObject("frameCap")?.getInt("maxFps"))
+        client.nextSubId = "sub-2"
+        browserSource.connect(remoteTid, RemoteBrowserViewModel(browserSource.client, vm.uiState.value.control, viewOnly = true)).close()
+        assertFalse(client.subscriptions.last { it.first == "subscribe_preview_frames" }.third!!.has("frameCap"))
 
         // Verify cursorState { point: { fx, fy } } decoded on preview frame.
         client.previewListeners["sub-1"]?.invoke(
             JSONObject().put(
                 "event",
-                JSONObject()
-                    .put("type", "frame")
-                    .put("seq", 1L)
-                    .put("width", 100)
-                    .put("height", 80)
-                    .put("data", "AQID")
+                JSONObject().put("type", "frame").put("seq", 1L).put("width", 100).put("height", 80).put("data", "AQID")
                     .put("cursorState", JSONObject().put("point", JSONObject().put("fx", 0.25).put("fy", 0.75)).put("phase", "active")),
             ),
         )

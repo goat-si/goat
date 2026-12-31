@@ -61,6 +61,8 @@ internal class LiveHostRpcSessionCoordinator(
         val topic: String,
         var paramsJson: String?,
         var cursor: String?,
+        /** The socket that the first request went out on. */
+        val socketId: String = "",
         var ffiSubscriptionId: String? = null,
         var bridgeSubscriptionId: String? = null,
         /** The id the subscriber got; a reconnect gives the scope a new one, but it still ends it with this one. */
@@ -172,7 +174,7 @@ internal class LiveHostRpcSessionCoordinator(
             }
         }
         val ownEpoch = epochByEnv[environmentId] ?: attachmentEpoch ?: 1L
-        val desired = DesiredSubscription(scopeId, environmentId, topic, paramsJson, cursor)
+        val desired = DesiredSubscription(scopeId, environmentId, topic, paramsJson, cursor, socketId)
         val rustSub = if (socketId.isBlank()) null else runCatching {
             ffi?.subscribe(scopeId, environmentId, socketId, ownEpoch, topic, paramsJson, cursor)
         }.onFailure { err ->
@@ -217,6 +219,12 @@ internal class LiveHostRpcSessionCoordinator(
     fun subscriptionIdForScope(environmentId: String, scopeId: String): String? = synchronized(lock) {
         val sub = desiredByEnv[environmentId]?.get(scopeId) ?: return@synchronized null
         sub.bridgeSubscriptionId?.takeIf { it.isNotBlank() } ?: sub.ffiSubscriptionId?.takeIf { it.isNotBlank() }
+    }
+
+    /** The connection that carries a subscription, and the socket it was asked for on. For a computer behind a hub that is the hub. */
+    fun carrierOf(subscriptionId: String): Pair<String, String>? = synchronized(lock) {
+        desiredByEnv.values.firstNotNullOfOrNull { subs -> subs.values.firstOrNull { it.bridgeSubscriptionId == subscriptionId } }
+            ?.let { it.environmentId to it.socketId }
     }
 
     fun updateSubscriptionCursor(environmentId: String, scopeId: String, cursor: String?) = synchronized(lock) {
@@ -276,7 +284,8 @@ internal class LiveHostRpcSessionCoordinator(
         if (socketByEnv[environmentId] != socketId) return@synchronized emptyList()
         val expectedEpoch = epochByEnv[environmentId] ?: return@synchronized emptyList()
         if (attachmentEpoch != expectedEpoch) return@synchronized emptyList()
-        val retained = desiredByEnv[environmentId]?.values?.toList().orEmpty()
+        // A live picture asks for its own stream when its machine is back. A second one here would never be shown or ended.
+        val retained = desiredByEnv[environmentId]?.values?.filter { it.topic != "subscribe_preview_frames" }.orEmpty()
         if (retained.isEmpty()) return@synchronized emptyList()
         val localFfi = ffi
         if (localFfi != null) {
