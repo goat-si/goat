@@ -1188,8 +1188,7 @@ class Beta25BotsConnectorsInboxTest {
         ui.await("the roster") { ui.has("Scout") && ui.has("Archivist") }
         val row = ui.topOf("Scout")
         assertFalse("No search until it is asked for", ui.has("Clear bot search") || ui.fieldExists("Search bots"))
-        ui.click("More actions")
-        ui.click("Search bots")
+        listOf("More actions", "Search bots").forEach(ui::click)
         assertTrue("The search has its own way out", ui.has("Cancel search"))
         assertFalse("It takes the place of the header", ui.has("Connect apps"))
         assertEquals("The list stays where it is", row, ui.topOf("Scout"), 0.5f)
