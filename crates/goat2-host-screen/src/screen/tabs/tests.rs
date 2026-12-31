@@ -3124,11 +3124,8 @@ async fn fill_secret_thrice(
 /// sent, the ref is spent.
 #[tokio::test]
 async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
-    use goat2_contracts::screen_relay::ScreenTabRefusalReason as R;
-    for (reason, code) in [
-        (R::UserInControl, "user_in_control"),
-        (R::Unknown("origin_mismatch".into()), "origin_mismatch"),
-    ] {
+    for code in ["user_in_control", "origin_mismatch", "target_ambiguous"] {
+        let reason = serde_json::from_value(json!(code)).unwrap();
         let out = fill_secret_thrice_first_refused(reason).await;
         assert_eq!(out[0], json!([code, true]), "{code}: {out}");
         assert_eq!(out[1]["filled"], true, "{code}: {out}");

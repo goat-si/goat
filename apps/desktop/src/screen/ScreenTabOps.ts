@@ -8,7 +8,7 @@ import type {
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { clickTargetBlocked, scrollClearOfSticky } from "./ScreenTabClickTarget.ts";
 import { focusLost, readNodeCenter, resolveFieldNode, type LandingBlock, type TargetPoint } from "./ScreenTabInputLanding.ts";
-import { refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
+import { refuseSeveral, refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
 import { dispatchRichTextSteps, normalizeInputText } from "./ScreenTabRichInput.ts";
@@ -123,6 +123,10 @@ interface StepState {
 
 const failStep = (state: StepState, reason: string): ScreenTabOutcome =>
   state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : refused(reason);
+
+/** null is not a number of steps. */
+const parseDragSteps = (raw: unknown): number | null | undefined =>
+  raw === undefined || (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= MAX_DRAG_POINTS) ? raw : null;
 
 async function resolveTargetPoint(
   port: AutomationPort,
@@ -674,13 +678,7 @@ export async function serveExtendedTabOp(input: {
     }
     case "drag": {
       const rawPath = request["path"];
-      const rawSteps = request["steps"];
-      const requestedSteps =
-        rawSteps === undefined
-          ? undefined
-          : typeof rawSteps === "number" && Number.isSafeInteger(rawSteps) && rawSteps >= 1 && rawSteps <= MAX_DRAG_POINTS
-            ? rawSteps
-            : null;
+      const requestedSteps = parseDragSteps(request["steps"]);
       if (requestedSteps === null) return refused("params_not_allowed");
       const explicitPath = rawPath === undefined ? undefined : parsePointArray(rawPath);
       if (rawPath !== undefined && !explicitPath) return refused("params_not_allowed");
@@ -697,6 +695,8 @@ export async function serveExtendedTabOp(input: {
           if (scaled.length !== explicitPath.length) return refused("stale_reference");
           waypoints = scaled.length === 2 && scaled[0] && scaled[1] ? interpolateDragSegment(scaled[0], scaled[1], requestedSteps) : scaled;
         } else {
+          const several = await refuseSeveral(port, tabRef, to as ScreenTabTarget);
+          if (several) return several;
           const start = await resolveTargetPoint(port, lease, tabRef, from as ScreenTabTarget, stepRequestId(id, "f0"), steps);
           if ("kind" in start) return start;
           const end = await resolveTargetPoint(port, lease, tabRef, to as ScreenTabTarget, stepRequestId(id, "t0"), steps);

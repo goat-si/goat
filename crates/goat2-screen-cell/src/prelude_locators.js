@@ -77,7 +77,8 @@ const __parseSelectorSteps = (selector, scoped = false) => {
   if (typeof selector !== 'string' || selector.trim().length === 0)
     throw __locatorProblem('locator requires a nonempty CSS selector string');
   const parts = __splitSelector(selector);
-  const steps = parts.map((part) => __parseSelectorPart(part, scoped || parts.length > 1));
+  const alone = parts.length === 1 || (parts.length === 2 && parts[1].startsWith('nth='));
+  const steps = parts.map((part) => __parseSelectorPart(part, scoped || !alone));
   if (!scoped && steps[0].kind === 'nth') throw __locatorProblem('nth= narrows a selector before it, such as "li >> nth=0"');
   return steps;
 };
@@ -88,12 +89,16 @@ const __isChainSelector = (target) =>
 const __describeSteps = (steps) => 'locator ' + __safeStringify(steps);
 const __combineCss = (steps) =>
   steps.length === 1 ? steps[0].selector : steps.map((step) => (step.selector.includes(',') ? ':is(' + step.selector + ')' : step.selector)).join(' ');
-// The selector of a chain the host can resolve alone, as it takes the first match. Such a chain never
+// The selector of a chain the host can resolve alone, and the one of all its matches. Such a chain never
 // asks the page: GOAT refuses to fill a secret on a page a script has run on.
 const __directSelector = (steps) => {
   const last = steps[steps.length - 1];
-  const css = steps.length > 1 && last.kind === 'nth' && last.index === 0 ? steps.slice(0, -1) : steps;
-  return css.every((step) => step.kind === 'css') ? __combineCss(css) : undefined;
+  const css = steps.length > 1 && last.kind === 'nth' ? steps.slice(0, -1) : steps;
+  if (!css.every((step) => step.kind === 'css')) return undefined;
+  const all = __combineCss(css);
+  if (css === steps) return { all, one: all };
+  if (all.startsWith('role=') && last.index !== 0) throw __locatorProblem('role= takes .first() only; use getByRole(role, { name }).nth(i)');
+  return { all, one: all + ' >> nth=' + last.index };
 };
 // Optional leading CSS scope steps, one role step, then filter and nth steps: observe() answers these.
 const __rolePlan = (steps) => {
@@ -238,15 +243,16 @@ const __NO_ELEMENT = new Set(['target_missing', 'field_mismatch']);
 const __foundNone = (answer, code) => Boolean(answer) && answer.nothingSent === true && __NO_ELEMENT.has(code);
 // Runs an action on a selector. While the host finds no element and has sent nothing, the action waits
 // for one to appear and runs again, until the time is up.
-const __onSelector = async (page, steps, selector, waitMs, run) => {
+const __onSelector = async (page, steps, { all, one }, waitMs, run) => {
   const end = __locatorNow() + waitMs;
   for (let turn = 0; ; turn += 1) {
     let settle;
     try {
-      const done = await run(selector, Math.max(1, end - __locatorNow()));
+      const done = await run(one, Math.max(1, end - __locatorNow()));
       if (!done || done.verdict !== 'refused' || !__foundNone(done, done.refusalCode)) return done;
       settle = () => done;
     } catch (error) {
+      if (error instanceof ScreenError && error.code === 'target_ambiguous' && error.nothingSent === true) throw __ambiguous(steps, undefined, []);
       if (!(error instanceof ScreenError) || !__foundNone(error, error.code)) throw error;
       settle = () => { throw error; };
     }
@@ -258,7 +264,7 @@ const __onSelector = async (page, steps, selector, waitMs, run) => {
       continue;
     }
     try {
-      const { met } = await page.common.waitFor({ target: selector, state: 'attached' }, { timeoutMs: Math.max(1, left) });
+      const { met } = await page.common.waitFor({ target: all, state: 'attached' }, { timeoutMs: Math.max(1, left) });
       if (!met) throw __missing(steps, waitMs);
     } catch (error) {
       // The host does not wait for some selectors, such as [href*="/cart"]. The action itself then asks again.

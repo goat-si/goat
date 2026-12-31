@@ -17,7 +17,7 @@ const cards = { from: card(11), to: card(22), steps: 2 };
 // In a horizontal list, scrolling card 22 into view can move card 11 out of the viewport.
 async function drag(n: number, request: object, { scrollBy = 0, dropped = true } = {}) {
   let scrollX = 0;
-  const pageX: Record<number, number> = { 11: 900, 22: 1700 };
+  const pageX: Record<number, number> = { 11: 900, 22: 1700, 33: 1200 };
   const mouse: Array<[unknown, unknown, unknown]> = [];
   const lease = {
     async send(method: string, params: Record<string, unknown>, requestId?: string) {
@@ -39,7 +39,9 @@ async function drag(n: number, request: object, { scrollBy = 0, dropped = true }
       }),
     end() {},
   };
-  const port = { cdp: async () => lease } as unknown as AutomationPort;
+  // The list draws its rows into other elements once it has scrolled.
+  const querySelector = async (_ref: unknown, selector: string) => ({ backendNodeId: selector.endsWith("nth=1") ? null : scrollX === 0 ? 11 : 33 });
+  const port = { cdp: async () => lease, querySelector } as unknown as AutomationPort;
   const result = await serveRequest(port, id(n), { op: "drag", tabRef: ref, html5: false, ...request }, 10_000, () => 0);
   return { result, mouse };
 }
@@ -63,6 +65,12 @@ test("drag re-reads its start after scrolling the end into view and presses wher
   assert.equal(result.kind, "ok");
   assert.deepEqual(mouse.find(([type]) => type === "mousePressed"), ["mousePressed", 100, 100], "card 11 moved from x 900 to x 100");
   assert.deepEqual(mouse.find(([type]) => type === "mouseReleased"), ["mouseReleased", 900, 100]);
+});
+
+test("drag looks its end up after its start was scrolled into view", async () => {
+  const { result, mouse } = await drag(5, { from: card(22), to: { kind: "selector", selector: "[data-row='7']" }, steps: 1 }, { scrollBy: 800 });
+  assert.equal(result.kind, "ok");
+  assert.deepEqual(mouse.at(-1), ["mouseReleased", 400, 100]);
 });
 
 test("drag whose start scrolled out of view while its end scrolled in is refused before any mouse event", async () => {
