@@ -37,14 +37,17 @@ fn looks_unparsed(evaluated: &Value) -> bool {
 
 /// Whether errors on this page carry frames at all. A page can turn them off
 /// (`Error.stackTraceLimit`, `Error.prepareStackTrace`); then a throw looks like a parse error.
+/// Only read: an error thrown to find out would run the page's own `prepareStackTrace`.
+const FRAMES_SHOWN: &str = r#"(() => {
+  const limit = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit")?.value;
+  return typeof Error.prepareStackTrace !== "function" && typeof limit === "number" && limit >= 1;
+})()"#;
+
 async fn errors_show_frames(handle: &TabHandle) -> bool {
-    let probe = json!({"expression": "throw new SyntaxError()", "returnByValue": true});
-    let answered = handle.cdp("Runtime.evaluate", probe).await;
-    answered.is_ok_and(|probe| {
-        probe["exceptionDetails"]["exception"]["description"]
-            .as_str()
-            .is_some_and(|description| description.contains(FRAME))
-    })
+    let read =
+        json!({"expression": FRAMES_SHOWN, "returnByValue": true, "throwOnSideEffect": true});
+    let answered = handle.cdp("Runtime.evaluate", read).await;
+    answered.is_ok_and(|shown| shown["result"]["value"] == true)
 }
 
 /// Runs evaluate.

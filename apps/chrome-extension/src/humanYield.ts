@@ -10,6 +10,7 @@ import {
   type HumanYieldReason,
 } from "./protocol.ts";
 import {
+  OVERLAY_ASIDE_SCRIPT,
   OVERLAY_RESTORE_SCRIPT,
   buildOverlayInstallScript,
   buildOverlayPassScript,
@@ -332,6 +333,18 @@ export class HumanYieldManager {
   async closeAgentInputWindow(tabId: number): Promise<void> {
     this.frames.agentEnds(tabId);
     await this.evalInputWindow(tabId, OVERLAY_RESTORE_SCRIPT + buildAgentInputWindowScript(false));
+  }
+
+  /** Runs a hit test with the control bar out of its way. */
+  async runThroughOverlay<T>(tabId: number, hitTest: () => Promise<T>): Promise<T> {
+    // Also while the bar is only being put up, right after a navigation.
+    const run = (script: string) => this.callbacks.sendIsolatedEval?.(tabId, script, false).catch(() => {});
+    await run(OVERLAY_ASIDE_SCRIPT);
+    try {
+      return await hitTest();
+    } finally {
+      await run(OVERLAY_RESTORE_SCRIPT);
+    }
   }
 
   private async evalInputWindow(tabId: number, script: string): Promise<void> {

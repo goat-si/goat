@@ -172,17 +172,14 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
         (json!({"text": "Uncaught"}), threw.clone()),
     ] {
         for page_hides_frames in [false, true] {
-            let (answer, shown) = (details.clone(), shown.clone());
+            let answer = details.clone();
             let fixture = Fixture::new(&[], move |method, params| {
                 (method == "Runtime.evaluate").then(|| {
                     // Every other expression is the host's own question whether errors here show frames.
-                    let answer = match (params["expression"] == "go()", page_hides_frames) {
-                        (true, _) => answer.clone(),
-                        (false, false) => json!({"text": "Uncaught", "exception": shown}),
-                        (false, true) => {
-                            json!({"text": "Uncaught", "exception": {"className": "SyntaxError"}})
-                        }
-                    };
+                    if params["expression"] != "go()" {
+                        assert_eq!(params["throwOnSideEffect"], true);
+                        return Ok(json!({"result": {"value": !page_hides_frames}}));
+                    }
                     Ok(json!({"result": {}, "exceptionDetails": answer}))
                 })
             })

@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 mod console;
 use console::Unjudged;
 pub(crate) use console::{
-    Covered, HISTORY_SCRIPT, enable as enable_console, enable_if_wanted, read_history, unjudged,
-    withhold_orphan,
+    Covered, HISTORY_SCRIPT, enable as enable_console, enable_if_wanted, is_available,
+    read_history, unjudged, withhold_orphan,
 };
 
 /// Entries kept per tab (observation.ts LOG_BUFFER_LIMIT); older ones are dropped and counted.

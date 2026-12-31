@@ -4,7 +4,12 @@
 import { isRecord } from "./protocol.ts";
 
 export const OVERLAY_AUTO_FADE_MS = 120_000;
-export const OVERLAY_HOST_ID = "__goat2_bridge_control_bar__";
+/** What GOAT keeps in its own world. An element of the page with that id answers to the name as well, but is no own property. */
+const own = (name: string): string => `(Object.hasOwn(globalThis, "${name}") ? globalThis.${name} : undefined)`;
+/** The bar GOAT put on the page, and the sheet that hides it or lets input through. */
+export const OWN_BAR = own("__goat2OverlayHost");
+const OWN_MODE = own("__goat2OverlayMode");
+const REMOVE_BAR = `${OWN_BAR}?.remove();`;
 export const ISOLATED_WORLD_NAME = "goat2-isolated";
 
 /**
@@ -13,29 +18,23 @@ export const ISOLATED_WORLD_NAME = "goat2-isolated";
  * text injection so strict CSP and Trusted Types pages remain intact.
  */
 export function buildOverlayInstallScript(autoFadeMs: number = OVERLAY_AUTO_FADE_MS): string {
-  const hostIdJson = JSON.stringify(OVERLAY_HOST_ID);
   const fadeMs = Math.max(1_000, Math.floor(autoFadeMs));
   return `(() => {
-    const HOST_ID = ${hostIdJson};
     const rootEl = document.documentElement;
     if (!rootEl) return { mounted: false };
 
-    const existingHost = document.getElementById(HOST_ID);
-    if (existingHost) {
-      // Always recreate in a fresh isolated world so the closed-shadow Take over button
-      // binds to the current world's __goat2ResolveYield callback.
-      existingHost.remove();
-    }
+    ${REMOVE_BAR}
 
     const host = document.createElement("div");
-    host.id = HOST_ID;
-    host.setAttribute("data-goat2-overlay", "true");
     host.style.position = "fixed";
     host.style.top = "12px";
     host.style.right = "12px";
     host.style.zIndex = "2147483647";
     host.style.pointerEvents = "auto";
     host.style.display = "block";
+    host.style.opacity = "1";
+    // Before Chrome 148 a new debugger session has a world of its own, which does not know the bar of the one before.
+    for (const el of [...rootEl.children]) if (el.localName === "div" && !el.firstChild && el.style?.cssText === host.style.cssText) el.remove();
     const shadow = host.attachShadow({ mode: "closed" });
     // Changes to this sheet are no page mutations, so a screenshot's before and after checks still agree.
     const mode = new CSSStyleSheet();
@@ -99,8 +98,6 @@ export function buildOverlayInstallScript(autoFadeMs: number = OVERLAY_AUTO_FADE
     rootEl.appendChild(host);
     globalThis.__goat2OverlayHost = host;
 
-    host.style.display = "block";
-    host.style.opacity = "1";
     if (typeof host.animate === "function") {
       try {
         host.animate([{ opacity: 0.01 }, { opacity: 1 }], { duration: 120, fill: "forwards" });
@@ -113,12 +110,11 @@ export function buildOverlayInstallScript(autoFadeMs: number = OVERLAY_AUTO_FADE
       clearTimeout(globalThis.__goat2FadeTimer);
     }
     globalThis.__goat2FadeTimer = setTimeout(() => {
-      const el = document.getElementById(HOST_ID);
-      if (el && typeof el.animate === "function") {
+      if (typeof host.animate === "function") {
         try {
-          el.animate([{ opacity: 1 }, { opacity: 0.22 }], { duration: 300, fill: "forwards" });
+          host.animate([{ opacity: 1 }, { opacity: 0.22 }], { duration: 300, fill: "forwards" });
         } catch {
-          el.style.opacity = "0.22";
+          host.style.opacity = "0.22";
         }
       }
     }, ${fadeMs});
@@ -129,20 +125,18 @@ export function buildOverlayInstallScript(autoFadeMs: number = OVERLAY_AUTO_FADE
 
 export function buildOverlayVisibilityScript(hidden: boolean): string {
   return `(() => {
-    globalThis.__goat2OverlayMode?.replaceSync(${JSON.stringify(hidden ? ":host { display: none !important; }" : "")});
+    ${OWN_MODE}?.replaceSync(${JSON.stringify(hidden ? ":host { display: none !important; }" : "")});
     return { hidden: ${hidden ? "true" : "false"} };
   })()`;
 }
 
 export function buildOverlayRemoveScript(): string {
-  const hostIdJson = JSON.stringify(OVERLAY_HOST_ID);
   return `(() => {
     if (globalThis.__goat2FadeTimer) {
       clearTimeout(globalThis.__goat2FadeTimer);
       globalThis.__goat2FadeTimer = 0;
     }
-    const el = document.getElementById(${hostIdJson});
-    if (el) el.remove();
+    ${REMOVE_BAR}
     return { removed: true };
   })()`;
 }
@@ -164,25 +158,13 @@ export function pointerTarget(method: string, params: Record<string, unknown> = 
 export function buildOverlayPassScript(point: Point | null): string {
   if (point === null) return "";
   return `{
-    const box = globalThis.__goat2OverlayHost?.getBoundingClientRect();
+    const box = ${OWN_BAR}?.getBoundingClientRect();
     if (box && ${point.x} >= box.left && ${point.x} <= box.right && ${point.y} >= box.top && ${point.y} <= box.bottom) {
-      globalThis.__goat2OverlayMode?.replaceSync(":host { pointer-events: none !important; }");
+      ${OVERLAY_ASIDE_SCRIPT}
     }
   }`;
 }
 
-export const OVERLAY_RESTORE_SCRIPT = `globalThis.__goat2OverlayMode?.replaceSync("");`;
-
-/** The same hit test with the bar out of the way for as long as it runs. The host's world cannot reach the bar's sheet. */
-export function passHitTestThroughOverlay(functionDeclaration: string): string {
-  return `function (...args) {
-    const pass = new CSSStyleSheet();
-    pass.replaceSync(${JSON.stringify(`#${OVERLAY_HOST_ID} { pointer-events: none !important; }`)});
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, pass];
-    try {
-      return (${functionDeclaration}).apply(this, args);
-    } finally {
-      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== pass);
-    }
-  }`;
-}
+/** Lets everything through the bar, until the next line undoes it. */
+export const OVERLAY_ASIDE_SCRIPT = `${OWN_MODE}?.replaceSync(":host { pointer-events: none !important; }");`;
+export const OVERLAY_RESTORE_SCRIPT = `${OWN_MODE}?.replaceSync("");`;

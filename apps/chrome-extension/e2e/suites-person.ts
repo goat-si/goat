@@ -3,11 +3,11 @@
 import * as assert from "node:assert/strict";
 
 import { AGENT_INPUT_ECHO_MS } from "../src/takeoverGuards.ts";
-import { OVERLAY_HOST_ID } from "../src/controlBar.ts";
 import { isRecord, type ExternalTabSummary } from "../src/protocol.ts";
 import { waitForCondition, type ChromeExtensionE2EHarness } from "./bridge-harness.ts";
 import type { FixtureServers } from "./fixtures.ts";
 import {
+  CONTROL_BAR,
   assertOkResult,
   assertOkValue,
   dispatchMouseClick,
@@ -44,7 +44,7 @@ async function runPersonInput(harness: ChromeExtensionE2EHarness, fixtures: Fixt
   const url = `${fixtures.originA}/yield-test?suite=7`;
   const yieldOf = (tabId: number) => (frame: Record<string, unknown>) => frame["t"] === "human.yield" && frame["tabId"] === tabId;
   const watching = async (tabId: number) => {
-    await waitForCondition("control bar", async () => (await read(harness, tabId, `Boolean(document.getElementById(${JSON.stringify(OVERLAY_HOST_ID)}))`)) || null, 10_000, 50);
+    await waitForCondition("control bar", async () => (await read(harness, tabId, `Boolean(${CONTROL_BAR})`)) || null, 10_000, 50);
     return read<{ x: number; y: number }>(
       harness,
       tabId,

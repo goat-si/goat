@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildPanelFallbackApi } from "../backgroundAdapters.ts";
-import { DownloadGuardManager, type DownloadsChromeApi } from "../downloads.ts";
+import { OVERLAY_ASIDE_SCRIPT, OVERLAY_RESTORE_SCRIPT } from "../controlBar.ts";
 import {
   injectableHideForeignExtensionIframes,
   injectableRestoreForeignExtensionIframes,
@@ -8,7 +8,7 @@ import {
 } from "../extensionOriginBarrier.ts";
 import { AppModePopupFallbackManager, type PanelFallbackChromeApi } from "../uiPanelFallback.ts";
 import { VaultPermissionGate } from "../vaultPermissionGate.ts";
-import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeTab } from "./testHelpers.ts";
+import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeDownloadGuard, makeTab } from "./testHelpers.ts";
 
 const FOREIGN_EXT_ID = "ponmlkjihgfedcbaponmlkjihgfedcba";
 
@@ -215,6 +215,19 @@ describe("Input and pictures of the page the agent looked at", () => {
     const typing = [key({ key: "ć", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 3 }), key({ key: "j", code: "KeyC", modifiers: 2 }), key({ key: "ㅓ", code: "KeyC", windowsVirtualKeyCode: 74, modifiers: 2 })];
     for (const [method, params] of [...typing, key({ key: "c" }), key({ key: "a", modifiers: 4, commands: ["selectAll"] }), key({ key: "Delete" }), key({ type: "keyUp", key: "c", modifiers: 4 }), mouse({})]) {
       await expect(h.dbg.sendCommand(10, method, params, undefined, undefined, { actor: "agent" }), JSON.stringify(params)).resolves.toEqual({});
+    }
+  });
+
+  it("moves the control bar aside for as long as a hit test runs, and for no other script", async () => {
+    const h = makeDebuggerHarness({ isWatched: true, sendCommandImpl: async (_target, method, params) => (params?.["awaitPromise"] === true ? new Promise(() => {}) : method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } }, result: { value: { pageKind: null, targetKind: null, hasSecretInputs: false } } }) });
+    await h.dbg.attachTab(10);
+    // Right after a navigation, too, when the bar is only being put up.
+    h.humanYield.resetOverlayForNavigation(10);
+    for (const effect of ["read", "hit_test"] as const) {
+      const before = h.sent.length;
+      await h.dbg.sendCommand(10, "Runtime.callFunctionOn", { functionDeclaration: "f" }, undefined, undefined, { effect });
+      const steps = h.sent.slice(before).map(({ method, params }) => params?.["expression"] ?? method).filter((step) => /callFunctionOn|OverlayMode/u.test(String(step)));
+      expect(steps).toEqual(effect === "read" ? ["Runtime.callFunctionOn"] : [OVERLAY_ASIDE_SCRIPT, "Runtime.callFunctionOn", OVERLAY_RESTORE_SCRIPT]);
     }
   });
 
@@ -728,38 +741,13 @@ describe("C4 Round-1 Regressions: P1 #5, #6, #7, #8", () => {
   });
 
   it("P1 #7: correlated download from an unarmed tab is NOT misattributed to another tab's guard window", async () => {
-    const clock = new FakeClock();
-    const listeners: {
-      filename: ((item: chrome.downloads.DownloadItem, suggest: (s?: chrome.downloads.FilenameSuggestion) => void) => boolean | undefined) | null;
-      created: ((item: chrome.downloads.DownloadItem) => void) | null;
-    } = { filename: null, created: null };
-    const api: DownloadsChromeApi = {
-      hasDownloadsPermission: async () => true,
-      hasNotificationsPermission: async () => false,
-      cancelDownload: async () => {},
-      addDeterminingFilenameListener: (fn) => {
-        listeners.filename = fn;
-      },
-      removeDeterminingFilenameListener: () => {},
-      addChangedListener: () => {},
-      removeChangedListener: () => {},
-      addCreatedListener: (fn) => {
-        listeners.created = fn;
-      },
-      removeCreatedListener: () => {},
-    };
-    const mgr = new DownloadGuardManager(api, () => {}, clock);
+    const { mgr, suggested, download } = makeDownloadGuard();
     // Only Tab 20 is armed; Tab 10 is NOT armed
     await mgr.armDownloadGuard(20, "tab-twenty", 30_000);
     mgr.recordCdpDownloadWillBegin({ tabId: 10, url: "https://a.example/file.csv", suggestedFilename: "file.csv" });
-    listeners.created?.({ id: 500, url: "https://a.example/file.csv", filename: "file.csv" });
-
-    const suggestions: Array<chrome.downloads.FilenameSuggestion | undefined> = [];
-    listeners.filename?.({ id: 500, url: "https://a.example/file.csv", filename: "file.csv" }, (s) =>
-      suggestions.push(s),
-    );
+    download(500, "https://a.example/file.csv", "file.csv");
     // Must NOT isolate into tab-twenty!
-    expect(suggestions).toEqual([undefined]);
+    expect(suggested).toEqual([undefined]);
   });
 
   it("P1 #8: normal sidePanel and app-mode popup opens do not coalesce across windows, and popup URL uses manifest default_popup", async () => {

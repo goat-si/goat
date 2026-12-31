@@ -1,5 +1,6 @@
+import * as vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
-import { OVERLAY_HOST_ID, buildOverlayInstallScript, buildOverlayRemoveScript, buildOverlayVisibilityScript } from "../controlBar.ts";
+import { buildOverlayInstallScript, buildOverlayRemoveScript, buildOverlayVisibilityScript } from "../controlBar.ts";
 import { HumanYieldManager } from "../humanYield.ts";
 import { buildAgentInputWindowScript, buildTrustedInputWatcherScript } from "../takeoverGuards.ts";
 import type { HumanResumeFrame, HumanYieldFrame } from "../protocol.ts";
@@ -7,19 +8,11 @@ import { FakeClock, makeDebuggerHarness } from "./testHelpers.ts";
 
 describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/Trusted-Types safe overlay", () => {
   it("blocks commands with user_in_control after yield, then blocks mutations with stale_generation after Hand back until observe()", async () => {
-    const clock = new FakeClock();
     const yields: HumanYieldFrame[] = [];
     const resumes: HumanResumeFrame[] = [];
     const detachSpy = vi.fn(async (_tabId: number) => {});
 
-    const mgr = new HumanYieldManager(
-      {
-        emitYield: (f) => yields.push(f),
-        emitResume: (f) => resumes.push(f),
-        detachTabOnYield: detachSpy,
-      },
-      clock,
-    );
+    const mgr = new HumanYieldManager({ emitYield: (f) => yields.push(f), emitResume: (f) => resumes.push(f), detachTabOnYield: detachSpy }, new FakeClock());
 
     // Initially allowed
     expect(() => mgr.assertCommandAllowed(10, "Input.dispatchMouseEvent")).not.toThrow();
@@ -101,7 +94,8 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     // Mounts on document.documentElement (<html>), NEVER document.body
     expect(installScript).toContain("document.documentElement");
     expect(installScript).not.toContain("document.body");
-    expect(installScript).toContain(OVERLAY_HOST_ID);
+    // Nothing on the element tells a page whose it is.
+    expect(installScript).not.toMatch(/host\.(?:id|className|setAttribute)|getElementById/u);
     expect(installScript).toContain("attachShadow");
     expect(installScript).toContain("CSSStyleSheet");
     expect(installScript).toContain(".animate(");
@@ -118,12 +112,26 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     expect(watcherScript).toContain("keydown");
     expect(watcherScript).not.toContain("wheel");
 
-    // P1-5: Recreates existing closed shadow host cleanly so Take over rebinds in fresh isolated worlds
-    expect(installScript).toContain("existingHost.remove()");
-
     // P1-4: Ref-counted agent input window prevents nested input clobbering
     expect(buildAgentInputWindowScript(true)).toContain("__goat2AgentInputCount");
     expect(buildAgentInputWindowScript(false)).toContain("Math.max(0, cur - 1)");
+  });
+
+  it("leaves one bar, whichever world put up the one before, and touches no element of the page", () => {
+    const children: object[] = [];
+    const element = (localName: string) => {
+      const style: object = Object.defineProperty({}, "cssText", { get(this: object) { return JSON.stringify(this); } });
+      return { localName, style, setAttribute: () => {}, addEventListener: () => {}, appendChild: () => {}, attachShadow: () => element("shadow"), remove() { children.splice(children.indexOf(this), 1); } };
+    };
+    const document = { createElement: element, documentElement: { children, appendChild: (child: object) => children.push(child) } };
+    const world = () => vm.createContext({ document, CSSStyleSheet: class { replaceSync(): void {} }, setTimeout: () => 1, clearTimeout: () => {} });
+    const [first, second] = [world(), world()];
+    const page = [element("body"), element("div"), { localName: "div" }];
+    children.push(...page);
+    for (const each of [first, first, second]) vm.runInContext(buildOverlayInstallScript(), each);
+    expect(children).toHaveLength(4);
+    vm.runInContext(buildOverlayRemoveScript(), second);
+    expect(children).toEqual(page);
   });
 
   it("P1-7: rehydrates mustLookAgainTabs across SW restarts", () => {

@@ -35,6 +35,9 @@ export function assertOkResult(
   return res.result;
 }
 
+/** GOAT's control bar: the only element a test page has beside its head and body. */
+export const CONTROL_BAR = "[...document.documentElement.children].find((el) => el.localName === 'div')";
+
 export async function waitForTabReady(harness: ChromeExtensionE2EHarness, tabId: number): Promise<void> {
   await waitForCondition(
     `tab ${tabId} document.readyState === complete`,

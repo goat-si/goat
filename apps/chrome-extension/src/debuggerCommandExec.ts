@@ -18,7 +18,6 @@ import {
   historyEntryUrl,
   classifyWithheldTabUrl,
 } from "./extensionOriginBarrier.ts";
-import { passHitTestThroughOverlay } from "./controlBar.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import { BridgeOperationError, toErrorMessage, isRecord, type CallTerms, type CommandEffect } from "./protocol.ts";
 import type { ClockAdapter } from "./nativePort.ts";
@@ -288,13 +287,6 @@ function withoutTitles(history: Record<string, unknown> | undefined): Record<str
   return { currentIndex: history?.["currentIndex"], entries: entries.map(({ id, url }) => ({ id, url })) };
 }
 
-/** The command as it goes to Chrome: a hit test runs with the control bar out of the way. */
-function commandParams(params: Record<string, unknown> | undefined, effect: CommandEffect): Record<string, unknown> | undefined {
-  const source = params?.["functionDeclaration"];
-  if (effect !== "hit_test" || typeof source !== "string") return params;
-  return { ...params, functionDeclaration: passHitTestThroughOverlay(source) };
-}
-
 /** What is refused by the command alone, whatever the tab shows. */
 function assertCommandShape(method: string, params: Record<string, unknown> | undefined, actor: CallTerms["actor"]): void {
   if (!isAllowedCdpMethod(method, params)) {
@@ -324,7 +316,11 @@ function assertCommandShape(method: string, params: Record<string, unknown> | un
 }
 
 async function sendToPage(ctx: CommandExecContext, target: ChromeDebuggee, tabId: number, method: string, params: Record<string, unknown> | undefined, effect: CommandEffect) {
-  const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
+  const send = () => {
+    ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+    return ctx.api.sendCommand(target, method, params);
+  };
+  const result = effect === "hit_test" && target.sessionId === undefined ? await ctx.humanYield.runThroughOverlay(tabId, send) : await send();
   // What a person who took the tab does meanwhile is not for the agent to see.
   if (method === "Page.printToPDF") ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
   return result;

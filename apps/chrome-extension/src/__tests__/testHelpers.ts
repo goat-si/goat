@@ -3,9 +3,10 @@
 import { vi } from "vitest";
 import type { KeyValueStorage } from "../auth.ts";
 import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
+import { DownloadGuardManager, type FilenameListener } from "../downloads.ts";
 import { HumanYieldManager } from "../humanYield.ts";
 import type { ClockAdapter } from "../nativePort.ts";
-import type { CdpEventFrame } from "../protocol.ts";
+import type { CdpEventFrame, DownloadEventFrame } from "../protocol.ts";
 import { UrlGuard } from "../urlGuard.ts";
 import type { VaultPermissionGate } from "../vaultPermissionGate.ts";
 
@@ -233,4 +234,28 @@ export function makeDebuggerHarness(options: {
   );
 
   return { dbg, clock, tabs, sent, events, frames, whenAttachedChanged, attachSpy, detachSpy, mitigateSpy, restoreSpy, humanYield, urlGuard };
+}
+
+/** A download guard with the listeners Chrome would call. download() reports one from its start to the question where it goes. */
+export function makeDownloadGuard() {
+  const clock = new FakeClock();
+  const events: DownloadEventFrame[] = [];
+  const listeners: { filename: FilenameListener | null; created: ((item: chrome.downloads.DownloadItem) => void) | null } = { filename: null, created: null };
+  const mgr = new DownloadGuardManager({
+    hasDownloadsPermission: async () => true,
+    hasNotificationsPermission: async () => false,
+    cancelDownload: async () => {},
+    addDeterminingFilenameListener: (fn) => { listeners.filename = fn; },
+    removeDeterminingFilenameListener: () => { listeners.filename = null; },
+    addChangedListener: () => {},
+    removeChangedListener: () => {},
+    addCreatedListener: (fn) => { listeners.created = fn; },
+    removeCreatedListener: () => { listeners.created = null; },
+  }, (event) => events.push(event), clock);
+  const suggested: Array<chrome.downloads.FilenameSuggestion | undefined> = [];
+  const download = (id: number, url: string, filename: string, mime?: string, atFirst = filename) => {
+    listeners.created?.({ id, url, filename: atFirst });
+    listeners.filename?.({ id, url, filename, ...(mime ? { mime } : {}) }, (suggestion) => suggested.push(suggestion));
+  };
+  return { mgr, clock, events, listeners, suggested, download };
 }

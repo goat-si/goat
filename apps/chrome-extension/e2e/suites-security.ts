@@ -4,7 +4,6 @@ import * as assert from "node:assert/strict";
 import { DebuggerManager } from "../src/debugger.ts";
 import { DownloadGuardManager } from "../src/downloads.ts";
 import { HumanYieldManager } from "../src/humanYield.ts";
-import { OVERLAY_HOST_ID } from "../src/controlBar.ts";
 import { isRecord, type DownloadEventFrame, type ExternalTabSummary } from "../src/protocol.ts";
 import { UrlGuard } from "../src/urlGuard.ts";
 import { ChromeExtensionE2EHarness, waitForCondition } from "./bridge-harness.ts";

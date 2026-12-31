@@ -78,10 +78,12 @@ function page(specs: readonly Spec[]) {
   return Object.assign(root(specs), { title: "", location: { pathname: "/", search: "" } });
 }
 
-function probe(specs: readonly Spec[], method = "Runtime.evaluate", params?: Record<string, unknown>, bar = false): SensitiveSurfaceProbe {
+function probe(specs: readonly Spec[], method = "Runtime.evaluate", params?: Record<string, unknown>, bar: boolean | "claimed" = false): SensitiveSurfaceProbe {
   const document = page(specs);
   // GOAT's control bar is the first element, on top of the rest.
-  const context = vm.createContext({ document, URLSearchParams, __goat2OverlayHost: bar ? document.all()[0] : undefined });
+  const named = { __goat2OverlayHost: bar ? document.all()[0] : undefined };
+  // An element of the page with that id is found by name too, through the window's prototype.
+  const context = vm.createContext(Object.assign(Object.create(bar === "claimed" ? named : null), { document, URLSearchParams }, bar === "claimed" ? {} : named));
   if (bar) document["elementsFromPoint"] = () => document.all();
   return vm.runInContext(buildSensitiveSurfaceProbeExpression(method, params), context) as SensitiveSurfaceProbe;
 }
@@ -144,6 +146,7 @@ describe("sensitive fields the probe finds", () => {
     expect(probe([{ tag: "x-host", shadow: [{ attrs: { type: "password" } }] }], "Input.dispatchMouseEvent", params).targetKind).toBe("secret_input");
     expect(probe([{ tag: "x-host", shadow: [{ tag: "button" }] }], "Input.dispatchMouseEvent", params).targetKind).toBe(null);
     expect(probe([{ tag: "div" }, { tag: "iframe" }], "Input.dispatchMouseEvent", params, true).targetKind).toBe("unverifiable_frame");
+    expect(probe([{ attrs: { type: "password", id: "__goat2OverlayHost" } }], "Input.dispatchMouseEvent", params, "claimed").targetKind).toBe("secret_input");
   });
 });
 

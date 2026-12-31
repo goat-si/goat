@@ -605,6 +605,12 @@ async fn analyze(handle: &TabHandle, record: &Record, mask: &ReplyMask) -> Value
         "storageKeys": storage,
         "emulation": emulation,
     });
+    let is_blind = !super::ops_logs::is_available(handle);
+    put(
+        &mut value,
+        "consoleUnavailable",
+        is_blind.then_some(true.into()),
+    );
     put(&mut value, "probeSkipped", probe.err().map(Value::from));
     put(&mut value, "recordedSince", record.since.map(Value::from));
     if !fits_value_budget(&value) {

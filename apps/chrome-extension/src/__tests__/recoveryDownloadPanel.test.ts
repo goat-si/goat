@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { DOWNLOAD_CORRELATION_WINDOW_MS } from "../downloadCorrelation.ts";
-import { DownloadGuardManager, type DownloadsChromeApi } from "../downloads.ts";
-import type { DownloadEventFrame } from "../protocol.ts";
 import { AppModePopupFallbackManager, type PanelFallbackChromeApi } from "../uiPanelFallback.ts";
-import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeTab } from "./testHelpers.ts";
+import { OWN_EXT_ID, makeDebuggerHarness, makeDownloadGuard, makeTab } from "./testHelpers.ts";
 
 describe("G2-EXT-4 P0: Respect user debugger cancel across restarts and withheld transitions", () => {
   it("records explicit user cancellation, persists across SW restart, forbids auto-reattach, and requires explicit re-consent", async () => {
@@ -45,34 +43,7 @@ describe("G2-EXT-4 P0: Respect user debugger cancel across restarts and withheld
 describe("G2-EXT-4 P1: Bounded 5 s FIFO download correlation", () => {
   it("correlates Page.downloadWillBegin with chrome.downloads.onCreated in FIFO order and expires after 5 s", async () => {
     expect(DOWNLOAD_CORRELATION_WINDOW_MS).toBe(5_000);
-    const clock = new FakeClock();
-    const events: DownloadEventFrame[] = [];
-    const listeners: {
-      filename: ((item: chrome.downloads.DownloadItem, suggest: (s?: chrome.downloads.FilenameSuggestion) => void) => boolean | undefined) | null;
-      created: ((item: chrome.downloads.DownloadItem) => void) | null;
-    } = { filename: null, created: null };
-
-    const api: DownloadsChromeApi = {
-      hasDownloadsPermission: async () => true,
-      hasNotificationsPermission: async () => false,
-      cancelDownload: async () => {},
-      addDeterminingFilenameListener: (fn) => {
-        listeners.filename = fn;
-      },
-      removeDeterminingFilenameListener: () => {
-        listeners.filename = null;
-      },
-      addChangedListener: () => {},
-      removeChangedListener: () => {},
-      addCreatedListener: (fn) => {
-        listeners.created = fn;
-      },
-      removeCreatedListener: () => {
-        listeners.created = null;
-      },
-    };
-
-    const mgr = new DownloadGuardManager(api, (f) => events.push(f), clock);
+    const { mgr, clock, events, listeners, suggested, download } = makeDownloadGuard();
     const begin = (tabId: number, guid: string, url: string, suggestedFilename: string) => mgr.recordCdpDownloadWillBegin({ tabId, guid, url, suggestedFilename });
     await mgr.armDownloadGuard(10, "tab-ten", 30_000);
     clock.advance(50);
@@ -82,32 +53,19 @@ describe("G2-EXT-4 P1: Bounded 5 s FIFO download correlation", () => {
     begin(10, "g-1", "https://app.example/export.csv", "export.csv");
     begin(20, "g-2", "https://app.example/export.csv", "export.csv");
 
-    const suggested: Array<chrome.downloads.FilenameSuggestion | undefined> = [];
     // First onCreated matches Tab 10 (FIFO), even though Tab 20 has the newer guard window!
-    listeners.created?.({ id: 101, url: "https://app.example/export.csv", filename: "export.csv" });
-    listeners.filename?.(
-      { id: 101, url: "https://app.example/export.csv", filename: "export.csv", mime: "text/csv" },
-      (s) => suggested.push(s),
-    );
+    download(101, "https://app.example/export.csv", "export.csv", "text/csv");
     expect(suggested[0]?.filename).toBe("goat-downloads/tab-ten/export.csv");
     expect(events[0]?.tabId).toBe(10);
 
     // Second onCreated matches Tab 20 (FIFO)
-    listeners.created?.({ id: 102, url: "https://app.example/export.csv", filename: "export.csv" });
-    listeners.filename?.(
-      { id: 102, url: "https://app.example/export.csv", filename: "export.csv", mime: "text/csv" },
-      (s) => suggested.push(s),
-    );
+    download(102, "https://app.example/export.csv", "export.csv", "text/csv");
     expect(suggested[1]?.filename).toBe("goat-downloads/tab-twenty/export.csv");
     expect(events[1]?.tabId).toBe(20);
 
     // Redirected download where onCreated has empty filename correlates cleanly in onDeterminingFilename within 5 s
     begin(10, "g-redir", "https://app.example/download-redirect", "invoice.pdf");
-    listeners.created?.({ id: 104, url: "https://cdn.example/signed/abc", filename: "" });
-    listeners.filename?.(
-      { id: 104, url: "https://cdn.example/signed/abc", filename: "invoice.pdf", mime: "application/pdf" },
-      (s) => suggested.push(s),
-    );
+    download(104, "https://cdn.example/signed/abc", "invoice.pdf", "application/pdf", "");
     expect(suggested[2]?.filename).toBe("goat-downloads/tab-ten/invoice.pdf");
 
     // Entry older than 5,000 ms expires and does NOT correlate

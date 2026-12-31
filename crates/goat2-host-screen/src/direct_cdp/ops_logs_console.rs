@@ -177,7 +177,7 @@ pub(crate) async fn enable_if_wanted(
 
 /// Whether the tab can have a console. A person's own Chrome tab cannot: its pages would see the client that turns it
 /// on, and no history tells which values to mask in what they logged before. A read says so instead of showing nothing.
-pub(super) fn is_available(handle: &TabHandle) -> bool {
+pub(crate) fn is_available(handle: &TabHandle) -> bool {
     handle.external_tab_id.is_none()
 }
 
