@@ -217,3 +217,13 @@ waits for the owner.
   iOS with a header of their own or none, and some titled sheets without a close button. All use the shared one now. Two forms on Android had Cancel, and
   now have the X. They still ask before typed words are thrown away.
 - Kept as they are: the model picker, which is the same on both platforms and has its own first page, and the Android sheet that approves a pairing.
+- A second live pass, after the merge of Batch #20, showed a blue X on the iOS pairing sheet. A search then found more sheets with a close button of their
+  own. Agents, Background work and QR approval had it on the trailing side. They use the shared one now, and so do the project filter, the artifact sheets
+  and the legal page. The pairing sheet keeps its own button, because it can also be Back, in the neutral color.
+- Review of `c9b7a787bee`: approved. Three P3 for the next PR, all with the X on the leading side already: linked pull requests
+  (`ThreadPullRequestsSheetView.swift`), the pull request filter search (`PullRequestFilterSearchView.swift`) and custom snooze
+  (`ThreadsCustomSnoozeSheet.swift`) still draw their own header or X.
+- Tests on `c9b7a787bee`, iOS: 3,849 XCTest (13 skipped), 440 Swift Testing and 820 that need the Rust library, no failures. Android on `1d1be92b0d6`, after
+  which no Android file changed: 4,557 unit (22 skipped) and 745 that need the Rust library, no failures, and 557 Compose with 4 failures. Those four
+  (`Beta22BotsAndNotesTest` three times, `LiveTF3AndroidGoatBotParityTest` once) fail on `goat2` at `24641117d78` too, since #8129.
+- NOT RUN: `Build26NewTaskListInboxTests`, which hangs on this Mac on the base too, an Android emulator or device, and an iPad.
