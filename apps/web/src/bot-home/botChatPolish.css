@@ -1016,17 +1016,3 @@ html[data-reduced-motion="true"] .bot-active-work-dot {
   margin-top: 6px;
   padding-top: 8px;
 }
-
-/* An open question in the bot's composer has one header row: Not now stands at the end of the row with the title, the fold
-   button and Dismiss. That row is a flex box, so it shrinks beside the float whatever the word's length in a language. */
-[data-composer-variant="bot"] [data-dock-utility-bar]:has(+ [data-slot="collapsible"]) {
-  border-bottom: 0;
-  float: inline-end;
-  height: 24px;
-  margin-inline-start: 8px;
-  margin-top: 6px;
-  padding-inline: 0 8px;
-}
-[data-composer-variant="bot"] [data-dock-utility-bar] + [data-slot="collapsible"] > :first-child {
-  padding-inline-end: 0;
-}
