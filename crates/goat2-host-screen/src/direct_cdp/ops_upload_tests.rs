@@ -38,7 +38,18 @@ async fn upload(
         .iter()
         .map(|f| f.to_string_lossy().into_owned())
         .collect();
-    let request = json!({"op": "upload", "tabRef": tab, "target": {"kind": "selector", "selector": selector}, "files": files});
+    let target = json!({"kind": "selector", "selector": selector});
+    upload_to(port, tab, target, json!(files), roots).await
+}
+
+async fn upload_to(
+    port: &super::DirectCdpTabPort,
+    tab: &Value,
+    target: Value,
+    files: Value,
+    roots: &[PathBuf],
+) -> ScreenTabOutcome {
+    let request = json!({"op": "upload", "tabRef": tab, "target": target, "files": files});
     match port
         .send(
             &thread(),
@@ -164,6 +175,98 @@ async fn uploads_attach_verified_files_and_refuse_everything_else() {
     port.shutdown().await;
 }
 
+/// The page gets files sent in parts whole and at once, and a disabled input gets none.
+#[tokio::test]
+async fn files_sent_in_parts_reach_the_page_whole() {
+    let Some(port) = port_or_skip() else { return };
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let text = "0123456789".repeat(super::ops_upload::PART_BYTES / 5);
+    let paths =
+        ["보고서.txt", "empty.csv"].map(|name| root.join(name).to_string_lossy().into_owned());
+    std::fs::write(&paths[0], &text).unwrap();
+    std::fs::write(&paths[1], "").unwrap();
+    let server = Server::start(html(UPLOAD_PAGE)).await;
+    let tab = open(&port, &server.url("/")).await;
+    let browser = port.running_browser().await.unwrap();
+    let tab_id = tab["tabId"].as_str().unwrap().to_owned();
+    let handle = TabHandle {
+        session_id: browser.with_tab(&tab_id, |t| t.session_id.clone()).unwrap(),
+        browser,
+        tab_id,
+        external_tab_id: None,
+        request_id: "req-1".to_owned(),
+        deadline: soon(),
+        frame: None,
+    };
+    let evaluate = async |expression: &str| {
+        let params = json!({"expression": expression, "awaitPromise": true, "returnByValue": !expression.ends_with("many")});
+        handle.cdp("Runtime.evaluate", params).await.unwrap()["result"].take()
+    };
+    let input = json!({"objectId": evaluate("window.many").await["objectId"]});
+    let node = handle.cdp("DOM.describeNode", input).await.unwrap();
+    let input = json!({"backendNodeId": node["node"]["backendNodeId"]});
+    for (before, outcome, page) in [
+        (
+            "",
+            "ok",
+            json!([
+                format!("many=보고서.txt:{},empty.csv:0", text.len()),
+                "text/plain",
+                "text/csv",
+                text
+            ]),
+        ),
+        (
+            "out.textContent = '-'; many.value = ''; many.disabled = true",
+            "refused",
+            json!(["-"]),
+        ),
+    ] {
+        evaluate(before).await;
+        let staged = super::ops_upload::stage(paths.to_vec(), vec![root.clone()])
+            .await
+            .unwrap();
+        let sent =
+            super::ops_upload::deliver_in_parts(&handle, input.clone(), None, staged, || true)
+                .await;
+        assert_eq!(sent["kind"], outcome, "{sent}");
+        let seen = evaluate("(async () => [out.textContent, ...[...many.files].map(f => f.type), ...(many.files[0] ? [await many.files[0].text()] : [])])()").await;
+        assert!(seen["value"] == page, "{outcome}");
+    }
+    // An input the page changes between two parts gets nothing.
+    let input = evaluate("window.many").await["objectId"].take();
+    for (change, undo) in [
+        ("many.multiple = false", "many.multiple = true"),
+        (
+            "many.webkitdirectory = true",
+            "many.webkitdirectory = false",
+        ),
+        ("many.type = 'text'", "many.type = 'file'"),
+        ("many.disabled = true", "many.disabled = false"),
+        (
+            "window.many = many; many.remove()",
+            "document.body.append(many)",
+        ),
+    ] {
+        evaluate("many.disabled = false").await;
+        for (seq, answer) in ["held", "field_mismatch"].into_iter().enumerate() {
+            let part = json!({"uploadId": "u", "seq": seq, "total": 2, "chunkBase64": "YQ==", "fileName": "a"});
+            let call = json!({"objectId": input, "functionDeclaration": super::ops_upload::UPLOAD_PARTS_FN, "arguments": [{"value": part}], "returnByValue": true});
+            let answered = handle.cdp("Runtime.callFunctionOn", call).await.unwrap();
+            assert_eq!(answered["result"]["value"], answer, "{change}");
+            evaluate(change).await;
+        }
+        assert_eq!(
+            evaluate("(many.files || []).length").await["value"],
+            0,
+            "{change}"
+        );
+        evaluate(undo).await;
+    }
+    port.shutdown().await;
+}
+
 const DIRECTORY_PAGE: &str = r#"<html><head><link rel="icon" href="data:,"></head><body>
 <input type="file" id="dir" webkitdirectory onchange="report(this)"><input type="file" id="plain" onchange="report(this)">
 <button id="pick" onclick="document.getElementById('dir').click()">pick</button><div id="closed"></div><p id="out">-</p>
@@ -266,18 +369,7 @@ async fn a_button_in_a_child_frame_uploads_through_its_chooser() {
         let tab = open(&port, &page.url(&format!("/?cross={cross}"))).await;
         for who in ["Cross", "Same"] {
             let target = labelled(&port, &tab, &format!("{who} pick")).await;
-            let request = json!({"op": "upload", "tabRef": tab, "target": target, "files": [file]});
-            let sent = port
-                .send(
-                    &thread(),
-                    serde_json::from_value(request).unwrap(),
-                    soon(),
-                    &roots,
-                )
-                .await;
-            let TabSend::Answered(outcome) = sent else {
-                panic!("not answered")
-            };
+            let outcome = upload_to(&port, &tab, target, json!([file]), &roots).await;
             assert!(
                 matches!(outcome, ScreenTabOutcome::Ok { .. }),
                 "{who} own_process={own_process}: {outcome:?}"
@@ -337,18 +429,7 @@ async fn a_trigger_cannot_open_the_chooser_of_a_sibling_frame() {
     let tab = open(&port, &server.url("/")).await;
     labelled(&port, &tab, "Waiting").await;
     let target = labelled(&port, &tab, "Pick").await;
-    let request = json!({"op": "upload", "tabRef": tab, "target": target, "files": [file]});
-    let sent = port
-        .send(
-            &thread(),
-            serde_json::from_value(request).unwrap(),
-            soon(),
-            &roots,
-        )
-        .await;
-    let TabSend::Answered(outcome) = sent else {
-        panic!("not answered")
-    };
+    let outcome = upload_to(&port, &tab, target, json!([file]), &roots).await;
     assert!(
         matches!(outcome, ScreenTabOutcome::Unknown { .. }),
         "{outcome:?}"

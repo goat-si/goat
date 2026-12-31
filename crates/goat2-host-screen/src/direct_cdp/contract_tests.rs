@@ -58,8 +58,11 @@ impl CdpTransport for Scripted {
             .lock()
             .unwrap()
             .push((method.to_owned(), params.clone()));
-        if let Some(answer) = (self.answer)(method, &params) {
-            return answer;
+        match (self.answer)(method, &params) {
+            // A page that stands still.
+            Some(Err(CdpError::Connect)) => std::future::pending().await,
+            Some(answer) => return answer,
+            None => {}
         }
         Ok(match method {
             "Storage.getCookies" => json!({"cookies": []}),
@@ -128,10 +131,11 @@ fn refusal(reason: &str) -> Value {
     json!({"kind": "refused", "reason": reason})
 }
 
-fn not_allowed() -> CdpError {
+/// A refusal of the Chrome extension, as the bridge hands it on.
+fn extension_refusal(message: &str) -> CdpError {
     CdpError::Protocol {
         code: -32000,
-        message: "Not allowed".to_owned(),
+        message: message.to_owned(),
     }
 }
 
@@ -311,74 +315,146 @@ async fn synthesized_keys_go_up_again_and_shortcuts_carry_commands() {
     }
 }
 
-/// Chrome's "Allow access to file URLs" refusal is named on the closed-shadow and file-chooser paths too.
+/// Files Chrome refuses to take by path reach the input in parts. What stops them says whether they may be attached.
 #[tokio::test]
-async fn uploads_name_the_missing_file_access_on_every_path() {
+async fn uploads_without_file_access_go_in_parts() {
+    const PART: usize = super::ops_upload::PART_BYTES;
+    const NO_ACCESS: &str = "file_access_not_enabled";
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().canonicalize().unwrap();
     let file = root.join("a.txt");
-    std::fs::write(&file, "hello").unwrap();
-    let raw = 7;
-    let id = super::pierce::CLOSED_SHADOW_ID_OFFSET + raw;
-    for (tag, input_type, denied) in [
-        ("INPUT", "file", true),
-        ("BUTTON", "button", true),
-        ("INPUT", "file", false),
-        ("BUTTON", "button", false),
+    let secret = "sensitive_surface: Typing or filling secret fields requires the person.";
+    let payment = "sensitive_surface: Payment and checkout actions require the person.";
+    let yielded = "user_in_control: Tab 1 is under user control";
+    // What happens, the size, the parts sent, and the answer for an input and for a button that opens one.
+    for (event, size, sent, on_input, on_button) in [
+        ("", 5, 1, "ok", "ok"),
+        ("", 2 * PART + 1, 3, "ok", "ok"),
+        ("lost by path", 5, 0, "lost_channel", "lost_channel"),
+        ("lost", 5, 1, "lost_channel", "lost_channel"),
+        ("lost", PART + 1, 1, "unavailable", "lost_channel"),
+        ("changed", PART + 1, 1, "field_mismatch", "lost_channel"),
+        ("navigated", 5, 0, "field_mismatch", "lost_channel"),
+        ("taken before", 5, 0, "user_in_control", "lost_channel"),
+        ("taken", PART + 1, 1, "user_in_control", "lost_channel"),
+        ("dialog", PART + 1, 1, "unavailable", "lost_channel"),
+        (yielded, PART + 1, 1, "user_in_control", "lost_channel"),
+        (payment, 5, 1, "unavailable", "lost_channel"),
+        (secret, 5, 1, NO_ACCESS, NO_ACCESS),
+        ("", 32 * 1024 * 1024 + 1, 0, NO_ACCESS, NO_ACCESS),
     ] {
-        let browser: Arc<OnceLock<Weak<Browser>>> = Arc::default();
-        let page = browser.clone();
-        let fixture = Fixture::new(&[], move |method, params| match method {
-            "DOM.describeNode" => Some(Ok(
-                json!({"node": {"nodeName": tag, "attributes": ["type", input_type]}}),
-            )),
-            "DOM.getContentQuads" => Some(Ok(json!({"quads": [[0, 0, 10, 0, 10, 10, 0, 10]]}))),
-            "Input.dispatchMouseEvent" if params["type"] == "mouseReleased" => {
-                super::events::handle_transport_event(
-                    &page.get().and_then(Weak::upgrade).expect("browser"),
-                    TransportEvent::Cdp {
-                        target: CdpTarget::session("sess-1"),
-                        method: "Page.fileChooserOpened".to_owned(),
-                        params: json!({"frameId": "main-frame-1", "backendNodeId": 9, "mode": "selectSingle"}),
-                    },
-                );
-                None
+        let bytes: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&file, &bytes).unwrap();
+        // The first input is an ordinary one. The other two targets sit in a closed shadow root.
+        let shadow = super::pierce::CLOSED_SHADOW_ID_OFFSET + 7;
+        for (tag, kind, id, expected) in [
+            ("INPUT", "file", 7, on_input),
+            ("INPUT", "file", shadow, on_input),
+            ("BUTTON", "button", shadow, on_button),
+        ] {
+            if id == 7 && event == "navigated" {
+                continue; // Its object goes with the document.
             }
-            "DOM.setFileInputFiles" => Some(Err(if denied {
-                not_allowed()
-            } else {
-                CdpError::Closed
-            })),
-            _ => None,
-        })
-        .await;
-        browser
-            .set(Arc::downgrade(&fixture.handle.browser))
-            .expect("set once");
-        fixture
-            .handle
-            .with_tab(|t| t.pierced_closed_nodes.insert(raw));
-        let outcome = fixture
-            .op_with(
-                "upload",
-                json!({
-                    "target": {"kind": "ref", "elementRef": {"backendNodeId": id}},
-                    "files": [file.to_string_lossy()],
-                }),
-                std::slice::from_ref(&root),
-            )
+            let page: Arc<OnceLock<Weak<Browser>>> = Arc::default();
+            let browser = page.clone();
+            let emit = move |method: &str, params: Value| {
+                let browser = browser.get().and_then(Weak::upgrade).expect("browser");
+                let (target, method) = (CdpTarget::session("sess-1"), method.to_owned());
+                let event = TransportEvent::Cdp {
+                    target,
+                    method,
+                    params,
+                };
+                super::events::handle_transport_event(&browser, event);
+            };
+            let owner = page.clone();
+            let take = move || {
+                let browser = owner.get().and_then(Weak::upgrade).expect("browser");
+                browser.with_tab("tab-1", |t| t.mark_user_in_control("trusted_click"));
+            };
+            let fixture = Fixture::new(&[], move |method, params| {
+                Some(Ok(match method {
+                    "DOM.describeNode" => json!({"node": {"nodeName": tag, "attributes": ["type", kind]}}),
+                    "DOM.getContentQuads" => json!({"quads": [[0, 0, 10, 0, 10, 10, 0, 10]]}),
+                    "Input.dispatchMouseEvent" if params["type"] == "mouseReleased" => {
+                        emit("Page.fileChooserOpened", json!({"frameId": "main-frame-1", "backendNodeId": 9, "mode": "selectSingle"}));
+                        json!({})
+                    }
+                    "DOM.setFileInputFiles" if event == "lost by path" => return Some(Err(CdpError::Closed)),
+                    "DOM.setFileInputFiles" => return Some(Err(extension_refusal("file_access_not_enabled: Chrome denied local file access"))),
+                    "DOM.resolveNode" => {
+                        match event {
+                            "navigated" => emit("Page.frameNavigated", json!({"frame": {"id": "main-frame-1", "loaderId": "next", "url": "https://app.example/"}})),
+                            "taken before" => take(),
+                            _ => {}
+                        }
+                        json!({"object": {"objectId": "input"}})
+                    }
+                    "Runtime.callFunctionOn" if params["functionDeclaration"] == super::scripts::FILE_INPUT_BY_ID_FN => {
+                        if event == "taken before" {
+                            take();
+                        }
+                        json!({"result": {"subtype": "node", "objectId": "input"}})
+                    }
+                    "Runtime.callFunctionOn" if params["objectId"] == "input" => {
+                        let part = &params["arguments"][0]["value"];
+                        // The page stands still, and what happened reaches the host after the part went out.
+                        let (emit, take) = (emit.clone(), take.clone());
+                        match event {
+                            "taken" => drop(tokio::spawn(async move { take() })),
+                            "dialog" => drop(tokio::spawn(async move { emit("Page.javascriptDialogOpening", json!({"type": "prompt", "message": "Name?", "url": "https://app.example/"})) })),
+                            "lost" => return Some(Err(CdpError::Closed)),
+                            _ if event.contains(':') => return Some(Err(extension_refusal(event))),
+                            "changed" => return Some(Ok(json!({"result": {"value": "field_mismatch"}}))),
+                            _ if part["seq"].as_u64().unwrap() + 1 == part["total"] => return Some(Ok(json!({"result": {"value": "attached"}}))),
+                            _ => return Some(Ok(json!({"result": {"value": "held"}}))),
+                        }
+                        return Some(Err(CdpError::Connect));
+                    }
+                    _ => return None,
+                }))
+            })
             .await;
-        assert_eq!(
-            fixture.transport.sent("DOM.setFileInputFiles").len(),
-            1,
-            "{tag}: {outcome}"
-        );
-        let expected = if denied {
-            refusal("file_access_not_enabled")
-        } else {
-            json!({"kind": "unknown", "reason": "lost_channel"})
-        };
-        assert_eq!(outcome, expected, "{tag} denied={denied}");
+            page.set(Arc::downgrade(&fixture.handle.browser)).unwrap();
+            fixture
+                .handle
+                .with_tab(|t| t.pierced_closed_nodes.insert(7));
+            let target = json!({"kind": "ref", "elementRef": {"backendNodeId": id}});
+            let request = json!({"target": target, "files": [file.to_string_lossy()]});
+            let outcome = fixture
+                .op_with("upload", request, std::slice::from_ref(&root))
+                .await;
+            let answer = outcome.get("reason").unwrap_or(&outcome["kind"]);
+            assert_eq!(answer, expected, "{event} {size} {tag} {id}");
+            let mut parts = fixture.transport.sent("Runtime.callFunctionOn");
+            parts.retain(|call| call["objectId"] == "input");
+            assert_eq!(parts.len(), sent, "{event} {size} {tag} {id}");
+            let calls = fixture.transport.calls.lock().unwrap();
+            let last = calls
+                .iter()
+                .rfind(|(_, params)| params["objectId"] == "input");
+            assert!(last.is_none_or(|(method, _)| method == "Runtime.releaseObject"));
+            let mut received = Vec::new();
+            for (seq, call) in parts.iter().enumerate() {
+                let part = &call["arguments"][0]["value"];
+                let first = (seq == 0).then_some(json!(["a.txt", "text/plain"]));
+                assert_eq!(
+                    part.get("fileName")
+                        .map(|name| json!([name, part["mimeType"]])),
+                    first
+                );
+                assert_eq!(
+                    json!([part["seq"], part["uploadId"]]),
+                    json!([seq, parts[0]["arguments"][0]["value"]["uploadId"]])
+                );
+                let chunk = part["chunkBase64"].as_str().unwrap();
+                received.extend(
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, chunk)
+                        .unwrap(),
+                );
+            }
+            assert!(expected != "ok" || received == bytes, "{size} {tag}");
+        }
     }
 }
 

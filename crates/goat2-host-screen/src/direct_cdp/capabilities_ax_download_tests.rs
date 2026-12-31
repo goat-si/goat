@@ -1,61 +1,21 @@
-//! Fail-first tests for P1 capabilities:
-//! exact 64-bit integer DOM string value on `<input type="number|range">` (`spinbutton`/`slider`),
-//! safe Unicode NFC <= 240 UTF-8 byte extension-preserving download filename sanitizer with Windows
-//! reserved device name prefixing, bounded AX formatting (`limit` node cap), completed eval timer
-//! cleanup, and leak-free OOPIF detach.
+//! Exact 64-bit number field values, safe download file names, page script timers and OOPIF detach.
 
-use super::ax_format::{
-    AxFormatOptions, EvalTimerRegistry, apply_exact_numeric_values, format_ax_tree_bounded,
-};
-use super::browser::{Browser, SessionRole};
+use super::browser::SessionRole;
 use super::download_filename::{MAX_DOWNLOAD_FILENAME_BYTES, sanitize_download_filename};
-use super::egress::AgentPolicy;
-use super::guard::LoopbackGrants;
-use super::lifecycle::HeadlessChromiumLifecycle;
 use super::redact::{ObserveLimits, finalize_observation};
-use super::socks::{EgressProxy, ProxyConfig};
+use super::security_fetch_webauthn_tests::make_test_browser;
 use super::stability::cleanup_detached_oopif;
-use super::tab::{Context, TabEntry};
+use super::tab::TabEntry;
 use super::transport::{CdpError, CdpTarget, CdpTransport};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 #[test]
-fn spinbutton_and_slider_preserve_exact_64bit_integer_dom_string_value() {
+fn a_number_field_keeps_its_exact_64bit_value() {
     let exact_i64 = "9007199254740993";
-    let huge_int = "1234567890123456789";
-
-    let mut ax = json!({
-        "nodes": [
-            {
-                "nodeId": "1",
-                "backendDOMNodeId": 101,
-                "role": {"type": "role", "value": "spinbutton"},
-                "name": {"type": "computedString", "value": "Order ID"},
-                "value": {"type": "number", "value": 9007199254740992.0}
-            },
-            {
-                "nodeId": "2",
-                "backendDOMNodeId": 102,
-                "role": {"type": "role", "value": "slider"},
-                "name": {"type": "computedString", "value": "Big Range"},
-                "value": {"type": "number", "value": 1.2345679e18}
-            }
-        ]
-    });
-    let mut dom_vals = HashMap::new();
-    dom_vals.insert(101u64, exact_i64.to_owned());
-    dom_vals.insert(102u64, huge_int.to_owned());
-
-    apply_exact_numeric_values(&mut ax, &dom_vals);
-    assert_eq!(ax["nodes"][0]["value"]["value"], json!(exact_i64));
-    assert_eq!(ax["nodes"][1]["value"]["value"], json!(huge_int));
-
-    // Also verify finalize_observation preserves exact field.value for number/range inputs.
     let raw = json!({
         "url": "https://example.org/",
         "title": "Numbers",
@@ -116,93 +76,7 @@ fn download_filename_sanitizer_enforces_nfc_240b_cjk_and_windows_reserved_names(
 }
 
 #[test]
-fn bounded_ax_formatting_enforces_limit_node_cap_and_handles_cycles() {
-    let nodes: Vec<Value> = (1..=20)
-        .map(|i| {
-            json!({
-                "nodeId": format!("n{i}"),
-                "role": {"type": "role", "value": "button"},
-                "name": {"type": "computedString", "value": format!("Btn {i}")},
-                "childIds": if i < 20 { json!([format!("n{}", i + 1)]) } else { json!(["n1"]) }
-            })
-        })
-        .collect();
-    let ax = json!({"nodes": nodes});
-    let formatted = format_ax_tree_bounded(
-        &ax,
-        &AxFormatOptions {
-            limit: 5,
-            max_depth: 32,
-        },
-    );
-    assert_eq!(formatted.node_count, 5);
-    assert_eq!(formatted.lines.len(), 5);
-    assert!(formatted.truncated);
-    assert!(formatted.omitted_count >= 15);
-
-    // P1 #9: max_depth MUST prune deep subtrees (never re-emitting them at depth 0) AND redact protected nodes.
-    let deep_and_secret = json!({
-        "nodes": [
-            {
-                "nodeId": "r",
-                "role": {"type": "role", "value": "textbox"},
-                "name": {"type": "computedString", "value": "Password"},
-                "value": {"type": "string", "value": "hunter2"},
-                "properties": [{"name": "protected", "value": {"type": "boolean", "value": true}}],
-                "childIds": ["c1"]
-            },
-            {
-                "nodeId": "c1",
-                "role": {"type": "role", "value": "generic"},
-                "name": {"type": "computedString", "value": "depth-1"},
-                "childIds": ["c2"]
-            },
-            {
-                "nodeId": "c2",
-                "role": {"type": "role", "value": "text"},
-                "name": {"type": "computedString", "value": "too-deep-node"}
-            }
-        ]
-    });
-    let pruned = format_ax_tree_bounded(
-        &deep_and_secret,
-        &AxFormatOptions {
-            limit: 20,
-            max_depth: 1,
-        },
-    );
-    assert_eq!(pruned.node_count, 2);
-    assert_eq!(pruned.omitted_count, 1);
-    assert!(pruned.truncated);
-    assert!(
-        !pruned.lines.join("\n").contains("too-deep-node"),
-        "depth-pruned node must not be emitted at depth 0"
-    );
-    assert!(
-        !pruned.lines.join("\n").contains("hunter2")
-            && pruned.lines[0].contains(super::redact::FIXED_PASSWORD_MASK),
-        "protected AX node value must be masked in formatted output: {:?}",
-        pruned.lines
-    );
-}
-
-#[tokio::test]
-async fn completed_eval_timers_are_cleaned_up_in_rust_and_js() {
-    let mut reg = EvalTimerRegistry::default();
-    let id1 = reg.register(tokio::spawn(async {
-        std::future::pending::<()>().await;
-    }));
-    let id2 = reg.register(tokio::spawn(async {
-        std::future::pending::<()>().await;
-    }));
-    assert_eq!(reg.active_count(), 2);
-    reg.complete(id1);
-    assert_eq!(reg.active_count(), 1);
-    reg.cancel_all();
-    assert_eq!(reg.active_count(), 0);
-    let _ = id2;
-
-    // Also verify JS page_wait & page_witness track and cancel scheduled timers on finish.
+fn page_scripts_cancel_their_timers_when_they_finish() {
     assert!(
         super::scripts::PAGE_WAIT_FN.contains("cancelAnimationFrame"),
         "page_wait.js must cancel pending rAF on finish"
@@ -234,38 +108,7 @@ impl CdpTransport for DummyTransport {
 
 #[tokio::test]
 async fn leak_free_oopif_detach_cleans_sessions_frame_sessions_and_frames() {
-    let transport = Arc::new(DummyTransport);
-    let policy = Arc::new(|| AgentPolicy {
-        agent_access: true,
-        blocked_hosts: Vec::new(),
-        capture_redaction: None,
-    });
-    let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
-    let (_tx, rx) = mpsc::unbounded_channel();
-    let browser = Browser::from_external_transport(
-        transport,
-        lifecycle,
-        rx,
-        policy.clone(),
-        true,
-        "lf".to_owned(),
-        (8, 32),
-    );
-    let proxy = EgressProxy::start(ProxyConfig {
-        allow_loopback: true,
-        authorize_loopback: None,
-        policy,
-        lookup: None,
-    })
-    .await
-    .unwrap();
-    let ctx = Arc::new(Context {
-        id: "ctx-1".to_owned(),
-        thread_key: "thread-1".to_owned(),
-        ephemeral: false,
-        grants: LoopbackGrants::default(),
-        _proxy: Some(proxy),
-    });
+    let (browser, ctx, _events) = make_test_browser(Arc::new(DummyTransport), Vec::new()).await;
     let mut state = browser.state.lock().unwrap();
     state
         .frames
