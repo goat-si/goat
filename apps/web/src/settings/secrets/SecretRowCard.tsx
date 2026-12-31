@@ -268,7 +268,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
         </button>
       </div>
 
-      <SecretDetails entry={entry} copy={copy} locale={locale} />
+      <SecretDetails entry={entry} copy={copy} locale={locale} isHere={onUpdate !== undefined} />
 
       {editing && onUpdate ? <SecretEditDialog entry={entry} copy={copy} onSave={onUpdate} onClose={() => setEditing(false)} /> : null}
 
