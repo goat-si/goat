@@ -345,12 +345,22 @@ async fn get_goat_tools(
         && tokens.is_some_and(|tokens| tokens.is_aside_key_refused())
     {
         found = json!("key_refused");
+    } else if found == "connected" && tokens.is_some_and(|tokens| tokens.is_aside_key_ending()) {
+        found = json!("key_ends_soon");
     }
+    // Only the window of this computer can end one.
+    let keys = tokens
+        .filter(|_| !state.is_peer)
+        .map(|tokens| tokens.aside_keys());
+    let keys = keys.unwrap_or_default().into_iter().map(|key| {
+        json!({ "id": key.id, "createdAt": key.created_at, "expiresAt": key.expires_at, "lastUsedAt": key.last_used_at })
+    });
     let body = json!({
         "instanceId": instance_id,
         "state": found,
         "address": cfg.goat_mcp_url,
         "canShow": goat_tools::CAN_SHOW_APP,
+        "keys": keys.collect::<Vec<_>>(),
     });
     Ok(finish_no_store(
         &state,

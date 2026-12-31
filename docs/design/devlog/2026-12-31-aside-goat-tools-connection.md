@@ -49,6 +49,11 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
    - When Aside signs in with a key of this kind that ended or was revoked, Settings says so until one works. A key that GOAT does not
      know changes nothing.
    - Entries GOAT did not make are never changed.
+   - Details lists the keys with their dates and can revoke one. Another machine gets no list.
+   - 14 days before the key in use ends, Settings offers a new one. The old one works until Aside signs in with the new one, and is
+     revoked then. Aside keeps its MCP servers on their own computer, so one key in use is enough for one GOAT.
+   - An entry that Aside has already is edited, not added again, so only the header line is shown for it.
+   - A task that still runs in Aside may bring the old key. That is no sign of a wrong entry once a newer key is in use.
 7. A look that comes too late is kept for up to 10 minutes and is told before the first text of the next turn. This replaces the last
    part of 4. At worst a person who has just added the entry reads one notice too many.
 
@@ -71,6 +76,5 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
 
 ## Known limits
 - That a key was refused is known only until the host restarts, and again when Aside signs in the next time.
-- Settings does not list the keys yet, and a key is not renewed before its 90 days end. Both come next.
 - A slow computer that needs more than 2 s for the first questions shows nothing until the next look.
 - A session on another machine (`--host`) is not checked.

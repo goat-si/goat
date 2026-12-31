@@ -3,6 +3,7 @@ import "../i18n/groups/providers.ts";
 import { useId, useState, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { AsideDiagnosticsPanel, useAsideMachineId } from "./AsideDiagnosticsPanel.tsx";
+import { AsideKeyRows } from "./AsideGoatToolsSection.tsx";
 import { invalidateAsideDiagnostics, useAsideGoatTools } from "./asideDiagnosticsStore.ts";
 import { Button, ErrorLine, FAINT, Row, Toggle, text } from "./ui.tsx";
 
@@ -185,6 +186,8 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
           <span style={text(12, FAINT)}>{tr("providers.aside.goatTools.connected")}</span>
         </Row>
       ) : null}
+
+      <AsideKeyRows instanceId={instanceId} config={config} />
 
       <Row
         label={tr("providers.aside.shareThread")}

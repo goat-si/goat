@@ -52,6 +52,9 @@ pub(super) struct StoredClientToken {
     pub(super) last_used_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) revoked_at: Option<String>,
+    /// The key that ends when this one is used first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) replaces: Option<String>,
 }
 
 impl StoredClientToken {
@@ -238,6 +241,9 @@ impl ClientTokenStore {
                 }
             }
         }
+        let replaces = is_aside
+            .then(|| ending_aside_key(&store_file.tokens, now))
+            .flatten();
         let record = StoredClientToken {
             id: uuid::Uuid::new_v4().to_string(),
             label,
@@ -254,6 +260,7 @@ impl ClientTokenStore {
             expires_at,
             last_used_at: None,
             revoked_at: None,
+            replaces,
         };
         let summary = record.to_summary();
         store_file.tokens.push(record);
@@ -315,6 +322,12 @@ impl ClientTokenStore {
         keys
     }
 
+    /// Whether the key Aside uses ends soon.
+    pub fn is_aside_key_ending(&self) -> bool {
+        let tokens = self.load_cached_tokens().ok().flatten();
+        tokens.is_some_and(|tokens| ending_aside_key(&tokens, Utc::now()).is_some())
+    }
+
     /// Notes that raw_token was let in or refused. Only a key that was made for Aside counts.
     pub fn note_aside_sign_in(&self, raw_token: &str, grant: Option<&ClientTokenGrant>) {
         let refused = match grant {
@@ -328,6 +341,15 @@ impl ClientTokenStore {
                 let Some(known) = aside.find(|record| record.is_for(raw_token)) else {
                     return;
                 };
+                // A task that still runs in Aside may bring the key from before.
+                let now = Utc::now();
+                if tokens.iter().any(|key| {
+                    key.is_aside()
+                        && is_record_active(key, now)
+                        && key.last_used_at > known.last_used_at
+                }) {
+                    return;
+                }
                 tracing::info!(token_id = %known.id, "a key of Aside that no longer counts was refused");
                 Some(known.id.clone())
             }
@@ -418,6 +440,11 @@ impl ClientTokenStore {
         };
 
         record.last_used_at = Some(format_rfc3339(now));
+        if let Some(replaced) = record.replaces.take()
+            && let Some(old) = (store_file.tokens.iter_mut()).find(|old| old.id == replaced)
+        {
+            old.revoked_at.get_or_insert_with(|| format_rfc3339(now));
+        }
 
         if let Ok(stamp) = write_tokens_file_atomic(&self.inner.tokens_path, &store_file) {
             self.update_cache(stamp, store_file.tokens);
@@ -575,6 +602,19 @@ fn format_rfc3339(dt: DateTime<Utc>) -> String {
 
 /// A key made for Aside ends when Aside does not use it in this time.
 const UNUSED_ASIDE_KEY_TTL: chrono::Duration = chrono::Duration::minutes(10);
+
+/// How long before its end a key of Aside gets a new one.
+const ASIDE_KEY_RENEWAL: chrono::Duration = chrono::Duration::days(14);
+
+/// The key Aside used last, when it ends soon.
+fn ending_aside_key(tokens: &[StoredClientToken], now: DateTime<Utc>) -> Option<String> {
+    let used = tokens
+        .iter()
+        .filter(|key| key.is_aside() && key.last_used_at.is_some() && is_record_active(key, now));
+    let last = used.max_by(|a, b| a.last_used_at.cmp(&b.last_used_at))?;
+    let ends = DateTime::parse_from_rfc3339(last.expires_at.as_deref()?).ok()?;
+    (ends.with_timezone(&Utc) - ASIDE_KEY_RENEWAL <= now).then(|| last.id.clone())
+}
 
 fn is_record_active(record: &StoredClientToken, now: DateTime<Utc>) -> bool {
     if record.revoked_at.is_some() {

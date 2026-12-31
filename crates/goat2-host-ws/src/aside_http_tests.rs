@@ -276,6 +276,9 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
             .verify(made["key"].as_str().expect("key"))
             .expect("grant");
         assert!(grant.is_aside_connection());
+        let listed = call_app(&mut app, request("GET", tools, true, "")).await.2;
+        assert_eq!(listed["keys"][0]["id"], grant.token_id);
+        assert!(!listed.to_string().contains("goat_mcp_"));
         assert_eq!(revoke(&mut app, &grant.token_id).await, true);
         assert!(!tokens.is_active(&grant.token_id));
     } else {

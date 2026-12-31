@@ -406,17 +406,26 @@ export function useAsideDiagnostics(
   return { key, snapshot };
 }
 
+/** A key Aside can sign in to GOAT with. The times are ISO dates. */
+export interface AsideKey {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+  readonly lastUsedAt: string | null;
+}
+
 /** Whether Aside has this GOAT's MCP server. "state" is null while GOAT does not know. */
 export interface AsideGoatTools {
-  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | "key_refused" | null;
+  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | "key_refused" | "key_ends_soon" | null;
   readonly address: string | null;
   readonly canShow: boolean;
+  readonly keys: readonly AsideKey[];
   /** The key made by the last press, until Aside has the entry or the person cancels. */
   readonly made: { readonly id: string; readonly header: string; readonly at: number } | null;
   readonly step: "making" | "closed" | "failed" | "done" | null;
 }
 
-const GOAT_TOOLS_UNKNOWN: AsideGoatTools = { state: null, address: null, canShow: false, made: null, step: null };
+const GOAT_TOOLS_UNKNOWN: AsideGoatTools = { state: null, address: null, canShow: false, keys: [], made: null, step: null };
 const goatToolsStore = createScopedStore<AsideGoatTools, { readonly instanceId: string; readonly remoteMachineId: string | null }>({ initialSnapshot: GOAT_TOOLS_UNKNOWN });
 type GoatToolsEntry = ReturnType<typeof goatToolsStore.getOrCreateEntry>;
 /** While a key waits for its first use. */
@@ -458,7 +467,7 @@ async function loadGoatTools(entry: GoatToolsEntry): Promise<void> {
   const isDone = made !== null && found.state === "connected";
   if (isDone) void forgetCopied(made.header);
   goatToolsStore.emit(entry, {
-    state: found.state ?? null, address: found.address ?? null, canShow: found.canShow ?? false,
+    state: found.state ?? null, address: found.address ?? null, canShow: found.canShow ?? false, keys: found.keys ?? [],
     made: isDone ? null : made, step: isDone ? "done" : step,
   });
 }
@@ -507,6 +516,15 @@ export async function cancelAsideGoatTools(key: string): Promise<void> {
   goatToolsStore.emit(entry, { ...entry.snapshot, made: null, step: null });
   void forgetCopied(made.header);
   await askGoatTools(entry, "goat-tools/key", "DELETE", made.id);
+}
+
+/** Whether the key is gone. */
+export async function revokeAsideKey(key: string, id: string): Promise<boolean> {
+  const entry = goatToolsEntry(key);
+  if (!entry) return false;
+  const res = await askGoatTools(entry, "goat-tools/key", "DELETE", id);
+  await loadGoatTools(entry);
+  return res?.ok === true;
 }
 
 export async function showAside(key: string): Promise<void> {

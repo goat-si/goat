@@ -10,6 +10,12 @@ use super::*;
 
 const ASIDE: Option<ClientTokenMode> = Some(ClientTokenMode::AsideConnection);
 
+fn open() -> (tempfile::TempDir, ClientTokenStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ClientTokenStore::new(dir.path());
+    (dir, store)
+}
+
 /// A token without scopes of its own.
 fn create(
     store: &ClientTokenStore,
@@ -44,9 +50,7 @@ fn change_last(store: &ClientTokenStore, change: impl FnOnce(&mut StoredClientTo
 
 #[test]
 fn create_verify_and_defaults() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "  Claude Desktop  ", None, None);
 
     assert!(created.token.starts_with(CLIENT_TOKEN_PREFIX));
@@ -81,20 +85,15 @@ fn create_verify_and_defaults() {
     assert!(store.is_active(&created.summary.id));
 
     // Unknown / malformed tokens fail closed.
-    assert!(store.verify("not-a-goat-token").is_none());
-    assert!(store.verify("goat_mcp_wrongtokenvalue").is_none());
-    assert!(
-        store
-            .verify(&format!("{CLIENT_TOKEN_PREFIX}{}", "a".repeat(300)))
-            .is_none()
-    );
+    let long = format!("{CLIENT_TOKEN_PREFIX}{}", "a".repeat(300));
+    for wrong in ["not-a-goat-token", "goat_mcp_wrongtokenvalue", &long] {
+        assert!(store.verify(wrong).is_none());
+    }
 }
 
 #[test]
 fn list_never_exposes_token_salt_or_hash() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(
         &store,
         "Audit Client",
@@ -109,27 +108,23 @@ fn list_never_exposes_token_salt_or_hash() {
     let stored_hash = disk_val["tokens"][0]["tokenHash"].as_str().unwrap();
 
     let listed = store.list().unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, created.summary.id);
-    assert_eq!(listed[0].label, "Audit Client");
-    assert_eq!(listed[0].mode, ClientTokenMode::ReadOnly);
-    assert_eq!(listed[0].created_at, created.summary.created_at);
-    assert_eq!(listed[0].expires_at, created.summary.expires_at);
+    assert_eq!(listed, [created.summary]);
     assert_eq!(listed[0].last_used_at, None);
-
     let listed_json = serde_json::to_string(&listed).unwrap();
-    assert!(!listed_json.contains(&created.token));
-    assert!(!listed_json.contains(stored_salt));
-    assert!(!listed_json.contains(stored_hash));
-    assert!(!listed_json.contains("tokenHash"));
-    assert!(!listed_json.contains("salt"));
+    for secret in [
+        &created.token,
+        stored_salt,
+        stored_hash,
+        "tokenHash",
+        "salt",
+    ] {
+        assert!(!listed_json.contains(secret));
+    }
 }
 
 #[test]
 fn revoke_invalidates_token_and_is_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "Revocable", None, None);
 
     assert!(store.verify(&created.token).is_some());
@@ -146,9 +141,7 @@ fn revoke_invalidates_token_and_is_idempotent() {
 
 #[test]
 fn expired_token_fails_verify_and_disappears_from_list() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "Expiring", None, Some(60));
 
     let past = "2020-01-01T00:00:00.000Z".to_owned();
@@ -195,13 +188,24 @@ fn restart_persistence_across_new_store_instances() {
     assert!(store2.is_aside_key_refused());
     store2.note_aside_sign_in(&next.token, store2.verify(&next.token).as_ref());
     assert!(!store2.is_aside_key_refused());
+    // One that ends soon works until the key made in its place is used.
+    store2.mark_used(&next.summary.id);
+    assert!(!store2.is_aside_key_ending());
+    let soon = (Utc::now() + chrono::Duration::days(13)).to_rfc3339();
+    change_last(&store2, |last| last.expires_at = Some(soon));
+    let renewed = create(&store2, "Aside", ASIDE, None);
+    assert!(store2.is_aside_key_ending() && signs_in(&store2, &next));
+    store2.mark_used(&renewed.summary.id);
+    assert!(!store2.is_aside_key_ending() && !signs_in(&store2, &next));
+    store2.note_aside_sign_in(&next.token, None);
+    assert!(!store2.is_aside_key_refused());
     // Unused for ten minutes it ends by itself, and once used it stays.
     for (is_used, stays) in [(true, true), (false, false)] {
         change_last(&store2, |last| {
             last.created_at = (Utc::now() - chrono::Duration::minutes(11)).to_rfc3339();
             last.last_used_at = is_used.then(|| last.created_at.clone());
         });
-        assert_eq!(signs_in(&store2, &next), stays);
+        assert_eq!(signs_in(&store2, &renewed), stays);
         assert_eq!(store2.aside_keys().len(), usize::from(stays));
     }
     write_tokens_file_atomic(store2.tokens_path(), &serde_json::from_str(&saved).unwrap()).unwrap();
@@ -245,9 +249,7 @@ fn cross_instance_live_reload_without_restart() {
 fn unix_permissions_and_symlink_fail_closed() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (dir, store) = open();
     let created = create(&store, "Perm Check", None, None);
 
     let file = fs::symlink_metadata(store.tokens_path()).unwrap();
@@ -271,9 +273,7 @@ fn unix_permissions_and_symlink_fail_closed() {
 
 #[test]
 fn mark_used_sets_timestamp_and_throttles_within_interval() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "Usage Tracking", None, None);
     assert!(store.list().unwrap()[0].last_used_at.is_none());
 
@@ -390,9 +390,7 @@ fn mode_and_scope_validation_rules() {
 
 #[test]
 fn label_and_ttl_validation() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let long = "a".repeat(MAX_LABEL_CHARS + 1);
     let huge = Some(MAX_CLIENT_TOKEN_TTL_SECS + 1);
     let refused = |label: &str, ttl_secs| {
