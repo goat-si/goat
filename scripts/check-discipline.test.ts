@@ -90,6 +90,44 @@ test('only the declared train tree receives aggregate size relief', t => {
   assert.match(check('1').stderr, /train tree differs/);
 });
 
+test('a train folds stacked and independent members to one exact tree', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'discipline-stack-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {cwd: dir, encoding: 'utf8'}).trim();
+  const rows = Array.from({length: 20}, (_, i) => `row${i}();`), manifest = join(dir, 'manifest.json');
+  const branch = (name, from, text) => {
+    git('checkout', '-q', '-B', name, from);
+    writeFileSync(join(dir, 'shared.ts'), text.join('\n')); writeFileSync(join(dir, name + '.ts'), 'work();\n');
+    git('add', '.'); git('commit', '-qm', name);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q'); git('commit', '-qm', 'root', '--allow-empty');
+  const start = branch('start', 'HEAD', rows), one = rows.with(2, 'parent();'), two = rows.with(2, 'child();').with(8, 'child();');
+  const parent = branch('parent', start, one), child = branch('child', parent, two), leaf = branch('leaf', child, two.with(8, 'leaf();'));
+  const solo = branch('solo', start, rows.with(14, 'solo();')), base = branch('moved', start, rows.with(19, 'moved();'));
+  const forkPoint = new Map([[parent, start], [child, parent], [leaf, child], [solo, start]]);
+  const check = shas => {
+    writeFileSync(manifest, JSON.stringify(shas.map((sha, i) => ({pr: i + 1, sha}))));
+    return spawnSync(process.execPath, [fileURLToPath(new URL('./check-discipline.ts', import.meta.url)), base, 'HEAD'], {
+      cwd: dir, encoding: 'utf8', env: {PATH: process.env.PATH, DISCIPLINE_TRAIN: '1', DISCIPLINE_MANIFEST: manifest},
+    });
+  };
+  for (const members of [[parent, child, leaf], [parent, solo, child, leaf], [solo, parent, child, leaf]]) {
+    git('checkout', '-q', '-B', 'train', base);
+    for (const sha of members) {
+      git('read-tree', '-u', '--reset', git('merge-tree', '--write-tree', '--merge-base=' + forkPoint.get(sha), 'HEAD', sha));
+      git('commit', '-qm', 'member');
+    }
+    const landed = two.with(8, 'leaf();').with(19, 'moved();');
+    assert.equal(git('show', 'HEAD:shared.ts'), (members.includes(solo) ? landed.with(14, 'solo();') : landed).join('\n'));
+    assert.equal(check(members).status, 0, check(members).stderr);
+    assert.match(check(members.slice(0, -1)).stderr, /train tree differs/);
+    git('commit', '-qm', 'empty', '--allow-empty'); assert.equal(check(members).status, 0);
+    writeFileSync(join(dir, 'extra.ts'), 'undeclared();\n'); git('add', '.'); git('commit', '-qm', 'extra');
+    assert.match(check(members).stderr, /train tree differs/);
+  }
+});
+
 test('inspectDiffBudget enforces Orca per-path no-growth, sibling/ratio/size/comment caps, T3 note, including trains', () => {
   assert.equal(countEffectiveCodeLines('// c\n\n/* b\nc */\nconst a = 1;\n'), 1);
   const run = (opts) => inspectDiffBudget({ baseDirFiles: () => ['Composer.test.tsx'], ...opts });

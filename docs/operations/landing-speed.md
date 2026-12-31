@@ -98,6 +98,25 @@ on the pinned head. Retarget stacked children after their parent lands. Missing 
 fail verification. Check the combined diff against the manifest. All other discipline checks and repository
 ratchets still apply.
 
+**Land a stack.** One train can carry a parent and its children. A member may target the branch of an
+**earlier** member instead of `goat2`, as long as both branches are in this repository, the child's pinned head
+contains the parent's pinned head, and the first member of the chain targets `goat2`. Keep children on their
+parent's branch while they wait. Every layer passes its own checks against its own parent, and a CI run from
+before the last base change does not count. A missing, later, fork or outdated parent fails verification. Leave
+out a parent and you must leave out its children.
+
+`git merge --squash` conflicts on a child whose parent is already squashed. Apply the child from its parent's
+pinned head, then commit it as one member.
+
+```sh
+tree=$(git merge-tree --write-tree --merge-base=<parent-sha> HEAD <child-sha>) && git read-tree -u --reset "$tree"
+```
+
+After the train lands, close its members, then retarget every remaining open child of a landed parent to
+`goat2`, merge `origin/goat2` into it and wait for new checks. Delete a parent's branch only after that. GitHub
+moves children by itself only when the parent PR was merged. Train members are closed, so deleting the branch
+first closes the open children.
+
 **Recheck and land.** Fix failures on the train PR. If `goat2` moves, merge the new base into the train,
 resolve conflicts, push and recheck the resulting head, even for disjoint or docs-only changes. A changed
 member must pass Stage 1 again. Update the train and manifest together. Recheck the base, head and manifest
