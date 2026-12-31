@@ -436,7 +436,7 @@ export function ChromeExtensionBridgeCard({
         </div>
       ) : null}
 
-      {data ? <LocalFilesHelp /> : null}
+      {data ? <LocalFilesHelp profiles={data.connectedProfiles} /> : null}
 
       {/* Localized diagnostics & redacted paths disclosure */}
       {detailsOpen ? (

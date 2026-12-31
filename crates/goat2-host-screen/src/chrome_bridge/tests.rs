@@ -195,18 +195,17 @@ fn extension_hello() -> HelloFrame {
         profile_label: "Personal".to_owned(),
         client_nonce: generate_nonce(),
         capabilities: vec![],
+        file_scheme_access: Some(true),
     }
 }
 
 #[test]
 fn auth_handshake_validates_hmac_ttl_skew_version_and_redaction() {
     let secret = BridgeSecret::generate();
-    let debug_str = format!("{secret:?}");
-    let display_str = format!("{secret}");
-    assert!(!debug_str.contains(&secret.to_base64url()));
-    assert!(!display_str.contains(&secret.to_base64url()));
-    assert!(debug_str.contains("REDACTED"));
-    assert!(display_str.contains("REDACTED"));
+    for shown in [format!("{secret:?}"), format!("{secret}")] {
+        assert!(!shown.contains(&secret.to_base64url()));
+        assert!(shown.contains("REDACTED"));
+    }
 
     assert!(validate_extension_id(VALID_EXT_ID));
     assert!(!validate_extension_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
@@ -256,6 +255,7 @@ fn auth_handshake_validates_hmac_ttl_skew_version_and_redaction() {
     let response = respond(&secret, &challenge, 100_500).expect("build response");
     let (session, ok) = complete_handshake(pending, response, 100_600).expect("complete handshake");
     assert_eq!(session.profile_label, "Work");
+    assert_eq!(session.file_scheme_access, Some(true));
     assert!(verify_server_auth_ok(
         &secret,
         VALID_EXT_ID,

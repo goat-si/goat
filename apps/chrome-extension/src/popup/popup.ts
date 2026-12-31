@@ -34,6 +34,8 @@ let controlledTabs: readonly ControlledTabUiInfo[] = [];
 let action: PopupView["action"] = "reconnect";
 let pending = 0;
 let acting = false;
+/** What went wrong with the person's last action, until they do something else. */
+let notice = "";
 
 /** Writes only a change, so a refresh is not read out again. */
 function setText(el: HTMLElement, text: string): void {
@@ -60,7 +62,7 @@ function createRow(tabId: number): TabRow {
   button.type = "button";
   button.addEventListener("click", (event) => {
     const paused = controlledTabs.find((tab) => tab.tabId === tabId)?.paused === true;
-    void act(event, [{ type: paused ? "goat.ui.hand_back_tab" : "goat.ui.take_over_tab", tabId }]);
+    void act(event, { type: paused ? "goat.ui.hand_back_tab" : "goat.ui.take_over_tab", tabId });
   });
   copy.append(title, meta);
   item.append(copy, button);
@@ -97,10 +99,10 @@ function render(snapshot: BridgeUiSnapshot | null): void {
 
   getEl("hero").dataset["connection"] = view.connection;
   setText(getEl("status-title"), view.title);
-  setText(getEl("status-detail"), view.detail);
+  setText(getEl("status-detail"), notice || view.detail);
   const primary = getEl<HTMLButtonElement>("primary-btn");
   setText(primary, view.actionLabel);
-  primary.disabled = !view.actionEnabled;
+  primary.disabled = false;
 
   renderTabs(getEl("tabs-list"));
   getEl("extension-id-row").hidden = !view.needsExtensionId;
@@ -108,38 +110,28 @@ function render(snapshot: BridgeUiSnapshot | null): void {
   if (snapshot) setText(getEl("profile-meta"), `${snapshot.profileLabel} · v${snapshot.extensionVersion}`);
 }
 
-/** Sends the messages, then shows the state after the last of them: an older answer must not undo a newer one. */
-async function run(messages: readonly UiMessage[]): Promise<void> {
+/** Sends the message, then shows the state after it: an older answer must not undo a newer one. */
+async function run(message?: UiMessage): Promise<void> {
   pending += 1;
-  await Promise.all(messages.map(sendUiMessage));
+  if (message) notice = (await sendUiMessage(message)) ? "" : "That did not work. Try again.";
   const snapshot = await sendUiMessage({ type: "goat.ui.get_status" });
   pending -= 1;
   if (pending === 0) render(snapshot);
 }
 
 /** One action at a time, and never on the second half of a double click: the button may mean the opposite by then. */
-async function act(event: MouseEvent, messages: readonly UiMessage[]): Promise<void> {
+async function act(event: MouseEvent, message: UiMessage): Promise<void> {
   if (acting || event.detail > 1) return;
   acting = true;
   try {
-    await run(messages);
+    await run(message);
   } finally {
     acting = false;
   }
 }
 
 function runPrimaryAction(event: MouseEvent): void {
-  if (action === "reconnect") {
-    void act(event, [{ type: "goat.ui.reconnect" }]);
-    return;
-  }
-  const handBack = action === "hand_back";
-  void act(
-    event,
-    controlledTabs
-      .filter((tab) => tab.paused === handBack)
-      .map(({ tabId }) => ({ type: handBack ? "goat.ui.hand_back_tab" : "goat.ui.take_over_tab", tabId })),
-  );
+  void act(event, action === "reconnect" ? { type: "goat.ui.reconnect" } : { type: "goat.ui.set_agent_paused", paused: action === "pause" });
 }
 
 function initPopup(): void {
@@ -156,9 +148,9 @@ function initPopup(): void {
     void api?.tabs.create({ url: `chrome://extensions/?id=${extensionId}` });
   });
 
-  void run([]);
+  void run();
   setInterval(() => {
-    if (pending === 0) void run([]);
+    if (pending === 0) void run();
   }, REFRESH_MS);
 }
 

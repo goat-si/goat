@@ -82,6 +82,8 @@
   "settings.browser.bridge.hostNameLabel": "原生主机",
   "settings.browser.bridge.localFilesHint": "只有浏览器允许时，GOAT 才能打开它们。请在 GOAT 扩展的详情中确认“允许访问文件网址”已启用。关闭时，扩展弹窗会提示。",
   "settings.browser.bridge.localFilesTitle": "本地文件（file://）",
+  "settings.browser.bridge.profileFilesOff": "本地文件已关闭",
+  "settings.browser.bridge.profileFilesOn": "本地文件已开启",
   "settings.browser.bridge.profileTabsCount": "已连接 {count} 个标签页",
   "settings.browser.bridge.statusConnected": "已连接 ({count})",
   "settings.browser.bridge.statusDisabled": "桥接已禁用",

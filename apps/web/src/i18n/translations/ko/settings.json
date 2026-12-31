@@ -82,6 +82,8 @@
   "settings.browser.bridge.hostNameLabel": "네이티브 호스트",
   "settings.browser.bridge.localFilesHint": "브라우저가 허용해야 GOAT가 열 수 있어요. GOAT 확장의 세부정보에서 ‘파일 URL에 대한 액세스 허용’이 켜져 있는지 확인하세요. 꺼져 있으면 확장 팝업에 표시돼요.",
   "settings.browser.bridge.localFilesTitle": "로컬 파일(file://)",
+  "settings.browser.bridge.profileFilesOff": "로컬 파일 꺼짐",
+  "settings.browser.bridge.profileFilesOn": "로컬 파일 켜짐",
   "settings.browser.bridge.profileTabsCount": "{count}개 탭 연결됨",
   "settings.browser.bridge.statusConnected": "연결됨 ({count})",
   "settings.browser.bridge.statusDisabled": "브리지 비활성화됨",

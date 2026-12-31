@@ -44,6 +44,7 @@ function samplePayload(overrides: Partial<ChromeBridgeStatusPayload> = {}): Chro
         extensionId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         extensionVersion: "0.2.0",
         attachedTabCount: 2,
+        fileSchemeAccess: false,
       },
     ],
     browsers: [
@@ -256,7 +257,7 @@ describe("ChromeExtensionBridgeCard", () => {
     expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(2);
     expect(container.textContent).toContain("Connected (1)");
     const row = (id: string) => container.querySelector("[data-chrome-bridge-browser-row=" + id + "]")?.textContent;
-    expect(row("chrome")).toContain("Connected");
+    expect(row("chrome")).toMatch(/Connected.*Local files off/);
     expect(row("aside")).toContain("Not available on this computer");
 
     // An open card follows the extension without being asked.

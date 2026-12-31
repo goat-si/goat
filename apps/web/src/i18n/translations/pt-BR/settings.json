@@ -82,6 +82,8 @@
   "settings.browser.bridge.hostNameLabel": "Host nativo",
   "settings.browser.bridge.localFilesHint": "O GOAT só pode abri-los se o navegador permitir. Nos detalhes da extensão do GOAT, verifique se “Permitir acesso aos URLs do arquivo” está ativado. O pop-up da extensão avisa quando está desativado.",
   "settings.browser.bridge.localFilesTitle": "Arquivos locais (file://)",
+  "settings.browser.bridge.profileFilesOff": "Arquivos locais desativados",
+  "settings.browser.bridge.profileFilesOn": "Arquivos locais ativados",
   "settings.browser.bridge.profileTabsCount": "Abas conectadas: {count}",
   "settings.browser.bridge.statusConnected": "Conectado ({count})",
   "settings.browser.bridge.statusDisabled": "Ponte desativada",

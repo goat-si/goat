@@ -603,6 +603,7 @@ async fn run_authenticated_session(
         browser_family: verified.browser_family.clone(),
         chrome_version: verified.chrome_version.clone(),
         negotiated_capabilities: verified.negotiated_capabilities.clone(),
+        file_scheme_access: verified.file_scheme_access,
         attached_tabs: Vec::new(),
     };
 
