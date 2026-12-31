@@ -27,9 +27,25 @@ Base `a7112752fe9189a2df6cad463341b9074388491a`, observed on 2026-12-31.
   Antigravity.
 - The Pi prompts moved to `pi-goat-mcp-prompts.ts`. GOAT writes it beside the extension, before the extension itself.
 
+Locators (second pull request):
+
+- A plain CSS locator still takes the first of several matches. The cell cannot count them: a script in the page makes GOAT
+  refuse a later secret fill there, so a CSS click that opens a login form would block the login. A review of the first
+  version found this. The host has to count, in `query_selector.js` and the code that calls it.
+- A CSS locator acts first and waits only after the host found no element and sent nothing. A hit costs no extra call. The
+  host does not wait for selectors such as `[href*="/cart"]`, so there the action itself asks again.
+- The names in a refusal are whole or left out, because the host cannot recognise half a secret. A field
+  gives its label, never what it holds.
+- The page script is a file of its own. The pattern matcher is left out unless a step has a pattern, because the host
+  checks every byte of an expression.
+- The refusal of several CSS matches, held keys, held mouse buttons, the request wait, paste and pacing need host changes and follow separately.
+
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
 the extension when the second file was missing.
+
+A temporary test, not kept, ran a cell against Chrome: late elements, duplicates, chains, an open shadow root, a frame of the
+same origin, patterns and typed text all did what the guide says.
 
 - NOT RUN: a live turn with Codex, Claude or Antigravity, the standalone OmO binary, macOS and Windows.
 
@@ -37,4 +53,7 @@ the extension when the second file was missing.
 - Rows of Pi and OpenCode, and answers between 16 and 32 KiB, reach the recovery without a cell id. Such a row still takes the
   oldest finished cell of its run, as before. The id would have to be read before the row is redacted.
 - The Pi prompt text repeats the host's text by hand. No test compares them.
-- Locators, waits and pacing of screen cells follow in the next pull request.
+- `SCREEN_TARGET_API_TAB` in the catalog does not mention the new selectors and waits yet.
+- The page script of a locator counts as a call that may have landed, also when the locator is then refused. An uncaught
+  refusal can so say that nothing was sent while the cell answer lists the call.
+- A role locator on a cut observation uses its one match, although the page may hold more.
