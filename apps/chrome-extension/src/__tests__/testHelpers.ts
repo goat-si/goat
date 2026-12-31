@@ -20,6 +20,11 @@ interface ScheduledTask {
   cancelled: boolean;
 }
 
+export function deferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {
+  let resolve = (): void => {};
+  return { promise: new Promise<void>((done) => { resolve = done; }), resolve: () => resolve() };
+}
+
 export class FakeClock implements ClockAdapter {
   private wallMs: number;
   private monoMs: number;

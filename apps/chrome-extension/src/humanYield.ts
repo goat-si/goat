@@ -88,6 +88,8 @@ export interface PausedTabState {
 
 export class HumanYieldManager {
   readonly frames: FrameWatch;
+  /** Ends the wait for a tab's picture once a person takes the tab. */
+  readonly onTaken = new Map<number, () => void>();
   private readonly callbacks: HumanYieldCallbacks;
   private readonly clock: ClockAdapter;
   private readonly pausedTabs = new Map<number, PausedTabState>();
@@ -246,6 +248,7 @@ export class HumanYieldManager {
     this.agentPause?.delete(tabId);
     const atMs = this.clock.wallNow();
     this.pausedTabs.set(tabId, { reason, atMs });
+    this.onTaken.get(tabId)?.();
     this.frames.stop(tabId);
     this.activeOverlayTabs.delete(tabId);
     this.activeWatcherTabs.delete(tabId);
@@ -257,13 +260,7 @@ export class HumanYieldManager {
       await this.callbacks.detachTabOnYield(tabId).catch(() => {});
     }
 
-    this.callbacks.emitYield({
-      v: PROTOCOL_VERSION,
-      t: "human.yield",
-      tabId,
-      reason,
-      atMs,
-    });
+    this.callbacks.emitYield({ v: PROTOCOL_VERSION, t: "human.yield", tabId, reason, atMs });
   }
 
   /**

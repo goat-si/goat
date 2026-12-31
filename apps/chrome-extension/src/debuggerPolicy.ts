@@ -17,7 +17,8 @@ export const MAX_REATTACH_LOSSES = 2;
 export const REATTACH_MS = 10_000;
 export const REATTACH_DEADLINE_MS = 2_000;
 export const REATTACH_BACKOFF_MS: readonly number[] = [50, 150, 400, 600];
-export const CAPTURE_SCREENSHOT_TIMEOUT_MS = 3_000;
+/** Longest a picture may take. The host asks for less, and asks again after its own budget (ops_screenshot.rs). */
+export const CAPTURE_SCREENSHOT_TIMEOUT_MS = 10_000;
 export const MAX_IFRAMES_PER_TAB = 100;
 export const MAX_OOPIF_DEPTH = 5;
 export const ORPHAN_RECONCILE_GRACE_MS = 10_000;
