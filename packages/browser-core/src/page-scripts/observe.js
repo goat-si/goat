@@ -275,8 +275,6 @@
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
-  // Buttons and links that show a hand, and what is in them.
-  var pointerElements = new WeakSet();
   var frames = [{ frameId: rootFrameId, parentFrameId: null, url: location.href }];
   var frameIndex = 1;
   // Frame ids inside a child-frame walk carry that frame's id, so they never repeat the tab's own.
@@ -393,12 +391,9 @@
       return { entry: frameEntry, inner: inner };
     }
 
-    // The hand over an element shows over everything in it. What a button or a link says holds the words of all that.
-    function showsHand(el, style, role) {
-      if (style.cursor !== "pointer") return false;
-      var isOuter = !pointerElements.has(flatParent(el));
-      if (!isOuter || NAMED_BY_WORDS.test(role)) pointerElements.add(el);
-      return isOuter;
+    // Whether an element that shows has a row. A read has rows for fields alone.
+    function isListed(el, parentId, fInfo, isInteractive, ownText) {
+      return reading ? fInfo !== null : (isInteractive || ownText !== "") && !isIcon(el, parentId);
     }
     // A text that is drawn here and only a name says. The host searches it for the parts of a secret and never delivers it.
     // It goes with the next row. isOnlyNamed: without that name nothing would say it.
@@ -501,7 +496,7 @@
       inTitle = inTitle || isPictureTitle(current);
 
       if (!reading && !inField && !hiddenSelf && (repeatsParent || inTitle)) addUnsaid(composedParentId(current, parentId), ownText, false);
-      else if (!reading && !inField && !hiddenSelf && !isIcon(current, parentId) && (isInteractive || ownText) || reading && fInfo && !hiddenSelf) {
+      else if ((reading || !inField) && !hiddenSelf && isListed(current, parentId, fInfo, isInteractive, ownText)) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {

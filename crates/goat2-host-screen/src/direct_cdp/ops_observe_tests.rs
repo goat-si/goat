@@ -523,7 +523,9 @@ async fn names_never_give_away_what_rows_hide() {
         "<input type=password value=1590><input type=password value=0715><form>Find <input name=matches></form><select>{days}</select>{keys}"
     );
     let Some(seen) = seen(body).await else { return };
-    assert_absent(&seen, "REDACTED|moreOptions");
+    assert_absent(&seen, "moreOptions");
+    // Of the numbers that only a name says, all are hidden or none.
+    assert_eq!(seen.to_string().matches("REDACTED").count(), 31);
     assert!(elements(&seen).len() > 1600, "{}", elements(&seen).len());
 }
 

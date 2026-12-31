@@ -296,3 +296,12 @@
     var up = tagOf(el) === "TITLE" ? parentElementOf(el) : null;
     return Boolean(up) && !reading && tagOf(up) === "SVG" && isActing(up, computeRole(up));
   }
+  // Buttons and links that show a hand, and what is in them.
+  var pointerElements = new WeakSet();
+  // The hand over an element shows over everything in it. What a button or a link says holds the words of all that.
+  function showsHand(el, style, role) {
+    if (style.cursor !== "pointer") return false;
+    var isOuter = !pointerElements.has(flatParent(el));
+    if (!isOuter || NAMED_BY_WORDS.test(role)) pointerElements.add(el);
+    return isOuter;
+  }
