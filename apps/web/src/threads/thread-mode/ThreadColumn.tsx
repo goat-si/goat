@@ -27,7 +27,7 @@ import { useStashMenuYieldsTo } from "../../composer/useThreadComposerState.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
 import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
-import { noteSentSecrets } from "../../composer/composerSecretUi.ts";
+import { noteSentSecrets } from "../../composer/composerSecretUi.ts"; import { sendUnlessHeld } from "../../composer/composerSendCheck.ts";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
 import { hasBlockingOpenRequest } from "../../composer/threadComposerBanners.ts";
 import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, QuotedMessage } from "@goat2/contracts-rs"; import { fallbackText } from "@goat2/client/quoted-reply"; import { ComposerQuote } from "../../quote/ComposerQuote.tsx";
@@ -85,7 +85,7 @@ import { NewThreadSectionSlot } from "../../sidebar/NewThreadSectionSlot.tsx";
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
-export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDeleteThread, onOpenComputerUseSettings, onOpenBoard, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane, pendingThread }: {
+export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStarted, onDeleteThread, onOpenComputerUseSettings, onOpenBoard, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane, pendingThread }: {
   card: ThreadCard | null; cards?: Readonly<Record<string, ThreadCard>>; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   /** Opens a store key the banners already resolved (a child's threadKey) as it is; onStarted when absent. */
   onOpenThreadKey?: (key: string) => void;
@@ -172,7 +172,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const composer = useV1ThreadComposerState({
     threadId: draftThreadId,
     draftKey: keepsSideDraft && card ? threadKey(card.id, card.machine) : draftKey,
-    timelinePrompts,
+    timelinePrompts, lines: view?.lines,
     editorRef: inputRef,
     suspended: editing !== null,
     ...(!keepsSideDraft
@@ -628,7 +628,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const preCompactFork = usePreCompactForkControl({
     card,
     run,
-    onOpenThread: onOpenThreadKey ?? onStarted,
+    onOpenThread: onOpenThreadKey,
     disabled: Boolean(remoteLocked || fenced),
   });
   const queuedBanner =
@@ -763,7 +763,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   // One identity for the composer's change and send handlers: the dock and submit are new values on every render, and fresh
   // handlers re-rendered the whole composer on every streamed delta.
   const changeDraft = useStableCallback((text: string) => { dock.onInput(text); workspaceCommands.refresh(); });
-  const submitFromComposer = useStableCallback((opts?: { readonly alternateModifier?: boolean }) => void submit(opts));
+  const submitFromComposer = useStableCallback((opts?: { readonly alternateModifier?: boolean }) => sendUnlessHeld(inputRef, opts, () => void submit(opts)));
   // While a turn runs, a single circular primary action slot switches between Send (when sendable draft content
   // exists and the turn is not stopping, steering/queuing while Esc remains active) and Stop (empty or stopping).
   const hasRunningDraft =
@@ -900,7 +900,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
         </div>}
         {card && <PressureHoldBanner threadId={card.id} machine={card.machine} />}
-        {card && <WorkspaceRefusal threadId={card.id} machine={card.machine} instanceId={card.engine.modelSelection.instanceId} openRequests={thread.openRequests} />}
+        {card && !hidden && <WorkspaceRefusal threadId={card.id} machine={card.machine} engine={card.engine} modePending={runtimeMode !== card.engine.runtimeMode} selectedModel={displayedSelection} onOpenThread={onOpenThreadKey} onChooseAi={requestModelPicker} openRequests={thread.openRequests} />}
         {notice && <div role="alert" data-side-chat-notice="" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}
@@ -954,7 +954,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
                 {...(handleForceStop ? { forceStopping, onForceStop: () => void handleForceStop() } : {})}
                 {...(heldNativeTurnId !== null ? { stoppingHeldTurn, onStopHeldTurn: () => void handleStopHeldTurn(heldNativeTurnId) } : {})}
                 stoppingBackgroundWork={stoppingBackgroundWork} currentCheckoutBranch={currentCheckoutBranch} restoringBranch={restoringBranch}
-                onOpenThread={onOpenThreadKey ?? onStarted} onStopBackgroundWork={handleStopBackgroundWork}
+                onOpenThread={onOpenThreadKey} onStopBackgroundWork={handleStopBackgroundWork}
                 goalControlPending={goalControlPending} onGoalControl={handleGoalControl} onRestoreBranch={handleRestoreBranch} usageLimit={usageLimit}
                 {...(remoteLocked ? {} : {
                   onRetryUsageLimit: async (runId: string | null) => { const r = await run({ type: "retry_thread", threadId: card.id, ...(runId ? { expectedRunId: runId } : {}), ...threadMachine }); return r.ok ? null : r.error?.message ?? webT("worktree.setupRefusal.failed"); },

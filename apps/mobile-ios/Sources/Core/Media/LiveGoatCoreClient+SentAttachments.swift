@@ -39,7 +39,16 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
         guard !env.isEmpty, !rawThreadID.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Invalid thread reference.")
         }
-        return resolveSentMediaTarget(environmentID: env, rawThreadID: rawThreadID)
+        let target = resolveSentMediaTarget(environmentID: env, rawThreadID: rawThreadID)
+        // The bot can be open before either its card or the fleet list has arrived.
+        if target.remoteMachine == nil, !lock.withLock({ socketIDByEnv[env] != nil }),
+           let relay = connectedEnvironmentIDs().first(where: { frames.botSettings.snapshot(for: $0).poolOwner?.nodeID == env }) {
+            return LiveSentMediaTarget(
+                transportEnvironmentID: relay, threadEnvironmentID: env, rawThreadID: rawThreadID,
+                remoteMachine: RemoteMachineWireTarget(nodeID: env, name: env)
+            )
+        }
+        return target
     }
 
     func resolveSentMediaTarget(scopedOrRawThreadID: String) throws -> LiveSentMediaTarget {

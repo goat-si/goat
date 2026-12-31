@@ -1,10 +1,9 @@
 import "../../i18n/groups/settingsRoutines.ts";
-import type { GateScriptTest, ScheduledTaskSchedule } from "@goat2/contracts-rs";
+import type { GateScriptTest, ScheduledTaskSchedule, ScheduledTaskWebhookFilter } from "@goat2/contracts-rs";
 import { t, type WebLocale } from "../../i18n/index.ts";
 import type {
   WebhookCapturedSample,
   WebhookDeliveryRecord,
-  WebhookFilterValue,
   WebhookPresetId,
   WebhookSecretRotateResult,
   WebhookSignatureEncoding,
@@ -65,7 +64,7 @@ export interface RoutineWebhookSchedule {
   readonly maxDeliveryAgeMinutes?: number | null;
   readonly dedupe?: RoutineWebhookDedupe | null;
   readonly allowChecksWithoutPullRequest?: boolean;
-  readonly filters?: readonly WebhookFilterValue[];
+  readonly filters?: readonly ScheduledTaskWebhookFilter[];
   readonly captureMode?: boolean;
   readonly capturedSample?: WebhookCapturedSample | null;
 }
@@ -89,6 +88,7 @@ export interface RoutineEntry {
   readonly title: string;
   readonly prompt: string;
   readonly enabled: boolean;
+  readonly freshSession?: boolean;
   readonly schedule: RoutineSchedule;
   readonly nextRunAt: string | null;
   readonly lastRunAt: string | null;
@@ -135,6 +135,9 @@ export interface CreateRoutineInput {
 
 /** A partial update; an omitted field keeps its stored value. */
 export interface UpdateRoutineInput {
+  readonly title?: string;
+  readonly prompt?: string;
+  readonly schedule?: RoutineSchedule;
   /** A thread id binds the routine to that chat; null unbinds it (update_scheduled_task present_nullable). */
   readonly boundThreadId?: string | null;
   readonly notificationPolicy?: RoutineNotificationPolicy;
@@ -218,9 +221,9 @@ export interface RoutinesStorePort {
   ): Promise<RoutinesMutationResult<WebhookDeliveryRecord>>;
 }
 
-/** The host rejects important_updates without a bound chat to receive the posts. */
-export function allowedNotificationPolicies(boundThreadId: string | null): readonly RoutineNotificationPolicy[] {
-  return boundThreadId ? ["important_updates", "all_runs", "failed_runs_only"] : ["all_runs", "failed_runs_only"];
+/** A bound chat or a fresh session can receive important updates. */
+export function allowedNotificationPolicies(boundThreadId: string | null, freshSession = false): readonly RoutineNotificationPolicy[] {
+  return boundThreadId || freshSession ? ["important_updates", "all_runs", "failed_runs_only"] : ["all_runs", "failed_runs_only"];
 }
 
 export interface RoutineBotChoice {

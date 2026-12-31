@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.list
 
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -184,37 +186,26 @@ fun ThreadsTabHeaderTitle(
 private val MarkWidth = 26.dp
 private val ReadablePillWidth = 88.dp
 
-/**
- * Threads tab trailing header control: "Search threads" when resting, "Cancel search" when open
- * (RN features/workspace/ThreadsTabHeader.tsx:83-89).
- */
+/** Threads tab trailing header control. The search takes the place of the header (RN features/workspace/ThreadsTabHeader.tsx:83-89). */
 @Composable
-fun ThreadsTabHeaderTrailing(
-    isSearchOpen: Boolean,
-    onOpenSearch: () -> Unit,
-    onCancelSearch: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val label = stringResource(
-        if (isSearchOpen) R.string.threads_cancel_search else R.string.threads_search,
-    )
+fun ThreadsTabHeaderTrailing(onOpenSearch: () -> Unit, modifier: Modifier = Modifier) {
     WorkspaceHeaderIconButton(
-        imageVector = if (isSearchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-        contentDescription = label,
-        onClick = if (isSearchOpen) onCancelSearch else onOpenSearch,
+        imageVector = Icons.Rounded.Search,
+        contentDescription = stringResource(R.string.threads_search),
+        onClick = onOpenSearch,
         modifier = modifier,
     )
 }
 
 /**
- * Inline search field mounted directly under the Threads header row while search is open
+ * The search of a tab, in the place of its header while it is open
  * (RN features/workspace/ThreadsTabHeader.tsx:68-117, WorkspaceSearchField.tsx Android).
  *
  * Autofocuses on open, clear refocuses the input, IME Search hides the keyboard, and Android
  * hardware Back hides the keyboard first and cancels search on the next press.
  */
 @Composable
-fun ThreadsInlineSearchRow(
+fun WorkspaceSearchHeader(
     query: String,
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
@@ -252,12 +243,20 @@ fun ThreadsInlineSearchRow(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = GoatTokens.HeaderEdgePadding)
-            .padding(bottom = 8.dp),
+    Row(
+        modifier = modifier.fillMaxWidth().padding(start = 4.dp, end = GoatTokens.HeaderEdgePadding),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        IconButton(
+            onClick = {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+                onCancelSearch()
+            },
+            modifier = Modifier.size(GoatTokens.MinTouchTarget),
+        ) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.threads_cancel_search), tint = GoatTheme.colors.foreground)
+        }
         GoatWorkspaceSearchField(
             query = field.text,
             placeholder = placeholder,

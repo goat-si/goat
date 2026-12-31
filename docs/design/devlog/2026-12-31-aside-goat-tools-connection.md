@@ -43,13 +43,14 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
      calls them. For an Aside of another machine the host refuses, and the text says where to do it.
    - Aside must be open. "Show Aside" brings the running app of macOS to the front. GOAT opens no closed Aside and no page in it.
    - At most one unused key counts. It ends on Cancel, with the next press, or after 10 minutes. Leaving the page does not end it,
-     as the person may be in Aside by then.
+     as the person may be in Aside by then. Cancel, the time and the next press end only a key nobody signed in with. The host decides that
+     and saves the first use under one lock. For a key in use the page says that Aside uses it.
    - The clipboard is emptied when the entry is seen, on Cancel or after 2 minutes, and only when it still holds the line with the key.
      A page can read it only with the focus, so it waits until the person is back in GOAT.
    - When Aside signs in with a key of this kind that ended or was revoked, Settings says so until one works. A key that GOAT does not
-     know changes nothing.
+     know changes nothing, and neither does an old one beside a newer key that is in use, such as from a second entry.
    - Entries GOAT did not make are never changed.
-   - Details lists the keys with their dates and can revoke one. Another machine gets no list.
+   - Details lists the keys with their dates and can revoke one after a question. Only this ends a key in use. Another machine gets no list.
    - 14 days before the key in use ends, Settings offers a new one. The old one works until Aside signs in with the new one, and is
      revoked then. Aside keeps its MCP servers on their own computer, so one key in use is enough for one GOAT.
    - An entry that Aside has already is edited, not added again, so only the header line is shown for it.

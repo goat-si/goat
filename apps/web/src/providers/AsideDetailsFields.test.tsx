@@ -428,7 +428,7 @@ describe("Aside diagnostics & folder grants panel", () => {
   });
 
   it("shows token guidance without an apiToken, and connects GOAT's tools without showing the key", async () => {
-    const goatTools = { state: "missing", id: "k1", key: "goat_mcp_secret", address: "http://127.0.0.1:4242/mcp", canShow: true, keys: [{ id: "k1", createdAt: AT, expiresAt: AT, lastUsedAt: null }] };
+    const goatTools = { state: "missing", id: "k1", key: "goat_mcp_secret", address: "http://127.0.0.1:4242/mcp", canShow: true, used: true, keys: [{ id: "k1", createdAt: AT, expiresAt: AT, lastUsedAt: null }] };
     const fetchSpy = serveAside(
       () => report({ grantsAvailable: false }, { hasApiToken: false, onThisMachine: true, preferredTransport: "cli_fallback" }),
       goatTools,
@@ -457,6 +457,10 @@ describe("Aside diagnostics & folder grants panel", () => {
     expect(container.textContent).not.toContain(goatTools.key);
     await press("Copy: HTTP headers");
     expect(clipboard.text).toBe("Authorization=Bearer goat_mcp_secret");
+    await press("Cancel");
+    expect(section()?.textContent).toContain("Aside already uses this key");
+    expect(section()?.querySelector("code")).toBeNull();
+    await press("Connect GOAT tools");
     // An entry Aside has already only gets the new key.
     goatTools.state = "key_ends_soon";
     await act(async () => vi.advanceTimersByTime(3_000));
@@ -471,7 +475,7 @@ describe("Aside diagnostics & folder grants panel", () => {
     vi.unstubAllGlobals();
     confirmDialogMock.mockResolvedValueOnce(true);
     await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent === "Revoke")?.click());
-    expect(fetchSpy).toHaveBeenCalledWith(expect.stringMatching(/goat-tools\/key\?.*id=k1$/), expect.objectContaining({ method: "DELETE" }));
+    expect(fetchSpy).toHaveBeenCalledWith(expect.stringMatching(/goat-tools\/key\?.*id=k1&evenUsed=true$/), expect.objectContaining({ method: "DELETE" }));
 
     await toggleDiagnostics(container);
     expect(container.textContent).toContain("Local CLI");

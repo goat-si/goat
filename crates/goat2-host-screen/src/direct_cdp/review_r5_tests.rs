@@ -23,13 +23,11 @@ async fn evaluate_refuses_when_the_secret_sweep_is_incomplete() {
     }))
     .await;
     let one = open(&port, &server.url("/one")).await;
-    let (_, value) = ok_parts(
-        send(
-            &port,
-            json!({"op": "evaluate", "tabRef": one, "expression": "1 + 1"}),
-        )
-        .await,
-    );
+    let (_, value) = answered(
+        &port,
+        json!({"op": "evaluate", "tabRef": one, "expression": "1 + 1"}),
+    )
+    .await;
     assert_eq!(value.unwrap()["result"], 2);
     let many = open(&port, &server.url("/many")).await;
     let expression = "document.querySelectorAll('input')[256].value";

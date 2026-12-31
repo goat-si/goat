@@ -1,14 +1,14 @@
-import { CardPreview } from "../../CardPreview.tsx";
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import type { SecretMetadataPatch } from "@goat2/contracts-rs";
 import { useWebT, type WebLocale } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
-import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
-import { consumeEscape, ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay, MODAL_SELECTOR } from "../../ui-state/escapeStack.ts";
+import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { isEscapeForAnother } from "./vaultDialogFocus.ts";
 import {
-  CARD_STYLE,
   disabledStyle,
   INPUT_STYLE,
   MONO_TEXT,
@@ -16,19 +16,16 @@ import {
   SECONDARY_BUTTON,
   SUBTLE_BOX_STYLE,
 } from "../projects/styles.tsx";
-import { getScopeLabel, type SecretsCopy } from "./copy.ts";
+import type { SecretsCopy } from "./copy.ts";
 import { ForgetSecretValueOnFailure } from "./forgetOnFailure.ts";
+import { isSingleValue } from "./metadataDraft.ts";
+import { SecretDetails, SecretTitle } from "./SecretDetails.tsx";
+import { SecretEditDialog } from "./SecretEditDialog.tsx";
 import {
-  formatSecretTimestamp,
   MASKED_SECRET_DISPLAY,
   type SecretEntry,
   type SecretsMutationResult,
 } from "./types.ts";
-
-const TABULAR_META: CSSProperties = {
-  ...text(12, MUTED),
-  fontVariantNumeric: "tabular-nums",
-};
 
 const QUIET_ROW_BUTTON: CSSProperties = {
   backgroundColor: "transparent",
@@ -68,14 +65,17 @@ export interface SecretRowCardProps {
   readonly copy: SecretsCopy;
   readonly onRotate: (id: string, value: string) => Promise<SecretsMutationResult<SecretEntry>>;
   readonly onRevoke: (id: string) => Promise<SecretsMutationResult>;
+  /** Absent for another machine's Vault: this command reaches only the connected host. */
+  readonly onUpdate?: ((id: string, patch: SecretMetadataPatch) => Promise<SecretsMutationResult<SecretEntry>>) | undefined;
 }
 
-export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: SecretRowCardProps) {
+export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdate }: SecretRowCardProps) {
   const forgetOnFailure = useContext(ForgetSecretValueOnFailure);
   const webT = useWebT();
   const idPrefix = useId();
   const rotateInputId = `${idPrefix}-rotate`;
 
+  const [editing, setEditing] = useState(false);
   const [rotatingOpen, setRotatingOpen] = useState(false);
   const protectedRotate = useProtectedSecret({ active: rotatingOpen });
   const imeRotateForm = useImeSafeFormProps({
@@ -116,21 +116,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
     if (!rotatingOpen && !confirmingRevoke) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
-      const root = rotatingOpen ? rotatePanelRef.current : revokePanelRef.current;
-      if (root) {
-        const target = event.target instanceof Node ? event.target : null;
-        if (target && !root.contains(target)) {
-          for (const el of document.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
-            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.contains(target)) return;
-          }
-          for (const el of document.querySelectorAll(MODAL_SELECTOR)) {
-            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.getAttribute("aria-modal") === "true") return;
-          }
-        }
-        for (const el of root.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
-          if (!isNonBlockingOverlay(el)) return;
-        }
-      }
+      if (isEscapeForAnother(event, rotatingOpen ? rotatePanelRef.current : revokePanelRef.current)) return;
       consumeEscape(event);
       if (inFlightRef.current) return;
       if (rotatingOpen) {
@@ -213,61 +199,46 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
     });
   };
 
-  const sourceLabel = entry.providerHint
-    ? `${copy.sources[entry.source]} · ${entry.providerHint}`
-    : copy.sources[entry.source];
-
+  const canRotate = isSingleValue(entry);
   return (
     <article
       aria-label={entry.name}
       data-secret-row={entry.id}
       style={{
-        ...CARD_STYLE,
+        display: "flex",
+        flexDirection: "column",
         padding: "14px 16px",
         gap: 8,
       }}
     >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: 12,
-          flexWrap: "wrap",
-        }}
-      >
-        <div style={{ flex: "1 1 280px", minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-            <span style={{ ...text(14, INK, 600), ...MONO_TEXT }}>{entry.name}</span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", ...text(12, MUTED) }}>
-              <span style={{ color: INK, fontWeight: 500 }}>{getScopeLabel(copy, entry.scope)}</span>
-              <span aria-hidden="true" style={{ color: FAINT }}>·</span>
-              <span>{sourceLabel}</span>
-              {entry.projectTitle ? (
-                <>
-                  <span aria-hidden="true" style={{ color: FAINT }}>·</span>
-                  <span>{entry.projectTitle}</span>
-                </>
-              ) : null}
-            </span>
-          </div>
-
-          {entry.description ? (
-            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}><CardPreview text={entry.description} /></p>
-          ) : null}
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, flexWrap: "wrap" }}>
-          <span
-            aria-label={copy.maskLabel}
-            data-secret-mask={entry.id}
-            data-protected-secret="masked"
-            onCopy={(event) => event.preventDefault()}
-            onCut={(event) => event.preventDefault()}
-            style={MASK_CHIP}
+      <SecretTitle entry={entry} copy={copy} />
+      <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, flexWrap: "wrap" }}>
+        <span
+          aria-label={copy.maskLabel}
+          data-secret-mask={entry.id}
+          data-protected-secret="masked"
+          onCopy={(event) => event.preventDefault()}
+          onCut={(event) => event.preventDefault()}
+          style={MASK_CHIP}
+        >
+          {MASKED_SECRET_DISPLAY}
+        </span>
+        {onUpdate ? (
+          <button
+            type="button"
+            data-secret-btn="secondary"
+            disabled={rotatePending || revokePending}
+            onClick={() => {
+              handleCloseRotate();
+              setConfirmingRevoke(false);
+              setEditing(true);
+            }}
+            style={{ ...QUIET_ROW_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
           >
-            {MASKED_SECRET_DISPLAY}
-          </span>
+            {webT("settings.secrets.editButton")}
+          </button>
+        ) : null}
+        {canRotate ? (
           <button
             ref={rotateTriggerRef}
             type="button"
@@ -278,55 +249,28 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           >
             {copy.rotateButton}
           </button>
-          <button
-            ref={revokeTriggerRef}
-            type="button"
-            data-secret-btn="danger"
-            disabled={rotatePending || revokePending}
-            onClick={() => {
-              clearRotateInput();
-              setRotatingOpen(false);
-              setRotateError(null);
-              setRevokeError(null);
-              setConfirmingRevoke((prev) => !prev);
-            }}
-            style={{ ...QUIET_DANGER_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
-          >
-            {copy.revokeButton}
-          </button>
-        </div>
+        ) : null}
+        <button
+          ref={revokeTriggerRef}
+          type="button"
+          data-secret-btn="danger"
+          disabled={rotatePending || revokePending}
+          onClick={() => {
+            clearRotateInput();
+            setRotatingOpen(false);
+            setRotateError(null);
+            setRevokeError(null);
+            setConfirmingRevoke((prev) => !prev);
+          }}
+          style={{ ...QUIET_DANGER_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
+        >
+          {copy.revokeButton}
+        </button>
       </div>
 
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "4px 10px",
-          paddingTop: 6,
-          borderTop: `1px solid ${LINE}`,
-          ...TABULAR_META,
-        }}
-      >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}>
-          <span style={text(12, FAINT, 500)}>{copy.domainMetaLabel}:</span>
-          <span style={{ ...text(12, entry.domain ? INK : MUTED), ...MONO_TEXT }}>
-            {entry.domain ?? "*"}
-          </span>
-        </span>
-        <span aria-hidden="true" style={{ color: FAINT }}>·</span>
-        <span>
-          <span style={text(12, FAINT, 500)}>{copy.createdLabel}: </span>
-          {formatSecretTimestamp(entry.createdAt, locale)}
-        </span>
-        <span aria-hidden="true" style={{ color: FAINT }}>·</span>
-        <span>
-          <span style={text(12, FAINT, 500)}>{copy.rotatedLabel}: </span>
-          {entry.rotatedAt
-            ? formatSecretTimestamp(entry.rotatedAt, locale)
-            : copy.notRotatedLabel}
-        </span>
-      </div>
+      <SecretDetails entry={entry} copy={copy} locale={locale} />
+
+      {editing && onUpdate ? <SecretEditDialog entry={entry} copy={copy} onSave={onUpdate} onClose={() => setEditing(false)} /> : null}
 
       {rotatingOpen ? (
         <form

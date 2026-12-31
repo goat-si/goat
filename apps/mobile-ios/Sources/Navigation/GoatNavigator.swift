@@ -150,6 +150,8 @@ public final class GoatNavigator {
     /// `navigate` for the route as it is.
     func push(_ route: GoatRoute) -> Bool {
         guard ensureDrawable(route) else { return false }
+        // The second tap of a double tap.
+        if shownPage == route { return true }
         switch route.presentation {
         case .card:
             // RN `navigate` (React Navigation 7.5) updates the focused screen of the same name in place; the open file at

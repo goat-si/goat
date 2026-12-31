@@ -43,6 +43,8 @@ public final class RemoteBrowserViewModel {
     public internal(set) var agentActivity = RemoteBrowserAgentActivity()
     public internal(set) var isControlBusy = false
     public internal(set) var isStopping = false
+    /// Control goes back for good while the agent hears that its step is done.
+    var isHandingBack = false
     public internal(set) var isResuming = false
     public internal(set) var isClosingTab = false
     /// This phone closed the last tab, so the screen returns to the thread.
@@ -173,6 +175,7 @@ public final class RemoteBrowserViewModel {
             && capabilities.canOperate
             && liveAccess == .watchAndControl
             && !isControlBusy
+            && !isHandingBack
             && !isStopping
             && control?.controller != .anotherViewer
             && !(unavailableReason?.blocksControl ?? false)
@@ -414,7 +417,7 @@ public final class RemoteBrowserViewModel {
         liveViewStore.setSessionStatus(sessionID: sid, status: .streaming)
         let generation = frameGeneration
         let epoch = targetEpoch
-        let frames = service.frames(surface: surface, threadId: threadId, tabId: activeTabId)
+        let frames = service.fullViewFrames(surface: surface, threadId: threadId, tabId: activeTabId)
         frameTask = Task { [weak self] in
             for await event in frames {
                 guard let self, !Task.isCancelled else { return }

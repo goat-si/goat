@@ -377,6 +377,7 @@ impl ServerHandler for CircuitGuardedService {
         };
         let mut args = Value::Object(args);
         let taken_out = self.inner.replace_turns(&mut args);
+        let (name, args) = goat2_host_ports::mcp::goat_apps::one_path(req.name.as_ref(), args);
         let headers = grant.client.as_ref().and_then(|_| {
             let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
             Some(CallerHeaders::read(|name| {
@@ -390,7 +391,7 @@ impl ServerHandler for CircuitGuardedService {
                 peer: ctx.peer.clone(),
                 token,
             });
-        let path = entry(req.name.as_ref()).and_then(|e| e["path"].as_str());
+        let path = entry(name).and_then(|e| e["path"].as_str());
         let framing_target = if path == Some("surface.call") {
             resolve_call_args(&args).ok().and_then(|(p, a)| {
                 entry(&p)
@@ -425,7 +426,7 @@ impl ServerHandler for CircuitGuardedService {
                 ACTIVE_CALLER_HEADERS.scope(
                     headers,
                     crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(outside_client, async {
-                        match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
+                        match entry(name).and_then(|e| e["path"].as_str()) {
                             Some("screen.run") => Ok((
                                 self.inner
                                     .call(&self.breaker, grant, "screen.run", args)

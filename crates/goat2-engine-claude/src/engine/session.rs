@@ -741,13 +741,27 @@ impl EngineSession for ClaudeSession {
     }
 
     async fn shutdown(&self) {
+        self.stop(false).await;
+    }
+
+    async fn shutdown_for_idle_reclaim(&self) {
+        self.stop(true).await;
+    }
+}
+
+impl ClaudeSession {
+    async fn stop(&self, idle_reclaim: bool) {
         let inner = &self.inner;
         if let Ok(mut state) = inner.state.lock() {
             state.shutting_down = true;
         }
-        if let Ok(mut writer) = inner.writer.lock() {
-            writer.take();
+        let input = inner.writer.lock().ok().and_then(|mut w| w.take());
+        // Claude's input stays open until its process tree is read: at the end of its input Claude exits, and the reader
+        // would end the process as one that exited on its own.
+        if idle_reclaim && let Some(process) = inner.process.lock().await.as_mut() {
+            process.child.begin_idle_reclaim();
         }
+        drop(input);
         // Hold the process while it stops: the reader's EOF settles the session meanwhile and
         // reports Exited once this returns. Settle here too in case no reader is left.
         {

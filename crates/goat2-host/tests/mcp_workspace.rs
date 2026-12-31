@@ -459,7 +459,11 @@ async fn workspace_write_is_conditional_and_authorized() {
     );
     assert_eq!(std::fs::read(root.join("note")).unwrap(), b"second");
     // A read shows such text as [goatTurn], which must not end up in the file.
-    std::fs::write(root.join("note"), format!("goat-turn-{}", "0".repeat(32))).unwrap();
+    std::fs::write(
+        root.join("note"),
+        format!("[goatTurn] goat-turn-{}", "0".repeat(32)),
+    )
+    .unwrap();
     let held = value(host.mcp().workspace_read(&caller, read("note")).await);
     args.expected_version = held["version"].as_str().map(str::to_owned);
     args.contents = "[goatTurn], more".into();

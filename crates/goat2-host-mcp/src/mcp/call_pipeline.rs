@@ -609,6 +609,10 @@ impl Service {
                         settle
                     } else if path == "secret.fetch" {
                         secret_fetch_settlement(&result)
+                    } else if path == goat2_host_ports::mcp::goat_apps::MANAGE
+                        && goat2_host_ports::mcp::goat_apps::may_come_again(&result)
+                    {
+                        Settle::Release
                     } else {
                         if (matches!(path, "thread.delete" | "thread.delete_finished")
                             && matches!(&result, SurfaceResult::NeedsHuman { .. }))

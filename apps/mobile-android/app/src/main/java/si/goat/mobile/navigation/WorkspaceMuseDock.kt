@@ -1,5 +1,6 @@
 package si.goat.mobile.navigation
 
+import si.goat.mobile.designsystem.components.GoatDockField
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
@@ -22,7 +23,8 @@ import si.goat.mobile.designsystem.theme.GoatTheme
  * [GoatCapsuleDock] (the iOS dock's shape). This file keeps RN's behavior: Bots and Threads show the composer
  * row with RN's copy (:147-152), the four tabs in RN order, the Inbox dot spoken with its waiting count
  * (:247-261), a re-tap of the selected tab does nothing (:176), and [selectedTab] is null while Settings is open
- * (no tab selected, :89-91). The caller hides the dock while the keyboard is up (:143).
+ * (no tab selected, :89-91). While the keyboard is up for [field] only the tabs
+ * leave, and the caller hides the dock when it is up for another field (:143).
  */
 @Composable
 fun WorkspaceMuseDock(
@@ -32,6 +34,8 @@ fun WorkspaceMuseDock(
     onComposer: () -> Unit,
     onSelectTab: (WorkspaceTab) -> Unit,
     modifier: Modifier = Modifier,
+    keyboardUp: Boolean = false,
+    field: GoatDockField? = null,
 ) {
     val composerLabel = composer?.let {
         stringResource(
@@ -57,13 +61,13 @@ fun WorkspaceMuseDock(
         )
     }
     GoatCapsuleDock(
-        items = items,
+        items = if (keyboardUp) emptyList() else items,
         selectedKey = selectedTab?.name,
         onSelect = { item ->
             val tab = WorkspaceTab.valueOf(item.key)
             if (tab != selectedTab) onSelectTab(tab)
         },
-        composer = composerLabel?.let { GoatDockComposer(placeholder = it, onClick = onComposer) },
+        composer = composerLabel?.let { GoatDockComposer(placeholder = it, field = field, onClick = onComposer) },
         // Lane A4's GoatFloatingDockLayout places the dock: navigation bar, 14dp sides, 6dp below (pass-13 N14-302).
         // RN's dock is a solid card (WorkspaceMuseDock.tsx bg-card): the list must not show through the glass tint.
         modifier = modifier.fillMaxWidth().background(

@@ -542,6 +542,7 @@ pub(super) async fn host_status(
                         execution_machine_defaults: true,
                         // Settings > Security & System > Secrets for another machine (its vault).
                         remote_secrets: true,
+                        vault_items: true,
                         // R2 remote parity S4: Settings > Storage cleanup feed and Delete now for another machine.
                         remote_storage: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).

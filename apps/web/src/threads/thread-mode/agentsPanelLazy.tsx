@@ -1,31 +1,19 @@
-// The agents panel chunk (thread-mode/agentsPanel.tsx) out of the first frame (#5887), loaded once for both of its parts.
-import { lazy, useSyncExternalStore, type ComponentProps } from "react";
+// Share the same thenable so Full View reads an already opened panel synchronously.
+import { use, type ComponentProps } from "react";
 
 type AgentsPanelModule = typeof import("./agentsPanel.tsx");
+let loading: Promise<AgentsPanelModule> | undefined;
 
-let loaded: AgentsPanelModule | null = null;
-let loading: Promise<AgentsPanelModule> | null = null;
-const listeners = new Set<() => void>();
-
-function loadAgentsPanel(): Promise<AgentsPanelModule> {
-  loading ??= import("./agentsPanel.tsx").then((m) => {
-    loaded = m;
-    for (const listener of listeners) listener();
-    return m;
-  });
-  return loading;
+function loadAgentsPanel() {
+  return loading ??= import("./agentsPanel.tsx");
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  void loadAgentsPanel();
-  return () => listeners.delete(listener);
+export function LazyAgentsPanel(props: ComponentProps<AgentsPanelModule["AgentsPanel"]>) {
+  const { AgentsPanel } = use(loadAgentsPanel());
+  return <AgentsPanel {...props} />;
 }
 
-export const LazyAgentsPanel = lazy(() => loadAgentsPanel().then((m) => ({ default: m.AgentsPanel })));
-
-/** React.lazy can suspend even for a loaded module, briefly showing the parent thread in Full View. */
 export function LazyNativeAgentView(props: ComponentProps<AgentsPanelModule["NativeAgentView"]>) {
-  const agentsPanel = useSyncExternalStore(subscribe, () => loaded);
-  return agentsPanel ? <agentsPanel.NativeAgentView {...props} /> : null;
+  const { NativeAgentView } = use(loadAgentsPanel());
+  return <NativeAgentView {...props} />;
 }

@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../../host/client.ts";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 import { SettingsScopeSentence, useSettingsMachineScope } from "../settingsScope.tsx";
 import type { ResolvedSettingsMachineScope } from "../settingsScopeContext.ts";
 import { createComputersRoutinesStore, homeOutdatedText, readComputerRoutines } from "./computerRoutines.ts";
@@ -15,17 +15,16 @@ export interface RoutinesScope {
   readonly client: HostClient;
 }
 
-/** The chosen computer is not known yet: the page waits instead of showing another computer's list first. Nothing can be
- * changed meanwhile, because a page without a list offers no change. */
-export function waitingRoutinesStore(client: HostClient): RoutinesStorePort {
-  const never = () => new Promise<never>(() => {});
+/** A host that has not reported its capabilities may silently ignore a remote target. */
+function waitingRoutinesStore(client: HostClient): RoutinesStorePort {
+  const unavailable = async () => ({ ok: false as const, message: webT("settings.routines.error.notConnected") });
   return {
-    listRoutines: () => (client.getSnapshot().connection === "open" ? never() : Promise.resolve({ ok: false, kind: "disconnected" })),
-    createRoutine: never,
-    updateRoutine: never,
-    setRoutineEnabled: never,
-    runRoutineNow: never,
-    deleteRoutine: never,
+    listRoutines: () => (client.getSnapshot().connection === "open" ? new Promise<never>(() => {}) : Promise.resolve({ ok: false, kind: "disconnected" })),
+    createRoutine: unavailable,
+    updateRoutine: unavailable,
+    setRoutineEnabled: unavailable,
+    runRoutineNow: unavailable,
+    deleteRoutine: unavailable,
   };
 }
 
@@ -34,8 +33,8 @@ function shownComputers(scope: ResolvedSettingsMachineScope): readonly RoutineCo
   return scope.kind === "environment" && scope.machine ? [scope.machine] : [];
 }
 
-function storeFor(client: HostClient, scope: ResolvedSettingsMachineScope, reachesOthers: boolean): RoutinesStorePort {
-  if (scope.kind === "loading") return waitingRoutinesStore(client);
+function storeFor(client: HostClient, scope: ResolvedSettingsMachineScope, reachesOthers: boolean | null): RoutinesStorePort {
+  if (reachesOthers === null || scope.kind === "loading") return waitingRoutinesStore(client);
   const unavailable = (message: string): RoutinesStorePort =>
     ({ ...waitingRoutinesStore(client), listRoutines: () => Promise.resolve({ ok: false, kind: "unavailable", message }) });
   if (scope.kind === "unavailable") return unavailable(scope.message);
@@ -51,11 +50,11 @@ const scopeSignature = (scope: ResolvedSettingsMachineScope): string =>
  * choice; showing this computer's routines under another one's name would let a click change the wrong ones. */
 export function useRoutinesScope(
   client: HostClient,
-  reachesOthers: boolean,
+  reachesOthers: boolean | null,
 ): { readonly store: RoutinesStorePort | null; readonly scope: RoutinesScope | null } {
   const ctx = useSettingsMachineScope();
   if (!ctx) throw new Error("useRoutinesScope needs a SettingsScopeProvider");
-  const signature = scopeSignature(ctx.scope) + (reachesOthers ? "" : "|here only");
+  const signature = scopeSignature(ctx.scope) + "|" + reachesOthers;
   const [bound, setBound] = useState(() => ({ client, signature, store: storeFor(client, ctx.scope, reachesOthers) }));
   let active = bound;
   if (bound.client !== client || bound.signature !== signature) {
@@ -64,7 +63,8 @@ export function useRoutinesScope(
   }
   // One computer in the fleet, or the only one an older host can ask, and it is this one: the page as it always was.
   const onlyHere = ctx.scope.kind === "environment" && ctx.scope.isLocal && (!ctx.visible || !reachesOthers);
-  if (onlyHere) return { store: null, scope: null };
+  if (reachesOthers === null) return { store: active.store, scope: null };
+  if (onlyHere || (!reachesOthers && !ctx.selectedMachineId)) return { store: null, scope: null };
   return {
     store: active.store,
     scope: {

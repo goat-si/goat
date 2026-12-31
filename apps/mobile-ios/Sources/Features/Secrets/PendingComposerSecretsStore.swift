@@ -88,7 +88,8 @@ final class PendingComposerSecretsStore {
     private func uniqueName(_ name: String, in scope: String) -> String {
         let used = Set(chips(in: scope).map(\.name) + (ready[scope] ?? []).map(\.name))
         guard used.contains(name) else { return name }
-        return (2...).lazy.map { "\(name)_\($0)" }.first { !used.contains($0) } ?? name
+        // 64 characters is the longest name that every client reads.
+        return (2...).lazy.map { "_\($0)" }.map { String(name.prefix(64 - $0.count)) + $0 }.first { !used.contains($0) } ?? name
     }
 }
 

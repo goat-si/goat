@@ -22,7 +22,8 @@
   "hostError.unexpectedResponse": "主机返回了意外的 {operation} 响应。",
   "hostError.updateDelete": "在 {machine} 上删除或归档线程之前，请更新此应用连接的 GOAT 2 主机。",
   "hostError.updateRemote": "此主机运行的是旧版 GOAT 2；请更新后在 {machine} 上使用远程文件、终端和 Git。",
-  "hostError.workspaceBlocked": "此对话包含 Google Workspace 数据（{apps}），而 {name} 不能接收这些数据。请为此对话选择其他 AI 账号。",
+  "hostError.workspaceBlocked": "此对话包含 Google Workspace 数据（{apps}），而 {name} 不能接收这些数据。",
   "hostError.workspaceConsent": "此对话包含 Google Workspace 数据（{apps}），需要你允许后才能发送给 {name}。",
+  "hostError.workspaceProtected": "GOAT 未向此 AI 账号发送 Google Workspace 数据。",
   "hostError.wrongFrame": "主机返回了错误的帧。"
 }

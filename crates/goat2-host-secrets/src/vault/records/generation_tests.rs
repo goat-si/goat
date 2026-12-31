@@ -682,6 +682,22 @@ fn an_older_record_put_back_while_a_rule_is_saved_does_not_count() {
 
 #[test]
 fn a_change_of_a_rule_that_did_not_finish_leaves_the_stricter_one() {
+    // The first rule stays when only the counter is missing, but the owner hears of it and a next try completes it.
+    let place = Place::new();
+    let vault = place.open();
+    let id = add(&vault, "RULED").unwrap();
+    stop_at("generation-written", 0);
+    assert!(set_rule(&vault, &id, Rule::NeverShare).is_err());
+    asks(&place, &vault, &id);
+    assert_eq!(
+        vault.history(Some(&id), None).unwrap().0.len(),
+        2,
+        "created and changed"
+    );
+    let counter = place.counter();
+    set_rule(&vault, &id, Rule::NeverShare).unwrap();
+    assert_ne!(place.counter(), counter);
+
     let place = Place::new();
     let vault = place.open();
     let id = add(&vault, "RULED").unwrap();

@@ -11,6 +11,7 @@
 //! - Handles `withdrawn`, `dropped`, `saved`, `resend`, and `decided.optionId`.
 
 use super::{FeedProjectionError, parse_json_object};
+use crate::composer_subagent::secret_request::{ProjectedRequestSecret, parse_secret};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -162,16 +163,35 @@ pub struct ProjectedRequestHandoff {
     pub title: String,
     pub location: String,
     pub target: ProjectedHandoffTarget,
+    /// Absent when the host does not say why it needs a person.
+    #[serde(default)]
+    pub need: Option<ProjectedHandoffNeed>,
 }
 
-/// Canonical secret request metadata (value-free: never holds secret bytes).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectedRequestSecret {
-    pub label: String,
-    pub reason: Option<String>,
-    pub placeholder: Option<String>,
-    pub kind: Option<String>,
+/// Why only a person can do the step (`HandoffNeed` on the wire).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectedHandoffNeed {
+    Captcha,
+    /// `auth_wall` and `oauth`.
+    SignIn,
+    /// `two_factor`.
+    Mfa,
+    Payment,
+    /// The title says what, also for a need from a newer host.
+    Other,
+}
+
+impl ProjectedHandoffNeed {
+    pub fn from_wire(raw: &str) -> Self {
+        match raw {
+            "captcha" => Self::Captcha,
+            "auth_wall" | "oauth" => Self::SignIn,
+            "two_factor" => Self::Mfa,
+            "payment" => Self::Payment,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// What UI interaction grammar a `request.opened` card should render.
@@ -405,24 +425,10 @@ pub(crate) fn parse_handoff(val: Option<&Value>) -> Option<ProjectedRequestHando
         title,
         location,
         target: ProjectedHandoffTarget { kind, target_id },
-    })
-}
-
-fn parse_secret(val: Option<&Value>) -> Option<ProjectedRequestSecret> {
-    let obj = val?.as_object()?;
-    let label = obj
-        .get("label")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    Some(ProjectedRequestSecret {
-        label,
-        reason: obj.get("reason").and_then(Value::as_str).map(str::to_owned),
-        placeholder: obj
-            .get("placeholder")
+        need: obj
+            .get("need")
             .and_then(Value::as_str)
-            .map(str::to_owned),
-        kind: obj.get("kind").and_then(Value::as_str).map(str::to_owned),
+            .map(ProjectedHandoffNeed::from_wire),
     })
 }
 
@@ -813,5 +819,24 @@ pub(crate) fn project_inbox_object(obj: &serde_json::Map<String, Value>) -> Proj
         allow_custom_answer,
         handoff_target_kind,
         summary,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_handoff_says_why_it_needs_a_person() {
+        use ProjectedHandoffNeed::{Captcha, Mfa, Other, Payment, SignIn};
+        let wire = "captcha auth_wall oauth two_factor payment custom retina_scan";
+        let needs = [Captcha, SignIn, SignIn, Mfa, Payment, Other, Other];
+        for (wire, need) in wire.split(' ').zip(needs) {
+            let handoff = json!({"target": {"kind": "browser"}, "need": wire});
+            assert_eq!(parse_handoff(Some(&handoff)).unwrap().need, Some(need));
+        }
+        let silent = json!({"target": {"kind": "browser"}});
+        assert_eq!(parse_handoff(Some(&silent)).unwrap().need, None);
     }
 }

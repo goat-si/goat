@@ -42,8 +42,21 @@
   function attr(node, name) { return (typeof node.getAttribute === "function" && node.getAttribute(name)) || ""; }
   function masked(node) {
     for (var cur = node; cur && cur.nodeType === 1; cur = cur.parentElement) {
-      var sec = String(getComputedStyle(cur).getPropertyValue("-webkit-text-security") || "").trim().toLowerCase();
-      if (sec !== "" && sec !== "none") return true;
+      if (dotted(cur)) return true;
+    }
+    return false;
+  }
+  // Whether the page draws this as dots. Text looks as the element or the slot around it does.
+  function dotted(node, part) {
+    var sec = String(getComputedStyle(node, part || null).getPropertyValue("-webkit-text-security") || "").trim().toLowerCase();
+    return sec !== "" && sec !== "none";
+  }
+  // Whether some text in node is dots, which a right guess must not find out.
+  function holdsDots(node) {
+    var texts = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (var text = node.nodeType === 3 ? node : texts.nextNode(); text; text = texts.nextNode()) {
+      var around = text.assignedSlot || text.parentElement || (text.parentNode && text.parentNode.host);
+      if (around && (text.nodeValue || "").trim() && dotted(around, around.tagName === "DETAILS" ? "::details-content" : null)) return true;
     }
     return false;
   }
@@ -65,10 +78,10 @@
   if (tag === "SELECT") {
     for (var k = 0; k < el.options.length; k += 1) {
       var option = el.options[k];
-      if (option.selected && (option.value === args.value || (option.label || option.textContent || "").trim() === args.value)) return "match";
+      if (option.selected && (option.value === args.value || (option.label || option.textContent || "").trim() === args.value)) return dotted(option) || holdsDots(option) ? "differs" : "match";
     }
     return "differs";
   }
   var current = typeof el.value === "string" ? el.value : (el.textContent || "").trim();
-  return current === args.value ? "match" : "differs";
+  return current === args.value && !holdsDots(el) ? "match" : "differs";
 })

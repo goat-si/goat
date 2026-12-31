@@ -44,6 +44,9 @@ pub(super) async fn admit(req: Request<Body>) -> Result<Request<Body>, Response>
     let body = body.map_err(|_| StatusCode::PAYLOAD_TOO_LARGE.into_response())?;
     let message: Value =
         serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    if !message.is_object() {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
     let method = message.get("method").and_then(Value::as_str);
     if !method.is_some_and(|method| METHODS.contains(&method)) {
         return Err(match message.get("id") {

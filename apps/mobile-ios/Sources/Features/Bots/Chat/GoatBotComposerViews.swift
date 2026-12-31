@@ -35,12 +35,16 @@ struct GoatBotComposerBar: View {
     let staticLayout: Bool
     /// Takes a typed "yes" or "no" for the approval card on screen; nil sends every draft as a message.
     var chatApproval: GoatBotChatApprovalController? = nil
+    /// True while Find has its place. A recording then moves to the edge pill.
+    var isHidden = false
 
     @State private var showsPhotos = false
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var showsFiles = false
     @State private var showsCamera = false
     @State private var cameraGeneration = 0
+    @State private var photoGeneration = 0
+    @State private var fileGeneration = 0
     @State private var measuredFieldHeight: CGFloat = 0
     @State private var wrappedCompactLatchLength: Int?
     /// Records the next dictation of this composer. `voice` is the one to show.
@@ -68,7 +72,7 @@ struct GoatBotComposerBar: View {
     private var voice: VoiceInputViewModel { dictationStore.voiceInput(for: viewModel.dictationOwnerKey) ?? nextVoice }
     private var isInCall: Bool { voiceRootHostID != nil && ThreadLiveVoiceSessionStore.shared.isSessionActive }
 
-    private var showsAttachmentStrip: Bool { !viewModel.attachments.isEmpty || !viewModel.pendingAttachmentImports.isEmpty }
+    private var showsAttachmentStrip: Bool { viewModel.attachmentSlotsInUse > 0 }
 
     private var layoutMode: GoatBotComposerLayoutMode {
         GoatBotComposerLayoutMode.resolve(
@@ -123,7 +127,7 @@ struct GoatBotComposerBar: View {
             composerID: voiceComposerID,
             ownerKey: viewModel.dictationOwnerKey,
             draft: viewModel.dictationEndpoint { [dictationStore] in dictationStore.isShown($0) },
-            isShown: !staticLayout
+            isShown: !staticLayout && !isHidden
         ))
     }
 
@@ -186,7 +190,16 @@ struct GoatBotComposerBar: View {
                 if let quote = viewModel.shownComposerQuote {
                     GoatComposerQuoteView(quote: quote, onClose: viewModel.queuedEdit == nil ? { viewModel.removeComposerQuote() } : nil)
                 }
-                if hasAttachments {
+                if viewModel.attachmentsBeingPrepared > viewModel.pendingAttachmentImports.count {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(GoatBotChatCopy.preparingAttachment).font(.caption)
+                    }
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)
+                    .padding(.top, 8)
+                }
+                if !viewModel.attachments.isEmpty || !viewModel.pendingAttachmentImports.isEmpty {
                     GoatBotAttachmentStrip(
                         attachments: viewModel.attachments, imports: viewModel.pendingAttachmentImports, staticLayout: staticLayout,
                         onRemove: { viewModel.removeAttachment(id: $0) }, onCancelImport: { viewModel.unsentFiles.imports.cancel($0) },
@@ -218,14 +231,14 @@ struct GoatBotComposerBar: View {
         .padding(.bottom, 8)
         .fileImporter(isPresented: $showsFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
-            case .success(let urls): viewModel.stageFiles(urls)
+            case .success(let urls): viewModel.stageFiles(urls, expectedGeneration: fileGeneration)
             case .failure: break
             }
         }
         #if os(iOS)
         .sheet(isPresented: $showsPhotos) {
             ComposerPhotoLibraryPicker(
-                selectionLimit: max(1, GoatBotAttachmentLimits.maxCount - viewModel.attachmentSlotsInUse),
+                selectionLimit: max(1, viewModel.attachmentHome(of: photoGeneration).map { viewModel.unsentFiles.remainingSlots(in: $0) } ?? 0),
                 includesVideos: Self.allowsVideoSelection(for: viewModel)
             ) { results in
                 importPicked(results) { ComposerAttachmentPickers.pickedFile($0.itemProvider) }
@@ -322,23 +335,29 @@ struct GoatBotComposerBar: View {
         }
     }
 
+    private var canOpenMenu: Bool { viewModel.chatCanSend || viewModel.parity.live.attachmentRelayUnavailable }
+
     /// The "+" as drawn at rest; ImageRenderer cannot draw a Menu, so headless renders use this.
     private var plusGlyph: some View {
         Image(systemName: "plus")
             .font(.system(size: 20, weight: .regular))
             .foregroundStyle(palette.icon.color)
             .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-            .opacity(viewModel.chatCanSend ? 1 : 0.5)
+            .opacity(canOpenMenu ? 1 : 0.5)
     }
 
     private var plusMenu: some View {
         Menu {
+            if viewModel.parity.live.attachmentRelayUnavailable {
+                Text(GoatBotChatCopy.attachmentRelayUnavailable)
+            }
             ForEach(availableItems, id: \.self) { item in
                 Button(role: item.isDestructive ? .destructive : nil) {
                     perform(item)
                 } label: {
                     Label(item == .newRoutine ? GoatBotHomeL10n.newRoutine(locale: copyLocale) : item.title, systemImage: item.symbolName)
                 }
+                .disabled(viewModel.parity.live.attachmentRelayUnavailable && [.photoLibrary, .takePhoto, .chooseFiles].contains(item))
             }
         } label: {
             Image(systemName: "plus")
@@ -349,10 +368,11 @@ struct GoatBotComposerBar: View {
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
-        .disabled(!viewModel.chatCanSend)
-        .opacity(viewModel.chatCanSend ? 1 : 0.5)
+        .disabled(!canOpenMenu)
+        .opacity(canOpenMenu ? 1 : 0.5)
         .accessibilityLabel(GoatBotChatCopy.addToMessage)
-        .accessibilityHint(viewModel.chatCanSend ? "" : GoatBotChatCopy.addDisabledHint)
+        .accessibilityHint(viewModel.parity.live.attachmentRelayUnavailable ? GoatBotChatCopy.attachmentRelayUnavailable :
+                            (canOpenMenu ? "" : GoatBotChatCopy.addDisabledHint))
     }
 
     private var availableItems: [GoatBotComposerMenuItem] {
@@ -366,12 +386,17 @@ struct GoatBotComposerBar: View {
     private func perform(_ item: GoatBotComposerMenuItem) {
         switch item {
         case .photoLibrary:
+            photoGeneration = viewModel.generation
+            viewModel.rememberAttachmentHome()
             Task { @MainActor in
                 await Task.yield()
                 showsPhotos = true
             }
         case .takePhoto: openCamera()
-        case .chooseFiles: showsFiles = true
+        case .chooseFiles:
+            fileGeneration = viewModel.generation
+            viewModel.rememberAttachmentHome()
+            showsFiles = true
         case .newRoutine: viewModel.newRoutine()
         case .resetSession: Task { await viewModel.resetSession() }
         case .resetBotMemory: viewModel.requestResetBotMemory()
@@ -382,6 +407,7 @@ struct GoatBotComposerBar: View {
         #if os(iOS)
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
             cameraGeneration = viewModel.generation
+            viewModel.rememberAttachmentHome()
             showsCamera = true
         } else {
             viewModel.reportAttachmentFailure(
@@ -394,7 +420,7 @@ struct GoatBotComposerBar: View {
 
     /// Called before the picker closes, so Send already waits when the composer can be tapped again.
     private func importPicked<Pick>(_ picks: [Pick], as file: (Pick) -> ComposerPickedFile) {
-        viewModel.importPickedFiles(picks.prefix(max(0, GoatBotAttachmentLimits.maxCount - viewModel.attachmentSlotsInUse)).map(file))
+        viewModel.importPickedFiles(picks.map(file), expectedGeneration: photoGeneration)
     }
 
     /// Opens the model and effort picker. The same button as in a thread's composer.

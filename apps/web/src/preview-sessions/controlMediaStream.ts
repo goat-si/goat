@@ -110,9 +110,9 @@ export function createControlMediaStreamClient(
   const mintAndConnect = async () => {
     if (stopped) return;
     const base = target.httpBase.replace(/\/+$/, "");
-    let response: Response;
+    let payload: { ticket?: unknown; sessionId?: unknown } | null;
     try {
-      response = await fetchImpl(`${base}${CONTROL_MEDIA_TICKET_ENDPOINT}`, {
+      const response = await fetchImpl(`${base}${CONTROL_MEDIA_TICKET_ENDPOINT}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -128,34 +128,22 @@ export function createControlMediaStreamClient(
           ...(target.frameCap ? { frameCap: target.frameCap } : {}),
         }),
       });
-    } catch {
-      if (!stopped) {
-        cancelRetry = schedule(() => void mintAndConnect(), 1_000);
+      if (stopped) return;
+      if (response.status === 401 || response.status === 403) {
+        stopped = true;
+        callbacks.onUnauthorized?.();
+        return;
       }
-      return;
+      payload = response.ok ? await response.json() : null;
+    } catch {
+      payload = null;
     }
 
     if (stopped) return;
-    if (response.status === 401 || response.status === 403) {
-      stopped = true;
-      callbacks.onUnauthorized?.();
-      return;
-    }
-    if (!response.ok) {
+    if (typeof payload?.ticket !== "string" || !payload.ticket || typeof payload.sessionId !== "string" || !payload.sessionId) {
       cancelRetry = schedule(() => void mintAndConnect(), 1_000);
       return;
     }
-
-    let payload: { ticket?: unknown; sessionId?: unknown };
-    try {
-      payload = (await response.json()) as { ticket?: unknown; sessionId?: unknown };
-    } catch {
-      return;
-    }
-    if (typeof payload.ticket !== "string" || typeof payload.sessionId !== "string") {
-      return;
-    }
-    if (stopped) return;
 
     activeSessionId = payload.sessionId;
     const params = new URLSearchParams({

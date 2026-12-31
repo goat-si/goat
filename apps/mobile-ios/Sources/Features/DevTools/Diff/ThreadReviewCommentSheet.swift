@@ -34,6 +34,7 @@ public struct ThreadReviewCommentSheet: View {
     @State private var viewModel: ThreadReviewCommentViewModel
     @State private var selectedDetent: PresentationDetent = .fraction(ThreadReviewCommentSheetLayout.defaultFraction)
     @FocusState private var isCommentFocused: Bool
+    @State private var asksToDiscard = false
     #if canImport(PhotosUI)
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     #endif
@@ -125,6 +126,7 @@ public struct ThreadReviewCommentSheet: View {
             selection: $selectedDetent
         )
         .presentationDragIndicator(.visible)
+        .goatKeepsUnsavedText(hasUnsavedText, asksToDiscard: $asksToDiscard, onDiscard: dismissSheet)
         .onAppear {
             if target != nil {
                 selectedDetent = .large
@@ -152,9 +154,11 @@ public struct ThreadReviewCommentSheet: View {
 
     // MARK: - Header
 
+    private var hasUnsavedText: Bool { !viewModel.commentText.isBlank || !viewModel.attachments.isEmpty }
+
     private var headerBar: some View {
         HStack {
-            Button(action: dismissSheet) {
+            Button { if hasUnsavedText { asksToDiscard = true } else { dismissSheet() } } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 17, weight: .regular))
                     .foregroundStyle(palette.icon.color)

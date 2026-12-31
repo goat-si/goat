@@ -6,6 +6,7 @@ use super::tests::{
     CANARY_INITIAL, CANARY_ROTATED, fixed_clock, no_file_holds, open_env_key, sealed_path, secret,
 };
 use super::*;
+use goat2_contracts::{VaultLoginSaved, VaultLoginState};
 
 fn item(name: &str, domain: Option<&str>, payload: VaultPayload) -> VaultItem {
     VaultItem {
@@ -104,10 +105,8 @@ fn items_are_sealed_whole_and_each_kind_gives_only_its_own_value() {
         no_file_holds(place.dir.path(), value);
     }
     let summary = signed_in.vault.clone().unwrap();
-    assert_eq!(
-        summary.item_kind,
-        Some(goat2_contracts::VaultItemKind::Login)
-    );
+    let got = summary.item_kind;
+    assert_eq!(got, Some(goat2_contracts::VaultItemKind::Login));
 
     let by_name = |name: &str| place.vault.read_secret_value_by_name(name).unwrap();
     assert_eq!(by_name("PLAIN").unwrap().as_str(), CANARY_INITIAL);
@@ -138,10 +137,8 @@ fn items_are_sealed_whole_and_each_kind_gives_only_its_own_value() {
     assert_eq!(on_site(&paid, "https://other.example"), Err(site));
     assert_eq!(on_site(&paid, "https://shop.example"), Ok(None));
     let raw = SecretPlaintext::new("raw");
-    assert_eq!(
-        place.vault.rotate(&paid.id, raw).unwrap_err(),
-        VaultError::Refused
-    );
+    let got = place.vault.rotate(&paid.id, raw).unwrap_err();
+    assert_eq!(got, VaultError::Refused);
 
     // A new master key takes the items along.
     place.vault.rotate_master_key().unwrap();
@@ -176,8 +173,9 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     };
     let on_site = place.vault.items_for_origin("https://api.example").unwrap();
     let on_site: Vec<_> = on_site.iter().map(|entry| &*entry.name).collect();
+    let got = on_site;
     assert_eq!(
-        on_site,
+        got,
         ["ASKED", "RAW"],
         "no login, and nothing that is never shared"
     );
@@ -190,10 +188,8 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
         }
     });
     // The list is believed for the first look, never for the value.
-    assert_eq!(
-        adapter.find_binding("ASKED").unwrap().unwrap().domain,
-        "evil.example"
-    );
+    let got = adapter.find_binding("ASKED").unwrap().unwrap().domain;
+    assert_eq!(got, "evil.example");
     assert_eq!(read("ASKED").unwrap().as_deref(), Some("api.example"));
     assert_eq!((read("NEVER"), read("SHOP")), (Ok(None), Ok(None)));
     assert_eq!(read("RAW"), Err(SecretFetchError::VaultUnavailable));
@@ -206,10 +202,8 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     let refused = ResolveSecretError::Vault(VaultError::Refused);
     assert_eq!(resolve(&never.id, "https://api.example"), refused);
     for id in [&asked.id, &shop.id] {
-        assert_eq!(
-            resolve(id, "https://evil.example"),
-            ResolveSecretError::OriginMismatch
-        );
+        let got = resolve(id, "https://evil.example");
+        assert_eq!(got, ResolveSecretError::OriginMismatch);
     }
 
     // An item that claims to be a raw value opens as neither, and no new value is sealed for the site in the list.
@@ -228,11 +222,8 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     let rotated = place
         .vault
         .rotate(&raw.id, SecretPlaintext::new("new-value"));
-    assert_eq!(
-        rotated.unwrap_err(),
-        VaultError::Storage,
-        "nothing proves the site"
-    );
+    let got = rotated.unwrap_err();
+    assert_eq!(got, VaultError::Storage, "nothing proves the site");
 
     // The gate reads the sealed rule too. A rule from a newer GOAT and a wrong name count as "ask".
     let access = |name: &str| place.vault.agent_access(name).unwrap().unwrap();
@@ -254,10 +245,8 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
             entry["vault"] = serde_json::json!({"itemKind": "api_key", "agentAccess": "auto_use"});
         }
     });
-    assert_eq!(
-        (access("ASKED"), access("SHOP")),
-        (AskEveryTime, AskEveryTime)
-    );
+    let got = (access("ASKED"), access("SHOP"));
+    assert_eq!(got, (AskEveryTime, AskEveryTime));
     // Without a card the read itself needs the rule, from the record it opens.
     let alone = ManagedSecretsVaultAdapter::new(&place.vault, "thr_1".into(), true);
     let given = |name: &str| alone.read_secret_value(name).unwrap().is_some();
@@ -352,11 +341,8 @@ fn a_damaged_item_still_holds_its_site_and_a_newer_one_moves_to_the_new_key() {
         let held = place.vault.core.hold().unwrap();
         let unlocked = place.vault.core.unlock_to_write(&held).unwrap();
         let binding = unlocked.binding(Format::Item, &record);
-        assert_eq!(
-            (binding.kind, binding.origin),
-            ("vault-item", ""),
-            "on people's disks"
-        );
+        let got = (binding.kind, binding.origin);
+        assert_eq!(got, ("vault-item", ""), "on people's disks");
         unlocked.seal_record(Format::Item, &record, newer).unwrap();
     }
     place.vault.rotate_master_key().unwrap();
@@ -380,10 +366,8 @@ fn a_vault_with_items_is_refused_by_an_older_goat_and_its_version_cannot_be_edit
     assert_eq!(state["schemaVersion"], 3);
     state["schemaVersion"] = 2.into();
     fs::write(&path, state.to_string()).unwrap();
-    assert_eq!(
-        place.vault.read_secret_value_by_name("API").unwrap_err(),
-        VaultError::Unavailable
-    );
+    let got = place.vault.read_secret_value_by_name("API").unwrap_err();
+    assert_eq!(got, VaultError::Unavailable);
 }
 
 #[test]
@@ -518,10 +502,8 @@ fn a_login_keeps_its_last_five_passwords_and_no_one_reads_them_by_accident() {
     let listed = place.vault.rotate(&key.id, "new-key-value".into()).unwrap();
     assert_eq!(listed.vault.unwrap().allowed_hosts, ["files.example"]);
     let named = place.vault.read_named("API").unwrap().unwrap();
-    assert_eq!(
-        (named.value.as_str(), named.allowed_hosts.as_slice()),
-        ("new-key-value", &["files.example".to_owned()][..])
-    );
+    let got = (named.value.as_str(), named.allowed_hosts.as_slice());
+    assert_eq!(got, ("new-key-value", &["files.example".to_owned()][..]));
 }
 
 #[test]
@@ -557,15 +539,11 @@ fn an_allowed_host_is_one_exact_name() {
     }
     let thread = goat2_contracts::ThreadId::new("thr_1");
     let adapter = crate::secret_fetch::ManagedSecretsVaultAdapter::new(&place.vault, thread, false);
-    assert_eq!(
-        adapter.find_binding("API").unwrap().unwrap().allowed_hosts,
-        stored
-    );
+    let got = adapter.find_binding("API").unwrap().unwrap().allowed_hosts;
+    assert_eq!(got, stored);
     let (binding, _) = adapter.read_secret_value("API").unwrap().unwrap();
-    assert_eq!(
-        (binding.domain.as_str(), &binding.allowed_hosts[..]),
-        ("api.example", &stored.map(str::to_owned)[..])
-    );
+    let got = (binding.domain.as_str(), &binding.allowed_hosts[..]);
+    assert_eq!(got, ("api.example", &stored.map(str::to_owned)[..]));
     // The sealed hosts decide, whatever the list says.
     place.edit_list(|list| {
         list["entries"][0]["vault"]["allowedHosts"] = serde_json::json!(["evil.example"])
@@ -771,10 +749,8 @@ fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
         r#"{"agentAccess": "auto_use", "allowedHosts": ["CDN.example"], "description": ""}"#;
     assert_eq!(change(&raw.id, patch).unwrap().description, None);
     let sealed = vault.read_named("KEY").unwrap().unwrap();
-    assert_eq!(
-        (sealed.rule(), &*sealed.allowed_hosts),
-        (Some(AutoUse), &["cdn.example".into()][..])
-    );
+    let got = (sealed.rule(), &*sealed.allowed_hosts);
+    assert_eq!(got, (Some(AutoUse), &["cdn.example".into()][..]));
     assert_eq!(sealed.domain.as_deref(), Some("api.example"));
     assert_eq!(value().as_str(), CANARY_INITIAL);
     for (site, found) in [("api", 1), ("cdn", 1), ("www", 0)] {
@@ -784,10 +760,8 @@ fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
     // Only what the change names is different.
     let asks = change(&raw.id, r#"{"agentAccess": "ask_every_time"}"#).unwrap();
     let shown = asks.vault.unwrap();
-    assert_eq!(
-        (shown.agent_access, &*shown.allowed_hosts),
-        (Some(AskEveryTime), &["cdn.example".into()][..])
-    );
+    let got = (shown.agent_access, &*shown.allowed_hosts);
+    assert_eq!(got, (Some(AskEveryTime), &["cdn.example".into()][..]));
 
     let mut unruled = card("Visa");
     unruled.access = None;
@@ -889,11 +863,8 @@ async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
     });
     // Each command opens the Vault anew.
     let open = || opener().unwrap();
-    assert_eq!(
-        open().lock(),
-        Err(VaultError::Unavailable),
-        "no passphrase yet"
-    );
+    let got = open().lock();
+    assert_eq!(got, Err(VaultError::Unavailable), "no passphrase yet");
     let raw = open().create(secret("KEY", Some("api.example"))).unwrap();
     let early = open();
     early.lock().unwrap();
@@ -913,6 +884,16 @@ async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
             vault.update_metadata(&raw.id, auto).err(),
         ];
         assert_eq!(refused, [Some(VaultError::Locked); 6]);
+        // A locked Vault says nothing about a page login, and asking uses up none of the ten tries.
+        let login = || {
+            serde_json::from_str(r#"{"origin":"https://a.example","username":"u","password":"p"}"#)
+                .unwrap()
+        };
+        for _ in 0..11 {
+            assert_eq!(vault.check_login(&login()), Ok(VaultLoginState::Locked));
+            let saved = vault.save_login(login(), true);
+            assert_eq!(saved, Ok(VaultLoginSaved::Locked));
+        }
     }
     let items = crate::saved_items::SavedItems::with_vault(opener.clone(), Arc::new(|_| true));
     let kind = goat2_contracts::SecretRequestKind::Secret;
@@ -928,10 +909,8 @@ async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
     open().lock().unwrap();
     open().unlock(phrase("wrong horse")).unwrap();
     let soon = open().unlock(phrase("correct horse"));
-    assert_eq!(
-        (soon, open().is_locked()),
-        (Err(VaultError::TryLater), true)
-    );
+    let got = (soon, open().is_locked());
+    assert_eq!(got, (Err(VaultError::TryLater), true));
 
     let place = Place::new();
     place.vault.create(secret("KEY", None)).unwrap();

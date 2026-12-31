@@ -79,6 +79,8 @@ libc.workspace = true
 
 [dev-dependencies]
 goat2-engine-api = { workspace = true, features = ["test-support"] }
+# The archive GitHub would send (app_bundle::archive::repository_zip).
+goat2-host-assets = { workspace = true, features = ["test-support"] }
 goat2-host-kit = { workspace = true, features = ["test-support"] }
 # Opens in tests what the host sealed.
 goat2-client-core.workspace = true

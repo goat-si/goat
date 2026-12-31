@@ -27,21 +27,24 @@ struct Turn {
 
 /// Discord's gateway: it says hello, waits for the bot, then passes on what the test sends.
 fn gateway(frames: mpsc::UnboundedReceiver<Value>) -> Router {
-    let frames = Arc::new(Mutex::new(Some(frames)));
+    let frames = Arc::new(tokio::sync::Mutex::new(frames));
     let info = |headers: HeaderMap| async move {
         let host = headers["host"].to_str().unwrap().to_owned();
         Json(json!({"url": format!("ws://{host}")}))
     };
     let socket = move |ws: WebSocketUpgrade| {
-        let frames = frames.lock().unwrap().take();
+        let frames = frames.clone();
         async move {
             ws.on_upgrade(|mut socket| async move {
                 let hello = json!({"op": 10, "d": {"heartbeat_interval": 45_000}});
                 let _ = socket.send(AxumMsg::Text(hello.to_string().into())).await;
                 let _identify = socket.next().await;
-                let Some(mut frames) = frames else { return };
+                let mut frames = frames.lock().await;
                 while let Some(frame) = frames.recv().await {
                     let _ = socket.send(AxumMsg::Text(frame.to_string().into())).await;
+                    if frame["op"] == 7 {
+                        break;
+                    }
                 }
             })
         }
@@ -211,6 +214,13 @@ impl Turn {
 async fn a_slash_command_is_answered_in_its_own_reply_in_both_modes() {
     for one_click in [false, true] {
         let mut turn = Turn::new(one_click).await;
+        if one_click {
+            let frame = json!({"connectionId":"dc","guildId":"G1","senderId":OWNER,
+                "authorIsBot":true,"channelId":"11","text":"/goat ignored","interactionId":"bot"});
+            let bridge = turn.mgr.supervisor();
+            bridge.test_discord_frame(&turn.sink, frame).await.unwrap();
+            assert!(turn.inbound.try_recv().is_err());
+        }
         turn.interact(OWNER, "i-1", "/goat fix the build").await;
         let thread = turn.thread().await;
         assert_eq!(turn.seen().await, "reply: Working… [Stop]");
@@ -446,4 +456,84 @@ async fn new_command(turn: &Turn, id: &str) -> Result<(), String> {
         "interactionId": id, "interactionToken": TOKEN, "applicationId": APP});
     let supervisor = turn.mgr.supervisor();
     supervisor.test_discord_frame(&turn.sink, frame).await
+}
+
+#[tokio::test]
+async fn discord_bot_retry_stays_unlinked_and_answers_in_the_origin() {
+    let mut turn = Turn::new(false).await;
+    let events = Arc::new(RecordingAppEventSink::default());
+    turn.mgr.set_app_event_sink(events.clone());
+    let manager = turn.mgr.discord().clone();
+    manager.configure_test_mentions("dc:11:22,dc:11:23");
+    let store = manager.store();
+    store
+        .link_user("dc", "22", "owner", RuntimeMode::FullAccess, None, 1)
+        .unwrap();
+    let question = json!({"id":"51","type":0,"guild_id":"7","channel_id":"11","thread":{"id":"99"},
+        "content":"<@9001> status?", "mentions":[{"id":"9001"}], "author":{"id":"22","bot":true}});
+    let inner = turn.run.inner.clone();
+    inner.refuses.store(true, Ordering::SeqCst);
+    turn.gateway_event("MESSAGE_CREATE", question.clone());
+    assert!(turn.seen().await.contains("couldn't confirm delivery"));
+    assert!(inner.accepted.lock().unwrap().is_empty());
+    let key = "7:11:automation:22";
+    assert!(store.get_conversation_by_key("dc", key).unwrap().is_none());
+    inner.refuses.store(false, Ordering::SeqCst);
+    inner.unconfirmed.store(true, Ordering::SeqCst);
+    turn.gateway_event("MESSAGE_CREATE", question.clone());
+    let first = recv_with_timeout(&mut turn.inbound).await;
+    assert_eq!(first.client_request_id, "discord:dc:51");
+    assert_eq!(first.text, "External Discord automation question: status?");
+    assert_eq!(first.conversation_key, "7:11:automation:22");
+    assert_eq!(first.effective_runtime_mode, RuntimeMode::ApprovalRequired);
+    assert!(
+        !first.linked
+            && goat2_contracts::is_unlinked_external_channel_thread_id(&first.suggested_thread_id)
+    );
+    let thread = ThreadId::new(first.suggested_thread_id);
+    assert_eq!(turn.seen().await, "post 11: Working… [Stop]");
+    turn.answer(&thread, "Result");
+    assert_eq!(turn.seen().await, "post 11: Result [unchanged]");
+    assert_eq!(turn.seen().await, "delete 500");
+    turn.gateway.send(json!({"op":7})).unwrap();
+    inner.unconfirmed.store(false, Ordering::SeqCst);
+    let db =
+        rusqlite::Connection::open(turn.dir.path().join("channels/discord/state.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE fault(hit INTEGER);
+        CREATE TRIGGER discord_fail_once BEFORE INSERT ON discord_dedup_keys
+        WHEN NEW.key_value='51' AND NOT EXISTS(SELECT 1 FROM fault)
+        BEGIN INSERT INTO fault VALUES (1); SELECT RAISE(FAIL, 'dedup write failed'); END;",
+    )
+    .unwrap();
+    let mut other = question.clone();
+    other["author"]["id"] = json!("23");
+    turn.gateway_event("MESSAGE_CREATE", other.clone());
+    other["id"] = json!("52");
+    turn.gateway_event("MESSAGE_CREATE", other);
+    for _ in 0..2 {
+        turn.gateway_event("MESSAGE_CREATE", question.clone());
+        let retry = recv_with_timeout(&mut turn.inbound).await;
+        assert_eq!(retry.existing_thread_id.as_deref(), Some(thread.as_str()));
+        assert_eq!(retry.client_request_id, first.client_request_id);
+    }
+    assert_eq!(inner.accepted.lock().unwrap().len(), 1);
+    turn.gateway.send(json!({"op":7})).unwrap();
+    turn.gateway_event("MESSAGE_CREATE", question);
+    turn.run.busy.store(true, Ordering::SeqCst);
+    turn.gateway_event(
+        "MESSAGE_CREATE",
+        json!({"id":"53","guild_id":"7","channel_id":"11",
+        "author":{"id":OWNER},"content":"human"}),
+    );
+    let human = recv_with_timeout(&mut turn.inbound).await;
+    assert_eq!(human.text, "human");
+    assert!(human.linked && human.suggested_thread_id != thread.as_str());
+    let kind = crate::discord::DiscordDedupKeyKind::MessageId;
+    assert!(store.is_duplicate_key("dc", kind, "51", now_ms()).unwrap());
+    assert_eq!(turn.seen().await, "post 11: Working… [Stop]");
+    let offered = events.snapshot();
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].sender_id.as_deref(), Some(OWNER));
+    turn.mgr.shutdown().await;
 }

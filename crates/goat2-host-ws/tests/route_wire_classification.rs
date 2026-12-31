@@ -99,6 +99,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/artifacts/shared/open", Wire::NoStore),
     ("/api/artifacts/shared/view/{ticket}", Wire::NoStore),
     ("/api/browser/chrome-bridge/status", Wire::NoStore),
+    ("/api/browser/chrome-bridge/ws", Wire::NoStore),
     ("/api/providers/aside/diagnostics", Wire::NoStore),
     ("/api/providers/aside/goat-tools", Wire::NoStore),
     ("/api/connectors/snapshot", Wire::NoStore),
@@ -162,6 +163,8 @@ const ROUTES: &[(&str, Wire)] = &[
         Wire::NoStore,
     ),
     ("/api/pen/pair/result", Wire::NoStore),
+    ("/api/apps/export/{app_id}", Wire::NoStore),
+    ("/api/apps/files/{app_id}/{*path}", Wire::NoStore),
     ("/api/control/approvals", Wire::NoStore),
     ("/api/control/proofs/{thread_id}", Wire::NoStore),
     (
@@ -902,10 +905,7 @@ fn evidence_problems(
         }
     }
     for f in found {
-        let class = ROUTES
-            .iter()
-            .find(|(key, _)| *key == f.key)
-            .map(|(_, c)| *c);
+        let class = ROUTES.iter().find(|r| r.0 == f.key).map(|r| r.1);
         match class {
             Some(Wire::Snapshot)
                 if !f.methods.contains("http_wire::snapshot")
@@ -931,9 +931,7 @@ fn evidence_problems(
 /// Whether a file sets Cache-Control: no-store, outside comments.
 fn says_no_store(src: &str) -> bool {
     let src = without_comments(src);
-    src.contains("no-store")
-        || src.contains("attach_no_store")
-        || src.contains("isolated_webhook_listener::no_store")
+    ["no-store", "no_store"].iter().any(|set| src.contains(set))
         || (src.contains("account_http::") && src.contains("json_response"))
 }
 

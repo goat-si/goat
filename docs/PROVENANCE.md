@@ -4958,3 +4958,10 @@ licenses, and they are strictly excluded from GOAT 2, whether copied, ported or 
 | `extension/ui/assets/*` | Built UI that bundles the React Bits components, the VS Code logo and the fonts | MIT + Commons Clause v1.0, CC BY 4.0, SIL OFL 1.1 |
 | `ui/src/agentIcons.ts` | Agent logos, with the VS Code logo from Microsoft Codicons | CC BY 4.0 (VS Code logo) |
 | Pretendard and Bitcount Single font files | UI fonts | SIL OFL 1.1 |
+
+## Routine editing (2026-12-31)
+
+The Edit action and prefilled dialog in `apps/web/src/settings/routines/{RoutineRowCard,RoutineCreatePanel}.tsx`
+adapt the interaction from GOAT 1 `bd37d35b333b06b79ef3de8c69716730300e1510`,
+`apps/web/src/components/settings/ScheduledTasksSettings.tsx:264-269,674-676,709-742,939-955`.
+GOAT 2 uses its existing creation fields and a partial update on the original computer and task ID.

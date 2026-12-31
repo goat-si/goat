@@ -36,7 +36,7 @@ import { V1Boundary } from "../V1Boundary.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { ComposerUploads } from "../useComposerAttachmentUploads.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "../desktop/snapShot.ts";
-import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip.tsx";
+import { ComposerMessageItems } from "./ComposerMessageItems.tsx";
 import { ComposerVoiceControl, type ComposerVoiceConfig } from "./ComposerVoiceControl.tsx";
 import {
   ComposerSnapShotButton,
@@ -551,22 +551,7 @@ export function V1ThreadComposer(props: {
                             focusComposer={focusEditor}
                           />
                         ) : null}
-                        {(() => {
-                          const visibleAttachments = uploads
-                            ? uploads.items.filter((item) => item.pasteChipId === undefined)
-                            : [];
-                          return uploads && visibleAttachments.length > 0 ? (
-                            <ComposerAttachmentStrip
-                              items={visibleAttachments}
-                              onRemove={uploads.remove}
-                              onRetry={uploads.retry}
-                              videoInput={activeVideoInput}
-                              showVideoDeliveryHint={activeProviderEntry !== null}
-                              audioInput={activeAudioInput}
-                              showAudioDeliveryHint={activeProviderEntry !== null}
-                            />
-                          ) : null;
-                        })()}
+                        <ComposerMessageItems threadId={threadId} bot={variant === "bot"} uploads={uploads} videoInput={activeVideoInput} audioInput={activeAudioInput} showDeliveryHints={activeProviderEntry !== null} />
                         <div className="relative">{props.input}</div>
                       </div>
                       <div

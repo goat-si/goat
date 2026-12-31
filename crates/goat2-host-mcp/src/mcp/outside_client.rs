@@ -329,6 +329,9 @@ pub(crate) fn check_outside_client_policy(
         "workspace.list" | "workspace.read" | "workspace.search" | "repo.map" => {
             SCOPE_FILESYSTEM_READ
         }
+        // The hub shows and runs only apps whose externalAcp a person turned on.
+        goat2_host_ports::mcp::goat_apps::DISCOVER => SCOPE_ORCHESTRATION_READ,
+        goat2_host_ports::mcp::goat_apps::APP_TOOL => SCOPE_ORCHESTRATION_OPERATE,
         // Fail closed for any unknown or future tool not explicitly opened to outside clients.
         _ => return Err(outside_client_thread_required(path)),
     };

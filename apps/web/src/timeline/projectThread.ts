@@ -20,10 +20,11 @@ import type { FirstSeen } from "../host/firstSeen.ts";
 import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { isKnownTurnItem, type ChatAttachment, type ContinuationTrigger, type QuotedMessage, type TurnItemKnown } from "@goat2/contracts-rs";
 import { botInputNotice, botNoticeText, hasSenderNote } from "@goat2/client/bot-input-notice";
-import { localizeAskAnswer } from "../i18n/askAnswerText.ts";
+import { formatAskNotice } from "../i18n/askAnswerText.ts";
+import { workspaceRefusalMessage } from "../i18n/hostErrors.ts";
+import { workspaceRefusalOfText } from "../workspace-transfer/workspaceRefusal.ts";
 import { webT } from "../i18n/index.ts";
 import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../host/wire.ts";
-import { askAnswer } from "../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "../lib/composerContext/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
@@ -115,6 +116,13 @@ function attachmentMetadata(attachments: readonly ChatAttachment[]) {
 }
 
 type Encoded = EncodedTurnItem;
+
+function runFailure(reason: string | undefined) {
+  const refusal = workspaceRefusalOfText(reason);
+  return refusal
+    ? { type: "system_notice", status: "completed", message: workspaceRefusalMessage(refusal), severity: "info" }
+    : { type: "error", status: "failed", failure: { class: "unknown", message: reason || "The run failed.", code: null, retryable: null } };
+}
 
 function base(threadId: string, id: string, runId: string | null, at: string, status: string, ordinal: number) {
   return {
@@ -433,7 +441,6 @@ export function projectGoat2Lines(
   let botThread = isBotThread ?? false;
   const notifyDeduper = createBotNotifyDeduper();
   const resultWatermarks = createBotResultWatermarks(botResultSeed);
-  // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
   // Computer Use requests stay in the Composer Dock while open and emit single-line chronological receipts once resolved.
   const cuaHistory = createComputerUseHistoryTracker();
   const computerUseHistoryByAttachmentId = new Map<string, ComputerUseHistoryEntry>();
@@ -455,42 +462,6 @@ export function projectGoat2Lines(
         },
       },
     } as Encoded);
-  };
-  // One quiet line per ask (structure/70): waiting, then the resolution; answering is the dock's.
-  // Secret requests never surface answer payloads or free text into the timeline.
-  const formatAskNotice = (r: RequestOpened, resolved?: LineOf<"request.resolved">): string => {
-    const firstLine = (r.summary.split("\n")[0] ?? "").trim();
-    if (r.kind === "secret") {
-      const label = (r.secret?.label?.trim() || firstLine || webT("timeline.secretDefaultLabel")).trim();
-      if (!resolved) {
-        return webT("timeline.secretRequested", { label, status: webT("timeline.status.waiting") });
-      }
-      let status = webT("timeline.status.closed");
-      if (resolved.outcome === "saved" || resolved.outcome === "accept") status = webT("timeline.status.saved");
-      else if (resolved.outcome === "decline") status = webT("timeline.status.declined");
-      else if (resolved.outcome === "cancel") status = webT("timeline.status.cancelled");
-      else if (resolved.outcome === "expired") status = webT("timeline.status.expired");
-      else if (resolved.outcome === "withdrawn") status = webT("timeline.status.withdrawn");
-      return webT("timeline.secretRequested", { label, status });
-    }
-    if (r.kind === "handoff") {
-      const title = (r.handoff?.title?.trim() || firstLine || webT("timeline.handoffDefaultTitle")).trim();
-      if (!resolved) {
-        return webT("timeline.handoffRequested", { title, status: webT("timeline.status.waiting") });
-      }
-      let status = webT("timeline.status.closed");
-      if (resolved.outcome === "accept" || resolved.outcome === "answered" || resolved.outcome === "completed") {
-        status = webT("timeline.status.completed");
-      } else if (resolved.outcome === "decline") status = webT("timeline.status.declined");
-      else if (resolved.outcome === "cancel") status = webT("timeline.status.cancelled");
-      else if (resolved.outcome === "expired") status = webT("timeline.status.expired");
-      else if (resolved.outcome === "withdrawn") status = webT("timeline.status.withdrawn");
-      return webT("timeline.handoffRequested", { title, status });
-    }
-    const question = r.summary.split("\n")[0] ?? "";
-    const approval = r.kind === "approval";
-    if (!resolved) return webT(approval ? "ux.runtime.approvalWaiting" : "ux.runtime.askWaiting", { question });
-    return webT(approval ? "ux.runtime.approvalResolved" : "ux.runtime.askResolved", { question, answer: localizeAskAnswer(askAnswer(r, resolved)) });
   };
   const asks = new Map<string, { opened: RequestOpened; entry: Encoded; endedUnanswered?: boolean }>();
   // How requests ended whose request.opened is not loaded.
@@ -720,9 +691,6 @@ export function projectGoat2Lines(
         break;
       case "run.finished": {
         inferredRunIds.delete(line.runId);
-        // A run that did not complete gets v1's own end marker in that run, with the host's reason: v1 records an
-        // interrupted turn as a run_interrupt_result item (drawn "Run interrupted" + message) and a failed one as an
-        // error item, unless the engine already reported its error.
         const reason = line.reason?.trim();
         if (line.outcome === "interrupted" && isEscEmergencyStopReason(reason)) {
           // Render Esc emergency stop inline in exact chronological timeline order.
@@ -732,8 +700,8 @@ export function projectGoat2Lines(
           place({ ...base(threadId, `run-end:${line.runId}`, line.runId, line.at, "completed", ordinal++), type: "run_interrupt_result",
             message: reason || (line.outcome === "unknown" ? "The run ended without a result." : "The run was stopped.") });
         } else if (line.outcome === "failed" && !order.some((e) => e.runId === line.runId && e["type"] === "error")) {
-          place({ ...base(threadId, `run-end:${line.runId}`, line.runId, line.at, "failed", ordinal++), type: "error",
-            failure: { class: "unknown", message: reason || "The run failed.", code: null, retryable: null } });
+          const failure = runFailure(reason);
+          place({ ...base(threadId, `run-end:${line.runId}`, line.runId, line.at, failure.status, ordinal++), ...failure });
         }
         const run = runs.get(line.runId);
         if (run) { run.finishedAt = line.at; run.outcome = line.outcome; }

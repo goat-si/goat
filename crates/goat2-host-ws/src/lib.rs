@@ -15,8 +15,10 @@ pub mod bot_api_ws;
 pub mod bot_avatar_http;
 pub mod channel_oauth_http;
 pub mod chrome_bridge_http;
+mod chrome_bridge_ws;
 pub mod connectors_http;
 pub mod fleet_routing_http;
+pub mod goat_apps_http;
 pub mod google_disconnect_http;
 #[cfg(test)]
 mod google_disconnect_http_tests;
@@ -106,6 +108,12 @@ pub fn auth_routing_router(
         auth.2.clone(),
     ))
     .merge(aside_http::router(
+        host.0.clone(),
+        auth.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(chrome_bridge_ws::router(
         host.0.clone(),
         auth.0.clone(),
         auth.1.clone(),

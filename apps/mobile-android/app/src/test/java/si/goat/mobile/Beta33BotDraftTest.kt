@@ -25,6 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.bots.chat.GoatBotAttachmentResolution
 import si.goat.mobile.features.bots.chat.GoatBotChatTab
 import si.goat.mobile.features.bots.chat.GoatBotComposerTarget
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
@@ -164,11 +165,15 @@ class Beta33BotDraftTest {
         model.updateComposer("Deploy")
         model.setComposerTarget(GoatBotComposerTarget("ops", "Ops"))
         model.addAttachments(listOf(photo))
+        val reading = CompletableDeferred<GoatBotAttachmentResolution>()
+        model.importAttachments(model.uiState.value.snapshot?.draftKey, 1, "Too many files") { reading.await() }
+        assertFalse(model.uiState.value.canSubmit)
         model.second()
+        reading.complete(GoatBotAttachmentResolution(photo.copy(id = "late")))
         assertTrue(model.uiState.value.attachments.isEmpty())
         assertNull(model.uiState.value.composerTarget)
         model.first()
-        assertEquals(listOf(photo), model.uiState.value.attachments)
+        assertEquals(listOf(photo, photo.copy(id = "late")), model.uiState.value.attachments)
         assertEquals("Ops", model.uiState.value.composerTarget?.name)
         // The words for Ops must not go to this chat's bot after a restart.
         assertEquals(GoatBotComposerTarget("ops", "Ops"), open(Computer("main"), restarted()).uiState.value.composerTarget)

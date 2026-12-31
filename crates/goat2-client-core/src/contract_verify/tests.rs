@@ -16,6 +16,26 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+#[track_caller]
+fn assert_refused(checked: ContractValidationResult, code: &str) {
+    assert_eq!(checked.error_code.as_deref(), Some(code));
+}
+
+#[track_caller]
+fn frame_refused(method: &str, frame: &str, code: &str) {
+    assert_refused(validate_phone_client_frame(method, frame), code);
+}
+
+#[track_caller]
+fn route_refused(method: &str, path: &str, code: &str) {
+    assert_refused(validate_phone_http_route(method, path), code);
+}
+
+#[track_caller]
+fn assert_scope(checked: ContractValidationResult, scope: &str) {
+    assert_eq!(checked.required_scopes, [scope]);
+}
+
 #[test]
 fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() {
     let ok_res = validate_phone_client_frame(
@@ -29,28 +49,17 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
         }).to_string(),
     );
     assert!(ok_res.valid, "expected valid: {ok_res:?}");
-    assert_eq!(
-        validate_phone_client_frame("send_input", r#"{"type":"send_input","threadId":"thr_1"}"#)
-            .error_code
-            .as_deref(),
-        Some("reserved_envelope_key")
+    frame_refused(
+        "send_input",
+        r#"{"type":"send_input","threadId":"thr_1"}"#,
+        "reserved_envelope_key",
     );
-    assert_eq!(
-        validate_phone_client_frame(
-            "send_input",
-            &json!({"threadId":"thr_1","machine":{"nodeId":REAL_PEN_NODE,"name":"Bad"}})
-                .to_string()
-        )
-        .error_code
-        .as_deref(),
-        Some("conflated_pen_node_id")
+    frame_refused(
+        "send_input",
+        &json!({"threadId":"thr_1","machine":{"nodeId":REAL_PEN_NODE,"name":"Bad"}}).to_string(),
+        "conflated_pen_node_id",
     );
-    assert_eq!(
-        validate_phone_client_frame("list_bots", "{}")
-            .error_code
-            .as_deref(),
-        Some("local_ui_only")
-    );
+    frame_refused("list_bots", "{}", "local_ui_only");
     assert!(
         validate_phone_client_frame(
             "list_bots",
@@ -64,15 +73,10 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
         "clear_session",
         "subscribe_providers",
     ] {
-        assert_eq!(
-            validate_phone_client_frame(
-                m,
-                &json!({"machine":{"nodeId":REAL_UUID_ENV,"name":"Hub"}}).to_string()
-            )
-            .error_code
-            .as_deref(),
-            Some("local_ui_only"),
-            "{m} with machine must fail"
+        frame_refused(
+            m,
+            &json!({"machine":{"nodeId":REAL_UUID_ENV,"name":"Hub"}}).to_string(),
+            "local_ui_only",
         );
     }
     // Bulk delete is refused on phones with and without a machine, for the preview and the delete.
@@ -81,168 +85,113 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
         json!({"threadId":"thr_parent","machine":{"nodeId":REAL_UUID_ENV,"name":"Hub"}}),
         json!({"threadId":"thr_parent","threads":[{"threadId":"thr_child","seq":12}]}),
     ] {
-        assert_eq!(
-            validate_phone_client_frame("delete_finished_threads", &params.to_string())
-                .error_code
-                .as_deref(),
-            Some("local_ui_only"),
-            "delete_finished_threads must be refused: {params}"
+        frame_refused(
+            "delete_finished_threads",
+            &params.to_string(),
+            "local_ui_only",
         );
     }
     // Moving a thread is open to a phone; the Codex import is not.
     let moved = json!({"threadId":"thr_1","projectId":null}).to_string();
     assert!(validate_phone_client_frame("set_thread_project", &moved).valid);
     for m in ["list_codex_threads", "import_codex_threads"] {
-        assert_eq!(
-            validate_phone_client_frame(m, "{}").error_code.as_deref(),
-            Some("local_ui_only"),
-            "{m} must be refused"
-        );
+        frame_refused(m, "{}", "local_ui_only");
     }
-    assert_eq!(
-        validate_phone_client_frame("update_settings", r#"{"goatBotHome":"a"}"#)
-            .error_code
-            .as_deref(),
-        Some("local_ui_only")
-    );
+    frame_refused("update_settings", r#"{"goatBotHome":"a"}"#, "local_ui_only");
     assert!(validate_phone_client_frame("update_settings", r#"{"promptSuggestions":true}"#).valid);
-    assert_eq!(
-        validate_phone_client_frame(
-            "update_scheduled_task",
-            r#"{"scheduledTaskId":"st-1","projectId":"p1"}"#
-        )
-        .error_code
-        .as_deref(),
-        Some("closed_frame_unknown_field")
+    frame_refused(
+        "update_scheduled_task",
+        r#"{"scheduledTaskId":"st-1","projectId":"p1"}"#,
+        "closed_frame_unknown_field",
     );
     assert!(!validate_phone_client_frame("fleet_update_check", "{}").valid);
     assert!(validate_phone_client_frame("fleet_update_check", r#"{"hosts":["local"]}"#).valid);
-    assert_eq!(
-        validate_phone_client_frame("workspace_list_entries", r#"{"cwd":"."}"#)
-            .error_code
-            .as_deref(),
-        Some("relative_cwd_rejected")
+    frame_refused(
+        "workspace_list_entries",
+        r#"{"cwd":"."}"#,
+        "relative_cwd_rejected",
     );
-    assert_eq!(
-        validate_phone_client_frame(
-            "vcs_diff_file_contents",
-            r#"{"cwd":"/repo","from":"HEAD","to":"main"}"#
-        )
-        .error_code
-        .as_deref(),
-        Some("invalid_commit_oid")
+    frame_refused(
+        "vcs_diff_file_contents",
+        r#"{"cwd":"/repo","from":"HEAD","to":"main"}"#,
+        "invalid_commit_oid",
     );
-    assert_eq!(
-        validate_phone_client_frame("pull_request_search", r#"{"relation":"all"}"#)
-            .error_code
-            .as_deref(),
-        Some("invalid_pr_search")
+    frame_refused(
+        "pull_request_search",
+        r#"{"relation":"all"}"#,
+        "invalid_pr_search",
     );
-    assert_eq!(
-        validate_phone_client_frame(
-            "pull_request_run_action",
-            r#"{"input":{"action":"merge","mergeMethod":"fast_forward"}}"#
-        )
-        .error_code
-        .as_deref(),
-        Some("invalid_merge_method")
+    frame_refused(
+        "pull_request_run_action",
+        r#"{"input":{"action":"merge","mergeMethod":"fast_forward"}}"#,
+        "invalid_merge_method",
     );
-    assert_eq!(
-        validate_phone_client_frame(
-            "pull_request_run_action",
-            r#"{"input":{"action":"approve"}}"#
-        )
-        .error_code
-        .as_deref(),
-        Some("invalid_pr_action")
+    frame_refused(
+        "pull_request_run_action",
+        r#"{"input":{"action":"approve"}}"#,
+        "invalid_pr_action",
     );
-    assert_eq!(
-        validate_phone_client_frame(
-            "terminal_list",
-            &json!({"threadId":format!("goat2-remote:{REAL_UUID_ENV}:thr_1")}).to_string()
-        )
-        .error_code
-        .as_deref(),
-        Some("unparsed_remote_thread_id")
+    frame_refused(
+        "terminal_list",
+        &json!({"threadId":format!("goat2-remote:{REAL_UUID_ENV}:thr_1")}).to_string(),
+        "unparsed_remote_thread_id",
     );
     // C-Gate regressions: Option<Option<...>> null clear patches & team-routine prompts
-    assert_eq!(
+    frame_refused(
+        "update_scheduled_task",
+        r#"{"scheduledTaskId":"st-1","gateScript":null}"#,
+        "local_ui_only",
+    );
+    frame_refused(
+        "update_scheduled_task",
+        r#"{"scheduledTaskId":"st-1","boundThreadId":null}"#,
+        "local_ui_only",
+    );
+    frame_refused(
+        "create_scheduled_task",
+        r#"{"prompt":"team-routine:abc"}"#,
+        "local_ui_only",
+    );
+    assert_scope(
         validate_phone_client_frame(
             "update_scheduled_task",
-            r#"{"scheduledTaskId":"st-1","gateScript":null}"#
-        )
-        .error_code
-        .as_deref(),
-        Some("local_ui_only")
+            r#"{"scheduledTaskId":"st-1","enabled":false}"#,
+        ),
+        "orchestration:operate",
     );
-    assert_eq!(
-        validate_phone_client_frame(
-            "update_scheduled_task",
-            r#"{"scheduledTaskId":"st-1","boundThreadId":null}"#
-        )
-        .error_code
-        .as_deref(),
-        Some("local_ui_only")
+    frame_refused(
+        "update_settings",
+        r#"{"promptSuggestions":true,"worktreeCleanup":null}"#,
+        "local_ui_only",
     );
-    assert_eq!(
-        validate_phone_client_frame("create_scheduled_task", r#"{"prompt":"team-routine:abc"}"#)
-            .error_code
-            .as_deref(),
-        Some("local_ui_only")
-    );
-    assert_eq!(
-        validate_phone_client_frame(
-            "update_scheduled_task",
-            r#"{"scheduledTaskId":"st-1","enabled":false}"#
-        )
-        .required_scopes,
-        vec!["orchestration:operate"]
-    );
-    assert_eq!(
-        validate_phone_client_frame(
-            "update_settings",
-            r#"{"promptSuggestions":true,"worktreeCleanup":null}"#
-        )
-        .error_code
-        .as_deref(),
-        Some("local_ui_only")
-    );
-    assert_eq!(
-        validate_phone_client_frame("update_bot", &json!({
+    frame_refused("update_bot", &json!({
             "botId":"goat","machine":{"nodeId":REAL_UUID_ENV,"name":"Hub"},
             "expectedPoolOwner":{"clusterId":"c1","nodeId":REAL_UUID_ENV,"generation":"1","rosterRevision":"1"},
             "defaultModelSelection":{"providerInstanceId":"p","model":"m"},"defaultWorkMachineId":null
-        }).to_string()).error_code.as_deref(),
-        Some("local_ui_only")
-    );
+        }).to_string(), "local_ui_only");
     // C-Gate regressions: board_action & proactive_action `tag = "action"` scopes + workspace_write_file omitted expectedVersion
-    assert_eq!(
-        validate_phone_client_frame("board_action", r#"{"action":{"action":"read","input":{}}}"#)
-            .required_scopes,
-        vec!["orchestration:read"]
+    assert_scope(
+        validate_phone_client_frame("board_action", r#"{"action":{"action":"read","input":{}}}"#),
+        "orchestration:read",
     );
-    assert_eq!(
+    assert_scope(
         validate_phone_client_frame(
             "board_action",
-            r#"{"action":{"action":"channel","input":{"op":"list"}}}"#
-        )
-        .required_scopes,
-        vec!["orchestration:read"]
+            r#"{"action":{"action":"channel","input":{"op":"list"}}}"#,
+        ),
+        "orchestration:read",
     );
-    assert_eq!(
-        validate_phone_client_frame("board_action", r#"{"action":{"action":"post","input":{}}}"#)
-            .required_scopes,
-        vec!["orchestration:operate"]
+    assert_scope(
+        validate_phone_client_frame("board_action", r#"{"action":{"action":"post","input":{}}}"#),
+        "orchestration:operate",
     );
-    assert_eq!(
-        validate_phone_client_frame("proactive_action", r#"{"action":{"action":"get_status"}}"#)
-            .required_scopes,
-        vec!["orchestration:read"]
+    assert_scope(
+        validate_phone_client_frame("proactive_action", r#"{"action":{"action":"get_status"}}"#),
+        "orchestration:read",
     );
-    assert_eq!(
-        validate_phone_client_frame("proactive_action", r#"{"action":{"action":"send_draft"}}"#)
-            .required_scopes,
-        vec!["settings:write"]
+    assert_scope(
+        validate_phone_client_frame("proactive_action", r#"{"action":{"action":"send_draft"}}"#),
+        "settings:write",
     );
     // The host asks for the same (phone_policy_rules.rs).
     for (method, frame) in [
@@ -252,6 +201,8 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
         ),
         ("list_vault_audit", "{}"),
         ("lock_vault", "{}"),
+        ("create_vault_item", "{}"),
+        ("change_vault_password", "{}"),
     ] {
         let checked = validate_phone_client_frame(method, frame);
         assert_eq!(checked.required_scopes, ["settings:write"], "{method}");
@@ -263,14 +214,10 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
         )
         .valid
     );
-    assert_eq!(
-        validate_phone_client_frame(
-            "workspace_write_file",
-            r#"{"threadId":"thr-1","cwd":"/repo","expectedVersion":""}"#
-        )
-        .error_code
-        .as_deref(),
-        Some("invalid_expected_version")
+    frame_refused(
+        "workspace_write_file",
+        r#"{"threadId":"thr-1","cwd":"/repo","expectedVersion":""}"#,
+        "invalid_expected_version",
     );
     let backfill_local = validate_phone_client_frame(
         "history_backfill",
@@ -320,66 +267,30 @@ fn p0_26_validates_phone_http_routes_and_pen_http_requests() {
         assert!(validate_phone_http_route("POST", &path).valid, "{path}");
         assert!(!validate_phone_http_route("GET", &path).valid, "{path}");
     }
-    assert_eq!(
-        validate_phone_http_route("GET", "/api/device/list")
-            .error_code
-            .as_deref(),
-        Some("route_not_mounted")
-    );
-    assert_eq!(
-        validate_phone_http_route("POST", "/api/device-hub/connect")
-            .error_code
-            .as_deref(),
-        Some("route_not_mounted")
-    );
-    assert_eq!(
-        validate_phone_http_route("GET", "/api/assets/single-seg")
-            .error_code
-            .as_deref(),
-        Some("route_not_mounted")
-    );
-    assert_eq!(
-        validate_phone_http_route("GET", "/api/media-gen/thumb/1")
-            .error_code
-            .as_deref(),
-        Some("route_not_mounted")
-    );
-    assert_eq!(
-        validate_phone_http_route(
-            "GET",
-            &format!("/api/bots/avatars/a.png?machine={REAL_PEN_NODE}")
-        )
-        .error_code
-        .as_deref(),
-        Some("conflated_pen_node_id")
+    route_refused("GET", "/api/device/list", "route_not_mounted");
+    route_refused("POST", "/api/device-hub/connect", "route_not_mounted");
+    route_refused("GET", "/api/assets/single-seg", "route_not_mounted");
+    route_refused("GET", "/api/media-gen/thumb/1", "route_not_mounted");
+    route_refused(
+        "GET",
+        &format!("/api/bots/avatars/a.png?machine={REAL_PEN_NODE}"),
+        "conflated_pen_node_id",
     );
     // C-Gate regressions: ?machine= rejected on non-proxyable routes and duplicate ?machine=
-    assert_eq!(
-        validate_phone_http_route(
-            "GET",
-            &format!("/api/connectors/snapshot?machine={REAL_UUID_ENV}")
-        )
-        .error_code
-        .as_deref(),
-        Some("route_not_proxyable")
+    route_refused(
+        "GET",
+        &format!("/api/connectors/snapshot?machine={REAL_UUID_ENV}"),
+        "route_not_proxyable",
     );
-    assert_eq!(
-        validate_phone_http_route(
-            "PUT",
-            &format!("/api/media-gen/providers/openai/key?machine={REAL_UUID_ENV}")
-        )
-        .error_code
-        .as_deref(),
-        Some("route_not_proxyable")
+    route_refused(
+        "PUT",
+        &format!("/api/media-gen/providers/openai/key?machine={REAL_UUID_ENV}"),
+        "route_not_proxyable",
     );
-    assert_eq!(
-        validate_phone_http_route(
-            "GET",
-            &format!("/api/bots/avatars/a.png?machine={REAL_UUID_ENV}&machine={REAL_UUID_ENV}")
-        )
-        .error_code
-        .as_deref(),
-        Some("duplicate_machine_query")
+    route_refused(
+        "GET",
+        &format!("/api/bots/avatars/a.png?machine={REAL_UUID_ENV}&machine={REAL_UUID_ENV}"),
+        "duplicate_machine_query",
     );
 
     let base = json!({
@@ -394,45 +305,35 @@ fn p0_26_validates_phone_http_routes_and_pen_http_requests() {
     assert!(validate_pen_http_request(&close_device.to_string()).valid);
     let mut bad_svc = base.clone();
     bad_svc["service"] = json!("pen");
-    assert_eq!(
-        validate_pen_http_request(&bad_svc.to_string())
-            .error_code
-            .as_deref(),
-        Some("invalid_service")
+    assert_refused(
+        validate_pen_http_request(&bad_svc.to_string()),
+        "invalid_service",
     );
     let mut bad_owner = base.clone();
     bad_owner["owner"] = json!("has space");
     bad_owner["ownerGen"] = json!(1);
-    assert_eq!(
-        validate_pen_http_request(&bad_owner.to_string())
-            .error_code
-            .as_deref(),
-        Some("invalid_owner_fence")
+    assert_refused(
+        validate_pen_http_request(&bad_owner.to_string()),
+        "invalid_owner_fence",
     );
     let mut bad = base.clone();
     bad["timeoutMs"] = json!(180_000);
-    assert_eq!(
-        validate_pen_http_request(&bad.to_string())
-            .error_code
-            .as_deref(),
-        Some("invalid_timeout_ms")
+    assert_refused(
+        validate_pen_http_request(&bad.to_string()),
+        "invalid_timeout_ms",
     );
     let mut fetch_body = base.clone();
     fetch_body["sinkPath"] = json!("/tmp/out.json");
     fetch_body["bodyText"] = json!("{\"prompt\":\"cat\"}");
-    assert_eq!(
-        validate_pen_http_request(&fetch_body.to_string())
-            .error_code
-            .as_deref(),
-        Some("fetch_drops_body")
+    assert_refused(
+        validate_pen_http_request(&fetch_body.to_string()),
+        "fetch_drops_body",
     );
     let mut bad_node = base;
     bad_node["nodeId"] = json!(REAL_UUID_ENV);
-    assert_eq!(
-        validate_pen_http_request(&bad_node.to_string())
-            .error_code
-            .as_deref(),
-        Some("conflated_host_env_id")
+    assert_refused(
+        validate_pen_http_request(&bad_node.to_string()),
+        "conflated_host_env_id",
     );
 }
 
@@ -662,19 +563,11 @@ fn phone_device_routes_match_the_ones_the_host_mounts() {
         assert!(checked.valid, "{method} {path}: {checked:?}");
         assert_eq!(checked.required_scopes, ["orchestration:operate"], "{path}");
         let other = if method == "GET" { "POST" } else { "GET" };
-        assert_eq!(
-            validate_phone_http_route(other, &path)
-                .error_code
-                .as_deref(),
-            Some("route_not_mounted"),
-            "{other} {path}"
-        );
-        assert_eq!(
-            validate_phone_http_route(method, &format!("{path}?machine={REAL_UUID_ENV}"))
-                .error_code
-                .as_deref(),
-            Some("route_not_proxyable"),
-            "{path}"
+        route_refused(other, &path, "route_not_mounted");
+        route_refused(
+            method,
+            &format!("{path}?machine={REAL_UUID_ENV}"),
+            "route_not_proxyable",
         );
     }
 }
@@ -694,13 +587,7 @@ fn desktop_device_routes_stay_closed_to_the_phone() {
         ("POST", "/api/device-hub/ticket"),
         ("GET", "/api/device-hub/vendor/serve-sim/helper/ws"),
     ] {
-        assert_eq!(
-            validate_phone_http_route(method, path)
-                .error_code
-                .as_deref(),
-            Some("route_not_mounted"),
-            "{method} {path}"
-        );
+        route_refused(method, path, "route_not_mounted");
     }
 }
 

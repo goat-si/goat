@@ -1,10 +1,7 @@
 // The agents of a thread's workflows as entries of its agents list. A workflow agent has no turn item: the workflow's
 // snapshot names it, and the live list has it while it runs.
-import { currentWork, liveWorkDriver, threadWorkflows, type CurrentWork, type NativeWorkflow, type ThreadWorkInput } from "@goat2/client/runtime/state/liveWork";
 import { projectWorkflowRun, type WorkflowAgentDisplayState, type WorkflowAgentView } from "@goat2/client/runtime/state/workflowRun";
-import type { LiveWorkItem } from "@goat2/contracts-rs";
-import type { TurnItem } from "../host/wire.ts";
-import type { AgentEntry, AgentLifecycle } from "./model.ts";
+import { nativeRunKey, type AgentEntry, type AgentLifecycle, type NativeAgentRecord } from "./model.ts";
 
 export const nativeAgentKey = (threadId: string, driver: string, subagentId: string): string => `native:${threadId}:${driver}:${subagentId}`;
 
@@ -22,71 +19,90 @@ const time = (value: string | null | undefined): number | null => {
   return Number.isFinite(at) ? at : null;
 };
 
-export interface WorkflowAgents {
-  /** Tasks whose end is not stored yet. */
-  readonly current: ReadonlyArray<CurrentWork>;
-  /** The tasks an entry in `entries` stands for. */
-  readonly memberIds: ReadonlySet<string>;
-  readonly workflows: ReadonlyMap<string, NativeWorkflow>;
-  readonly entries: ReadonlyArray<AgentEntry>;
+function workflowEntry(
+  threadId: string, providerInstanceId: string | null, parent: NativeAgentRecord, key: string,
+  agent: WorkflowAgentView | null, phase: string | null, member: NativeAgentRecord | undefined,
+): AgentEntry {
+  const work = member?.live;
+  const lifecycle = agent ? LIFECYCLES[agent.state] : "running";
+  const durationMs = work?.durationMs ?? agent?.durationMs ?? null;
+  const updatedAt = time(work?.updatedAt) ?? (parent.live ? null : parent.lastAt);
+  return {
+    key, origin: "provider_native", parentThreadId: threadId, childThreadId: null, itemId: member?.itemId || null,
+    runId: work?.runId ?? parent.runId ?? null, driver: parent.driver, subagentId: work?.taskId ?? agent?.agentId ?? null,
+    title: agent?.label ?? work?.title ?? null, task: [parent.workflow?.workflowName, phase].filter(Boolean).join(" · ") || null,
+    ...(typeof work?.driver === "object" ? { registryDriver: work.driver } : parent.registryDriver ? { registryDriver: parent.registryDriver } : {}),
+    providerInstanceId, model: agent?.model ?? null, effort: null, lifecycle, needsYou: false,
+    ...(lifecycle === "running" && work?.status === "waiting" ? { waiting: true as const } : {}),
+    createdAt: time(work?.startedAt), updatedAt, summary: work?.progress ?? member?.summary ?? null, canOpen: false,
+    canStop: lifecycle === "running" && work?.runId !== undefined && STOPPABLE.has(work.status), canOpenDetail: true,
+    workflowKey: nativeAgentKey(threadId, parent.driver, parent.subagentId),
+    durationMs, tokens: work?.tokens ?? agent?.tokens ?? null, toolCalls: work?.toolCalls ?? agent?.toolCalls ?? null,
+    lastToolName: work?.lastToolName ?? agent?.lastToolName ?? null,
+    lastToolSummary: work?.lastToolSummary ?? agent?.lastToolSummary ?? null, error: agent?.error ?? null,
+  };
 }
 
-export function workflowAgentsOf(input: ThreadWorkInput & {
-  readonly threadId: string;
-  readonly providerInstanceId: string | null;
-  readonly running: Readonly<Record<string, TurnItem>>;
-}): WorkflowAgents {
-  const current = currentWork(input);
-  const live = current.flatMap(({ work, ending }) => (ending ? [] : [work]));
-  const workflows = threadWorkflows(input);
-  const over = new Set<NativeWorkflow>();
-  const byTask = new Map(live.map((work) => [work.taskId, work]));
-  const memberIds = new Set<string>();
+export function workflowAgentsOf(threadId: string, providerInstanceId: string | null, records: Iterable<NativeAgentRecord>,
+  storedMembers: ReadonlyMap<string, NativeAgentRecord>) {
+  const workflows = new Map<string, NativeAgentRecord>();
+  const over = new Set<NativeAgentRecord>();
+  const byTask = new Map<string, NativeAgentRecord>();
+  const represented = new Set<NativeAgentRecord>();
+  // The inferred run is for grouping only. Stop still requires the member's own live run id.
+  const scope = (record: NativeAgentRecord, id: string) =>
+    nativeRunKey(record.driver, record.runId ?? record.workflowParent?.runId, id);
+  for (const record of records) {
+    if (record.workflow) workflows.set(scope(record, record.subagentId), record);
+    else if (!record.ending && record.workflowParent !== null) byTask.set(scope(record, record.subagentId), record);
+  }
+  const unnamed = new Map<string, NativeAgentRecord>();
+  for (const record of byTask.values()) {
+    if (!record.live || !record.parentTaskId || record.driver !== "claudeAgent") continue;
+    const parent = workflows.get(scope(record, record.parentTaskId));
+    const prefix = parent?.workflow?.taskId + ":agent:";
+    if (!parent || !record.subagentId.startsWith(prefix)) continue;
+    const [index, attempt] = record.subagentId.slice(prefix.length).split(":");
+    if (index && attempt && /^\d+$/.test(attempt)) unnamed.set(scope(record, prefix + index), record);
+  }
   const entries: AgentEntry[] = [];
-  const entry = (workflow: NativeWorkflow, key: string, agent: WorkflowAgentView | null, phase: string | null, work: LiveWorkItem | undefined): AgentEntry => {
-    const lifecycle = agent ? LIFECYCLES[agent.state] : "running";
-    const durationMs = work?.durationMs ?? agent?.durationMs ?? null;
-    const updatedAt = time(work?.updatedAt ?? (workflow.live ? null : workflow.updatedAt));
-    return {
-      key, origin: "provider_native", parentThreadId: input.threadId, childThreadId: null, itemId: null,
-      runId: work?.runId ?? workflow.runId, driver: workflow.driver, subagentId: work?.taskId ?? agent?.agentId ?? null,
-      title: agent?.label ?? work?.title ?? null, task: [workflow.run.workflowName, phase].filter(Boolean).join(" · ") || null,
-      providerInstanceId: input.providerInstanceId, model: agent?.model ?? null, effort: null, lifecycle, needsYou: false,
-      createdAt: time(work?.startedAt), updatedAt, summary: work?.progress ?? null, canOpen: false,
-      canStop: lifecycle === "running" && work?.runId !== undefined && STOPPABLE.has(work.status), canOpenDetail: true,
-      workflowKey: nativeAgentKey(input.threadId, workflow.driver, workflow.subagentId),
-      durationMs, tokens: work?.tokens ?? agent?.tokens ?? null, toolCalls: work?.toolCalls ?? agent?.toolCalls ?? null,
-      lastToolName: work?.lastToolName ?? agent?.lastToolName ?? null,
-      lastToolSummary: work?.lastToolSummary ?? agent?.lastToolSummary ?? null, error: agent?.error ?? null,
-    };
-  };
-  for (const workflow of workflows.values()) {
-    const run = projectWorkflowRun(workflow.run, workflow.status);
-    if (!run.isActive) over.add(workflow);
+  let partial = false;
+  for (const parent of workflows.values()) {
+    if (!parent.workflow) continue;
+    const run = projectWorkflowRun(parent.workflow, parent.status);
+    if (!run.isActive) over.add(parent);
+    if (run.counts.total > parent.workflow.agents.length) partial = true;
     for (const phase of run.phases) {
       for (const agent of [...phase.agents].sort((a, b) => a.index - b.index)) {
-        const work = agent.agentId === null ? undefined : byTask.get(agent.agentId);
-        if (work) memberIds.add(work.taskId);
-        entries.push(entry(workflow, workflowAgentKey(input.threadId, workflow.driver, workflow.subagentId, agent.index), agent, phase.title, work));
+        const candidate = agent.agentId === null ? unnamed.get(scope(parent, `${parent.workflow.taskId}:agent:${agent.index}`))
+          : byTask.get(scope(parent, agent.agentId)) ?? storedMembers.get(scope(parent, agent.agentId));
+        const member = candidate?.parentTaskId && candidate.parentTaskId !== parent.subagentId ? undefined : candidate;
+        if (member) represented.add(member);
+        entries.push(workflowEntry(threadId, providerInstanceId, parent, workflowAgentKey(threadId, parent.driver, parent.subagentId, agent.index), agent, phase.title, member));
       }
     }
   }
   // Agents that run and did not fit into the snapshot's list.
-  for (const work of live) {
-    const workflow = work.parentTaskId === undefined ? undefined : workflows.get(work.parentTaskId);
-    if (!workflow || memberIds.has(work.taskId)) continue;
-    memberIds.add(work.taskId);
+  for (const member of byTask.values()) {
+    const workflow = member.parentTaskId && workflows.get(scope(member, member.parentTaskId));
+    if (!workflow || !member.live || represented.has(member)) continue;
+    represented.add(member);
     // The live list still names it for a moment after its workflow ended.
     if (over.has(workflow)) continue;
-    entries.push(entry(workflow, nativeAgentKey(input.threadId, liveWorkDriver(work), work.taskId), null, null, work));
+    entries.push(workflowEntry(threadId, providerInstanceId, workflow, nativeAgentKey(threadId, member.driver, member.subagentId), null, null, member));
   }
-  return { current, memberIds, workflows, entries };
+  return { represented, entries, partial };
 }
 
 /** The entry under `key`. A running agent the snapshot had left out goes by the engine's id until the snapshot lists it. */
 export function findAgentEntry(entries: ReadonlyArray<AgentEntry>, key: string): AgentEntry | undefined {
-  return entries.find((entry) => entry.key === key) ??
+  const exact = entries.find((entry) => entry.key === key) ??
     entries.find((entry) => entry.workflowKey !== undefined && entry.driver !== null && entry.subagentId !== null && nativeAgentKey(entry.parentThreadId, entry.driver, entry.subagentId) === key);
+  if (exact || !key.includes(":acpRegistry:")) return exact;
+  // Timeline items identify a registry provider by slug. Never pick one of two possible registries.
+  const matches = entries.filter(entry => entry.registryDriver &&
+    entry.key.replace(`native:${entry.parentThreadId}:${entry.driver}:`, `native:${entry.parentThreadId}:acpRegistry:`) === key);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** The agents of the same workflow, in start order: what the drawer steps through. */

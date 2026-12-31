@@ -100,6 +100,46 @@ test('a large diff passes with a size note, and a train must still match its dec
   }
 });
 
+test('a train folds stacked and independent members to one exact tree', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'discipline-stack-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {cwd: dir, encoding: 'utf8'}).trim();
+  const rows = Array.from({length: 20}, (_, i) => `row${i}();`), manifest = join(dir, '.git/manifest.json');
+  const branch = (name, from, text, tests = 40) => {
+    git('checkout', '-q', '-B', name, from);
+    writeFileSync(join(dir, 'shared.ts'), text.join('\n')); writeFileSync(join(dir, name + '.ts'), 'work();\n');
+    writeFileSync(join(dir, name + '.test.ts'), 'run();\n'.repeat(tests)); git('add', '.'); git('commit', '-qm', name);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q'); git('commit', '-qm', 'root', '--allow-empty');
+  const start = branch('start', 'HEAD', rows), one = rows.with(2, 'parent();'), two = rows.with(2, 'child();').with(8, 'child();');
+  const parent = branch('parent', start, one), child = branch('child', parent, two), leaf = branch('leaf', child, two.with(8, 'leaf();'));
+  const solo = branch('solo', start, rows.with(14, 'solo();')), base = branch('moved', start, rows.with(19, 'moved();'));
+  const forkPoint = new Map([[parent, start], [child, parent], [leaf, child], [solo, start]]);
+  const gate = (from, head, train = '0') => spawnSync(process.execPath, [fileURLToPath(new URL('./check-discipline.ts', import.meta.url)), from, head], {
+    cwd: dir, encoding: 'utf8', env: {PATH: process.env.PATH, DISCIPLINE_TRAIN: train, DISCIPLINE_MANIFEST: manifest},
+  });
+  const check = (shas, train = '1') => {
+    writeFileSync(manifest, JSON.stringify(shas.map((sha, i) => ({pr: i + 1, sha}))));
+    return gate(base, 'HEAD', train);
+  };
+  for (const [sha, from] of forkPoint) assert.equal(gate(from, sha).status, 0);
+  for (const [from, sha] of [[start, leaf], [start, branch('big', start, rows, 101)]]) assert.match(gate(from, sha).stderr, /test-bloat-ratio/);
+  for (const members of [[parent, child, leaf], [parent, solo, child, leaf], [solo, parent, child, leaf]]) {
+    git('checkout', '-q', '-B', 'train', base);
+    for (const sha of members) {
+      git('read-tree', '-u', '--reset', git('merge-tree', '--write-tree', '--merge-base=' + forkPoint.get(sha), 'HEAD', sha));
+      git('commit', '-qm', 'member');
+    }
+    assert.equal(git('show', 'HEAD:shared.ts'), two.with(8, 'leaf();').with(14, members.includes(solo) ? 'solo();' : rows[14]).with(19, 'moved();').join('\n'));
+    assert.equal(check(members).status, 0, check(members).stderr);
+    assert.match(check(members, '0').stderr, /test-bloat-ratio/);
+    assert.match(check(members.slice(0, -1)).stderr, /train tree differs/);
+    writeFileSync(join(dir, 'extra.ts'), 'undeclared();\n'); git('add', '.'); git('commit', '-qm', 'extra');
+    assert.match(check(members).stderr, /train tree differs/);
+  }
+});
+
 test('inspectDiffBudget enforces Orca per-path no-growth, sibling/ratio/size/comment caps, T3 note, including trains', () => {
   assert.equal(countEffectiveCodeLines('// c\n\n/* b\nc */\nconst a = 1;\n'), 1);
   const run = (opts) => inspectDiffBudget({ baseDirFiles: () => ['Composer.test.tsx'], ...opts });
@@ -112,7 +152,7 @@ test('inspectDiffBudget enforces Orca per-path no-growth, sibling/ratio/size/com
   assert.deepEqual(ids({ files: [{ status: 'A', path: 'apps/web/src/wrap.ts', added: 1, deleted: 0 }], addedLines: [], readHeadFile: () => 'export type { Foo } from "./real.ts";\n' }), ['no-wrapper-reexport']);
   const limits = (max) => JSON.stringify({ ratchets: { 'test-files-over-1000': { max },
     'test-files-total': { max: 1 }, 'test-lines-total': { max: 1 }, 'comment-lines-total': { max: 1 } } });
-  assert.deepEqual(ids({ files: [{ status: 'M', path: 'scripts/ratchets.json', added: 1, deleted: 1 }], addedLines: [], isTrainOrMerge: true, readBaseFile: () => limits(10), readHeadFile: () => limits(11) }), ['ratchet-ceiling-raised']);
+  assert.deepEqual(ids({ files: [{ status: 'M', path: 'scripts/ratchets.json', added: 1, deleted: 1 }], addedLines: [], verifiedTrain: true, readBaseFile: () => limits(10), readHeadFile: () => limits(11) }), ['ratchet-ceiling-raised']);
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 5, deleted: 0 }], addedLines: Array.from({ length: 5 }, (_, i) => ({ path: 'apps/web/src/a.ts', line: i + 1, text: '// block' })) }), ['comment-block-over-4-lines']);
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 5, deleted: 0 }], addedLines: ['/**', ' * a', ' * b', ' * c', ' */'].map((text, i) => ({ path: 'apps/web/src/a.ts', line: i + 1, text })) }), []);
   assert.deepEqual(ids({ files: [{ status: 'A', path: 'apps/web/src/ComposerWave2.test.tsx', added: 40, deleted: 0 }], addedLines: [{ path: 'apps/web/src/ComposerWave2.test.tsx', line: 1, text: 'test("x", () => {});' }] }), ['test-no-duplicate-sibling-file']);
@@ -246,7 +286,7 @@ test('legacy metrics shrink per function and per test rule without borrowing', (
   }
   const path = 'v.test.ts', mock = "vi.mock('x');", read = "readFileSync('src/app.ts');";
   assert.deepEqual(changes(path, mock, mock), []);
-  assert.deepEqual(changes(path, mock, read), ['test-source-oracle']);
+  assert.deepEqual(changes(path, mock, read, {verifiedTrain: true}), ['test-source-oracle']);
   assert.deepEqual(changes(path, mock, "readFileSync('src/component')"), ['test-source-oracle']);
   assert.deepEqual(changes(path, mock, mock + mock), ['test-module-mock']);
   const waived = '// discipline-allow: test-module-mock OS boundary under test\n' + mock;
@@ -257,7 +297,7 @@ test('legacy metrics shrink per function and per test rule without borrowing', (
 
 test('waivers are local and cannot lift the file cap', () => {
   const code = 'run();\n'.repeat(501);
-  assert.deepEqual(changes('a.ts', '', '// file-size-ok: old escape\n' + code), ['orca-per-path-no-growth']);
+  assert.deepEqual(changes('a.ts', '', '// file-size-ok: old escape\n' + code, {verifiedTrain: true}), ['orca-per-path-no-growth']);
   assert.deepEqual(changes('a.rs', '', '/// Contract\n'.repeat(6)), []);
   assert.deepEqual(changes('a.rs', '', '// detail\n\n'.repeat(5)), ['comment-block-over-4-lines']);
   const files = ['a.spec.ts', 'a.test.ts'].map(path => ({path, status: 'A', added: 3, deleted: 0}));

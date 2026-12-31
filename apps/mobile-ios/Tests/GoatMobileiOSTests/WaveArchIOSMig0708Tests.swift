@@ -90,32 +90,30 @@ final class WaveArchIOSMig0708Tests: XCTestCase {
         let first = store.ingestFrameTelemetry(
             sessionID: "lv-1",
             seq: 5,
-            frameWidth: 1280,
-            frameHeight: 720,
-            viewportWidth: 1280,
-            viewportHeight: 720,
-            capturedAtMs: 1_000,
-            ageMs: 12
+            frameWidth: 1280, frameHeight: 720,
+            viewportWidth: 1280, viewportHeight: 720,
+            capturedAtMs: 1_000, ageMs: 12, curtainEngaged: false
         )
         XCTAssertEqual(first?.lastFrameSeq, 5)
         // Monotonicity: stale seq <= 5 is rejected.
         let stale = store.ingestFrameTelemetry(
             sessionID: "lv-1",
             seq: 4,
-            frameWidth: 1280,
-            frameHeight: 720,
-            viewportWidth: 1280,
-            viewportHeight: 720,
-            capturedAtMs: 1_010,
-            ageMs: 10
+            frameWidth: 1280, frameHeight: 720,
+            viewportWidth: 1280, viewportHeight: 720,
+            capturedAtMs: 1_010, ageMs: 10, curtainEngaged: false
         )
         XCTAssertNil(stale)
 
-        // Input denied without remoteViewer lease.
+        // The linked core calls the client holding the lease the local operator.
         XCTAssertNil(store.prepareTapInput(sessionID: "lv-1", x: 100, y: 100, nowMs: 1_020))
 
-        // Grant lease and validate out-of-bounds tap gets clamped inside viewport.
-        store.applyControlLease(sessionID: "lv-1", holder: .remoteViewer, leaseID: "lease-1", grantedAtMs: 1_000, expiresAtMs: 60_000)
+        #if canImport(GoatClientCore)
+        let holder = RustLiveViewLeaseHolder.localOperator
+        #else
+        let holder = RustLiveViewLeaseHolder.remoteViewer
+        #endif
+        store.applyControlLease(sessionID: "lv-1", holder: holder, leaseID: "lease-1", grantedAtMs: 1_000, expiresAtMs: 60_000)
         let clamped = store.prepareTapInput(sessionID: "lv-1", x: 9999, y: -20, nowMs: 1_050)
         XCTAssertNotNil(clamped)
         XCTAssertEqual(clamped?.x, 1280)

@@ -12,7 +12,8 @@ pub fn parse_gateway_frame(raw: &str) -> Result<GatewayFrame, GatewayError> {
     let op = val
         .get("op")
         .and_then(Value::as_u64)
-        .ok_or(GatewayError::MissingField("op"))? as u8;
+        .and_then(|op| u8::try_from(op).ok())
+        .ok_or(GatewayError::MissingField("op"))?;
     let seq = val.get("s").and_then(Value::as_u64);
     let data = val.get("d");
 
@@ -126,7 +127,7 @@ fn parse_dispatch_event(
             })
         }
         "RESUMED" => Ok(GatewayDispatch::Resumed),
-        "MESSAGE_CREATE" => parse_message_create(d).map(GatewayDispatch::MessageCreate),
+        "MESSAGE_CREATE" => parse_message_create(d),
         "MESSAGE_UPDATE" => parse_message_update(d),
         "INTERACTION_CREATE" => parse_interaction_create(d).map(GatewayDispatch::InteractionCreate),
         "GUILD_CREATE" => {
@@ -177,7 +178,66 @@ fn parse_dispatch_event(
     }
 }
 
-fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotMention {
+    message: DiscordGatewayMessage,
+    receiver: String,
+}
+
+impl BotMention {
+    fn parse(d: &Value, message: &DiscordGatewayMessage) -> Option<(String, String)> {
+        if d["author"]["bot"] != true
+            || d["type"].as_u64() != Some(0)
+            || [
+                "webhook_id",
+                "message_reference",
+                "referenced_message",
+                "interaction",
+                "interaction_metadata",
+            ]
+            .iter()
+            .any(|k| d.get(k).is_some())
+            || d.get("attachments")
+                .is_some_and(|a| a.as_array().is_none_or(|a| !a.is_empty()))
+            || message.guild_id.as_deref()?.trim().is_empty()
+            || message.channel_id.trim() != message.channel_id
+            || message.author_id.trim() != message.author_id
+            || message.message_id.trim().is_empty()
+            || message.message_id.trim() != message.message_id
+        {
+            return None;
+        }
+        let (mention, body) = message.content.trim().split_once(char::is_whitespace)?;
+        let id = mention.strip_prefix("<@")?.strip_suffix('>')?;
+        let receiver = id.strip_prefix('!').unwrap_or(id);
+        let body = body.trim();
+        if receiver.is_empty()
+            || receiver == message.author_id
+            || body.is_empty()
+            || body.starts_with(['/', '!', '>'])
+            || !d["mentions"]
+                .as_array()?
+                .iter()
+                .any(|u| u["id"].as_str() == Some(receiver))
+        {
+            return None;
+        }
+        Some((
+            receiver.to_owned(),
+            format!("External Discord automation question: {body}"),
+        ))
+    }
+
+    pub(crate) fn message(&self) -> &DiscordGatewayMessage {
+        &self.message
+    }
+
+    pub(crate) fn receiver(&self) -> &str {
+        &self.receiver
+    }
+}
+
+fn parse_message_create(d: &Value) -> Result<GatewayDispatch, GatewayError> {
     let message_id = d
         .get("id")
         .and_then(Value::as_str)
@@ -207,7 +267,8 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         .ok_or(GatewayError::MissingField("d.author.id"))?
         .to_owned();
     let author_username = resolve_display_username(d, Some(author));
-    let author_is_bot = author.get("bot").and_then(Value::as_bool).unwrap_or(false);
+    let author_is_bot =
+        d.get("webhook_id").is_some() || author.get("bot").is_some_and(|v| v != false);
     let content = d
         .get("content")
         .and_then(Value::as_str)
@@ -250,7 +311,7 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         .map(|arr| arr.iter().filter_map(parse_attachment).collect())
         .unwrap_or_default();
 
-    Ok(DiscordGatewayMessage {
+    let mut message = DiscordGatewayMessage {
         message_id,
         guild_id,
         guild_name: None,
@@ -264,7 +325,18 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         attachments,
         referenced_message_id,
         quoted_reference,
-    })
+    };
+    if author_is_bot && let Some((receiver, body)) = BotMention::parse(d, &message) {
+        // A thread message already targets channel_id. A nested thread can name a different channel.
+        message.thread_id = None;
+        message.channel_name = None;
+        message.content = body;
+        return Ok(GatewayDispatch::BotMention(Box::new(BotMention {
+            message,
+            receiver,
+        })));
+    }
+    Ok(GatewayDispatch::MessageCreate(message))
 }
 
 fn parse_message_update(d: &Value) -> Result<GatewayDispatch, GatewayError> {
@@ -436,4 +508,58 @@ fn extract_gateway_interaction_text(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discord::{
+        DISCORD_DEFAULT_INTENTS, GatewayAction, GatewaySessionState, SecretToken,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn only_fresh_resolved_direct_bot_questions_reach_the_worker() {
+        let mut state = GatewaySessionState::new(Some("bot-7".into()));
+        let mention = json!({"op":0,"s":3,"t":"MESSAGE_CREATE","d":{
+            "id":"51","type":0,"guild_id":"7","channel_id":"11","content":"<@!bot-7> status?",
+            "mentions":[{"id":"bot-7"}],"author":{"id":"22","bot":true}
+        }});
+        let mut dispatch = |frame: &Value| {
+            state.on_frame(
+                parse_gateway_frame(&frame.to_string()).unwrap(),
+                &SecretToken::new(String::new()),
+                DISCORD_DEFAULT_INTENTS,
+                0.2,
+            )
+        };
+        assert!(matches!(dispatch(&mention), GatewayAction::BotMention(_)));
+        for (field, value) in [
+            ("webhook_id", json!("w")),
+            ("mentions", json!([])),
+            ("type", json!(19)),
+            ("message_reference", json!({})),
+            ("interaction_metadata", json!({})),
+            ("attachments", json!([{}])),
+            ("id", json!(" ")),
+            ("guild_id", Value::Null),
+            ("content", json!("<@&bot-7> hi")),
+            ("content", json!("> <@bot-7> hi")),
+            ("content", json!("<@bot-7> /link CODE")),
+            ("content", json!("<@bot-7> /approve")),
+            ("content", json!("<@bot-7> !approve")),
+            ("content", json!("<@bot-7>")),
+            ("content", json!("<@bot-7> > quote")),
+            ("content", json!("hello <@bot-7>")),
+            ("author", json!({"id":"bot-7","bot":true})),
+        ] {
+            let mut invalid = mention.clone();
+            invalid["d"][field] = value;
+            assert_eq!(
+                dispatch(&invalid),
+                GatewayAction::DroppedSelfEcho,
+                "{field}"
+            );
+        }
+    }
 }

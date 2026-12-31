@@ -36,9 +36,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,15 +93,18 @@ internal fun RemoteBrowserStage(
         contentAlignment = Alignment.Center,
     ) {
         if (hasLivePicture) {
-            RemoteBrowserPictureCard(
-                frame = frame!!,
-                surface = state.control.surface,
-                showsCursor = state.showsCursor,
-                canInteract = state.canInteract,
-                interactionKey = state.selectedTabId to state.canInteract,
-                onTap = onTap,
-                onScroll = onScroll,
-            )
+            // Another tab or stream starts anew, so a picture of the one before that is still being decoded does not show in it.
+            key(state.selectedTabId, frame!!.stream) {
+                RemoteBrowserPictureCard(
+                    frame = frame,
+                    surface = state.control.surface,
+                    showsCursor = state.showsCursor,
+                    canInteract = state.canInteract,
+                    interactionKey = state.selectedTabId to state.canInteract,
+                    onTap = onTap,
+                    onScroll = onScroll,
+                )
+            }
         } else if (state.showsOpenPageForm) {
             RemoteBrowserOpenPageForm(state, viewModel)
         } else {
@@ -126,20 +132,20 @@ private fun RemoteBrowserPictureCard(
 ) {
     val colors = GoatTheme.colors
     var bitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(frame) {
-        val decoded = withContext(Dispatchers.Default) {
-            runCatching { BitmapFactory.decodeByteArray(frame.bytes, 0, frame.bytes.size)?.asImageBitmap() }.getOrNull()
+    val newest by rememberUpdatedState(frame)
+    LaunchedEffect(Unit) {
+        // Each picture is decoded to the end, then the newest one. Starting over with every frame would show none on a slow phone.
+        snapshotFlow { newest }.collect { next ->
+            val decoded = withContext(Dispatchers.Default) {
+                runCatching { BitmapFactory.decodeByteArray(next.bytes, 0, next.bytes.size)?.asImageBitmap() }.getOrNull()
+            }
+            if (decoded != null) bitmap = decoded
         }
-        if (decoded != null) bitmap = decoded
     }
     var layout by remember { mutableStateOf(IntSize.Zero) }
     var zoom by remember { mutableStateOf(RemoteBrowserViewportZoomState.IDENTITY) }
     var lastTapTimeMs by remember { mutableStateOf(0L) }
     var lastTapOffset by remember { mutableStateOf(Offset.Zero) }
-
-    LaunchedEffect(interactionKey.first) {
-        zoom = RemoteBrowserViewportZoomState.IDENTITY
-    }
 
     Box(
         modifier = Modifier
@@ -235,6 +241,9 @@ private fun RemoteBrowserPictureCard(
             val currentBitmap = bitmap
             if (currentBitmap != null) {
                 Image(currentBitmap, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                val onPictureShown = LocalPictureShown.current
+                val hasRoom = layout.width > 0 && layout.height > 0
+                LaunchedEffect(currentBitmap, hasRoom) { if (hasRoom) onPictureShown() }
             }
             val cursor = frame.cursor
             if (showsCursor && cursor != null && layout.width > 0 && layout.height > 0) {

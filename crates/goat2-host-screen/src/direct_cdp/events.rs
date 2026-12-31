@@ -331,6 +331,11 @@ pub(super) fn handle_with_target(
                 });
             }
         }
+        "Log.entryAdded" => {
+            if let Some(tab) = tab_of_session(browser, session) {
+                browser.with_tab(&tab, |t| super::ops_logs::record_browser_message(t, params));
+            }
+        }
         // The tab's console, exceptions and requests (ops_logs.rs, network_record.rs).
         method if method.starts_with("Runtime.") || method.starts_with("Network.") => {
             if method == "Network.webSocketCreated" {

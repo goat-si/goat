@@ -452,27 +452,80 @@ describe("A tab that is lost again while it is being taken back, or found after 
 });
 
 describe("Dialogs and late commands of an attached tab", () => {
-  it("lets live frames out only while the agent has the tab on an ordinary page, and never a log entry", async () => {
+  it("lets live frames out only while the agent has the tab on an ordinary page, and what the browser says in our own words", async () => {
     const h = makeDebuggerHarness();
     const passes = () => {
       h.events.length = 0;
-      for (const method of ["Page.screencastFrame", "Log.entryAdded"]) h.dbg.handleDebuggerEvent({ tabId: 10 }, method, {});
+      h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.screencastFrame", {});
+      said("Mixed Content: The page at 'https://app.example.com/' was loaded over HTTPS, but requested an insecure image 'http://a.example/'.");
       return h.events;
     };
+    let time = h.clock.wallNow();
+    const said = (text: string, { at = ++time, url = "https://app.example.com/x?key=s3cr3t" } = {}) => {
+      h.frames.length = 0;
+      h.dbg.handleDebuggerEvent({ tabId: 10 }, "Log.entryAdded", { entry: { source: "security", level: "error", timestamp: at, text, url, args: [{ value: "s3cr3t" }] } });
+      return h.frames[0]?.params["entry"];
+    };
+    const both = ["Page.screencastFrame", "Log.entryAdded"];
     const goTo = (path: string) => h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: "main", url: "https://app.example.com" + path } });
     expect(passes()).toEqual([]);
     await h.dbg.attachTab(10);
-    expect(passes()).toEqual(["Page.screencastFrame"]);
+    expect(passes()).toEqual(both);
     goTo("/checkout");
     expect(passes()).toEqual([]);
     goTo("/cart");
-    expect(passes()).toEqual(["Page.screencastFrame"]);
+    expect(passes()).toEqual(both);
     h.dbg.rehydrateWithheldTabs([10]);
     expect(passes()).toEqual([]);
     await h.dbg.detachTab(10);
     h.dbg.clearTab(10);
     await h.dbg.attachTab(10);
-    expect(passes()).toEqual(["Page.screencastFrame"]);
+    expect(passes()).toEqual(both);
+    const entry = (text: string) => ({ level: "error", timestamp: time, text });
+    const cors = "Access to fetch at 'https://me:s3cr3t@api.example/s3cr3t?token=s3cr3t' (redirected from 'https://app.example.com/s3cr3t') from origin 'https://app.example.com' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.";
+    const policy = "Loading the image 'https://img.example/s3cr3t' violates the following Content Security Policy directive: \"img-src 'nonce-s3cr3t'\". The action has been blocked.";
+    expect(said(cors)).toEqual(entry("CORS blocked a request to api.example. The answer has no Access-Control-Allow-Origin header."));
+    expect(said(policy)).toEqual(entry("Content Security Policy img-src blocked img.example."));
+    expect(said(policy + " The policy is report-only, so the violation has been logged.")).toEqual(entry("Content Security Policy img-src would block img.example."));
+    expect(said("Applying inline style violates the following Content Security Policy directive 'style-src s3cr3t'.")).toEqual(entry("Content Security Policy style-src blocked something in the page."));
+    expect(said("Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"script-src s3cr3t\".")).toEqual(entry("Content Security Policy script-src blocked something in the page."));
+    expect(said(policy.replace("img-src", "s-cr-t"))).toBeUndefined();
+    // Of a frame of another site only that there was something.
+    expect(said(policy, { url: "https://login.example.com/x" })).toEqual({ timestamp: time });
+    for (const text of ['The specified value "s3cr3t" cannot be parsed.', "Blocked setting the 'session=s3cr3t' cookie from a '<meta>' tag", "Access to " + "a-".repeat(200_000)]) expect(said(text)).toBeUndefined();
+    // Chrome repeats what it kept. What is from before the agent had the tab, or of a payment page, stays here.
+    expect(said(cors, { url: "https://app.example.com/pay" })).toBeUndefined();
+    goTo("/checkout");
+    const before = h.clock.wallNow();
+    await h.clock.advanceAsync(5);
+    goTo("/cart");
+    time = h.clock.wallNow();
+    expect(said(cors, { at: before })).toBeUndefined();
+    expect(said(cors)).toBeDefined();
+    // The same again only after a while, and nothing that Chrome repeats before a page comes back from the cache.
+    expect(said(cors)).toBeUndefined();
+    time += 1_000;
+    expect(said(cors)).toBeDefined();
+    const shown = time;
+    goTo("/next");
+    expect(said(cors, { at: shown })).toBeUndefined();
+    // One that was not shown does not stand in for the page's own.
+    expect(said(policy, { url: "https://cdn.example/app.js" })).toEqual({ timestamp: time });
+    expect(said(policy)).toBeDefined();
+    // A tab the agent opened tells what was before, unless somebody looked at it.
+    for (const [looked, isTold] of [[0, true], [1, false]] as const) {
+      await h.dbg.detachTab(10);
+      h.humanYield.frames.openedByAgent(10);
+      h.tabs.set(10, { ...makeTab(10, "https://app.example.com/"), active: false, lastAccessed: h.clock.wallNow() + looked });
+      await h.dbg.attachTab(10);
+      expect(said(cors, { at: 5 }) !== undefined).toBe(isTold);
+    }
+    // The same when the tab was there before the agent took it.
+    await h.dbg.detachTab(10);
+    h.tabs.set(10, makeTab(10, "https://app.example.com/checkout"));
+    await h.dbg.attachTab(10);
+    expect(passes()).toEqual([]);
+    goTo("/cart");
     const taken = h.humanYield.triggerYield(10, "trusted_click");
     expect(passes()).toEqual([]);
     await taken;

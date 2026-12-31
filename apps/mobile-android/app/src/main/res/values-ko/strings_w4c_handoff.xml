@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w4c_handoff_solve">브라우저에서 해결</string>
+    <string name="w4c_handoff_done">완료, 에이전트 계속</string>
+    <string name="w4c_need_captcha">보안문자</string>
+    <string name="w4c_need_sign_in">로그인</string>
+    <string name="w4c_need_two_factor">인증 코드</string>
+    <string name="w4c_need_payment">결제</string>
+</resources>

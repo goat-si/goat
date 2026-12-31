@@ -20,6 +20,7 @@ const RULES = {
   "connector-instructions": EDIT,
   "deployment-review": "text",
   "diff-comment": EDIT,
+  "edit-routine": { written: ["title", "prompt", "gateScript"] },
   "git-dialog": { written: ["message", "title", "body"] },
   "global-instructions": EDIT,
   "inbox-answer": { written: ["text", "*.customAnswer"], later: true },

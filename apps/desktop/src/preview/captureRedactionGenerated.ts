@@ -7,6 +7,8 @@ import type { CollectedText, LiveTextCandidate, LiveTextGroupSegment } from "./c
 /** What the reader needs from the helper. */
 export interface GeneratedTextPage {
   readonly roots: ReadonlySet<Document | ShadowRoot>;
+  readonly track?: ((host: Element) => void) | undefined;
+  readonly visit?: (() => void) | undefined;
   readonly inlineDisplays: ReadonlySet<string>;
   readonly isSkippedElement: (el: Element) => boolean;
   readonly blockContainerOf: (node: Node) => Node | null;
@@ -23,14 +25,14 @@ export interface GeneratedText {
   /** Main has decided about what readAll answered. masked: the elements it masks. */
   readonly decide: (masked: ReadonlySet<Element>, all: boolean) => void;
   /** Reads the page again, or only some of its elements at once. Text that is new is judged by main or masked. */
-  readonly look: (under?: ReadonlyArray<Node>) => void;
+  readonly look: (elements?: ReadonlySet<Element>) => void;
   readonly masksAnything: () => boolean;
   /** Where the masked text is drawn, before any clipping. clippedBy: starts above this element. Null: not known. */
   readonly places: () => Array<{ readonly rect: Sides; readonly clippedBy: Element | null } | null>;
   /** Every run that is new since the page was read, for main to judge. */
   readonly changed: () => ReadonlyArray<Omit<CollectedText, "index">>;
   /** Recordings: the block's run with its generated text, if it has some. */
-  readonly runIn: (block: Node, own: Element) => LiveTextGroupSegment[] | undefined;
+  readonly runIn: (block: Node, own: Element | ShadowRoot) => LiveTextGroupSegment[] | undefined;
   readonly candidates: (from: number, budget: number) => LiveTextCandidate[];
   readonly clear: (unmask: ReadonlySet<number>) => void;
 }
@@ -38,8 +40,7 @@ export type GeneratedTextReader = (page: GeneratedTextPage) => GeneratedText;
 
 export const captureRedactionGenerated: GeneratedTextReader = function captureRedactionGenerated(page) {
   const PARTS = ["::before", "::after"] as const;
-  /** Elements read at once when something changed: a recording reads the whole page again four times a second. */
-  const MAX_AT_ONCE = 500, MAX_CHANGED_CHARS = 256 * 1024, MAX_KNOWN = 64, MAX_RUN_CHARS = 4 * 1024 * 1024;
+  const MAX_CHANGED_CHARS = 256 * 1024, MAX_KNOWN = 64, MAX_RUN_CHARS = 4 * 1024 * 1024;
   interface Item { readonly text: string; readonly leadingSep?: string; readonly maskedByCss?: boolean; readonly node: Text | Element }
   /** key: the number of the run's text, the same for every element in that run. size: its length. */
   interface Entry { readonly key: number; readonly size: number; readonly own: string[]; readonly run: Item[] }
@@ -80,8 +81,10 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
   const partOf = (host: Element, part: string): Item | undefined => {
     const style = getComputedStyle(host, part);
     if (!isSet(style.content)) return undefined;
+    page.track?.(host);
     const text = stringsOf(style.content);
-    if (!/[^\s\p{Co}]/u.test(text) || style.display === "none" || style.visibility !== "visible" || parseFloat(style.opacity) === 0) return undefined;
+    if (!/[^\s\p{Co}]/u.test(text)) return undefined;
+    if (style.display === "none" || style.visibility !== "visible" || parseFloat(style.opacity) === 0) return undefined;
     const security = style.getPropertyValue("-webkit-text-security");
     return { text, node: host, ...(isSet(security) ? { maskedByCss: true } : {}) };
   };
@@ -94,7 +97,7 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
     return block.getRootNode() === root ? block : root;
   };
   /** The inline run of a block with its generated text, in the order it is drawn. */
-  const runOf = (scope: Node): Item[] => {
+  const runOf = (scope: Node, bounded = false): Item[] => {
     const run: Item[] = [];
     let sep = "";
     const add = (item: Item | undefined): void => {
@@ -103,6 +106,7 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
       sep = "";
     };
     const visit = (node: Node): void => {
+      if (bounded) page.visit?.();
       if (node instanceof Text) {
         const text = node.nodeValue ?? "";
         if (text.trim() === "") sep += text;
@@ -134,7 +138,7 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
     }
     return { key, size: text.length };
   };
-  const read = (elements: Iterable<Element>): Map<Element, Entry> => {
+  const read = (elements: Iterable<Element>, bounded = false): Map<Element, Entry> => {
     const found = new Map<Element, Entry>(), runs = new Map<Node, Omit<Entry, "own">>();
     for (const host of elements) {
       const own = partsOf(host);
@@ -142,7 +146,7 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
       const scope = scopeOf(host);
       let known = runs.get(scope);
       if (!known) {
-        const run = runOf(scope);
+        const run = runOf(scope, bounded);
         known = { run, ...keyOf(run) };
         runs.set(scope, known);
       }
@@ -153,19 +157,6 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
   function* everyElement(): Generator<Element> {
     for (const root of page.roots) yield* root.querySelectorAll("*");
   }
-  const elementsUnder = (nodes: ReadonlyArray<Node>): Set<Element> => {
-    const found = new Set<Element>();
-    for (const node of nodes) {
-      const top = node instanceof Element || node instanceof ShadowRoot ? node : parentAcross(node);
-      if (!top?.isConnected) continue;
-      if (top instanceof Element) found.add(top);
-      for (const el of top.querySelectorAll("*")) {
-        if (found.size >= MAX_AT_ONCE) return found;
-        found.add(el);
-      }
-    }
-    return found;
-  };
   const letThrough = (host: Element, key: number): void => {
     const known = shown.get(host) ?? new Set<number>();
     if (known.size >= MAX_KNOWN) known.clear();
@@ -274,10 +265,10 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
   return {
     readAll: () => {
       entries = read(everyElement());
-      const runs = new Map([...entries.values()].map((entry) => [entry.run, entry] as const));
-      return [...runs.keys()].flatMap((run) => {
-        group -= 1;
-        return run.map((item) => ({ item: { ...withoutNode(item), groupId: group }, node: item.node }));
+      const runs = new Set([...entries.values()].map(entry => entry.run));
+      return [...runs].flatMap(run => {
+        const groupId = --group;
+        return run.map(item => ({ item: { ...withoutNode(item), groupId }, node: item.node }));
       });
     },
     decide: (hosts, all) => {
@@ -289,21 +280,25 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
         if (!all) declined.set(host, key);
       }
     },
-    look: (under) => {
+    look: (elements) => {
       if (!decided) return;
-      const elements = under && elementsUnder(under), found = read(elements ?? everyElement());
-      if (elements) { for (const el of elements) if (!found.has(el)) entries.delete(el); for (const [host, entry] of found) entries.set(host, entry); }
-      else entries = found;
-      for (const host of [...masked]) if (!entries.has(host)) masked.delete(host);
-      const texts = new Set<Text>();
-      let isNew = false;
+      const found = read(elements ?? everyElement(), elements !== undefined);
+      for (const host of elements ?? entries.keys()) if (!found.has(host)) entries.delete(host);
+      const runs = new Set<Item[]>();
       for (const [host, entry] of found) {
-        if (masked.has(host) || (!maskAll && shown.get(host)?.has(entry.key))) continue;
+        const previous = entries.get(host);
+        entries.set(host, entry);
+        if (masked.has(host) && previous?.key === entry.key) continue;
+        if (!maskAll && shown.get(host)?.has(entry.key)) {
+          masked.delete(host);
+          continue;
+        }
         if (!maskAll && page.judges() && note(host, entry)) continue;
-        masked.add(host); isNew = true;
-        for (const { node } of entry.run) if (node instanceof Text) texts.add(node);
+        masked.add(host);
+        runs.add(entry.run);
       }
-      if (isNew) page.onMask([...texts]);
+      for (const host of masked) if (!entries.has(host)) masked.delete(host);
+      if (runs.size) page.onMask([...runs].flatMap(run => run.flatMap(({ node }) => node instanceof Text ? [node] : [])));
     },
     masksAnything: () => masked.size > 0,
     places: () => [...masked].flatMap((host) => (host.isConnected ? PARTS : []).flatMap((part) => {
@@ -315,7 +310,7 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
     runIn: (block, own) => {
       const run = [...entries].some(([host]) => block.contains(host)) ? runOf(block) : [];
       return run.length < 2 ? undefined
-        : run.map(({ text, leadingSep, node }) => ({ text, ...(leadingSep ? { leadingSep } : {}), ...(node instanceof Text && own.contains(node) ? { own: true } : {}) }));
+        : run.map(({ text, leadingSep, node }) => ({ text, ...(leadingSep ? { leadingSep } : {}), ...(node instanceof Text && (own instanceof ShadowRoot ? node.parentNode === own : own.contains(node)) ? { own: true } : {}) }));
     },
     candidates: (from, budget) => {
       offered = []; offeredFrom = from;
@@ -324,8 +319,8 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
       for (const host of masked) {
         const entry = entries.get(host);
         if (maskAll || !entry || declined.get(host) === entry.key) continue;
+        if (size + entry.size > budget) continue;
         size += entry.size;
-        if (size > budget) break;
         const groupTexts = entry.run.map(({ text, leadingSep, node }) => ({ text, ...(leadingSep ? { leadingSep } : {}), ...(node === host ? { own: true } : {}) }));
         found.push({
           index: from + offered.length, texts: entry.own, ...(groupTexts.length >= 2 ? { groupTexts } : {}),

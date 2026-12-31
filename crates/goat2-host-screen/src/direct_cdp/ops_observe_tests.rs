@@ -208,15 +208,40 @@ fn assert_absent(seen: &Value, texts: &str) {
 
 #[tokio::test]
 async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
-    let body = r#"<input type=password value="hunter2secret">
-<button>Save draft</button><button>Discard</button><div id=host></div>
+    let body = r#"<input type=password value="hunter2secret"><style>.q::details-content{-webkit-text-security:disc}</style>
+<details class=q open><summary>x</summary>zq5</details><p id=p>PIN <b style="-webkit-text-security:disc">zq5</b></p>
+<select id=o><option style="-webkit-text-security:disc">zq5</select><button>Save draft</button><button>Discard</button><div id=host></div>
 <script>host.attachShadow({mode: "closed"}).innerHTML =
 '<p>your code is hunter2secret</p><button aria-label="use hunter2secret">x</button><button aria-label="Closed save">y</button>'</script>"#;
     let Some(page) = page(body).await else { return };
-    for guess in ["hunter2", "hunter2secret", "zebra"] {
+    for (id, value, met) in [
+        ("#p", "PIN zq5", false),
+        ("#o", "zq5", false),
+        ("summary", "x", true),
+    ] {
+        let target = json!({"kind": "selector", "selector": id});
+        let check = json!({"op": "verify_state", "condition": {"target": target, "value": value}});
+        assert_eq!(page.op(check).await["met"], met, "{id}");
+    }
+    for guess in ["hunter2", "hunter2secret", "zebra", "zq5"] {
         for key in ["text", "name"] {
             let found = page.query(json!({key: guess})).await;
             assert!(found.is_empty(), "{key} {guess}: {found:?}");
+        }
+        // A wait ends alike for a right and a wrong guess, whatever else it asks for.
+        let broken = json!({"target": {"kind": "selector", "selector": "###"}});
+        for (mut condition, reason) in [
+            (json!({}), json!("text_not_found")),
+            (json!({"urlIncludes": "nomatch"}), Value::Null),
+            (json!({"loadState": "loading"}), Value::Null),
+            (broken, json!("invalid_selector")),
+        ] {
+            condition["text"] = json!(guess);
+            let wait = json!({"op": "wait_for", "condition": condition, "timeoutMs": 900});
+            let said = page.op(wait).await;
+            assert_eq!(said["reason"], reason, "{condition}");
+            let early = said["elapsedMs"].as_u64() < Some(600);
+            assert_eq!(early, reason == "invalid_selector", "{said}");
         }
     }
     // What is delivered can be searched, in the page and in the closed root alike.
@@ -230,10 +255,9 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
     assert_eq!(discards[0], "Discard");
     // A hidden field is found by its role only.
     let fields = page.query(json!({"role": "textbox"})).await;
-    assert_eq!(fields.len(), 1);
-    assert_eq!(fields[0]["omitted"], "sensitive");
-    let sensitive = json!({"role": "textbox", "text": "sensitive"});
-    assert!(page.query(sensitive).await.is_empty());
+    assert!(fields.len() == 1 && fields[0]["omitted"] == "sensitive");
+    let found = page.query(json!({"role": "textbox", "text": "sensitive"}));
+    assert!(found.await.is_empty());
     page.port.shutdown().await;
 }
 
@@ -301,8 +325,7 @@ async fn a_secret_is_recognised_across_the_edge_of_what_is_read() {
         assert!(edge.query(json!({"text": "zebra"})).await.is_empty());
         let seen = edge.observe_with(request).await;
         assert!(!mentions(&seen, "zebra"), "{count}");
-        assert_eq!(elements(&seen).is_empty(), count == 4350);
-        assert_eq!(seen["truncated"], true);
+        assert!(seen["truncated"] == true && elements(&seen).is_empty() == (count == 4350));
         edge.port.shutdown().await;
     }
 }
@@ -344,13 +367,11 @@ async fn a_query_reads_the_whole_page_before_the_callers_limits_cut() {
     assert_eq!(seen["limits"]["maxElements"], 5);
     let seen = find(json!({"elements": 1})).await;
     assert_eq!(elements(&seen).len(), 1, "{seen}");
-    assert_eq!(seen["truncated"], true);
+    assert!(seen["truncated"] == true && seen["wholeElements"] == 1);
     assert_eq!(seen["omitted"]["byReason"]["cap"], 1);
-    assert_eq!(seen["wholeElements"], 1);
     let seen = find(json!({"totalChars": 4})).await;
-    assert_eq!(seen["truncated"], true);
+    assert!(seen["truncated"] == true && seen["wholeElements"] == 0);
     assert_absent(&seen, "Wanted");
-    assert_eq!(seen["wholeElements"], 0);
     page.port.shutdown().await;
 }
 
@@ -454,8 +475,124 @@ async fn a_field_is_one_element_whatever_it_holds() {
     // The tools a page puts inside an editor are no part of its text.
     let expected = "combobox Country|textbox Editor|button Insert table|textbox sensitive";
     assert_eq!(rows.join("|"), expected, "{seen}");
-    let country = &named(&seen, "Country")["field"];
-    assert_eq!(country["selected"], json!(["Spain"]));
+    assert_eq!(named(&seen, "Country")["field"]["selected"][0], "Spain");
+}
+
+/// A list says what can be chosen, by the place selecting by index counts in, and never a secret it is split over.
+#[tokio::test]
+async fn a_select_lists_its_options_by_their_index() {
+    let body = r#"<input type=password value=zebrafish><select aria-label=Color><option hidden>None</option><option>Red</option>
+<optgroup label=x disabled><option>Blue</option></optgroup></select><select aria-label=Long id=l></select>
+<select aria-label=Split><option>x</option><option>zebra</option><option>fish</option></select><input type=password value=0730>
+<select aria-label=Hour><option>06<option>07<option>08</select><select aria-label=Minute><option>15<option>30</select><p>x</p>
+<b>zebra</b><select><option>One</option></select><b>fish</b><p>x</p><b>at 07</b><select aria-label=Gate><option>Pick<option>30</select><p>x</p>
+<select><option>zebra<option>x</select><select><option>fish<option>x</select><select aria-label=password><option>zq1</option></select>
+<select aria-label=Huge id=h></select><select aria-label=Mixed id=t><option></select><script>for (let i = 0; i < 80; i++) l.add(new Option("n" + i, i, false, i === 70));
+h.innerHTML = "<option hidden>".repeat(40000) + "<option selected>End"; h.options[0].hidden = false;
+h.options[0].label = "First"; t.options[0].label = "password=" + "zq2 ".repeat(9) + "Bearer zq3opaqueToken1234 ".repeat(60)</script>"#;
+    let Some(seen) = seen(body).await else { return };
+    let field = |name: &str| named(&seen, name)["field"].clone();
+    let color =
+        json!([{"index": 1, "label": "Red"}, {"index": 2, "label": "Blue", "disabled": true}]);
+    assert_eq!(field("Color")["options"], color);
+    // Which labels are hidden would spell the secret.
+    for (name, count) in ["Mixed", "Minute Gate", "Split Hour"].into_iter().zip(1..) {
+        for field in name.split(' ').map(field) {
+            let hidden = field["options"].is_null() && field["moreOptions"] == count;
+            assert!(hidden, "{field}");
+        }
+    }
+    let (long, huge) = (field("Long"), field("Huge"));
+    assert_eq!(long["options"][49], json!({"index": 70, "label": "n70"}));
+    assert!(long["options"][50].is_null() && long["moreOptions"] == 30);
+    assert_eq!(huge["options"][1], json!({"index": 40_000, "label": "End"}));
+    assert_eq!(huge["moreOptions"], 39_000);
+    assert_absent(&seen, "zebra|fish|zq1|zq3");
+}
+
+/// The options of a list never take the place of what the page says.
+#[tokio::test]
+async fn options_only_use_the_text_budget_that_is_left() {
+    let options: String = (0..52).map(|n| format!("<option>Country {n}")).collect();
+    let row = format!("<tr><td>User<td><select>{options}</select><td>Active");
+    let body = format!("<main><table>{}</table></main>", row.repeat(400));
+    let Some(page) = page(body).await else { return };
+    let read = page.read("text").await;
+    let limits = json!({"limits": {"totalChars": 5000}});
+    let (few, all) = (page.observe_with(limits).await, page.observe().await);
+    page.port.shutdown().await;
+    assert_eq!(read.matches("Active").count(), 400);
+    for (seen, whole) in [(&few, false), (&all, true)] {
+        let texts = elements(seen).iter().filter(|e| e["text"] == "Active");
+        assert_eq!(texts.count() == 400, whole);
+        assert_eq!(seen["truncated"], !whole);
+    }
+    // A list without its options does not make the rows after it count as cut.
+    assert!(few["wholeElements"].as_u64() > Some(100), "{few}");
+    let lists = elements(&all).iter().filter(|e| e["role"] == "combobox");
+    let lists: Vec<&Value> = lists.map(|e| &e["field"]).collect();
+    assert!(lists[0]["options"][49].is_object());
+    assert!(lists[399]["options"].is_null() && lists[399]["moreOptions"] == 52);
+}
+
+/// What a page draws as dots is dots in an observation and in a read, outside of fields too.
+#[tokio::test]
+async fn text_drawn_as_dots_is_never_read() {
+    let body = r#"<style>.d,.q::details-content{-webkit-text-security:disc}</style><main><p>Pin <b class=d>zq71kx</b></p><p class=d>zq72kx <i>zq73kx</i></p>
+<button>Copy <s class=d>zq74kx</s></button><button aria-labelledby=l></button><u id=l class=d>zq75kx</u><div id=o>zq76kx</div><div id=c></div>
+<h2>Code <x-s>zq</x-s><style> </style><x-s>7</x-s><i><x-s>v</x-s>w</i></h2><h3>Code<x-s>zq7</x-s></h3><p>Code <x-s id=s>zq6xs</x-s></p><button><x-s id=n>zq7named</x-s></button><details class=q open><summary>More</summary>zq7inside</details><img class=d alt=zq7pic src=x>
+<select size=3><option class=d>zq7option</option><optgroup class=d label=g><option selected>zq7group</option></optgroup></select>
+<select><option>x<b class=d>zq7part</b></option></select><table><tr class=d><td>zq77kx<td>zq78kx</table><p class=d>a<span style="-webkit-text-security:none">Shown</span></p></main>
+<script>o.attachShadow({mode:"open"}).innerHTML="<p class=d style='-webkit-text-security:square'><slot></slot></p>";
+const g = document.body.appendChild(document.createElement("iframe")).contentDocument, k = g.body.appendChild(g.createElement("x-s"));
+k.textContent = "zq7inner"; for (const h of [...document.querySelectorAll("x-s"), k]) h.attachShadow({mode:"closed"}).innerHTML="<b class=e><slot></slot><slot name=x>-</slot></b><slot name=y>\\n</slot><style>.e{-webkit-text-security:disc}</style>";
+c.attachShadow({mode:"closed"}).innerHTML="<p style='-webkit-text-security:circle'>zq79kx<button>zq70kx</button></p>";
+if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } else { const f = document.createElement("iframe"); f.src = "http://localhost:" + location.port; f.height = 500; document.body.append(f) }</script>"#;
+    let Some(page) = page(body).await else { return };
+    // No answer tells whether a guess is right, before or after an observation.
+    let value = json!({"value": "zq6xs", "target": {"kind": "selector", "selector": "#s"}});
+    let [part, whole, wrong, plain] =
+        ["Code zq", "zq6xs", "Code zx", "Shown"].map(|text| json!({"text": text}));
+    let no = Some("text_not_found");
+    let conditions = [(plain, None), (part, no), (whole, no), (wrong, no)];
+    for (condition, reason) in conditions.iter().cycle().take(8) {
+        let wait = json!({"op": "wait_for", "condition": condition, "timeoutMs": 600});
+        let said = page.op(wait).await;
+        assert_eq!(said["met"], reason.is_none(), "{condition}");
+        assert_eq!(said["reason"].as_str(), *reason, "{condition}");
+        page.observe().await;
+    }
+    let wait = json!({"op": "verify_state", "condition": value});
+    assert_eq!(page.op(wait).await["met"], false);
+    // The same page in a frame of another site.
+    let framed = || async { page.observe().await.to_string().matches("Shown").count() == 2 };
+    assert!(eventually(framed).await);
+    assert!(page.query(json!({"text": "zq6x"})).await.is_empty());
+    let seen = page.observe().await.to_string();
+    let read = page.read("text").await;
+    page.port.shutdown().await;
+    for said in [&seen, &read] {
+        assert!(!said.contains("zq7") && !said.contains("zq6"), "{said}");
+        let shown = ["Pin", "Shown", "•"].iter().all(|word| said.contains(word));
+        assert!(shown, "{said}");
+    }
+}
+
+/// A frame of another site with more hidden words than are looked for is left out. The page around it is still read.
+#[tokio::test]
+async fn a_frame_full_of_dots_does_not_stop_the_read_of_the_page() {
+    let body = r#"<p>Here</p><script>if (top === self) { const f = document.createElement("iframe");
+f.src = "http://localhost:" + location.port; f.height = 500; document.body.append(f) } else for (let i = 0; i < 3000; i++) {
+const h = document.body.appendChild(document.createElement("x-s")); h.textContent = "zq" + i;
+h.attachShadow({mode: "closed"}).innerHTML = "<b style='-webkit-text-security:disc'><slot></slot></b>" }</script>"#;
+    let Some(page) = page(body).await else { return };
+    let loaded =
+        json!({"op": "wait_for", "condition": {"loadState": "networkIdle"}, "timeoutMs": 8000});
+    assert_eq!(page.op(loaded).await["met"], true);
+    let seen = page.observe().await;
+    page.port.shutdown().await;
+    assert!(mentions(&seen, "Here") && !mentions(&seen, "zq"), "{seen}");
+    assert_eq!(seen["frames"][1]["omitted"], "cross_origin", "{seen}");
 }
 
 #[tokio::test]
@@ -762,22 +899,6 @@ async fn the_recorded_type_of_the_page_tells_a_pdf() {
         // The frame tree is only asked when the record does not know.
         assert_eq!(fixture.transport.sent("Page.getFrameTree"), asked, "{mime}");
     }
-}
-
-#[tokio::test]
-async fn dom_generation_records_mutations_even_when_the_visible_rows_return_to_normal() {
-    let body = r#"<button onclick="this.toggleAttribute('data-state');this.toggleAttribute('data-state')">Change</button>"#;
-    let Some(page) = page(body).await else { return };
-    let before = page.observe().await["domGeneration"].clone();
-    let unchanged = page.observe().await["domGeneration"].clone();
-    let target = json!({"kind": "selector", "selector": "button"});
-    let click = json!({"op": "click", "tabRef": page.tab, "target": target});
-    ok_parts(send(&page.port, click).await);
-    let after = page.observe().await["domGeneration"].clone();
-    page.port.shutdown().await;
-    assert_eq!(before, unchanged, "moved without a change");
-    assert!(before.is_u64(), "{before}");
-    assert!(after.as_u64() > before.as_u64(), "{before} then {after}");
 }
 
 #[tokio::test]

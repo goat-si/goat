@@ -58,14 +58,14 @@ internal class GoatBotWaitingMessages(
     fun edit(entryId: String) {
         val target = message(entryId)?.takeIf { it.canReturnToComposer } ?: return
         val now = state()
-        if (now.composerText.isNotBlank() || now.attachments.isNotEmpty() || now.composerQuote != null) {
+        if (now.preparingAttachments || now.composerText.isNotBlank() || now.attachments.isNotEmpty() || now.composerQuote != null) {
             update { it.copy(draftOccupiedAlertVisible = true) }
             return
         }
         if (target.isHeldByComputer && queueCalls != null) {
             // Its quote shows beside the text and stays with the message on the computer.
             update {
-                it.copy(
+                it.withoutFind().copy(
                     composerText = ComposerContextDisplay.forDraft(target.text),
                     composerTarget = null,
                     editingQueuedId = target.id,

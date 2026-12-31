@@ -282,11 +282,22 @@ pub(super) fn extract_batch_meta(frame: &Value) -> Option<BatchMeta> {
     })
 }
 
-pub(super) fn not_run_response(halted_by: u64) -> Value {
+/// `for_good` says that no read lifts this halt.
+pub(super) fn not_run_response(halted_by: u64, for_good: bool) -> Value {
     not_run(
         halted_by,
-        "Take a full observe() of the window (not a query or a page) before acting again; after it this cell may act again.",
+        if for_good {
+            "This cell sends no more input. Continue in a new cell: call observe() first, then act."
+        } else {
+            "Take a full observe() of the window (not a query or a page) before acting again; after it this cell may act again."
+        },
     )
+}
+
+/// Whether a halt lasts for the rest of the cell. Only a read of the app window named in [CellState::halt_lift] lifts one.
+/// A tab read must not: a locator reads the page by itself, and a retry would then repeat a click that may have landed.
+pub(super) fn halts_for_good(halted_by: u64, lift: Option<&(u64, String)>) -> bool {
+    lift.is_none_or(|(call, _)| *call != halted_by)
 }
 
 /// [not_run_response] for a phone call: no phone read lifts a cell's halt.

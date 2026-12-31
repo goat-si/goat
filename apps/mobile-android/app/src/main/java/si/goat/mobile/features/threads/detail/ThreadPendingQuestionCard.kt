@@ -50,6 +50,7 @@ import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.designsystem.components.GoatCard
+import si.goat.mobile.designsystem.components.endCaptureOnRemoval
 import si.goat.mobile.designsystem.components.GoatTextField
 import si.goat.mobile.designsystem.theme.GoatTheme
 
@@ -145,7 +146,7 @@ internal fun ThreadPendingQuestionCard(
                 onStop?.let { StopPill(enabled = canOperateThread, onClick = it) }
             }
             Column(
-                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                modifier = Modifier.weight(1f, fill = false).endCaptureOnRemoval(request.requestId).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (!canRespond) {

@@ -64,6 +64,8 @@ public enum LivePreviewFocus: Sendable, Hashable {
     case browser(tabId: String?, surface: RemoteBrowserSurface)
     /// An address to open in a new tab on the thread's computer, such as a localhost link from its terminal.
     case page(url: String)
+    /// A step in the agent's tab that only a person can do.
+    case step(RemoteBrowserHandoff)
 }
 
 /// Launch focus bound to the presented layer the navigator created for it, consumed once by that layer's screen
@@ -204,6 +206,12 @@ public struct LiveSurfaceActions {
     @discardableResult
     public func openPage(_ url: String) -> Bool {
         open(.threadBrowserPreview(thread), focus: .page(url: url))
+    }
+
+    /// Opens the agent's tab for a step, with a button there that tells the agent to go on.
+    @discardableResult
+    func openStep(_ handoff: RemoteBrowserHandoff) -> Bool {
+        open(.threadBrowserPreview(thread), focus: .step(handoff))
     }
 
     /// Maximize device in the inspector: the full-screen route on the selected device.

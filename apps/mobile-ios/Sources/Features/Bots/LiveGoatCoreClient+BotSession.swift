@@ -4,6 +4,13 @@ import GoatClientCore
 #endif
 
 extension LiveGoatCoreClient: GoatBotClientCalls {
+    struct BotUploadKey: Hashable, Sendable {
+        let requestID: String
+        let threadID: String
+        let botEnvironmentID: String
+        let owner: [String: String]?
+    }
+
     struct ConfirmedBotTarget {
         let botEnvironmentID: String
         let transportEnvironmentID: String
@@ -12,8 +19,12 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         let threadID: String
         let projectID: String
         let remoteMachine: RemoteMachineWireTarget?
-        let expectedPoolOwner: [String: Any]?
+        let expectedPoolOwner: [String: String]?
         let profile: [String: Any]
+
+        func uploadKey(_ requestID: String) -> BotUploadKey {
+            BotUploadKey(requestID: requestID, threadID: threadID, botEnvironmentID: botEnvironmentID, owner: expectedPoolOwner)
+        }
 
         var asSettingsRef: SettingsGoatBotRef {
             SettingsGoatBotRef(environmentId: botEnvironmentID, projectId: projectID, threadId: threadID)
@@ -326,7 +337,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             // (RN mobilePoolOwner.ts:41-46). Pen's transport record.nodeID is unrelated; keep legacy fallback
             // only when owner.nodeID matches record.nodeID for unit fixtures.
             let localNodeID = machineState.records[env]?.nodeID
-            let expectedPoolOwner: [String: Any]? = {
+            let expectedPoolOwner: [String: String]? = {
                 guard let owner = envSnap.poolOwner, !owner.isRemoteHub else { return nil }
                 let matchesThisHost = owner.nodeID == env
                     || (localNodeID?.isEmpty == false && owner.nodeID == localNodeID)
@@ -561,11 +572,12 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
         let trimmedKey = clientKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let requestID = trimmedKey.isEmpty ? UUID().uuidString : trimmedKey
+        let uploadKey = target.uploadKey(requestID)
 
         var uploadedWire: [[String: Any]] = []
         if !attachments.isEmpty {
             if !trimmedKey.isEmpty,
-               let cached = frames.botSettings.cachedUploadedBotAttachments(environmentID: transportEnv, clientKey: trimmedKey),
+               let cached = frames.botSettings.cachedUploadedBotAttachments(environmentID: transportEnv, clientKey: uploadKey),
                cached.count == attachments.count {
                 uploadedWire = cached
             } else {
@@ -591,19 +603,20 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
                     }
                     uploadedWire.append(uploaded.metadata.wireDictionary())
                 }
-                if !trimmedKey.isEmpty {
-                    frames.botSettings.saveUploadedBotAttachments(
-                        environmentID: transportEnv,
-                        clientKey: trimmedKey,
-                        attachments: uploadedWire
-                    )
-                }
             }
         }
 
         // Re-verify bot ownership & socket after multi-second uploads.
         let confirmed = try confirmedBotTarget(botID, thread: chatID)
         _ = try requireAttachedSocket(for: confirmed.transportEnvironmentID)
+        if !uploadedWire.isEmpty {
+            guard confirmed.transportEnvironmentID == transportEnv, confirmed.uploadKey(requestID) == uploadKey else {
+                throw GoatCoreError.environmentOffline(environmentID: transportEnv)
+            }
+            if !trimmedKey.isEmpty {
+                frames.botSettings.saveUploadedBotAttachments(environmentID: transportEnv, clientKey: uploadKey, attachments: uploadedWire)
+            }
+        }
 
         let botTarget = GoatBotPendingSendTargetBridge.shared.peek(clientKey: requestID)
         let targetEnvID = confirmed.botEnvironmentID
@@ -626,7 +639,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         )
         GoatBotPendingSendTargetBridge.shared.remove(clientKey: requestID)
         if !trimmedKey.isEmpty {
-            frames.botSettings.clearUploadedBotAttachments(environmentID: confirmed.transportEnvironmentID, clientKey: trimmedKey)
+            frames.botSettings.clearUploadedBotAttachments(environmentID: transportEnv, clientKey: uploadKey)
         }
         notifyThreadChanged(environmentID: confirmed.transportEnvironmentID, rawThreadID: chatID)
     }

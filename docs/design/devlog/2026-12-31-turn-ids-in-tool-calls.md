@@ -15,6 +15,7 @@ IDs of turns are taken out of tool calls and stored messages. Only the top-level
 - The line in a message for Aside says where the ID belongs.
 
 ## Known limits
+- After a restart, an old ID given without its prefix is not recognised, and a call repeated with a key made from it runs again.
 - Only plain text is looked into. Compressed and UTF-16 files and encoded text are not.
 - The bridge takes IDs out of what Aside's agent writes. The host does not look at that text again, as it arrives in small pieces.
 

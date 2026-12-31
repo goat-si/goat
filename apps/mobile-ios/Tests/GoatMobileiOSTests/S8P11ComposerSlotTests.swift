@@ -21,6 +21,18 @@ final class S8P11ComposerSlotTests: XCTestCase {
         XCTAssertFalse(ThreadComposerSlot.isHidden(messages: [message("m3", ask: answered)]), "an answered question does not")
     }
 
+    @MainActor
+    func testFindHidesTheComposerUntilAQuoteNeedsIt() {
+        let thread = ThreadDetailViewModel(threadID: "t1", client: UnconfiguredGoatCoreClient())
+        thread.draftText = "half a sentence"
+        thread.isFindOpen = true
+        XCTAssertTrue(thread.isComposerSlotHidden)
+        thread.requestComposerFocus()
+        XCTAssertFalse(thread.isComposerSlotHidden)
+        XCTAssertNotNil(thread.composerFocusRequest)
+        XCTAssertEqual(thread.draftText, "half a sentence")
+    }
+
     func testTheThreadScreenDrawsTheComposerOnlyWhenTheSlotIsShown() throws {
         let source = try ComposerSourceScan.threadDetailFile("ThreadDetailView.swift")
         XCTAssertTrue(source.contains(".threadComposerSlotHidden(viewModel.isComposerSlotHidden)"))

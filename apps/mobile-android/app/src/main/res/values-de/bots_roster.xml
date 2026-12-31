@@ -181,5 +181,7 @@
     <string name="b35_bot_send_hub_moving">Deine Bots ziehen auf einen anderen Hauptcomputer um, deshalb wurde diese Nachricht nicht gesendet. Versuche es erneut, wenn der Umzug abgeschlossen ist.</string>
     <string name="b35_bot_send_hub_unreachable">Der verbundene Computer erreicht den Hauptcomputer nicht, deshalb wurde diese Nachricht nicht gesendet. Prüfe die Verbindung und versuche es erneut.</string>
     <string name="b35_bot_send_hub_locked">Der Hauptcomputer ist gesperrt, bis der verbundene Computer ihm beigetreten ist, deshalb wurde diese Nachricht nicht gesendet. Lass deine Computer online und versuche es erneut.</string>
+    <string name="bot_preparing_attachment">Anhang wird vorbereitet…</string>
+    <string name="bot_attachment_relay_unavailable">Der Computer des Bots kann gerade keine Dateien empfangen. Versuche es erneut oder verbinde dich direkt mit ihm.</string>
     <string name="b35_bot_send_hub_busy">Der Hauptcomputer konnte diese Nachricht gerade nicht annehmen, deshalb wurde sie nicht gesendet. Prüfe die Verbindung und versuche es erneut.</string>
 </resources>

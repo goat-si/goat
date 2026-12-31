@@ -298,6 +298,33 @@ class MediaStudioControllerTest {
     }
 
     @Test
+    fun aDoubleTapGeneratesOnce() = runTest(UnconfinedTestDispatcher()) {
+        MediaStudioDraftRegistry.resetForTest("env-double")
+        val fake = FakeMediaHostCalls().apply {
+            capabilities = twoRouteCaps(openaiConfigured = false, codexConfigured = true)
+            generateDeferred = CompletableDeferred()
+        }
+        var clock = 1_000L
+        val controller = MediaStudioController("env-double", fake, backgroundScope, now = { clock })
+        controller.loadCapabilities()
+        advanceUntilIdle()
+        controller.setDraft { it.copy(prompt = "Paper lantern") }
+        val first = controller.generate()
+        clock += 300
+        assertEquals(first, controller.generate())
+        assertEquals(1, controller.state.value.pending.size)
+        controller.setDraft { it.copy(prompt = "Paper boat") }
+        controller.generate()
+        assertEquals("another prompt is another picture", 2, controller.state.value.pending.size)
+        clock += 5_000
+        controller.generate()
+        assertEquals("the same prompt again, on purpose", 3, controller.state.value.pending.size)
+        clock -= 60_000
+        controller.generate()
+        assertEquals("the phone's clock was set back", 4, controller.state.value.pending.size)
+    }
+
+    @Test
     fun optimisticSaveAndDeleteRollBackOnHostFailure() = runTest(UnconfinedTestDispatcher()) {
         val envId = "env-optimistic"
         MediaStudioDraftRegistry.resetForTest(envId)

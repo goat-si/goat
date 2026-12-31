@@ -9,7 +9,7 @@ use std::fmt;
 
 use serde_json::Value;
 
-pub use self::parser::parse_gateway_frame;
+pub use self::parser::{BotMention, parse_gateway_frame};
 pub use self::runner::{ensure_gateway_query, is_fatal_gateway_close_code, run_gateway_loop};
 pub use self::state::GatewaySessionState;
 
@@ -125,6 +125,7 @@ pub enum GatewayDispatch {
     },
     Resumed,
     MessageCreate(DiscordGatewayMessage),
+    BotMention(Box<BotMention>),
     MessageUpdate {
         message_id: String,
         content: Option<String>,
@@ -185,6 +186,7 @@ pub enum GatewayAction {
         bot_user_id: String,
     },
     InboundMessage(DiscordGatewayMessage),
+    BotMention(Box<BotMention>),
     InboundInteraction(DiscordGatewayInteraction),
     DroppedSelfEcho,
     Reconnect {
@@ -200,6 +202,7 @@ pub enum GatewayLoopEvent {
         bot_user_id: String,
     },
     InboundMessage(DiscordGatewayMessage),
+    BotMention(Box<BotMention>),
     InboundInteraction(DiscordGatewayInteraction),
     Reconnecting {
         reason: String,

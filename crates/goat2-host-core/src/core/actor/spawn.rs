@@ -144,6 +144,7 @@ pub(super) fn new_actor(
         starts_admitted: false,
         start_admitted: false,
         pending_starts: 0,
+        start_wait: None,
         tui_check_needed: true,
         tui_wait_armed: false,
         abandoned_checkpoint: None,

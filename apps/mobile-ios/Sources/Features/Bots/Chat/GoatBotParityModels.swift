@@ -247,6 +247,7 @@ public struct GoatBotParityState: Sendable, Equatable {
     /// The bot's model when its computer no longer offers it.
     public var unavailableModel: String?
     public var isHomeOffline = false
+    var attachmentRelayUnavailable = false
     /// It is offline and being reached.
     var isHomeConnecting = false
     public var homeMove: GoatBotHomeMove?

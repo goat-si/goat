@@ -346,6 +346,7 @@ internal object LiveGoatCoreClientProjections {
             isSingleCall = kind == InboxItemKind.APPROVAL && SINGLE_CALL in summary,
             routing = InboxRouting(fromObj?.trimmed("parentThreadTitle"), escalationObj?.trimmed("by"), escalationObj?.trimmed("reason")),
             handoffKind = handoffKind, handoffLocation = handoffObj?.trimmed("location"),
+            handoffNeed = handoffObj?.trimmed("need"), handoffTabId = handoffObj?.optJSONObject("target")?.trimmed("tabId"),
             secretKind = secretKind, secretPlaceholder = secretObj?.trimmed("placeholder"),
             secretPendingHandoff = secretPendingHandoff, remoteMachineNodeId = remoteMachineNodeId,
             remoteMachineName = remoteMachineName,

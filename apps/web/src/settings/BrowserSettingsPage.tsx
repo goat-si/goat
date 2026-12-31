@@ -3,6 +3,7 @@ import { useWebT } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import { V1Boundary } from "../surfaces.ts";
 import { AgentBrowserCard } from "./AgentBrowserCard.tsx";
+import { BrowserPairingCard } from "./browser/BrowserPairingCard.tsx";
 import { ChromeExtensionBridgeCard } from "./ChromeExtensionBridgeCard.tsx";
 import { GeneralBrowserSection } from "./general/GeneralBrowserSection.tsx";
 import { FactRow, StatusPill } from "./projects/styles.tsx";
@@ -93,6 +94,14 @@ export function BrowserSettingsMain() {
         remoteMachineId={remoteMachine?.nodeId ?? null}
         isAllEnvironments={isAllEnvironments}
         hostAvailable={settingsStatus !== "unavailable"}
+        scopeGeneration={scopeGeneration}
+      />
+
+      <BrowserPairingCard
+        key={`browser-pairing-${scopeGeneration}`}
+        remoteMachineId={remoteMachine?.nodeId ?? null}
+        isAllEnvironments={isAllEnvironments}
+        hostAvailable={settingsStatus === "live"}
         scopeGeneration={scopeGeneration}
       />
 

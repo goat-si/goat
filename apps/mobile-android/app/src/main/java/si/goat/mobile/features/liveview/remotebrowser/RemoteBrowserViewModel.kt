@@ -25,10 +25,10 @@ import si.goat.mobile.features.liveview.RustLiveViewTargetKind
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 
 class RemoteBrowserViewModel(
-    private val client: RemoteBrowserClient,
+    internal val client: RemoteBrowserClient,
     initialControl: RemoteBrowserControlState,
     private val releaseScope: CoroutineScope = RemoteBrowserControlQueue.scope,
-    private val controlQueue: RemoteBrowserControlQueue = RemoteBrowserControlQueue.shared,
+    internal val controlQueue: RemoteBrowserControlQueue = RemoteBrowserControlQueue.shared,
     /** A watching surface (the thread's browser card): it never claims or releases the phone's control lease. */
     private val viewOnly: Boolean = false,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
@@ -112,19 +112,23 @@ class RemoteBrowserViewModel(
         super.onCleared()
     }
 
-    fun onFrame(frame: RemoteBrowserFrame) {
+    fun onStreamStarts() = _uiState.update { it.atStreamStart() }
+
+    /** [isFor] says whether the frame belongs to the tab that is selected at the moment it is shown. */
+    fun onFrame(frame: RemoteBrowserFrame, isFor: (selectedTabId: String?) -> Boolean = { true }) {
+        if (!isFor(_uiState.value.selectedTabId)) return
         when (frame) {
             is RemoteBrowserFrame.Unavailable -> {
                 disconnected = frame.reason == "disconnected"
                 if (_uiState.value.liveAccess == RemoteBrowserLiveAccess.OFF) return
                 withLiveStoreSession { liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.PAUSED) }
-                _uiState.update { it.copy(frame = null, streamUnavailableReason = frame.reason) }
+                _uiState.update { if (isFor(it.selectedTabId)) it.copy(frame = null, streamUnavailableReason = frame.reason) else it }
             }
             is RemoteBrowserFrame.Image -> {
                 disconnected = false
                 val state = _uiState.value
                 if (state.liveAccess == RemoteBrowserLiveAccess.OFF || state.selectedTabId in closedTabIds) return
-                if (state.desktopStopped && !isFrameAfterStop(frame, state.stopAckAtMs)) return
+                if (state.isStoppedFor(frame)) return
                 withLiveStoreSession {
                     liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.STREAMING)
                     liveViewStore.ingestFrameTelemetry(
@@ -132,7 +136,7 @@ class RemoteBrowserViewModel(
                         RustLiveViewFrameTelemetryInput(frame.width, frame.height, frame.width, frame.height, ++frameSeq, nowMs(), false),
                     )
                 }
-                _uiState.update { it.copy(frame = frame, streamUnavailableReason = null, desktopStopped = false) }
+                _uiState.update { if (isFor(it.selectedTabId)) it.showing(frame) else it }
             }
         }
     }
@@ -179,12 +183,15 @@ class RemoteBrowserViewModel(
             }
         }
         _uiState.update { state ->
+            // The person can have picked another tab since [snap]. That one stays.
+            val selected = if (state.selectedTabId == snap.selectedTabId) selection.selectedTabId else state.selectedTabId
+            val isOther = selected != state.selectedTabId
             state.copy(
                 tabs = selection.tabs,
                 ownersReady = ownersReady,
-                selectedTabId = selection.selectedTabId,
-                frame = if (changed) null else state.frame,
-                streamUnavailableReason = if (changed) null else state.streamUnavailableReason,
+                selectedTabId = selected,
+                frame = if (isOther) null else state.frame,
+                streamUnavailableReason = if (isOther) null else state.streamUnavailableReason,
                 control = adoptedControl ?: state.control,
             )
         }
@@ -338,9 +345,9 @@ class RemoteBrowserViewModel(
         if (revoke) startRelease(snap.control)
     }
 
-    fun setRemoteMachineName(name: String?) {
-        _uiState.update { it.copy(remoteMachineName = name) }
-    }
+    fun setRemoteMachineName(name: String?) = _uiState.update { it.copy(remoteMachineName = name) }
+
+    internal fun setHandingBack(isHandingBack: Boolean) = _uiState.update { it.copy(isHandingBack = isHandingBack) }
 
     fun takeControl() {
         val snap = _uiState.value
@@ -782,11 +789,6 @@ class RemoteBrowserViewModel(
 
     private fun mediaSize(frame: RemoteBrowserFrame.Image): Pair<Double?, Double?> =
         frame.width.toDouble().takeIf { frame.width > 0 } to frame.height.toDouble().takeIf { frame.height > 0 }
-
-    private fun isFrameAfterStop(frame: RemoteBrowserFrame.Image, stopAckAtMs: Long?): Boolean {
-        val captured = frame.capturedAtMs
-        return captured != null && stopAckAtMs != null && captured > stopAckAtMs
-    }
 
     private fun userMessage(error: Throwable, @StringRes fallback: Int): Wave11FText {
         if (error is LiveViewProblemException) return error.text

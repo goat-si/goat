@@ -24,6 +24,8 @@ use goat2_engine_api::vault_fence;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+#[cfg(unix)]
+mod lineage;
 pub mod orphans;
 mod resolve;
 #[cfg(unix)]
@@ -309,6 +311,7 @@ impl ChildProcess {
         let launch_record = marker.map(|marker| orphans::LaunchRecord {
             marker: marker.to_owned(),
             registry: launch.registry.clone(),
+            scope: Default::default(),
         });
         #[cfg(unix)]
         command.process_group(0);
@@ -417,6 +420,26 @@ impl ChildProcess {
         Some(status)
     }
 
+    /// Planned reclaim of an idle engine (#8154): from here, however this child ends, only it and its descendants go.
+    /// What the agent started and left running stays. Call it before the CLI can see its input close: a CLI that is
+    /// gone has no descendants to tell apart. One that already exited on its own is cleaned up after as such.
+    pub(crate) fn begin_idle_reclaim(&mut self) {
+        #[cfg(unix)]
+        {
+            if self.reaped.is_none()
+                && let Ok(Some(status)) = self.child.try_wait()
+            {
+                self.reaped = Some(status);
+                self.group_gone = !self.group_alive();
+            }
+            if self.reaped.is_none()
+                && let Some(record) = self.launch_record.as_mut()
+            {
+                record.begin_reclaim(self.pid);
+            }
+        }
+    }
+
     /// Ordinary stop: close stdin, then always signal the group (the leader exiting does not
     /// prove its descendants did), TERM then KILL. One `kill_grace` deadline covers the whole
     /// stop, as v1 forces a kill 5 s after asking the process to stop; TERM always gets at least
@@ -513,7 +536,8 @@ impl ChildProcess {
             self.group_gone = true;
         }
         // `#49350` parity: sweep any detached background jobs (`nohup`/`setsid`) and the commands Claude started
-        // in groups of their own (#5694) while they still carry this launch's unique marker.
+        // in groups of their own (#5694) while they still carry this launch's unique marker; after
+        // [Self::begin_idle_reclaim] only those that belong to the engine's tree.
         #[cfg(unix)]
         if let Some(record) = self.launch_record.take()
             && record.sweep().await

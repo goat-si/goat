@@ -7,6 +7,25 @@ import XCTest
 final class Wave12AGoatBotFullTests: XCTestCase {
     private let approval = GoatBotFullFixtures.commandApproval
 
+    func testANewChatDoubleTapOpensOneChat() async {
+        let service = ScriptedGoatBotService()
+        let viewModel = await GoatBotFullTestHarness.loaded(service)
+        await service.hold("openChat")
+        let first = Task { await viewModel.newChat() }
+        await service.arrived("openChat")
+        let second = Task { await viewModel.newChat() }
+        for _ in 0..<20 { await Task.yield() }
+        viewModel.open(bot: GoatBotFullFixtures.bots[1])
+        let otherBot = Task { await viewModel.newChat() }
+        await service.arrived("openChat", times: 2)
+        await service.release("openChat")
+        await first.value
+        await second.value
+        await otherBot.value
+        let calls = await service.count("openChat")
+        XCTAssertEqual(calls, 2, "one for each bot")
+    }
+
     // T1
     func testApprovalDoubleTapSendsOneDecision() async {
         let service = ScriptedGoatBotService()

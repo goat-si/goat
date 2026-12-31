@@ -47,10 +47,7 @@ impl From<GateRefusal> for StorageRefusal {
             GateRefusal::Storage => 500,
             _ => 429,
         };
-        Self {
-            status,
-            code: refusal.code(),
-        }
+        Self::new(status, refusal.code())
     }
 }
 
@@ -59,18 +56,11 @@ impl From<SnapshotError> for StorageRefusal {
         match error.code {
             Code::InvalidRequest => Self::INVALID,
             Code::AiNotDeclared => Self::NOT_GRANTED,
-            Code::ProviderNotIsolated => Self {
-                status: 403,
-                code: "provider_not_isolated",
-            },
-            Code::GoogleAiTransferBlocked => Self {
-                status: 403,
-                code: goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
-            },
-            _ => Self {
-                status: 502,
-                code: "provider_failed",
-            },
+            Code::ProviderNotIsolated => Self::new(403, "provider_not_isolated"),
+            Code::GoogleAiTransferBlocked => {
+                Self::new(403, goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED)
+            }
+            _ => Self::new(502, "provider_failed"),
         }
     }
 }
@@ -227,10 +217,7 @@ impl ArtifactRenderService {
             return answer
                 .as_str()
                 .and_then(|text| serde_json::from_str(text.trim()).ok())
-                .ok_or(StorageRefusal {
-                    status: 502,
-                    code: "provider_failed",
-                });
+                .ok_or(StorageRefusal::new(502, "provider_failed"));
         }
         Ok(answer)
     }

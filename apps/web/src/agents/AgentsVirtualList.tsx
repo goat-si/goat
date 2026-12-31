@@ -4,7 +4,7 @@ import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { useWebT, webT, type WebTranslationKey } from '../i18n/index.ts'
 import { AgentAvatar } from './AgentAvatar'
 import { agentName, agentTask } from './agentTitle'
-import { AgentRowStatus } from './AgentListRow'
+import { AgentRowStatus, AgentStopIcon } from './AgentListRow'
 import type { AgentEntry } from './model'
 import { stopTarget, type StopResult } from './stopAgents'
 
@@ -37,14 +37,6 @@ const AGENT_GROUP_LABEL_KEYS: Readonly<Record<AgentListGroup, WebTranslationKey>
   stopped: 'agents.group.stopped',
   completed: 'agents.group.completed',
   other: 'agents.group.other',
-}
-
-function StopIcon() {
-  return (
-    <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
-      <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
-    </svg>
-  )
 }
 
 function PendingStopIcon() {
@@ -106,6 +98,7 @@ export function matchesAgentQuery(agent: AgentEntry, entryIndex: number, normali
     AGENT_GROUP_LABELS[group],
     webT(AGENT_GROUP_LABEL_KEYS[group]),
   ]
+  if (agent.waiting) fields.push('waiting', webT('agents.row.status.waiting'))
   if (agent.needsYou) fields.push('waiting', 'needs you')
   if (agent.lifecycle === 'interrupted') fields.push('stopped')
   if (agent.lifecycle === 'done') fields.push('finished', 'completed')
@@ -113,15 +106,15 @@ export function matchesAgentQuery(agent: AgentEntry, entryIndex: number, normali
   return fields.some(value => value?.toLowerCase().includes(normalizedQuery))
 }
 
-export function AgentsVirtualList({ entries, providers, bot, activeKey, results, pending, stopEnabled, toolbarAction, runningCount, onDetail, onOpenThread, onStop }: {
+export function AgentsVirtualList({ historyIncomplete, entries, providers, bot, activeKey, results, pending, stopEnabled, toolbarAction, runningCount, onDetail, onOpenThread, onStop }: {
   entries: readonly AgentEntry[]; providers: readonly ServerProviderEntry[]; bot: BotProfile | null; activeKey: string | null
   results: ReadonlyMap<string, StopResult>; pending: ReadonlySet<string>; stopEnabled: boolean
-  toolbarAction?: ReactNode; runningCount?: number
+  toolbarAction?: ReactNode; runningCount?: number; historyIncomplete?: boolean
   onDetail: (agent: AgentEntry) => void; onOpenThread: (threadId: string) => void; onStop: (agent: AgentEntry) => void
 }) {
   const tr = useWebT()
   const [query, setQuery] = useState('')
-  const showSearch = entries.length > AGENT_SEARCH_THRESHOLD
+  const showSearch = historyIncomplete || entries.length > AGENT_SEARCH_THRESHOLD
   const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
 
   const entryIndexByKey = (() => {
@@ -180,7 +173,7 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
       )}
       {normalizedQuery && visible.length === 0 ? (
         <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground" role="status">
-          <p>{tr('agents.noMatches', { query: query.trim() })}</p>
+          <p>{historyIncomplete ? tr('agents.surface.historyIncomplete') : tr('agents.noMatches', { query: query.trim() })}</p>
           <button
             type="button"
             onClick={() => setQuery('')}
@@ -199,8 +192,8 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
             extraData={extraData}
             style={{ height: '100%', minHeight: 180, overflowY: 'auto' }}
             renderItem={({ item: agent, index }) => {
-              const label = agentName(agent, entryIndexByKey.get(agent.key) ?? 0)
-              const task = agentTask(agent.task)
+              const label = (!agent.canOpenDetail && agent.title) || agentName(agent, entryIndexByKey.get(agent.key) ?? 0)
+              const task = !agent.canOpenDetail ? tr('agents.graph.launch') : agentTask(agent.task)
               const result = results.get(agent.key)
               const group = agentListGroup(agent)
               const previous = index > 0 ? visible[index - 1] : undefined
@@ -220,7 +213,7 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                     <button
                       type="button"
                       className="min-w-0 flex-1 rounded-sm text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                      aria-label={tr('agents.detailsFor', { name: label })}
+                      aria-label={agent.canOpenDetail ? tr('agents.detailsFor', { name: label }) : tr('lineage.launched.openAria', { title: label })}
                       onClick={() => onDetail(agent)}
                     >
                       <span className="block truncate font-medium text-foreground">{label}</span>
@@ -240,7 +233,7 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                                   aria-label={tr('agents.stopAgent', { name: label })}
                                   className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40"
                                 >
-                                  {pending.has(agent.key) ? <PendingStopIcon /> : <StopIcon />}
+                                  {pending.has(agent.key) ? <PendingStopIcon /> : <AgentStopIcon />}
                                 </button>
                               ),
                             }

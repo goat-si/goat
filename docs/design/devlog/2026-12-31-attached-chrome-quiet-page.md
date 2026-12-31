@@ -17,6 +17,18 @@ to use GOAT's names against it. Builds on [noticing a takeover](./2026-12-31-att
   used to throw an error of its own to find out, which runs a page's `Error.prepareStackTrace`. Now it only reads how the
   two settings are defined, and Chrome stops the script if it would change anything.
 - `analyze` says `consoleUnavailable` for an attached tab, as `logs` does. Its count of console errors was always 0 there.
+- An attached tab now shows what the browser itself says about the page (`Log.enable`): content policy, CORS and mixed
+  content. A page cannot notice that. The page's own console stays closed, so `consoleUnavailable` stays, and `analyze`
+  counts only the browser's errors.
+- The extension tells these in its own words, from a directive's name and the hosts of the addresses. Cleaning the browser's
+  text was tried and given up after a review: a message can hold a blocked cookie, a typed address, inline code or a nonce.
+- The extension turns this on when it takes a tab, so the host has what was said also after an idle release.
+- Chrome repeats old messages to every new session, and before a page comes back from its cache. Only what is newer than the
+  last one, and than the moment the agent took the tab, is told, the same sentence at most once a second. A tab the agent
+  opened tells everything when it is first taken, if nobody looked at it before (`tab.lastAccessed`). Nothing of a payment or consent page leaves the browser, and a tab taken
+  while it already shows such a page is recognised now, also for live frames.
+- A message does not name its frame. Of one from another origin the host only learns that there was one, and counts it as
+  dropped. The extension compares, because the host may still have the address from before the page loaded.
 - `logs` and `analyze` turn on the page's console in GOAT's own browser and on Desktop, and a page can notice that. It used
   to stay on for every site the tab showed later. Now it goes off when the tab shows another origin, and on again when someone
   reads there. Chrome keeps the messages of the current page, so that read still holds what the page logged before.

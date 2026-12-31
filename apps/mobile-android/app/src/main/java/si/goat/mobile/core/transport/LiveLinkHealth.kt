@@ -294,6 +294,8 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
     fun onTakenOver(environmentId: String, older: LiveGoatCoreClientRuntime.AttachedSocket) {
         rt.rpc.failPendingRpcsForEnvironment(environmentId, "The connection was replaced.", isHostGone = false)
         runCatching { rt.bridge.closePenSocket(older.socketId, 1000, LiveGoatCoreClientRuntimeSocketLifecycle.REPLACED_REASON) }
+        // A live picture is the exception. Its stream ended with the older socket, and its view asks for a new one.
+        rt.frames.notifyPreviewEnvironmentDisconnected(environmentId)
     }
 
     private companion object {

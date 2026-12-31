@@ -2,7 +2,7 @@
 //! - An unknown desktop app outcome halts subsequent effecting Tab calls (`not_run`), while read-only
 //!   Tab calls (`tab_status`) still work.
 //! - A tab call failing with `may_have_landed == true` halts subsequent effecting App and Phone
-//!   calls (`not_run`) and cannot be lifted by a desktop read.
+//!   calls (`not_run`). Neither a desktop read nor an observation of the tab lifts that.
 //! - Successful committed Tab writes and `nothingSent` Tab refusals (`clipboard_paste_blocked`)
 //!   NEVER halt the cell.
 
@@ -159,9 +159,10 @@ async fn app_halt_blocks_effecting_tab_and_tab_unknown_error_halts_app_and_phone
 
     let vals_a = &out_a.frame["value"];
     assert_eq!(vals_a[0]["error"]["code"], "unknown_outcome");
-    assert_eq!(
-        vals_a[1]["error"]["code"], "not_run",
-        "effecting tab call must be halted after app unknown_outcome: {vals_a}"
+    let halted = vals_a[1]["error"].to_string();
+    assert!(
+        halted.contains("not_run") && halted.contains("this cell may act again"),
+        "{vals_a}"
     );
     assert!(
         vals_a[2].get("result").is_some(),
@@ -188,6 +189,14 @@ async fn app_halt_blocks_effecting_tab_and_tab_unknown_error_halts_app_and_phone
     let _desktop_b = FakeDesktop::attach(&relay_b, move |req| match req {
         ScreenTabRequest::Click { .. } => Some(ScreenTabOutcome::Unknown {
             reason: ScreenTabUnknownReason::LostChannel,
+        }),
+        ScreenTabRequest::Observe { tab_ref, .. } => Some(ScreenTabOutcome::Ok {
+            tab_ref: Some(tab_ref.clone()),
+            value: ScreenRelayValue::new(
+                json!({"url": "https://example.com/", "title": "", "elements": []}),
+            ),
+            truncated: false,
+            receipt: None,
         }),
         _ => None,
     });
@@ -233,36 +242,27 @@ async fn app_halt_blocks_effecting_tab_and_tab_unknown_error_halts_app_and_phone
         Some("https://example.com/"),
     );
 
-    let b1 = serde_json::to_string(&json!({
-        "t": "call", "runId": "run", "turnId": "turn", "cellId": "cell", "callId": 1,
-        "method": "click", "targetRef": tab_ref_b, "args": [{"targetRef": tab_ref_b, "selector": "#submit"}]
-    }))
-    .unwrap();
-    let b2 = serde_json::to_string(&json!({
-        "t": "call", "runId": "run", "turnId": "turn", "cellId": "cell", "callId": 2,
-        "method": "get_accessibility_tree", "targetRef": app_ref_b, "args": [{"targetRef": app_ref_b}]
-    }))
-    .unwrap();
-    let b3 = serde_json::to_string(&json!({
-        "t": "call", "runId": "run", "turnId": "turn", "cellId": "cell", "callId": 3,
-        "method": "press_key", "targetRef": app_ref_b, "args": [{"targetRef": app_ref_b, "key": "Return"}]
-    }))
-    .unwrap();
-    let b4 = serde_json::to_string(&json!({
-        "t": "call", "runId": "run", "turnId": "turn", "cellId": "cell", "callId": 4,
-        "method": "phone_tap", "targetRef": phone_ref_b, "args": [{"targetRef": phone_ref_b, "ref": "@e1"}]
-    }))
-    .unwrap();
-
+    let calls = [
+        ("click", &tab_ref_b, json!({"selector": "#submit"})),
+        ("get_accessibility_tree", &app_ref_b, json!({})),
+        ("press_key", &app_ref_b, json!({"key": "Return"})),
+        ("phone_tap", &phone_ref_b, json!({"ref": "@e1"})),
+        ("observe", &tab_ref_b, json!({"scope": "#part"})),
+        ("click", &tab_ref_b, json!({"selector": "#submit"})),
+        ("observe", &tab_ref_b, json!({})),
+        ("click", &tab_ref_b, json!({"selector": "#submit"})),
+    ];
     let path_b = dir.path().join("interlock-b.sh");
-    let script_b = format!(
-        "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\n\
-         printf '%s\\n' '{b1}'\nread r1\n\
-         printf '%s\\n' '{b2}'\nread r2\n\
-         printf '%s\\n' '{b3}'\nread r3\n\
-         printf '%s\\n' '{b4}'\nread r4\n\
-         printf '{{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\",\"value\":[%s,%s,%s,%s],\"console\":[]}}\\n' \"$r1\" \"$r2\" \"$r3\" \"$r4\"\n"
-    );
+    let mut script_b = "#!/bin/sh\necho '{\"t\":\"hello\",\"version\":1}'\nread boot\necho '{\"t\":\"ready\",\"version\":1}'\nread cell\nall=null\n".to_owned();
+    for (id, (method, target, mut args)) in (1..).zip(calls) {
+        args["targetRef"] = target.clone();
+        let call = json!({
+            "t": "call", "runId": "run", "turnId": "turn", "cellId": "cell", "callId": id,
+            "method": method, "targetRef": target, "args": [args]
+        });
+        script_b += &format!("printf '%s\\n' '{call}'\nread -r r\nall=\"$all,$r\"\n");
+    }
+    script_b += "printf '{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\",\"value\":[%s],\"console\":[]}\\n' \"$all\"\n";
     std::fs::write(&path_b, script_b).unwrap();
     std::fs::set_permissions(&path_b, std::fs::Permissions::from_mode(0o700)).unwrap();
 
@@ -314,20 +314,19 @@ async fn app_halt_blocks_effecting_tab_and_tab_unknown_error_halts_app_and_phone
         .await
         .expect("cell b completes");
 
+    // A locator observes the tab by itself, so an observation must not let a retry click again.
     let vals_b = &out_b.frame["value"];
-    assert_eq!(vals_b[0]["error"]["code"], "unknown_outcome");
-    assert!(
-        vals_b[1].get("result").is_some(),
-        "read-only desktop read allowed"
-    );
-    assert_eq!(
-        vals_b[2]["error"]["code"], "not_run",
-        "desktop read must NOT lift a tab halt; subsequent app press_key stays halted: {vals_b}"
-    );
-    assert_eq!(
-        vals_b[3]["error"]["code"], "not_run",
-        "subsequent phone_tap must be halted by tab unknown_outcome: {vals_b}"
-    );
+    let ended = |n: usize| match &vals_b[n]["error"] {
+        stop if stop["code"] == "not_run"
+            && stop["nextStep"].to_string().contains("in a new cell") =>
+        {
+            "stopped"
+        }
+        error => error["code"].as_str().unwrap_or("ran"),
+    };
+    let expected = "unknown_outcome ran stopped stopped ran stopped ran stopped";
+    let got = (1..=8).map(ended).collect::<Vec<_>>().join(" ");
+    assert_eq!(got, expected, "{vals_b}");
     assert_eq!(
         app_b
             .calls()

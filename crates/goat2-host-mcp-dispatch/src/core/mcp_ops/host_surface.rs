@@ -224,10 +224,7 @@ impl McpSurface {
             return matched;
         }
         let tokens = self.secrets_state().client_tokens();
-        let client_grant = tokens.verify(token);
-        tokens.note_aside_sign_in(token, client_grant.as_ref());
-        if let Some(client_grant) = client_grant {
-            tokens.mark_used(&client_grant.token_id);
+        if let Some(client_grant) = tokens.sign_in(token) {
             return Some(McpGrant::outside_client(client_grant));
         }
         None
@@ -450,6 +447,9 @@ impl McpSurface {
         }
         if crate::mcp::artifacts::handles(path) {
             return crate::mcp::artifacts::handle_host(self, caller, path, args).await;
+        }
+        if goat2_host_ports::mcp::goat_apps::handles(path) {
+            return Some(crate::goat_apps::dispatch(self, caller, path, args).await);
         }
         if crate::mcp::device_dispatch::handles(path) {
             return crate::mcp::device_dispatch::handle_host(self, caller, path, args).await;

@@ -181,5 +181,7 @@
     <string name="b35_bot_send_hub_moving">Your bots are moving to another main computer, so this message wasn\'t sent. Try again when the move ends.</string>
     <string name="b35_bot_send_hub_unreachable">The computer you\'re connected to can\'t reach the main computer, so this message wasn\'t sent. Check the connection and try again.</string>
     <string name="b35_bot_send_hub_locked">The main computer is locked until the computer you\'re connected to finishes joining it, so this message wasn\'t sent. Keep your computers online and try again.</string>
+    <string name="bot_preparing_attachment">Preparing attachment…</string>
+    <string name="bot_attachment_relay_unavailable">The bot’s computer isn’t ready to receive files. Try again or connect to it directly.</string>
     <string name="b35_bot_send_hub_busy">The main computer couldn\'t take this message right now, so it wasn\'t sent. Check the connection and try again.</string>
 </resources>

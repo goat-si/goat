@@ -265,9 +265,12 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
     let other = tokens.create(other).expect("token");
     let revoke = async |app: &mut Router, id: &str| {
         let revoke = request("DELETE", &format!("{key}here&id={id}"), true, "");
-        call_app(app, revoke).await.2["revoked"].clone()
+        call_app(app, revoke).await.2
     };
-    assert_eq!(revoke(&mut app, &other.summary.id).await, false);
+    assert_eq!(
+        revoke(&mut app, &other.summary.id).await,
+        json!({ "revoked": false, "used": false })
+    );
     let (status, headers, made) =
         call_app(&mut app, request("POST", &format!("{key}here"), true, "")).await;
     if status == StatusCode::OK {
@@ -279,8 +282,27 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
         let listed = call_app(&mut app, request("GET", tools, true, "")).await.2;
         assert_eq!(listed["keys"][0]["id"], grant.token_id);
         assert!(!listed.to_string().contains("goat_mcp_"));
-        assert_eq!(revoke(&mut app, &grant.token_id).await, true);
+        assert_eq!(revoke(&mut app, &grant.token_id).await["revoked"], true);
         assert!(!tokens.is_active(&grant.token_id));
+        let (_, _, made) =
+            call_app(&mut app, request("POST", &format!("{key}here"), true, "")).await;
+        let used = tokens
+            .sign_in(made["key"].as_str().expect("key"))
+            .expect("grant");
+        assert_eq!(
+            revoke(&mut app, &used.token_id).await,
+            json!({ "revoked": false, "used": true })
+        );
+        assert!(tokens.is_active(&used.token_id));
+        let even_used = |id: &str| format!("{id}&evenUsed=true");
+        assert_eq!(
+            revoke(&mut app, &even_used(&other.summary.id)).await["revoked"],
+            false
+        );
+        assert_eq!(
+            revoke(&mut app, &even_used(&used.token_id)).await["revoked"],
+            true
+        );
     } else {
         // macOS and Windows look whether the Aside of this computer is open.
         assert!(

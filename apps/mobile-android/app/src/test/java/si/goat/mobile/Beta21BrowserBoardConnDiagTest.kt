@@ -69,20 +69,20 @@ class Beta21BrowserBoardConnDiagTest {
         var closeError: Throwable? = null
         var closeGate: CompletableDeferred<Unit>? = null
 
-        override suspend fun takeControl(threadId: String, surface: RemoteBrowserSurface, tabId: String?) =
-            RemoteBrowserControlState(threadId, surface, tabId, RemoteBrowserController.YOU, canOperate = true)
+        /** The tabs asked for, and the one the host gives to whoever names none. */
+        val taken = mutableListOf<String?>()
+        var newestTab: String? = null
+
+        override suspend fun takeControl(threadId: String, surface: RemoteBrowserSurface, tabId: String?): RemoteBrowserControlState {
+            taken += tabId
+            return RemoteBrowserControlState(threadId, surface, tabId ?: newestTab, RemoteBrowserController.YOU, canOperate = true)
+        }
 
         override suspend fun releaseControl(threadId: String, surface: RemoteBrowserSurface, tabId: String?) {
             released += tabId
         }
 
-        override suspend fun sendInput(
-            threadId: String,
-            surface: RemoteBrowserSurface,
-            tabId: String?,
-            generation: Long,
-            input: RemoteBrowserInput,
-        ) = Unit
+        override suspend fun sendInput(threadId: String, surface: RemoteBrowserSurface, tabId: String?, generation: Long, input: RemoteBrowserInput) = Unit
 
         override suspend fun openAddress(threadId: String, tabId: String?, url: String) =
             RemoteBrowserOpenResult(RemoteBrowserControlState(threadId, RemoteBrowserSurface.BROWSER, tabId))
@@ -191,10 +191,7 @@ class Beta21BrowserBoardConnDiagTest {
     fun closingAListedTabMovesToTheNextOneWithoutReleasingTheClosedTab() = browserTest {
         val client = BrowserClient()
         val vm = browserViewModel(client, tabId = "tab-1", controller = RemoteBrowserController.YOU)
-        vm.onTabs(
-            listOf(RemoteBrowserTab("tab-1", RemoteBrowserTabOwner.AGENT), RemoteBrowserTab("tab-2", RemoteBrowserTabOwner.AGENT)),
-            ownersReady = true,
-        )
+        vm.onTabs(listOf(RemoteBrowserTab("tab-1", RemoteBrowserTabOwner.AGENT), RemoteBrowserTab("tab-2", RemoteBrowserTabOwner.AGENT)), ownersReady = true)
         vm.closeTab("tab-1")
         runCurrent()
         val state = vm.uiState.value
@@ -218,6 +215,27 @@ class Beta21BrowserBoardConnDiagTest {
         vm.closeTab("tab-9")
         runCurrent()
         assertTrue(client.closed.isEmpty())
+    }
+
+    @Test
+    fun aViewOpenedWithoutATabTakesControlOfThePageItShows() = browserTest {
+        val client = BrowserClient().apply { newestTab = "tab-a" }
+        val vm = browserViewModel(client, tabId = null)
+        fun take() = vm.takeControl().also { runCurrent() }.let { vm.uiState.value.control.tabId }
+        assertEquals("tab-a", take())
+        assertFalse("no key before the page is seen", vm.uiState.value.canInteract)
+        vm.onFrame(image(1L))
+        assertTrue(vm.uiState.value.canInteract)
+        // Another page opens. The one on screen is still meant, until the stream starts again and shows the newest.
+        client.newestTab = "tab-b"
+        vm.releaseControl()
+        runCurrent()
+        assertEquals("tab-a", take())
+        vm.onDisconnected()
+        vm.onStreamStarts()
+        vm.onFrame(image(2L))
+        assertEquals("tab-b", take())
+        assertEquals(listOf(null, "tab-a", null), client.taken)
     }
 
     @Test

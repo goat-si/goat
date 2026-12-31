@@ -52,9 +52,9 @@ fn format_of_version(
                     "This text format cannot be saved safely",
                 )));
             }
-            // The caller read the file with [goatTurn] in the place of such text, and would save it so.
-            let marks = |text: &str| text.matches(GOAT_TURN_REMOVED).count();
-            if marks(&args.contents) > marks(&file.contents)
+            // The caller read the file with [goatTurn] in the place of such text, and would save it so. The file may
+            // hold that word too, and nothing says which one is meant.
+            if args.contents.contains(GOAT_TURN_REMOVED)
                 && without_goat_turns(&file.contents) != file.contents
             {
                 return Err(Box::new(err(

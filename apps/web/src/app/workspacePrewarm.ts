@@ -6,7 +6,7 @@ import { OpenCommandPaletteDialog } from "../components/CommandPalette.tsx";
 import { featureSlotHost } from "../feature-slots/FeatureSlot.tsx";
 import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
 import type { Goat2RailDestinationId } from "../surfaces.types.ts";
-import { BotChatRoute, TerminalsRoute, ThreadModeRoute } from "./workspaceRoutes.tsx";
+import { BotChatRoute, GoatAppsRoute, TerminalsRoute, ThreadModeRoute } from "./workspaceRoutes.tsx";
 
 const loadSettings = () => import("../settings/SettingsRouteContent.tsx");
 const loadFleet = () => import("../fleet/FleetMode.tsx");
@@ -25,6 +25,7 @@ export const PullsMode = lazy(() => loadPulls().then((m) => ({ default: m.PullsM
 export const UsageMode = lazy(() => loadUsage().then((m) => ({ default: m.UsageMode })));
 export const NewBotDialog = lazy(() => loadNewBot().then((m) => ({ default: m.NewBotDialog })));
 export const AppConnectionsDialog = lazy(() => loadAppConnections().then((m) => ({ default: m.AppConnectionsDialog })));
+export const RoutineEdit = lazy(() => import("../settings/routines/RoutineCreatePanel.tsx").then((m) => ({ default: m.RoutineCreatePanel })));
 export const RoutinesMode = lazy(() => loadRoutines().then((m) => ({ default: m.RoutinesMode })));
 export const ArtifactsMode = lazy(() => loadArtifacts().then((m) => ({ default: m.ArtifactsMode })));
 
@@ -46,6 +47,7 @@ const RAIL_PRELOADERS: Readonly<Record<WorkspaceRailPrewarmId, () => Promise<unk
   artifacts: loadArtifacts,
   media: () => featureSlotHost.preload(),
   terminals: TerminalsRoute.preload,
+  apps: GoatAppsRoute.preload,
   threads: ThreadModeRoute.preload,
   bots: BotChatRoute.preload,
 };

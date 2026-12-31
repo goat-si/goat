@@ -9,6 +9,7 @@
 //!   characters of `instanceId`.
 //! - Turning off and removing act on open sessions first and are the last to write the settings file.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -16,24 +17,31 @@ use std::time::{Duration, Instant};
 
 use curve25519_dalek::scalar::Scalar;
 use goat2_pen_proto::identity::{PenIdentity, fill_random};
+use goat2_pen_proto::noise::MAX_PLAINTEXT;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use zeroize::Zeroizing;
 
 use super::auth::BridgeSecret;
 use super::ipc::ensure_secure_run_dir;
 
 mod cpace;
+mod session;
 
 use cpace::Cpace;
 
 /// The WebSocket subprotocol, and the CPace channel identifier.
 pub const PROTOCOL: &str = "goat2-chrome.1";
+/// The largest message of the protocol: a full Noise record.
+pub const MAX_MESSAGE_BYTES: usize = MAX_PLAINTEXT + 16;
+/// From accepting a connection to its first frame for the broker.
+pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an unused code works.
 pub const CODE_TTL: Duration = Duration::from_secs(180);
 /// Pen's client list limit, so that every paired browser also fits a relay registration.
 pub const MAX_BROWSERS: usize = 8;
 
+const MAX_SESSIONS: usize = 16;
 /// 32 characters without I, O, 0 and 1.
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -52,6 +60,13 @@ pub enum Closed {
     BridgeDown = 4503,
 }
 
+/// What a transport sends for [WsBridge::serve].
+#[derive(Debug)]
+pub enum Outgoing {
+    Message(Vec<u8>),
+    Close(Closed),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairedBrowser {
@@ -62,20 +77,62 @@ pub struct PairedBrowser {
     pub paired_at_ms: u64,
 }
 
+/// What a person set, as [WsBridge::watch] shows it.
 #[derive(Debug, Clone, Default)]
-struct State {
+pub struct State {
     enabled: bool,
+    /// Paired browsers may also come over Pen. Ends with `enabled`, so turning on never opens both.
+    remote: bool,
     /// Counts removals and turn-offs. A grant that began before one of them is refused.
     epoch: u64,
     /// Counts turn-offs, each of which ends every session.
     run: u64,
+    /// The same for sessions over Pen, which end with either switch.
+    remote_run: u64,
     browsers: Vec<PairedBrowser>,
+}
+
+impl PairedBrowser {
+    /// The same key in the same extension and profile.
+    fn is(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.extension_id == other.extension_id
+            && self.instance_id == other.instance_id
+    }
+}
+
+impl State {
+    /// The list id and Noise key of each browser that may come over Pen now.
+    pub fn listed(&self) -> Vec<(String, String)> {
+        let browsers = self.browsers.iter().filter(|_| self.remote);
+        browsers
+            .map(|b| (b.id.clone(), b.noise_pub.clone()))
+            .collect()
+    }
+
+    /// Which time the carrier is on since the host started, or None while it is off.
+    pub fn turn(&self) -> Option<u64> {
+        self.enabled.then_some(self.run)
+    }
+
+    fn run(&self, relayed: bool) -> u64 {
+        if relayed { self.remote_run } else { self.run }
+    }
+
+    fn admits(&self, run: u64, browser: &PairedBrowser, relayed: bool) -> bool {
+        self.enabled
+            && (self.remote || !relayed)
+            && self.run(relayed) == run
+            && self.browsers.iter().any(|b| b.is(browser))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
     enabled: bool,
+    #[serde(default)]
+    remote: bool,
     host_key: String,
     browsers: Vec<PairedBrowser>,
 }
@@ -85,9 +142,14 @@ pub struct WsBridge {
     host_key: BridgeSecret,
     identity: PenIdentity,
     state: watch::Sender<State>,
+    /// What a browser needs to come back over Pen, as the JSON it is sent, or why it cannot.
+    route: watch::Sender<Result<String, String>>,
     /// Held for every write of the settings file.
     saving: Mutex<()>,
     code: Mutex<Option<(Zeroizing<String>, Instant)>>,
+    /// For each browser that came over Pen, and None for this machine.
+    failures: Mutex<HashMap<Option<String>, (Instant, u32)>>,
+    sessions: Semaphore,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -119,8 +181,10 @@ impl WsBridge {
             PenIdentity::from_phone_noise_key(*host_key.as_bytes()).map_err(io::Error::other)?;
         let state = saved.map_or_else(State::default, |saved| State {
             enabled: saved.enabled,
+            remote: saved.remote && saved.enabled,
             epoch: 0,
             run: 0,
+            remote_run: 0,
             browsers: saved.browsers,
         });
         Ok(Self {
@@ -128,8 +192,11 @@ impl WsBridge {
             host_key,
             identity,
             state: watch::Sender::new(state),
+            route: watch::Sender::new(Err(String::new())),
             saving: Mutex::new(()),
             code: Mutex::new(None),
+            failures: Mutex::default(),
+            sessions: Semaphore::new(MAX_SESSIONS),
         })
     }
 
@@ -141,6 +208,46 @@ impl WsBridge {
         self.state.borrow().browsers.clone()
     }
 
+    pub fn watch(&self) -> watch::Receiver<State> {
+        self.state.subscribe()
+    }
+
+    pub fn set_route(&self, route: Result<String, String>) {
+        self.route
+            .send_if_modified(|now| std::mem::replace(now, route.clone()) != route);
+    }
+
+    /// Whether browsers may come over Pen, and why they cannot now.
+    pub fn remote(&self) -> (bool, Option<String>) {
+        // One lock at a time: [Self::set_remote] takes them the other way round.
+        let remote = self.state.borrow().remote;
+        (remote, self.route.borrow().clone().err())
+    }
+
+    /// False while the carrier is off.
+    pub fn set_remote(&self, remote: bool) -> io::Result<bool> {
+        if !remote {
+            let saved = self.restrict(|state| {
+                state.remote = false;
+                state.remote_run += 1;
+            });
+            // Tells the browsers that are here to forget the address.
+            self.route.send_if_modified(|route| {
+                let off = !self.state.borrow().remote;
+                if off {
+                    *route = Err(String::new());
+                }
+                off
+            });
+            return saved.map(|()| true);
+        }
+        let since = self.state.borrow().epoch;
+        self.extend(since, |state| {
+            state.remote = state.enabled;
+            state.enabled
+        })
+    }
+
     pub fn set_enabled(&self, enabled: bool) -> io::Result<()> {
         if enabled {
             let since = self.state.borrow().epoch;
@@ -150,7 +257,9 @@ impl WsBridge {
         }
         let saved = self.restrict(|state| {
             state.enabled = false;
+            state.remote = false;
             state.run += 1;
+            state.remote_run += 1;
         });
         // After the state changed: a code made meanwhile saw the carrier on.
         *lock(&self.code) = None;
@@ -162,6 +271,14 @@ impl WsBridge {
         let known = self.state.borrow().browsers.iter().any(|b| b.id == id);
         self.restrict(|state| state.browsers.retain(|b| b.id != id))?;
         Ok(known)
+    }
+
+    pub fn remove_all(&self) -> io::Result<()> {
+        *lock(&self.code) = None;
+        let saved = self.restrict(|state| state.browsers.clear());
+        // And one that was made while the list was still there.
+        *lock(&self.code) = None;
+        saved
     }
 
     /// A new pairing code, in place of any earlier one. None while off or with [MAX_BROWSERS] paired.
@@ -179,6 +296,14 @@ impl WsBridge {
         }
         *armed = Some((Zeroizing::new(code.clone()), Instant::now()));
         Some(code)
+    }
+
+    /// Whether a code that still works waits for a browser.
+    pub fn code_waits(&self) -> bool {
+        let armed = lock(&self.code);
+        armed
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() <= CODE_TTL)
     }
 
     /// Spends the code on one CPace run. `start` is the browser's session id (16 bytes) and share. Answers with this
@@ -238,6 +363,7 @@ impl WsBridge {
         ensure_secure_run_dir(&self.data_dir.join("chrome-bridge")).map_err(io::Error::other)?;
         let saved = Saved {
             enabled: state.enabled,
+            remote: state.remote,
             host_key: self.host_key.to_base64url(),
             browsers: state.browsers.clone(),
         };

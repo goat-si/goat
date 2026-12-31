@@ -20,7 +20,7 @@ it("renders external event content as literal text with a provenance badge", () 
   expect(host.textContent).toContain(event.text); expect(host.querySelector("img")).toBeNull(); expect(host.querySelector("[data-board-external]")?.textContent).toContain("external");
 });
 it("keeps a quick steer draft across unmount and remount", () => {
-  const store = new BoardStore(source, "brd_a"); store.setDraft("m", "keep this"); const props = { store, member, name: "Member", onClose: vi.fn() };
+  const store = new BoardStore(source, "brd_a"); store.setDraft("m", "keep this"); const props = { machine: null, store, member, name: "Member", onClose: vi.fn() };
   const { host, root } = render(createElement(QuickSteerPopover, props)); expect(host.querySelector("textarea")?.value).toBe("keep this");
   act(() => root.render(null)); act(() => root.render(createElement(QuickSteerPopover, props))); expect(host.querySelector("textarea")?.value).toBe("keep this");
   expect(host.querySelector<HTMLButtonElement>("[data-board-send]")?.disabled).toBe(true);

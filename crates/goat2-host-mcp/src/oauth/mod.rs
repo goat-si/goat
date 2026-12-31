@@ -40,7 +40,7 @@ mod session_loss;
 #[cfg(test)]
 mod tests;
 mod tool_lists;
-mod tools_list;
+pub(crate) mod tools_list;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};

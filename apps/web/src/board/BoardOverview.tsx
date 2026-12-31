@@ -102,7 +102,7 @@ function MemberRow({ client, machine, store, member, showHost, steering, onSteer
         ) : null}
         <LiveRescueMenu client={client} threadKey={key} title={name} onOpenThread={onOpenThread} />
       </span>
-      {steering ? <QuickSteerPopover store={store} member={member} name={name} onClose={closeSteer} /> : null}
+      {steering ? <QuickSteerPopover store={store} machine={machine} member={member} name={name} onClose={closeSteer} /> : null}
     </li>
   );
 }

@@ -684,6 +684,7 @@ pub(super) async fn execute_5(
                     input_id,
                     text,
                     expected_queue_revision,
+                    is_outside: goat2_host_ports::remote_symmetry::is_in_outside_edit(),
                 },
             )
             .await

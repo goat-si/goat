@@ -21,7 +21,7 @@ extension RemoteBrowserViewModel {
             errorMessage = RemoteBrowserL10n.string(.cannotControl)
             return false
         }
-        guard !controlInFlight else {
+        guard !controlInFlight, !isHandingBack else {
             errorMessage = RemoteBrowserL10n.string(.controlInProgress)
             return false
         }
@@ -227,13 +227,19 @@ extension RemoteBrowserViewModel {
     }
 
     func enqueueControl<T: Sendable>(_ operation: @escaping @MainActor () async -> T) async -> T {
+        await startControl(operation).value
+    }
+
+    /// Takes its place in the queue at once.
+    @discardableResult
+    func startControl<T: Sendable>(_ operation: @escaping @MainActor () async -> T) -> Task<T, Never> {
         let previous = controlTail
         let task = Task { @MainActor in
             await previous?.value
             return await operation()
         }
         controlTail = Task { _ = await task.value }
-        return await task.value
+        return task
     }
 
     /// Releases once, retries once, then records the lease for background reconciliation.
@@ -301,8 +307,6 @@ extension RemoteBrowserViewModel {
     func releaseLeaseForTargetChange() {
         guard let lease = activeLease, lease.epoch == targetEpoch else { return }
         activeLease = nil
-        Task { [self] in
-            _ = await enqueueControl { await self.releaseOrRecord(tabId: lease.tabId) }
-        }
+        startControl { await self.releaseOrRecord(tabId: lease.tabId) }
     }
 }

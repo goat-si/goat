@@ -257,6 +257,13 @@ impl GatewaySessionState {
                         );
                         GatewayAction::None
                     }
+                    GatewayDispatch::BotMention(mention) => {
+                        if self.bot_user_id.as_deref() == Some(mention.receiver()) {
+                            GatewayAction::BotMention(mention)
+                        } else {
+                            GatewayAction::DroppedSelfEcho
+                        }
+                    }
                     GatewayDispatch::MessageCreate(mut msg) => {
                         if self.should_drop_message(&msg) {
                             GatewayAction::DroppedSelfEcho

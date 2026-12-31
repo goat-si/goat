@@ -160,8 +160,15 @@ internal class LiveGoatCoreClientLiveViewRpc(
     override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) =
         runtime.unsubscribeOnHost(environmentId, subId)
 
-    override fun registerPreviewFrameListener(subId: String, listener: (JSONObject) -> Unit): AutoCloseable =
-        runtime.frames.registerPreviewFrameListener(subId, listener = listener)
+    override fun registerPreviewFrameListener(subId: String, listener: (JSONObject) -> Unit): AutoCloseable {
+        val carrier = runtime.rpcCoordinator.carrierOf(subId)
+        val handle = runtime.frames.registerPreviewFrameListener(subId, carrier?.first, listener)
+        // The socket can go after the request and before the listener is there to hear of it.
+        if (carrier != null && runtime.attachedSockets[carrier.first]?.socketId != carrier.second) {
+            runtime.frames.notifyPreviewEnvironmentDisconnected(carrier.first)
+        }
+        return handle
+    }
 
     override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit): AutoCloseable =
         runtime.frames.registerLiveViewControlListener(threadId, listener)

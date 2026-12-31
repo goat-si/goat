@@ -6,6 +6,7 @@ public struct ThreadPendingRequestsView: View {
     @Environment(\.locale) private var environmentLocale
     private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     @Bindable public var viewModel: ThreadDetailViewModel
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @State private var approvalIndex = 0
     @State private var questionIndex = 0
     @State private var secretIndex = 0
@@ -50,6 +51,38 @@ public struct ThreadPendingRequestsView: View {
             guard let end = nextGrantEnd else { return }
             try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow) + 0.05))
             if !Task.isCancelled { grantClock &+= 1 }
+        }
+    }
+
+    /// Takes the step over and opens the agent's browser tab for it, with a button there that tells the agent to go on.
+    private func solveInBrowser(_ card: ThreadHumanHandoffCard) -> (() -> Void)? {
+        guard card.target == .browser, !viewModel.isMachineOffline, let navigator else { return nil }
+        var machine = viewModel.machineID ?? ""
+        if machine.isEmpty, case .loaded(let detail) = viewModel.loadState { machine = detail.summary.machineID }
+        let thread = GoatThreadRef(environmentId: machine, threadId: viewModel.threadID)
+        let actions = LiveSurfaceActions(thread: thread, navigator: navigator)
+        guard actions.canOpenBrowserPreview else { return nil }
+        return { [viewModel] in
+            let id = card.decisionID
+            @MainActor func answer(_ action: ThreadHumanHandoffAction, _ handoff: RemoteBrowserHandoff) async -> Bool {
+                // One that is not sent sets no error of its own, and must not take that of another request.
+                guard !viewModel.isDecisionBusy(id) else { return false }
+                let isAccepted = await viewModel.respondToHumanHandoff(decisionID: id, action: action)
+                if !isAccepted, handoff.isShown, let error = viewModel.pendingRequestError {
+                    handoff.errorMessage = error.message
+                    viewModel.pendingRequestError = nil
+                }
+                return isAccepted
+            }
+            let handoff = RemoteBrowserHandoff(tabID: card.tabID) {
+                let now = viewModel.messages.lazy.compactMap(\.humanHandoff).last { $0.decisionID == id }
+                return RemoteBrowserStep(
+                    isOpen: now?.isPending == true,
+                    canFinish: now?.state == .opened && now?.canRespond == true && !viewModel.isDecisionBusy(id) && !viewModel.isMachineOffline
+                )
+            } complete: { await answer(.complete, $0) }
+            guard actions.openStep(handoff), card.state == .pending else { return }
+            Task { _ = await answer(.review, handoff) }
         }
     }
 
@@ -100,6 +133,7 @@ public struct ThreadPendingRequestsView: View {
                                 isUnconfirmed: !viewModel.opening.requestsConfirmed,
                                 human: viewModel.handoffHuman(decisionID: handoff.decisionID),
                                 isOffline: viewModel.isMachineOffline,
+                                onSolve: solveInBrowser(handoff),
                                 onAction: { action in
                                     Task { _ = await viewModel.respondToHumanHandoff(decisionID: handoff.decisionID, action: action) }
                                 }

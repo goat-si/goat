@@ -19,15 +19,26 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.flow.combine
 import si.goat.mobile.R
 import si.goat.mobile.features.inbox.InboxHandoffAction
+import si.goat.mobile.features.liveview.overlay.Wave11FText
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoff
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoffs
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserStep
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.attach.QuestionAttachments
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.secrets.rememberHeldSecretRequest
 import si.goat.mobile.features.secrets.rememberSecretCardConnections
+import si.goat.mobile.designsystem.components.endCaptureOnRemoval
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 
 /**
@@ -38,6 +49,45 @@ internal fun pendingRequestSlotMaxHeightDp(screenHeightDp: Int, bothPresent: Boo
     val fraction = if (bothPresent) 0.30f else 0.40f
     val maxDp = if (bothPresent) 268 else 340
     return (screenHeightDp * fraction).toInt().coerceIn(220, maxDp)
+}
+
+/**
+ * Takes the step over and opens the agent's browser tab for it, with a button there that tells the agent to go on. Null when
+ * the step is not in a browser or no live view is registered.
+ */
+@Composable
+private fun solveInBrowser(handoff: ThreadPendingHandoffRequest, controller: ThreadFeedController, environmentId: String): (() -> Unit)? {
+    val navigator = LocalGoatNavigator.current
+    val liveViewThread = LocalLiveViewThread.current
+    if (handoff.targetKind != ThreadHandoffTargetKind.BROWSER || !navigator.canOpen(GoatRouteName.ThreadBrowserPreview)) return null
+    return {
+        val id = handoff.requestId
+        val thread = liveViewThread?.invoke() ?: GoatThreadRef(environmentId, handoff.threadId)
+        val step = combine(controller.openHandoffs, controller.uiState) { open, feed ->
+            val now = open.firstOrNull { it.requestId == id }
+            RemoteBrowserStep(
+                isOpen = now != null,
+                canFinish = now?.opened == true && feed.canOperateThread && !feed.isOffline && feed.respondingRequestId == null,
+            )
+        }
+        // The browser view shows what goes wrong with its step, so the thread under it does not.
+        suspend fun RemoteBrowserHandoff.isAccepted(sent: Deferred<CoreActionResult>?): Boolean {
+            val result = sent?.await() ?: return false
+            ((result as? CoreActionResult.QueuedOffline)?.message ?: errorText(result))?.let { message ->
+                error = Wave11FText.Raw(message)
+                controller.dismissError(message)
+            }
+            return result == CoreActionResult.Accepted
+        }
+        RemoteBrowserHandoffs.offer(
+            RemoteBrowserHandoff(
+                thread, handoff.tabId, step,
+                takeOver = { if (!handoff.opened) it.isAccepted(controller.reviewHandoff(id)) },
+                complete = { it.isAccepted(controller.respondHandoff(id, InboxHandoffAction.COMPLETED)) },
+            ),
+        )
+        navigator.navigate(GoatRoute.ThreadBrowserPreview(thread, tabId = handoff.tabId))
+    }
 }
 
 /**
@@ -73,11 +123,13 @@ internal fun ThreadPendingRequestSlot(
     val bothPresent = presentCount > 1
     val maxSlotHeight = pendingRequestSlotMaxHeightDp(screenHeightDp, bothPresent).dp
     val maxQuestionHeight = maxSlotHeight
+    val scroll = rememberScrollState()
     Column(Modifier.goatChatColumn()) {
         Column(
             modifier = Modifier
                 .heightIn(max = maxSlotHeight)
-                .verticalScroll(rememberScrollState())
+                .endCaptureOnRemoval(scroll)
+                .verticalScroll(scroll)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = if (bothPresent) 8.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (bothPresent) 8.dp else 12.dp),
@@ -197,13 +249,15 @@ internal fun ThreadPendingRequestSlot(
                     val summary = handoff.inboxItem?.takeUnless { handoff.isNamed }
                     if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadHumanHandoffCard(
                         request = handoff,
-                        canOperateThread = feed.canOperateThread,
+                        // One answer at a time: the controller takes none while another is on its way.
+                        canOperateThread = feed.canOperateThread && (feed.respondingRequestId == null || feed.respondingRequestId == handoff.requestId),
                         isOffline = feed.isOffline,
                         responding = feed.respondingRequestId == handoff.requestId,
                         onReview = { controller.reviewHandoff(handoff.requestId) },
                         onComplete = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.COMPLETED) },
                         onDecline = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.DECLINED) },
                         onCancel = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.CANCELLED) },
+                        onSolve = solveInBrowser(handoff, controller, environmentId),
                         onAllowAlways = if (handoff.isAppRequest) {
                             { controller.respondHandoff(handoff.requestId, InboxHandoffAction.ALLOW_ALWAYS) }
                         } else null,

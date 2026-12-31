@@ -227,11 +227,8 @@ fn a_backend_is_chosen_explicitly_or_from_a_system_keyring_and_never_guessed() {
         (Some("passphrase-kdf"), Some(hex.as_str()), None, true),
         (Some("passphrase-kdf"), None, Some("short"), true),
     ] {
-        assert_eq!(
-            chosen(name, key, passphrase, keyring),
-            "Unconfigured",
-            "{name:?}"
-        );
+        let got = chosen(name, key, passphrase, keyring);
+        assert_eq!(got, "Unconfigured", "{name:?}");
     }
     let not_text = VaultBackend::from_settings(BackendSettings {
         name: Some(None),
@@ -260,14 +257,16 @@ fn a_keyring_that_does_not_answer_is_given_up_on_and_not_asked_again() {
         let _ = held.recv();
         Ok(1)
     });
+    let got = slow;
     assert_eq!(
-        slow,
+        got,
         Err(KeyStoreUnavailable::new(KeychainProbeFailure::Timeout))
     );
     let started = std::time::Instant::now();
     let refused = bounded(Duration::from_secs(60), &STUCK, || Ok(2));
+    let got = refused;
     assert_eq!(
-        refused,
+        got,
         Err(KeyStoreUnavailable::new(KeychainProbeFailure::Timeout))
     );
     assert!(started.elapsed() < Duration::from_secs(30));

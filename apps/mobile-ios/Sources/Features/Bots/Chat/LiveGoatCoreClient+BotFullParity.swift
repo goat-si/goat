@@ -65,6 +65,8 @@ extension LiveGoatCoreClient: GoatBotParityClientProtocol {
         guard let target = try? confirmedBotTarget(botID) else {
             guard let home = HostScopedThreadID.parse(botID)?.environmentID else { return state }
             let machines = botSettingsMachineSnapshot()
+            // An open chat on an unpaired computer needs a relay even after the roster cache has been pruned.
+            state.attachmentRelayUnavailable = machines.records[home] == nil
             guard machines.records[home] != nil, machines.statuses[home] != .online else { return state }
             state.isHomeOffline = true
             state.isHomeConnecting = machines.statuses[home] == .connecting

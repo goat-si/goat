@@ -180,6 +180,17 @@ impl ManagedSecretsVault {
         })
     }
 
+    /// [Self::record_use] for an app, which no person was asked about. `origin` is None when the value stays on this
+    /// machine.
+    pub(super) fn record_app_use(&self, id: &str, origin: Option<&str>) -> Result<(), VaultError> {
+        let to = (None, origin.map(str::to_owned));
+        self.write_use(id, VaultAuditAction::Filled, to, |item| {
+            let access = item.and_then(|item| item.access);
+            let allowed = goes_without_card(access.as_ref());
+            allowed.then_some(()).ok_or(VaultError::Refused)
+        })
+    }
+
     /// The sign-in code of an entry for a person, and when it ends.
     pub fn current_code(&self, id: &str) -> Result<(SecretPlaintext, i64), VaultError> {
         let id = validate_id(id)?;

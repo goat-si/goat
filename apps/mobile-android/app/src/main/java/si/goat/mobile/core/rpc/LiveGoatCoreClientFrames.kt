@@ -439,7 +439,7 @@ internal class LiveGoatCoreClientFrames(
             "fleet_delta" -> if (fleetState.handleFleetDeltaFrame(environmentId, root)) { _fleetVersion.value += 1L; onFleetUpdated() }
             "host_status" -> {
                 ThreadHostAccessStore.acceptFrame(environmentId, root)
-                handleHostStatusFrame(environmentId, root)
+                handleHostStatusFrame(environmentId, root, socketId)
                 HostLiveFeatureFrameBus.dispatch(environmentId, root)
             }
             "cards_reset" -> {
@@ -588,12 +588,12 @@ internal class LiveGoatCoreClientFrames(
         return type
     }
 
-    private fun handleHostStatusFrame(environmentId: String, root: JSONObject) {
+    private fun handleHostStatusFrame(environmentId: String, root: JSONObject, socketId: String) {
         if (root.has("artifacts") && !root.isNull("artifacts")) {
             hostArtifactsEnabledByEnv[environmentId] = root.optBoolean("artifacts", false)
             publishPhoneCapabilities(environmentId)
         }
-        if (fleetState.handleHostStatusFrame(environmentId, root)) {
+        if (fleetState.handleHostStatusFrame(environmentId, root, socketId)) {
             fleetState.hostStatus(environmentId)?.let { status ->
                 botRoster.onHostStatus(environmentId, status, localNodeIdsFor(environmentId))
                 onHostStatusUpdated?.invoke(environmentId, status)

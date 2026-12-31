@@ -259,6 +259,10 @@ async fn asides_own_connection_does_nothing_without_a_running_turn() {
         let (_, refused) = rig.rpc(&token, method, params, &[]).await;
         assert_eq!(refused["error"]["code"], -32601, "{method}: {refused}");
     }
+    for odd in [json!([]), json!(null), json!("ping")] {
+        let sent = rig.http.post(&rig.url).bearer_auth(&token).json(&odd);
+        assert_eq!(sent.send().await.unwrap().status().as_u16(), 400, "{odd}");
+    }
     for (path, args) in [
         ("surface.describe", json!({})),
         ("host.status", json!({})),

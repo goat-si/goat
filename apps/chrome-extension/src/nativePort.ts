@@ -492,7 +492,7 @@ export class NativePortManager {
     if (typeof t !== "string") return;
 
     if (t === "host_status" && typeof msg["running"] === "boolean") {
-      this.clearHandshakeTimer();
+      this.limitHandshake(msg["running"]);
       // A host that runs again after a quick restart is a new one, and nothing said that the old one had gone.
       if (!msg["running"] || this.authenticated) {
         this.stopHeartbeat();
@@ -503,10 +503,7 @@ export class NativePortManager {
         this.reassembler.clear();
         this.setStatus("connecting");
       }
-      if (msg["running"] && this.port !== null) {
-        this.handshakeTimer = this.clock.setTimeout(() => this.disconnectInternal("handshake_timeout", true), CHALLENGE_TTL_MS);
-        if (!this.helloSent) await this.beginHelloHandshake(this.port);
-      }
+      if (msg["running"] && this.port !== null && !this.helloSent) await this.beginHelloHandshake(this.port);
       return;
     }
 
@@ -619,6 +616,7 @@ export class NativePortManager {
       }
       hs.expectedSessionId = response.sessionId;
       this.postRawFrame(response);
+      this.limitHandshake(true);
       return;
     }
 
@@ -659,7 +657,7 @@ export class NativePortManager {
       }
 
       this.authenticated = true;
-      this.clearHandshakeTimer();
+      this.limitHandshake(false);
       if (okFrame.epoch !== this.epoch) this.reqDedupe = new BoundedReqIdLru(REQ_ID_LRU_CAPACITY);
       this.epoch = okFrame.epoch;
       this.profileKey = okFrame.profileKey;
@@ -838,7 +836,7 @@ export class NativePortManager {
 
   private disconnectInternal(reason: string, shouldScheduleReconnect: boolean): void {
     this.stopHeartbeat();
-    this.clearHandshakeTimer();
+    this.limitHandshake(false);
     const port = this.port;
     this.port = null;
     this.authenticated = false;
@@ -875,9 +873,10 @@ export class NativePortManager {
     }, delay);
   }
 
-  private clearHandshakeTimer(): void {
+  /** While on, the host has to answer in this time, or the connection is made again. */
+  private limitHandshake(on: boolean): void {
     if (this.handshakeTimer !== null) this.clock.clearTimeout(this.handshakeTimer);
-    this.handshakeTimer = null;
+    this.handshakeTimer = on ? this.clock.setTimeout(() => this.disconnectInternal("handshake_timeout", true), CHALLENGE_TTL_MS) : null;
   }
 
   private clearReconnectTimer(): void {

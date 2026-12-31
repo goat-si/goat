@@ -15,7 +15,16 @@
 //! that host's records; and the next host, which sweeps the records of other hosts when it starts
 //! ([ProcessRegistry::sweep_others_in_background]). Both hold `<root>/sweep.lock`. Windows needs neither: the CLI's
 //! Job Object ends the whole tree when the host's handle closes.
+//!
+//! An idle engine that GOAT reclaims is not a launch to clean up after (#8154): its record first gets the engine's process
+//! tree ([RECLAIMED_FILE]), and every sweep of that record, a reaper's or the next host's included, ends that tree only.
 
+#[cfg(unix)]
+use super::lineage::{Scope, Tree};
+#[cfg(unix)]
+use super::scan::{Found, Search};
+#[cfg(unix)]
+use goat2_engine_api::private_fs::open_private_append;
 use goat2_engine_api::private_fs::{create_private_dir_all, create_private_file, restrict_dir};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
@@ -34,6 +43,12 @@ pub const SHELL_PREFIX_NEXT_ENV: &str = "GOAT2_CLAUDE_SHELL_PREFIX_NEXT";
 pub const SHELL_PREFIX_FILE: &str = "shell-prefix.sh";
 const LIVE_DIR: &str = "live";
 const OWNER_FILE: &str = "owner";
+/// The process tree of an engine GOAT reclaimed while idle ([Tree::to_text]).
+#[cfg(unix)]
+const RECLAIMED_FILE: &str = "reclaimed";
+/// What the reaper logs, in the registry's root: it outlives the host and has no other log.
+#[cfg(unix)]
+pub const REAPER_LOG_FILE: &str = "reaper.log";
 const SWEEP_LOCK: &str = "sweep.lock";
 
 /// The credentials Claude Code signs in with (Claude Code environment reference), removed from every command it starts:
@@ -172,8 +187,31 @@ impl ProcessRegistry {
     /// Removes a launch's record. Its shell prefix goes with it, so a command Claude starts afterwards fails to start.
     pub fn forget(&self, marker: &str) {
         if valid_marker(marker) {
-            let _ = std::fs::remove_dir_all(self.record_dir(marker));
+            let dir = self.record_dir(marker);
+            // First, so a removal that stops halfway leaves a record [Self::search] does not read.
+            let _ = std::fs::remove_file(dir.join(SHELL_PREFIX_FILE));
+            let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// What a crash sweep of a record looks for. None for a record without its shell prefix: it is being made or
+    /// removed (another sweep may have finished it while this one waited), so nothing of its launch runs.
+    #[cfg(unix)]
+    fn search(&self, marker: &str) -> Option<Search> {
+        let dir = self.record_dir(marker);
+        let scope = match std::fs::read(dir.join(RECLAIMED_FILE)) {
+            Ok(tree) => {
+                let tree = String::from_utf8_lossy(&tree);
+                Scope::Reclaim(Tree::from_text(&tree, &super::scan::boot()))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Scope::Launch,
+            Err(_) => Scope::Reclaim(Tree::default()),
+        };
+        // Read after the tree: a removal that took the tree first took the prefix before it.
+        dir.join(SHELL_PREFIX_FILE).exists().then(|| Search {
+            needle: self.needle(marker),
+            scope,
+        })
     }
 
     /// Every record with its owner (empty when the owner file is missing).
@@ -276,15 +314,37 @@ impl ProcessRegistry {
 pub(crate) struct LaunchRecord {
     pub(crate) marker: String,
     pub(crate) registry: Option<ProcessRegistry>,
+    pub(crate) scope: Scope,
 }
 
 #[cfg(unix)]
 impl LaunchRecord {
-    fn needle(&self) -> super::scan::Needle {
-        match &self.registry {
-            Some(registry) => registry.needle(&self.marker),
-            None => super::scan::Needle::new(&self.marker, None),
+    fn search(&self) -> Search {
+        Search {
+            needle: match &self.registry {
+                Some(registry) => registry.needle(&self.marker),
+                None => super::scan::Needle::new(&self.marker, None),
+            },
+            scope: self.scope.clone(),
         }
+    }
+
+    /// Narrows every later sweep of this launch to the process tree of its CLI `cli`, and notes that tree in the record
+    /// for a host that does not live to finish.
+    pub(crate) fn begin_reclaim(&mut self, cli: u32) {
+        let tree = i32::try_from(cli).map_or_else(|_| Tree::default(), super::scan::tree);
+        if let Some(registry) = &self.registry {
+            let file = registry.record_dir(&self.marker).join(RECLAIMED_FILE);
+            let text = tree.to_text(&super::scan::boot());
+            let noted =
+                create_private_file(&file).and_then(|mut file| file.write_all(text.as_bytes()));
+            if let Err(error) = noted {
+                // Without the note the record would hand everything the agent started to the next crash sweep.
+                tracing::warn!(%error, "could not note the process tree of a reclaimed Claude engine");
+                registry.forget(&self.marker);
+            }
+        }
+        self.scope = Scope::Reclaim(tree);
     }
 
     fn forget(&self) {
@@ -299,7 +359,7 @@ impl LaunchRecord {
         tokio::task::spawn_blocking(move || {
             let protected = [super::scan::own_group()];
             let (signalled, left) = sweep(
-                &[self.needle()],
+                &mut [self.search()],
                 &protected,
                 Duration::from_millis(200),
                 Duration::from_secs(1),
@@ -317,7 +377,7 @@ impl LaunchRecord {
     pub(crate) fn kill_in_background(self) {
         let run = move || {
             let protected = [super::scan::own_group()];
-            if kill_now(&[self.needle()], &protected) {
+            if kill_now(&mut [self.search()], &protected) {
                 self.forget();
             }
         };
@@ -336,82 +396,134 @@ impl LaunchRecord {
 #[cfg(unix)]
 const QUIET: Duration = Duration::from_millis(250);
 
+/// One sweep's passes over the process table and the signals it sends.
+#[cfg(unix)]
+struct Passes<'a> {
+    searches: &'a mut [Search],
+    protected: &'a [i32],
+    signalled: usize,
+    spared: std::collections::HashSet<(i32, u64)>,
+}
+
+#[cfg(unix)]
+impl<'a> Passes<'a> {
+    fn new(searches: &'a mut [Search], protected: &'a [i32]) -> Self {
+        Self {
+            searches,
+            protected,
+            signalled: 0,
+            spared: Default::default(),
+        }
+    }
+
+    fn scan(&mut self) -> super::scan::Scan {
+        let pass = super::scan::scan(self.searches);
+        for each in &pass.spared {
+            if self.spared.insert((each.pid, each.id)) {
+                tracing::info!(
+                    pid = each.pid,
+                    program = ?super::scan::program_name(each.pid),
+                    reclaim = matches!(self.searches[each.search].scope, Scope::Reclaim(_)),
+                    "left running a process a Claude launch started and does not own"
+                );
+            }
+        }
+        pass
+    }
+
+    /// Signals what a pass found. A launch that is over goes by whole groups. The members of a reclaimed tree go one by
+    /// one: something that left the tree may still share a member's group.
+    fn signal(&mut self, pass: &super::scan::Scan, signal: libc::c_int) {
+        for each in &pass.found {
+            let program = super::scan::program_name(each.pid);
+            let reclaim = matches!(self.searches[each.search].scope, Scope::Reclaim(_));
+            if super::scan::signal(each, signal, self.protected, !reclaim) {
+                self.signalled += 1;
+                let signal = if signal == libc::SIGKILL {
+                    "SIGKILL"
+                } else {
+                    "SIGTERM"
+                };
+                // A warning, so it is in the log of a host with the default filter.
+                tracing::warn!(
+                    pid = each.pid,
+                    ?program,
+                    signal,
+                    reclaim,
+                    "signalled a process of a Claude launch"
+                );
+            }
+        }
+    }
+}
+
 /// TERM what the scan finds, wait up to \`term_grace\` for it to go, KILL what a fresh scan still finds, and repeat until
 /// two complete passes \`QUIET\` apart find nothing, or \`budget\` is spent. Returns how many signals went out and the
-/// needles whose records must stay: those with processes left, or all of them when the last passes were incomplete.
+/// searches whose records must stay: those with processes left, or all of them when the last passes were incomplete.
 #[cfg(unix)]
 pub(crate) fn sweep(
-    needles: &[super::scan::Needle],
+    searches: &mut [Search],
     protected: &[i32],
     term_grace: Duration,
     budget: Duration,
 ) -> (usize, Vec<usize>) {
-    use super::scan;
     let started = std::time::Instant::now();
-    let mut signalled = 0;
-    let every = || (0..needles.len()).collect::<Vec<_>>();
+    let every: Vec<usize> = (0..searches.len()).collect();
+    let mut passes = Passes::new(searches, protected);
     loop {
-        let pass = scan::scan(needles);
+        let pass = passes.scan();
         if pass.found.is_empty() {
             if !pass.complete {
                 if started.elapsed() >= budget {
-                    return (signalled, every());
+                    return (passes.signalled, every);
                 }
                 std::thread::sleep(QUIET);
                 continue;
             }
             std::thread::sleep(QUIET);
-            let again = scan::scan(needles);
+            let again = passes.scan();
             if again.found.is_empty() && again.complete {
-                return (signalled, Vec::new());
+                return (passes.signalled, Vec::new());
             }
             if started.elapsed() >= budget {
-                return (signalled, every());
+                return (passes.signalled, every);
             }
             continue;
         }
         if started.elapsed() >= budget {
-            let mut left: Vec<usize> = pass.found.iter().map(|f| f.needle).collect();
+            let mut left: Vec<usize> = pass.found.iter().map(|f| f.search).collect();
             left.sort_unstable();
             left.dedup();
-            return (signalled, left);
+            return (passes.signalled, left);
         }
-        for each in &pass.found {
-            if scan::signal(each, libc::SIGTERM, protected) {
-                signalled += 1;
-            }
-        }
+        passes.signal(&pass, libc::SIGTERM);
         let grace_end = std::time::Instant::now() + term_grace;
-        while std::time::Instant::now() < grace_end && pass.found.iter().any(scan::still_running) {
+        let runs = |found: &Found| super::scan::still_running(found);
+        while std::time::Instant::now() < grace_end && pass.found.iter().any(runs) {
             std::thread::sleep(Duration::from_millis(20));
         }
         // A fresh scan: a pid that ended during the grace may name another process by now.
-        for each in &scan::scan(needles).found {
-            if scan::signal(each, libc::SIGKILL, protected) {
-                signalled += 1;
-            }
-        }
+        let pass = passes.scan();
+        passes.signal(&pass, libc::SIGKILL);
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
 /// KILL what the scan finds, a few times over; true when two complete passes \`QUIET\` apart then find nothing.
 #[cfg(unix)]
-fn kill_now(needles: &[super::scan::Needle], protected: &[i32]) -> bool {
-    use super::scan;
+fn kill_now(searches: &mut [Search], protected: &[i32]) -> bool {
+    let mut passes = Passes::new(searches, protected);
     for _ in 0..5 {
-        let pass = scan::scan(needles);
+        let pass = passes.scan();
         if pass.found.is_empty() && pass.complete {
             std::thread::sleep(QUIET);
-            let again = scan::scan(needles);
+            let again = passes.scan();
             if again.found.is_empty() && again.complete {
                 return true;
             }
             continue;
         }
-        for each in &pass.found {
-            scan::signal(each, libc::SIGKILL, protected);
-        }
+        passes.signal(&pass, libc::SIGKILL);
         std::thread::sleep(Duration::from_millis(50));
     }
     false
@@ -425,16 +537,25 @@ fn crash_sweep(
     markers: &[String],
     protected: &[i32],
 ) -> (usize, usize) {
-    let needles: Vec<_> = markers.iter().map(|m| registry.needle(m)).collect();
+    let (mut searches, mut swept) = (Vec::new(), Vec::new());
+    for marker in markers {
+        match registry.search(marker) {
+            Some(search) => {
+                searches.push(search);
+                swept.push(marker);
+            }
+            None => registry.forget(marker),
+        }
+    }
     let mut protected = protected.to_vec();
     protected.push(super::scan::own_group());
     let (signalled, left) = sweep(
-        &needles,
+        &mut searches,
         &protected,
         Duration::from_secs(1),
         Duration::from_secs(10),
     );
-    for (index, marker) in markers.iter().enumerate() {
+    for (index, marker) in swept.into_iter().enumerate() {
         if !left.contains(&index) {
             registry.forget(marker);
         }
@@ -530,7 +651,10 @@ fn spawn_reaper(program: &Path, args: &[OsString], root: &Path) -> io::Result<st
         .arg(super::scan::own_group().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(
+            open_private_append(&root.join(REAPER_LOG_FILE))
+                .map_or_else(|_| Stdio::null(), Stdio::from),
+        )
         .current_dir("/")
         .process_group(0);
     goat2_engine_api::process::scrub_host_runtime_env(&mut command);
@@ -552,8 +676,8 @@ fn spawn_reaper(
 }
 
 /// The host binary's reaper mode: `<exe> --claude-orphan-reaper <root> <owner> <host group>`. None for any other
-/// command line. Runs before anything else in `main`.
-pub fn maybe_run_reaper_from_args() -> Option<i32> {
+/// command line. Runs before anything else in `main`. `log_to_stderr` sets up logging for the reaper ([REAPER_LOG_FILE]).
+pub fn maybe_run_reaper_from_args(log_to_stderr: impl FnOnce()) -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(OsStr::new(REAPER_FLAG)) {
         return None;
@@ -572,6 +696,7 @@ pub fn maybe_run_reaper_from_args() -> Option<i32> {
             libc::signal(libc::SIGHUP, libc::SIG_IGN);
         }
     }
+    log_to_stderr();
     Some(run_reaper(
         PathBuf::from(root),
         &owner.to_string_lossy(),

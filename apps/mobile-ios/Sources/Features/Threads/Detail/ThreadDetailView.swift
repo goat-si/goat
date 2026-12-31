@@ -176,6 +176,8 @@ public struct ThreadDetailView: View {
             }
             .environment(\.threadOpenModel, viewModel)
             .threadComposerSlotHidden(viewModel.isComposerSlotHidden)
+            .onChange(of: chrome.findViewModel != nil, initial: true) { _, isOpen in viewModel.isFindOpen = isOpen }
+            .onChange(of: viewModel.isFindOpen) { _, isOpen in if !isOpen { chrome.closeFind() } }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.columnSpace)).minY } action: { composerTop = $0 }
             // A question that arrives while the composer is focused takes its keyboard away with it.
             .onChange(of: viewModel.isComposerSlotHidden) { _, hidden in

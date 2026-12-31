@@ -237,10 +237,7 @@ function parseSchedule(raw: unknown, taskRaw: Record<string, unknown>): RoutineS
 
 function toWireSchedule(schedule: RoutineSchedule): ScheduledTaskSchedule {
   if (schedule.type === "interval") {
-    return {
-      type: "interval",
-      everyMs: Math.max(MIN_ROUTINE_INTERVAL_MS, Math.round(schedule.everyMs)),
-    };
+    return { type: "interval", everyMs: Math.max(MIN_ROUTINE_INTERVAL_MS, Math.round(schedule.everyMs)) };
   }
   if (schedule.type === "fixed_time") {
     const weekdays = normalizeWeekdays(schedule.weekdays);
@@ -287,6 +284,7 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
     title,
     prompt,
     enabled: raw.enabled !== false,
+    ...(raw.freshSession === true ? { freshSession: true } : {}),
     schedule,
     nextRunAt: asString(raw.nextRunAt),
     lastRunAt,
@@ -380,6 +378,22 @@ async function fetchWebhookDeliveryDetail(
   return parsed ? { raw: matched, parsed } : null;
 }
 
+function updateCommand(id: string, input: UpdateRoutineInput): CommandBody<"update_scheduled_task"> {
+  const { title, prompt, schedule, boundThreadId, notificationPolicy, gateScript, gateTimeoutMs } = input;
+  const timeout = gateTimeoutMs == null ? gateTimeoutMs : Number.isFinite(gateTimeoutMs) ? Math.round(gateTimeoutMs) : undefined;
+  return {
+    type: "update_scheduled_task",
+    scheduledTaskId: id,
+    ...(title !== undefined ? { title } : {}),
+    ...(prompt !== undefined ? { prompt } : {}),
+    ...(schedule ? { schedule: toWireSchedule(schedule) } : {}),
+    ...(notificationPolicy ? { notificationPolicy } : {}),
+    ...(boundThreadId !== undefined ? { boundThreadId: asString(boundThreadId)?.trim() ?? null } : {}),
+    ...(gateScript !== undefined ? { gateScript: asString(gateScript)?.trim() ?? null } : {}),
+    ...(timeout !== undefined ? { gateTimeoutMs: timeout } : {}),
+  };
+}
+
 export function createHostRoutinesStore(client: HostClient | null): RoutinesStorePort {
   return {
     async listRoutines(): Promise<RoutinesListResult> {
@@ -462,27 +476,7 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
       }
-      const boundThreadId =
-        input.boundThreadId === undefined ? undefined : (asString(input.boundThreadId)?.trim() ?? null);
-      const gateScript =
-        input.gateScript === undefined ? undefined : (asString(input.gateScript)?.trim() ?? null);
-      const gateTimeoutMs =
-        input.gateTimeoutMs === undefined
-          ? undefined
-          : input.gateTimeoutMs === null
-            ? null
-            : Number.isFinite(input.gateTimeoutMs)
-              ? Math.round(input.gateTimeoutMs)
-              : undefined;
-      const result = await sendRoutineCommand(client, {
-        type: "update_scheduled_task",
-        scheduledTaskId: id,
-        // Present-nullable on the wire: a thread id binds, null unbinds, absent keeps the stored binding.
-        ...(boundThreadId !== undefined ? { boundThreadId } : {}),
-        ...(input.notificationPolicy ? { notificationPolicy: input.notificationPolicy } : {}),
-        ...(gateScript !== undefined ? { gateScript } : {}),
-        ...(gateTimeoutMs !== undefined ? { gateTimeoutMs } : {}),
-      });
+      const result = await sendRoutineCommand(client, updateCommand(id, input));
       if (!result.ok) {
         return {
           ok: false,
@@ -492,7 +486,9 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       }
       const valueRecord = asCommandPayload(result.value);
       const parsed = valueRecord ? parseRoutineEntry(valueRecord.scheduledTask) : null;
-      return parsed ? { ok: true, routine: parsed } : { ok: true };
+      return parsed?.id === id
+        ? { ok: true, routine: parsed }
+        : { ok: false, message: webT("settings.routines.error.unexpectedPayload"), code: "error" };
     },
 
     async setRoutineEnabled(

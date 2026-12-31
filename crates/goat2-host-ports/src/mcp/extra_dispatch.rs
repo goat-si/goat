@@ -583,5 +583,6 @@ pub fn is_approval_gated_write_path(path: &str) -> bool {
             | "server.restart"
             | "server.stop"
             | "server.stop_all"
+            | super::goat_apps::MANAGE
     ) || super::cloud::is_write(path)
 }

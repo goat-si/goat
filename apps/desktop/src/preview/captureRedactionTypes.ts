@@ -97,9 +97,7 @@ export interface FrameVerification {
 
 export type LiveFieldCandidate = CollectedField;
 
-export interface LiveTextGroupSegment {
-  readonly text: string;
-  readonly leadingSep?: string;
+export interface LiveTextGroupSegment extends Pick<CollectedText, "text" | "leadingSep" | "groupId"> {
   readonly own?: boolean;
 }
 
@@ -107,7 +105,7 @@ export interface LiveTextCandidate {
   readonly index: number;
   /** Every text node the masked element would show again, each checked on its own. */
   readonly texts: ReadonlyArray<string>;
-  /** Full inline block text run when this element shares a block with sibling text nodes. */
+  /** Adjacent text runs. A different groupId starts a new run, as in the original collection. */
   readonly groupTexts?: ReadonlyArray<LiveTextGroupSegment>;
   readonly maskedByCss?: boolean;
 }

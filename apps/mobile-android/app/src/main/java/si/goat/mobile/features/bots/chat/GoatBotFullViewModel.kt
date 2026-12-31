@@ -195,7 +195,8 @@ class GoatBotFullViewModel(
                 val isWriting = writeMutex.isLocked
                 if (!nextSnap.isReachable) wasAwayWhileBusy = true
                 editWithPrebuilt(prebuilt) { it.withConversationOf(nextSnap, isWriting) }
-                if (wasAwayWhileBusy || prevSnap?.chatTabs != nextSnap.chatTabs ||
+                val relayChanged = prevSnap != null && prevSnap.attachmentRelayUnavailable != nextSnap.attachmentRelayUnavailable
+                if (relayChanged || wasAwayWhileBusy || prevSnap?.chatTabs != nextSnap.chatTabs ||
                     (isWriting && prevSnap?.isReachable == false && nextSnap.isReachable)
                 ) catchUpOnceIdle()
                 return
@@ -249,7 +250,9 @@ class GoatBotFullViewModel(
         val clearing = !isRouted && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
         val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
-        viewModelScope.launch(quoteContext(quote)) {
+        val sendContext = if (staged.isEmpty()) quoteContext(quote)
+            else quoteContext(quote) + LiveGoatBotSendAndProactive.AttachmentDestination(state.snapshot)
+        viewModelScope.launch(sendContext) {
             try {
                 writeMutex.withLock {
                     if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
@@ -575,7 +578,7 @@ class GoatBotFullViewModel(
     fun discardMessage(entryId: String) = waitingMessages.discard(entryId)
 
     /** Puts a quote on the message that is being written, or takes it off. A queued message that is being changed keeps its own. */
-    fun setQuote(quote: QuotedMessage?) = edit { if (quote != null && it.editingQueuedId != null) it else it.copy(composerQuote = quote) }
+    fun setQuote(quote: QuotedMessage?) = edit { if (quote != null && it.editingQueuedId != null) it else (if (quote == null) it else it.withoutFind()).copy(composerQuote = quote) }
 
     fun showStatusFeedback(message: String) { if (message.isNotBlank()) edit { it.copy(statusBannerMessage = message) } }
 
@@ -605,9 +608,7 @@ class GoatBotFullViewModel(
         if (_uiState.value.snapshot?.canFindInChat == true) edit { it.copy(findOpen = true, findOpenId = it.findOpenId + 1) }
     }
 
-    fun closeFind() = edit {
-        it.copy(findOpen = false, findQuery = "", findMatchEntryIds = emptyList(), findMatches = emptyList(), findSelectedIndex = -1, focusedFindMatch = null)
-    }
+    fun closeFind() = edit { it.withoutFind() }
 
     fun updateFindQuery(query: String) = edit { state ->
         val matches = GoatBotFindMatches.findMatches(GoatBotCleanView.filterEntries(state.snapshot), query)
@@ -633,7 +634,7 @@ class GoatBotFullViewModel(
             return false
         }
         // The draft is for this chat's bot, so it takes no recipient picked before.
-        edit { it.copy(composerText = draft, composerTarget = null, draftOccupiedAlertVisible = false) }
+        edit { it.withoutFind().copy(composerText = draft, composerTarget = null, draftOccupiedAlertVisible = false) }
         return true
     }
 
@@ -646,15 +647,19 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun addAttachments(items: List<GoatBotDraftAttachment>) {
-        if (items.isEmpty()) return
-        edit { state ->
-            val seen = state.attachments.mapTo(HashSet()) { it.id }
-            state.copy(attachments = state.attachments + items.filterNot { it.id in seen }, actionErrorMessage = null)
-        }
+    internal fun importAttachments(
+        key: String?, count: Int, limitMessage: String, onRead: () -> Unit = {},
+        resolve: suspend (Int) -> GoatBotAttachmentResolution,
+    ): Boolean = drafts.importFiles(key, count, limitMessage, onRead, resolve, ::addAttachments)
+
+    fun addAttachments(items: List<GoatBotDraftAttachment>, key: String? = null, error: String? = null) {
+        if (key != null && drafts.saveFilesElsewhere(key, _uiState.value, items, error)) return
+        edit { it.copy(attachments = (it.attachments + items).distinctBy { file -> file.id }, actionErrorMessage = error) }
     }
 
-    fun removeAttachment(id: String) = edit { it.copy(attachments = it.attachments.filterNot { a -> a.id == id }) }
+    fun removeAttachment(id: String) = edit { state ->
+        if (state.isSending) state else state.copy(attachments = state.attachments.filterNot { it.id == id })
+    }
 
     fun reportAttachmentError(message: String) { if (message.isNotBlank()) edit { it.copy(actionErrorMessage = message) } }
 
@@ -786,3 +791,7 @@ class GoatBotFullViewModel(
         const val MAX_AUTO_RECOVERY_RELOADS: Int = 4
     }
 }
+
+/** Also when the person goes on in the composer, which Find covers. */
+internal fun GoatBotFullUiState.withoutFind() =
+    copy(findOpen = false, findQuery = "", findMatchEntryIds = emptyList(), findMatches = emptyList(), findSelectedIndex = -1, focusedFindMatch = null)

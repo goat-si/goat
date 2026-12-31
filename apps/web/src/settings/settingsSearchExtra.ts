@@ -425,7 +425,7 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     path: SETTINGS_BROWSER_PATH,
     pageLabelKey: "settings.section.browser",
     targetId: "chrome-extension-bridge",
-    keywords: ["chrome", "chromium", "extension", "chrome extension", "chrome bridge", "mv3", "native messaging", "bridge", "크롬", "확장", "확장 프로그램", "크롬 확장", "브라우저 확장", "브릿지", "브리지", "네이티브 메시징"],
+    keywords: ["chrome", "chromium", "extension", "chrome extension", "chrome bridge", "mv3", "native messaging", "bridge", "크롬", "확장", "확장 프로그램", "크롬 확장", "브라우저 확장", "브릿지", "브리지", "네이티브 메시징", "pairing code", "paired browser", "페어링"],
   }),
   defineExtraEntry({
     id: "vault-passkeys",

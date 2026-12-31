@@ -99,24 +99,25 @@ public struct LibraryTabView: View {
             accessRevision: memoryAccessRevision
         )
         VStack(spacing: 0) {
-            WorkspaceTabHeader(
-                accountInitials: workspace.accountInitials,
-                trailingSymbol: model.isSearchOpen ? "xmark" : "magnifyingglass",
-                trailingAccessibilityLabel: GoatL10n.sourceText("Filter library"),
-                onAccountTap: { workspace.presentAccountMenu() },
-                onTrailingTap: { withAnimation(.snappy(duration: 0.2)) { model.toggleSearch() } }
-            ) {
-                Text(GoatL10n.string(.libraryTitle, locale: effectiveLocale))
-                    .font(GoatTokens.Typography.headerTitle)
-                    .foregroundStyle(palette.foreground.color)
-            }
             if model.isSearchOpen {
-                LibrarySearchField(
-                    placeholder: LibraryTabModel.searchPlaceholder(for: segment),
+                WorkspaceSearchHeader(
+                    LibraryTabModel.searchPlaceholder(for: segment),
                     accessibilityLabel: LibraryTabModel.searchAccessibilityLabel(for: segment),
                     text: $model.searchQuery,
-                    onExit: { withAnimation(.snappy(duration: 0.2)) { model.toggleSearch() } }
+                    onClose: { withAnimation(.snappy(duration: 0.2)) { model.toggleSearch() } }
                 )
+            } else {
+                WorkspaceTabHeader(
+                    accountInitials: workspace.accountInitials,
+                    trailingSymbol: "magnifyingglass",
+                    trailingAccessibilityLabel: GoatL10n.sourceText("Filter library"),
+                    onAccountTap: { workspace.presentAccountMenu() },
+                    onTrailingTap: { withAnimation(.snappy(duration: 0.2)) { model.toggleSearch() } }
+                ) {
+                    Text(GoatL10n.string(.libraryTitle, locale: effectiveLocale))
+                        .font(GoatTokens.Typography.headerTitle)
+                        .foregroundStyle(palette.foreground.color)
+                }
             }
             segmentedControl
             pathRow(machine: machine)
