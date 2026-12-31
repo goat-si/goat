@@ -3,6 +3,7 @@
 // attachment reconciliation, deferred update reload, DNS-rebinding & private-IP network guard,
 // extension origin barrier, vault permission gate, download correlation, and app-mode panel fallback.
 
+import pageScripts from "virtual:goat2-page-scripts";
 import { PersistentIdentityStore, type ProfileIdentity } from "./auth.ts";
 import {
   buildDebuggerApi,
@@ -15,6 +16,7 @@ import {
   handleUiMessageHelper,
   isUiMessage,
   unsupportedDebuggerError,
+  withCatalogScript,
   type BridgeRoutesDeps,
 } from "./backgroundRoutes.ts";
 import {
@@ -39,7 +41,7 @@ import {
   NetworkNavigationGuard,
   WEB_REQUEST_URL_FILTER_PATTERNS,
 } from "./networkGuard.ts";
-import type { CdpCallFrame } from "./protocol.ts";
+import { SCRIPT_CATALOG_CAPABILITY, type CdpCallFrame } from "./protocol.ts";
 import { TabLifecycleManager } from "./tabLifecycle.ts";
 import { AppModePopupFallbackManager } from "./uiPanelFallback.ts";
 import { UrlGuard } from "./urlGuard.ts";
@@ -204,7 +206,10 @@ export class BridgeController {
         getExtensionId: () => resolvedApi.runtime.id,
         getExtensionVersion: () => resolvedApi.runtime.getManifest().version,
         getUserAgent: () => (typeof navigator !== "undefined" ? navigator.userAgent : ""),
-        getCapabilities: () => computeAdvertisedCapabilities(this.capabilities),
+        getCapabilities: () => [
+          ...computeAdvertisedCapabilities(this.capabilities),
+          ...(this.capabilities.hasDebugger ? [SCRIPT_CATALOG_CAPABILITY] : []),
+        ],
         identityStore: this.identityStore,
       },
       {
@@ -401,7 +406,7 @@ export class BridgeController {
       return await this.debuggerManager.sendCommand(
         req.tabId,
         req.method,
-        req.params,
+        withCatalogScript(pageScripts, req),
         req.sessionId,
         effectiveBudgetMs,
         req.effect,

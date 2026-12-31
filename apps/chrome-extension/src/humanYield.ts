@@ -33,6 +33,7 @@ const MUTATION_CDP_METHODS = new Set([
   "DOM.focus",
   "DOM.setAttributeValue",
   "DOM.setNodeValue",
+  "Network.setBypassServiceWorker",
   "Page.navigate",
   "Page.reload",
   "Page.navigateToHistoryEntry",

@@ -1,6 +1,7 @@
 // Domain re-arming, OOPIF child session attachment, isolated-world evaluation,
 // onDetach state transitions, and bounded screenshot capture helpers for DebuggerManager.
 
+import { mayForwardEvent, trackFrameHold } from "./cdpAllowlist.ts";
 import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
@@ -439,6 +440,7 @@ export function handleDebuggerEventHelper(
     }
   } else {
     if (ctx.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams) === true) {
+      if (method === "Page.frameNavigated") runtime.holdsLiveFrames = true;
       return;
     }
     if (
@@ -500,10 +502,12 @@ export function handleDebuggerEventHelper(
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: true });
       }
     }
+    trackFrameHold(runtime, source.sessionId, method, safeParams);
     const dialogSeq = trackDialog(ctx, runtime, source.sessionId, method, safeParams);
     if (dialogSeq !== undefined) safeParams["dialogSeq"] = dialogSeq;
   }
 
+  if (!mayForwardEvent(method, runtime, ctx.getTabState(tabId))) return;
   ctx.callbacks.emitCdpEvent({
     v: PROTOCOL_VERSION,
     t: "cdp.event",

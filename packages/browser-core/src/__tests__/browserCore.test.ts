@@ -1,9 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
   DOM_SETTLE_FUNCTION,
   FIXED_PASSWORD_MASK,
+  PAGE_SCRIPT_FILES,
   PASSWORD_VALUE_MASK,
   maskPasswordBullets,
   omitEditableDerivedAxNames,
@@ -11,6 +12,12 @@ import {
 } from "../index.ts";
 
 describe("@goat2/browser-core", () => {
+  it("catalogs every page script file once, each script under its file's name", () => {
+    const files = readdirSync(new URL("../page-scripts", import.meta.url), { recursive: true }).map(String).filter((file) => file.endsWith(".js"));
+    expect(Object.values(PAGE_SCRIPT_FILES).flat().sort()).toEqual(files.map((file) => file.replaceAll("\\", "/")).sort());
+    for (const [id, own] of Object.entries(PAGE_SCRIPT_FILES)) expect(own.at(-1)).toBe(id + ".js");
+  });
+
   it.each([
     ["Electron", DOM_SETTLE_FUNCTION],
     // discipline-allow: test-source-oracle runs the page script itself, which only exists as a file

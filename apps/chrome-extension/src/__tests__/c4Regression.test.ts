@@ -44,6 +44,7 @@ function makeDebuggerHarness(options: {
   const urlGuard = new UrlGuard();
   const tabs = options.tabs ?? new Map<number, chrome.tabs.Tab>([[10, makeTab(10, "https://app.example.com/")]]);
   const sent: Array<{ target: ChromeDebuggee; method: string; params?: Record<string, unknown> }> = [];
+  const events: string[] = [];
   const attachSpy = vi.fn(async () => {
     if (options.attachImpl) await options.attachImpl();
   });
@@ -86,7 +87,7 @@ function makeDebuggerHarness(options: {
     urlGuard,
     humanYield,
     {
-      emitCdpEvent: () => {},
+      emitCdpEvent: ({ method }) => events.push(method),
       emitCdpDetach: () => {},
       emitHumanYield: () => {},
       emitTabRemoved: () => {},
@@ -95,7 +96,7 @@ function makeDebuggerHarness(options: {
     options.vaultGate,
   );
 
-  return { dbg, clock, tabs, sent, attachSpy, detachSpy, restoreSpy, humanYield, urlGuard };
+  return { dbg, clock, tabs, sent, events, attachSpy, detachSpy, restoreSpy, humanYield, urlGuard };
 }
 
 describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation)", () => {
@@ -164,6 +165,32 @@ describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation
 });
 
 describe("Dialogs and late commands of an attached tab", () => {
+  it("lets live frames out only while the agent has the tab on an ordinary page, and never a log entry", async () => {
+    const h = makeDebuggerHarness();
+    const passes = () => {
+      h.events.length = 0;
+      for (const method of ["Page.screencastFrame", "Log.entryAdded"]) h.dbg.handleDebuggerEvent({ tabId: 10 }, method, {});
+      return h.events;
+    };
+    const goTo = (path: string) => h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: "main", url: "https://app.example.com" + path } });
+    expect(passes()).toEqual([]);
+    await h.dbg.attachTab(10);
+    expect(passes()).toEqual(["Page.screencastFrame"]);
+    goTo("/checkout");
+    expect(passes()).toEqual([]);
+    goTo("/cart");
+    expect(passes()).toEqual(["Page.screencastFrame"]);
+    h.dbg.rehydrateWithheldTabs([10]);
+    expect(passes()).toEqual([]);
+    await h.dbg.detachTab(10);
+    h.dbg.clearTab(10);
+    await h.dbg.attachTab(10);
+    expect(passes()).toEqual(["Page.screencastFrame"]);
+    const taken = h.humanYield.triggerYield(10, "trusted_click");
+    expect(passes()).toEqual([]);
+    await taken;
+  });
+
   const dialog = (h: ReturnType<typeof makeDebuggerHarness>, step: "Opening" | "Closed", url = "https://app.example.com/") =>
     h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.javascriptDialog" + step, { type: "confirm", url });
 
@@ -350,17 +377,11 @@ describe("C4 Round-1 Regressions: P0 #4 (Vault bypasses, NaN ttlMs, lifecycle re
     const h = makeDebuggerHarness({ vaultGate: gate });
     await h.dbg.attachTab(10);
 
-    // Fetch.continueRequest & Network.continueInterceptedRequest & nested vaultSecretRef blocked without grant
+    // Fetch.continueRequest & nested vaultSecretRef blocked without grant
     await expect(
       h.dbg.sendCommand(10, "Fetch.continueRequest", {
         requestId: "r1",
         headers: [{ name: "Authorization", value: "Bearer leak" }],
-      }),
-    ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
-    await expect(
-      h.dbg.sendCommand(10, "Network.continueInterceptedRequest", {
-        interceptionId: "i1",
-        authChallengeResponse: { response: "ProvideCredentials", username: "u", password: "p" },
       }),
     ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
     await expect(

@@ -34,6 +34,8 @@ use super::{
     MAX_PRE_AUTH_FRAME_BYTES, PROTOCOL_VERSION, SLEEP_WAKE_GRACE_MS, SLEEP_WAKE_JUMP_THRESHOLD_MS,
 };
 
+#[path = "broker_allowlist.rs"]
+mod allowlist;
 #[path = "broker_grants.rs"]
 mod grants;
 pub(crate) use grants::now_unix_ms;
@@ -202,17 +204,16 @@ impl ChromeBridgeBrokerHandle {
             .await
     }
 
-    /// Send a `cdp.call` frame to the specified profile/tab/(optional child sessionId) and await `cdp.res`.
-    pub async fn send_cdp_call(
+    async fn dispatch_cdp_call(
         &self,
         profile_key: &str,
-        tab_id: i64,
-        session_id: Option<&str>,
-        method: &str,
+        (tab_id, session_id, method): (i64, Option<&str>, &str),
         params: Value,
+        scripts_by_name: bool,
         deadline: Instant,
     ) -> Result<Value, ChromeBridgeError> {
         let checked_origin = self.precheck_cdp_call_grants(profile_key, tab_id, method, &params)?;
+        allowlist::check_method(method)?;
         let is_read = is_cdp_read_method(method);
         let effect = crate::direct_cdp::script_effect::effect_of(method, &params);
         let req_id = self.next_req_id();
@@ -233,6 +234,9 @@ impl ChromeBridgeBrokerHandle {
         }
         if let Some(effect) = effect.wire() {
             frame["effect"] = json!(effect);
+        }
+        if scripts_by_name {
+            allowlist::name_script(&mut frame, method);
         }
         self.send_rpc(
             profile_key,
@@ -863,6 +867,10 @@ async fn handle_inbound_message(
                 msg.get("tabId").and_then(Value::as_i64),
                 msg.get("method").and_then(Value::as_str),
             ) {
+                allowlist::follow_navigation(inner, profile_key, tab_id, &msg);
+                if !allowlist::may_emit(inner, profile_key, tab_id, method) {
+                    return;
+                }
                 inner.events.emit(ChromeBridgeEvent::CdpEvent {
                     profile_key: profile_key.to_owned(),
                     tab_id,

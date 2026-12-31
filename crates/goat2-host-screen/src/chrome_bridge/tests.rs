@@ -435,6 +435,12 @@ fn windows_pipe_sddl_and_name_helpers_are_deterministic() {
     assert!(name_a.starts_with(r"\\.\pipe\goat2-chrome-bridge-"));
 }
 
+async fn send_json(stream: &mut super::ipc::IpcStream, frame: &impl serde::Serialize) {
+    let raw = serde_json::to_vec(frame).expect("frame json");
+    let sent = write_frame_async(stream, &raw, MAX_PRE_AUTH_FRAME_BYTES).await;
+    sent.expect("write frame");
+}
+
 async fn send_hello(
     data_dir: &std::path::Path,
     bridge_secret: &BridgeSecret,
@@ -443,21 +449,22 @@ async fn send_hello(
     let mut stream = connect_ipc(data_dir).await.expect("connect ipc");
 
     let preamble = ShimAuthPreamble::build(bridge_secret, VALID_EXT_ORIGIN).expect("shim preamble");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(&preamble).expect("ser preamble"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write preamble");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(hello).expect("ser hello"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write hello");
+    send_json(&mut stream, &preamble).await;
+    send_json(&mut stream, hello).await;
     stream
+}
+
+async fn next_request(stream: &mut super::ipc::IpcStream) -> Value {
+    let read = read_frame_async(stream, MAX_HOST_FRAME_BYTES);
+    let raw = tokio::time::timeout(Duration::from_secs(2), read).await;
+    serde_json::from_slice(&raw.expect("request timeout").expect("request")).expect("request json")
+}
+
+async fn answer(stream: &mut super::ipc::IpcStream, request: &Value, mut body: Value) {
+    body["v"] = json!(PROTOCOL_VERSION);
+    body["t"] = json!("cdp.res");
+    body["reqId"] = request["reqId"].clone();
+    send_json(stream, &body).await;
 }
 
 async fn connect_fake_extension(
@@ -470,7 +477,9 @@ async fn connect_fake_extension(
     let hello = HelloFrame {
         instance_id: instance_id.to_owned(),
         profile_label: profile_label.to_owned(),
-        capabilities: vec!["cdp_flat_session_125".to_owned(), "tab_groups".to_owned()],
+        capabilities: ["cdp_flat_session_125", "script_catalog"]
+            .map(String::from)
+            .into(),
         ..extension_hello()
     };
     let client_nonce = &hello.client_nonce;
@@ -497,13 +506,7 @@ async fn connect_fake_extension(
         super::broker::now_unix_ms(),
     )
     .expect("build response");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(&response).expect("ser response"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write response");
+    send_json(&mut stream, &response).await;
 
     let ok_raw = read_frame_async(&mut stream, MAX_PRE_AUTH_FRAME_BYTES)
         .await
@@ -557,13 +560,8 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
         handle.resolve_profile(None),
         Err(ChromeBridgeError::ProfileSelectionRequired { profiles }) if profiles.len() == 2
     ));
-    assert_eq!(
-        handle
-            .resolve_profile(Some("Work"))
-            .expect("select by label")
-            .profile_key,
-        key_b
-    );
+    let by_label = handle.resolve_profile(Some("Work"));
+    assert_eq!(by_label.expect("select by label").profile_key, key_b);
 
     // Supersede Profile A with a second SW connection using the persisted pair_a (no bootstrap key!).
     let (mut ext_a2, _, key_a2) =
@@ -571,39 +569,27 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
     assert_eq!(key_a2, key_a);
 
     // Old connection receives replaced_by_newer_connection frame.
-    let superseded_raw = tokio::time::timeout(
-        Duration::from_secs(2),
-        read_frame_async(&mut ext_a, MAX_HOST_FRAME_BYTES),
-    )
-    .await
-    .expect("read superseded timeout")
-    .expect("read superseded frame");
-    let superseded_val: Value = serde_json::from_slice(&superseded_raw).expect("parse superseded");
+    let superseded_val = next_request(&mut ext_a).await;
     assert_eq!(superseded_val["code"], "replaced_by_newer_connection");
 
     // Send a CDP call and answer with a > 2 MiB chunked response.
     let rpc_handle = handle.clone();
     let call_task = tokio::spawn(async move {
+        let until = Instant::now() + Duration::from_secs(5);
+        let png = json!({ "format": "png" });
         rpc_handle
             .send_cdp_call(
                 &key_a2,
                 42,
                 Some("oopif_1"),
                 "Page.captureScreenshot",
-                json!({ "format": "png" }),
-                Instant::now() + Duration::from_secs(5),
+                png,
+                until,
             )
             .await
     });
 
-    let req_raw = tokio::time::timeout(
-        Duration::from_secs(2),
-        read_frame_async(&mut ext_a2, MAX_HOST_FRAME_BYTES),
-    )
-    .await
-    .expect("read cdp.call")
-    .expect("cdp.call frame");
-    let req_val: Value = serde_json::from_slice(&req_raw).expect("parse cdp.call");
+    let req_val = next_request(&mut ext_a2).await;
     assert_eq!(req_val["t"], "cdp.call");
     assert_eq!(req_val["tabId"], 42);
     assert_eq!(req_val["sessionId"], "oopif_1");
@@ -626,18 +612,13 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
             .expect("write response chunk");
     }
 
-    let cdp_result = call_task
-        .await
-        .expect("join rpc")
-        .expect("2MiB chunked cdp result");
-    assert_eq!(
-        cdp_result["data"].as_str().map(str::len),
-        Some(2 * 1024 * 1024)
-    );
+    let answered = call_task.await.expect("join rpc");
+    let cdp_result = answered.expect("2MiB chunked cdp result");
+    let size = cdp_result["data"].as_str().map(str::len);
+    assert_eq!(size, Some(2 * 1024 * 1024));
 
     // Verify PairKeyStore persisted the key on disk with 0600 permissions.
-    let reloaded = PairKeyStore::load(tmp.path()).expect("reload pair store");
-    let _ = reloaded;
+    PairKeyStore::load(tmp.path()).expect("reload pair store");
 
     broker.shutdown().await;
 }
@@ -1152,27 +1133,22 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     let read_handle = handle.clone();
     let pk_for_read = profile_key.clone();
     let in_flight = tokio::spawn(async move {
+        let title = json!({"functionDeclaration": "() => document.title"});
+        let until = Instant::now() + Duration::from_secs(5);
         read_handle
             .send_cdp_call(
                 &pk_for_read,
                 101,
                 None,
                 "Runtime.callFunctionOn",
-                json!({"functionDeclaration": "() => document.title"}),
-                Instant::now() + Duration::from_secs(5),
+                title,
+                until,
             )
             .await
     });
 
     // Wait for the outbound cdp.call frame to arrive at the extension so the RPC is guaranteed in-flight.
-    let inbound_frame = tokio::time::timeout(
-        Duration::from_secs(2),
-        read_frame_async(&mut ext_stream, MAX_HOST_FRAME_BYTES),
-    )
-    .await
-    .expect("read cdp.call timeout")
-    .expect("read cdp.call");
-    let parsed_call: Value = serde_json::from_slice(&inbound_frame).expect("parse cdp.call");
+    let parsed_call = next_request(&mut ext_stream).await;
     assert_eq!(parsed_call["t"], "cdp.call");
     assert_eq!(parsed_call["tabId"], 101);
 
@@ -1190,15 +1166,10 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     assert_eq!(err.wire_code(), "origin_grant_revoked");
 
     // Subsequent navigation or read on revoked origin fails immediately without sending to Chrome.
+    let until = Instant::now() + Duration::from_secs(5);
+    let settings = json!({"url": "https://app.example.test/settings"});
     let denied = handle
-        .send_cdp_call(
-            &profile_key,
-            101,
-            None,
-            "Page.navigate",
-            json!({"url": "https://app.example.test/settings"}),
-            Instant::now() + Duration::from_secs(2),
-        )
+        .send_cdp_call(&profile_key, 101, None, "Page.navigate", settings, until)
         .await
         .expect_err("revoked origin must be denied");
     assert_eq!(denied.wire_code(), "origin_grant_revoked");
@@ -1207,44 +1178,79 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     assert_eq!(handle.connected_profiles().len(), 1);
     let docs_handle = handle.clone();
     let pk_docs = profile_key.clone();
+    let observe = crate::direct_cdp::scripts::OBSERVE_FN;
     let docs_call = tokio::spawn(async move {
+        let params = json!({"functionDeclaration": observe, "returnByValue": true});
         docs_handle
-            .send_cdp_call(
-                &pk_docs,
-                102,
-                None,
-                "Runtime.callFunctionOn",
-                json!({"functionDeclaration": "() => 1"}),
-                Instant::now() + Duration::from_secs(5),
-            )
+            .send_cdp_call(&pk_docs, 102, None, "Runtime.callFunctionOn", params, until)
             .await
     });
-    let docs_frame = tokio::time::timeout(
-        Duration::from_secs(2),
-        read_frame_async(&mut ext_stream, MAX_HOST_FRAME_BYTES),
-    )
-    .await
-    .expect("docs cdp.call timeout")
-    .expect("docs cdp.call");
-    let docs_req: Value = serde_json::from_slice(&docs_frame).expect("parse docs cdp.call");
-    let docs_res = json!({
-        "v": PROTOCOL_VERSION,
-        "t": "cdp.res",
-        "reqId": docs_req["reqId"],
-        "ok": true,
-        "result": {"value": 1}
-    });
-    write_frame_async(
+    // A page script goes by name, and in full once the extension says its copy is another one.
+    let named = next_request(&mut ext_stream).await;
+    assert_eq!(named["scriptId"], "observe");
+    assert_eq!(named["params"], json!({"returnByValue": true}));
+    let no_script = json!({"code": "NO_SCRIPT", "message": "", "nothingSent": true});
+    answer(
         &mut ext_stream,
-        &serde_json::to_vec(&docs_res).unwrap(),
-        MAX_CLIENT_FRAME_BYTES,
+        &named,
+        json!({"ok": false, "error": no_script}),
     )
-    .await
-    .expect("send docs cdp.res");
+    .await;
+    let full = next_request(&mut ext_stream).await;
+    assert_eq!(full["params"]["functionDeclaration"], observe);
+    assert!(full["scriptId"].is_null() && full["effect"] == named["effect"]);
+    answer(
+        &mut ext_stream,
+        &full,
+        json!({"ok": true, "result": {"value": 1}}),
+    )
+    .await;
     assert_eq!(
         docs_call.await.unwrap().expect("docs call ok"),
         json!({"value": 1})
     );
+    let unlisted = handle
+        .send_cdp_call(
+            &profile_key,
+            102,
+            None,
+            "Page.setDocumentContent",
+            json!({}),
+            until,
+        )
+        .await
+        .expect_err("a method that is not on the list");
+    assert_eq!(unlisted.wire_code(), "restricted_cdp_method");
+
+    // Tab 102 goes to the revoked origin: its frames stop at once, also before tab.updated says so.
+    let mut events = handle.subscribe_events();
+    for (method, params) in [
+        ("Page.screencastFrame", json!({})),
+        (
+            "Page.frameNavigated",
+            json!({"frame": {"url": "https://app.example.test/"}}),
+        ),
+        ("Page.screencastFrame", json!({})),
+        (
+            "Page.frameNavigated",
+            json!({"frame": {"url": "http://docs.example.test/"}}),
+        ),
+        ("Page.screencastFrame", json!({})),
+        ("Page.loadEventFired", json!({})),
+    ] {
+        let event =
+            json!({"v": 1, "t": "cdp.event", "tabId": 102, "method": method, "params": params});
+        send_json(&mut ext_stream, &event).await;
+    }
+    for expected in [
+        "Page.screencastFrame",
+        "Page.frameNavigated",
+        "Page.frameNavigated",
+        "Page.loadEventFired",
+    ] {
+        let event = events.recv().await.expect("event");
+        assert!(matches!(event, ChromeBridgeEvent::CdpEvent { method, .. } if method == expected));
+    }
 
     // Unknown tab origin MUST fail closed while scoped grants are active.
     let unknown_tab_denied = handle
@@ -1254,7 +1260,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
             None,
             "Page.captureScreenshot",
             json!({}),
-            Instant::now() + Duration::from_secs(2),
+            until,
         )
         .await
         .expect_err("unknown tab origin must fail closed under scoped grants");
@@ -1305,15 +1311,16 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
             .is_err()
     );
 
-    let revoked_consent = StateHandoffConsent {
-        consent_id: "c-rev".into(),
+    let consent = |id: &str, op, origin: &str| StateHandoffConsent {
+        consent_id: id.into(),
         thread_id: profile_key.clone(),
-        op: StateHandoffOp::Export,
-        allowed_origins: BTreeSet::from(["https://app.example.test".to_owned()]),
+        op,
+        allowed_origins: BTreeSet::from([origin.to_owned()]),
         include_cookies: true,
         include_storage: true,
         expires_at_ms: 9_999_999_999_999,
     };
+    let revoked_consent = consent("c-rev", StateHandoffOp::Export, "https://app.example.test");
     handle
         .state_consents()
         .register(revoked_consent, 1000)
@@ -1324,15 +1331,11 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
             .is_err()
     );
 
-    let granted_export_consent = StateHandoffConsent {
-        consent_id: "c-exp-docs".into(),
-        thread_id: profile_key.clone(),
-        op: StateHandoffOp::Export,
-        allowed_origins: BTreeSet::from(["https://docs.example.test".to_owned()]),
-        include_cookies: true,
-        include_storage: true,
-        expires_at_ms: 9_999_999_999_999,
-    };
+    let granted_export_consent = consent(
+        "c-exp-docs",
+        StateHandoffOp::Export,
+        "https://docs.example.test",
+    );
     handle
         .state_consents()
         .register(granted_export_consent, 1000)
@@ -1360,15 +1363,11 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
             .is_err()
     );
 
-    let granted_import_consent = StateHandoffConsent {
-        consent_id: "c-imp-docs".into(),
-        thread_id: profile_key.clone(),
-        op: StateHandoffOp::Import,
-        allowed_origins: BTreeSet::from(["https://docs.example.test".to_owned()]),
-        include_cookies: true,
-        include_storage: true,
-        expires_at_ms: 9_999_999_999_999,
-    };
+    let granted_import_consent = consent(
+        "c-imp-docs",
+        StateHandoffOp::Import,
+        "https://docs.example.test",
+    );
     handle
         .state_consents()
         .register(granted_import_consent, 1000)

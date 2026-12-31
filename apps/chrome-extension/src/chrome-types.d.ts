@@ -500,3 +500,8 @@ interface ChromeGlobalApi {
 }
 
 declare const chrome: ChromeGlobalApi;
+
+declare module "virtual:goat2-page-scripts" {
+  const catalog: import("@goat2/browser-core/scriptCatalog").ScriptCatalog;
+  export default catalog;
+}

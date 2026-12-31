@@ -4,7 +4,7 @@ import * as vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import cases from "../../../../packages/secret-redaction/test/fieldLabelCases.json" with { type: "json" };
 import { ISOLATED_WORLD_NAME } from "../controlBar.ts";
-import { parseCommandEffect } from "../protocol.ts";
+import { parseScriptCall } from "../protocol.ts";
 import {
   assertSensitiveSurfaceAllowed,
   buildSensitiveSurfaceProbeExpression,
@@ -192,12 +192,19 @@ describe("where the probe runs", () => {
 
   it("lets the host's reading scripts through, and no other command that names an effect", async () => {
     const send = async () => Promise.reject(new Error("probed"));
-    const check = (method: string, effect: unknown) => assertSensitiveSurfaceAllowed(send, "https://shop.test/checkout", method, {}, "main", parseCommandEffect(method, effect));
+    const check = (method: string, effect: unknown) => assertSensitiveSurfaceAllowed(send, "https://shop.test/checkout", method, {}, "main", parseScriptCall(method, { effect }).effect);
     for (const effect of ["read", "observe", "hit_test"]) {
       await check("Runtime.callFunctionOn", effect);
       for (const method of ["Input.insertText", "Runtime.evaluate", "DOM.setAttributeValue"]) await expect(check(method, effect), method).rejects.toMatchObject({ code: "sensitive_surface" });
     }
     for (const effect of [undefined, "act", "write"]) await expect(check("Runtime.callFunctionOn", effect)).rejects.toMatchObject({ code: "sensitive_surface" });
+  });
+
+  it("starts no live view of a page that holds a secret field, focused or not", async () => {
+    const send = (hasSecretInputs: boolean) => async (method: string) => (method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { result: { value: { pageKind: null, targetKind: null, hasSecretInputs } } });
+    const start = (hasSecretInputs: boolean) => assertSensitiveSurfaceAllowed(send(hasSecretInputs), "https://example.test/login", "Page.startScreencast", {}, "main");
+    await expect(start(false)).resolves.toBeUndefined();
+    await expect(start(true)).rejects.toMatchObject({ code: "sensitive_surface" });
   });
 
   it("refuses with nothing sent when there is no such world", async () => {

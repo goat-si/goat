@@ -1,5 +1,6 @@
 // Lifecycle RPC and extension UI message routing extracted from BridgeController.
 
+import { findScript, type ScriptCatalog } from "@goat2/browser-core/scriptCatalog";
 import type { PersistentIdentityStore, ProfileIdentity } from "./auth.ts";
 import type { BrowserRuntimeCapabilities } from "./browserRuntime.ts";
 import type { DebuggerManager } from "./debugger.ts";
@@ -8,8 +9,11 @@ import type { HumanYieldManager } from "./humanYield.ts";
 import type { NativePortManager } from "./nativePort.ts";
 import {
   BridgeOperationError,
+  MAX_UPLOAD_CHUNK_CHARS,
+  MAX_UPLOAD_PARTS,
   isRecord,
   type BridgeUiSnapshot,
+  type CdpCallFrame,
   type LifecycleReqFrame,
   type UiMessage,
 } from "./protocol.ts";
@@ -79,6 +83,31 @@ function readRequiredNumber(
     message: `Missing required numeric parameter "${primaryKey}".`,
     nothingSent: true,
   });
+}
+
+/** The command's params, with the extension's own copy of the page script the host named. */
+export function withCatalogScript(catalog: ScriptCatalog, req: CdpCallFrame): Record<string, unknown> | undefined {
+  if (req.scriptId === undefined) return req.params;
+  const functionDeclaration = findScript(catalog, req.scriptId, req.scriptSha256);
+  if (functionDeclaration !== null && req.method === "Runtime.callFunctionOn") return { ...req.params, functionDeclaration };
+  throw new BridgeOperationError({
+    code: "NO_SCRIPT",
+    message: "This extension has no such copy of the page script. Send its text.",
+    nothingSent: true,
+  });
+}
+
+function assertUploadPart(payload: Record<string, unknown>): void {
+  const { uploadId, seq, total, chunkBase64, fileName, mimeType } = payload;
+  const isOptionalText = (value: unknown): boolean => value === undefined || typeof value === "string";
+  if (
+    typeof uploadId === "string" && uploadId.length > 0 &&
+    typeof total === "number" && Number.isInteger(total) && total >= 1 && total <= MAX_UPLOAD_PARTS &&
+    typeof seq === "number" && Number.isInteger(seq) && seq >= 0 && seq < total &&
+    typeof chunkBase64 === "string" && chunkBase64.length <= MAX_UPLOAD_CHUNK_CHARS &&
+    isOptionalText(fileName) && isOptionalText(mimeType)
+  ) return;
+  throw new BridgeOperationError({ code: "invalid_params", message: "Malformed upload part.", nothingSent: true });
 }
 
 export function isUiMessage(value: unknown): value is UiMessage {
@@ -244,6 +273,9 @@ export async function handleLifecycleReqHelper(
       const windowId = readRequiredNumber(payload, "windowId", "windowId");
       return deps.panelFallback.openForWindow(windowId);
     }
+    case "upload_parts":
+      assertUploadPart(payload);
+    // falls through: no handler puts the parts together yet.
     default:
       throw new BridgeOperationError({
         code: "unsupported_op",

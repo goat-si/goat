@@ -6,6 +6,7 @@ export {
   redactAxTreePasswords,
   type AxNameNode,
 } from "./passwordAxMask.ts";
+export * from "./scriptCatalog.ts";
 export * from "./shared/authDiagnostics.ts";
 export * from "./shared/browserPolicy.ts";
 export * from "./shared/cdpPayloadScrub.ts";

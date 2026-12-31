@@ -61,7 +61,6 @@ async function runSuite1LifecycleAndRedaction(
 
   // 1c. observe (triggers lazy chrome.debugger attach + Accessibility.getFullAXTree)
   await waitForTabReady(harness, tabId);
-  assertOkResult(await harness.cdpCall(tabId, "Accessibility.enable"), "Accessibility.enable");
   const axRes = assertOkResult(
     await harness.cdpCall(tabId, "Accessibility.getFullAXTree"),
     "Accessibility.getFullAXTree",
@@ -301,7 +300,6 @@ async function runSuite2UserClaimAndSecretFillRefusal(
     assert.equal(bodyText.includes(secretValue), false, "DOM innerText must not echo plaintext secret");
     assert.ok(bodyText.includes("0"), "page must retain an empty secret field");
 
-    assertOkResult(await harness.cdpCall(userTabId, "Accessibility.enable"), "Accessibility.enable");
     const axTree = assertOkResult(
       await harness.cdpCall(userTabId, "Accessibility.getFullAXTree"),
       "Accessibility.getFullAXTree",

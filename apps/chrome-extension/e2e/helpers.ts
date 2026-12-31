@@ -142,13 +142,11 @@ export async function getNodeCenterViaBoxModel(
   tabId: number,
   nodeId: number,
 ): Promise<{ readonly x: number; readonly y: number }> {
-  const box = assertOkResult(
-    await harness.cdpCall(tabId, "DOM.getBoxModel", { nodeId }),
-    `DOM.getBoxModel(${nodeId})`,
-  );
-  const model = isRecord(box["model"]) ? box["model"] : {};
-  const border = Array.isArray(model["border"]) ? model["border"] : [];
-  assert.ok(border.length >= 8, "DOM.getBoxModel border quad must have 8 coordinates");
+  const border = await waitForCondition("DOM.getContentQuads", async () => {
+    const box = assertOkResult(await harness.cdpCall(tabId, "DOM.getContentQuads", { nodeId }), "DOM.getContentQuads");
+    const quad: unknown = Array.isArray(box["quads"]) ? box["quads"][0] : undefined;
+    return Array.isArray(quad) && quad.length === 8 ? quad : null;
+  }, 5_000, 50);
   const x0 = Number(border[0]);
   const y0 = Number(border[1]);
   const x2 = Number(border[4]);

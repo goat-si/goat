@@ -196,6 +196,7 @@ CRATE_EXTERNAL_INPUTS: dict[str, tuple[str, ...]] = {
     "goat2-host-screen": (
         "crates/goat2-screen-cell/src/",
         "packages/browser-core/src/page-scripts/",
+        "packages/browser-core/src/shared/attachedCdpMethods.json",
         "packages/secret-redaction/",
         "apps/desktop/src/preview/sensitiveOriginHosts.ts",
         "packages/contracts/src/screenCodeOps.ts",
@@ -246,6 +247,7 @@ WORKSPACE_CLIPPY_EXTRA_PREFIXES: tuple[str, ...] = (
     "packages/bot-face/rig/",
     "packages/bot-face/fixtures/",
     "packages/browser-core/src/page-scripts/",
+    "packages/browser-core/src/shared/attachedCdpMethods.json",
     "packages/secret-redaction/",
     "packages/contracts/src/model.ts",
     "packages/shared/src/artifactLinks.vectors.json",

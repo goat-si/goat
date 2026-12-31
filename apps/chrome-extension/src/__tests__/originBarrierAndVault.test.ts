@@ -160,16 +160,9 @@ describe("G2-EXT-4 P0: Extension origin barrier (attach, navigation, storage)", 
     expect(h.sentCommands).toHaveLength(0);
 
     // Normal https:// origin storage access on attached https:// tab remains permitted
-    expect(
-      checkCdpExtensionOriginBarrier("DOMStorage.getDOMStorageItems", {
-        storageId: { securityOrigin: "https://app.example.com", isLocalStorage: true },
-      }).allowed,
-    ).toBe(true);
-    await expect(
-      h.dbg.sendCommand(10, "DOMStorage.getDOMStorageItems", {
-        storageId: { securityOrigin: "https://app.example.com", isLocalStorage: true },
-      }),
-    ).resolves.toEqual({});
+    const own = { origin: "https://app.example.com", storageTypes: "all" };
+    expect(checkCdpExtensionOriginBarrier("Storage.clearDataForOrigin", own).allowed).toBe(true);
+    await expect(h.dbg.sendCommand(10, "Storage.clearDataForOrigin", own)).resolves.toEqual({});
   });
 });
 
@@ -408,17 +401,8 @@ describe("G2-EXT-4 P0: Vault permission gate", () => {
     // DebuggerManager blocks credential-bearing CDP commands without explicit owner vault grant
     const h = makeHarness({ vaultGate: gate });
     await h.dbg.attachTab(10);
-    await expect(
-      h.dbg.sendCommand(10, "Fetch.continueWithAuth", {
-        requestId: "r1",
-        authChallengeResponse: { response: "ProvideCredentials", username: "u", password: "p" },
-      }),
-    ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
-    await expect(
-      h.dbg.sendCommand(10, "Network.setExtraHTTPHeaders", {
-        headers: { Authorization: "Bearer secret-token" },
-      }),
-    ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
+    const signed = { requestId: "r1", headers: [{ name: "Authorization", value: "Bearer secret-token" }] };
+    await expect(h.dbg.sendCommand(10, "Fetch.continueRequest", signed)).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
 
     // Granting explicit owner authorization for tab 10 + origin permits the authorized session
     gate.grantSession({
@@ -428,32 +412,17 @@ describe("G2-EXT-4 P0: Vault permission gate", () => {
       ownerAuthorized: true,
       ttlMs: 30_000,
     });
-    await expect(
-      h.dbg.sendCommand(10, "Network.setExtraHTTPHeaders", {
-        headers: { Authorization: "Bearer secret-token" },
-      }),
-    ).resolves.toEqual({});
+    await expect(h.dbg.sendCommand(10, "Fetch.continueRequest", signed)).resolves.toEqual({});
 
     // Register a legitimate cross-origin child OOPIF session first; even an admitted OOPIF MUST NEVER receive forwarded credentials
     h.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
       sessionId: "child-oopif-session-1",
       targetInfo: { targetId: "oopif-1", type: "iframe", url: "https://widget.other.example/frame" },
     });
-    await expect(
-      h.dbg.sendCommand(
-        10,
-        "Network.setExtraHTTPHeaders",
-        { headers: { Authorization: "Bearer secret-token" } },
-        "child-oopif-session-1",
-      ),
-    ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
+    await expect(h.dbg.sendCommand(10, "Fetch.continueRequest", signed, "child-oopif-session-1")).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
 
     // Revoking on tab/disconnect blocks immediately again
     gate.revokeForTab(10);
-    await expect(
-      h.dbg.sendCommand(10, "Network.setExtraHTTPHeaders", {
-        headers: { Authorization: "Bearer secret-token" },
-      }),
-    ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
+    await expect(h.dbg.sendCommand(10, "Fetch.continueRequest", signed)).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
   });
 });

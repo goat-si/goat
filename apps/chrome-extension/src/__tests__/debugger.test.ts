@@ -497,6 +497,7 @@ describe("debugger: error mapping & orphan reconciliation", () => {
     // Part 4-2: the debugger domain, scripts for every new document, and drags carrying files or links.
     for (const [method, params] of [
       ["Debugger.enable", {}],
+      ["Page.setDocumentContent", { frameId: "main", html: "" }],
       ["Debugger.setScriptSource", { scriptId: "1", scriptSource: "" }],
       ["Page.addScriptToEvaluateOnNewDocument", { source: "1" }],
       ["Input.dispatchDragEvent", { type: "drop", x: 1, y: 1, data: { items: [], files: ["/etc/passwd"], dragOperationsMask: 1 } }],
@@ -940,15 +941,13 @@ describe("debugger: Accessibility password redaction", () => {
         if (method.startsWith("Accessibility.") || method === "DOM.describeNode") {
           const value = Object.freeze({ value: "\u25CF".repeat(13) });
           const node = Object.freeze({ value, properties: Object.freeze([{ name: "protected", value: { value: true } }]) });
-          return method === "Accessibility.getRootAXNode" ? { node } : { nodes: [node] };
+          return { nodes: [node] };
         }
         return {};
       },
     });
     const tree = (await h.dbg.sendCommand(10, "Accessibility.getFullAXTree")) as { nodes: Array<{ value: { value: string } }> };
     expect(tree.nodes[0]?.value.value).toBe("\u2022".repeat(8));
-    const root = (await h.dbg.sendCommand(10, "Accessibility.getRootAXNode")) as { node: { value: { value: string } } };
-    expect(root.node.value.value).toBe("\u2022".repeat(8));
     const other = (await h.dbg.sendCommand(10, "DOM.describeNode")) as { nodes: Array<{ value: { value: string } }> };
     expect(other.nodes[0]?.value.value).toBe("\u25CF".repeat(13));
   });

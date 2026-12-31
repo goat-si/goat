@@ -20,7 +20,6 @@ interface GlobalChromeStub {
 
 function makeFocusHarness(options: {
   readonly tab?: chrome.tabs.Tab | null;
-  readonly targets?: ChromeDebuggerTargetInfo[];
   readonly provideUpdateTab?: boolean;
   readonly updateTabError?: Error;
 } = {}) {
@@ -78,7 +77,7 @@ function makeFocusHarness(options: {
     attach: vi.fn(async () => {}),
     detach: vi.fn(async () => {}),
     sendCommand: sendCommandSpy,
-    getTargets: async () => options.targets ?? [],
+    getTargets: async () => [],
     getTab: async (tabId) => tabs.get(tabId) ?? null,
     getWindow: async () => ({ id: 1, focused: false, incognito: false, state: "normal" }),
     isAllowedFileSchemeAccess: async () => false,
@@ -144,18 +143,6 @@ describe("G2-BRW-3: Chrome MV3 non-focus-stealing CDP intercept", () => {
     expect(windowUpdateSpy).not.toHaveBeenCalled();
   });
 
-  it("intercepts Target.activateTarget before chrome.debugger.sendCommand and calls updateTab(tabId, { active: true }) without focusing the window", async () => {
-    const windowUpdateSpy = vi.fn(async () => ({}));
-    g.chrome = { windows: { update: windowUpdateSpy } };
-    const h = makeFocusHarness();
-
-    const res = await h.dbg.sendCommand(10, "Target.activateTarget", { targetId: "target-10" });
-    expect(res).toEqual({});
-    expect(h.updateTabCalls).toEqual([{ tabId: 10, props: { active: true } }]);
-    expect(h.sentCommands.some((c) => c.method === "Target.activateTarget")).toBe(false);
-    expect(windowUpdateSpy).not.toHaveBeenCalled();
-  });
-
   it("falls back to runtime chrome.tabs.update(tabId, { active: true }) when api.updateTab is omitted and never calls chrome.windows.update", async () => {
     const runtimeTabsUpdate = vi.fn(async (_tabId: number, _props: { readonly active?: boolean }) => undefined);
     const windowUpdateSpy = vi.fn(async () => ({}));
@@ -166,12 +153,9 @@ describe("G2-BRW-3: Chrome MV3 non-focus-stealing CDP intercept", () => {
     const h = makeFocusHarness({ provideUpdateTab: false });
 
     const res1 = await h.dbg.sendCommand(10, "Page.bringToFront");
-    const res2 = await h.dbg.sendCommand(10, "Target.activateTarget", { targetId: "t-10" });
     expect(res1).toEqual({});
-    expect(res2).toEqual({});
     expect(runtimeTabsUpdate).toHaveBeenNthCalledWith(1, 10, { active: true });
-    expect(runtimeTabsUpdate).toHaveBeenNthCalledWith(2, 10, { active: true });
-    expect(h.sentCommands.some((c) => c.method === "Page.bringToFront" || c.method === "Target.activateTarget")).toBe(false);
+    expect(h.sentCommands.some((c) => c.method === "Page.bringToFront")).toBe(false);
     expect(windowUpdateSpy).not.toHaveBeenCalled();
   });
 
@@ -183,13 +167,13 @@ describe("G2-BRW-3: Chrome MV3 non-focus-stealing CDP intercept", () => {
     expect(missing.sentCommands.some((c) => c.method === "Page.bringToFront")).toBe(false);
 
     const failing = makeFocusHarness({ updateTabError: new Error("No tab with id: 10.") });
-    await expect(failing.dbg.sendCommand(10, "Target.activateTarget", { targetId: "t-10" })).rejects.toBeInstanceOf(
+    await expect(failing.dbg.sendCommand(10, "Page.bringToFront")).rejects.toBeInstanceOf(
       BridgeOperationError,
     );
-    expect(failing.sentCommands.some((c) => c.method === "Target.activateTarget")).toBe(false);
+    expect(failing.sentCommands.some((c) => c.method === "Page.bringToFront")).toBe(false);
   });
 
-  it("respects human-yield, devtools_open, discarded, mismatched targetId, and restricted URL guards before activating", async () => {
+  it("respects human-yield, devtools_open, discarded, and restricted URL guards before activating", async () => {
     const yielded = makeFocusHarness();
     await yielded.humanYield.triggerYield(10, "take_over_button", { alreadyDetached: true });
     await expect(yielded.dbg.sendCommand(10, "Page.bringToFront")).rejects.toMatchObject({
@@ -217,20 +201,10 @@ describe("G2-BRW-3: Chrome MV3 non-focus-stealing CDP intercept", () => {
         discarded: true,
       },
     });
-    await expect(discarded.dbg.sendCommand(10, "Target.activateTarget")).rejects.toMatchObject({
+    await expect(discarded.dbg.sendCommand(10, "Page.bringToFront")).rejects.toMatchObject({
       code: "tab_discarded",
     });
     expect(discarded.updateTabCalls).toEqual([]);
-
-    const mismatched = makeFocusHarness({
-      targets: [
-        { id: "target-other", type: "page", attached: false, tabId: 99, title: "Other", url: "https://other.example" },
-      ],
-    });
-    await expect(
-      mismatched.dbg.sendCommand(10, "Target.activateTarget", { targetId: "target-other" }),
-    ).rejects.toMatchObject({ code: "restricted_cdp_method" });
-    expect(mismatched.updateTabCalls).toEqual([]);
 
     const restricted = makeFocusHarness({
       tab: {
@@ -244,7 +218,7 @@ describe("G2-BRW-3: Chrome MV3 non-focus-stealing CDP intercept", () => {
         discarded: false,
       },
     });
-    await expect(restricted.dbg.sendCommand(10, "Target.activateTarget")).rejects.toMatchObject({
+    await expect(restricted.dbg.sendCommand(10, "Page.bringToFront")).rejects.toMatchObject({
       code: "restricted_url",
     });
     expect(restricted.updateTabCalls).toEqual([]);

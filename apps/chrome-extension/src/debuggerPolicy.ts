@@ -108,6 +108,8 @@ export interface AttachedTabRuntime {
   idleTimer: ReturnType<typeof setTimeout> | null;
   mainFrameId: string | null;
   hostEnabledNetwork: boolean;
+  /** Set on a payment or authorization page, and on one the network guard blocked. */
+  holdsLiveFrames: boolean;
   /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
   wentThroughHistoryAt: number | null;
 }
@@ -121,16 +123,9 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
     idleTimer: null,
     mainFrameId: null,
     hostEnabledNetwork: false,
+    holdsLiveFrames: false,
     wentThroughHistoryAt: null,
   };
-}
-
-// Debugger.* can pause the page and rewrite its scripts; the host never uses it.
-const FORBIDDEN_CDP_DOMAINS = ["WebAuthn.", "CacheStorage.", "Database.", "Debugger."];
-
-/** CDP methods that steal OS window focus if forwarded to chrome.debugger.sendCommand. */
-export function isNonFocusStealingActivationMethod(method: string): boolean {
-  return method === "Page.bringToFront" || method === "Target.activateTarget";
 }
 
 function resolveRuntimeTabsUpdate(): TabUpdateFn | null {
@@ -170,26 +165,6 @@ export async function activateTabWithoutFocusSteal(
   await fn(tabId, { active: true });
 }
 
-export async function assertActivationTargetMatchesTab(
-  api: Pick<DebuggerChromeApi, "getTargets">,
-  tabId: number,
-  method: string,
-  params?: Record<string, unknown>,
-): Promise<void> {
-  if (method !== "Target.activateTarget") return;
-  const requestedTargetId = typeof params?.["targetId"] === "string" ? params["targetId"] : "";
-  if (requestedTargetId.length === 0) return;
-  const targets = await api.getTargets().catch(() => []);
-  const matched = targets.find((t) => t.id === requestedTargetId);
-  if (matched !== undefined && matched.tabId !== undefined && matched.tabId !== tabId) {
-    throw new BridgeOperationError({
-      code: "restricted_cdp_method",
-      message: `Target.activateTarget targetId "${requestedTargetId}" does not match attached tab ${tabId}.`,
-      nothingSent: true,
-    });
-  }
-}
-
 /** Sanitize a CDP dialog frame URL (http/https only, stripping credentials, query, and fragment). */
 export function sanitizeCdpDialogLocation(raw: unknown): {
   readonly origin?: string;
@@ -212,39 +187,6 @@ export function sanitizeCdpDialogLocation(raw: unknown): {
   } catch {
     return {};
   }
-}
-
-/** A drag carrying files or a URI list drops local files or links on the page (the desktop's lease schema refuses both). */
-function dragCarriesFilesOrLinks(params?: Record<string, unknown>): boolean {
-  const data = params?.["data"];
-  if (!data || typeof data !== "object") return false;
-  const record = data as { readonly files?: unknown; readonly items?: unknown };
-  if (record.files !== undefined) return true;
-  return (
-    Array.isArray(record.items) &&
-    record.items.some((item: unknown) => {
-      const mime = item && typeof item === "object" ? (item as { readonly mimeType?: unknown }).mimeType : undefined;
-      return typeof mime === "string" && mime.toLowerCase() === "text/uri-list";
-    })
-  );
-}
-
-export function isForbiddenCdpMethod(method: string, params?: Record<string, unknown>): boolean {
-  // A script added for every new document outlives the call that added it and runs before the page's own code.
-  if (method === "Page.setBypassCSP" || method === "Page.addScriptToEvaluateOnNewDocument") return true;
-  if (method === "Page.createIsolatedWorld") {
-    if (params?.["grantUniveralAccess"] === true || params?.["grantUniversalAccess"] === true) {
-      return true;
-    }
-  }
-  if (method === "Input.dispatchDragEvent" && dragCarriesFilesOrLinks(params)) return true;
-  if (method === "Network.enable" && params?.["enableDurableMessages"] === true) {
-    return true;
-  }
-  for (const prefix of FORBIDDEN_CDP_DOMAINS) {
-    if (method.startsWith(prefix)) return true;
-  }
-  return false;
 }
 
 export function isForeignExtensionConflictError(message: string): boolean {

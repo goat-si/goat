@@ -2,8 +2,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import pageScripts from "virtual:goat2-page-scripts";
 import { detectBrowserFamilyAndVersion, validateExtensionIdForBrowser } from "../auth.ts";
 import { BridgeController } from "../background.ts";
+import { handleLifecycleReqHelper, withCatalogScript } from "../backgroundRoutes.ts";
 import {
   computeAdvertisedCapabilities,
   detectRuntimeCapabilities,
@@ -241,6 +243,25 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     const controller = new BridgeController(minimalSafariApi);
     await expect(controller.start()).resolves.toBeUndefined();
     controller.nativePort.disconnect();
+  });
+
+  it("runs its own copy of a page script only when the host names that very copy", () => {
+    const call = { v: 1, t: "cdp.call", reqId: "r", deadlineMs: 0, budgetMs: 0, tabId: 1, method: "Runtime.callFunctionOn", params: { returnByValue: true }, effect: "read" } as const;
+    const { text = "", sha256 = "" } = pageScripts["observe"] ?? {};
+    expect(withCatalogScript(pageScripts, { ...call, scriptId: "observe", scriptSha256: sha256 })).toEqual({ returnByValue: true, functionDeclaration: text });
+    expect(withCatalogScript(pageScripts, call)).toBe(call.params);
+    for (const named of [{ scriptId: "observe" }, { scriptId: "observe", scriptSha256: "0" }, { scriptId: "constructor", scriptSha256: sha256 }]) {
+      expect(() => withCatalogScript(pageScripts, { ...call, ...named })).toThrow(expect.objectContaining({ code: "NO_SCRIPT", nothingSent: true }));
+    }
+  });
+
+  it("checks an upload part and says it cannot take one yet", async () => {
+    const part = { uploadId: "u", seq: 0, total: 132, chunkBase64: "AA==" };
+    const send = (payload: Record<string, unknown>) => handleLifecycleReqHelper({} as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "upload_parts", payload });
+    await expect(send(part)).rejects.toMatchObject({ code: "unsupported_op", nothingSent: true });
+    for (const wrong of [{ seq: 132 }, { seq: -1 }, { total: 133 }, { chunkBase64: "A".repeat(360_001) }, { fileName: 1 }]) {
+      await expect(send({ ...part, ...wrong })).rejects.toMatchObject({ code: "invalid_params" });
+    }
   });
 
   it("advertises optional downloads on Chromium MV3 even when chrome.downloads is undefined before opt-in", () => {

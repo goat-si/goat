@@ -33,6 +33,9 @@ export const EXTENSION_CAPABILITIES: readonly string[] = [
   "dns_rebinding_guard",
 ];
 
+/** The extension runs its own copy of a page script the host names. Merged into the hello by background.ts. */
+export const SCRIPT_CATALOG_CAPABILITY = "script_catalog";
+
 export type BridgeConnectionStatus = "off" | "connecting" | "on" | "paused" | "error";
 
 export type DetachReason = "canceled_by_user" | "replaced_with_devtools" | "target_closed";
@@ -156,7 +159,12 @@ export type LifecycleOp =
   | "sync_allowlisted_hosts"
   | "authorize_vault_session"
   | "revoke_vault_session"
-  | "open_panel_fallback";
+  | "open_panel_fallback"
+  | "upload_parts";
+
+export const MAX_UPLOAD_PARTS = 132;
+/** 255 KiB in base64, with room to spare. */
+export const MAX_UPLOAD_CHUNK_CHARS = 360_000;
 
 export interface LifecycleReqFrame {
   readonly v: number;
@@ -181,9 +189,16 @@ export interface LifecycleResFrame {
 export type CommandEffect = "act" | "read" | "observe" | "hit_test";
 
 /** Only the host's own scripts are ever declared; anything unknown is an act. */
-export function parseCommandEffect(method: string, effect: unknown): CommandEffect {
+export function parseScriptCall(
+  method: string,
+  { effect, scriptId, scriptSha256 }: Record<string, unknown>,
+): Pick<CdpCallFrame, "effect" | "scriptId" | "scriptSha256"> {
   const declared = method === "Runtime.callFunctionOn" && (effect === "read" || effect === "observe" || effect === "hit_test");
-  return declared ? effect : "act";
+  return {
+    effect: declared ? effect : "act",
+    ...(typeof scriptId === "string" ? { scriptId } : {}),
+    ...(typeof scriptSha256 === "string" ? { scriptSha256 } : {}),
+  };
 }
 
 export interface CdpCallFrame {
@@ -196,6 +211,9 @@ export interface CdpCallFrame {
   readonly sessionId?: string;
   readonly method: string;
   readonly params?: Record<string, unknown>;
+  /** Stands for params.functionDeclaration when both sides hold the same copy of a page script. */
+  readonly scriptId?: string;
+  readonly scriptSha256?: string;
   readonly effect: CommandEffect;
 }
 

@@ -405,6 +405,7 @@ const HOST_CAPABILITIES: &[&str] = &[
     "tab_groups",
     "human_yield_overlay",
     "dynamic_downloads",
+    "script_catalog",
 ];
 
 /// Parse a pre-auth JSON frame with strict `<= 16 KiB` cap and duplicate-key rejection.

@@ -15,6 +15,7 @@ import {
   classifyWithheldTabUrl,
 } from "./extensionOriginBarrier.ts";
 import { BridgeOperationError, toErrorMessage } from "./protocol.ts";
+import { classifySensitivePageUrl } from "./sensitiveSurface.ts";
 import {
   armFlatAutoAttachHelper,
   releaseAttachmentHelper,
@@ -227,9 +228,11 @@ export async function reconcileOrphanAttachmentsHelper(
   const orphanUnchanged = (orphan: OrphanCandidate): boolean =>
     ctx.tabEpoch(orphan.tabId) === orphan.epoch && !ctx.attachedTabs.has(orphan.tabId);
 
-  const registerAdoptedRuntime = async (tabId: number): Promise<boolean> => {
+  const registerAdoptedRuntime = async (tabId: number, tabUrl: string | undefined): Promise<boolean> => {
     if (ctx.attachedTabs.has(tabId)) return false;
     const runtime: AttachedTabRuntime = newAttachedTabRuntime(tabId);
+    // A screencast can outlive the worker that started it.
+    runtime.holdsLiveFrames = classifySensitivePageUrl(tabUrl) !== null;
     const epoch = ctx.bumpTabEpoch(tabId);
     ctx.attachedTabs.set(tabId, runtime);
     ctx.setTabState(tabId, "attached");
@@ -313,7 +316,7 @@ export async function reconcileOrphanAttachmentsHelper(
             const probed = await probeAdoptedTabBrowserProcess(ctx.api, ctx, orphan.tabId);
             if (!orphanUnchanged(orphan)) return "left";
             if (probed && mayAdopt()) {
-              return (await registerAdoptedRuntime(orphan.tabId)) ? "adopted" : "left";
+              return (await registerAdoptedRuntime(orphan.tabId, tabUrl)) ? "adopted" : "left";
             }
           }
           if (!(await releaseAttachmentHelper(ctx.api, orphan.tabId))) return "left";

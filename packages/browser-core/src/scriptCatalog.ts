@@ -1,0 +1,55 @@
+// The page scripts by id, for a host that names a script and an extension that runs its own copy of it.
+// No Node or bundler API here: whoever builds the catalog reads and hashes the files.
+
+/** Files of each script under page-scripts/. observe is a walk with its helper files in one scope around it. */
+export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
+  center_by_id: ["center_by_id.js"],
+  clear_session_storage: ["clear_session_storage.js"],
+  collect_redaction: ["collect_redaction.js"],
+  dom_settle: ["dom_settle.js"],
+  file_input_by_id: ["file_input_by_id.js"],
+  fill_fields: ["fill_fields.js"],
+  match_value_by_id: ["match_value_by_id.js"],
+  observe: ["parts/observe_fields.js", "parts/observe_names.js", "parts/observe_read.js", "observe.js"],
+  page_wait: ["page_wait.js"],
+  page_witness: ["page_witness.js"],
+  print_text: ["print_text.js"],
+  query_selector: ["query_selector.js"],
+  select_option_by_id: ["select_option_by_id.js"],
+  select_text_by_id: ["select_text_by_id.js"],
+  sensitive_history: ["sensitive_history.js"],
+  sensitive_history_read: ["sensitive_history_read.js"],
+  sensitive_tracker: ["sensitive_tracker.js"],
+  sensitive_values: ["sensitive_values.js"],
+  set_value_by_id: ["set_value_by_id.js"],
+  site_probe: ["site_probe.js"],
+  tab_fetch: ["tab_fetch.js"],
+};
+
+export interface CataloguedScript {
+  readonly text: string;
+  readonly sha256: string;
+}
+export type ScriptCatalog = Readonly<Record<string, CataloguedScript>>;
+
+/** Must equal OBSERVE_FN in crates/goat2-host-screen/src/direct_cdp/scripts.rs byte for byte. */
+function assemble(texts: readonly string[]): string {
+  const walk = texts.at(-1) ?? "";
+  if (texts.length === 1) return walk;
+  return "(function (opts) {\n" + texts.slice(0, -1).join("") + "return (\n" + walk + "\n)(opts);\n})";
+}
+
+export function buildScriptCatalog(read: (file: string) => string, sha256: (text: string) => string): ScriptCatalog {
+  return Object.fromEntries(
+    Object.entries(PAGE_SCRIPT_FILES).map(([id, files]) => {
+      const text = assemble(files.map(read));
+      return [id, { text, sha256: sha256(text) }];
+    }),
+  );
+}
+
+/** The text of a script, only when this copy is the one the hash names. */
+export function findScript(catalog: ScriptCatalog, id: string, sha256: string | undefined): string | null {
+  const script = Object.hasOwn(catalog, id) ? catalog[id] : undefined;
+  return script !== undefined && script.sha256 === sha256 ? script.text : null;
+}

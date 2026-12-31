@@ -40,7 +40,7 @@ import {
   SLEEP_WAKE_GRACE_MS,
   SLEEP_WAKE_JUMP_THRESHOLD_MS,
   isRecord,
-  parseCommandEffect,
+  parseScriptCall,
   toErrorMessage,
   type BridgeConnectionStatus,
   type BridgeErrorPayload,
@@ -713,7 +713,7 @@ export class NativePortManager {
         t: msg["t"] === "cdp.send" ? "cdp.send" : "cdp.call",
         tabId,
         method,
-        effect: parseCommandEffect(method, msg["effect"]),
+        ...parseScriptCall(method, msg),
         ...(typeof sessionId === "string" ? { sessionId } : {}),
         ...(isRecord(msg["params"]) ? { params: msg["params"] } : {}),
       };
