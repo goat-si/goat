@@ -2,6 +2,7 @@
 // and static redaction rules across joined slots (over-masks around split secrets, fails closed), and enforces caps.
 import type { AgentTabRef } from "./AutomationPort.ts";
 import { MIN_SECRET_LENGTH } from "./cookieValues.ts";
+import type { ReadFlow } from "./observationFlow.ts";
 import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
 import { isOutsideViewport } from "./ObservationElementMeta.ts";
 import { dottedPattern, maskSecrets, type Cookies } from "./pageSecrets.ts";
@@ -61,7 +62,7 @@ export interface ObservedElement {
   readonly bounds?: Rect;
   readonly clip?: Rect;
   readonly stitchedRef?: string;
-  readonly omitted?: OmitReason;
+  readonly omitted?: OmitReason; readonly flow?: ReadFlow;
 }
 
 export interface Observation {
@@ -74,7 +75,7 @@ export interface Observation {
   readonly scroll?: ScrollOffset;
   readonly elements: ReadonlyArray<ObservedElement>;
   /** How many of the first elements kept all their words when the shared text budget ran out. */
-  readonly wholeElements?: number; readonly truncated: boolean;
+  readonly wholeElements?: number; readonly truncated: boolean; readonly part?: "main";
   readonly omitted: { readonly total: number; readonly byReason: Readonly<Partial<Record<OmitReason, number>>> };
   readonly limits: ObservationLimits;
 }
@@ -196,9 +197,8 @@ export function finalizeObservation(
   limits: ObservationLimits = DEFAULT_OBSERVATION_LIMITS,
   options: { readonly strict?: boolean } = {},
 ): Observation {
-  const byReason: Partial<Record<OmitReason, number>> = {};
+  const byReason: Partial<Record<OmitReason, number>> = {}; let truncated = false;
   const count = (reason: OmitReason) => (byReason[reason] = (byReason[reason] ?? 0) + 1);
-  let truncated = false;
   if (typeof draft.omittedCap === "number" && draft.omittedCap > 0) {
     truncated = true;
     byReason.cap = Math.floor(draft.omittedCap);
@@ -290,6 +290,7 @@ export function finalizeObservation(
     if (element.name !== undefined) base.name = element.name;
     if (element.text !== undefined) base.text = element.text;
     if (element.href !== undefined) base.href = element.href;
+    if (element.flow) base.flow = element.flow;
     if (element.field) {
       const { kind, filled, required, checked, selected, placeholder } = element.field;
       base.field = { kind: kindOf(kind), filled, ...(required !== undefined ? { required } : {}), ...(checked !== undefined ? { checked } : {}), ...(selected ? { selected: selected.slice(0, limits.maxSelected) } : {}), ...(typeof placeholder === "string" && placeholder !== "" ? { placeholder } : {}) };
@@ -323,8 +324,7 @@ export function finalizeObservation(
       labels.forEach((_, index) => slots.push({ get: () => labels[index] as string, set: (value) => (labels[index] = value), max: limits.maxNameChars }));
     }
     const hint: { -readonly [K in keyof FieldState]: FieldState[K] } | undefined = element.field?.placeholder !== undefined ? { ...element.field } : undefined;
-    if (hint) element.field = hint;
-    if (hint) slots.push({ get: () => hint.placeholder as string, set: (value) => (hint.placeholder = value), max: limits.maxNameChars });
+    if (hint) { element.field = hint; slots.push({ get: () => hint.placeholder as string, set: (value) => (hint.placeholder = value), max: limits.maxNameChars }); }
   }
   if (maskAndCapSlots(slots, masking, limits.maxTextChars).cut) truncated = true;
 
@@ -354,19 +354,19 @@ export function maskAndCapSlots(
 ): { readonly cut: boolean; readonly emptied: ReadonlySet<Slot> } {
   const mask = (text: string) => masking.redactText(masking.maskDynamic(text));
   const lookahead = Math.max(MASK_LOOKAHEAD, masking.lookahead);
-  let cut = false;
-  let raw = 0;
+  let cut = false, raw = 0;
   const emptied = new Set<Slot>();
   for (const slot of slots) {
-    const value = slot.get();
+    const clean = stripDataUrls(slot.get()), least = slot.max + lookahead;
     if (raw > totalChars + lookahead) {
       emptied.add(slot);
       slot.set("");
       continue;
     }
-    const kept = value.length > slot.max + lookahead ? value.slice(0, slot.max + lookahead) : value;
-    raw += kept.length;
-    slot.set(mask(stripDataUrls(kept)));
+    let size = least, masked = mask(clean.slice(0, size)); raw += Math.min(clean.length, least);
+    while (size < clean.length && size < least * 8 && masked.length < least) masked = mask(clean.slice(0, (size *= 2)));
+    // A secret that the cut goes through is not recognised, so what stands close to the cut goes too.
+    if (size >= clean.length) slot.set(masked); else { slot.set(masked.slice(0, -lookahead) + TRUNCATION_MARKER); cut = true; }
   }
   maskAcrossSlots(slots, mask, masking.replacement);
   let budget = totalChars;
@@ -396,46 +396,46 @@ export function maskAndCapSlots(
 const MAX_JOIN_ROUNDS = 8;
 export const MASK_LOOKAHEAD = 4096;
 
+/** Which of these texts hold a part of what masking changes in them once they are joined, and where the last change starts. */
+export function joinedHits(values: ReadonlyArray<string>, separator: string | ((next: number) => string), mask: (text: string) => string, replacement: string, maxParts = Infinity): { readonly hits: ReadonlyArray<number>; readonly last: number } {
+  const markers = [replacement, "••••••••", "[redacted]"].filter((m) => m.length > 0);
+  const splitRe = new RegExp(markers.map((m) => m.replace(/[.*+?^\${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  // Insert a space after any slot ending with a redaction marker in "" join so value-run regexes cannot cascade.
+  const parts: string[] = [], starts: number[] = []; let length = 0;
+  values.forEach((value, at) => {
+    const given = at === 0 ? "" : typeof separator === "string" ? separator : separator(at);
+    const gap = at > 0 && given === "" && markers.some((m) => values[at - 1]?.endsWith(m)) ? " " : given;
+    starts.push(length + gap.length); parts.push(gap, value); length += gap.length + value.length;
+  });
+  const joined = parts.join("");
+  const masked = mask(joined);
+  if (masked === joined) return { hits: [], last: -1 };
+  let start = 0, endJoined = joined.length, endMasked = masked.length;
+  while (start < joined.length && start < masked.length && joined[start] === masked[start]) start++;
+  while (endJoined > start && endMasked > start && joined[endJoined - 1] === masked[endMasked - 1]) { endJoined--; endMasked--; }
+  // Isolate disjoint changed spans via unique unchanged inter-marker anchors (fail closed to [start, endJoined)).
+  const spans: Array<readonly [number, number]> = [];
+  const kept = endJoined > start ? masked.slice(start, endMasked).split(splitRe) : [];
+  const jSlice = joined.slice(start, endJoined); let jCursor = 0, spanStart = 0;
+  for (const seg of kept.slice(1, -1).slice(0, maxParts)) {
+    const pos = seg.length >= 4 ? jSlice.indexOf(seg, jCursor) : -1;
+    if (pos === -1 || jSlice.indexOf(seg) !== pos || jSlice.indexOf(seg, pos + 1) !== -1) continue;
+    spans.push([start + spanStart, start + pos]); jCursor = spanStart = pos + seg.length;
+  }
+  spans.push([start + spanStart, endJoined]);
+  const isHit = (from: number, to: number) => spans.some(([s, e]) => (e > s ? from < e && to > s : from <= s && s <= to));
+  return { hits: starts.flatMap((from, at) => (isHit(from, from + (values[at] as string).length) ? [at] : [])), last: starts.findLastIndex((from) => from <= start + spanStart) };
+}
+
 /** Re-masks joined slots to catch secrets split across slots; fails closed by replacing all writable slots after MAX_JOIN_ROUNDS. */
 export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string) => string, replacement: string): void {
-  const markers = [replacement, "••••••••", "[redacted]"].filter((m) => m.length > 0);
-  const splitRe = markers.length > 0 ? new RegExp(markers.map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
   for (let round = 0; round < MAX_JOIN_ROUNDS; round++) {
     let changed = false;
-    for (const separator of ["", " "]) {
-      const values = slots.map((slot) => slot.get());
-      // Insert a space after any slot ending with a redaction marker in "" join so value-run regexes cannot cascade.
-      const joinedParts: string[] = []; let joinedLength = 0; const starts: number[] = [];
-      for (let i = 0; i < values.length; i++) {
-        starts.push(joinedLength); const value = values[i] as string; joinedParts.push(value); joinedLength += value.length;
-        if (i + 1 < values.length) {
-          const sep = separator === "" && markers.some((m) => value.endsWith(m)) ? " " : separator;
-          joinedParts.push(sep); joinedLength += sep.length;
-        }
+    for (const separator of ["", " "])
+      for (const index of joinedHits(slots.map((slot) => slot.get()), separator, mask, replacement).hits) {
+        const slot = slots[index] as Slot;
+        if (slot.get() !== replacement && !slot.readOnly) { slot.set(replacement); changed = true; }
       }
-      const joined = joinedParts.join("");
-      const masked = mask(joined);
-      if (masked === joined) continue;
-      let start = 0, endJoined = joined.length, endMasked = masked.length;
-      while (start < joined.length && start < masked.length && joined[start] === masked[start]) start++;
-      while (endJoined > start && endMasked > start && joined[endJoined - 1] === masked[endMasked - 1]) { endJoined--; endMasked--; }
-      // Isolate disjoint changed spans via unique unchanged inter-marker anchors (fail closed to [start, endJoined)).
-      const spans: Array<readonly [number, number]> = [];
-      const parts = splitRe && endJoined > start ? masked.slice(start, endMasked).split(splitRe) : [];
-      if (parts.length > 2) {
-        const jSlice = joined.slice(start, endJoined); let jCursor = 0, spanStart = 0;
-        for (let i = 1; i < parts.length - 1; i++) {
-          const seg = parts[i] as string, pos = seg.length >= 4 ? jSlice.indexOf(seg, jCursor) : -1;
-          if (pos === -1 || jSlice.indexOf(seg) !== pos || jSlice.indexOf(seg, pos + 1) !== -1) continue;
-          spans.push([start + spanStart, start + pos]); jCursor = spanStart = pos + seg.length;
-        }
-        spans.push([start + spanStart, endJoined]);
-      } else spans.push([start, endJoined]);
-      values.forEach((value, index) => {
-        const from = starts[index] as number, to = from + value.length;
-        if (spans.some(([s, e]) => (e > s ? from < e && to > s : from <= s && s <= to)) && value !== replacement && !(slots[index] as Slot).readOnly) { (slots[index] as Slot).set(replacement); changed = true; }
-      });
-    }
     if (!changed) return;
   }
   for (const slot of slots) if (!slot.readOnly) slot.set(replacement);

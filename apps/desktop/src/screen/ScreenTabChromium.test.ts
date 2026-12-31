@@ -3,17 +3,15 @@
 // clicks, typing and key presses come back confirmed in one hop while a no-op stays unverifiable.
 // Skipped when no Chrome or Chromium is installed (set GOAT2_TEST_CHROME to point at one).
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createAutomationActions, type ActionContext } from "../preview/automation/AutomationActions.ts";
 import { createAutomationDomHelpers, type LiveSession } from "../preview/automation/AutomationDomHelpers.ts";
 import type { AgentTabRef, AutomationPort, AutomationRefusal, CdpLease } from "../preview/automation/AutomationPort.ts";
-import { CHROME, Cdp, launchChrome } from "./testing/chromeBrowser.ts";
+import { createAutomationPorts } from "../preview/automation/AutomationPorts.ts";
+import { CHROME, launchTestChrome, type ChromePage, type TestChrome } from "./testing/chromeBrowser.ts";
+import { createChromeTabSource } from "./testing/chromeTabSource.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 
@@ -57,22 +55,39 @@ const PAGE = `<!doctype html>
   </script>
 </body></html>`;
 
+/** The page the direct engine reads in ops_observe_tests.rs, and what both make of it. */
+const DOCUMENT = `<!doctype html><nav><a href=/home>Home</a></nav><main><h1 style="display:contents">Title</h1>
+<p>Hello <b>bold</b> and <a href=/x>a <i>link</i></a>, tail<br>next <span style="visibility:hidden">hidden</span></p>
+<ul><li>One<ol start=3><li>Deep</li></ol></li><li><p>Two</p><p>more</p></li></ul>
+<table><tr><th>A<th>B<th>C<tr><td>1<td><td>x|<a href=/y>y</a></table><pre>fn a() {
+    <b>let</b> <i>x</i>;
+}</pre><div id=host> slotted</div><button aria-label=Close></button><img alt=Logo><p style="opacity:0">Ghost</p></main><footer>Foot</footer>
+<script>host.attachShadow({mode: "open"}).innerHTML = "Light<slot></slot>"</script>`;
+const READ = "# Title\nHello bold and [a link](/x), tail\nnext\n- One\n  3. Deep\n- Two\n  more\n| A | B | C |\n| --- | --- | --- |\n| 1 |  | x\\|[y](/y) |\n```\nfn a() {\n    let x;\n}\n```\nLight slotted\nClose Logo";
+/** Secrets a page breaks into pieces, which a read puts next to each other again. */
+const PIECES = `<!doctype html><input type=password value=zebrafish><p>see <b>zebra</b><span role=navigation>x </span><b>fish</b></p><p>Card 4111 1111<a href=/b> 1111 1111</a></p>
+<p>Key<code>A3-ABCDEF<i>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</i></code><a href=/c>Copy</a></p><p>1<b>password=${"Zk9q".repeat(125)}Zk</b><i>.Zk9qZk9qZk9q</i></p>
+<p>${"line<br>".repeat(12)}<b>Bearer</b><br><i style="display:inline-block">opaque</i><i style="display:inline-block">TokenValue12345678</i></p><p>Bearer<br> op<br> aq<br>ue<b>TokenValue12345678</b></p>
+<p>Use <a href=/k>Bearer</a> opaqueTokenValue12345 and password=hunter2value</p><p>Card 4111&nbsp;1111
+  1111 1111</p><p>token eyJhbGciOiJSUzI1NiJ9.eyJ${"QUJD<br>".repeat(20)}.c2lnbmF0dXJlMTIzNDU2</p><p>x=<b>Coo</b>kie: sid=abc123defgh</p><p>{<a href=/k>"client_secret"</a>: "${"Zk9qZk9qZk9qZk9qZk9qZk9qZk9qZk9q<br>".repeat(9)}"}</p><p>${"a<br>".repeat(6)}Step 6<br><a href=/k>https://git:</a>${"Zk9qZk9qZk9qZk9qZk9qZk9qZk9qZk9q<br>".repeat(9)}@git.example/r</p>
+<table><tr><th>a<th>b<tr><td><div>Bearer</div><div>opaqueTokenValue12345678</div><td>z</table><pre>Cookie: <b>sid=</b>abc123<i>defgh</i></pre><ol><li value=4111111111111111>x</ol>
+<p id=days></p><p>Basic<br>Standard<br>Premium</p><script>for (let i = 1; i < 32; i++) days.append(Object.assign(document.createElement("b"), { textContent: i }), " ")</script>`;
+
 const REF: AgentTabRef = { threadId: "env:thread", tabId: "tab-1", generation: 1 };
 
 describe("Desktop browser path on real Chrome: in-page waitFor and single-hop verification", { skip: CHROME === undefined ? "no Chrome or Chromium installed" : false }, () => {
-  let dir = "";
-  let chrome: ChildProcess | null = null;
+  let chrome: TestChrome;
   let server: NodeHttp.Server | null = null;
-  let cdp: Cdp | null = null;
+  let cdp: ChromePage | null = null;
   let port: AutomationPort;
   let observes = 0;
   let pageUrl = "";
   let seq = 0;
 
-  const run = async (op: string, request: Record<string, unknown>): Promise<ScreenTabOutcome> => {
-    seq += 1;
+  const nextId = () => `0123456789abcdef0123456789abcdef.t:${(seq += 1)}`;
+  const run = async (op: string, request: Record<string, unknown>, at = port, tabRef = REF): Promise<ScreenTabOutcome> => {
     const now = () => performance.now();
-    return serveExtendedTabOp({ port, op, id: `0123456789abcdef0123456789abcdef.t:${seq}`, tabRef: REF, request: { op, ...request }, deadline: now() + 10_000, now, maxReplyBytes: 1_000_000 });
+    return serveExtendedTabOp({ port: at, op, id: nextId(), tabRef, request: { op, ...request }, deadline: now() + 10_000, now, maxReplyBytes: 1_000_000 });
   };
   const verdict = (outcome: ScreenTabOutcome) =>
     outcome.kind === "ok" && outcome.value !== null && typeof outcome.value === "object"
@@ -85,20 +100,14 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
   };
 
   before(async () => {
-    dir = await mkdtemp(join(tmpdir(), "goat2-desktop-witness-"));
-    server = NodeHttp.createServer((_req, res) => {
+    server = NodeHttp.createServer((req, res) => {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(PAGE);
+      res.end(req.url === "/document" ? DOCUMENT : req.url === "/pieces" ? PIECES : PAGE);
     });
     await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", () => resolve()));
     pageUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-    const launched = await launchChrome(dir);
-    chrome = launched.child;
-    const httpBase = launched.browserWs.replace(/^ws:\/\//, "http://").replace(/\/devtools\/browser\/.*$/, "");
-    const targets = (await (await fetch(`${httpBase}/json/list`)).json()) as Array<{ type: string; webSocketDebuggerUrl: string }>;
-    const page = targets.find((target) => target.type === "page");
-    assert.ok(page, "Chrome has a page target");
-    cdp = await Cdp.connect(page.webSocketDebuggerUrl);
+    chrome = await launchTestChrome();
+    cdp = await chrome.newPage();
     const client = cdp;
     await client.send("Page.navigate", { url: pageUrl });
     for (let i = 0; i < 100; i += 1) {
@@ -157,16 +166,8 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
 
   after(async () => {
     cdp?.close();
-    if (chrome && chrome.exitCode === null) {
-      const exited = new Promise((resolve) => chrome?.once("exit", resolve));
-      chrome.kill("SIGTERM");
-      // discipline-allow: test-fixed-sleep escalates to SIGKILL only if Chrome ignores SIGTERM, so every child is reaped
-      const timer = setTimeout(() => chrome?.kill("SIGKILL"), 5_000);
-      await exited;
-      clearTimeout(timer);
-    }
+    await chrome?.close();
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
-    if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it("waitFor resolves a generic [data-testid] div and split inline text in under 50 ms without observe()", async () => {
@@ -282,6 +283,31 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
 
     for (const bad of [{ quietMs: 5 }, { quietMs: 700 }, { timeoutMs: 20_000 }, { noisyCeilingMs: "600" }]) {
       assert.deepEqual(await run("dom_settle", bad), { kind: "refused", reason: "params_not_allowed" }, JSON.stringify(bad));
+    }
+  });
+
+  it("reads a page as the document it shows and masks the pieces of a secret, as the direct engine does", async () => {
+    const source = createChromeTabSource(chrome);
+    const ports = createAutomationPorts({ tabs: source.tabs, renderer: source.renderer, epoch: "0123456789abcdef0123456789abcdef" });
+    const own = ports.portFor(REF.threadId);
+    const read = async (path: string, request: Record<string, unknown> = {}) => {
+      const tabRef = await own.openAgentTab({ requestId: nextId(), url: pageUrl + path });
+      if ("kind" in tabRef) assert.fail(JSON.stringify(tabRef));
+      await run("wait_for", { condition: { loadState: "load" }, timeoutMs: 5_000 }, own, tabRef);
+      const { value } = (await run("read_page", request, own, tabRef)) as { value: { text: string; part?: string; truncated: boolean } };
+      return { ...value, text: value.text.replaceAll(pageUrl, "/") };
+    };
+    try {
+      const { text, part, truncated } = await read("document");
+      assert.deepEqual([text, part, truncated], [READ, "main", false]);
+      assert.equal((await read("document", { scope: "nav" })).text, "[Home](/home)");
+      const pieces = (await read("pieces", { format: "text" })).text;
+      for (const gone of "zebra|fish|4111|1111|ABCDE|GHIJ|Zk9q|opaque|TokenV|abc123|defgh|hunter2|QUJD".split("|")) assert.ok(!pieces.includes(gone), gone + ": " + pieces);
+      const days = Array.from({ length: 31 }, (_, at) => at + 1).join(" ");
+      assert.ok(pieces.endsWith("\nx\n" + days + "\nBasic\nStandard\nPremium"), pieces);
+    } finally {
+      ports.destroy();
+      source.close();
     }
   });
 });

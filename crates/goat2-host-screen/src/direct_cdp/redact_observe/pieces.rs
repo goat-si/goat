@@ -342,16 +342,19 @@ pub(super) fn masked_texts(
             }
             reach = 256;
             let mut known = Vec::new();
-            let mut starts = HashSet::new();
+            let mut looked_at = HashMap::new();
             while let Some(span) = spans.pop() {
                 let end = names_after_basic(&whole, span.start, &from, &texts);
                 let Some(end) = end.filter(|_| left > 0) else {
                     known.push(span);
                     continue;
                 };
-                if !starts.insert(span.start) {
+                // A longer match at the same place can hide more behind the names.
+                let seen = looked_at.entry(span.start).or_insert(0);
+                if *seen >= span.end {
                     continue;
                 }
+                *seen = span.end;
                 // What else is hidden there is found without the word in front, but for a known value that holds it.
                 let near = whole.floor_char_boundary(span.start.saturating_sub(4096));
                 let rest = span.start..whole.floor_char_boundary(span.end + 4096);
