@@ -97,13 +97,14 @@ fun GoatSheetHeader(
     title: String,
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)?,
+    closeEnabled: Boolean = true,
     closeIsBack: Boolean = false,
     closeContentDescription: String = stringResource(if (closeIsBack) R.string.action_back else R.string.action_close),
     subtitle: String? = null,
     subtitleColor: Color = GoatTheme.colors.foregroundMuted,
     parentPadding: Dp = 0.dp,
     trailing: (@Composable () -> Unit)? = null,
-) = GoatSheetHeaderRow(modifier, onClose, closeIsBack, closeContentDescription, parentPadding, trailing) {
+) = GoatSheetHeaderRow(modifier, onClose, closeEnabled, closeIsBack, closeContentDescription, parentPadding, trailing) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text = title,
@@ -124,6 +125,7 @@ fun GoatSheetHeader(
 fun GoatSheetHeaderRow(
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)? = null,
+    closeEnabled: Boolean = true,
     closeIsBack: Boolean = false,
     closeContentDescription: String = stringResource(if (closeIsBack) R.string.action_back else R.string.action_close),
     parentPadding: Dp = 0.dp,
@@ -138,6 +140,7 @@ fun GoatSheetHeaderRow(
                         icon = if (closeIsBack) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Close,
                         contentDescription = closeContentDescription,
                         onClick = onClose,
+                        enabled = closeEnabled,
                     )
                 }
             },
@@ -231,6 +234,7 @@ fun GoatModalSheet(
     sheetState: SheetState = rememberModalBottomSheetState(),
     title: String? = null,
     onClose: (() -> Unit)? = null,
+    closeEnabled: Boolean = true,
     properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties,
     contentWindowInsets: @Composable () -> WindowInsets = {
         WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
@@ -260,6 +264,7 @@ fun GoatModalSheet(
             GoatSheetHeader(
                 title = title,
                 onClose = onClose,
+                closeEnabled = closeEnabled,
             )
         }
         content()

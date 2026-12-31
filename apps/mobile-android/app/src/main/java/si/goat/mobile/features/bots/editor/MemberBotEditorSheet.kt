@@ -124,7 +124,7 @@ internal fun MemberBotEditorSheet(snapshot: GoatBotFullSnapshot, onClose: () -> 
     ) {
         GoatFormSheetBack(sheet)
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp)) {
-            GoatSheetHeader(stringResource(R.string.bot_home_edit_bot), onClose = sheet.close, parentPadding = 16.dp) {
+            GoatSheetHeader(stringResource(R.string.bot_home_edit_bot), onClose = sheet.close, closeEnabled = !busy, parentPadding = 16.dp) {
                 TextButton(onClick = ::save, enabled = canSave) {
                     Text(if (saving) text.of("Saving…", "저장 중…") else text.of("Save", "저장"))
                 }

@@ -82,7 +82,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
     ModalBottomSheet(onDismissRequest = { if (!effectiveBusy) onClose() }, modifier = Modifier.clearFocusOnOutsideTouch(), sheetState = sheet.state, properties = sheet.properties, containerColor = GoatTheme.colors.screen) {
         GoatFormSheetBack(sheet)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            GoatSheetHeader(stringResource(R.string.bot_roster_new), onClose = sheet.close, parentPadding = 16.dp) {
+            GoatSheetHeader(stringResource(R.string.bot_roster_new), onClose = sheet.close, closeEnabled = !effectiveBusy, parentPadding = 16.dp) {
                 TextButton(onClick = { if (!effectiveBusy && canSubmit) { if (name.isBlank()) nameChecked = true else if (onCreateProfile != null) onCreateProfile(BotCreationProfile(name.trim(), purpose, avatar, sentColor, imageUrl, modelId, if (imageUrl == null) null else crop)) else onCreate(name.trim(), purpose, avatar) } }, enabled = !effectiveBusy && canSubmit,
                     modifier = Modifier.semantics { if (!canSubmit && unavailableReason != null) stateDescription = unavailableReason }) { Text(if (busy) stringResource(R.string.bot_roster_creating) else stringResource(R.string.bot_roster_create)) }
             }

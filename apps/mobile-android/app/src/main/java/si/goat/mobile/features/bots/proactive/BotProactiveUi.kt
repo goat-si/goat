@@ -233,7 +233,7 @@ private fun DraftReviewSheet(review: BotDraftReview, controller: BotProactiveCon
                 .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            GoatSheetHeader(text.of("Review reply", "답장 검토"), onClose = form.close, parentPadding = 20.dp)
+            GoatSheetHeader(text.of("Review reply", "답장 검토"), onClose = form.close, closeEnabled = !review.sending, parentPadding = 20.dp)
             val channel = review.draft?.channelName?.takeIf { it.isNotBlank() } ?: review.challenge?.channelId ?: review.item.source
             Text(
                 if (review.draft?.platform == "discord") {

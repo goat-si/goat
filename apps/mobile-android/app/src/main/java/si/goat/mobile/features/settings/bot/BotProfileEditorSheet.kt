@@ -200,7 +200,7 @@ internal fun BotProfileEditorSheet(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            GoatSheetHeader(stringResource(R.string.b21_bot_title), onClose = form.close, parentPadding = 16.dp) {
+            GoatSheetHeader(stringResource(R.string.b21_bot_title), onClose = form.close, closeEnabled = !busy, parentPadding = 16.dp) {
                 TextButton(
                     enabled = canSave,
                     onClick = {

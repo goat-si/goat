@@ -70,6 +70,7 @@ internal fun IssueEditForm(editor: IssueEditorState, isSaving: Boolean, locale: 
             title = IssuesStrings.editIssue(locale),
             subtitle = "#${editor.original.number}",
             onClose = onClose,
+            closeEnabled = !isSaving,
         )
         Column(
             modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),

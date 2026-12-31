@@ -240,7 +240,7 @@ fun TerminalComposeSheet(
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            GoatSheetHeader(stringResource(R.string.b25_a4_compose_command), onClose = form.close, closeContentDescription = closeLabel, parentPadding = 16.dp)
+            GoatSheetHeader(stringResource(R.string.b25_a4_compose_command), onClose = form.close, closeEnabled = !sending, closeContentDescription = closeLabel, parentPadding = 16.dp)
             Text(
                 text = stringResource(R.string.b25_a4_compose_hint),
                 fontSize = 12.sp,

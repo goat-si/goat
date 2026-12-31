@@ -66,6 +66,7 @@ internal fun ThreadBranchEditSheet(controls: ThreadBranchController) {
         properties = form.properties,
         title = stringResource(R.string.b23_branch_edit),
         onClose = form.close,
+        closeEnabled = !state.isMutating,
     ) {
         GoatFormSheetBack(form)
         ThreadBranchEditContent(

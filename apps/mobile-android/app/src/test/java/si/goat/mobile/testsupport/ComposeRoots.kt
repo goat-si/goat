@@ -130,7 +130,7 @@ internal open class ThemedScreen(content: @Composable () -> Unit, private val si
         node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
             node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
 
-    protected fun clickable(label: String) =
+    fun clickable(label: String) =
         nodes().filter { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.OnClick) != null }
 
     fun texts(): List<String> = nodes().flatMap(::textsOf)
