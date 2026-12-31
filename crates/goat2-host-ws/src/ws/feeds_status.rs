@@ -473,6 +473,7 @@ pub(super) async fn host_status(
                         provider_routes: value.provider_routes.clone(),
                         git_text_generation: value.git_text_generation,
                         vault_fence: value.vault_fence.clone().filter(|_| local),
+                        vault_lock: value.vault_lock,
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),

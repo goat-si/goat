@@ -57,7 +57,7 @@ fn has_time(need: Duration, deadline: Instant) -> bool {
     Instant::now() + need < deadline
 }
 
-/// Whether the cell sends another call for the same action, such as the key after the click on its field.
+/// Whether the cell sends another call for the same action, such as the secret after the click on its field.
 fn goes_on(frame: &Value) -> bool {
     first_arg(frame)["continues"] == true
 }
@@ -76,7 +76,7 @@ pub(super) async fn after(
 
 /// A copy, cut or paste key does not count: a pause would make the time longer in which a copy of the person looks
 /// like one of the agent. [TabMethod::Paste] never touches the clipboard and does. Neither does a secret fill, which holds the permit of the vault, nor the click that begins an
-/// action of two calls, such as a key for a field.
+/// action of two calls, such as a secret for a field.
 fn is_step(method: TabMethod, frame: &Value) -> bool {
     match method {
         _ if goes_on(frame) => false,

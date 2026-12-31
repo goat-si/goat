@@ -51,7 +51,7 @@ export interface ActionProbeResult {
   readonly activeElement?: PageActiveElement | null;
 }
 
-export type ChallengeLook = object | string | null;
+export type ChallengeLook = object | string | false;
 
 export interface AutomationWitnessPort {
   // Retry a null result because navigation can interrupt an in-page wait.
@@ -65,7 +65,7 @@ export interface AutomationWitnessPort {
 
 async function lookForChallenge(ctx: ActionContext, ref: AgentTabRef): Promise<ChallengeLook> {
   // Manager.ts always gives it. Only a port made for a test runs no page scripts.
-  if (!ctx.tabs.runInPage) return null;
+  if (!ctx.tabs.runInPage) return false;
   // A dialog blocks the page's scripts.
   const dialogOpen = () => ctx.tabs.hasOpenDialog?.(ref.tabId) === true;
   const live = ctx.live(ref);
@@ -74,7 +74,7 @@ async function lookForChallenge(ctx: ActionContext, ref: AgentTabRef): Promise<C
   const looked = await ctx.tabs.runInPage(ref.tabId, challengeExpression(), CHALLENGE_READ_MS).catch(() => null);
   if (!looked || typeof looked === "string") return dialogOpen() ? "dialog_open" : (looked ?? "unavailable");
   const shown = looked.value;
-  return shown === null || (typeof shown === "object" && "vendor" in shown) ? shown : "unavailable";
+  return shown === false || (typeof shown === "object" && shown !== null && "vendor" in shown && typeof shown.vendor === "string") ? shown : "unavailable";
 }
 
 export function createWitnessActions(ctx: ActionContext): {

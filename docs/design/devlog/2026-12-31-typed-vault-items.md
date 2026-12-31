@@ -34,6 +34,13 @@ site, the kind and the owner's rule together with the value.
   the first one and changes nothing, unless the person agreed to replace the password. The answers name no entry, user name or value.
 - **Checks and saves of page logins share one limit,** ten at once and then one every six seconds, because both tell whether a
   password is right. Only the window of this computer may send them. A locked Vault answers before the limit counts.
+- **A secret in a message stays out of the message.** The host keeps it in memory for 15 minutes and the message carries a ref. It
+  works once and only in its own thread, on one site or, without a site, in a desktop or phone app. A plain answer to a request
+  can be used in the whole project, so these have a scope of their own. Only the ways that fill a page or an app look that scope
+  up. A sign-in to a provider or the secret of a webhook does not, because it would store the value or send it on. Four can wait
+  for each thread, apart from the answers.
+- **Every window knows whether the Vault is locked.** Host status has `vaultLock` when the Vault can be locked, and goes out again
+  after a command that can change it. Reading it finishes no earlier work, because status is built often.
 - **An error does not always mean that nothing changed.** When the first rule of a raw value is sealed and the counter cannot
   follow, the rule stays, the owner gets an error and the history has the change. Saving it again completes it.
 - **A locked keychain is asked less and less often.** After a locked or busy answer or a cancelled prompt the next try waits
@@ -58,6 +65,13 @@ site, the kind and the owner's rule together with the value.
 - Creating a login says when the site already has one with that user name, and changing a password shows whether there was an earlier
   one. Neither counts against the limit. Only the owner's window and own phone can send them.
 - User names are compared without regard to case for ASCII letters only.
+- A secret of a message is gone after a restart of the host. The same request sent again after its use keeps the value once more,
+  under another ref.
+- A desktop app fill does not check that the field hides its text. A secret of a message, like a plain answer, that is filled into an
+  ordinary text field can then be read in that window.
+- Removing a phone does not take back a secret it sent for a message. That ends after its use or 15 minutes.
+- When an agent tool saves the first secret of a Vault with a passphrase, open windows learn that it can be locked with the next
+  change of host status.
 
 ## Proof
 

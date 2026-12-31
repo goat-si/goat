@@ -160,6 +160,7 @@ impl Host {
             pool_main: pool.main,
             pool_brain: pool.brain,
             vault_fence: None,
+            vault_lock: None,
         })
     }
 
@@ -167,6 +168,7 @@ impl Host {
         // A busy state machine must never look like a transition back to standalone.
         loop {
             if let Some(mut status) = self.host_status() {
+                status.vault_lock = super::secrets::vault_lock_status(self).await;
                 if local {
                     status.vault_fence = self.vault_fence_status().await;
                 }

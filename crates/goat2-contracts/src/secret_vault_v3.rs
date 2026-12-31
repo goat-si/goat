@@ -106,7 +106,7 @@ crate::open_enum! {
     /// Without asking, on the item's own sites.
     AutoUse => "auto_use",
     AskEveryTime => "ask_every_time",
-    /// Once for each thread, also when a broader permission would allow it.
+    /// Asks for every request, like [Self::AskEveryTime]. No host remembers one approval for a whole thread yet.
     AlwaysAskOnce => "always_ask_once",
     /// Never.
     NeverShare => "never_share",
@@ -301,6 +301,12 @@ pub enum VaultLoginState {
     Changed,
     Same,
     Locked,
+}
+
+/// Whether a Vault that can be locked is locked now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct VaultLockStatus {
+    pub locked: bool,
 }
 
 /// Result of a Vault command. Only revealed and totp_code carry a value, and Debug never prints it.

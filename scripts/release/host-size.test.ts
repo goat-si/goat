@@ -1,4 +1,5 @@
 // The size ratchet of the shipped host binaries (host-size.ts, host-size-budget.json, docs/RELEASE.md "Host binary size").
+import "../../packages/shared/src/testing/gitEnv.setup.ts";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChild from "node:child_process";
 import * as NodeFS from "node:fs";

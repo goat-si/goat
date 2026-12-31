@@ -21,7 +21,7 @@ use goat2_contracts::{
     HostSecret, KeychainTier, MAX_MANAGED_SECRET_DESCRIPTION_UTF16,
     MAX_MANAGED_SECRET_DOMAIN_CHARS, MAX_MANAGED_SECRET_NAME_UTF16, MAX_MANAGED_SECRET_VALUE_BYTES,
     ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, ThreadId,
-    VaultAgentAccessPolicy, VaultAuditAction, VaultBackendKind, VaultItemKind,
+    VaultAgentAccessPolicy, VaultAuditAction, VaultBackendKind, VaultItemKind, VaultLockStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -503,6 +503,13 @@ impl ManagedSecretsVault {
     /// Whether [Self::lock] was called since the start of this process and no [Self::unlock] since.
     pub fn is_locked(&self) -> bool {
         self.core.is_locked()
+    }
+
+    /// None when nobody can lock this Vault: it has no passphrase, or nothing in it yet. Reads one small file and finishes no
+    /// earlier work, because it is asked for often.
+    pub fn lock_status(dir: &Path) -> Option<VaultLockStatus> {
+        let keys = default_keys().filter(|keys| keys.kind() == VaultBackendKind::PassphraseKdf)?;
+        VaultCore::new(dir, keys).locked_by_a_person().lock_status()
     }
 
     /// Gives no value until [Self::unlock]. The MCP sign-ins, which share the key, go on. Only for a Vault with a
