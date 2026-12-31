@@ -210,8 +210,11 @@ export function planThreadSubscribe(view: ThreadView, cards: Cards, options?: { 
   const card = cards[view.threadId];
   const finished = card !== undefined && !card.activeRunId && card.latestRunOutcome != null;
   const questionless = view.lines.length > 0 && !view.lines.some((line) => line.type === "input.accepted");
-  const fresh = options?.keep !== true && view.cursor !== null && ((finished && questionless) || (card?.forkedFrom != null && view.inherited === undefined));
-  const base = fresh ? { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1 } : view;
+  // Without a cursor the host sends only a recent tail, which cannot say what changed in lines kept from before.
+  const unread = view.cursor === null && view.lines.length > 0;
+  const fresh = unread || options?.keep !== true && view.cursor !== null && ((finished && questionless) || (card?.forkedFrom != null && view.inherited === undefined));
+  const { subscriptionError = null, subscriptionErrorCode = null, botResultSeed } = view;
+  const base = fresh ? { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1, ...(unread ? { subscriptionError, subscriptionErrorCode, botResultSeed } : {}) } : view;
   const next: ThreadView = options?.keep !== true && card?.forkedFrom && base.inherited === undefined ? { ...base, inheritedStatus: "loading" } : base;
   const resumed = next.cursor ? view.subId : null;
   const parts = threadKeyParts(next.threadId);

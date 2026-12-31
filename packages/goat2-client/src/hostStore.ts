@@ -8,6 +8,7 @@ import type {
 import { endingWorkAfter, endingWorkWithLine } from "./endingWork.ts";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 import { botResultWatermarkSeed, visibleBotCard, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
+import { readThroughSeq, rereadScrubbedThread, resetThreadView } from "./hostStoreVault.ts";
 import {
   advanceReplayGap,
   appendStream as sharedAppendStream,
@@ -58,6 +59,8 @@ export interface ThreadView {
   subId: string | null;
   caughtUp: boolean;
   cursor: ThreadCursor | null;
+  /** Set once a replay caught up: held lines show the log as it was at this seq or later (hostStoreVault.ts). */
+  readThroughSeq?: number | undefined;
   lines: LogLine[];
   hasOlder: boolean;
   /** Child-local pages must be exhausted before sending an inherited cursor. */
@@ -348,6 +351,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
   if (frame.type !== "card_removed" && "threadId" in frame && "machine" in frame && frame.machine && typeof frame.threadId === "string" && !threadKeyParts(frame.threadId)) {
     frame = { ...frame, threadId: threadKey(frame.threadId, frame.machine) } as HostFrame;
   }
+  const reread = rereadScrubbedThread(state, frame);
+  if (reread) return reread;
   switch (frame.type) {
     case "cards_reset": {
       if (frame.subId !== state.cardsSubId) return none(state);
@@ -424,10 +429,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       return none({ ...state, proactiveStatus: frame.status });
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
-      return none(dropToolOutput(withThread(state, frame.threadId, (t) => {
-        const botResultSeed = t.botResultSeed !== undefined || t.lines.some((line) => line.type === "user.notified") ? botResultWatermarkSeed(t.botResultSeed, t.lines) : undefined;
-        return { ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1, ...(botResultSeed !== undefined ? { botResultSeed } : {}), ...(frame.reason === "thread_missing" ? { subscriptionError: "Thread not found." } : {}) };
-      }), frame.threadId));
+      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...resetThreadView(t), ...(frame.reason === "thread_missing" ? { subscriptionError: "Thread not found." } : {}) })), frame.threadId));
     case "thread_event": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
@@ -648,7 +650,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const replayGap = mergeReplayGap(v.replayGap, frame.replayGap);
         const hasGap = replayGap !== null || newestSeqGapBefore(v.lines, folded, v.clearedGapBefores) !== null;
         return {
-          ...v, caughtUp: true, subscriptionError: null, subscriptionErrorCode: null, cursor: frame.cursor,
+          ...v, caughtUp: true, subscriptionError: null, subscriptionErrorCode: null, cursor: frame.cursor, readThroughSeq: readThroughSeq(v, frame.cursor.seq),
           childHasOlder: v.childHasOlder || hasGap || inherited?.status === "pending",
           hasOlder: v.hasOlder || hasGap || inherited?.status === "pending" || inherited?.nextCursor !== undefined,
           ...(replayGap !== null ? { replayGap } : { replayGap: null }),
@@ -785,7 +787,6 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "terminal_status":
     case "terminal_resume":
     case "providers":
-      return none(state);
     case "inbox":
     case "attention":
     case "settings":
@@ -820,8 +821,6 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           }
         }
       }
-      return none(state);
-    case "command_result":
       return none(state);
     default:
       return none(state);

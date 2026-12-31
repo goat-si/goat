@@ -2,6 +2,8 @@
 import { describe, expect, it } from "vitest";
 import type { HostFrame, LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { apply, emptyState, emptyThread, type HostState } from "./hostStore.ts";
+import { hydrateCachedState } from "./cacheHydration.ts";
+import { planThreadSubscribe } from "./commandDispatch.ts";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 import { planReadOlder } from "./threadCommands.ts";
 
@@ -100,6 +102,30 @@ describe("hostStore apply", () => {
     const s = run(withSub(), ev(line(1, { type: "run.finished", runId: "r", outcome: "completed" })), { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" });
     expect(s.threads.t?.lines).toEqual([]);
     expect(s.threads.t?.resetCount).toBe(1);
+  });
+
+  it("reads a thread again, once, when the host took a secret out of lines held here", () => {
+    const said = (seq: number, text: string) => line(seq, { type: "input.accepted", inputId: "i" + seq, from: { kind: "user" }, mode: "followup", text, clientRequestId: "c" + seq });
+    const scrub = line(3, { type: "secret.scrubbed", inputIds: ["i1"], replacements: 1 });
+    const caughtUp = (subId: string, seq: number) => ({ type: "thread_caught_up", subId, threadId: "t", cursor: { epoch: "e", seq } }) as HostFrame;
+    const batch = (subId: string, ...lines: LogLine[]) => ({ type: "thread_event_batch", subId, threadId: "t", lines }) as HostFrame;
+    const live: HostState = { ...run(withSub(), ev(said(1, "key SECRET")), ev(line(2, { type: "user.notified", runId: "r", kind: "result", source: "session", text: "SECRET" })), caughtUp("s1", 2)), toolOutput: { t: { cmd: { base: 0, text: "SECRET" } as never } } };
+    const reopened = (s: HostState): HostState => ({ ...s, threads: { t: planThreadSubscribe({ ...s.threads.t!, subId: "s1" }, s.cards, { keep: true }).view } });
+    const cached = (cards: Record<string, ThreadCard>) => reopened(hydrateCachedState({ cards, bots: {}, lines: { t: [said(1, "key SECRET")] } }, 8).state);
+    // Lines without a cursor, from a cache without the card or a first replay that was cut off, cannot be checked.
+    for (const state of [cached({}), reopened(run(withSub(), ev(said(1, "key SECRET"))))]) expect(state.threads.t?.lines).toEqual([]);
+    const older = (type: "history_backfill" | "page") => ({ type, reqId: "b", threadId: "t", lines: [scrub], hasMore: false }) as unknown as HostFrame;
+    const restored = cached({ t: { ...card("t", 1), epoch: "e" } as ThreadCard });
+    for (const [state, frame] of [[live, ev(scrub)], [live, batch("s1", scrub, said(4, "more"))], [restored, ev(scrub)], [live, older("history_backfill")], [live, older("page")]] as const) {
+      const { state: dropped, outgoing } = apply(state, frame);
+      expect(JSON.stringify([dropped.threads, dropped.toolOutput])).not.toContain("SECRET");
+      expect(outgoing).toMatchObject([{ type: "unsubscribe", subId: "s1" }, { type: "subscribe_thread", threadId: "t", after: null }]);
+      const subId = dropped.threads.t!.subId!;
+      // A frame of the old subscription that was still on its way brings nothing back.
+      expect(run(dropped, ev(said(1, "key SECRET"))).threads.t?.lines).toEqual([]);
+      const settled = run(dropped, batch(subId, said(1, "key [removed]"), scrub), caughtUp(subId, 3), batch(subId, scrub, said(4, "next")));
+      expect(settled.threads.t).toMatchObject({ subId, lines: [{ seq: 1 }, { seq: 3 }, { seq: 4 }] });
+    }
   });
 });
 
