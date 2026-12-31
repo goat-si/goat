@@ -10,7 +10,8 @@
     "iamport.kr", "portone.io", "1password.com", "bitwarden.com", "lastpass.com", "dashlane.com",
     "keepersecurity.com", "nordpass.com", "roboform.com", "enpass.io", "recaptcha.net", "hcaptcha.com",
     "challenges.cloudflare.com", "arkoselabs.com", "funcaptcha.com", "niceid.co.kr", "kmcert.com", "sci.co.kr",
-    "passauth.co.kr"
+    "passauth.co.kr", "web.squarecdn.com", "squareupsandbox.com", "flex.cybersource.com",
+    "testflex.cybersource.com", "braintree-api.com"
   ],
   "paymentHosts": [
     "stripe.com", "paypal.com", "adyen.com", "squareup.com", "braintreegateway.com", "tosspayments.com",

@@ -7,6 +7,8 @@ import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -14,11 +16,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.loadScopedUsageLedger
@@ -62,6 +68,8 @@ data class UsageScreenUiState(
     val resetCreditIsError: Boolean = false,
     val nowEpochMs: Long = 0L,
     val zoneId: ZoneId = ZoneId.of("UTC"),
+    /** The numbers and the chart in each metric. Null until the shared core answered for what is shown. */
+    val series: Map<UsageMetric, MergedUsageSeries>? = null,
 ) {
     val environments: List<UsageEnvironmentSummary>
         get() = snapshot?.environments.orEmpty()
@@ -145,16 +153,16 @@ data class UsageScreenUiState(
         }
 
     val mergedSeries: MergedUsageSeries?
-        get() = when (scope) {
-            UsageScope.Connected -> {
-                val snap = snapshot ?: return null
-                mergeUsageEnvironments(snap.environments, selectedEnvironmentIds, range, snap.window, metric, zoneId)
+        get() = series?.get(metric)
+
+    /** What [series] is made of, or null when there is nothing to show. */
+    internal val seriesInput: UsageSeriesInput?
+        get() {
+            val shown = when (scope) {
+                UsageScope.Connected -> snapshot?.environments?.filter { selectedEnvironmentIds == null || it.environmentId in selectedEnvironmentIds }
+                UsageScope.Fleet, is UsageScope.Machine -> scopedLedger?.summary?.let(::listOf)
             }
-            UsageScope.Fleet, is UsageScope.Machine -> {
-                val summary = scopedLedger?.summary ?: return null
-                val window = usageRangeWindow(range, nowEpochMs, zoneId)
-                mergeUsageEnvironments(listOf(summary), null, range, window, metric, zoneId)
-            }
+            return shown?.takeIf { it.isNotEmpty() }?.let { UsageSeriesInput(it, range, usageDayKey(nowEpochMs, zoneId)) }
         }
 
     val limitGroups: List<UsageLimitGroup>
@@ -228,6 +236,7 @@ data class UsageScreenUiState(
         get() = when {
             isLoading && scope == UsageScope.Connected && snapshot == null -> UsageContentPhase.LOADING
             isLoading && scope != UsageScope.Connected && scopedLedger == null -> UsageContentPhase.LOADING
+            series == null && seriesInput != null -> UsageContentPhase.LOADING
             isNotAttached -> UsageContentPhase.ERROR_MESSAGE
             scope != UsageScope.Connected &&
                 (!scopedErrorMessage.isNullOrBlank() || scopedLedger?.status == ScopedLedgerResultStatus.FAILED) ->
@@ -249,6 +258,10 @@ data class UsageScreenUiState(
         }
 }
 
+internal data class UsageSeriesInput(val environments: List<UsageEnvironmentSummary>, val range: UsageRange, val today: String) {
+    fun project(): Map<UsageMetric, MergedUsageSeries> = UsageMetric.entries.associateWith { projectUsageSeries(environments, range, it, today) }
+}
+
 /**
  * Lifecycle-aware [ViewModel] for Usage (`Fleet`, `Remaining`, `Tokens & cost`).
  *
@@ -261,6 +274,7 @@ class UsageViewModel(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val zoneId: ZoneId = ZoneId.systemDefault(),
     autoLoad: Boolean = true,
+    private val seriesDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
     private var explicitTabChoice: UsageTab? = null
@@ -284,6 +298,13 @@ class UsageViewModel(
     val uiState: StateFlow<UsageScreenUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            _uiState.map { it.seriesInput }.distinctUntilChanged().collectLatest { input ->
+                // Two years of five computers take longer than a frame.
+                val series = input?.let { withContext(seriesDispatcher) { it.project() } }
+                _uiState.update { it.copy(series = series) }
+            }
+        }
         if (autoLoad) load(refresh = false)
     }
 

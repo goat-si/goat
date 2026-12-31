@@ -248,21 +248,16 @@ private fun ProvidersBreakdownSection(
     UsageTitledCard(stringResource(R.string.settings_suite_providers)) {
         series.providers.forEachIndexed { index, row ->
             if (index > 0) HorizontalDivider(color = colors.divider)
-            ProviderRow(series, row, metric)
+            ProviderRow(row.row, row.share, metric)
         }
     }
 }
 
 @Composable
-private fun ProviderRow(series: MergedUsageSeries, slice: UsageProviderSlice, metric: UsageMetric) {
+private fun ProviderRow(slice: UsageProviderSlice, share: Double, metric: UsageMetric) {
     val tr = appCopy()
     val colors = GoatTheme.colors
     val ink = usageProviderInk(slice.provider, colors)
-    val share = if (metric == UsageMetric.COST) {
-        if (series.costUsd > 0.0) (slice.costUsd / series.costUsd).coerceIn(0.0, 1.0) else 0.0
-    } else {
-        if (series.totalTokens > 0L) (slice.totalTokens.toDouble() / series.totalTokens.toDouble()).coerceIn(0.0, 1.0) else 0.0
-    }
     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -398,27 +393,25 @@ private fun ModelsBreakdownSection(series: MergedUsageSeries, metric: UsageMetri
     UsageTitledCard(tr("By model")) {
         series.models.forEachIndexed { index, model ->
             if (index > 0) HorizontalDivider(color = colors.divider)
-            ModelBreakdownRow(series, model, metric)
+            ModelBreakdownRow(model.row, model.share, metric)
         }
     }
 }
 
 @Composable
-private fun ModelBreakdownRow(series: MergedUsageSeries, model: UsageModelSummary, metric: UsageMetric) {
+private fun ModelBreakdownRow(model: UsageModelSummary, share: Double, metric: UsageMetric) {
     val tr = appCopy()
     val colors = GoatTheme.colors
-    val tokenShare = if (series.totalTokens > 0L) (model.totalTokens.toDouble() / series.totalTokens.toDouble()).coerceIn(0.0, 1.0) else 0.0
-    val costShare = if (series.costUsd > 0.0 && model.costUsd != null) (model.costUsd / series.costUsd).coerceIn(0.0, 1.0) else 0.0
     val subtitle = when (metric) {
         UsageMetric.TOKENS -> if (model.costUsd == null) {
-            tr("${UsageFormatting.formatPercent(tokenShare)} of tokens · no known rates")
+            tr("${UsageFormatting.formatPercent(share)} of tokens · no known rates")
         } else {
-            tr("${UsageFormatting.formatPercent(tokenShare)} of tokens · ${UsageFormatting.formatUsd(model.costUsd)}")
+            tr("${UsageFormatting.formatPercent(share)} of tokens · ${UsageFormatting.formatUsd(model.costUsd)}")
         }
         UsageMetric.COST -> if (model.costUsd == null) {
             tr("no known rates · ${UsageFormatting.formatTokens(model.totalTokens)} tokens")
         } else {
-            tr("${UsageFormatting.formatPercent(costShare)} of cost · ${UsageFormatting.formatTokens(model.totalTokens)} tokens")
+            tr("${UsageFormatting.formatPercent(share)} of cost · ${UsageFormatting.formatTokens(model.totalTokens)} tokens")
         }
     }
     val primary = when (metric) {

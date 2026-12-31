@@ -36,12 +36,12 @@
   {
     "path": "storage.clean",
     "name": "goat_storage_clean",
-    "summary": "Delete removable GOAT storage after a person approves",
-    "description": "Preview or delete removable items from goat_storage_usage on this machine. dryRun defaults to true and deletes nothing. dryRun:false asks a person to approve exactly those items for this call; call again with the same arguments once they have.",
-    "guide": "Without items, a dry run previews the default selection (rotated logs). Every call needs a clientRequestId; dryRun:false also needs items, each {id, token} as listed. Items that are not removable or no longer match the latest scan are refused before anyone is asked. The first call returns needs_human: a person approves this exact call on the needs-you card in every runtime mode; call again with the same arguments once they answer. A new clientRequestId needs a new approval. Right before deleting, GOAT scans again and checks each item is still the one approved; a changed, replaced or used one is skipped. Threads, attachments, active logs, indexes, keys, worktrees and temp folders are never deleted here. Each deletion is recorded in host.jsonl.",
+    "summary": "Delete removable GOAT storage",
+    "description": "Preview or delete removable items from goat_storage_usage on this machine. dryRun defaults to true and deletes nothing. dryRun:false deletes exactly those items: directly in a full-access run that traces back to a person, otherwise after a person approves this call.",
+    "guide": "Without items, a dry run previews the default selection (rotated logs). Every call needs a clientRequestId; dryRun:false also needs items, each {id, token} as listed. Items that are not removable or no longer match the latest scan are refused before anyone is asked. On needs_human a person approves this exact call on the needs-you card; call again with the same arguments once they answer. A new clientRequestId needs a new approval. Right before deleting, GOAT scans again and checks each item is still the one listed; a changed, replaced or used one is skipped. Threads, attachments, active logs, indexes, keys, worktrees and temp folders are never deleted here. Each deletion is recorded in host.jsonl.",
     "effect": "destructive",
     "capability": "none",
-    "capabilityReason": "A caller only asks a person to approve the exact items; deletion runs once that approval is given, for that call only.",
+    "capabilityReason": "Outside a person's full-access run a caller only asks a person to approve the exact items; an approval covers that call only.",
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "storage.usage",
@@ -83,7 +83,7 @@
         },
         "dryRun": {
           "type": "boolean",
-          "description": "Default true: list what would be deleted. false deletes, after a person approves."
+          "description": "Default true: list what would be deleted. false deletes them."
         },
         "clientRequestId": {
           "type": "string",

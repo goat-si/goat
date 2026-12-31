@@ -33,6 +33,9 @@ export const EXTENSION_CAPABILITIES: readonly string[] = [
   "dns_rebinding_guard",
 ];
 
+/** The extension runs its own copy of a page script the host names. Merged into the hello by background.ts. */
+export const SCRIPT_CATALOG_CAPABILITY = "script_catalog";
+
 export type BridgeConnectionStatus = "off" | "connecting" | "on" | "paused" | "error";
 
 export type DetachReason = "canceled_by_user" | "replaced_with_devtools" | "target_closed";
@@ -78,6 +81,8 @@ export interface HelloFrame {
   readonly profileLabel: string;
   readonly clientNonce: string;
   readonly capabilities: readonly string[];
+  /** Whether the person allows file URLs. Absent where the browser has no such switch. */
+  readonly fileSchemeAccess?: boolean;
 }
 
 export interface AuthChallengeFrame {
@@ -156,7 +161,12 @@ export type LifecycleOp =
   | "sync_allowlisted_hosts"
   | "authorize_vault_session"
   | "revoke_vault_session"
-  | "open_panel_fallback";
+  | "open_panel_fallback"
+  | "upload_parts";
+
+export const MAX_UPLOAD_PARTS = 132;
+/** 255 KiB in base64, with room to spare. */
+export const MAX_UPLOAD_CHUNK_CHARS = 360_000;
 
 export interface LifecycleReqFrame {
   readonly v: number;
@@ -180,13 +190,31 @@ export interface LifecycleResFrame {
 /** What a script call does, as the host declares it (crates/goat2-host-screen/src/direct_cdp/script_effect.rs). */
 export type CommandEffect = "act" | "read" | "observe" | "hit_test";
 
-/** Only the host's own scripts are ever declared; anything unknown is an act. */
-export function parseCommandEffect(method: string, effect: unknown): CommandEffect {
-  const declared = method === "Runtime.callFunctionOn" && (effect === "read" || effect === "observe" || effect === "hit_test");
-  return declared ? effect : "act";
+/** What the host says about a command besides its method and params. */
+export interface CallTerms {
+  readonly effect?: CommandEffect;
+  /** Who chose the input. Only the agent's own is kept off the clipboard. Absent from a host that does not say. */
+  readonly actor?: "agent" | "person";
+  /** The main document the input was meant for. */
+  readonly loaderId?: string;
 }
 
-export interface CdpCallFrame {
+/** Only the host's own scripts are ever declared; anything unknown is an act. */
+export function parseScriptCall(
+  method: string,
+  { effect, scriptId, scriptSha256, actor, loaderId }: Record<string, unknown>,
+): CallTerms & Pick<CdpCallFrame, "effect" | "scriptId" | "scriptSha256"> {
+  const declared = method === "Runtime.callFunctionOn" && (effect === "read" || effect === "observe" || effect === "hit_test");
+  return {
+    effect: declared ? effect : "act",
+    ...(typeof scriptId === "string" ? { scriptId } : {}),
+    ...(typeof scriptSha256 === "string" ? { scriptSha256 } : {}),
+    ...(actor === "agent" || actor === "person" ? { actor } : {}),
+    ...(typeof loaderId === "string" ? { loaderId } : {}),
+  };
+}
+
+export interface CdpCallFrame extends CallTerms {
   readonly v: number;
   readonly t: "cdp.call" | "cdp.send";
   readonly reqId: string;
@@ -196,6 +224,9 @@ export interface CdpCallFrame {
   readonly sessionId?: string;
   readonly method: string;
   readonly params?: Record<string, unknown>;
+  /** Stands for params.functionDeclaration when both sides hold the same copy of a page script. */
+  readonly scriptId?: string;
+  readonly scriptSha256?: string;
   readonly effect: CommandEffect;
 }
 
@@ -310,6 +341,10 @@ export interface ControlledTabUiInfo {
 
 export interface BridgeUiSnapshot {
   readonly status: BridgeConnectionStatus;
+  /** The person keeps GOAT from taking any tab until they resume. */
+  readonly agentPaused: boolean;
+  /** False while a pause could not be saved, so it would end with this service worker. */
+  readonly agentPauseSaved: boolean;
   readonly profileLabel: string;
   readonly instanceIdShort: string;
   readonly profileKey: string | null;
@@ -332,6 +367,7 @@ export type UiMessage =
   | { readonly type: "goat.ui.set_profile_label"; readonly profileLabel: string }
   | { readonly type: "goat.ui.take_over_tab"; readonly tabId: number }
   | { readonly type: "goat.ui.hand_back_tab"; readonly tabId: number }
+  | { readonly type: "goat.ui.set_agent_paused"; readonly paused: boolean }
   | { readonly type: "goat.ui.detach_all" }
   | { readonly type: "goat.ui.reconnect" }
   | { readonly type: "goat.ui.open_panel"; readonly windowId: number };

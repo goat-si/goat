@@ -1,24 +1,20 @@
 package si.goat.mobile.features.usage
 
-import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class UsageChartMathTest {
     @Test
-    fun mergeUsageEnvironmentsExcludesIncompatibleAndNoDiagnosticsEnvs() {
-        val window = UsageWindowRequest(
-            sinceDay = "2026-12-19",
-            untilDay = "2026-12-19",
-            timeZone = "UTC",
-            resolution = UsageResolution.HOUR,
-            sinceTimeIso = "2026-12-19T00:00:00Z",
-            untilTimeIso = "2026-12-19T04:00:00Z",
-        )
+    fun projectUsageSeriesExcludesIncompatibleAndNoDiagnosticsEnvs() {
         val envGood = UsageEnvironmentSummary(
             environmentId = "good",
             label = "Studio",
@@ -63,20 +59,13 @@ class UsageChartMathTest {
             costUsd = 88.0,
         )
 
-        val mergedCost = mergeUsageEnvironments(
-            environments = listOf(envGood, envGood2, envMismatch, envNoDiag),
-            selectedIds = null,
-            range = UsageRange.DAY_1,
-            window = window,
-            metric = UsageMetric.COST,
-            zoneId = ZoneId.of("UTC"),
-        )
+        val mergedCost = projectUsageSeries(listOf(envGood, envGood2, envMismatch, envNoDiag), UsageRange.DAY_1, UsageMetric.COST, "2026-12-19")
         assertEquals(1_500L, mergedCost.totalTokens)
         assertEquals(3.0, mergedCost.costUsd, 1e-6)
         // Weighted unpriced share: (0.2*10 + 0.6*30) / 40 = 0.5.
         assertEquals(0.5, mergedCost.unpricedShare, 1e-6)
         // Sorted by COST -> Codex ($1.5) before Claude ($0.5).
-        assertEquals(listOf(UsageProviderKind.CODEX, UsageProviderKind.CLAUDE), mergedCost.providers.map { it.provider })
+        assertEquals(listOf(UsageProviderKind.CODEX, UsageProviderKind.CLAUDE), mergedCost.providers.map { it.row.provider })
         // Empty hourly with positive daily triggers daily fallback.
         assertFalse(mergedCost.usesHourlyColumns)
         assertEquals(1, mergedCost.columns.size)
@@ -85,16 +74,9 @@ class UsageChartMathTest {
         assertEquals(listOf("/shared/logs"), mergedCost.duplicateTranscriptSources)
         assertEquals(listOf("a@goat.si", "b@goat.si"), mergedCost.externalUsageLinks.single().accounts)
 
-        val mergedTokens = mergeUsageEnvironments(
-            environments = listOf(envGood, envGood2),
-            selectedIds = null,
-            range = UsageRange.DAY_1,
-            window = window,
-            metric = UsageMetric.TOKENS,
-            zoneId = ZoneId.of("UTC"),
-        )
+        val mergedTokens = projectUsageSeries(listOf(envGood, envGood2), UsageRange.DAY_1, UsageMetric.TOKENS, "2026-12-19")
         // Sorted by TOKENS -> Claude (600) before Codex (400).
-        assertEquals(listOf(UsageProviderKind.CLAUDE, UsageProviderKind.CODEX), mergedTokens.providers.map { it.provider })
+        assertEquals(listOf(UsageProviderKind.CLAUDE, UsageProviderKind.CODEX), mergedTokens.providers.map { it.row.provider })
     }
 
     @Test

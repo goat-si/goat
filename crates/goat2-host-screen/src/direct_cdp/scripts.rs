@@ -4,13 +4,34 @@ use serde_json::{Value, json};
 
 /// The walk with its field and naming helpers in one scope around it.
 pub(crate) const OBSERVE_FN: &str = concat!(
-    "(function (opts) {\n",
+    "(function (opts, node) {\n",
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_fields.js"),
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_names.js"),
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_read.js"),
     "return (\n",
     include_str!("../../../../packages/browser-core/src/page-scripts/observe.js"),
-    "\n)(opts);\n})"
+    "\n)(opts, node);\n})"
+);
+/// The replace steps, with the walk's own judgement of what a secret field is around them.
+pub(crate) const REPLACE_FIELD_FN: &str = concat!(
+    "(function (opts, node) {\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_fields.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_names.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/secret_field.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/field_target.js"),
+    "return (\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/replace_field.js"),
+    "\n)(opts, node);\n})"
+);
+pub(crate) const PASTE_VIRTUAL_FN: &str = concat!(
+    "(function (opts, node) {\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_fields.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_names.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/secret_field.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/field_target.js"),
+    "return (\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/paste_virtual.js"),
+    "\n)(opts, node);\n})"
 );
 pub(crate) const QUERY_SELECTOR_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/query_selector.js");
@@ -19,6 +40,8 @@ pub(crate) const CENTER_BY_ID_FN: &str =
 /// Waits until an input's target stands still, and tells whether it is still the one its request began with.
 pub(crate) const SETTLE_TARGET_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/settle_target.js");
+pub(crate) const CHALLENGE_PROBE_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/challenge_probe.js");
 pub(crate) const SELECT_OPTION_BY_ID_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/select_option_by_id.js");
 pub(crate) const SELECT_TEXT_BY_ID_FN: &str =

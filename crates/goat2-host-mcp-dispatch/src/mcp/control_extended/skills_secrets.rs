@@ -7,8 +7,9 @@ use tokio::sync::broadcast;
 
 use crate::secrets::{
     ManagedSecretsVault, ManagedSecretsVaultAdapter, SecretFetchError, SecretFetchRequest,
-    fetch_secret, system_clock,
+    VaultError, fetch_secret, system_clock,
 };
+use goat2_contracts::VaultAgentAccessPolicy;
 use goat2_host_ports::mcp::outbound::WRITE_RECEIPT_HARD_MAX_BYTES;
 
 // ------------------------------------------------------------------ 4. skill.*
@@ -450,6 +451,23 @@ pub(crate) async fn handle_secret_fetch_when(
         Ok(decoded) => decoded,
         Err(refused) => return refused,
     };
+    let dir = host.options().data_dir.join("secrets");
+    let secret = args.secret.clone();
+    let opened = tokio::task::spawn_blocking(move || {
+        let vault = ManagedSecretsVault::open(dir, system_clock())?;
+        let access = vault.listed_access(&secret)?;
+        Ok::<_, VaultError>((vault, access))
+    });
+    let Ok(Ok((vault, access))) = opened.await else {
+        return secret_fetch_error(SecretFetchError::VaultUnavailable);
+    };
+    // Nobody is asked about a call that cannot run. The list only spares the card; the sealed item decides at the read.
+    if access == Some(VaultAgentAccessPolicy::NeverShare) {
+        return refusal::denied(
+            "secret_never_shared",
+            "The owner of this secret does not let agents use it.",
+        );
+    }
     // Subscribed before the fence, so a run that ends right after it is not missed.
     let mut run_events = host.subscribe_secret_events();
     let fenced = match crate::control::gate::fence_and_authorize_write(
@@ -471,23 +489,15 @@ pub(crate) async fn handle_secret_fetch_when(
     // is released here, and [run_ended] cancels the request instead.
     drop(fenced);
 
-    let dir = host.options().data_dir.join("secrets");
-    let opened =
-        tokio::task::spawn_blocking(move || ManagedSecretsVault::open(dir, system_clock())).await;
-    let Ok(Ok(vault)) = opened else {
-        return secret_fetch_error(SecretFetchError::VaultUnavailable);
-    };
     // Asked again right before the request goes out: the fence, the mode or the run may have ended meanwhile. What a person
     // approved is still approved.
-    let gate = crate::control::gate::fence_and_authorize_write(
-        host,
-        caller,
-        "secret.fetch",
-        Some(&target),
-    );
-    if let Err(refused) = gate.await.map(drop) {
-        return refused;
-    }
+    let gate =
+        crate::control::gate::fence_and_authorize(host, caller, "secret.fetch", Some(&target));
+    // The fence itself is released here, as above.
+    let alone = match gate.await {
+        Ok((_, alone)) => alone,
+        Err(refused) => return refused,
+    };
     let request = SecretFetchRequest {
         secret: args.secret.clone(),
         url: args.url.clone(),
@@ -498,7 +508,7 @@ pub(crate) async fn handle_secret_fetch_when(
         timeout: std::time::Duration::from_millis(args.timeout_ms()),
         max_bytes: usize::try_from(args.max_bytes()).unwrap_or(usize::MAX),
     };
-    let adapter = ManagedSecretsVaultAdapter::new(&vault);
+    let adapter = ManagedSecretsVaultAdapter::new(&vault, caller.thread_id.clone(), alone);
     let fetched = tokio::select! {
         biased;
         () = run_ended(host, caller, &mut run_events) => {

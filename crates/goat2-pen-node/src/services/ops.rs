@@ -22,11 +22,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use goat2_pen_proto::control::holder::{
-    CLIENTS_SERVICE, CancelledWas, HolderClient, HolderContext, HolderOp, INVITE_BUDGET, ParsedOp,
-    REFUSED_ACCOUNT_DELETING, REFUSED_CLIENT_MEMBER, REFUSED_CLIENT_REVOKED, REFUSED_CLIENT_SELF,
-    REFUSED_GEN_NOT_APPLIED, REFUSED_GEN_NOT_RISING, REFUSED_INVITE_HELD, REFUSED_INVITE_WINDOW,
-    REFUSED_REPLACED, REFUSED_SIGN_MEMBER, REFUSED_SIGN_REVOKED, REFUSED_SIGN_SELF, clients_line,
-    invite_cancelled_line, invite_line, invite_window_ok, parse_op, refusal_line, vouched_line,
+    BROWSER_SERVICE, CLIENTS_SERVICE, CancelledWas, HolderClient, HolderContext, HolderOp,
+    INVITE_BUDGET, ParsedOp, REFUSED_ACCOUNT_DELETING, REFUSED_CLIENT_MEMBER,
+    REFUSED_CLIENT_REVOKED, REFUSED_CLIENT_SELF, REFUSED_GEN_NOT_APPLIED, REFUSED_GEN_NOT_RISING,
+    REFUSED_INVITE_HELD, REFUSED_INVITE_WINDOW, REFUSED_REPLACED, REFUSED_SIGN_MEMBER,
+    REFUSED_SIGN_REVOKED, REFUSED_SIGN_SELF, clients_line, invite_cancelled_line, invite_line,
+    invite_window_ok, parse_op, refusal_line, vouched_line,
 };
 use goat2_pen_proto::mesh::view::View;
 
@@ -59,6 +60,7 @@ pub(crate) async fn handle(
     let epoch = svc.book.epoch();
     let ctx = HolderContext {
         goat2: reg.name == CLIENTS_SERVICE,
+        browser: reg.name == BROWSER_SERVICE,
         account_deleting: deleting(),
     };
     let ParsedOp { op, extra } = match parse_op(line, ctx) {
@@ -97,7 +99,12 @@ pub(crate) async fn handle(
                         return Err(Some(REFUSED_GEN_NOT_RISING));
                     }
                     let e = reg.queue.reserve().ok_or(None)?;
-                    let dropped = dropped_ids(&rs.clients, &clients);
+                    // A browser is no push device, so its id never reaches the phones' push revocation.
+                    let dropped = if ctx.goat2 {
+                        dropped_ids(&rs.clients, &clients)
+                    } else {
+                        Vec::new()
+                    };
                     rs.generation = generation;
                     rs.clients = clients
                         .iter()

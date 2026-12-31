@@ -3,17 +3,16 @@
 // clicks, typing and key presses come back confirmed in one hop while a no-op stays unverifiable.
 // Skipped when no Chrome or Chromium is installed (set GOAT2_TEST_CHROME to point at one).
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createAutomationActions, type ActionContext } from "../preview/automation/AutomationActions.ts";
 import { createAutomationDomHelpers, type LiveSession } from "../preview/automation/AutomationDomHelpers.ts";
 import type { AgentTabRef, AutomationPort, AutomationRefusal, CdpLease } from "../preview/automation/AutomationPort.ts";
-import { CHROME, Cdp, launchChrome } from "./testing/chromeBrowser.ts";
+import { createAutomationPorts } from "../preview/automation/AutomationPorts.ts";
+import { CHROME, launchTestChrome, type ChromePage, type TestChrome } from "./testing/chromeBrowser.ts";
+import { createChromeTabSource } from "./testing/chromeTabSource.ts";
+import { serveRequest } from "./ScreenRelay.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 
@@ -39,7 +38,7 @@ const PAGE = `<!doctype html>
   <label class="row"><input type="checkbox" id="linked"><a class="art" href="#terms">Terms</a></label>
   <label class="row"><input type="checkbox" id="off" disabled><span class="art">Off</span></label>
   <div class="row"><input type="checkbox" id="foreign"><label class="art" for="inside">Other control</label></div>
-  <div class="row"><button id="quiet" type="button" class="art">Quiet</button><div id="cover" class="art">Loading</div></div>
+  <div class="row" style="margin-top:150vh"><button id="quiet" type="button" class="art">Quiet</button><div id="cover" class="art">Loading</div></div>
   <script>
     document.getElementById("toggle").addEventListener("click", function () {
       var modal = document.createElement("div");
@@ -57,22 +56,39 @@ const PAGE = `<!doctype html>
   </script>
 </body></html>`;
 
+/** The page the direct engine reads in ops_observe_tests.rs, and what both make of it. */
+const DOCUMENT = `<!doctype html><nav><a href=/home>Home</a></nav><main><h1 style="display:contents">Title</h1>
+<p>Hello <b>bold</b> and <a href=/x>a <i>link</i></a>, tail<br>next <span style="visibility:hidden">hidden</span></p>
+<ul><li>One<ol start=3><li>Deep</li></ol></li><li><p>Two</p><p>more</p></li></ul>
+<table><tr><th>A<th>B<th>C<tr><td>1<td><td>x|<a href=/y>y</a></table><pre>fn a() {
+    <b>let</b> <i>x</i>;
+}</pre><div id=host> slotted</div><button aria-label=Close></button><img alt=Logo><p style="opacity:0">Ghost</p></main><footer>Foot</footer>
+<script>host.attachShadow({mode: "open"}).innerHTML = "Light<slot></slot>"</script>`;
+const READ = "# Title\nHello bold and [a link](/x), tail\nnext\n- One\n  3. Deep\n- Two\n  more\n| A | B | C |\n| --- | --- | --- |\n| 1 |  | x\\|[y](/y) |\n```\nfn a() {\n    let x;\n}\n```\nLight slotted\nClose Logo";
+/** Secrets a page breaks into pieces, which a read puts next to each other again. */
+const PIECES = `<!doctype html><input type=password value=zebrafish><p>see <b>zebra</b><span role=navigation>x </span><b>fish</b></p><p>Card 4111 1111<a href=/b> 1111 1111</a></p>
+<p>Key<code>A3-ABCDEF<i>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</i></code><a href=/c>Copy</a></p><p>1<b>password=${"Zk9q".repeat(125)}Zk</b><i>.Zk9qZk9qZk9q</i></p>
+<p>${"line<br>".repeat(12)}<b>Bearer</b><br><i style="display:inline-block">opaque</i><i style="display:inline-block">TokenValue12345678</i></p><p>Bearer<br> op<br> aq<br>ue<b>TokenValue12345678</b></p>
+<p>Use <a href=/k>Bearer</a> opaqueTokenValue12345 and password=hunter2value</p><p>Card 4111&nbsp;1111
+  1111 1111</p><p>token eyJhbGciOiJSUzI1NiJ9.eyJ${"QUJD<br>".repeat(20)}.c2lnbmF0dXJlMTIzNDU2</p><p>x=<b>Coo</b>kie: sid=abc123defgh</p><p>{<a href=/k>"client_secret"</a>: "${"Zk9qZk9qZk9qZk9qZk9qZk9qZk9qZk9q<br>".repeat(9)}"}</p><p>${"a<br>".repeat(6)}Step 6<br><a href=/k>https://git:</a>${"Zk9qZk9qZk9qZk9qZk9qZk9qZk9qZk9q<br>".repeat(9)}@git.example/r</p>
+<table><tr><th>a<th>b<tr><td><div>Bearer</div><div>opaqueTokenValue12345678</div><td>z</table><pre>Cookie: <b>sid=</b>abc123<i>defgh</i></pre><ol><li value=4111111111111111>x</ol>
+<p id=days></p><p>Basic<br>Standard<br>Premium</p><script>for (let i = 1; i < 32; i++) days.append(Object.assign(document.createElement("b"), { textContent: i }), " ")</script>`;
+
 const REF: AgentTabRef = { threadId: "env:thread", tabId: "tab-1", generation: 1 };
 
 describe("Desktop browser path on real Chrome: in-page waitFor and single-hop verification", { skip: CHROME === undefined ? "no Chrome or Chromium installed" : false }, () => {
-  let dir = "";
-  let chrome: ChildProcess | null = null;
+  let chrome: TestChrome;
   let server: NodeHttp.Server | null = null;
-  let cdp: Cdp | null = null;
+  let cdp: ChromePage | null = null;
   let port: AutomationPort;
   let observes = 0;
   let pageUrl = "";
   let seq = 0;
 
-  const run = async (op: string, request: Record<string, unknown>): Promise<ScreenTabOutcome> => {
-    seq += 1;
+  const nextId = () => `0123456789abcdef0123456789abcdef.t:${(seq += 1)}`;
+  const run = async (op: string, request: Record<string, unknown>, at = port, tabRef = REF): Promise<ScreenTabOutcome> => {
     const now = () => performance.now();
-    return serveExtendedTabOp({ port, op, id: `0123456789abcdef0123456789abcdef.t:${seq}`, tabRef: REF, request: { op, ...request }, deadline: now() + 10_000, now, maxReplyBytes: 1_000_000 });
+    return serveExtendedTabOp({ port: at, op, id: nextId(), tabRef, request: { op, ...request }, deadline: now() + 10_000, now, maxReplyBytes: 1_000_000 });
   };
   const verdict = (outcome: ScreenTabOutcome) =>
     outcome.kind === "ok" && outcome.value !== null && typeof outcome.value === "object"
@@ -85,20 +101,14 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
   };
 
   before(async () => {
-    dir = await mkdtemp(join(tmpdir(), "goat2-desktop-witness-"));
-    server = NodeHttp.createServer((_req, res) => {
+    server = NodeHttp.createServer((req, res) => {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(PAGE);
+      res.end(req.url === "/document" ? DOCUMENT : req.url === "/pieces" ? PIECES : PAGE);
     });
     await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", () => resolve()));
     pageUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-    const launched = await launchChrome(dir);
-    chrome = launched.child;
-    const httpBase = launched.browserWs.replace(/^ws:\/\//, "http://").replace(/\/devtools\/browser\/.*$/, "");
-    const targets = (await (await fetch(`${httpBase}/json/list`)).json()) as Array<{ type: string; webSocketDebuggerUrl: string }>;
-    const page = targets.find((target) => target.type === "page");
-    assert.ok(page, "Chrome has a page target");
-    cdp = await Cdp.connect(page.webSocketDebuggerUrl);
+    chrome = await launchTestChrome();
+    cdp = await chrome.newPage();
     const client = cdp;
     await client.send("Page.navigate", { url: pageUrl });
     for (let i = 0; i < 100; i += 1) {
@@ -157,16 +167,8 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
 
   after(async () => {
     cdp?.close();
-    if (chrome && chrome.exitCode === null) {
-      const exited = new Promise((resolve) => chrome?.once("exit", resolve));
-      chrome.kill("SIGTERM");
-      // discipline-allow: test-fixed-sleep escalates to SIGKILL only if Chrome ignores SIGTERM, so every child is reaped
-      const timer = setTimeout(() => chrome?.kill("SIGKILL"), 5_000);
-      await exited;
-      clearTimeout(timer);
-    }
+    await chrome?.close();
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
-    if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it("waitFor resolves a generic [data-testid] div and split inline text in under 50 ms without observe()", async () => {
@@ -250,11 +252,56 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     }
   });
 
+  it("names a challenge a person has to answer, and sends nothing that could act on the page while it shows", async () => {
+    const page = async (html: string) => void (await cdp?.send("Runtime.evaluate", { expression: `document.getElementById("later-slot").innerHTML = ${JSON.stringify(html)}; window.pressed = 0; 0` }));
+    const serve = (op: string, request: Record<string, unknown> = {}) => serveRequest(port, `0123456789abcdef0123456789abcdef.t:${(seq += 1)}`, { op, tabRef: REF, ...request }, performance.now() + 10_000, () => performance.now()) as Promise<{ kind: string; reason?: string; value?: { challenge?: unknown } }>;
+    // Nothing is loaded from the vendors: the frames keep their address and their size.
+    await cdp?.send("Network.enable");
+    await cdp?.send("Network.setBlockedURLs", { urls: ["https://*"] });
+    const frame = (src: string, style = "width:304px;height:78px") => `<iframe src="https://${src}" style="${style}"></iframe>`;
+    const token = (name: string, value = "") => `<textarea name="${name}" style="display:none">${value}</textarea>`;
+    const turnstile = (value: string, name = "cf-turnstile-response") => `<div class="${name === "mine" ? "" : "cf-turnstile"}"><div><div style="height:65px"></div><input type="hidden" name="${name}" id="cf-chl-widget-${name}_response" value="${value}"></div></div>`;
+    const [anchor, puzzle] = ["www.google.com/recaptcha/api2/anchor?k=1&size=", "www.recaptcha.net/recaptcha/enterprise/bframe?k=1"];
+    const hcaptcha = "newassets.hcaptcha.com/captcha/v1/a/static/hcaptcha.html#frame=";
+    for (const [html, vendor] of [
+      [`<div>${frame(anchor + "normal") + token("g-recaptcha-response")}</div>`, "recaptcha"], [`<div>${frame(anchor + "normal") + token("g-recaptcha-response", "03A")}</div>`, null],
+      [frame(anchor + "invisible"), null], [frame(puzzle), "recaptcha"], [`<div style="position:absolute;top:-9999px">${frame(puzzle)}</div>`, null],
+      [`<div>${frame(hcaptcha + "checkbox&size=normal") + token("h-captcha-response")}</div>`, "hcaptcha"], [frame(hcaptcha + "checkbox&size=invisible"), null], [frame(hcaptcha + "challenge&size=invisible"), "hcaptcha"],
+      // As Turnstile builds it: the frame is in a closed shadow root, and only the field tells the widget.
+      [turnstile(""), "turnstile"], [turnstile("0.x"), null], [turnstile("0.x") + turnstile("", "mine"), "turnstile"], [turnstile("0.x") + '<div class="cf-turnstile" style="height:65px"></div>', "turnstile"],
+      // One answered widget says nothing about the one beside it.
+      [`<div>${frame(anchor + "normal") + token("g-recaptcha-response", "03A") + token("g-recaptcha-response")}</div>`, "recaptcha"],
+      [`<div>${frame(anchor + "normal") + frame(anchor + "normal") + token("g-recaptcha-response", "03A")}</div>`, "recaptcha"],
+      ['<form action="/?__cf_chl_tk=1"></form>', "cloudflare"], [frame("geo.captcha-delivery.com/captcha/"), "datadome"], [frame("client-api.arkoselabs.com/fc/"), "arkose"],
+      ['<div id="px-captcha" style="height:100px"></div>', "perimeterx"], ['<div id="px-captcha" style="height:20px"></div>', null], [frame("hcaptcha.com.evil.test/#frame=challenge"), null], [frame("www.google.com/maps/embed"), null],
+    ] as const) {
+      await page(html);
+      assert.equal(((await port.visibleChallenge?.(REF)) as { vendor?: string } | null)?.vendor ?? null, vendor, html);
+    }
+    await page('<div id="px-captcha" style="height:100px"></div>');
+    await cdp?.send("Runtime.evaluate", { expression: "document.addEventListener('pointerdown', () => { window.pressed += 1; }, true); 0" });
+    const target = { kind: "selector", selector: "#inert" };
+    for (const [op, request] of [["click", { target }], ["click", { target: { kind: "point", point: { x: 20, y: 20 } } }], ["type_text", { text: "x" }], ["paste", { target, text: "x" }], ["press_key", { key: "Enter" }], ["evaluate", { expression: "pressed = 9" }], ["hover", { target }], ["scroll", {}], ["select_text", {}], ["emulate", { emulation: { offline: true } }]] as const)
+      assert.deepEqual(await serve(op, request), { kind: "refused", reason: "bot_challenge" }, op);
+    const count = async () => ((await cdp?.send("Runtime.evaluate", { expression: "pressed", returnByValue: true })) as { result: { value: number } }).result.value;
+    assert.equal(await count(), 0);
+    assert.deepEqual((await serve("observe")).value?.challenge, { vendor: "perimeterx", kind: "widget" });
+    // The person answered it. Chrome may still give the button's place from before the page moved up, so the click may retry.
+    await page("");
+    assert.equal((await serve("click", { target, timeoutMs: 5_000 })).kind, "ok");
+    assert.equal((await serve("observe")).value?.challenge, undefined);
+    // A click that did not take is not tried again once it brought up a challenge.
+    await page('<input type="checkbox" id="brings" onclick="event.preventDefault(); this.nextSibling.id = \'px-captcha\'"><div style="height:100px"></div>');
+    assert.equal((await serve("click", { target: { kind: "selector", selector: "#brings" }, checked: true, timeoutMs: 5_000 })).kind, "ok");
+    assert.equal(await count(), 1);
+    await page("");
+  });
+
   it("does not count a layer that went away before the click as the click's effect", async () => {
-    // A wait installs the witness, and the 700 ms below outlast the page's own late insert, so the page is quiet when the click starts.
+    // The first hit test cannot see the layer. Only scrolling the button into view starts its removal.
     await timedWait({ target: { kind: "selector", selector: "#quiet" } });
     // discipline-allow: test-fixed-sleep the page removes its own cover later; the click waits for that with timeoutMs
-    await cdp?.send("Runtime.evaluate", { expression: `new Promise((r) => setTimeout(r, 700)).then(() => { setTimeout(() => document.getElementById("cover").remove(), 250); })`, awaitPromise: true });
+    await cdp?.send("Runtime.evaluate", { expression: `new Promise((r) => setTimeout(r, 700)).then(() => addEventListener("scroll", () => setTimeout(() => document.getElementById("cover").remove(), 250), { once: true }))`, awaitPromise: true });
     const clicked = await run("click", { target: { kind: "selector", selector: "#quiet" }, timeoutMs: 5_000 });
     assert.equal(clicked.kind, "ok", JSON.stringify(clicked));
     assert.ok(!(verdict(clicked)?.evidence ?? []).includes("observed:dom_mutated"), JSON.stringify(verdict(clicked)));
@@ -282,6 +329,31 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
 
     for (const bad of [{ quietMs: 5 }, { quietMs: 700 }, { timeoutMs: 20_000 }, { noisyCeilingMs: "600" }]) {
       assert.deepEqual(await run("dom_settle", bad), { kind: "refused", reason: "params_not_allowed" }, JSON.stringify(bad));
+    }
+  });
+
+  it("reads a page as the document it shows and masks the pieces of a secret, as the direct engine does", async () => {
+    const source = createChromeTabSource(chrome);
+    const ports = createAutomationPorts({ tabs: source.tabs, renderer: source.renderer, epoch: "0123456789abcdef0123456789abcdef" });
+    const own = ports.portFor(REF.threadId);
+    const read = async (path: string, request: Record<string, unknown> = {}) => {
+      const tabRef = await own.openAgentTab({ requestId: nextId(), url: pageUrl + path });
+      if ("kind" in tabRef) assert.fail(JSON.stringify(tabRef));
+      await run("wait_for", { condition: { loadState: "load" }, timeoutMs: 5_000 }, own, tabRef);
+      const { value } = (await run("read_page", request, own, tabRef)) as { value: { text: string; part?: string; truncated: boolean } };
+      return { ...value, text: value.text.replaceAll(pageUrl, "/") };
+    };
+    try {
+      const { text, part, truncated } = await read("document");
+      assert.deepEqual([text, part, truncated], [READ, "main", false]);
+      assert.equal((await read("document", { scope: "nav" })).text, "[Home](/home)");
+      const pieces = (await read("pieces", { format: "text" })).text;
+      for (const gone of "zebra|fish|4111|1111|ABCDE|GHIJ|Zk9q|opaque|TokenV|abc123|defgh|hunter2|QUJD".split("|")) assert.ok(!pieces.includes(gone), gone + ": " + pieces);
+      const days = Array.from({ length: 31 }, (_, at) => at + 1).join(" ");
+      assert.ok(pieces.endsWith("\nx\n" + days + "\nBasic\nStandard\nPremium"), pieces);
+    } finally {
+      ports.destroy();
+      source.close();
     }
   });
 });

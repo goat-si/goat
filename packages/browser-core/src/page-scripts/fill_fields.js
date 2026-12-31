@@ -3,7 +3,9 @@
   // prototypes, the origin check or the setter used here. The setter there also skips the accessor a framework puts on
   // the element, so its change tracker still holds the old value and it notices the input event.
   // args.id is a walker id. A host that resolved the element itself passes it as target. Without either, the focused
-  // field is meant. A username, password or card part that is not given is left alone.
+  // field is meant. A username, password or card part that is not given is left alone. With args.probe a card fill types
+  // nothing and names the parts it would fill, so a payment gateway's frame is sent only those. args.seen leaves out fields
+  // nobody can see, and args.wide looks at the whole document. args.rest: other parts went elsewhere, so what is left goes only into a field that asks for it.
   var reg = globalThis.__goat2_isolated_reg__;
   function lookup(id) {
     var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null;
@@ -86,6 +88,7 @@
     return { reason: "field_invalid" };
   }
   function fill(el, value) {
+    if (args.probe) return;
     if (typeof el.focus === "function") el.focus();
     var realm = el.ownerDocument.defaultView;
     Object.getOwnPropertyDescriptor(realm.HTMLInputElement.prototype, "value").set.call(el, value);
@@ -155,7 +158,7 @@
   var named = innerInput(self, fillable);
   if (notAField(named)) return fail("field_mismatch", { reason: "field_type_mismatch" });
   var group = hasTarget && named === self && Boolean(named.shadowRoot) && inputsUnder(named).some(fillable);
-  var controls = inputsUnder(group ? named : scopeOf(named)).filter(fillable);
+  var controls = inputsUnder(group ? named : args.wide ? named.ownerDocument : scopeOf(named)).filter(function (el) { return fillable(el) && (!args.seen || shown(el)); });
   var wanted = [args.number, args.expiryMonth, args.expiryYear, args.cvc, args.name].filter(given).length;
   var used = [];
   // Gift, loyalty, rewards and discount cards, coupons, promo codes and vouchers have numbers and codes too, and a
@@ -221,7 +224,7 @@
     var free = controls.filter(function (el) { return used.indexOf(el) === -1 && !(refuses && refuses(el)); });
     var hasToken = function (el) { return attr(el, "autocomplete").trim().split(/\s+/).indexOf(token) !== -1; };
     var reads = function (el) { return pattern.test([attr(el, "autocomplete"), el.name, el.id, el.placeholder, el.getAttribute("aria-label")].join(" ").toLowerCase()); };
-    var own = hasTarget && free.indexOf(named) !== -1 && (hasToken(named) || reads(named) || (wanted === 1 && !refuses));
+    var own = hasTarget && free.indexOf(named) !== -1 && (hasToken(named) || reads(named) || (wanted === 1 && !refuses && !args.rest));
     var found = own ? named : free.find(hasToken) || free.find(reads) || null;
     if (found) used.push(found);
     return found;

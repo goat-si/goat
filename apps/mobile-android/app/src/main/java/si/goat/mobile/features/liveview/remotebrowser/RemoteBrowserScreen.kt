@@ -1,5 +1,6 @@
 package si.goat.mobile.features.liveview.remotebrowser
 
+import si.goat.mobile.designsystem.components.ownsKeyboard
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -94,7 +95,7 @@ fun RemoteBrowserScreen(
     val headerTitle = if (!isDesktop && activeIdx >= 0) remoteBrowserTabTitle(baseTitle, activeIdx) else baseTitle
 
     Column(
-        modifier = modifier.fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.safeDrawing),
+        modifier = modifier.ownsKeyboard().fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         RemoteBrowserHeader(
             title = headerTitle,

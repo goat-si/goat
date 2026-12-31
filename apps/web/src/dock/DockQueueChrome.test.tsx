@@ -176,8 +176,7 @@ async function takeOver(button: HTMLButtonElement) {
 
 describe("DockQueueChrome pager expand-all, deferral, and remote machine routing", () => {
   it("toggles between 1/N pager and Show all stack, and supports Not now + typing deferral without stealing focus", async () => {
-    const { state, container: host, rerender, reqA, reqB, defer, expand } = mountApprovals();
-    const reqC = openRequest("req-c", "signin", "Sign in to GitHub");
+    const { state, container: host, defer, expand } = mountApprovals();
 
     const toggleBtn = host.querySelector<HTMLButtonElement>("[data-dock-expand-toggle]");
     expect(toggleBtn?.getAttribute("aria-pressed")).toBe("false");
@@ -202,11 +201,6 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
     defer();
     expect(host.querySelector("[data-dock-deferred-cap]")).not.toBeNull();
     expand();
-    expect(host.querySelector("[data-dock-deferred-cap]")).toBeNull();
-
-    defer();
-    expect(host.querySelector("[data-dock-deferred-cap]")).not.toBeNull();
-    rerender([reqA, reqB, reqC]);
     expect(host.querySelector("[data-dock-deferred-cap]")).toBeNull();
   });
 
@@ -388,6 +382,12 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
     const reqSecret = secretRequest("sec-1", "Token", "Deploy");
     const reqSignin = openRequest("signin-1", "signin", "Sign in to Codex");
     const sMount = mountDock({ openRequests: [reqSecret] });
+    // A second request that comes and goes keeps the open card, and what was typed in it.
+    const card = sMount.container.querySelector("[data-secret-request-card]");
+    for (const open of [[reqSecret, reqSignin], [reqSecret]]) {
+      sMount.rerender(open);
+      expect(card?.isConnected).toBe(true);
+    }
     expect(sMount.state.dock?.inputDisabled).toBe(true);
     sMount.defer();
     expect(sMount.state.dock?.inputDisabled).toBe(false);

@@ -19,7 +19,6 @@ import {
   type SecretRouteBadge,
   type SecretRouteState,
 } from "@goat2/client/secret-request-presentation";
-import { forgetDeliveredSecret } from "../composer/composerSecretStore.ts";
 import type { HostClient } from "../host/client.ts";
 import type { CommandBody } from "../host/wire.ts";
 import { isRecord } from "../lib/records.ts";
@@ -323,10 +322,6 @@ async function sendSecret(
     return { ok: false, error: save ? "answer_failed_after_save" : "answer_failed" };
   }
   context.saved.current = null;
-  if (answer.type === "save") {
-    const { threadId, machine } = context.target;
-    forgetDeliveredSecret(threadKey(threadId, machine), answer.secret);
-  }
   return {
     ok: true,
     receipt: secretReceipt({

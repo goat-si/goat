@@ -6,9 +6,11 @@
 //! Effect semantics follow the TS: a refusal before anything touched the page, `unknown
 //! lost_channel` once the effect may have started (scrolling an element into view counts).
 
-use super::outcome::{lost_channel, refused};
+use super::ops::race_with_dialog;
+use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::tab::TabHandle;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 mod actions;
 mod checked;
@@ -22,8 +24,8 @@ pub(crate) use {
     landing::HOLDS_FOCUS_FN, target::FRAMES_OF_ELEMENT_FN,
 };
 
-use dispatch::{click_at, dispatch, expired, mouse};
-use landing::{HitTest, Landing, resolve_point};
+use dispatch::{click_at, dispatch, expired, mouse, press_combo};
+use landing::{Element, HitTest, Landing, resolve_point};
 #[cfg(test)]
 pub(crate) use target::parse_role_selector;
 pub(crate) use target::{
@@ -57,6 +59,14 @@ struct Click<'a> {
 }
 
 impl Click<'_> {
+    fn hit(&self) -> HitTest<'_> {
+        HitTest {
+            button: self.button,
+            file_input: self.opens_chooser,
+            by_ref: false,
+        }
+    }
+
     /// Clicks the target where it takes the click, or refuses.
     async fn press(
         &self,
@@ -65,18 +75,18 @@ impl Click<'_> {
         effect: &mut Effect,
         retry: Option<(&checked::Checkable, bool)>,
     ) -> Result<(), Value> {
-        let hit = HitTest {
-            button: self.button,
-            file_input: self.opens_chooser,
-        };
-        let Landing { on, x, y, element } =
-            resolve_point(handle, target, Some(hit), effect).await?;
+        let landing = resolve_point(handle, target, Some(self.hit()), effect).await?;
         if let Some((check, want)) = retry
-            && !check.still_needed(&on, element, want).await
+            && !check.still_needed(&landing.on, landing.element, want).await
         {
             return Err(effect.fail("field_mismatch"));
         }
-        if expired(handle) {
+        self.press_at(landing, effect).await
+    }
+
+    async fn press_at(&self, landing: Landing, effect: &mut Effect) -> Result<(), Value> {
+        let Landing { on, x, y, .. } = landing;
+        if expired(&on) {
             return Err(effect.fail("expired"));
         }
         effect.started = true;
@@ -84,6 +94,148 @@ impl Click<'_> {
             .await
             .map_err(|_| lost_channel())
     }
+}
+
+/// What a step of a field script said. A dialog the page opens ends a step without an answer, and no step follows it.
+async fn field_step(on: &TabHandle, at: Option<Element>, script: &str, args: Value) -> String {
+    let call = async {
+        match at {
+            Some(element) => element.call(on, script, args).await,
+            None => on.call_world(script, &[args]).await,
+        }
+    };
+    match race_with_dialog(on, call).await {
+        Ok(Some(Value::String(said))) => said,
+        _ => String::new(),
+    }
+}
+
+/// Pastes text at the caret: the page gets a paste event first, and only what it leaves alone is inserted as text.
+async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Effect) -> Value {
+    let raw = request.get("target");
+    let target = raw.and_then(|raw| parse_target(Some(raw)));
+    let html = request.get("html").map_or(Some(false), Value::as_bool);
+    let known = target.is_some() == raw.is_some()
+        && !matches!(
+            target,
+            Some(Target::Point(..) | Target::ScreenshotPoint(..))
+        );
+    let text = actions::text_param(request).filter(|text| !text.is_empty());
+    let (Some(text), Some(html), true) = (text, html, known) else {
+        return refused("params_not_allowed");
+    };
+    let (on, id, element) = match &target {
+        None => (handle.clone(), None, None),
+        Some(target) => match actions::admitted_element(handle, target).await {
+            Ok((on, id, element)) => (on, Some(id), Some(element)),
+            Err(o) => return o,
+        },
+    };
+    let step = async |phase: &str| {
+        let args = json!({
+            "key": &handle.request_id, "phase": phase, "text": text, "html": html, "focused": id.is_none(),
+        });
+        field_step(&on, element, super::scripts::PASTE_VIRTUAL_FN, args).await
+    };
+    match step("looks").await.as_str() {
+        "ok" => {}
+        why @ ("field_mismatch" | "redaction_refused") => return refused(why),
+        _ => return refused("unavailable"),
+    }
+    if let Some(id) = id
+        && let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), effect).await
+    {
+        return o;
+    }
+    if expired(&on) {
+        return effect.fail("expired");
+    }
+    let said = step("paste").await;
+    match said.as_str() {
+        "handled" => {}
+        // Without a target nothing was clicked.
+        "focus_mismatch" if id.is_none() => return refused("field_mismatch"),
+        "focus_mismatch" => return refused("focus_mismatch"),
+        "redaction_refused" => return json!({"kind": "unknown", "reason": "redaction_refused"}),
+        _ => {
+            let Some(plain) = said.strip_prefix("insert\n").filter(|_| !expired(&on)) else {
+                return lost_channel();
+            };
+            let insert = dispatch(&on, "Input.insertText", json!({"text": one_newline(plain)}));
+            if !matches!(race_with_dialog(&on, insert).await, Ok(Some(_))) {
+                return lost_channel();
+            }
+        }
+    }
+    took(handle, &step("took").await)
+}
+
+/// The outcome of what a field holds after a write. A page may format or cut what it is given.
+fn took(handle: &TabHandle, said: &str) -> Value {
+    match said {
+        "ok" => dispatched_ok(&handle.request_id, None),
+        "differs" => dispatched_ok(&handle.request_id, Some(json!({"matches": false}))),
+        _ => lost_channel(),
+    }
+}
+
+/// Text as the insert takes it: composed, with one kind of line break.
+fn one_newline(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .nfc()
+        .collect()
+}
+
+/// Replaces the text of a field with one insert, and says ok only when the field then holds something new. Until the
+/// click nothing is sent. After it, text goes out only while the same field has the focus and is no secret.
+async fn replace_field(
+    handle: &TabHandle,
+    target: Option<Target>,
+    text: &str,
+    effect: &mut Effect,
+) -> Value {
+    let Some(target) =
+        target.filter(|t| !matches!(t, Target::Point(..) | Target::ScreenshotPoint(..)))
+    else {
+        return refused("params_not_allowed");
+    };
+    let (on, id, element) = match actions::admitted_element(handle, &target).await {
+        Ok(found) => found,
+        Err(o) => return o,
+    };
+    let step = async |phase: &str| {
+        let args = json!({"key": &handle.request_id, "phase": phase, "text": text});
+        field_step(&on, Some(element), super::scripts::REPLACE_FIELD_FN, args).await
+    };
+    match step("looks").await.as_str() {
+        "ok" => {}
+        why @ ("field_mismatch" | "redaction_refused") => return refused(why),
+        // Judging the field changes nothing in the page.
+        _ => return refused("unavailable"),
+    }
+    if let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), effect).await {
+        return o;
+    }
+    match step("marks").await.as_str() {
+        "ok" if !expired(&on) => {}
+        "focus_mismatch" => return refused("focus_mismatch"),
+        "redaction_refused" => return json!({"kind": "unknown", "reason": "redaction_refused"}),
+        _ => return lost_channel(),
+    }
+    let text = one_newline(text);
+    let sent = async {
+        // Some editors cancel an insert of nothing.
+        if text.is_empty() {
+            press_combo(&on, "Backspace", &[], Some(element)).await
+        } else {
+            dispatch(&on, "Input.insertText", json!({"text": text})).await
+        }
+    };
+    if !matches!(race_with_dialog(&on, sent).await, Ok(Some(_))) {
+        return lost_channel();
+    }
+    took(handle, &step("took").await)
 }
 
 /// Resolves and clicks a trigger target for `Page.fileChooserOpened` interception.
@@ -109,12 +261,17 @@ pub(crate) async fn run(
     request: &Map<String, Value>,
     _upload_roots: &[std::path::PathBuf],
 ) -> Value {
+    // An open dialog holds every input back until it is answered.
+    if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
+        return refused("dialog_open");
+    }
     let mut effect = Effect::default();
     match op {
         "click" => actions::run_click(handle, request, &mut effect).await,
         "hover" => actions::run_hover(handle, request, &mut effect).await,
         "type_text" => actions::run_type_text(handle, request, &mut effect).await,
-        "press_key" => actions::run_press_key(handle, request).await,
+        "paste" => paste(handle, request, &mut effect).await,
+        "press_key" => actions::run_press_key(handle, request, &mut effect).await,
         "scroll" => actions::run_scroll(handle, request, &mut effect).await,
         "set_value" => actions::run_set_value(handle, request, &mut effect).await,
         "select" => actions::run_select(handle, request).await,
@@ -125,11 +282,73 @@ pub(crate) async fn run(
 }
 
 #[cfg(test)]
-use {
-    dispatch::parse_modifiers, serde_json::json, tokio::time::Instant,
-    unicode_normalization::UnicodeNormalization,
-};
+use {dispatch::parse_modifiers, tokio::time::Instant};
 
 #[cfg(test)]
 #[path = "ops_input_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn keyboard_and_click_wait_for_the_named_control() {
+    use super::test_support::*;
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(r#"<!doctype html><body style="margin:0">
+        <button id="behind">Behind</button><div role="dialog" style="position:fixed;inset:0 0 auto;height:45px">Sign in</div>
+        <div style="margin-top:80px"><input id="other" oninput="out.textContent='wrong'">
+        <label id="reassign" for="leaves" onclick="this.htmlFor='other';other.focus()">Change field</label>
+        <label id="redirect"><input onfocus="other.focus()"></label><span id="wrap"><input oninput="out.textContent+=this.value"></span></div>
+        <textarea id="leaves" onkeydown="other.focus()"></textarea><textarea id="asks" onkeydown="confirm('Continue?')"></textarea><p id="out">got:</p>
+        <div style="position:relative;margin-top:150vh"><button id="late" onclick="this.animate([], 450).finished.then(() => next.hidden=false)">Ready</button><button id="next" hidden>Next</button>
+        <div id="cover" style="position:absolute;inset:0">Loading</div></div>
+        <script>addEventListener('scroll', () => requestAnimationFrame(() => cover.remove()), {once:true})</script>"#)).await;
+    let tab = open(&port, &server.url("/")).await;
+    let act = async |op: &str, selector: &str| {
+        let text = if matches!(selector, "#leaves" | "#asks") {
+            "a\nsecond"
+        } else {
+            "x"
+        };
+        let args = json!({"tabRef":tab, "target":{"kind":"selector", "selector":selector}, "key":"a", "text":text, "timeoutMs":1000});
+        port.dispatch_for_test(
+            thread().as_str(),
+            op,
+            selector,
+            args.as_object().unwrap(),
+            soon(),
+        )
+        .await
+    };
+    for op in ["type_text", "press_key"] {
+        assert_eq!(
+            act(op, "#redirect").await,
+            refused("focus_mismatch"),
+            "{op}"
+        );
+        assert_eq!(act(op, "#wrap").await["kind"], "ok", "{op}");
+    }
+    assert!(read_until(&port, &tab, "got:x").await);
+    assert_eq!(
+        act("type_text", "#reassign").await,
+        refused("focus_mismatch")
+    );
+    assert_eq!(act("click", "#behind").await, refused("occluded"));
+    let late = act("click", "#late").await;
+    assert_eq!(late["kind"], "ok");
+    assert!(!late.to_string().contains("observed:dom_mutated"));
+    assert_eq!(act("click", "#next").await["kind"], "ok");
+    assert_eq!(act("type_text", "#leaves").await, lost_channel());
+    assert!(read_until(&port, &tab, "got:x").await);
+    // An interrupted edit holds the tab until the agent observes it.
+    let observe = || send(&port, json!({"op":"observe", "tabRef":tab}));
+    ok_parts(observe().await);
+    let interrupted =
+        tokio::time::timeout(std::time::Duration::from_secs(5), act("type_text", "#asks")).await;
+    assert_eq!(interrupted.unwrap(), lost_channel());
+    assert_eq!(
+        ok_parts(observe().await).1.unwrap()["dialog"]["type"],
+        "confirm"
+    );
+    ok_parts(send(&port, json!({"op":"dialog", "tabRef":tab, "accept":false})).await);
+    port.shutdown().await;
+}

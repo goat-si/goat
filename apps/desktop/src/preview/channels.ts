@@ -1,4 +1,4 @@
-// Sandboxed preload.cts must inline these channels. preloadChannels.test.ts checks that the literals match.
+// Main and preload.cts share these. The preload bundles this file.
 export { MENU_ACTION_CHANNEL } from "./mainChannels.ts";
 export const PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL = "desktop:preview-set-forwarded-shortcuts";
 export const PREVIEW_CREATE_TAB_CHANNEL = "desktop:preview-create-tab";

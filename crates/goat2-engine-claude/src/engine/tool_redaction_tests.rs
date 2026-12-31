@@ -621,35 +621,18 @@ fn can_use_tool_enforces_goat_mcp_read_only_vs_approval_boundary() {
                     assert_eq!(summary, "Screen tool");
                     assert!(!summary.contains("secret_screen_code"));
                 }
-                if tool_name == "mcp__goat__goat_call" {
-                    // `mcp__goat__goat_call` must suppress session-wide always-allow options
-                    // and never emit `updatedPermissions` on AcceptForSession.
-                    if let Some(TurnItemBody::ApprovalRequest { options, .. }) =
-                        item.as_ref().map(|i| &i.body)
-                    {
-                        assert!(
-                            !options.as_deref().unwrap_or(&[]).iter().any(|o| matches!(
-                                o.decision,
-                                goat2_contracts::ApprovalDecision::AcceptForSession
-                            )),
-                            "{tool_name} must suppress AcceptForSession option: {options:?}"
-                        );
-                    }
-                    let res = permission_result(
-                        tool_name,
-                        &tool_use_id,
-                        &input,
-                        None,
-                        &RequestAnswer {
-                            outcome: RequestOutcome::AcceptForSession,
-                            text: None,
-                            answers: None,
-                        },
-                    );
-                    assert!(
-                        res.get("updatedPermissions").is_none(),
-                        "{tool_name} must not emit updatedPermissions: {res}"
-                    );
+                // None of these offers a session-wide grant, or gives one to a client that asks.
+                let Some(TurnItemBody::ApprovalRequest { options, .. }) = item.map(|i| i.body)
+                else {
+                    panic!("{tool_name} opens an approval item");
+                };
+                let offered: Vec<_> = options.iter().flatten().map(|o| &o.decision).collect();
+                use goat2_contracts::ApprovalDecision::{Accept, Decline};
+                assert_eq!(offered, [&Decline, &Accept], "{tool_name}");
+                for outcome in [RequestOutcome::AcceptForSession, RequestOutcome::AcceptAlways] {
+                    let answer = RequestAnswer { outcome, text: None, answers: None };
+                    let res = permission_result(tool_name, &tool_use_id, &input, None, &answer);
+                    assert!(res.get("updatedPermissions").is_none(), "{tool_name}: {res}");
                 }
                 if tool_name == "mcp__goat__goat_call" && input.get("command").is_some() {
                     assert_eq!(summary, "mcp__goat__goat_call: worktree.remove");

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.diff
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.foundation.lazy.items
@@ -455,6 +456,7 @@ fun ReviewAddCommentModalSheet(
     val form = rememberGoatFormSheet(isDirty = commentText.isNotBlank() || attachments.isNotEmpty(), onClose = onDismiss)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.clearFocusOnOutsideTouch(),
         sheetState = form.state,
         properties = form.properties,
         containerColor = colors.sheet,

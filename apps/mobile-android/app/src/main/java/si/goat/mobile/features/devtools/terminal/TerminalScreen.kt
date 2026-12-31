@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.terminal
 
+import si.goat.mobile.designsystem.components.ownsKeyboard
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
@@ -446,6 +447,7 @@ private fun ThreadTerminalScreen(
 
     Column(
         modifier = modifier
+            .ownsKeyboard()
             .fillMaxSize()
             .background(colors.screen)
             .windowInsetsPadding(WindowInsets.statusBars)

@@ -1,320 +1,375 @@
 // @vitest-environment jsdom
-// The composer's secret surfaces around the chips: details popover, Add secret dialog, sent-key warning and card fill.
-import { act, useState } from "react";
+// A key on its way into a message, through the real editor: it waits in the bar until the person decides.
+import { act, createRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerVisibleSecretCard, secretRequestDraftKey, secretRequestDrafts } from "../dock/secretRequestDraftStore.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import type { HostClient } from "../host/client.ts";
+import { threadKey } from "@goat2/client";
 import { V1I18n } from "../i18n.tsx";
-import {
-  registerVisibleSecretCard,
-  secretRequestDraftKey,
-  secretRequestDrafts,
-} from "../dock/secretRequestDraftStore.ts";
-import { extractIsolatedSecrets } from "./composerSecretIsolation.ts";
-import {
-  clearIsolatedSecretsForScope,
-  dropVaultedSecretsForDraft,
-  getIsolatedSecretChips,
-  isolateSecretsInScope,
-  keepSecretsOfEdit,
-  moveNewThreadSecrets,
-  readIsolatedSecret,
-} from "./composerSecretStore.ts";
-import { ComposerSecretTray } from "./ComposerSecretTray.tsx";
-import {
-  closeAddSecretDialog,
-  dismissSentSecretNotice,
-  noteSentSecrets,
-  openAddSecretDialog,
-} from "./composerSecretUi.ts";
+import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
+import { clearComposerDraft, composerDraftKeyForThread, flushComposerDraftPersistence, getComposerDraft, setComposerDraft } from "./composerDraftStore.ts";
+import { readDraftChips } from "./composerDraftChips.ts";
+import type { SecretDestination } from "./composerSecretScope.ts";
+import { withoutExpiredSecrets } from "./composerSecretRef.ts";
+import { closeAddSecretDialog, dismissSentSecretNotice, noteSentSecrets } from "./composerSecretUi.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const THREAD = "thr_tray_test";
-const SCOPE = "draft:" + THREAD;
+const DRAFT = composerDraftKeyForThread(THREAD);
 const KEY = "ghp_abcdefghij1234567890klmnop";
-const NEWER_KEY = "ghp_zyxwvutsrq0987654321ponmlk";
+const OTHER_KEY = "sk-proj-99887766554433221100abcd";
+const HELD = "secret-ref:0123456789abcdef0123456789abcdef";
 
 let cleanup: (() => void) | null = null;
-let draft = "";
-
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
-  draft = "";
   act(() => {
     closeAddSecretDialog();
-    for (const scope of [SCOPE, "draft:new"]) {
-      clearIsolatedSecretsForScope(scope);
-      dismissSentSecretNotice(scope);
-    }
+    dismissSentSecretNotice("draft:" + THREAD);
   });
+  cleanup?.();
+  cleanup = null;
+  clearComposerDraft(DRAFT);
+  window.localStorage.clear();
   document.body.innerHTML = "";
 });
 
-function mountTray(initial = "") {
-  draft = initial;
+type Answer = { ok: boolean; value?: unknown; error?: { reason: string; message: string } };
+
+function mount(options: { readonly hold?: () => Answer; readonly create?: (name: string) => Answer; readonly identity?: string; readonly destination?: SecretDestination; readonly remoteSecrets?: boolean } = {}) {
+  const created: Array<{ name: unknown; value: unknown; machine?: unknown }> = [];
+  const holdComposerSecret = vi.fn(async (_thread: string, _value: string, _id: string) => options.hold?.() ?? { ok: false, error: { reason: "not_available", message: "" } });
+  const client = {
+    getSnapshot: () => ({ connection: "open", state: { cards: {} } }),
+    subscribe: () => () => {},
+    setDocumentHidden: () => {},
+    watchHostStatus: (cb: (status: Record<string, unknown>) => void) => (cb({ secrets: true }), () => {}),
+    watchHostCapability: (field: string, cb: (on: boolean) => void) => (cb(field === "remoteSecrets" && options.remoteSecrets === true), () => {}),
+    holdComposerSecret,
+    command: async (body: Record<string, unknown>) => {
+      created.push({ name: body.name, value: body.value, ...(body.machine ? { machine: body.machine } : {}) });
+      const answer = options.create?.(String(body.name)) ?? { ok: true };
+      return answer.ok ? { ok: true, value: { secret: { id: "v", name: body.name, scope: "global", source: "local_vault", createdAt: "2026-12-20T00:00:00.000Z" } } } : answer;
+    },
+  } as unknown as HostClient;
+  const editor = createRef<ComposerEditorHandle>();
+  const large: string[] = [];
+  let set: { disabled: (on: boolean) => void; rich: (on: boolean) => void; destination: (to: SecretDestination) => void };
   function Harness() {
-    const [value, setValue] = useState(initial);
-    const update = (next: string) => {
-      draft = next;
-      setValue(next);
-    };
+    const [value, setValue] = useState("");
+    const [disabled, setDisabled] = useState(false);
+    const [rich, setRich] = useState(false);
+    const [destination, setDestination] = useState(options.destination);
+    set = { disabled: setDisabled, rich: setRich, destination: setDestination };
     return (
       <V1I18n>
-        <p>{value.length}</p>
-        <ComposerSecretTray
-          scopeKey={SCOPE}
-          disabled={false}
-          onReplacePlaceholder={(from, to) => update(draft.split(from).join(to))}
-          onInsertText={(text) => update(draft + text)}
-        />
+        <HostProvider value={{ client, now: () => new Date(0), desktop: false, build: null }} offline={null}>
+          <ComposerPromptEditor
+            ref={editor}
+            draftIdentity={options.identity ?? "thread:" + THREAD + ":draft"}
+            value={value}
+            placeholder="Write a message"
+            enableInlineChips
+            disabled={disabled}
+            secretDestination={destination}
+            richTextEnabled={rich}
+            onChange={(next) => {
+              setValue(next);
+              setComposerDraft(DRAFT, { text: next });
+            }}
+            onLargePaste={(text) => large.push(text)}
+            onRemoveLargePaste={() => {}}
+            onSubmit={() => {}}
+          />
+        </HostProvider>
       </V1I18n>
     );
   }
-  const container = document.createElement("div");
-  document.body.appendChild(container);
+  const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
-  cleanup = () => {
-    act(() => root.unmount());
-    container.remove();
-  };
+  cleanup = () => act(() => root.unmount());
   act(() => root.render(<Harness />));
+  const transfer = async (type: "paste" | "drop", text: string, html = "", uri = "") => {
+    const prose = container.querySelector<HTMLElement>(".ProseMirror")!;
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    const data = { getData: (kind: string) => (kind === "text/plain" ? text : kind === "text/html" ? html : kind === "text/uri-list" ? uri : ""), files: [], items: [], types: ["text/plain"] };
+    Object.defineProperties(event, { clipboardData: { value: data }, dataTransfer: { value: data }, clientX: { value: 0 }, clientY: { value: 0 } });
+    await act(async () => {
+      prose.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      await vi.dynamicImportSettled();
+    });
+    await act(async () => { await vi.dynamicImportSettled(); });
+  };
+  return { client, container, created, editor, holdComposerSecret, large, set: set!, transfer, text: () => editor.current!.getValue() };
 }
 
-/** The dialog's code loads the first time it opens. */
-async function openDialog() {
-  act(() => openAddSecretDialog(SCOPE));
-  await act(() => vi.dynamicImportSettled());
-}
-
-function paste(text: string) {
-  const result = extractIsolatedSecrets({
-    text,
-    existingNames: new Set(getIsolatedSecretChips(SCOPE).map((chip) => chip.suggestedName)),
-  });
-  isolateSecretsInScope(SCOPE, result.extracted);
-  return result.redactedText;
-}
-
-function query<T extends HTMLElement>(selector: string): T {
-  const element = document.querySelector<T>(selector);
-  if (!element) throw new Error("not on screen: " + selector);
-  return element;
-}
-
-async function click(selector: string) {
+const action = (name: string) => document.querySelector<HTMLButtonElement>('[data-shield-action="' + name + '"]');
+async function choose(name: string) {
   await act(async () => {
-    query(selector).click();
-    await Promise.resolve();
+    action(name)!.click();
+    await vi.dynamicImportSettled();
   });
 }
+const stored = () => Object.values({ ...window.localStorage }).join("\n");
 
-function type(input: HTMLInputElement, value: string) {
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-}
-
-async function submit(form: HTMLFormElement | null) {
-  await act(async () => {
-    form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await Promise.resolve();
-  });
-}
-
-describe("pasted key details", () => {
-  it("puts the key in the message only after a second confirmation", async () => {
-    mountTray(paste("token " + KEY));
-    const id = getIsolatedSecretChips(SCOPE)[0]!.id;
-    await click('[data-secret-manage="' + id + '"]');
-    expect(document.body.innerHTML).not.toContain(KEY);
-
-    await click('[data-secret-paste-as-is="' + id + '"]');
-    expect(draft).not.toContain(KEY);
-    await click('[data-secret-insert-raw="' + id + '"]');
-
-    expect(draft).toBe("token " + KEY);
-    expect(getIsolatedSecretChips(SCOPE)).toHaveLength(0);
-    expect(readIsolatedSecret(id)).toBeUndefined();
+describe("a pasted key", () => {
+  it("reaches no editor text, draft, storage or attribute before a choice, also behind hidden characters", async () => {
+    const view = mount();
+    const states: string[] = [];
+    const observer = new MutationObserver(() => states.push(document.body.innerHTML));
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    await view.transfer("paste", "Deploy with sk-\u202Eproj-998877\u200B665544\u00AD33221100abcd now");
+    flushComposerDraftPersistence();
+    observer.disconnect();
+    expect(view.text()).toBe("");
+    expect(view.container.textContent).toContain("sk-••••abcd");
+    expect(states.filter((html) => html.includes("99887766554433221100abcd"))).toEqual([]);
+    expect(stored()).not.toContain("99887766554433221100abcd");
+    await choose("redact");
+    expect(view.text()).toBe("Deploy with [REDACTED:openai-style-key] now");
+    expect(document.querySelector("[data-composer-secret-shield]")).toBeNull();
   });
 
-  it("renames the key in the message too and refuses a name that is itself a key", async () => {
-    mountTray(paste("GITHUB_TOKEN=" + KEY));
-    const id = getIsolatedSecretChips(SCOPE)[0]!.id;
-    await click('[data-secret-manage="' + id + '"]');
-    const input = query<HTMLInputElement>('[data-secret-popover="' + id + '"] input');
-
-    type(input, NEWER_KEY);
-    await submit(input.form);
-    expect(document.querySelector('[role="alert"]')).not.toBeNull();
-    expect(draft).toBe("GITHUB_TOKEN=[secret:GITHUB_TOKEN]");
-
-    type(input, "DEPLOY_TOKEN");
-    await submit(input.form);
-    expect(draft).toBe("GITHUB_TOKEN=[secret:DEPLOY_TOKEN]");
+  it("waits the same way when it is dropped, and goes in as text only on request", async () => {
+    document.elementFromPoint ??= () => null;
+    const view = mount();
+    await view.transfer("drop", "token " + KEY);
+    expect(view.text()).toBe("");
+    await choose("as-is");
+    expect(view.text()).toBe("token " + KEY);
   });
 
-  it("replaces the older key that had the same name", async () => {
-    const first = paste("GITHUB_TOKEN=" + KEY);
-    const second = paste("GITHUB_TOKEN=" + NEWER_KEY);
-    mountTray(first + " " + second);
-    const [older, newer] = getIsolatedSecretChips(SCOPE);
-    await click('[data-secret-manage="' + newer!.id + '"]');
-    await click('[data-secret-replace="' + newer!.id + '"]');
-
-    expect(readIsolatedSecret(newer!.id)).toBeUndefined();
-    const left = getIsolatedSecretChips(SCOPE);
-    expect(left.map((chip) => chip.suggestedName)).toEqual(["GITHUB_TOKEN"]);
-    expect(readIsolatedSecret(older!.id)).toBe(NEWER_KEY);
-    expect(draft).toBe("GITHUB_TOKEN=[secret:GITHUB_TOKEN] GITHUB_TOKEN=[secret:GITHUB_TOKEN]");
+  it("is saved under the chosen name, once also when another key fails first, and the message carries the references", async () => {
+    let taken = true;
+    const view = mount({ create: (name) => (taken && name === "DEPLOY" ? { ok: false, error: { reason: "already_exists", message: "taken" } } : { ok: true }) });
+    await view.transfer("paste", "use " + OTHER_KEY + " and " + KEY);
+    await choose("save");
+    const names = document.querySelectorAll<HTMLInputElement>("[data-composer-secret-shield] input");
+    expect(document.activeElement).toBe(names[0]);
+    names[0]!.value = "FIRST";
+    names[1]!.value = "DEPLOY";
+    await choose("save");
+    expect(document.querySelector("[data-shield-problem]")?.textContent).toContain("DEPLOY");
+    expect([names[0]!.readOnly, names[1]!.readOnly]).toEqual([true, false]);
+    expect(view.text()).toBe("");
+    taken = false;
+    await choose("save");
+    expect(view.created).toEqual([{ name: "FIRST", value: OTHER_KEY }, { name: "DEPLOY", value: KEY }, { name: "DEPLOY", value: KEY }]);
+    expect(view.text()).toBe("use vault:FIRST and vault:DEPLOY");
+    expect([...view.container.querySelectorAll('[data-composer-chip="secret"]')].map((chip) => chip.firstElementChild?.textContent)).toEqual(["FIRST", "DEPLOY"]);
   });
-});
 
-describe("filling the card on screen", () => {
-  const key = secretRequestDraftKey(THREAD, "req_1");
+  it("is held once with one request id for every try, and the message carries the host's id", async () => {
+    let full = true;
+    const view = mount({ hold: () => (full ? { ok: false, error: { reason: "store_failed", message: "" } } : { ok: true, value: { vault: { type: "held", heldId: HELD, expiresAt: "2099-01-01T00:00:00Z" } } }) });
+    await view.transfer("paste", KEY);
+    await choose("hold");
+    expect(view.text()).toBe("");
+    full = false;
+    await choose("hold");
+    expect(view.text()).toBe(HELD);
+    expect(new Set(view.holdComposerSecret.mock.calls.map((call) => call[2])).size).toBe(1);
+    expect(view.holdComposerSecret.mock.calls[0]?.slice(0, 2)).toEqual([THREAD, KEY]);
+  });
 
-  it("writes the key into the card's draft and moves focus there, without submitting", async () => {
+  it("offers no hold where the host cannot do it", async () => {
+    const view = mount();
+    await view.transfer("paste", KEY);
+    await choose("hold");
+    expect(action("hold")).toBeNull();
+    expect(action("save")).not.toBeNull();
+    cleanup?.();
+    const fresh = mount({ identity: "thread:new:draft" });
+    await fresh.transfer("paste", KEY);
+    expect(action("hold")).toBeNull();
+  });
+
+  it.each([true, false])("goes to the Vault of the machine that runs the thread, or nowhere (supported: %s)", async (remoteSecrets) => {
+    const machine = { nodeId: "node_mini", name: "Mac mini" };
+    const remote = threadKey(THREAD, machine);
+    const cases: ReadonlyArray<[string, SecretDestination]> = [["thread:" + remote + ":draft", null], ["thread:" + remote + ":retry:run_1:msg_1", null], ["side:" + remote + ":msg_1", null], ["thread:new:draft", machine], ["bot:b1:draft", remote]];
+    for (const [identity, destination] of cases) {
+      const view = mount({ destination, remoteSecrets, identity });
+      await view.transfer("paste", KEY);
+      expect(action("hold")).toBeNull();
+      expect(action("save")!.textContent).toMatch(/Mac mini|node_mini/);
+      expect(action("save")!.disabled).toBe(!remoteSecrets);
+      if (remoteSecrets) {
+        await choose("save");
+        await choose("save");
+      } else act(() => document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+      expect(view.created.map((saved) => (saved.machine as { nodeId: string }).nodeId)).toEqual(remoteSecrets ? ["node_mini"] : []);
+      cleanup?.();
+    }
+  });
+
+  it("is saved again when the machine of a new thread changes after a part was saved", async () => {
+    let taken = true;
+    const view = mount({ identity: "thread:new:draft", destination: { nodeId: "node_mini", name: "Mac mini" }, remoteSecrets: true, create: (name) => (taken && name === "SECOND" ? { ok: false, error: { reason: "already_exists", message: "" } } : { ok: true }) });
+    await view.transfer("paste", KEY + " " + OTHER_KEY);
+    await choose("save");
+    const names = document.querySelectorAll<HTMLInputElement>("[data-composer-secret-shield] input");
+    names[0]!.value = "FIRST";
+    names[1]!.value = "SECOND";
+    await choose("save");
+    taken = false;
+    act(() => view.set.destination({ nodeId: "node_studio", name: "Mac Studio" }));
+    await choose("save");
+    expect(view.created.map((saved) => [saved.name, (saved.machine as { nodeId: string }).nodeId])).toEqual([["FIRST", "node_mini"], ["SECOND", "node_mini"], ["FIRST", "node_studio"], ["SECOND", "node_studio"]]);
+  });
+
+  it("stays on this machine for a local thread, also while the next new thread is set to another one", async () => {
+    const view = mount({ destination: { nodeId: "node_mini", name: "Mac mini" }, remoteSecrets: true });
+    await view.transfer("paste", KEY);
+    await choose("save");
+    await choose("save");
+    expect(view.created).toHaveLength(1);
+    expect(view.created[0]).not.toHaveProperty("machine");
+  });
+
+  it("stays out of a collapsed paste, with every key replaced", async () => {
+    const view = mount();
+    const lines = Array.from({ length: 28 }, (_, i) => "LINE_" + i + "=value_" + i);
+    lines[4] = "A=" + OTHER_KEY;
+    lines[9] = "B=" + KEY;
+    await view.transfer("paste", lines.join("\n"));
+    expect(view.large).toEqual([]);
+    await choose("redact");
+    expect(view.large).toHaveLength(1);
+    expect(view.large[0]).toContain("A=[REDACTED:openai-style-key]");
+    expect(view.large[0]).toContain("B=[REDACTED:github-token]");
+  });
+
+  it.each(["paste", "drop"] as const)("waits when only the formatted content of a %s holds it", async (type) => {
+    document.elementFromPoint ??= () => null;
+    const view = mount();
+    await view.transfer(type, "", "<p>use <b>ghp_</b>" + KEY.slice(4) + "</p>");
+    expect(view.text()).toBe("");
+    await choose("cancel");
+    expect(view.text()).toBe("");
+    await view.transfer(type, "harmless", "<p>use " + KEY + "</p>");
+    await choose("redact");
+    expect(view.text()).toBe("use [REDACTED:github-token]");
+    await view.transfer(type, "token\u200B" + KEY);
+    await choose("cancel");
+    await view.transfer(type, "", "", "https://example.com/?key=" + KEY);
+    await choose("cancel");
+    expect(view.text()).toBe("use [REDACTED:github-token]");
+  });
+
+  it("is refused as the name of the entry, and nothing is saved", async () => {
+    const view = mount();
+    await view.transfer("paste", KEY);
+    await choose("save");
+    const name = document.querySelector<HTMLInputElement>("[data-composer-secret-shield] input")!;
+    for (const refused of [KEY, "MY-" + KEY, OTHER_KEY, "glpat-AbCdEf1234567890GhIjKl", "MY KEY]"]) {
+      name.value = refused;
+      await choose("save");
+      expect(document.querySelector("[data-shield-problem]")).not.toBeNull();
+    }
+    expect([view.created, view.text()]).toEqual([[], ""]);
+  });
+
+  it("keeps waiting while the composer is locked or rebuilt, and a second paste waits behind it", async () => {
+    const view = mount();
+    await view.transfer("paste", "first " + KEY + " ");
+    await view.transfer("paste", "second " + OTHER_KEY);
+    act(() => view.set.disabled(true));
+    expect(action("save")!.disabled).toBe(true);
+    act(() => { view.set.disabled(false); view.set.rich(true); });
+    await choose("redact");
+    expect(view.text().trim()).toBe("first [REDACTED:github-token]");
+    await choose("redact");
+    expect(view.text()).toBe("first [REDACTED:github-token] second [REDACTED:openai-style-key]");
+    expect(action("save")).toBeNull();
+  });
+
+  it("stays inside a code block as text", async () => {
+    const view = mount();
+    act(() => view.set.rich(true));
+    act(() => view.editor.current!.setValue("~~~\nX=\n~~~".replaceAll("~", "\u0060")));
+    await view.transfer("paste", KEY + " tail\nnext");
+    await choose("save");
+    await choose("save");
+    expect(view.text().split("\n").slice(1, 3)).toEqual(["X=vault:" + String(view.created[0]!.name) + " tail", "next"]);
+  });
+
+  it("cannot be forged by a chip on a copied page", async () => {
+    const view = mount();
+    const chip = (source: string) => '<span data-composer-secret="" source="' + source + '" label="OPENAI_KEY">OPENAI_KEY</span>';
+    await view.transfer("paste", "", "<p>" + chip("vault:OPENAI_KEY " + KEY) + "</p>");
+    expect(view.text()).toBe("OPENAI_KEY");
+  });
+
+  it("fills the one open card and leaves only the text around it, once the message is free again", async () => {
+    const request = secretRequestDraftKey(THREAD, "req_1");
     const form = document.body.appendChild(document.createElement("form"));
     form.id = "card-form";
-    const field = form.appendChild(document.createElement("input"));
-    const unregister = registerVisibleSecretCard({ threadId: THREAD, requestKey: key, formId: "card-form" });
-    try {
-      mountTray(paste(KEY));
-      const id = getIsolatedSecretChips(SCOPE)[0]!.id;
-      await click('[data-secret-manage="' + id + '"]');
-      await click('[data-secret-fill-card="' + id + '"]');
-      expect(secretRequestDrafts.read(key).secret).toBe(KEY);
-      expect(document.activeElement).toBe(field);
-      expect(getIsolatedSecretChips(SCOPE)).toHaveLength(1);
-    } finally {
-      act(() => {
-        unregister();
-        secretRequestDrafts.clear(key);
-      });
-    }
-  });
-
-  it("offers nothing when two cards could take the key, or the card belongs to another thread", async () => {
-    const cards = [
-      registerVisibleSecretCard({ threadId: THREAD, requestKey: "a", formId: "none" }),
-      registerVisibleSecretCard({ threadId: THREAD, requestKey: "b", formId: "none" }),
-    ];
-    mountTray(paste(KEY));
-    const id = getIsolatedSecretChips(SCOPE)[0]!.id;
-    await click('[data-secret-manage="' + id + '"]');
-    expect(document.querySelector("[data-secret-fill-card]")).toBeNull();
+    form.appendChild(document.createElement("input"));
+    const view = mount();
+    const unregister = registerVisibleSecretCard({ threadId: THREAD, requestKey: request, formId: "card-form" });
+    await view.transfer("paste", "for " + KEY);
+    act(() => view.set.disabled(true));
+    let other = () => {};
+    act(() => { other = registerVisibleSecretCard({ threadId: THREAD, requestKey: "second", formId: "none" }); });
+    expect(action("fill")).toBeNull();
+    act(() => other());
+    await choose("fill");
+    expect(secretRequestDrafts.read(request).secret).toBe(KEY);
+    expect(document.activeElement).toBe(form.firstElementChild);
+    expect(view.text()).toBe("");
+    act(() => view.set.disabled(false));
+    await choose("redact");
+    expect(view.text()).toBe("for [REDACTED:github-token]");
     act(() => {
-      for (const unregister of cards) unregister();
+      unregister();
+      secretRequestDrafts.clear(request);
     });
-    let unregisterOther = () => {};
-    act(() => {
-      unregisterOther = registerVisibleSecretCard({ threadId: "thr_other", requestKey: "c", formId: "none" });
-    });
-    expect(document.querySelector("[data-secret-fill-card]")).toBeNull();
-    act(() => unregisterOther());
   });
 });
 
-describe("Add secret dialog", () => {
-  it("reads NAME=value from one paste and puts only the name in the message", async () => {
-    mountTray("Use ");
-    await openDialog();
-    const [value, name] = document.querySelectorAll<HTMLInputElement>("[data-add-secret-dialog] input");
-    expect(value!.type).toBe("password");
-    type(value!, "STRIPE_KEY=plain-value-1234");
-    expect(name!.value).toBe("STRIPE_KEY");
-    await submit(value!.form);
-
-    expect(draft).toBe("Use [secret:STRIPE_KEY] ");
-    const chip = getIsolatedSecretChips(SCOPE)[0]!;
-    expect(JSON.stringify(chip)).not.toContain("plain-value-1234");
-    expect(readIsolatedSecret(chip.id)).toBe("plain-value-1234");
-    expect(document.querySelector("[data-add-secret-dialog]")).toBeNull();
+it("asks where a key from the Add secret dialog goes, and never shows it", async () => {
+  const view = mount();
+  await act(async () => {
+    view.editor.current!.openAddSecret!();
+    await vi.dynamicImportSettled();
   });
-
-  it("keeps a 1Password reference as a reference, with no save to vault action", async () => {
-    mountTray();
-    await openDialog();
-    const [value, name] = document.querySelectorAll<HTMLInputElement>("[data-add-secret-dialog] input");
-    type(value!, "op://Work/Deploy/token");
-    type(name!, "DEPLOY_TOKEN");
-    await submit(value!.form);
-    const chip = getIsolatedSecretChips(SCOPE)[0]!;
-    expect(readIsolatedSecret(chip.id)).toBe("op://Work/Deploy/token");
-    expect(document.querySelector("[data-secret-save-vault]")).toBeNull();
+  const [value, name] = document.querySelectorAll<HTMLInputElement>("[data-add-secret-dialog] input");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(value, "STRIPE_KEY=plain-value-1234");
+    value!.dispatchEvent(new Event("input", { bubbles: true }));
   });
-
-  it("keeps a Base64 secret whole and leaves the name to the person", async () => {
-    mountTray();
-    await openDialog();
-    const [value, name] = document.querySelectorAll<HTMLInputElement>("[data-add-secret-dialog] input");
-    type(value!, "QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
-    expect(name!.value).toBe("");
-    expect(document.body.innerHTML).not.toContain("QWxhZGRp");
-    type(name!, "BASIC_AUTH");
-    await submit(value!.form);
-    expect(draft).toBe("[secret:BASIC_AUTH] ");
-    expect(readIsolatedSecret(getIsolatedSecretChips(SCOPE)[0]!.id)).toBe("QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
-  });
-
-  it("opens only in the composer it was asked from", () => {
-    mountTray();
-    act(() => openAddSecretDialog("draft:thr_other"));
-    expect(document.querySelector("[data-add-secret-dialog]")).toBeNull();
-  });
+  expect(name!.value).toBe("STRIPE_KEY");
+  await act(async () => { value!.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(document.body.innerHTML).not.toContain("plain-value-1234");
+  await choose("save");
+  await choose("save");
+  expect(view.created).toEqual([{ name: "STRIPE_KEY", value: "plain-value-1234" }]);
+  expect(view.text().trim()).toBe("vault:STRIPE_KEY");
 });
 
-describe("a key found in a sent message", () => {
-  it("warns that it must be replaced, names the provider and never shows the key", async () => {
-    mountTray();
-    await act(async () => noteSentSecrets(THREAD, "here it is " + KEY));
-    const notice = query('[data-sent-secret-notice="true"]');
-    expect(notice.textContent).toContain("GitHub");
-    expect(document.body.innerHTML).not.toContain(KEY);
-    act(() => notice.querySelector("button")!.click());
-    expect(document.querySelector("[data-sent-secret-notice]")).toBeNull();
-  });
-
-  it("warns for the same keys that a paste isolates", async () => {
-    for (const [text, label] of [
-      ["glpat-abcdefghij1234567890", "GitLab"],
-      ["-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----", ""],
-    ] as const) {
-      mountTray();
-      await act(async () => noteSentSecrets(THREAD, text));
-      expect(query('[data-sent-secret-notice="true"]').textContent).toContain(label);
-      cleanup?.();
-      act(() => dismissSentSecretNotice(SCOPE));
-    }
-  });
-
-  it("says nothing for ordinary text or a placeholder", async () => {
-    mountTray();
-    await act(async () => noteSentSecrets(THREAD, "use [secret:GITHUB_TOKEN] please"));
-    expect(document.querySelector("[data-sent-secret-notice]")).toBeNull();
-  });
-
-  it("follows a new thread to the thread its first message created, with its undecided keys", async () => {
-    isolateSecretsInScope("draft:new", extractIsolatedSecrets({ text: KEY }).extracted);
-    mountTray();
-    dropVaultedSecretsForDraft(null);
-    act(() => moveNewThreadSecrets(THREAD));
-    // The scan ends after the keys moved. The send names the created thread, so the warning still finds it.
-    await act(async () => noteSentSecrets(THREAD, "here " + KEY));
-    expect(document.querySelector("[data-sent-secret-notice]")).not.toBeNull();
-    expect(getIsolatedSecretChips(SCOPE)).toHaveLength(1);
-    expect(getIsolatedSecretChips("draft:new")).toHaveLength(0);
-  });
+it("drops a held reference from a restored draft once the host has forgotten it", () => {
+  const chip = { source: HELD, label: "KEY", expiresAt: "2026-12-31T10:15:00Z" };
+  const chips = readDraftChips({ pullRequestChips: [], skillChips: [], secretChips: [chip, { source: 1 }] })!.secretChips!;
+  expect(chips).toEqual([chip]);
+  const before = Date.parse("2026-12-31T10:14:59Z");
+  expect(withoutExpiredSecrets("use " + HELD, chips, before)).toBe("use " + HELD);
+  expect(withoutExpiredSecrets("use " + HELD, chips, before + 1000)).toBe("use ");
+  expect(withoutExpiredSecrets("use " + HELD, [], before)).toBe("use ");
+  setComposerDraft(DRAFT, { text: "vault:NAME" });
+  expect(getComposerDraft(DRAFT).text).toBe("vault:NAME");
 });
 
-describe("an edited queued message", () => {
-  it("leaves its keys with the thread, because the saved text holds only their names", () => {
-    isolateSecretsInScope("edit:thread:" + THREAD + ":q_1", extractIsolatedSecrets({ text: KEY }).extracted);
-    keepSecretsOfEdit("edit:thread:" + THREAD + ":q_1");
-    expect(getIsolatedSecretChips(SCOPE)).toHaveLength(1);
-    isolateSecretsInScope("edit:bot:b1:x", extractIsolatedSecrets({ text: NEWER_KEY }).extracted);
-    keepSecretsOfEdit("edit:bot:b1:x");
-    expect(getIsolatedSecretChips("edit:bot:b1:x")).toEqual([]);
+it("warns after a key was sent, names the provider and never shows the key", async () => {
+  const view = mount();
+  await act(async () => {
+    await noteSentSecrets(THREAD, "here it is " + KEY);
+    await vi.dynamicImportSettled();
   });
+  const notice = view.container.querySelector("[data-sent-secret-notice]");
+  expect(notice?.textContent).toContain("GitHub");
+  expect(notice?.textContent).not.toContain(KEY);
 });

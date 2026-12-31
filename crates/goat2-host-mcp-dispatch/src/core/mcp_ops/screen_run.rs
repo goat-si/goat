@@ -295,24 +295,14 @@ impl McpSurface {
             }
             _ => goat2_contracts::ScreenRunStatus::Failed,
         };
+        let answer_bytes = self.answer_bytes(&caller.thread_id);
         let shortened = long_output::fit_screen_frame(
             &mut frame,
             take_long_reads(),
+            answer_bytes,
             &|text| McpHost::redact_text(self, text),
             &|text| McpHost::save_long_output(self, &caller.thread_id, text),
         );
-        // What the agent now reads is the base of the next desktop diff; a cell that failed shows
-        // nothing.
-        if status == goat2_contracts::ScreenRunStatus::Completed
-            && let (Some(engine), Some(shown)) = (&self.options().app_engine, frame.get("value"))
-        {
-            // Missing it only costs the next read its short form, so a busy engine is not waited for.
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                engine.note_cell_shown(&caller.thread_id, shown),
-            )
-            .await;
-        }
         let possibly_landed: Vec<_> = landed_calls.lock().unwrap().iter().copied().collect();
         // Named (returned or emitted) screenshots reach the model, else a completed cell's latest
         // (screen::cell_images); the rest are dropped here and never stored.
@@ -355,6 +345,25 @@ impl McpSurface {
                 actions.calls.clone(),
             )
         };
+        // What the agent now reads is the base of the next desktop diff; a cell that failed shows
+        // nothing, and a cut answer not all of it. Beside these parts an answer holds under 2 KiB
+        // and up to 160 bytes for each picture.
+        let rest = json!([&steps, &raw_targets, &calls, &shortened])
+            .to_string()
+            .len()
+            + 2 * 1024
+            + 160 * (images.len() + dropped_count);
+        if status == goat2_contracts::ScreenRunStatus::Completed
+            && frame.to_string().len() + rest <= answer_bytes
+            && let (Some(engine), Some(shown)) = (&self.options().app_engine, frame.get("value"))
+        {
+            // Missing it only costs the next read its short form, so a busy engine is not waited for.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                engine.note_cell_shown(&caller.thread_id, shown),
+            )
+            .await;
+        }
         let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         // Whatever is left belongs to finishing, so the parts add up to the whole.
         timing.finish_ms = duration_ms

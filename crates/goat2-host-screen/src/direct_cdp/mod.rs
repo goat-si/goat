@@ -12,7 +12,6 @@
 //! - Observed text, attributes and values pass [redact]; screenshots are masked in Rust by
 //!   [png_mask] before they leave the host, and refused when masking cannot be verified.
 
-pub(crate) mod ax_format;
 pub(crate) mod browser;
 pub(crate) mod browser_external;
 pub(crate) mod browser_state;
@@ -126,10 +125,6 @@ pub(crate) mod webauthn;
 mod wiring_tests;
 pub(crate) mod witness;
 
-pub use ax_format::{
-    AxFormatOptions, EvalTimerRegistry, FormattedAxTree, apply_exact_numeric_values,
-    format_ax_tree_bounded,
-};
 pub use download_filename::{MAX_DOWNLOAD_FILENAME_BYTES, sanitize_download_filename};
 pub use lifecycle::{
     ChromeExtensionLifecycle, ExternalTabSummary, HeadlessChromiumLifecycle, LifecycleError,

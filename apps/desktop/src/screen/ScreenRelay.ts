@@ -27,6 +27,7 @@ import { cancelRelayRequest, deadlineClock, relayRequestSeq, settleRelayRequest,
 import { diffObservations, scopeObservation, type Observation } from "../preview/automation/Observation.ts";
 import type { ScreenTabOutcome } from "./ScreenTabOps.ts";
 import { installAgentBrowserPolicy, parseAgentBrowserPolicy, resetAgentBrowserPolicyFloor } from "../preview/automation/browserPolicy.ts";
+import { heldBack, withChallenge } from "./ScreenTabChallenge.ts";
 import { closeDisallowedAgentTabs } from "./relayBrowserPolicy.ts";
 
 // The tab operations and their verification are loaded on the first relayed request, so app startup does not load
@@ -288,11 +289,8 @@ export async function serveRequest(
       }
     }
     if (!isTabRef(tabRef)) return refused("params_not_allowed");
-    // A tab that hibernated for idleness wakes before any step but close (AutomationAgentTabSleep.ts).
-    if (op !== "close" && port.wakeAgentTab) {
-      await port.wakeAgentTab(tabRef, deadline);
-      if (now() >= deadline) return refused("expired");
-    }
+    const held = await heldBack(port, request, tabRef, deadline, now);
+    if (held) return refused(held);
     switch (op) {
       case "close": {
         const outcome = receiptOutcome(await port.closeAgentTab(id, tabRef, { deadlineAt: deadline, ...(request["byPerson"] === true ? { byPerson: true } : {}) }));
@@ -341,9 +339,7 @@ export async function serveRequest(
           (selector !== undefined && (typeof selector !== "string" || selector.length === 0 || selector.length > 2_048)) ||
           (rootRef !== undefined && (!Number.isSafeInteger(rootRef) || (rootRef as number) <= 0)) ||
           (diff !== undefined && typeof diff !== "boolean")
-        ) {
-          return refused("params_not_allowed");
-        }
+        ) return refused("params_not_allowed");
         const effectiveScope = typeof scope === "string" ? scope : typeof selector === "string" ? selector : undefined;
         const lowered = {
           ...(Number.isSafeInteger(limits.elements) ? { maxElements: limits.elements as number } : {}),
@@ -393,7 +389,7 @@ export async function serveRequest(
             }
           }
         }
-        return { kind: "ok", value };
+        return { kind: "ok", value: await withChallenge(port, tabRef, value) };
       }
       case "evaluate": {
         const canVerify = typeof port.actionProbe === "function" || typeof port.tabStatus === "function";
@@ -915,9 +911,9 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       lastSentTabsAvailable = canHost;
       const capabilities = [
         // blocked_browser_hosts: this desktop enforces the host's agent browser policy (Track 6A-2).
-        "blocked_browser_hosts",
         // browser_capture_redaction: it reads the person's capture setting in that policy.
-        "browser_capture_redaction",
+        // browser_field_writes: it replaces a field's text, selects by index and pastes.
+        "blocked_browser_hosts", "browser_capture_redaction", "browser_field_writes",
         ...(deps.permissionGuideAvailable ? ["permission_guide"] : []),
         ...(canHost ? [] : ["tabs_unavailable"]),
         // tab_list: this desktop names its open agent tabs after it attaches; tabs_listed: it has named them all. Only

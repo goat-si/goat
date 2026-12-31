@@ -20,8 +20,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use goat2_contracts::{
     HostSecret, KeychainTier, MAX_MANAGED_SECRET_DESCRIPTION_UTF16,
     MAX_MANAGED_SECRET_DOMAIN_CHARS, MAX_MANAGED_SECRET_NAME_UTF16, MAX_MANAGED_SECRET_VALUE_BYTES,
-    ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, VaultAgentAccessPolicy,
-    VaultBackendKind, VaultItemKind,
+    ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, ThreadId,
+    VaultAgentAccessPolicy, VaultAuditAction, VaultBackendKind, VaultItemKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,11 +30,18 @@ use super::migration::{managed_record, plaintext_names};
 use super::requests::{Clock, normalize_secret_origin};
 use super::store::{FileSecretStore, write_verified};
 use envelope::Format;
-use items::{Identity, VaultItem, is_listed_by_name, is_read_by_name};
+use items::{
+    Identity, VaultItem, fits_site, is_listed_by_name, is_listed_for, is_never_shared,
+    is_read_by_name,
+};
+pub(crate) use person_lock::PersonLock;
 use records::{MigrationState, VaultCore};
 
+mod audit;
+mod edit;
 pub(crate) mod envelope;
 pub mod items;
+mod person_lock;
 pub(crate) mod records;
 
 /// Metadata index filename inside `<data_dir>/secrets`.
@@ -101,6 +108,12 @@ pub enum VaultError {
     Unavailable,
     #[error("Failed to persist secret changes.")]
     Storage,
+    /// Until a person unlocks it.
+    #[error("The Vault is locked.")]
+    Locked,
+    /// Too soon after a wrong passphrase, or while another one is tried.
+    #[error("Wait a moment before you try another passphrase.")]
+    TryLater,
     /// The item's kind or its owner's choice rules this use out.
     #[error("This Vault item cannot be used that way.")]
     Refused,
@@ -126,6 +139,8 @@ impl VaultError {
             Self::CapacityReached => "capacity_reached",
             Self::Unavailable => "unavailable",
             Self::Storage => "storage",
+            Self::Locked => "vault_locked",
+            Self::TryLater => "try_later",
             Self::Refused => "refused",
             Self::UnlistedValues => "unlisted_values",
         }
@@ -187,11 +202,36 @@ enum Content {
     Item(VaultItem),
 }
 
+/// What a person picked: a raw value, or an item with everything in it.
+pub(crate) enum Picked {
+    Value(HostSecret<Vec<u8>>),
+    Item(VaultItem),
+}
+
 /// A value with the places it may go, all from the one record that was opened.
 pub(crate) struct NamedSecret {
+    pub id: String,
+    /// `None` when the owner set no rule, as for every raw value.
+    pub access: Option<VaultAgentAccessPolicy>,
     pub domain: Option<String>,
     pub allowed_hosts: Vec<String>,
     pub value: SecretPlaintext,
+}
+
+impl NamedSecret {
+    /// `None` without a rule. One this build does not know counts as "ask every time".
+    pub fn rule(&self) -> Option<VaultAgentAccessPolicy> {
+        self.access.clone().map(|access| match access {
+            VaultAgentAccessPolicy::Unknown(_) => VaultAgentAccessPolicy::AskEveryTime,
+            known => known,
+        })
+    }
+}
+
+/// Whether an agent may use a value with this sealed rule when no person was asked: "use without asking", or no rule
+/// (owner 2026-12-31).
+pub fn goes_without_card(rule: Option<&VaultAgentAccessPolicy>) -> bool {
+    matches!(rule, None | Some(VaultAgentAccessPolicy::AutoUse))
 }
 
 /// Owner-only host-managed secrets vault separating metadata from raw values.
@@ -243,9 +283,10 @@ impl ManagedSecretsVault {
         })?;
         let index_path = dir.join(INDEX_FILENAME);
         tighten_if_present(&index_path);
+        audit::tighten(&dir);
         let dir_lock = vault_dir_lock(&dir);
-        let core = VaultCore::new(&dir, keys);
-        if core.has_unfinished_work()? {
+        let core = VaultCore::new(&dir, keys).locked_by_a_person();
+        if !core.is_locked() && core.has_unfinished_work()? {
             core.finish_work()?;
         }
         Ok(Self {
@@ -303,12 +344,14 @@ impl ManagedSecretsVault {
                 };
                 let shared = is_read_by_name(&item.kind())
                     && item.name.eq_ignore_ascii_case(&name)
-                    && item.access != VaultAgentAccessPolicy::NeverShare;
+                    && item.access != Some(VaultAgentAccessPolicy::NeverShare);
                 let Some(value) = item.single_value().filter(|_| shared) else {
                     continue;
                 };
                 NamedSecret {
                     domain: item.domain.clone(),
+                    id: entry.id.clone(),
+                    access: item.access.clone(),
                     allowed_hosts: item.allowed_hosts().to_vec(),
                     value: SecretPlaintext::new(value.as_str().trim()),
                 }
@@ -319,6 +362,8 @@ impl ManagedSecretsVault {
                 let value = std::str::from_utf8(value.expose()).map_err(|_| VaultError::Storage)?;
                 NamedSecret {
                     domain: entry.domain.clone(),
+                    id: entry.id.clone(),
+                    access: None,
                     allowed_hosts: Vec::new(),
                     value: SecretPlaintext::new(value.trim()),
                 }
@@ -328,15 +373,36 @@ impl ManagedSecretsVault {
         Ok(None)
     }
 
-    /// The value of secret `id` for a request from `canonical_origin` ([normalize_secret_origin]'s
-    /// output), only when the secret is saved for exactly that site or an API key allows its host: a domain that is an origin
-    /// must equal it, a bare host matches https on its default port, and a secret without a domain
-    /// matches nothing. The value stays in the host and never goes to a client.
+    /// The value of secret `id` for `thread` of another machine that asks for `canonical_origin`, by the rule of
+    /// [Self::pick_for_origin]. Refuses logins, cards and code generators.
     pub fn resolve_for_origin(
         &self,
         id: &str,
         canonical_origin: &str,
+        thread: &ThreadId,
     ) -> Result<HostSecret<Vec<u8>>, ResolveSecretError> {
+        let value = match self.pick_for_origin(id, canonical_origin)? {
+            Picked::Value(value) => value,
+            Picked::Item(item) => match item.single_value() {
+                Some(value) if is_read_by_name(&item.kind()) => {
+                    HostSecret::new(value.as_str().as_bytes().to_vec())
+                }
+                _ => return Err(VaultError::Refused.into()),
+            },
+        };
+        self.record_use(id, Some(thread), canonical_origin, false)?;
+        Ok(value)
+    }
+
+    /// What a person picked for a request from `canonical_origin` ([normalize_secret_origin]'s output), only when it is
+    /// saved for exactly that site: a domain that is an origin must equal it, a bare host matches https on its default
+    /// port, and a secret without a domain matches nothing. An API key also matches its allowed hosts, and a card without
+    /// a site matches every site. The value stays in the host and never goes to a client.
+    pub(crate) fn pick_for_origin(
+        &self,
+        id: &str,
+        canonical_origin: &str,
+    ) -> Result<Picked, ResolveSecretError> {
         let id = validate_id(id)?;
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let index = self.read_index()?;
@@ -348,39 +414,47 @@ impl ManagedSecretsVault {
         if self.core.is_item(&managed_record(entry))? {
             let item = self.read_item(entry)?;
             let mut hosts = item.allowed_hosts().iter();
-            if !saved_for_origin(item.domain.as_deref(), canonical_origin)
+            if !fits_site(&item.kind(), item.domain.as_deref(), canonical_origin)
                 && !hosts.any(|host| saved_for_origin(Some(host), canonical_origin))
             {
                 return Err(ResolveSecretError::OriginMismatch);
             }
-            return match item.single_value() {
-                Some(value) if item.access != VaultAgentAccessPolicy::NeverShare => {
-                    Ok(HostSecret::new(value.as_str().as_bytes().to_vec()))
-                }
-                _ => Err(VaultError::Refused.into()),
-            };
+            if item.access == Some(VaultAgentAccessPolicy::NeverShare) {
+                return Err(VaultError::Refused.into());
+            }
+            return Ok(Picked::Item(item));
         }
         if !saved_for_origin(entry.domain.as_deref(), canonical_origin) {
             return Err(ResolveSecretError::OriginMismatch);
         }
-        self.core
-            .open_record(&managed_record(entry))?
-            .ok_or(ResolveSecretError::Vault(VaultError::NotFound))
+        let value = self.core.open_record(&managed_record(entry))?;
+        Ok(Picked::Value(value.ok_or(VaultError::NotFound)?))
     }
 
-    /// The metadata of every secret saved for exactly this site, by the rule of [Self::resolve_for_origin].
-    /// Reads no value and leaves out what the list says is never shared.
+    /// The metadata of every secret that [Self::resolve_for_origin] would give another machine for this site, by the list
+    /// alone. Reads no value.
     pub fn items_for_origin(
         &self,
         canonical_origin: &str,
     ) -> Result<Vec<ManagedSecretEntry>, VaultError> {
         let mut entries = self.list()?;
         entries.retain(|entry| {
-            let access = entry.vault.as_ref().and_then(|v| v.agent_access.as_ref());
-            access != Some(&VaultAgentAccessPolicy::NeverShare)
-                && saved_for_origin(entry.domain.as_deref(), canonical_origin)
+            is_listed_by_name(entry)
+                && !is_never_shared(entry)
+                && is_listed_for(entry, canonical_origin)
         });
         Ok(entries)
+    }
+
+    /// What the owner lets an agent do with the value [Self::read_secret_value_by_name] reads, from the sealed record.
+    /// `None` for a secret without a rule. A rule this build does not know and a secret that is not there count as "ask
+    /// every time".
+    pub fn agent_access(&self, name: &str) -> Result<Option<VaultAgentAccessPolicy>, VaultError> {
+        Ok(self
+            .read_named(name)?
+            .map_or(Some(VaultAgentAccessPolicy::AskEveryTime), |named| {
+                named.rule()
+            }))
     }
 
     /// The backend and key in use. Reads no key.
@@ -413,19 +487,50 @@ impl ManagedSecretsVault {
     /// Whether `candidate` is the passphrase of this vault. It is tried on the vault's own key file: neither a key already
     /// in memory nor the configured passphrase answers for it, and asking unlocks, locks and records nothing. Unavailable
     /// when the vault has no passphrase or its key file cannot be read.
-    pub fn verify_passphrase(&self, candidate: HostSecret<String>) -> Result<bool, VaultError> {
+    #[cfg(test)]
+    pub(crate) fn verify_passphrase(
+        &self,
+        candidate: HostSecret<String>,
+    ) -> Result<bool, VaultError> {
         self.core.verify_passphrase(candidate)
     }
 
-    /// Whether [Self::read_secret_value_by_name] would look for a value under this name, by the list alone.
+    /// Whether [Self::lock] was called since the start of this process and no [Self::unlock] since.
+    pub fn is_locked(&self) -> bool {
+        self.core.is_locked()
+    }
+
+    /// Gives no value until [Self::unlock]. The MCP sign-ins, which share the key, go on. Only for a Vault with a
+    /// passphrase: nothing could unlock another one before the next start.
+    pub fn lock(&self) -> Result<(), VaultError> {
+        self.core.lock()
+    }
+
+    /// A wrong passphrase leaves it as it is, and the next one has to wait.
+    pub fn unlock(&self, passphrase: HostSecret<String>) -> Result<(), VaultError> {
+        self.core.open_lock(passphrase)
+    }
+
+    /// The rule the list gives for this name, for display. [Self::agent_access] reads the sealed one.
+    pub fn listed_access(&self, name: &str) -> Result<Option<VaultAgentAccessPolicy>, VaultError> {
+        let entry = match self.find_by_name(name) {
+            Err(VaultError::InvalidName) => None,
+            found => found?,
+        };
+        Ok(entry.and_then(|entry| entry.vault?.agent_access))
+    }
+
+    /// Whether [Self::find_by_name] finds an entry.
     pub fn has_secret_by_name(&self, name: &str) -> Result<bool, VaultError> {
+        Ok(self.find_by_name(name)?.is_some())
+    }
+
+    /// The entry [Self::read_secret_value_by_name] would read, by the list alone. Never a login, card or code generator with
+    /// the same name.
+    pub fn find_by_name(&self, name: &str) -> Result<Option<ManagedSecretEntry>, VaultError> {
         let name = validate_name(name)?;
-        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let index = self.read_index()?;
-        Ok(index
-            .entries
-            .iter()
-            .any(|e| e.name.eq_ignore_ascii_case(&name) && is_listed_by_name(e)))
+        let mut entries = self.list()?.into_iter();
+        Ok(entries.find(|e| e.name.eq_ignore_ascii_case(&name) && is_listed_by_name(e)))
     }
 
     /// Creates a new secret: its value as a sealed record, only metadata in `managed-secrets.json`.
@@ -488,17 +593,7 @@ impl ManagedSecretsVault {
             }
 
             let mut unlocked = self.core.unlock_to_write(&held)?;
-            for listed in &index.entries {
-                let record = managed_record(listed);
-                if self.core.is_item(&record)?
-                    && match unlocked.open_item(&record) {
-                        Ok(item) => new.clashes(&item.identity()),
-                        Err(_) => new.may_clash(&Identity::listed(listed)),
-                    }
-                {
-                    return Err(VaultError::AlreadyExists);
-                }
-            }
+            self.refuse_clash(&unlocked, &index.entries, &new)?;
             let plain;
             let (format, bytes) = match &content {
                 Content::Value(value) => (Format::Value, value.as_str().as_bytes()),
@@ -517,8 +612,31 @@ impl ManagedSecretsVault {
                 || self.write_index(&index),
                 || self.put_index_back(&before),
             )?;
+            self.record_change(VaultAuditAction::Created, &entry.id);
             Ok(entry.clone())
         })
+    }
+
+    /// By the list, and by what each item has sealed.
+    fn refuse_clash(
+        &self,
+        unlocked: &records::Unlocked<'_>,
+        others: &[ManagedSecretEntry],
+        new: &Identity<'_>,
+    ) -> Result<(), VaultError> {
+        for listed in others {
+            let record = managed_record(listed);
+            if new.clashes(&Identity::listed(listed))
+                || self.core.is_item(&record)?
+                    && match unlocked.open_item(&record) {
+                        Ok(item) => new.clashes(&item.identity()),
+                        Err(_) => new.may_clash(&Identity::listed(listed)),
+                    }
+            {
+                return Err(VaultError::AlreadyExists);
+            }
+        }
+        Ok(())
     }
 
     /// Replaces the value of an existing secret and updates its `rotatedAt` timestamp. Refuses a login, so a key that is
@@ -588,6 +706,7 @@ impl ManagedSecretsVault {
                 || self.write_index(&index),
                 || self.put_index_back(&before),
             )?;
+            self.record_change(VaultAuditAction::Changed, &updated.id);
             Ok(updated)
         })
     }
@@ -600,6 +719,10 @@ impl ManagedSecretsVault {
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         // Waiting for another process may block.
         let held = blocking(|| self.core.hold())?;
+        // The key counts the removal, so that an older copy of the folder does not bring the value back.
+        if self.is_locked() {
+            return Err(VaultError::Locked);
+        }
         let mut index = self.read_index()?;
 
         let pos = index
@@ -613,6 +736,7 @@ impl ManagedSecretsVault {
         index.entries.remove(pos);
         self.write_index(&index)?;
         self.core.count_removal(&held);
+        self.record_change(VaultAuditAction::Deleted, &id);
         Ok(id)
     }
 
@@ -669,7 +793,7 @@ pub(crate) fn normalized_binding_origin(domain: Option<&str>) -> String {
 }
 
 /// See [ManagedSecretsVault::resolve_for_origin].
-pub(crate) fn saved_for_origin(domain: Option<&str>, canonical_origin: &str) -> bool {
+pub fn saved_for_origin(domain: Option<&str>, canonical_origin: &str) -> bool {
     if normalize_secret_origin(canonical_origin).as_deref() != Some(canonical_origin) {
         return false;
     }
@@ -787,3 +911,6 @@ fn tighten_if_present(path: &Path) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod items_tests;

@@ -14,6 +14,7 @@ import {
   disabledStyle,
   type PillTone,
 } from "./projects/styles.tsx";
+import { BrowserCompanionRows, LocalFilesHelp } from "./browser/BrowserCompanionRows.tsx";
 import {
   chromeBridgeScopeKey,
   clearChromeBridgeConflict,
@@ -22,7 +23,6 @@ import {
   refreshChromeBridge,
   uninstallChromeBridge,
   useChromeBridgeStatus,
-  type ChromeBridgeBrowserItem,
   type ChromeBridgeStatusPayload,
 } from "./chromeBridgeStore.ts";
 
@@ -46,10 +46,6 @@ const DOCTOR_CHECK_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
 /** Moves keyboard focus to another control of the card before the question holding it is taken down. */
 function focusInCard(from: HTMLElement, control: string): void {
   from.closest("[data-chrome-extension-card]")?.querySelector<HTMLElement>(control)?.focus();
-}
-
-function shortExtensionId(id: string): string {
-  return id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-6)}` : id;
 }
 
 function resolveCardSummaryStatus(
@@ -91,22 +87,6 @@ function resolveCardSummaryStatus(
     return { tone: "warn", label: t("settings.browser.bridge.statusOtherInstall") };
   }
   return { tone: "muted", label: t("settings.browser.bridge.statusNotInstalled") };
-}
-
-function browserStatusPill(
-  browser: ChromeBridgeBrowserItem,
-  t: ReturnType<typeof useWebT>,
-): { readonly tone: PillTone; readonly label: string } {
-  if (browser.installed && browser.wrapperMatches) {
-    return { tone: "ready", label: t("settings.browser.bridge.browserInstalled") };
-  }
-  if (browser.needsRepair) {
-    return { tone: "warn", label: t("settings.browser.bridge.browserNeedsRepair") };
-  }
-  if (browser.ownedByOtherInstall) {
-    return { tone: "warn", label: t("settings.browser.bridge.browserOtherInstall") };
-  }
-  return { tone: "muted", label: t("settings.browser.bridge.browserNotInstalled") };
 }
 
 function doctorTone(status: string): PillTone {
@@ -171,8 +151,6 @@ export function ChromeExtensionBridgeCard({
   // Nothing left to uninstall here, or another scope: drop the question so a later install does not bring it back.
   if (confirmUninstallScope !== null && !confirmingUninstall) setConfirmUninstallScope(null);
   const hasNeedsRepair = data?.browsers.some((b) => b.needsRepair) ?? false;
-  const detectedOrInstalled =
-    data?.browsers.filter((b) => b.detected || b.installed) ?? [];
 
   const handleInstallOrRepair = async (takeOver = false) => {
     setLocalValidationError(null);
@@ -395,104 +373,20 @@ export function ChromeExtensionBridgeCard({
         </p>
       ) : null}
 
-      {/* Connected Chrome MV3 profiles */}
-      {data && data.connectedProfiles.length > 0 ? (
-        <div style={SUBTLE_BOX_STYLE} data-chrome-bridge-profiles="">
-          <div style={{ ...text(12, MUTED, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
-            {t("settings.browser.bridge.connectedProfilesTitle")}
-          </div>
-          {data.connectedProfiles.map((profile) => (
-            <div
-              key={profile.profileKey}
-              data-chrome-bridge-profile-row=""
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-                flexWrap: "wrap",
-              }}
-            >
-              <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                <span style={{ ...text(13, INK, 500) }}>
-                  {profile.profileLabel || profile.profileKey}
-                </span>
-                <span style={{ ...text(12, MUTED) }}>
-                  {profile.browserFamily} {profile.chromeVersion} ·{" "}
-                  <span style={MONO_TEXT}>{shortExtensionId(profile.extensionId)}</span>
-                </span>
-              </div>
-              <StatusPill
-                dot
-                tone="ready"
-                label={t("settings.browser.bridge.profileTabsCount", {
-                  count: profile.attachedTabCount,
-                })}
-              />
-            </div>
-          ))}
-        </div>
-      ) : null}
-
-      {/* Detected & registered Chromium browsers */}
       {data ? (
-        <div style={SUBTLE_BOX_STYLE} data-chrome-bridge-browsers="">
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-            }}
+        <div style={SUBTLE_BOX_STYLE}>
+          <BrowserCompanionRows data={data} />
+          <button
+            type="button"
+            data-chrome-bridge-toggle-ext-id=""
+            aria-expanded={extEditorOpen}
+            onClick={() => setExtEditorOpen((open) => !open)}
+            style={{ alignSelf: "flex-start", marginTop: 4, background: "transparent", border: "none", padding: 0, cursor: "pointer", ...text(12, MUTED, 500) }}
           >
-            <span style={{ ...text(12, MUTED, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
-              {t("settings.browser.bridge.detectedBrowsersTitle")}
-            </span>
-            <button
-              type="button"
-              data-chrome-bridge-toggle-ext-id=""
-              onClick={() => setExtEditorOpen((open) => !open)}
-              style={{
-                background: "transparent",
-                border: "none",
-                padding: 0,
-                cursor: "pointer",
-                ...text(12, MUTED, 500),
-              }}
-            >
-              {extEditorOpen
-                ? t("settings.browser.bridge.extensionIdHide")
-                : t("settings.browser.bridge.extensionIdConfigure")}
-            </button>
-          </div>
-
-          {detectedOrInstalled.length === 0 ? (
-            <p style={{ ...text(12, MUTED), margin: 0 }}>
-              {t("settings.browser.bridge.noBrowsersDetected")}
-            </p>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {detectedOrInstalled.map((browser) => {
-                const pill = browserStatusPill(browser, t);
-                return (
-                  <div
-                    key={browser.browserId}
-                    data-chrome-bridge-browser-row={browser.browserId}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                      flexWrap: "wrap",
-                    }}
-                  >
-                    <span style={{ ...text(13, INK, 500) }}>{browser.displayName}</span>
-                    <StatusPill dot tone={pill.tone} label={pill.label} />
-                  </div>
-                );
-              })}
-            </div>
-          )}
+            {extEditorOpen
+              ? t("settings.browser.bridge.extensionIdHide")
+              : t("settings.browser.bridge.extensionIdConfigure")}
+          </button>
 
           {extEditorOpen ? (
             <form
@@ -541,6 +435,8 @@ export function ChromeExtensionBridgeCard({
           ) : null}
         </div>
       ) : null}
+
+      {data ? <LocalFilesHelp profiles={data.connectedProfiles} /> : null}
 
       {/* Localized diagnostics & redacted paths disclosure */}
       {detailsOpen ? (

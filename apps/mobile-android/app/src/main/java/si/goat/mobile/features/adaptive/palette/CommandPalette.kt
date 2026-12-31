@@ -1,5 +1,8 @@
 package si.goat.mobile.features.adaptive.palette
 
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.components.GoatSearchClearButton
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -207,6 +210,7 @@ fun CommandPalette(
                     failed = search.failed,
                     maxCardHeight = (windowHeight - 80f).coerceAtLeast(0f),
                     onRun = ::run,
+                    onClose = onClose,
                 )
             }
         }
@@ -225,6 +229,7 @@ private fun PaletteCard(
     failed: Boolean,
     maxCardHeight: Float,
     onRun: (CommandPaletteResult) -> Unit,
+    onClose: () -> Unit,
 ) {
     val colors = GoatTheme.colors
     val focus = remember { FocusRequester() }
@@ -234,6 +239,7 @@ private fun PaletteCard(
         if (results.isNotEmpty()) listState.scrollToItem(selectedIndex.coerceIn(0, results.lastIndex))
     }
     val searchLabel = stringResource(R.string.palette_search_label)
+    var focused by remember { mutableStateOf(false) }
     Column(
         Modifier
             .widthIn(max = CARD_MAX_WIDTH.dp)
@@ -243,7 +249,7 @@ private fun PaletteCard(
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
     ) {
         Row(
-            Modifier.padding(start = 23.dp, end = 22.dp, top = 14.dp, bottom = 10.dp).height(38.dp),
+            Modifier.padding(start = 23.dp, end = 8.dp, top = 9.dp, bottom = 5.dp).height(GoatTokens.MinTouchTarget),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -260,9 +266,10 @@ private fun PaletteCard(
                     cursorBrush = SolidColor(colors.focus),
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { results.getOrNull(selectedIndex)?.let(onRun) }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = searchLabel },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = searchLabel },
                 )
             }
+            GoatSearchClearButton(query, focused, onClear = { onQueryChange("") }, onExit = onClose)
         }
         LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (results.isEmpty()) {

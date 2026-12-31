@@ -212,7 +212,7 @@ impl MacPasskeyBridge for MockMacBridge {
             }),
             Self::UserCancelled => Err(PasskeyError::UserCancelled),
             Self::TimesOutAfter { delay, replied } => {
-                // discipline-allow: test-fixed-sleep every test with this bridge runs on a paused clock
+                // discipline-allow: test-fixed-sleep every test that reaches this runs on a paused clock
                 tokio::time::sleep(*delay).await;
                 replied.store(true, Ordering::SeqCst);
                 Err(PasskeyError::TimedOut)
@@ -444,12 +444,9 @@ fn debug_redaction_never_exposes_sensitive_passkey_canaries() {
 fn idp_and_payment_sites_are_blocked_including_through_a_parent_domain_rp_id() {
     let identity = BlockedHostCategory::IdentityProvider;
     let payment = BlockedHostCategory::PaymentCheckout;
+    let google = "https://accounts.google.com";
     for (rp_id, origin, category) in [
-        (
-            "accounts.google.com",
-            "https://accounts.google.com",
-            identity,
-        ),
+        ("accounts.google.com", google, identity),
         ("google.com", "https://www.google.com", identity),
         ("apple.com", "https://www.apple.com", identity),
         ("microsoft.com", "https://www.microsoft.com", identity),

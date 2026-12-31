@@ -13,12 +13,24 @@ struct AIDataRecipient: Equatable, Sendable {
             self.name = name
             self.key = (key ?? name).lowercased()
         }
+
+        /// False for the bare id of an account, which says nothing about the company behind it until the computer names its driver.
+        var isKnown: Bool {
+            ThreadProviderNames.name(driver: key) != nil || ConnectAppsAIProvider.allCases.contains { $0.company.lowercased() == key }
+        }
     }
 
     let computerID: String
     let computerName: String?
     /// Empty while the computer has not said which provider it uses. More than one when the computer picks among them.
     let providers: [Provider]
+
+    var namesKnownProvider: Bool { !providers.isEmpty && providers.allSatisfy(\.isKnown) }
+
+    /// The same computer and providers. Their display names can arrive while the question is open, and ask nothing new.
+    func isSame(as other: AIDataRecipient?) -> Bool {
+        computerID == other?.computerID && Set(providers.map(\.key)) == other.map { Set($0.providers.map(\.key)) }
+    }
 
     var provider: String? { providers.isEmpty ? nil : providers.map(\.name).formatted(.list(type: .or, width: .standard).locale(GoatL10n.activeLocale)) }
 

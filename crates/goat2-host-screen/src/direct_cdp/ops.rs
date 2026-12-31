@@ -5,6 +5,8 @@
 //! the collection runs again afterwards. If the layout or the decision moved in between, or
 //! anything could not be verified, the capture is refused (`redaction_refused`).
 
+#[path = "challenge.rs"]
+pub(crate) mod challenge;
 #[path = "ops_screenshot.rs"]
 mod ops_screenshot;
 
@@ -18,6 +20,7 @@ use super::tab::{OpError, TabHandle, attach_dialog_location};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -68,7 +71,17 @@ fn is_grant_watched_read_op(op: &str) -> bool {
             | "live_frame"
             | "export_state"
             | "browser.export_state"
+            | "extract"
+            | "collect"
     )
+}
+
+/// Builds a large future on the heap, in a frame that is gone before the future runs. `Box::pin(f())` inside an
+/// `async fn` keeps room for the whole future in that function's own frame in debug builds, and nested tab calls
+/// then overflow the 2 MiB stack of a Linux test thread.
+#[inline(never)]
+pub(super) fn on_heap<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(make())
 }
 
 /// Routes one tab op (ownership, generation and guards were checked by the port).
@@ -78,6 +91,28 @@ pub(crate) async fn dispatch(
     request: &Map<String, Value>,
     upload_roots: &[PathBuf],
 ) -> Value {
+    let is_input = matches!(
+        op,
+        "click"
+            | "hover"
+            | "type_text"
+            | "press_key"
+            | "scroll"
+            | "set_value"
+            | "drag"
+            | "select"
+            | "select_text"
+            | "paste"
+    );
+    // Before the address is checked, which may be another one after the wait.
+    let document = if is_input {
+        match super::paint_guard::wait_first_paint(handle).await {
+            Ok(document) => Some(document),
+            Err(refusal) => return refusal,
+        }
+    } else {
+        None
+    };
     let grant_context = if !matches!(
         op,
         "close" | "claim" | "keep" | "human_take_control" | "human_release_control" | "navigate"
@@ -114,19 +149,15 @@ pub(crate) async fn dispatch(
             "field_mismatch"
         });
     }
-    if matches!(
-        op,
-        "click"
-            | "hover"
-            | "type_text"
-            | "press_key"
-            | "scroll"
-            | "set_value"
-            | "drag"
-            | "select"
-            | "select_text"
-    ) && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
-    {
+    if let Some(document) = document {
+        if let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await {
+            return refusal;
+        }
+        if handle.with_tab(|t| t.doc_generation) != Some(document) {
+            return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+        }
+    }
+    if let Some(refusal) = challenge::refusal(handle, op, request).await {
         return refusal;
     }
     let script = match super::ops_fill::admit(handle, op, request).await {
@@ -136,7 +167,7 @@ pub(crate) async fn dispatch(
     let core_fut = super::witness::with_action_witness(
         handle,
         op,
-        dispatch_core(handle, op, request, upload_roots),
+        on_heap(|| dispatch_core(handle, op, request, upload_roots)),
     );
     let outcome = if let Some((session, mut watcher)) = grant_context {
         let revoked_outcome = || {
@@ -194,8 +225,8 @@ async fn dispatch_core(
         "read_page" => read_page(handle, request).await,
         "screenshot" => ops_screenshot::screenshot(handle, request).await,
         "click" | "hover" | "type_text" | "press_key" | "scroll" | "set_value" | "drag"
-        | "select" | "select_text" => {
-            super::ops_input::run(handle, op, request, upload_roots).await
+        | "select" | "select_text" | "paste" => {
+            on_heap(|| super::ops_input::run(handle, op, request, upload_roots)).await
         }
         "wait_for" | "verify_state" | "wait_for_function" | "dom_settle" => {
             super::ops_wait::run(handle, op, request).await
@@ -301,17 +332,23 @@ fn unread_edge(raw: &Value, walk_cap: usize) -> HashSet<u64> {
         frame["omitted"].is_string() && parent.is_some_and(|parent| parent != "main")
     };
     let mut frames = raw["frames"].as_array().into_iter().flatten();
-    if all.len() >= walk_cap && !frames.any(withheld) {
+    if all.len() >= walk_cap && raw["spent"] != true && !frames.any(withheld) {
         return edge;
     }
-    // A frame was cut and then lost its withheld parts: which one is not known, so each gives up its end.
-    let mut seen: HashMap<&str, usize> = HashMap::new();
+    // A frame was cut and then lost its withheld parts, or its texts were too long: which one is not known, so each gives
+    // up its end. No secret is as long as the texts behind what stays.
+    let mut seen: HashMap<&str, (usize, usize)> = HashMap::new();
     let at_the_end = all.iter().rev().filter(|el| {
-        let count = seen
+        let (count, chars) = seen
             .entry(el["frameId"].as_str().unwrap_or(""))
             .or_default();
+        let near = *count < CONTEXT_ELEMENTS && *chars < 65_536;
         *count += 1;
-        *count <= CONTEXT_ELEMENTS
+        *chars += ["text", "name"]
+            .map(|key| el[key].as_str().map_or(0, str::len))
+            .iter()
+            .sum::<usize>();
+        near
     });
     edge.extend(at_the_end.filter_map(id_of));
     edge
@@ -581,7 +618,7 @@ struct ObserveFilters<'a> {
 /// Checks real DOM + open Shadow DOM composed containment against `document.querySelector(selector)`.
 /// Returns `null` when the selector is invalid or matches no connected element, or the subset of
 /// isolated-world `backendNodeId`s contained inside the matched scope root.
-pub(crate) const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
+pub(crate) const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var parentOf = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = parentOf.call(cur) || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
 
 fn is_interactive_element(el: &Value) -> bool {
     if el.get("field").is_some_and(|f| !f.is_null())
@@ -744,7 +781,10 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         res = observe_value_filtered(handle, &limits, query, &filters) => res,
     };
     match observed {
-        Ok((observation, truncated)) => {
+        Ok((mut observation, truncated)) => {
+            if let Ok(Some(shown)) = challenge::visible(handle).await {
+                observation["challenge"] = shown;
+            }
             if let Some(final_url) = observation.get("url").and_then(Value::as_str)
                 && let Err(err) = handle
                     .browser
@@ -873,7 +913,7 @@ pub(crate) fn remember_secrets(tab: &mut super::tab::TabEntry, values: &[String]
 /// Every sensitive value seen on the tab while it lived; None when more were seen than are kept.
 pub(crate) fn seen_secrets(handle: &TabHandle) -> Option<Vec<String>> {
     handle
-        .with_tab(|t| (!t.seen_overflow).then(|| t.seen_secrets.clone()))
+        .with_tab(|t| (!t.seen_overflow).then(|| t.seen_secrets.to_vec()))
         .flatten()
 }
 

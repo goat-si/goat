@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::state::{ActiveSessionJournalEntry, StateStore};
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{TestClient, cli_config};
 
 fn write_executable_script(dir: &Path, name: &str, body: &str) -> PathBuf {
@@ -20,11 +20,17 @@ fn write_executable_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
+fn say(session: &str, text: &str) -> Value {
+    json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] })
+}
+
 #[tokio::test]
 async fn fake_cli_full_lifecycle_streaming_handoff_cancel_delete_and_orphan_sweep() {
     let dir = tempfile::tempdir().expect("tempdir");
     let log_path = dir.path().join("cli.log");
     let started_flag = dir.path().join("hang-started");
+    let context = dir.path().join("context");
+    std::fs::write(&context, r#"{"usedTokens":0,"totalTokens":0}"#).expect("context");
     let fake_cli = write_executable_script(
         dir.path(),
         "fake-aside",
@@ -63,6 +69,7 @@ case "$1" in
         printf "Resumed reply!"
         exit 0
         ;;
+      inspect) echo "{{\"session\":{{\"contextWindow\":$(cat "{context}")}}}}" ;;
       stop|delete)
         echo '{{"outcome":"ok"}}'
         exit 0
@@ -72,6 +79,7 @@ case "$1" in
 esac
 exit 0
 "#,
+            context = context.display(),
             log = log_path.display(),
             started = started_flag.display()
         ),
@@ -154,18 +162,10 @@ speeds = ["standard", "fast", "ultrafast"]
         .iter()
         .find(|o| o["id"] == "model")
         .expect("model opt");
-    assert_eq!(
-        model_opt["_meta"]["providerSources"][0]["label"],
-        "Opencodex"
-    );
-    assert_eq!(
-        model_opt["_meta"]["providerSources"][1]["label"],
-        "Aside Free"
-    );
-    assert_eq!(
-        model_opt["_meta"]["providerSources"][1]["remainingPercent"],
-        92
-    );
+    let sources = &model_opt["_meta"]["providerSources"];
+    assert_eq!(sources[0]["label"], "Opencodex");
+    assert_eq!(sources[1]["label"], "Aside Free");
+    assert_eq!(sources[1]["remainingPercent"], 92);
 
     // Update options before turn 1.
     let (set_resp, _) = client
@@ -185,50 +185,32 @@ speeds = ["standard", "fast", "ultrafast"]
 
     // Turn 1: exec with explicit permission, model, effort, speed, cwd context, streaming chunks.
     let (prompt_resp, updates) = client
-        .call(
-            "session/prompt",
-            json!({
-                "sessionId": sid,
-                "prompt": [{ "type": "text", "text": "Check status" }]
-            }),
-        )
+        .call("session/prompt", say(&sid, "Check status"))
         .await;
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
-    assert!(
-        updates
-            .iter()
-            .any(|u| { u["params"]["update"]["sessionUpdate"] == "agent_thought_chunk" })
-    );
-    assert!(updates.iter().any(|u| {
-        u["params"]["update"]["sessionUpdate"] == "tool_call"
-            && u["params"]["update"]["toolCallId"] == "tc_9"
-    }));
-    assert!(updates.iter().any(|u| {
-        u["params"]["update"]["sessionUpdate"] == "tool_call_update"
-            && u["params"]["update"]["status"] == "completed"
-    }));
-    assert!(updates.iter().any(|u| {
-        u["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
-            && u["params"]["update"]["content"]["text"] == "Hello from fake aside!"
-    }));
+    let of_kind = |updates: &[Value], kind: &str| -> Vec<Value> {
+        let updates = updates.iter().map(|u| u["params"]["update"].clone());
+        updates.filter(|u| u["sessionUpdate"] == kind).collect()
+    };
+    assert!(!of_kind(&updates, "agent_thought_chunk").is_empty());
+    assert_eq!(of_kind(&updates, "tool_call")[0]["toolCallId"], "tc_9");
+    let results = of_kind(&updates, "tool_call_update");
+    assert_eq!(results[0]["status"], "completed");
+    let said = &of_kind(&updates, "agent_message_chunk")[0]["content"]["text"];
+    assert_eq!(said, "Hello from fake aside!");
+    assert!(of_kind(&updates, "usage_update").is_empty(), "{updates:?}");
     assert!(store.load_active_journal().is_empty());
 
-    // Turn 2 (same selection): resumes existing session.
-    let (resume_resp, resume_updates) = client
-        .call(
-            "session/prompt",
-            json!({
-                "sessionId": sid,
-                "prompt": [{ "type": "text", "text": "Follow up" }]
-            }),
-        )
-        .await;
+    // Turn 2 (same selection): resumes existing session, whose context has a size now.
+    let sized = r#"{"usedTokens":205283,"totalTokens":1000000}"#;
+    std::fs::write(&context, sized).expect("context");
+    let (resume_resp, resume_updates) = client.call("session/prompt", say(&sid, "Follow up")).await;
     assert_eq!(resume_resp["result"]["stopReason"], "end_turn");
-    assert!(
-        resume_updates
-            .iter()
-            .any(|u| { u["params"]["update"]["content"]["text"] == "Resumed reply!" })
-    );
+    let said = &of_kind(&resume_updates, "agent_message_chunk")[0]["content"]["text"];
+    assert_eq!(said, "Resumed reply!");
+    let gauge = json!({ "sessionUpdate": "usage_update", "used": 205_283, "size": 1_000_000 });
+    assert_eq!(of_kind(&resume_updates, "usage_update"), [gauge]);
+    std::fs::write(&context, "null").expect("context");
 
     // Turn 3 (mid-thread model switch): transparently starts fresh exec with handoff summary.
     let (switch_resp, _) = client
@@ -238,16 +220,11 @@ speeds = ["standard", "fast", "ultrafast"]
         )
         .await;
     assert!(switch_resp.get("error").is_none());
-    let (post_switch, _) = client
-        .call(
-            "session/prompt",
-            json!({
-                "sessionId": sid,
-                "prompt": [{ "type": "text", "text": "Continue on Aside Normal" }]
-            }),
-        )
+    let (post_switch, switch_updates) = client
+        .call("session/prompt", say(&sid, "Continue on Aside Normal"))
         .await;
     assert_eq!(post_switch["result"]["stopReason"], "end_turn");
+    assert!(of_kind(&switch_updates, "usage_update").is_empty());
 
     // Turn 4: cancellation (wait for started marker file, then send session/cancel).
     let (new_cancel_resp, _) = client
@@ -258,23 +235,15 @@ speeds = ["standard", "fast", "ultrafast"]
         .expect("cancel sid")
         .to_owned();
     let prompt_id = client
-        .send_request(
-            "session/prompt",
-            json!({
-                "sessionId": cancel_sid,
-                "prompt": [{ "type": "text", "text": "HANG_PLEASE" }]
-            }),
-        )
+        .send_request("session/prompt", say(&cancel_sid, "HANG_PLEASE"))
         .await;
     // Wait until fake child proves startup via marker file (bounded polling, no fixed sleep).
-    let mut waited = 0u32;
-    while !started_flag.exists() && waited < 400 {
-        tokio::task::yield_now().await;
-        waited += 1;
-        if !started_flag.exists() {
-            // discipline-allow: test-fixed-sleep bounded readiness poll waiting on fake child start marker
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    for _ in 0..400 {
+        if started_flag.exists() {
+            break;
         }
+        // discipline-allow: test-fixed-sleep bounded readiness poll waiting on fake child start marker
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(started_flag.exists(), "fake child never wrote start marker");
 
@@ -302,24 +271,28 @@ speeds = ["standard", "fast", "ultrafast"]
     client.shutdown().await;
 
     let log_text = std::fs::read_to_string(&log_path).expect("read cli.log");
-    assert!(
-        log_text.contains("session stop --account u0 --json ses_orphan_999"),
-        "expected startup zombie sweep in log:\n{log_text}"
-    );
-    assert!(
-        log_text.contains("--permission full-access"),
-        "expected explicit permission in log:\n{log_text}"
-    );
-    assert!(
-        log_text.contains("session resume --account u0 ses_cli_001"),
-        "expected session resume on turn 2:\n{log_text}"
-    );
-    assert!(
-        log_text.contains("Continuing conversation after model/option change"),
-        "expected mid-thread handoff summary after model change:\n{log_text}"
-    );
-    assert!(
-        log_text.contains("session delete --account u0 --yes --json ses_cli_001"),
-        "expected session delete:\n{log_text}"
-    );
+    for (line, what) in [
+        (
+            "session stop --account u0 --json ses_orphan_999",
+            "expected startup zombie sweep in log",
+        ),
+        (
+            "--permission full-access",
+            "expected explicit permission in log",
+        ),
+        (
+            "session resume --account u0 ses_cli_001",
+            "expected session resume on turn 2",
+        ),
+        (
+            "Continuing conversation after model/option change",
+            "expected mid-thread handoff summary after model change",
+        ),
+        (
+            "session delete --account u0 --yes --json ses_cli_001",
+            "expected session delete",
+        ),
+    ] {
+        assert!(log_text.contains(line), "{what}:\n{log_text}");
+    }
 }

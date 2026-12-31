@@ -203,6 +203,7 @@ struct ThreadsSearchField: View {
     var placeholder: String?
     /// False where the field is always on screen, so the keyboard waits for a tap.
     var focusesOnAppear = true
+    var onExit: (() -> Void)?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -220,20 +221,10 @@ struct ThreadsSearchField: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 #endif
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                    focused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(palette.iconMuted.color)
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(GoatL10n.sourceText("Clear search"))
-            }
+            GoatSearchClearButton(text: $text, focus: $focused, onExit: onExit)
         }
         .padding(.leading, 16)
-        .padding(.trailing, text.isEmpty ? 16 : 4)
+        .padding(.trailing, 4)
         .frame(minHeight: 48)
         .background(palette.card.color, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)

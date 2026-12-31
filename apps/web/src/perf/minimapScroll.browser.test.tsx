@@ -56,7 +56,10 @@ it('scroll updates minimap without rendering the timeline parent', async () => {
   // Both controls are enabled in the middle. Capture the current target through
   // the rail's focus label, then scroll further without changing availability.
   const rail = document.querySelector<HTMLButtonElement>('[aria-label^="Jump to message:"]')!
+  const visible = () => document.querySelector('[data-minimap-strip]')?.checkVisibility({ opacityProperty: true })
+  expect(visible()).toBe(false)
   rail.focus(); await frames(2)
+  await until(() => visible() === true)
   const beforeLabel = rail.getAttribute('aria-label')
   rail.blur(); await frames(2); await quiet()
   resetRenderCounts()
@@ -75,4 +78,12 @@ it('scroll updates minimap without rendering the timeline parent', async () => {
   await until(() => [...document.querySelectorAll('[data-timeline-row-kind="message"]')].some((row) => row.textContent?.includes(`Step ${turn + 1}:`)))
   scroller.scrollTop = scroller.scrollHeight
   await until(() => next.disabled)
+
+  ui.set({ mode: 'settings', settingsPath: '/settings/appearance' })
+  const toggle = () => document.querySelector<HTMLElement>('[role="switch"][aria-label="Always show message minimap"]')
+  await until(() => toggle()?.getAttribute('aria-checked') === 'false')
+  toggle()!.click()
+  await until(() => toggle()?.getAttribute('aria-checked') === 'true')
+  ui.set({ mode: 'threads' })
+  await until(() => visible() === true)
 })

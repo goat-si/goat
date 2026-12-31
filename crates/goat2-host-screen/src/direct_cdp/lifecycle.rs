@@ -62,6 +62,9 @@ pub enum LifecycleError {
     UserOwnedTab,
     #[error("lifecycle operation timed out")]
     Timeout,
+    /// The extension could not do it, and nothing was opened or changed.
+    #[error("the browser refused it: {0}")]
+    NothingSent(String),
     #[error("lifecycle protocol error: {0}")]
     Protocol(String),
 }
@@ -81,6 +84,7 @@ impl LifecycleError {
             Self::ForeignExtensionConflict => "foreign_extension_conflict",
             Self::UserOwnedTab => "user_owned_tab",
             Self::Timeout => "timeout",
+            Self::NothingSent(_) => "unavailable",
             Self::Protocol(_) => "protocol_error",
         }
     }
@@ -97,7 +101,12 @@ impl LifecycleError {
             }
             ChromeBridgeError::Timeout => Self::Timeout,
             ChromeBridgeError::Disconnected => Self::NotConnected,
-            ChromeBridgeError::Remote { code, message, .. } => match code.as_str() {
+            ChromeBridgeError::Remote {
+                code,
+                message,
+                nothing_sent,
+                ..
+            } => match code.as_str() {
                 "stale_tab_mention" => Self::StaleTabMention,
                 "user_in_control" => Self::UserInControl,
                 "devtools_open" => Self::DevtoolsOpen,
@@ -108,6 +117,7 @@ impl LifecycleError {
                 "foreign_extension_conflict" => Self::ForeignExtensionConflict,
                 "user_owned_tab" => Self::UserOwnedTab,
                 "extension_not_connected" => Self::NotConnected,
+                _ if nothing_sent => Self::NothingSent(format!("{code}: {message}")),
                 _ => Self::Protocol(format!("{code}: {message}")),
             },
             ChromeBridgeError::Framing(msg) | ChromeBridgeError::Startup(msg) => {

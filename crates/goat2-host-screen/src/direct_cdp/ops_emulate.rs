@@ -261,17 +261,23 @@ fn has_foreign_frame(tree: &Value) -> bool {
 /// What the printed text is checked against. Field values under four characters are left out: they are
 /// everyday words and digits, and one of them on a page would refuse every print.
 struct PrintSecrets {
-    values: Vec<String>,
+    values: zeroize::Zeroizing<Vec<String>>,
     redactor: Option<DynamicSecretRedactor>,
 }
 
 impl PrintSecrets {
     fn new(known: DynamicSecrets) -> Self {
         let mut known = known;
-        known.sensitive_values.retain(|v| v.chars().count() >= 4);
+        known.sensitive_values.retain_mut(|value| {
+            let kept = value.chars().count() >= 4;
+            if !kept {
+                zeroize::Zeroize::zeroize(value);
+            }
+            kept
+        });
         Self {
             redactor: DynamicSecretRedactor::strict(&known),
-            values: known.sensitive_values,
+            values: std::mem::take(&mut known.sensitive_values).into(),
         }
     }
 }

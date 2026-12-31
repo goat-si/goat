@@ -498,8 +498,8 @@ NodeTest.test("Train relief requires an exact PR, current head and successful la
   try {
     const sha = "a".repeat(40), entries = [{ pr: 42, sha }];
     const base = { ref: "goat2", sha: "b".repeat(40) };
-    const source = { number: 42, base, state: "open", draft: false, head: { sha } };
-    const run = { id: 11, event: "pull_request", head_sha: sha, pull_requests: [{ number: 42, base }], conclusion: "success" };
+    const source = { number: 42, base, state: "open", draft: false, labels: [], head: { sha, ref: "one", repo: { full_name: "test/repo", fork: false } } };
+    const run = { id: 11, event: "pull_request", head_sha: sha, pull_requests: [{ number: 42, base }], conclusion: "success", display_title: "CI fast 42/merge", created_at: "2026-01-02T00:00:00Z" };
     const gate = { name: "PR Fast Gate", head_sha: sha, conclusion: "success" };
     const policyGate = { ...gate, name: "Repo Ratchets & Bloat Gate" };
     const output = NodePath.join(dir, "output"), event = NodePath.join(dir, "event");
@@ -511,6 +511,7 @@ NodeTest.test("Train relief requires an exact PR, current head and successful la
       NodeFS.writeFileSync(output, "");
       NodeFS.writeFileSync(NodePath.join(dir, "gh"), `#!/bin/sh
 case "$2" in
+  graphql) echo '${baseChange("")}';;
   repos/test/repo/pulls/42) echo '${JSON.stringify(pr)}';;
   repos/test/repo/compare/*) echo '${JSON.stringify({ status: cmp })}';;
   repos/test/repo/actions/workflows/ci.yml/runs?event=pull_request\\&head_sha=${sha}\\&*) echo '${JSON.stringify({ total_count: 1, workflow_runs: [latest] })}';;
@@ -536,5 +537,59 @@ esac\n`, { mode: 0o755 });
     NodeAssert.equal(verify(source, run, { ...gate, head_sha: "b".repeat(40) }), 1);
     NodeAssert.equal(verify(source, run, gate, entries.concat(entries)), 1);
     for (const c of ["skipped", "cancelled", "failure"]) NodeAssert.equal(verify(source, run, { ...gate, conclusion: c }), 1);
+  } finally { NodeFS.rmSync(dir, { recursive: true, force: true }); }
+});
+
+const baseHistory = (timelineItems: unknown) => JSON.stringify({ data: { repository: { pullRequest: { timelineItems } } } });
+const baseChange = (at: string) => baseHistory({ filteredCount: at ? 3 : 0, nodes: at ? [{ createdAt: at }] : [] });
+
+NodeTest.test("A train accepts a stacked member only on the branch of an earlier member", POSIX, () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-train-stack-"));
+  try {
+    type Member = { pr: number; ref: string; base: string; ranOn?: string; sha?: string; pinned?: string; repo?: string; draft?: boolean; state?: string; contains?: string; conclusion?: string; ratchets?: string; retargeted?: string; history?: unknown; label?: string; title?: string; gone?: boolean };
+    const root = { ref: "goat2", sha: "f".repeat(40) }, event = NodePath.join(dir, "event"), output = NodePath.join(dir, "output");
+    const refusal = (members: Member[]): string => {
+      const replies: Record<string, unknown> = {}, shas = new Map(members.map((m) => [m.ref, m.sha ?? String(m.pr).repeat(40)]));
+      for (const m of members) {
+        const sha = m.sha ?? String(m.pr).repeat(40), full_name = m.repo ?? "test/repo";
+        const base = m.base === "goat2" ? root : { ref: m.base, sha: "e".repeat(40) };
+        replies[`pulls/${m.pr}`] = { number: m.pr, base, state: m.state ?? "open", draft: m.draft ?? false, labels: m.label ? [{ name: m.label }] : [],
+          head: { sha, ref: m.ref, repo: m.gone ? null : { id: 7, full_name, fork: full_name !== "test/repo" } } };
+        replies[`compare/${shas.get(m.base)}...${sha}`] = { status: m.contains ?? "ahead" };
+        replies[`actions/workflows/ci.yml/runs?event=pull_request&head_sha=${sha}&per_page=100`] = { total_count: 1, workflow_runs: [{ id: m.pr, event: "pull_request", head_sha: sha,
+          pull_requests: m.repo || m.gone ? [] : [{ number: m.pr, base: { ref: m.ranOn ?? m.base } }], head_branch: m.ref, head_repository: { id: 7 },
+          display_title: m.title ?? `CI fast ${m.pr}/merge`, conclusion: m.conclusion ?? "success", created_at: "2026-01-02T00:00:00Z" }] };
+        replies[`actions/runs/${m.pr}/jobs?filter=latest&per_page=100`] = { total_count: 2, jobs: ["PR Fast Gate", "Repo Ratchets & Bloat Gate"]
+          .map((name) => ({ name, head_sha: sha, conclusion: name === "PR Fast Gate" ? "success" : m.ratchets ?? "success" })) };
+      }
+      const cases = Object.entries(replies).map(([path, body]) => `'repos/test/repo/${path}') echo '${JSON.stringify(body)}';;`);
+      const changes = members.map((m) => `*BASE_REF_CHANGED*AUTOMATIC_BASE_CHANGE_SUCCEEDED*BASE_REF_FORCE_PUSHED*BASE_REF_DELETED*number=${m.pr}) echo '${m.history === undefined ? baseChange(m.retargeted ?? "") : baseHistory(m.history)}';;`);
+      NodeFS.writeFileSync(NodePath.join(dir, "gh"), `#!/bin/sh\ncase "$2" in\ngraphql) case "$*" in\n${changes.join("\n")}\nesac;;\n${cases.join("\n")}\n*) exit 1;;\nesac\n`, { mode: 0o755 });
+      const manifest = JSON.stringify(members.map((m) => ({ pr: m.pr, sha: m.pinned ?? m.sha ?? String(m.pr).repeat(40) })));
+      NodeFS.writeFileSync(event, JSON.stringify({ pull_request: { number: 80, base: root, body: "\x60\x60\x60train-manifest\n" + manifest + "\n\x60\x60\x60" } }));
+      NodeFS.writeFileSync(output, "");
+      const result = NodeChild.spawnSync("python3", ["-I", "-c", script(job(ciYml, "repo-policy"), "Verify train constituents")], { encoding: "utf8",
+        env: { PATH: dir + ":" + process.env["PATH"], GITHUB_REPOSITORY: "test/repo", GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, RUNNER_TEMP: dir } });
+      NodeAssert.equal(NodeFS.readFileSync(output, "utf8") !== "", result.status === 0, "only an accepted train gets a manifest");
+      return result.status === 0 ? "" : result.stderr.trim();
+    };
+    const a: Member = { pr: 1, ref: "a", base: "goat2" }, b: Member = { pr: 2, ref: "b", base: "a" }, c: Member = { pr: 3, ref: "c", base: "b" };
+    const solo: Member = { pr: 4, ref: "solo", base: "goat2" }, fork: Member = { ...a, repo: "someone/repo" };
+    for (const train of [[a, { ...b, retargeted: "2026-01-01T23:59:59Z" }], [a, b, c], [a, solo, b, c], [solo, a, b, { ...c, base: "a" }], [fork, solo], [solo, { ...fork, ref: "solo" }], [{ ...fork, ref: "goat2" }]]) NodeAssert.equal(refusal(train), "");
+    const noParent = /earlier same-repository member/, notReady = /not ready at its pinned head/;
+    const refused: [RegExp, Member[]][] = [
+      [noParent, [b]], [noParent, [solo, b]], [noParent, [b, a]], [noParent, [a, c, b]],
+      [noParent, [{ ...a, base: "b" }, b]], [noParent, [{ ...a, base: "a" }]], [noParent, [fork, b]], [noParent, [a, { ...b, repo: "someone/repo" }]],
+      [/already used/, [a, { ...solo, ref: "a" }, b]], [/already used/, [a, { ...b, ref: "goat2" }]],
+      [/is itself a train/, [{ ...a, label: "ci:train" }, b]], [/is itself a train/, [{ ...a, title: "CI train 1/merge" }, b]],
+      [/No successful latest CI run/, [{ ...a, gone: true }]], [/Repo Ratchets & Bloat Gate did not pass/, [a, { ...b, ratchets: "skipped" }]],
+      [notReady, [{ ...a, pinned: "9".repeat(40) }, b]], [notReady, [{ ...a, state: "closed" }, b]], [notReady, [a, { ...b, draft: true }]],
+      ...["diverged", "behind", "identical"].map((contains): [RegExp, Member[]] => [/does not contain the pinned head/, [a, { ...b, contains }]]),
+      [/No successful latest CI run/, [a, { ...b, ranOn: "goat2" }]], [/No successful latest CI run/, [a, { ...b, conclusion: "failure" }]],
+      ...["2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"].map((retargeted): [RegExp, Member[]] => [/predates its last base change/, [a, { ...b, retargeted }]]),
+      ...[null, { filteredCount: 0, nodes: null }, { filteredCount: 2, nodes: [] }, { filteredCount: 1, nodes: [{ createdAt: "" }] }, { filteredCount: 1, nodes: [null] }]
+        .map((history): [RegExp, Member[]] => [/Unreadable base history/, [a, { ...b, history }]]),
+    ];
+    for (const [reason, train] of refused) NodeAssert.match(refusal(train), reason, JSON.stringify(train));
   } finally { NodeFS.rmSync(dir, { recursive: true, force: true }); }
 });

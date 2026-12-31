@@ -94,10 +94,12 @@ pub fn aggregate_fleet_usage(
                     provider: m.provider,
                     model: m.model.clone(),
                     total_tokens: 0,
-                    cost_usd: 0.0,
+                    cost_usd: None,
                 });
             entry.total_tokens = entry.total_tokens.saturating_add(m.total_tokens.max(0));
-            entry.cost_usd = add_finite_nonneg(entry.cost_usd, m.cost_usd);
+            if let Some(cost) = m.cost_usd {
+                entry.cost_usd = Some(add_finite_nonneg(entry.cost_usd.unwrap_or(0.0), cost));
+            }
         }
 
         merge_buckets(&mut daily_map, &env.daily);
@@ -238,38 +240,36 @@ fn merge_buckets(target: &mut BTreeMap<String, UsageBucket>, incoming: &[UsageBu
     for bucket in incoming {
         let entry = target
             .entry(bucket.key.clone())
-            .or_insert_with(|| UsageBucket {
-                key: bucket.key.clone(),
-                total_tokens: 0,
-                cost_usd: 0.0,
-                sessions: 0,
-                by_provider: Vec::new(),
-            });
-        entry.total_tokens = entry
-            .total_tokens
-            .saturating_add(bucket.total_tokens.max(0));
-        entry.cost_usd = add_finite_nonneg(entry.cost_usd, bucket.cost_usd);
-        entry.sessions = entry.sessions.saturating_add(bucket.sessions.max(0));
-        for slice in &bucket.by_provider {
-            if let Some(existing) = entry
-                .by_provider
-                .iter_mut()
-                .find(|p| p.provider == slice.provider)
-            {
-                existing.total_tokens = existing
-                    .total_tokens
-                    .saturating_add(slice.total_tokens.max(0));
-                existing.cost_usd = add_finite_nonneg(existing.cost_usd, slice.cost_usd);
-                existing.sessions = existing.sessions.saturating_add(slice.sessions.max(0));
-            } else {
-                entry.by_provider.push(UsageProviderAmount {
-                    provider: slice.provider,
-                    total_tokens: slice.total_tokens.max(0),
-                    cost_usd: add_finite_nonneg(0.0, slice.cost_usd),
-                    sessions: slice.sessions.max(0),
-                });
-            }
-        }
-        entry.by_provider.sort_by_key(|p| p.provider.display_rank());
+            .or_insert_with(|| UsageBucket::empty(&bucket.key));
+        add_bucket(entry, bucket);
     }
+}
+
+pub(super) fn add_bucket(entry: &mut UsageBucket, bucket: &UsageBucket) {
+    entry.total_tokens = entry
+        .total_tokens
+        .saturating_add(bucket.total_tokens.max(0));
+    entry.cost_usd = add_finite_nonneg(entry.cost_usd, bucket.cost_usd);
+    entry.sessions = entry.sessions.saturating_add(bucket.sessions.max(0));
+    for slice in &bucket.by_provider {
+        if let Some(existing) = entry
+            .by_provider
+            .iter_mut()
+            .find(|p| p.provider == slice.provider)
+        {
+            existing.total_tokens = existing
+                .total_tokens
+                .saturating_add(slice.total_tokens.max(0));
+            existing.cost_usd = add_finite_nonneg(existing.cost_usd, slice.cost_usd);
+            existing.sessions = existing.sessions.saturating_add(slice.sessions.max(0));
+        } else {
+            entry.by_provider.push(UsageProviderAmount {
+                provider: slice.provider,
+                total_tokens: slice.total_tokens.max(0),
+                cost_usd: add_finite_nonneg(0.0, slice.cost_usd),
+                sessions: slice.sessions.max(0),
+            });
+        }
+    }
+    entry.by_provider.sort_by_key(|p| p.provider.display_rank());
 }

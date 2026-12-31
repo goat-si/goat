@@ -201,6 +201,7 @@ public struct ThreadDetailView: View {
         }
         // Limit taps from overflowing feed rows, pending cards and floating controls to the detail column.
         .contentShape(.interaction, Rectangle())
+        .ownsKeyboard()
         .onChange(of: viewModel.keyboardDismissRequests) { _, _ in
             (navigator?.effects ?? .platformDefault).dismissKeyboard()
         }

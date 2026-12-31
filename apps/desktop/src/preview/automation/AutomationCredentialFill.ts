@@ -1,27 +1,64 @@
-// Types secrets, logins and cards with fill_fields.js. It checks the origin and types in one call in an isolated world, so
+// Types secrets, logins and cards with fill_fields.js. It checks the origins and types in one call in an isolated world, so
 // no navigation or page script comes between the two.
+import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
+import { runCardFill } from "./AutomationCardGateways.ts";
 import type { DomFillOutcome, LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
 import { FILL_FIELDS_SCRIPT, isolatedWorld, readTopFrameId, resolveInWorld } from "./AutomationPortShared.ts";
 
-const FILL_WORLD_NAME = "goat2-fill-fields";
+export const FILL_WORLD_NAME = "goat2-fill-fields";
+const FRAME_PROOF_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/fill_frame_proof.js", import.meta.url), "utf8").trim();
+const PROVEN_FILL_SCRIPT = `function (args, target) { return ${FRAME_PROOF_SCRIPT}(args) || ${FILL_FIELDS_SCRIPT.trim()}(args, target); }`;
 
 // target_gone means nothing was typed. With unknown_after_effect the page may have received the fill.
-export type FillRefusal = "field_mismatch" | "origin_mismatch" | "target_gone" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
+export type FillRefusal = "field_mismatch" | "origin_mismatch" | "top_origin_mismatch" | "card_form_unclear" | "stopped" | "target_gone" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
 
-interface FillInput {
+export interface FillInput {
   readonly tabId: string;
   readonly backendNodeId: number | undefined;
   readonly frameId: string | undefined;
+  /** Asked right before the call that types. */
+  readonly mayType?: (() => Promise<boolean>) | undefined;
   /** What fill_fields.js takes. A value that is not given is left out. */
-  readonly args: { readonly kind: "secret" | "one_time_code" | "login" | "card"; readonly origin: string } & Readonly<Record<string, string | undefined>>;
+  readonly args: { readonly kind: "secret" | "one_time_code" | "login" | "card"; readonly origin: string } & Readonly<Record<string, string | boolean | undefined>>;
 }
+
+export interface FillTarget {
+  readonly session: LiveSession;
+  readonly frameId: string;
+  /** Whether the documents around the frame may surround it. Left out for the page itself. */
+  readonly admits?: (around: readonly unknown[]) => boolean | Promise<boolean>;
+}
+
+/** The registrable domain of an https origin, or null. Different customers of a shared host are different sites. */
+function secureSite(origin: string, isPublicSuffix: (domain: string) => boolean): string | null {
+  const { protocol, hostname } = new URL(origin);
+  if (protocol !== "https:" || isIP(hostname) !== 0) return null;
+  const labels = hostname.split(".");
+  const suffix = labels.findIndex((_, at) => isPublicSuffix(labels.slice(at).join(".")));
+  return suffix < 1 ? null : labels.slice(suffix - 1).join(".");
+}
+
+/** Whether every document around the frame belongs to its site. An opaque origin is "null", which is no address. */
+async function surroundedByOwnSite(origin: string, around: readonly unknown[]): Promise<boolean> {
+  if (around.length === 0) return true;
+  // The suffix list is large, so it loads with the first frame that needs it.
+  const policy = await import("../../passkeys/policy.ts").catch(() => null);
+  if (policy === null) return false;
+  const { isPublicSuffix } = policy;
+  const site = secureSite(origin, isPublicSuffix);
+  return around.every((ancestor) => typeof ancestor === "string" && URL.canParse(ancestor) && site !== null && secureSite(ancestor, isPublicSuffix) === site);
+}
+
+export type RunFill = (input: FillInput, known?: FillTarget) => Promise<DomFillOutcome | FillRefusal>;
 
 export function createCredentialFillHelpers(sessionFor: SessionLookup) {
   const targetOf = async (
     tabId: string,
     backendNodeId: number | undefined,
     frameId: string | undefined,
-  ): Promise<{ readonly session: LiveSession; readonly frameId: string } | FillRefusal> => {
+    origin: string,
+  ): Promise<FillTarget | FillRefusal> => {
     const top = await sessionFor(tabId);
     if (top === null || typeof top === "string") return top;
     const topFrameId = await readTopFrameId((method, params) => top.send(method, params)).catch(() => null);
@@ -30,11 +67,11 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
     // A frame alone names no field, and the focused element is looked up in the top document only.
     if (backendNodeId === undefined) return "field_mismatch";
     const session = await sessionFor(tabId, frameId);
-    return session === null || typeof session === "string" ? session : { session, frameId };
+    return session === null || typeof session === "string" ? session : { session, frameId, admits: (around) => surroundedByOwnSite(origin, around) };
   };
 
-  const runFill = async (input: FillInput): Promise<DomFillOutcome | FillRefusal> => {
-    const target = await targetOf(input.tabId, input.backendNodeId, input.frameId);
+  const runFill: RunFill = async (input, known) => {
+    const target = known ?? (await targetOf(input.tabId, input.backendNodeId, input.frameId, input.args.origin));
     if (target === null || typeof target === "string") return target;
     const { session } = target;
     const send = (method: string, params: Record<string, unknown>) => session.send(method, params);
@@ -51,11 +88,25 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
         });
         if (objectId === null) return "origin_mismatch";
       }
+      let ancestors: readonly unknown[] | undefined;
+      if (target.admits) {
+        // Nothing secret is sent for this.
+        const proof = (await send("Runtime.callFunctionOn", {
+          executionContextId,
+          functionDeclaration: FRAME_PROOF_SCRIPT,
+          arguments: [{ value: { origin: input.args.origin } }],
+          returnByValue: true,
+        })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: { readonly ancestors?: readonly unknown[] } | null } } | null;
+        if (!proof || proof.exceptionDetails !== undefined) return "top_origin_mismatch";
+        ancestors = proof.result?.value?.ancestors ?? [];
+        if (!(await target.admits(ancestors))) return "top_origin_mismatch";
+      }
+      if (input.mayType && !(await input.mayType())) return "stopped";
       started = true;
       const reply = (await send("Runtime.callFunctionOn", {
         executionContextId,
-        functionDeclaration: FILL_FIELDS_SCRIPT,
-        arguments: [{ value: input.args }, ...(objectId === null ? [] : [{ objectId }])],
+        functionDeclaration: ancestors ? PROVEN_FILL_SCRIPT : FILL_FIELDS_SCRIPT,
+        arguments: [{ value: { ...input.args, ...(ancestors ? { ancestors } : {}) } }, ...(objectId === null ? [] : [{ objectId }])],
         returnByValue: true,
       })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;
       // The script can throw after a value was written: never report that as nothing typed.
@@ -99,9 +150,10 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
       card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string },
       origin: string,
       frameId?: string,
+      mayType?: (gateway?: string) => Promise<boolean>,
     ): Promise<DomFillOutcome | FillRefusal> {
       const { number, expMonth: expiryMonth, expYear: expiryYear, cvc, name } = card;
-      return runFill({ tabId, backendNodeId, frameId, args: { kind: "card", origin, number, expiryMonth, expiryYear, cvc, name } });
+      return runCardFill({ sessionFor, runFill, mayType }, { tabId, backendNodeId, frameId, args: { kind: "card", origin } }, { number, expiryMonth, expiryYear, cvc, name });
     },
   };
 }
@@ -110,7 +162,7 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
 function readAnswer(raw: unknown): DomFillOutcome | FillRefusal {
   if (raw === "origin_mismatch") return raw;
   const { error, delivery, filledFields } = (raw ?? {}) as { readonly error?: unknown; readonly delivery?: unknown; readonly filledFields?: unknown };
-  if (error === "target_gone" || error === "field_mismatch") return error;
+  if (error === "target_gone" || error === "field_mismatch" || error === "top_origin_mismatch") return error;
   if (delivery !== "complete" && delivery !== "partial" && delivery !== "none") return "unknown_after_effect";
   return { delivery, filledFields: Array.isArray(filledFields) ? filledFields.filter((name): name is string => typeof name === "string") : [] };
 }

@@ -252,6 +252,7 @@ impl Goat2PhoneEngine {
                         | "secure_screen_detected"
                         | "secure_screen_active"
                         | "sensitive_window_visible"
+                        | "surface_metadata_invalid"
                         | "recents_sensitive_preview"
                         | "sensitive_notification_shade"
                         | "secure_overlay_detected"

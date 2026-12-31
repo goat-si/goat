@@ -1,10 +1,35 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
+import { buildScriptCatalog } from "@goat2/browser-core/scriptCatalog";
 import { generateTargetManifest } from "./src/browserTargets.ts";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
+
+const PAGE_SCRIPTS_MODULE = "virtual:goat2-page-scripts";
+
+/** Puts the page scripts of packages/browser-core into the worker: an extension cannot read them at run time. */
+export function pageScriptsPlugin(): Plugin {
+  const resolvedId = "\0" + PAGE_SCRIPTS_MODULE;
+  const dir = path.join(rootDir, "..", "..", "packages", "browser-core", "src", "page-scripts");
+  return {
+    name: "goat2-page-scripts",
+    resolveId: (id) => (id === PAGE_SCRIPTS_MODULE ? resolvedId : null),
+    load(id) {
+      if (id !== resolvedId) return null;
+      const catalog = buildScriptCatalog(
+        (file) => {
+          this.addWatchFile(path.join(dir, file));
+          return fs.readFileSync(path.join(dir, file), "utf8");
+        },
+        (text) => createHash("sha256").update(text).digest("hex"),
+      );
+      return "export default " + JSON.stringify(catalog) + ";";
+    },
+  };
+}
 
 function emitExtensionAssetsPlugin(): Plugin {
   return {
@@ -82,5 +107,5 @@ export default defineConfig({
       },
     },
   },
-  plugins: [emitExtensionAssetsPlugin()],
+  plugins: [pageScriptsPlugin(), emitExtensionAssetsPlugin()],
 });

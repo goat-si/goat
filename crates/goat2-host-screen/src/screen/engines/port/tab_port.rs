@@ -69,6 +69,12 @@ impl TabPort for RoutingTabPort {
             return TabSend::Unavailable;
         };
         self.apply_external_browser_policy().await;
+        let request = match self.pin_profile(thread, request) {
+            Ok(request) => request,
+            Err((engine, reason)) => {
+                return self.refuse_pin(thread, &thread_key, &engine, reason);
+            }
+        };
         if matches!(request, ScreenTabRequest::Open { .. }) {
             return self
                 .open(thread, &thread_key, request, deadline, upload_roots)
@@ -133,7 +139,10 @@ impl TabPort for RoutingTabPort {
             .as_ref()
             .map_or(BrowserEngine::Builtin, |r| r.engine.clone());
         if engine != BrowserEngine::Builtin {
-            if engine == BrowserEngine::Chrome {
+            // A tab the CLI of Aside opened by name carries the consent it was opened with.
+            if engine == BrowserEngine::Chrome
+                || route.as_ref().is_some_and(|r| r.chrome_auth.is_some())
+            {
                 let Some(prior) = route.as_ref().and_then(|r| r.chrome_auth.as_ref()) else {
                     return chrome_refused();
                 };

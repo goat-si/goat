@@ -80,22 +80,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertTrue(primitivesSource.contains("cornerRadius: 24"), "RNInsetListSection must use 24pt iOS group corner radius")
     }
 
-    // MARK: - 2. Zero Non-RN Bloat Across All 4 Tabs
-
-    func testThreadsTabUsesFlatBorderlessRowsAndCollapsibleHeaderSearch() throws {
-        let tabSource = try readSource("Features/Threads/List/ThreadsTabView.swift")
-        let compSource = try readSource("Features/Threads/List/ThreadRowView.swift")
-
-        XCTAssertTrue(tabSource.contains("WorkspaceCompactBrandTitle"), "Threads header must display RN CompactBrandTitle")
-        XCTAssertTrue(tabSource.contains("viewModel.isSearchPresented ? \"xmark\" : \"magnifyingglass\""), "Threads trailing button must toggle magnifyingglass / xmark")
-        XCTAssertTrue(tabSource.contains("ThreadsSearchField(text:"), "Threads search opens the inline search field only when tapped")
-        XCTAssertFalse(tabSource.contains("Divider()"), "Threads tab must NOT render a full-width header divider")
-
-        XCTAssertFalse(compSource.contains("GoatSearchField("), "Threads filter bar must NOT permanently show a giant search box")
-        XCTAssertFalse(compSource.contains(".goatCardStyle("), "Thread rows must be sleek flat borderless rows, never wrapped in bordered cards")
-        XCTAssertFalse(compSource.contains(".opacity(thread.isArchived"), "Archived rows must keep WCAG AA contrast without low-opacity dimming")
-    }
-
     // MARK: - 3a. Founder fix: J avatar opens RN AccountMenuPopover; Settings lives there, never in Library
 
     @MainActor

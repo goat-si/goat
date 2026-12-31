@@ -588,9 +588,9 @@
       "types": "./src/secrets/secretPaste.ts",
       "import": "./src/secrets/secretPaste.ts"
     },
-    "./secret-pending-keys": {
-      "types": "./src/secrets/secretPendingKeys.ts",
-      "import": "./src/secrets/secretPendingKeys.ts"
+    "./secret-names": {
+      "types": "./src/secrets/secretNames.ts",
+      "import": "./src/secrets/secretNames.ts"
     },
     "./remote-vault": {
       "types": "./src/secrets/remoteVault.ts",

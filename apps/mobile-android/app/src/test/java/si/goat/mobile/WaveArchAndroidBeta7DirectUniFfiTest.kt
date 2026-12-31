@@ -39,7 +39,6 @@ import si.goat.mobile.features.prs.data.RustWave2PrStoreAdapter
 import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
 import si.goat.mobile.features.settings.RustPreferencesStoreAdapter
 import si.goat.mobile.features.settings.RustWave2SettingsAdapter
-import si.goat.mobile.features.usage.RustWave2UsageQueueAdapter
 import si.goat.mobile.features.voice.live.RustWave2LiveVoiceAdapter
 import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
@@ -55,7 +54,6 @@ class WaveArchAndroidBeta7DirectUniFfiTest {
         RustWave2SettingsAdapter.resetForTests()
         RustPreferencesStoreAdapter.resetForTests()
         RustWave2ArtifactsAdapter.resetForTests()
-        RustWave2UsageQueueAdapter.resetForTests()
         RustWave2WireAndFindAdapter.resetForTests()
     }
 
@@ -65,7 +63,6 @@ class WaveArchAndroidBeta7DirectUniFfiTest {
         RustWave2SettingsAdapter.resetForTests()
         RustPreferencesStoreAdapter.resetForTests()
         RustWave2ArtifactsAdapter.resetForTests()
-        RustWave2UsageQueueAdapter.resetForTests()
         RustWave2WireAndFindAdapter.resetForTests()
     }
 
@@ -191,7 +188,7 @@ class WaveArchAndroidBeta7DirectUniFfiTest {
         diag.close()
         RustDiagnosticsAndNotificationBridge.createNotificationCoordinator(5_000L).close()
 
-        // Artifacts, Bots, Diff, Git, Memory, PR, Settings, Preferences, Usage, Voice, Wire+Find
+        // Artifacts, Bots, Diff, Git, Memory, PR, Settings, Preferences, Voice, Wire+Find
         RustWave2ArtifactsAdapter.createStore().use { store ->
             assertEquals(0L, store.epochForEnvironment("env-1"))
         }
@@ -202,7 +199,6 @@ class WaveArchAndroidBeta7DirectUniFfiTest {
         assertTrue(RustWave2PrStoreAdapter.create().snapshot().isSuccess)
         assertEquals(1, RustWave2SettingsAdapter.openSettingsStore().schemaVersion())
         assertEquals(0L, RustPreferencesStoreAdapter.open().revision())
-        RustWave2UsageQueueAdapter.createHandle().use { u -> assertEquals(1, u.schemaVersion()) }
         assertEquals(1, RustWave2LiveVoiceAdapter.create("env-1").schemaVersion())
         RustWave2WireAndFindAdapter.createConversationFindHandle().use { f -> assertEquals(1, f.schemaVersion()) }
         assertFalse(

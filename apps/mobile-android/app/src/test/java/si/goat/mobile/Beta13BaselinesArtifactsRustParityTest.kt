@@ -49,7 +49,6 @@ import si.goat.mobile.features.inbox.InboxViewModel
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.features.usage.RustUsageQueueEnvelope
 import si.goat.mobile.features.usage.UsageProviderKind
-import si.goat.mobile.features.usage.UsageResolution
 import si.goat.mobile.features.usage.UsageWindowRequest
 import si.goat.mobile.navigation.resolveFleetHeaderNeedsYouCount
 
@@ -471,13 +470,10 @@ class Beta13BaselinesArtifactsRustParityTest {
     }
 
     @Test
-    fun waveB3_usageCatalogDelegatesLedgerAndFleetAggregationToRustFfi() {
+    fun waveB3_usageCatalogDelegatesTheLedgerToRustFfi() {
         var ledgerFfiCalls = 0
-        var fleetFfiCalls = 0
-        val observedSinceDays = mutableListOf<String>()
-        DirectFleetBoardUsageUniFfi.usageProjectLedgerOverride = { envId, label, _, sinceDay, _, _, _ ->
+        DirectFleetBoardUsageUniFfi.usageProjectLedgerOverride = { envId, label, _, _, _, _, _ ->
             ledgerFfiCalls += 1
-            observedSinceDays.add(sinceDay)
             RustUsageQueueEnvelope(
                 schemaVersion = 1,
                 kind = "usage_environment_summary",
@@ -519,13 +515,8 @@ class Beta13BaselinesArtifactsRustParityTest {
                 """.trimIndent(),
             )
         }
-        DirectFleetBoardUsageUniFfi.usageAggregateFleetOverride = { _, _, nowMs ->
-            fleetFfiCalls += 1
-            RustUsageQueueEnvelope(1, "fleet_usage_summary", """{"schemaVersion":1,"kind":"fleet_usage_summary","data":{"totalTokens":98765,"nowEpochMs":$nowMs}}""")
-        }
-
         val catalog = LiveGoatCoreClientUsageAndCatalog { 1_797_768_000_000L }
-        val window = UsageWindowRequest(sinceDay = "2026-12-14", untilDay = "2026-12-20", timeZone = "UTC", resolution = UsageResolution.DAY)
+        val window = UsageWindowRequest(sinceDay = "2026-12-14", untilDay = "2026-12-20", timeZone = "UTC")
         val rawLedger = JSONObject("""{"week7d":{"totals":{"totalTokens":1,"effectiveCostUsd":0.01}}}""")
         val snapshot = catalog.buildUsageSnapshot(
             window = window,
@@ -560,16 +551,6 @@ class Beta13BaselinesArtifactsRustParityTest {
         assertEquals("claude-sonnet-4-6", summary.models.single().modelId)
         assertEquals("2026-12-20", summary.daily.single().day)
         assertTrue(UsageProviderKind.CLAUDE in summary.configuredWidgetProviders)
-
-        val fleetEnv = catalog.aggregateFleetUsageJson("[]", null, 1_797_768_000_000L)
-        assertEquals(1, fleetFfiCalls)
-        assertEquals("fleet_usage_summary", fleetEnv.kind)
-        assertTrue(fleetEnv.payloadJson.contains("98765"))
-
-        // Verify UsageResolution.HOUR maps effectiveSince to untilDay so Rust selects the "today" bucket.
-        val hourWindow = UsageWindowRequest(sinceDay = "2026-12-14", untilDay = "2026-12-20", timeZone = "UTC", resolution = UsageResolution.HOUR)
-        catalog.parseLedgerToEnvironmentSummary("env-mac", "Mac Studio", "env-mac", true, rawLedger, hourWindow)
-        assertEquals(listOf("2026-12-14", "2026-12-20"), observedSinceDays)
     }
 
     // ---- Wave B1: Unified 3-Way Inbox Badge Count ----

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.secrets
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -88,6 +89,7 @@ internal fun SecretModalSheet(title: String, onDismiss: () -> Unit, content: @Co
     // GoatModalSheet with rounder corners: it takes no shape, and a clip around it cuts off the bottom of the sheet.
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.clearFocusOnOutsideTouch(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = RoundedCornerShape(topStart = SecretSheetRadius, topEnd = SecretSheetRadius),
         containerColor = colors.sheet,

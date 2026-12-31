@@ -12,9 +12,13 @@ import type { SensitivePageKind } from "./sensitiveSurface.ts";
 
 export const CDP_PROTOCOL_VERSION = "1.3";
 export const IDLE_DETACH_MS = 30_000;
+/** After this many losses of the debugger within REATTACH_MS, only the next command takes the tab back. */
+export const MAX_REATTACH_LOSSES = 2;
+export const REATTACH_MS = 10_000;
 export const REATTACH_DEADLINE_MS = 2_000;
 export const REATTACH_BACKOFF_MS: readonly number[] = [50, 150, 400, 600];
-export const CAPTURE_SCREENSHOT_TIMEOUT_MS = 3_000;
+/** Longest a picture may take. The host asks for less, and asks again after its own budget (ops_screenshot.rs). */
+export const CAPTURE_SCREENSHOT_TIMEOUT_MS = 10_000;
 export const MAX_IFRAMES_PER_TAB = 100;
 export const MAX_OOPIF_DEPTH = 5;
 export const ORPHAN_RECONCILE_GRACE_MS = 10_000;
@@ -32,11 +36,6 @@ export type TabDebuggerState =
 export const FILE_ACCESS_NEXT_STEP =
   "Open chrome://extensions -> GOAT Browser Bridge -> Details and enable 'Allow access to file URLs', then retry.";
 
-export type TabUpdateFn = (
-  tabId: number,
-  updateProperties: { readonly active?: boolean },
-) => Promise<chrome.tabs.Tab | null | undefined>;
-
 export interface DebuggerChromeApi {
   readonly attach: (target: ChromeDebuggee, version: string) => Promise<void>;
   readonly detach: (target: ChromeDebuggee) => Promise<void>;
@@ -47,7 +46,6 @@ export interface DebuggerChromeApi {
   ) => Promise<Record<string, unknown> | undefined>;
   readonly getTargets: () => Promise<ChromeDebuggerTargetInfo[]>;
   readonly getTab: (tabId: number) => Promise<chrome.tabs.Tab | null>;
-  readonly updateTab?: TabUpdateFn;
   readonly getWindow: (windowId: number) => Promise<chrome.windows.Window | null>;
   readonly isAllowedFileSchemeAccess: () => Promise<boolean>;
   readonly getExtensionId: () => string;
@@ -108,6 +106,13 @@ export interface AttachedTabRuntime {
   idleTimer: ReturnType<typeof setTimeout> | null;
   mainFrameId: string | null;
   hostEnabledNetwork: boolean;
+  /** The document of the main frame, null until it navigates while attached. */
+  mainLoaderId: string | null;
+  /** How often the page or a frame in it navigated, also without loading, or moved to another process while attached. */
+  navigations: number;
+  /** The page is a payment or authorization page, or one the network guard blocked: live frames of it stay here. */
+  sensitivePage: SensitivePageKind | null;
+  isPageBlocked: boolean;
   /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
   wentThroughHistoryAt: number | null;
 }
@@ -121,73 +126,12 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
     idleTimer: null,
     mainFrameId: null,
     hostEnabledNetwork: false,
+    mainLoaderId: null,
+    navigations: 0,
+    sensitivePage: null,
+    isPageBlocked: false,
     wentThroughHistoryAt: null,
   };
-}
-
-// Debugger.* can pause the page and rewrite its scripts; the host never uses it.
-const FORBIDDEN_CDP_DOMAINS = ["WebAuthn.", "CacheStorage.", "Database.", "Debugger."];
-
-/** CDP methods that steal OS window focus if forwarded to chrome.debugger.sendCommand. */
-export function isNonFocusStealingActivationMethod(method: string): boolean {
-  return method === "Page.bringToFront" || method === "Target.activateTarget";
-}
-
-function resolveRuntimeTabsUpdate(): TabUpdateFn | null {
-  const g = globalThis as unknown as {
-    readonly browser?: { readonly tabs?: { readonly update?: TabUpdateFn } };
-    readonly chrome?: { readonly tabs?: { readonly update?: TabUpdateFn } };
-  };
-  const browserTabs = g.browser?.tabs;
-  const browserUpdate = browserTabs?.update;
-  if (typeof browserUpdate === "function") {
-    return (tabId, props) => browserUpdate.call(browserTabs, tabId, props);
-  }
-  const chromeTabs = g.chrome?.tabs;
-  const chromeUpdate = chromeTabs?.update;
-  if (typeof chromeUpdate === "function") {
-    return (tabId, props) => chromeUpdate.call(chromeTabs, tabId, props);
-  }
-  return null;
-}
-
-/**
- * Activate `tabId` inside its existing window via `chrome.tabs.update(tabId, { active: true })`.
- * NEVER calls `chrome.windows.update({ focused: true })`.
- */
-export async function activateTabWithoutFocusSteal(
-  tabId: number,
-  updateTab?: TabUpdateFn,
-): Promise<void> {
-  const fn = updateTab ?? resolveRuntimeTabsUpdate();
-  if (!fn) {
-    throw new BridgeOperationError({
-      code: "cdp_error",
-      message: "chrome.tabs.update is unavailable for non-focus-stealing tab activation.",
-      nothingSent: true,
-    });
-  }
-  await fn(tabId, { active: true });
-}
-
-export async function assertActivationTargetMatchesTab(
-  api: Pick<DebuggerChromeApi, "getTargets">,
-  tabId: number,
-  method: string,
-  params?: Record<string, unknown>,
-): Promise<void> {
-  if (method !== "Target.activateTarget") return;
-  const requestedTargetId = typeof params?.["targetId"] === "string" ? params["targetId"] : "";
-  if (requestedTargetId.length === 0) return;
-  const targets = await api.getTargets().catch(() => []);
-  const matched = targets.find((t) => t.id === requestedTargetId);
-  if (matched !== undefined && matched.tabId !== undefined && matched.tabId !== tabId) {
-    throw new BridgeOperationError({
-      code: "restricted_cdp_method",
-      message: `Target.activateTarget targetId "${requestedTargetId}" does not match attached tab ${tabId}.`,
-      nothingSent: true,
-    });
-  }
 }
 
 /** Sanitize a CDP dialog frame URL (http/https only, stripping credentials, query, and fragment). */
@@ -212,39 +156,6 @@ export function sanitizeCdpDialogLocation(raw: unknown): {
   } catch {
     return {};
   }
-}
-
-/** A drag carrying files or a URI list drops local files or links on the page (the desktop's lease schema refuses both). */
-function dragCarriesFilesOrLinks(params?: Record<string, unknown>): boolean {
-  const data = params?.["data"];
-  if (!data || typeof data !== "object") return false;
-  const record = data as { readonly files?: unknown; readonly items?: unknown };
-  if (record.files !== undefined) return true;
-  return (
-    Array.isArray(record.items) &&
-    record.items.some((item: unknown) => {
-      const mime = item && typeof item === "object" ? (item as { readonly mimeType?: unknown }).mimeType : undefined;
-      return typeof mime === "string" && mime.toLowerCase() === "text/uri-list";
-    })
-  );
-}
-
-export function isForbiddenCdpMethod(method: string, params?: Record<string, unknown>): boolean {
-  // A script added for every new document outlives the call that added it and runs before the page's own code.
-  if (method === "Page.setBypassCSP" || method === "Page.addScriptToEvaluateOnNewDocument") return true;
-  if (method === "Page.createIsolatedWorld") {
-    if (params?.["grantUniveralAccess"] === true || params?.["grantUniversalAccess"] === true) {
-      return true;
-    }
-  }
-  if (method === "Input.dispatchDragEvent" && dragCarriesFilesOrLinks(params)) return true;
-  if (method === "Network.enable" && params?.["enableDurableMessages"] === true) {
-    return true;
-  }
-  for (const prefix of FORBIDDEN_CDP_DOMAINS) {
-    if (method.startsWith(prefix)) return true;
-  }
-  return false;
 }
 
 export function isForeignExtensionConflictError(message: string): boolean {

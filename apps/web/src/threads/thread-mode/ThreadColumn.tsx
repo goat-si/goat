@@ -27,7 +27,6 @@ import { useStashMenuYieldsTo } from "../../composer/useThreadComposerState.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
 import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
-import { moveNewThreadSecrets } from "../../composer/composerSecretStore.ts";
 import { noteSentSecrets } from "../../composer/composerSecretUi.ts";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
 import { hasBlockingOpenRequest } from "../../composer/threadComposerBanners.ts";
@@ -574,7 +573,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       const createdKey = threadKey(r.value.threadId, newTarget.machine ?? undefined);
       if (text) composer.recordSent(text, createdKey);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
-      moveNewThreadSecrets(createdKey);
       if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
       if (mounted.current) setNewSelection(null);
       resetNewThreadWorkspace();
@@ -970,7 +968,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           triggerMenu={<V1ComposerTriggerMenu issueSearchAvailable={triggers.issueSearchAvailable} open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={<>{editing === null && dock.active !== "question" ? <ComposerQuote quote={composer.quotedMessage} onRemove={() => { composer.setQuotedMessage(null); inputRef.current?.focusAtEnd(); }} /> : null}{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${draftKey ?? "new"}:${editing ?? "draft"}`} ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT(cloudStart ? "thread.cloudComposerPlaceholder" : "thread.composerPlaceholder", undefined, locale)} suggestion={promptSuggestion} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+          input={<>{editing === null && dock.active !== "question" ? <ComposerQuote quote={composer.quotedMessage} onRemove={() => { composer.setQuotedMessage(null); inputRef.current?.focusAtEnd(); }} /> : null}{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${draftKey ?? "new"}:${editing ?? "draft"}`} ref={inputRef} secretDestination={newTarget.machine} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT(cloudStart ? "thread.cloudComposerPlaceholder" : "thread.composerPlaceholder", undefined, locale)} suggestion={promptSuggestion} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
             {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords, draftChips: composer.draftChips, onDraftChipsChange: composer.setDraftChips } : {})}
             onChange={editing !== null ? setEditingDraft : changeDraft} onSubmit={submitFromComposer}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}

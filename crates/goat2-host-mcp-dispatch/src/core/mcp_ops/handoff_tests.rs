@@ -2054,37 +2054,40 @@ async fn concurrent_resume_cannot_erase_newer_emergency_stop() {
     host.shutdown().await;
 }
 
+/// An engine for cells that call no app. It keeps the values it is shown, or never takes one.
+#[derive(Default)]
+struct NoApps {
+    shown: std::sync::Mutex<Vec<serde_json::Value>>,
+    busy: bool,
+}
+
+#[async_trait::async_trait]
+impl crate::screen::app_port::AppEngine for NoApps {
+    async fn readiness(&self, _: &ThreadId) -> crate::screen::app_port::AppReadiness {
+        crate::screen::app_port::AppReadiness::Ready
+    }
+    async fn note_cell_shown(&self, _: &ThreadId, value: &serde_json::Value) {
+        if self.busy {
+            std::future::pending::<()>().await;
+        }
+        self.shown.lock().unwrap().push(value.clone());
+    }
+    async fn call(
+        &self,
+        _: crate::screen::app_port::AppCallCtx,
+        _: crate::screen::app_port::AppMethod,
+        _: serde_json::Value,
+    ) -> Result<crate::screen::app_port::AppReply, crate::screen::app_port::AppError> {
+        unreachable!("the cell calls no app")
+    }
+}
+
 /// A long return and a long console: the agent gets both ends and, in full access, a file with the
 /// whole redacted text. The engine hears what a finished cell showed.
 #[tokio::test]
 async fn long_cell_output_keeps_both_ends_and_a_full_access_agent_gets_the_file() {
-    use crate::screen::app_port::{
-        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
-    };
-    #[derive(Default)]
-    struct Listening(std::sync::Mutex<Vec<serde_json::Value>>);
-    #[async_trait::async_trait]
-    impl AppEngine for Listening {
-        async fn readiness(&self, _: &ThreadId) -> AppReadiness {
-            AppReadiness::Ready
-        }
-        async fn note_cell_shown(&self, _: &ThreadId, value: &serde_json::Value) {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(value.clone());
-        }
-        async fn call(
-            &self,
-            _: AppCallCtx,
-            _: AppMethod,
-            _: serde_json::Value,
-        ) -> Result<AppReply, AppError> {
-            unreachable!("the cell calls no app")
-        }
-    }
     crate::screen::test_support::ensure_helper();
-    let app = Arc::new(Listening::default());
+    let app = Arc::new(NoApps::default());
     let run = async |(_, host, _, caller): &(tempfile::TempDir, Host, ThreadId, Caller),
                      code: &str| {
         let request = serde_json::from_value(serde_json::json!({ "code": code })).unwrap();
@@ -2132,9 +2135,27 @@ async fn long_cell_output_keeps_both_ends_and_a_full_access_agent_gets_the_file(
     assert_eq!(whole.lines().count(), 300);
     assert!(value.get("consoleAll").is_none());
 
-    // The engine heard the shortened values of the two finished cells, not of the cut-off one.
-    let heard = app.0.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(heard.len(), 2);
+    // Antigravity takes 8 KiB per answer: the same text is cut to fit it, both ends included.
+    let (_, host, thread, _) = &full;
+    let mut selection = host.store().card(thread).unwrap().engine.model_selection;
+    selection.instance_id = "antigravity".into();
+    let changed = goat2_contracts::ThreadChanged {
+        provider_instance_id: Some(selection.instance_id.clone()),
+        model_selection: Some(selection),
+        ..Default::default()
+    };
+    host.append(thread, vec![LogEvent::ThreadChanged(Box::new(changed))])
+        .unwrap();
+    let value = run(&full, &long).await;
+    assert!(value.to_string().len() < 7 * 1024, "{value}");
+    let log = value["value"]["log"].as_str().unwrap();
+    assert!(log.starts_with("first\n") && log.ends_with("\nlast"));
+
+    run(&full, "return ['a', 'b', 'c'].map((c) => c.repeat(4000))").await;
+
+    // The engine heard the shortened values of the finished cells, but not of an answer over the limit.
+    let heard = app.shown.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(heard.len(), 3);
     assert!(heard[0]["log"].as_str().unwrap().contains("lines left out"));
 }
 
@@ -2142,30 +2163,14 @@ async fn long_cell_output_keeps_both_ends_and_a_full_access_agent_gets_the_file(
 /// where the cell's time went.
 #[tokio::test]
 async fn a_busy_engine_does_not_hold_up_a_finished_cell_and_the_time_adds_up() {
-    use crate::screen::app_port::{
-        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
-    };
-    struct Busy;
-    #[async_trait::async_trait]
-    impl AppEngine for Busy {
-        async fn readiness(&self, _: &ThreadId) -> AppReadiness {
-            AppReadiness::Ready
-        }
-        async fn note_cell_shown(&self, _: &ThreadId, _: &serde_json::Value) {
-            std::future::pending().await
-        }
-        async fn call(
-            &self,
-            _: AppCallCtx,
-            _: AppMethod,
-            _: serde_json::Value,
-        ) -> Result<AppReply, AppError> {
-            unreachable!("the cell calls no app")
-        }
-    }
     crate::screen::test_support::ensure_helper();
-    let (_dir, host, thread, caller) =
-        test_host_in_mode(Some(Arc::new(Busy)), RuntimeMode::FullAccess);
+    let (_dir, host, thread, caller) = test_host_in_mode(
+        Some(Arc::new(NoApps {
+            busy: true,
+            ..Default::default()
+        })),
+        RuntimeMode::FullAccess,
+    );
     let request = serde_json::from_value(serde_json::json!({ "code": "return 7" })).unwrap();
     let answer = tokio::time::timeout(
         std::time::Duration::from_secs(60),

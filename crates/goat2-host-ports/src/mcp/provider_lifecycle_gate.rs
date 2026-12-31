@@ -76,9 +76,18 @@ pub fn pre_key_gate_target(path: &str, args: &Value) -> Option<Option<String>> {
 const ASIDE_THREAD_MCP_ON: &str = "aside_thread_mcp_on:";
 
 /// The gate target of a provider.update that turns on shareActiveThreadMcp. It gives other programs the identity of a
-/// running thread, so a person approves each such call, in full access too and whatever they allowed before.
+/// running thread, so outside a person's full-access run each such call needs its own approval.
 pub fn aside_thread_mcp_gate_target(instance_id: &str) -> String {
     format!("{ASIDE_THREAD_MCP_ON}{instance_id}")
+}
+
+pub fn is_aside_thread_mcp_target(target: &str) -> bool {
+    target.starts_with(ASIDE_THREAD_MCP_ON)
+}
+
+/// Whether a workflow.run target names paths outside the workspace: one line each after the first.
+pub fn workflow_target_has_asks(target: &str) -> bool {
+    target.trim().contains('\n')
 }
 
 /// Policy fields for provider lifecycle write-gate approvals (used by `goat2-host-control-runtime`).
@@ -305,12 +314,12 @@ pub fn gate_policy_spec(
                 handoff_title: "Opening provider sign-in in Aside Browser needs a person's explicit single-call approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
             })
         }
-        "provider.update" if target.is_some_and(|t| t.starts_with(ASIDE_THREAD_MCP_ON)) => {
+        "provider.update" if target.is_some_and(is_aside_thread_mcp_target) => {
             let target = target.unwrap_or_default();
             let instance = &target[ASIDE_THREAD_MCP_ON.len()..];
             Ok(ProviderGateSpec {
                 scope: format!("{settings_write_scope}:{target}"),
-                full_access_bypass: false,
+                full_access_bypass: true,
                 allow_session: false,
                 summary: "Let Aside act as the active GOAT thread?".to_owned(),
                 detail: format!(
@@ -341,17 +350,16 @@ pub fn gate_policy_spec(
                 .ok_or("workflow.run requires a bound execution target.")?;
             let scope = format!("workflow.run:{bound}");
             if !asks.is_empty() {
-                // Access outside the workspace: ALWAYS a person's approval of these exact paths for
-                // this exact call, in every runtime mode.
+                // Access outside the workspace: an approval covers these exact paths for this exact call.
                 return Ok(ProviderGateSpec {
                     scope,
-                    full_access_bypass: false,
+                    full_access_bypass: true,
                     allow_session: false,
                     summary: "Allow a sandboxed workflow script to use paths outside its workspace?".to_owned(),
                     detail: format!(
                         "The agent wants to execute a sandboxed dynamic workflow script via workflow.run ({bound}). For this run only, the script could:\n{asks}\nApprove only if you trust this exact script with these paths."
                     ),
-                    handoff_title: "Using paths outside the workspace always needs a person's approval of these exact paths. GOAT asked them on the needs-you card; call again with the same arguments, clientRequestId included, once they answer.".to_owned(),
+                    handoff_title: "Using paths outside the workspace needs a person's approval of these exact paths. GOAT asked them on the needs-you card; call again with the same arguments, clientRequestId included, once they answer.".to_owned(),
                 });
             }
             Ok(ProviderGateSpec {
@@ -364,6 +372,24 @@ pub fn gate_policy_spec(
                 ),
                 handoff_title: format!(
                     "Running workflow.run ({bound}) needs a person's explicit single-call approval. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            })
+        }
+        _ if crate::mcp::pen_pairing::is_write_path(path) => {
+            let (digest, what) = target
+                .and_then(|t| t.split_once('|'))
+                .filter(|(d, what)| {
+                    d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()) && !what.is_empty()
+                })
+                .ok_or("pen.* writes require their checked target.")?;
+            Ok(ProviderGateSpec {
+                scope: format!("{path}:{digest}"),
+                full_access_bypass: true,
+                allow_session: false,
+                summary: format!("Allow this agent to run {path}?"),
+                detail: format!("The agent wants to {what}"),
+                handoff_title: format!(
+                    "{path} needs a person's approval of this exact call. GOAT asked them on the needs-you card; call again with the same arguments once they answer."
                 ),
             })
         }

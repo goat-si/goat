@@ -1,5 +1,4 @@
-//! GOAT app links through the sidecar (#7409). The pinned sidecar has no resolve_url_handler (it
-//! answers method_not_found), so the host says which apps register the scheme, for GOAT links only.
+//! GOAT app links through both the native resolver and older drivers without one (#7409).
 
 use std::sync::{Arc, Mutex};
 
@@ -54,9 +53,10 @@ fn apps(ids: &[&str]) -> Option<Vec<String>> {
 fn phone(resolver: Value, apps: Option<Vec<String>>, act: Value) -> Phone {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("s.sock");
-    let listener = UnixListener::bind(&sock).unwrap();
+    let mut listener = UnixListener::bind(&sock).unwrap();
     let opened: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = Arc::clone(&opened);
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
     let server = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let (read, mut write) = stream.into_split();
@@ -74,7 +74,14 @@ fn phone(resolver: Value, apps: Option<Vec<String>>, act: Value) -> Phone {
                         "foregroundBundle": "com.apple.springboard", "surfaceAttested": true, "elements": [],
                     }
                 } }),
-                "resolve_url_handler" => resolver.clone(),
+                "resolve_url_handler" => {
+                    if resolver["restart"] == true {
+                        let new = sock.with_extension("new");
+                        listener = UnixListener::bind(&new).unwrap();
+                        std::fs::rename(new, &sock).unwrap();
+                    }
+                    resolver.clone()
+                }
                 // An app that is there is not proof that it gets the link.
                 "list_apps" => {
                     json!({ "ok": true, "result": { "apps": [{ "bundleId": DEV_APP, "name": "GOAT" }] } })
@@ -89,7 +96,6 @@ fn phone(resolver: Value, apps: Option<Vec<String>>, act: Value) -> Phone {
             let _ = write.write_all(format!("{out}\n").as_bytes()).await;
         }
     });
-    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
     adapter.set_device_tools(Arc::new(Tools(apps)));
     Phone {
         adapter,
@@ -122,20 +128,13 @@ impl Phone {
         assert_eq!(receipt.verdict, CommandVerdict::Refused, "{receipt:?}");
         assert_eq!(receipt.error_code.as_deref(), Some(code), "{receipt:?}");
         assert!(receipt.nothing_sent);
-        assert!(
-            self.opened.lock().unwrap().is_empty(),
-            "nothing may be sent"
-        );
+        assert!(self.opened.lock().unwrap().is_empty());
     }
 }
 
 #[tokio::test]
-async fn a_pairing_link_opens_when_only_goat_apps_register_its_scheme() {
-    let phone = phone(
-        method_not_found(),
-        apps(&["si.goat.goat2.native.dev", DEV_APP]),
-        done(),
-    );
+async fn a_pairing_link_opens_when_a_single_goat_app_registers_its_scheme() {
+    let phone = phone(method_not_found(), apps(&[DEV_APP]), done());
     let receipt = phone.open(PAIR, None).await;
     assert_eq!(receipt.verdict, CommandVerdict::Confirmed, "{receipt:?}");
     assert_eq!(receipt.effect, ActionEffect::Done);
@@ -149,11 +148,7 @@ async fn a_pairing_link_opens_when_only_goat_apps_register_its_scheme() {
         );
     }
     // The invite lets a phone in, so it stays out of what is stored about the call.
-    assert!(
-        !receipt.detail.to_string().contains("SECRET"),
-        "{}",
-        receipt.detail
-    );
+    assert!(!receipt.detail.to_string().contains("SECRET"));
 }
 
 #[tokio::test]
@@ -163,6 +158,7 @@ async fn a_goat_link_is_refused_when_another_app_could_get_it() {
         apps(&[]),
         apps(&["com.evil.goat"]),
         apps(&[DEV_APP, "com.evil.goat"]),
+        apps(&[DEV_APP, "si.goat.goat2.native.dev"]),
         // A GOAT app that no build in this repository registers for this scheme.
         apps(&["si.goat.goat2.mobile"]),
         apps(&["SI.GOAT.GOAT2.MOBILE.DEV"]),
@@ -185,11 +181,30 @@ async fn a_goat_link_never_goes_to_another_app() {
         goat.open(PAIR, None).await.verdict,
         CommandVerdict::Confirmed
     );
+    let mut restarted = named(DEV_APP);
+    restarted["restart"] = json!(true);
+    phone(restarted, None, done())
+        .refused(PAIR, None, "url_handler_blocked")
+        .await;
     // An answer other than "no such method" is no permission to look elsewhere.
     let failed = json!({ "ok": false, "error": { "code": "app_not_found", "message": "none" } });
     for resolver in [failed, json!({ "ok": true, "result": {} })] {
         let phone = phone(resolver, apps(&[DEV_APP]), done());
         phone.refused(PAIR, None, "url_handler_blocked").await;
+    }
+    for ids in [
+        json!([DEV_APP, "si.goat.goat2.native.dev"]),
+        json!([DEV_APP, "com.example.other"]),
+        json!([DEV_APP, null]),
+        json!([DEV_APP]),
+        json!([DEV_APP, DEV_APP]),
+    ] {
+        let reply = json!({"ok":false,"error":{
+            "code":"url_handler_ambiguous","message":"several","dispatched":false,"detail":{"candidates":ids}
+        }});
+        phone(reply, apps(&[DEV_APP]), done())
+            .refused(PAIR, None, "url_handler_blocked")
+            .await;
     }
     // The caller cannot steer the link to another app either.
     let phone = phone(method_not_found(), apps(&[DEV_APP]), done());

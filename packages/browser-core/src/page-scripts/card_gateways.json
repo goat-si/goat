@@ -1,0 +1,5 @@
+[
+  "js.stripe.com", "hooks.stripe.com", "checkout.pci.shopifyinc.com", "braintreegateway.com", "braintree-api.com",
+  "checkoutshopper-live.adyen.com", "checkoutshopper-test.adyen.com", "squareupsandbox.com", "squareup.com",
+  "web.squarecdn.com", "payments.toasttab.com", "flex.cybersource.com", "testflex.cybersource.com"
+]

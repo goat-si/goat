@@ -2,12 +2,12 @@
 //! `goat2-host chrome-bridge <install|uninstall|status|doctor>`.
 //!
 //! Guarantees:
-//! - macOS: user-scope `~/Library/Application Support/.../NativeMessagingHosts/` across 10 Chromium
+//! - macOS: user-scope `~/Library/Application Support/.../NativeMessagingHosts/` across 11 Chromium
 //!   browsers (`sudo` never required).
 //! - Linux: user-scope `$XDG_CONFIG_HOME/.../NativeMessagingHosts/` across 9 Chromium browsers,
 //!   plus Flatpak/Snap sandbox detection and guidance in `doctor`.
 //! - Windows: stable wrapper copy at `%LOCALAPPDATA%\GOAT\chrome-bridge\goat2-chrome-native-host.exe`
-//!   (tolerating locked running copies) + Win32 `HKCU` Registry registration across 4 browsers via
+//!   (a running copy is renamed first) + Win32 `HKCU` Registry registration across 4 browsers via
 //!   `windows-sys` (`reg.exe` shell calls = 0).
 //! - Never edits Chrome `Preferences` or `Local State` (respects extension removal tombstones).
 
@@ -20,7 +20,9 @@ use super::ipc::{unix_socket_path, verify_secure_run_dir};
 use super::{NATIVE_HOST_FLAG, NATIVE_HOST_NAME, NATIVE_HOST_NAME_DEV};
 
 mod cli;
+mod targets;
 pub use cli::run_cli;
+pub use targets::{BrowserTarget, InstallEnv, TargetOs};
 
 /// Default published Chrome extension ID placeholder for local dev/unpacked overrides when the
 /// user supplies `--extension-id`; `install` requires a valid 32-char `[a-p]` ID (or `GOAT2_CHROME_EXTENSION_ID`).
@@ -57,207 +59,6 @@ impl BridgeChannel {
                 lower.ends_with("-dev") || lower.contains("goat2-dev") || lower == "dev"
             });
         if is_dev { Self::Dev } else { Self::Stable }
-    }
-}
-
-/// Target operating system for path discovery (injectable for cross-OS unit tests).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TargetOs {
-    MacOs,
-    Linux,
-    Windows,
-}
-
-impl TargetOs {
-    pub fn current() -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            Self::MacOs
-        }
-        #[cfg(target_os = "windows")]
-        {
-            Self::Windows
-        }
-        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-        {
-            Self::Linux
-        }
-    }
-}
-
-/// One supported Chromium-family browser target.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserTarget {
-    pub id: &'static str,
-    pub display_name: &'static str,
-    /// Directory whose presence indicates the browser is installed (for POSIX targets).
-    pub detect_dir: PathBuf,
-    /// Directory where `com.goat.browser_bridge.json` is written (POSIX) or manifest path (Windows).
-    pub manifest_dir: PathBuf,
-    /// Windows `HKCU` registry subkey (present only on Windows).
-    pub windows_registry_key: Option<String>,
-}
-
-/// Injectable environment paths so macOS/Linux/Windows installation logic is testable on any OS.
-#[derive(Debug, Clone)]
-pub struct InstallEnv {
-    pub os: TargetOs,
-    pub home_dir: PathBuf,
-    pub xdg_config_home: Option<PathBuf>,
-    pub local_app_data: Option<PathBuf>,
-    pub data_dir: PathBuf,
-    pub host_binary: PathBuf,
-}
-
-impl InstallEnv {
-    pub fn from_system(data_dir: PathBuf, host_binary: Option<PathBuf>) -> Result<Self, String> {
-        let home_dir = goat2_engine_api::home::host_home()
-            .ok_or_else(|| "could not determine user home directory".to_owned())?;
-        let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from);
-        let local_app_data = std::env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from);
-        let resolved_bin = match host_binary {
-            Some(p) => p,
-            None => std::env::current_exe()
-                .map_err(|e| format!("could not resolve current executable path: {e}"))?,
-        };
-        Ok(Self {
-            os: TargetOs::current(),
-            home_dir,
-            xdg_config_home,
-            local_app_data,
-            data_dir,
-            host_binary: resolved_bin,
-        })
-    }
-
-    /// Stable wrapper path referenced by the Chrome Native Messaging manifest `path` field.
-    pub fn wrapper_path(&self) -> PathBuf {
-        match self.os {
-            TargetOs::MacOs | TargetOs::Linux => self
-                .data_dir
-                .join("chrome-bridge")
-                .join("goat2-chrome-native-host"),
-            TargetOs::Windows => self
-                .windows_bridge_dir()
-                .join("goat2-chrome-native-host.exe"),
-        }
-    }
-
-    /// Windows stable bridge directory (`%LOCALAPPDATA%\GOAT\chrome-bridge`).
-    pub fn windows_bridge_dir(&self) -> PathBuf {
-        self.local_app_data
-            .clone()
-            .unwrap_or_else(|| self.home_dir.join("AppData").join("Local"))
-            .join("GOAT")
-            .join("chrome-bridge")
-    }
-
-    /// Enumerate every browser target for `self.os` and `channel`.
-    pub fn browser_targets(&self, channel: BridgeChannel) -> Vec<BrowserTarget> {
-        match self.os {
-            TargetOs::MacOs => {
-                let app_support = self.home_dir.join("Library").join("Application Support");
-                let specs: &[(&str, &str, &str)] = &[
-                    ("chrome", "Google Chrome", "Google/Chrome"),
-                    ("chrome-beta", "Google Chrome Beta", "Google/Chrome Beta"),
-                    (
-                        "chrome-canary",
-                        "Google Chrome Canary",
-                        "Google/Chrome Canary",
-                    ),
-                    (
-                        "chrome-for-testing",
-                        "Google Chrome for Testing",
-                        "Google/Chrome for Testing",
-                    ),
-                    ("chromium", "Chromium", "Chromium"),
-                    ("brave", "Brave", "BraveSoftware/Brave-Browser"),
-                    ("edge", "Microsoft Edge", "Microsoft Edge"),
-                    ("arc", "Arc", "Arc/User Data"),
-                    ("vivaldi", "Vivaldi", "Vivaldi"),
-                    ("opera", "Opera", "com.operasoftware.Opera"),
-                ];
-                specs
-                    .iter()
-                    .map(|(id, name, rel)| {
-                        let base = app_support.join(rel);
-                        BrowserTarget {
-                            id,
-                            display_name: name,
-                            detect_dir: base.clone(),
-                            manifest_dir: base.join("NativeMessagingHosts"),
-                            windows_registry_key: None,
-                        }
-                    })
-                    .collect()
-            }
-            TargetOs::Linux => {
-                let cfg = self
-                    .xdg_config_home
-                    .clone()
-                    .unwrap_or_else(|| self.home_dir.join(".config"));
-                let specs: &[(&str, &str, &str)] = &[
-                    ("chrome", "Google Chrome", "google-chrome"),
-                    ("chrome-beta", "Google Chrome Beta", "google-chrome-beta"),
-                    (
-                        "chrome-unstable",
-                        "Google Chrome Unstable",
-                        "google-chrome-unstable",
-                    ),
-                    (
-                        "chrome-for-testing",
-                        "Google Chrome for Testing",
-                        "google-chrome-for-testing",
-                    ),
-                    ("chromium", "Chromium", "chromium"),
-                    ("brave", "Brave", "BraveSoftware/Brave-Browser"),
-                    ("edge", "Microsoft Edge", "microsoft-edge"),
-                    ("vivaldi", "Vivaldi", "vivaldi"),
-                    ("opera", "Opera", "opera"),
-                ];
-                specs
-                    .iter()
-                    .map(|(id, name, rel)| {
-                        let base = cfg.join(rel);
-                        BrowserTarget {
-                            id,
-                            display_name: name,
-                            detect_dir: base.clone(),
-                            manifest_dir: base.join("NativeMessagingHosts"),
-                            windows_registry_key: None,
-                        }
-                    })
-                    .collect()
-            }
-            TargetOs::Windows => {
-                let host_name = channel.host_name();
-                let bridge_dir = self.windows_bridge_dir();
-                let specs: &[(&str, &str, &str)] = &[
-                    ("chrome", "Google Chrome", "Software\\Google\\Chrome"),
-                    ("chromium", "Chromium", "Software\\Chromium"),
-                    ("brave", "Brave", "Software\\BraveSoftware\\Brave-Browser"),
-                    ("edge", "Microsoft Edge", "Software\\Microsoft\\Edge"),
-                ];
-                specs
-                    .iter()
-                    .map(|(id, name, reg_base)| BrowserTarget {
-                        id,
-                        display_name: name,
-                        detect_dir: bridge_dir.clone(),
-                        manifest_dir: bridge_dir.clone(),
-                        windows_registry_key: Some(format!(
-                            "{reg_base}\\NativeMessagingHosts\\{host_name}"
-                        )),
-                    })
-                    .collect()
-            }
-        }
     }
 }
 
@@ -541,9 +342,17 @@ fn uninstall_inner(
                 wrapper_path.display()
             ));
         }
+        for leftover in replaced_wrappers(&wrapper_path, &["old", "new"]) {
+            if let Err(err) = std::fs::remove_file(&leftover) {
+                warnings.push(format!("could not remove {}: {err}", leftover.display()));
+            }
+        }
         if let Some(parent) = wrapper_path.parent() {
             let sidecar = parent.join(super::shim::WRAPPER_DATA_DIR_SIDECAR);
-            if sidecar.exists() {
+            // It proves whose the programs are, so it stays while one of them does.
+            let programs_left = wrapper_path.exists()
+                || !replaced_wrappers(&wrapper_path, &["old", "new"]).is_empty();
+            if sidecar.exists() && !programs_left {
                 let _ = std::fs::remove_file(sidecar);
             }
         }
@@ -784,11 +593,11 @@ fn install_wrapper(
             // Copy host executable to a stable path under %LOCALAPPDATA%\GOAT\chrome-bridge\
             // so auto-updater version directory changes never break Chrome's manifest path.
             if env.host_binary != wrapper_path {
-                match std::fs::copy(&env.host_binary, wrapper_path) {
-                    Ok(_) => {}
+                match replace_windows_wrapper(&env.host_binary, wrapper_path) {
+                    Ok(()) => {}
                     Err(err) if wrapper_path.exists() => {
                         warnings.push(format!(
-                            "kept existing locked Windows wrapper at {} ({err})",
+                            "kept the existing Windows wrapper at {} ({err})",
                             wrapper_path.display()
                         ));
                     }
@@ -809,6 +618,67 @@ fn install_wrapper(
         }
     }
     Ok(())
+}
+
+/// Puts `source` in place of a wrapper a browser may be running: Windows lets a running program be renamed, not
+/// overwritten or deleted. The new copy is complete before the old one moves, and a failed swap moves it back.
+fn replace_windows_wrapper(source: &Path, wrapper: &Path) -> std::io::Result<()> {
+    // A number of its own per install, so that two at once never share a file.
+    let install = uuid::Uuid::new_v4().as_u128();
+    let beside = |kind: &str| {
+        let mut name = wrapper.as_os_str().to_owned();
+        name.push(format!(".{kind}-{install}"));
+        PathBuf::from(name)
+    };
+    let (new, old) = (beside("new"), beside("old"));
+    let swapped = std::fs::copy(source, &new).and_then(|_| {
+        let replaces = wrapper.exists();
+        if replaces {
+            std::fs::rename(wrapper, &old)?;
+        }
+        std::fs::rename(&new, wrapper).inspect_err(|_| {
+            if replaces {
+                let _ = std::fs::rename(&old, wrapper);
+            }
+        })
+    });
+    if swapped.is_err() {
+        // `old` may be the only wrapper left, so only the new copy goes.
+        let _ = std::fs::remove_file(&new);
+        return swapped;
+    }
+    for old in replaced_wrappers(wrapper, &["old"]) {
+        // One that still runs stays until a later install.
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
+}
+
+/// The files [replace_windows_wrapper] left beside `wrapper`, named exactly `<wrapper>.<kind>-<digits>`.
+pub(super) fn replaced_wrappers(wrapper: &Path, kinds: &[&str]) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (
+        wrapper.parent(),
+        wrapper.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return Vec::new();
+    };
+    let leftover = |file: &str| {
+        let Some((kind, stamp)) = file
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|rest| rest.split_once('-'))
+        else {
+            return false;
+        };
+        kinds.contains(&kind) && !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit())
+    };
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(leftover))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 fn shell_single_quote(input: &str) -> String {

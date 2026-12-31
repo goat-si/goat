@@ -39,6 +39,8 @@ pub struct DesktopCaps {
     pub tabs_listed: bool,
     /// [CAPTURE_REDACTION_CAPABILITY]. Read when the desktop attaches: one process never changes it.
     pub capture_redaction: bool,
+    /// [FIELD_WRITES_CAPABILITY], read when the desktop attaches.
+    pub field_writes: bool,
 }
 
 /// A thread's open tabs, and the changes after them.

@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./passwordAxMask": "./src/passwordAxMask.ts",
+    "./scriptCatalog": "./src/scriptCatalog.ts",
+    "./cardGateways.json": "./src/page-scripts/card_gateways.json",
+    "./shared/attachedCdpMethods.json": "./src/shared/attachedCdpMethods.json",
     "./shared/authDiagnostics": "./src/shared/authDiagnostics.ts",
     "./shared/browserPolicy": "./src/shared/browserPolicy.ts",
     "./shared/cdpPayloadScrub": "./src/shared/cdpPayloadScrub.ts",

@@ -41,14 +41,14 @@ public final class AIDataConsentGate {
     func allows(_ recipient: AIDataRecipient, in scope: String, resume: @escaping @MainActor () -> Void) -> Bool {
         guard needsQuestion(recipient) else { return true }
         // A second tap while the question is open adds nothing.
-        if questions[scope]?.recipient != recipient { ask(recipient, in: scope) { if $0 { resume() } } }
+        if !recipient.isSame(as: questions[scope]?.recipient) { ask(recipient, in: scope) { if $0 { resume() } } }
         return false
     }
 
     /// Returns once the person answered. A second message of the same scope is not sent, and files (joins) share one question.
     func confirm(_ recipient: AIDataRecipient, in scope: String, joins: Bool = false) async -> Bool {
         guard needsQuestion(recipient) else { return true }
-        if questions[scope]?.recipient == recipient, !joins { return false }
+        if recipient.isSame(as: questions[scope]?.recipient), !joins { return false }
         return await withCheckedContinuation { answer in ask(recipient, in: scope) { answer.resume(returning: $0) } }
     }
 
@@ -58,10 +58,12 @@ public final class AIDataConsentGate {
         for reply in waiting.removeValue(forKey: scope) ?? [] { reply(agrees) }
     }
 
-    func needsQuestion(_ recipient: AIDataRecipient) -> Bool { isRequired && !showsSampleData() && !store.covers(recipient) }
+    var asks: Bool { isRequired && !showsSampleData() }
+
+    func needsQuestion(_ recipient: AIDataRecipient) -> Bool { asks && !store.covers(recipient) }
 
     private func ask(_ recipient: AIDataRecipient, in scope: String, reply: @escaping @MainActor (Bool) -> Void) {
-        if questions[scope]?.recipient != recipient {
+        if !recipient.isSame(as: questions[scope]?.recipient) {
             // Another provider was picked meanwhile. An answer about the first one says nothing about this one.
             answer(scope, agrees: false)
             questions[scope] = Question(recipient: recipient)

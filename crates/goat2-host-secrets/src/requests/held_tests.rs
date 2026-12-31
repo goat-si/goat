@@ -95,7 +95,26 @@ fn input() -> SecretRequestAnswerInput {
     }
 }
 
+/// A request for [SITE] that was answered from another vault, and the ref of that answer.
+async fn answered_from_other_vault() -> (Test, SecretRef) {
+    let test = setup(Some(SITE), None);
+    test.service.answer_from_other_vault(input()).await.unwrap();
+    let secret_ref = test.saved().unwrap();
+    (test, secret_ref)
+}
+
 impl Test {
+    /// Why an answer from another vault is refused. It leaves nothing.
+    async fn refusal(&self) -> Reason {
+        let refused = self.service.answer_from_other_vault(input()).await;
+        assert!(!self.on_disk() && self.saved().is_none());
+        refused.unwrap_err().reason
+    }
+
+    fn forget(&self, thread: &str) -> usize {
+        self.service.forget_from_other_vaults(&thread.into())
+    }
+
     fn on_disk(&self) -> bool {
         fn holds(dir: &Path) -> bool {
             std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
@@ -135,57 +154,40 @@ impl Test {
 
 #[tokio::test]
 async fn a_value_of_another_vault_is_used_once_and_never_on_disk() {
-    let test = setup(Some(SITE), None);
-    test.service.answer_from_other_vault(input()).await.unwrap();
-    let secret_ref = test.saved().unwrap();
+    let (test, secret_ref) = answered_from_other_vault().await;
     assert!(!test.on_disk());
-    assert_eq!(
-        test.fill("thr_1", &secret_ref).await,
-        Ok(LoginDelivery::Complete)
-    );
+    let used = test.fill("thr_1", &secret_ref).await;
+    assert_eq!(used, Ok(LoginDelivery::Complete));
     assert!(!test.on_disk() && test.saved().is_none());
-    assert_eq!(
-        test.fill("thr_1", &secret_ref).await,
-        Err(Reason::RefUnavailable)
-    );
+    let again = test.fill("thr_1", &secret_ref).await;
+    assert_eq!(again, Err(Reason::RefUnavailable));
 }
 
 #[tokio::test]
 async fn it_is_gone_when_the_run_ends() {
-    let test = setup(Some(SITE), None);
-    test.service.answer_from_other_vault(input()).await.unwrap();
-    let secret_ref = test.saved().unwrap();
-    assert_eq!(test.service.forget_from_other_vaults(&"thr_2".into()), 0);
+    let (test, secret_ref) = answered_from_other_vault().await;
+    assert_eq!(test.forget("thr_2"), 0);
     assert!(test.saved().is_some());
-    assert_eq!(test.service.forget_from_other_vaults(&"thr_1".into()), 1);
+    assert_eq!(test.forget("thr_1"), 1);
     assert!(test.saved().is_none());
-    assert_eq!(
-        test.fill("thr_1", &secret_ref).await,
-        Err(Reason::RefUnavailable)
-    );
+    let late = test.fill("thr_1", &secret_ref).await;
+    assert_eq!(late, Err(Reason::RefUnavailable));
     // The person's own answer is for the project and outlives the run.
     test.ledger.request.lock().unwrap().status = SecretRequestStatus::Pending;
     test.service.answer(input()).await.unwrap();
-    assert_eq!(test.service.forget_from_other_vaults(&"thr_1".into()), 0);
+    assert_eq!(test.forget("thr_1"), 0);
     assert!(test.saved().is_some());
 }
 
 #[tokio::test]
 async fn it_works_in_the_asking_thread_only_and_not_after_a_revoke() {
-    let test = setup(Some(SITE), None);
-    test.service.answer_from_other_vault(input()).await.unwrap();
-    let secret_ref = test.saved().unwrap();
+    let (test, secret_ref) = answered_from_other_vault().await;
     assert!(test.fill("thr_2", &secret_ref).await.is_err());
-    test.ledger
-        .other_vault_blocked
-        .store(true, Ordering::SeqCst);
-    assert_eq!(
-        test.fill("thr_1", &secret_ref).await,
-        Err(Reason::LoadFailed)
-    );
-    test.ledger
-        .other_vault_blocked
-        .store(false, Ordering::SeqCst);
+    let blocked = &test.ledger.other_vault_blocked;
+    blocked.store(true, Ordering::SeqCst);
+    let revoked = test.fill("thr_1", &secret_ref).await;
+    assert_eq!(revoked, Err(Reason::LoadFailed));
+    blocked.store(false, Ordering::SeqCst);
     assert!(test.fill("thr_1", &secret_ref).await.is_ok());
 }
 
@@ -193,13 +195,7 @@ async fn it_works_in_the_asking_thread_only_and_not_after_a_revoke() {
 async fn it_is_refused_for_a_file_or_without_a_site() {
     for (site, delivery) in [(None, None), (None, Some(SecretDelivery::File))] {
         let test = setup(site, delivery);
-        let refused = test
-            .service
-            .answer_from_other_vault(input())
-            .await
-            .unwrap_err();
-        assert_eq!(refused.reason, Reason::AnswerMismatch);
-        assert!(!test.on_disk() && test.saved().is_none());
+        assert_eq!(test.refusal().await, Reason::AnswerMismatch);
         test.service.answer(input()).await.unwrap();
         assert!(!test.on_disk() && test.saved().is_some());
     }
@@ -209,13 +205,7 @@ async fn it_is_refused_for_a_file_or_without_a_site() {
 async fn a_refused_answer_leaves_nothing() {
     let test = setup(Some(SITE), None);
     test.ledger.active.store(false, Ordering::SeqCst);
-    let refused = test
-        .service
-        .answer_from_other_vault(input())
-        .await
-        .unwrap_err();
-    assert_eq!(refused.reason, Reason::AgentStopped);
-    assert!(!test.on_disk() && test.saved().is_none());
+    assert_eq!(test.refusal().await, Reason::AgentStopped);
 }
 
 #[tokio::test(start_paused = true)]
@@ -260,12 +250,8 @@ async fn the_security_code_leaves_the_memory_after_its_minute() {
     test.service.answer(answer).await.unwrap();
     let name = test.saved().unwrap().store_name().unwrap();
     let code = || {
-        test.service
-            .stored(&name)
-            .unwrap()
-            .unwrap()
-            .security_code
-            .clone()
+        let stored = test.service.stored(&name).unwrap().unwrap();
+        stored.security_code.clone()
     };
     assert_eq!(code().as_deref(), Some("737"));
     // The wall clock of the service stands still, so only the timer can do this, also while a fill holds the card. The page
@@ -297,10 +283,8 @@ async fn every_kind_of_answer_has_its_time() {
     ] {
         let test = setup(Some(SITE), None);
         test.ledger.request.lock().unwrap().kind = kind;
-        test.service
-            .answer_as(input(), from_other_vault)
-            .await
-            .unwrap();
+        let answered = test.service.answer_as(input(), from_other_vault).await;
+        answered.unwrap();
         let name = test.saved().unwrap().store_name().unwrap();
         let stored = test.service.stored(&name).unwrap().unwrap();
         assert_eq!(stored.ends_at() - stored.saved_at, life);
@@ -316,10 +300,8 @@ async fn the_second_copy_of_a_code_goes_with_the_answer_and_after_its_time() {
         let codes = || format!("{:?}", test.service.otp_handles());
         assert!(codes().contains("active_handles: 1"));
         if taken_back {
-            let gone = test
-                .service
-                .discard_answer(&"thr_1".into(), &"req_1".into());
-            assert_eq!(gone, Ok(true));
+            let (thread, request) = ("thr_1".into(), "req_1".into());
+            assert_eq!(test.service.discard_answer(&thread, &request), Ok(true));
         } else {
             tokio::task::yield_now().await;
             tokio::time::advance(Duration::from_secs(5 * 60 + 1)).await;
@@ -336,7 +318,7 @@ async fn an_answer_that_a_run_end_overtakes_is_not_kept() {
     let late = test.service.answer_from_other_vault(input());
     let end = async {
         test.ledger.at_scope.notified().await;
-        test.service.forget_from_other_vaults(&"thr_1".into());
+        test.forget("thr_1");
         test.ledger.go_on.notify_one();
     };
     let (late, ()) = tokio::join!(late, end);

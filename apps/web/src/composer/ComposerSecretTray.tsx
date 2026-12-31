@@ -1,11 +1,12 @@
-// Everything the composer shows about secrets, above the editor: pasted keys, a warning after a key was sent, and the
-// Add secret dialog.
+// Everything the composer shows about secrets, above the editor: text that waits because it holds a key, a warning after a
+// key was sent, and the Add secret dialog.
 import { lazy, Suspense } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { CircleAlertIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
-import { ComposerSecretChipStrip } from "./ComposerSecretChipStrip.tsx";
-import type { PlaceholderReplacer } from "./composerSecretStore.ts";
+import { ComposerSecretShieldBar } from "./ComposerSecretShieldBar.tsx";
+import type { SecretDestination } from "./composerSecretScope.ts";
+import type { ShieldRelease } from "./composerSecretShield.ts";
 import { dismissSentSecretNotice, useAddSecretDialogOpen, useSentSecretNotice } from "./composerSecretUi.ts";
 
 // Opens on a command, so the composer's first frame does not carry it.
@@ -14,16 +15,11 @@ const ComposerAddSecretDialog = lazy(() => import("./ComposerAddSecretDialog.tsx
 export interface ComposerSecretTrayProps {
   readonly scopeKey: string;
   readonly disabled: boolean;
-  readonly onReplacePlaceholder: PlaceholderReplacer;
-  readonly onInsertText: (text: string) => void;
+  readonly destination: SecretDestination;
+  readonly onInsertText: ShieldRelease;
 }
 
-export function ComposerSecretTray({
-  scopeKey,
-  disabled,
-  onReplacePlaceholder,
-  onInsertText,
-}: ComposerSecretTrayProps) {
+export function ComposerSecretTray({ scopeKey, disabled, destination, onInsertText }: ComposerSecretTrayProps) {
   const t = useWebT();
   const notice = useSentSecretNotice(scopeKey);
   const adding = useAddSecretDialogOpen(scopeKey);
@@ -42,7 +38,7 @@ export function ComposerSecretTray({
           </Button>
         </div>
       ) : null}
-      <ComposerSecretChipStrip scopeKey={scopeKey} disabled={disabled} onReplacePlaceholder={onReplacePlaceholder} />
+      <ComposerSecretShieldBar scopeKey={scopeKey} disabled={disabled} destination={destination} onInsertText={onInsertText} />
       {adding ? (
         <Suspense fallback={null}>
           <ComposerAddSecretDialog scopeKey={scopeKey} onInsertText={onInsertText} />

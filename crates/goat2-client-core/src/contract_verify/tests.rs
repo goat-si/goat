@@ -244,6 +244,18 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
             .required_scopes,
         vec!["settings:write"]
     );
+    // The host asks for the same (phone_policy_rules.rs).
+    for (method, frame) in [
+        (
+            "update_secret_metadata",
+            r#"{"id":"sec_1","patch":{"agentAccess":"never_share"}}"#,
+        ),
+        ("list_vault_audit", "{}"),
+        ("lock_vault", "{}"),
+    ] {
+        let checked = validate_phone_client_frame(method, frame);
+        assert_eq!(checked.required_scopes, ["settings:write"], "{method}");
+    }
     assert!(
         validate_phone_client_frame(
             "workspace_write_file",

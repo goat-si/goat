@@ -412,8 +412,16 @@ async fn steered_prompt_rpc_error_rolls_back_to_prior_prompt_and_cancels_only_st
         );
     }
     assert!(cancelled, "rejected steer must emit SteerStatus::Cancelled");
-    // Prompt 1 still settles the turn cleanly as Done.
+    // Prompt 1 still settles the turn cleanly as Done, also while a refusal is being read.
+    {
+        let mut state = shared.state.lock().expect("state");
+        let turn = state.turn.as_mut().expect("turn must stay open");
+        turn.prompt_seq = 4;
+        turn.add_pending_steer(4, vec![InputId::new("in-4")]);
+        turn.roll_back_refused(4);
+    }
     assert!(shared.settle("turn-1", 1, Ok(json!({"stopReason": "end_turn"}))));
+    assert!(!shared.settle("turn-1", 4, Err("too late".into())));
 }
 
 #[test]

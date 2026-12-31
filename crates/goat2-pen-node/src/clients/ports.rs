@@ -50,6 +50,9 @@ pub enum Holder {
     Other,
     /// The goat2 registration.
     Goat2(Goat2Reg),
+    /// The browser registration (`BROWSER_SERVICE`), by id, and whether it lists the asked Noise key. It has no
+    /// invites, vouch or account credentials, so nothing else of it is admission's to read.
+    Browser { id: String, listed: bool },
 }
 
 /// Builds the identity line J once the program proved its key and the delivery was committed (Go `commitClient`,
@@ -75,6 +78,8 @@ pub trait Registrations: Send + Sync {
     fn holder(&self, name: &str, noise_pub: &str) -> Holder;
     /// Whether registration `reg` is still the live one of its name.
     fn current(&self, reg: &str) -> bool;
+    /// The service registration `reg` holds, for the identity line of its clients (None when not current).
+    fn service(&self, reg: &str) -> Option<String>;
     /// The client registration `reg` lists under Noise key `noise_pub` (None when not listed or not current).
     fn listed(&self, reg: &str, noise_pub: &str) -> Option<HolderClient>;
     /// `listedAnywhere`: some registration lists `noise_pub`.
@@ -120,6 +125,9 @@ impl Registrations for NoRegistrations {
     }
     fn current(&self, _reg: &str) -> bool {
         false
+    }
+    fn service(&self, _reg: &str) -> Option<String> {
+        None
     }
     fn listed(&self, _reg: &str, _noise_pub: &str) -> Option<HolderClient> {
         None

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { serveRequest } from "../../screen/ScreenRelay.ts";
 import { createAutomationPorts, runtimeTabIdFor, type AutomationTabSource } from "./AutomationPorts.ts";
-import { newAutomationEpoch, type AgentTabRef } from "./AutomationPort.ts";
+import { cancelRelayRequest, newAutomationEpoch, type AgentTabRef } from "./AutomationPort.ts";
 import { createSecretFence } from "./AutomationSecretFence.ts";
 import { readyCdpStub, state } from "./testing/automationPorts.test.harness.ts";
 
@@ -50,6 +50,7 @@ function browser(tabs: Partial<AutomationTabSource>) {
     serveRequest(port, `${epoch}.fence:${(seq += 1)}`, request as Parameters<typeof serveRequest>[2], 60_000, () => 0);
   return {
     show,
+    stop: () => cancelRelayRequest(`${epoch}.fence:${seq}`),
     open: async (url: string) => (await port.openAgentTab({ requestId: `${epoch}.fence:${(seq += 1)}`, url })) as AgentTabRef,
     fill: (tabRef: AgentTabRef, request: Record<string, unknown>) => serve({ op: "fill_login", tabRef, origin: PAGE, username: "jun", password: "pw-canary-1", ...request }),
     evaluate: async (tabRef: AgentTabRef) => {
@@ -70,7 +71,7 @@ const urlOf = (shown: ReturnType<typeof state> | undefined): string =>
 function assertRefused(
   outcome: Awaited<ReturnType<typeof serveRequest>>,
   reason: string,
-  terminalRejection: "request_origin" | null,
+  terminalRejection: "request_origin" | "child_frame_origin" | null,
   message?: string,
 ): void {
   const { submission_diagnostics: diagnostics, ...rest } = outcome;
@@ -148,11 +149,13 @@ describe("secret fence: a field in a frame of another origin", () => {
     assert.equal(await h.evaluate(tab), "ok");
   });
 
-  it("refuses a frame whose document is not of the credential's origin, and fences nothing", async () => {
-    using h = browser({ fillLoginFields: async () => "origin_mismatch" });
-    const tab = await h.open(`${PAGE}/login`);
-    assertRefused(await h.fill(tab, { origin: FRAME, target: IN_FRAME }), "origin_mismatch", "request_origin");
-    assert.equal(await h.evaluate(tab), "ok");
+  it("refuses a frame of another origin or inside another site, and fences nothing", async () => {
+    for (const [reason, rejection] of [["origin_mismatch", "request_origin"], ["top_origin_mismatch", "child_frame_origin"]] as const) {
+      using h = browser({ fillLoginFields: async () => reason, fillSecretField: async () => reason });
+      const tab = await h.open(`${PAGE}/login`);
+      for (const kind of [{}, { op: "fill_secret", kind: "secret", value: "pw-canary-1" }]) assertRefused(await h.fill(tab, { ...kind, origin: FRAME, target: IN_FRAME }), reason, rejection);
+      assert.equal(await h.evaluate(tab), "ok");
+    }
   });
 
   it("refuses the fill once a script ran in the page around the frame or on the frame's origin", async () => {
@@ -164,6 +167,21 @@ describe("secret fence: a field in a frame of another origin", () => {
       assert.equal(await h.evaluate(evaluatedOn === "page" ? tab : sibling), "ok");
       assertRefused(await h.fill(tab, { origin: FRAME, target: IN_FRAME }), "redaction_refused", null, evaluatedOn);
       assert.equal(fills, 0);
+    }
+  });
+
+  it("types no card after a stop or once a script ran on its gateway's origin, and fences that origin otherwise", async () => {
+    const gateway = "https://js.stripe.com";
+    for (const [before, reason, after] of [["script", "redaction_refused", "ok"], ["stop", "expired", "ok"], ["", "ok", "redaction_refused"]] as const) {
+      using h = browser({ fillCardFields: async (_tab, _node, _card, _origin, _frame, mayType) => {
+        if (before === "stop") h.stop();
+        return (await mayType?.(gateway)) ? { delivery: "complete", filledFields: ["number"] } : "stopped";
+      } });
+      const [tab, other] = [await h.open(`${PAGE}/pay`), await h.open(`${gateway}/docs`)];
+      if (before === "script") assert.equal(await h.evaluate(other), "ok");
+      const filled = await h.fill(tab, { op: "fill_card", number: "4111111111111111" });
+      assert.equal(filled.kind === "ok" ? "ok" : filled.reason, reason);
+      assert.equal(await h.evaluate(other), after, before);
     }
   });
 

@@ -157,30 +157,40 @@ async fn a_remote_viewer_watches_in_hd_navigates_in_place_and_closes_the_tab() {
     let tab_id = tab.tab_id.as_str();
     let hub = BrowserLiveFramesHub::from_tabs(port.clone());
 
-    // The page is 1440 CSS px wide, so an HD viewer sees all of its pixels.
-    let cap = PreviewFrameCap {
-        dpr: PreviewFrameDpr::new(2.0),
-        ..PreviewFrameCap::default()
-    };
-    let mut viewer = hub.subscribe(BrowserPreviewWatch {
-        thread_id: thread.clone(),
-        tab_id: None,
-        ask: BrowserViewerAsk::negotiated(Some(1920), None, Some(cap)),
-    });
-    let width = tokio::time::timeout(Duration::from_secs(20), async {
-        while let Some((event, ..)) = viewer.next_stamped().await {
-            if let PreviewFrameEvent::Frame {
-                width,
-                viewport_width,
-                ..
-            } = event
-            {
-                return (width, viewport_width);
+    // The page is 1440 CSS px wide, so an HD viewer sees all of its pixels, polled or cast.
+    use goat2_contracts::PreviewFrameMime::{ImageJpeg, ImageWebp};
+    for (max_fps, wanted) in [(None, ImageJpeg), (Some(60), ImageWebp)] {
+        let cap = PreviewFrameCap {
+            dpr: PreviewFrameDpr::new(2.0),
+            max_fps,
+            ..PreviewFrameCap::default()
+        };
+        let mut viewer = hub.subscribe(BrowserPreviewWatch {
+            thread_id: thread.clone(),
+            tab_id: None,
+            ask: BrowserViewerAsk::negotiated(Some(1920), None, Some(cap)),
+        });
+        let size = tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some((event, ..)) = viewer.next_stamped().await {
+                if let PreviewFrameEvent::Frame {
+                    width,
+                    viewport_width,
+                    mime,
+                    ..
+                } = event
+                    && mime == wanted
+                {
+                    return (width, viewport_width);
+                }
             }
-        }
-        panic!("the live view ended");
-    });
-    assert_eq!(width.await.expect("a frame"), (1440, Some(1440)));
+            panic!("the live view ended");
+        });
+        assert_eq!(
+            size.await.expect("a frame"),
+            (1440, Some(1440)),
+            "{wanted:?}"
+        );
+    }
 
     let viewer_id = hub.alloc_control_conn_id();
     let alive = Arc::new(AtomicBool::new(true));
@@ -215,5 +225,64 @@ async fn a_remote_viewer_watches_in_hd_navigates_in_place_and_closes_the_tab() {
         .await;
     assert_eq!(closed.expect("close"), LiveTabClose::Closed);
     assert_eq!(port.resolve_live_tab(&thread, None), None);
+    port.shutdown().await;
+}
+/// Draws 150 moving pictures, then rests.
+const MOVING: &str = "<body style='margin:0'><div id=box style='position:fixed;width:300px;height:300px;background:linear-gradient(red,blue)'></div><p>words</p><script>let left = 150; const step = () => { box.style.left = left * 7 + 'px'; if (left--) requestAnimationFrame(step); }; requestAnimationFrame(step);</script></body>";
+
+#[tokio::test]
+async fn a_cast_moves_evenly_rests_sharp_and_ends_with_its_last_viewer() {
+    use crate::direct_cdp::ops_live::cast::{CastFeed, CastPicture};
+    async fn next(feed: &mut CastFeed, within: Duration) -> Option<Arc<CastPicture>> {
+        let lives = tokio::time::timeout(within, feed.changed()).await.ok()?;
+        assert!(lives, "the cast ended");
+        feed.picture()
+    }
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(MOVING)).await;
+    let tab = open(&port, &server.url("/")).await;
+    let tab_id = tab["tabId"].as_str().unwrap().to_owned();
+    let tab_ref = serde_json::from_value(tab).unwrap();
+    // Long enough for a busy machine: how fast pictures come is measured, not asserted.
+    let soon = Duration::from_secs(5);
+
+    let mut feed = port.live_cast(&tab_ref, 1440).await.expect("a cast");
+    assert!(
+        port.live_cast(&tab_ref, 960).await.is_none(),
+        "one width at a time"
+    );
+    let look = feed.look_again();
+    next(&mut feed, soon).await.expect("a first picture");
+    let from = Instant::now();
+    for _ in 0..30 {
+        next(&mut feed, soon).await.expect("the page moves");
+    }
+    eprintln!(
+        "cast: {:.0} pictures a second",
+        30.0 / from.elapsed().as_secs_f64()
+    );
+
+    // At rest one sharp picture stays, though taking it makes Chrome send the page once more.
+    while next(&mut feed, Duration::from_secs(3)).await.is_some() {}
+    let rested = feed.picture().expect("the last picture");
+    assert_eq!(
+        rested.image.mime,
+        goat2_contracts::PreviewFrameMime::ImageWebp
+    );
+
+    // Whoever looks again gets the page drawn anew, also when nothing changed there.
+    let later = feed.look_again();
+    let anew = next(&mut feed, soon).await.expect("the page at once");
+    assert!(rested.look == look && anew.look == later && later > look);
+    assert_eq!((anew.image.width, anew.viewport), (1440, (1440, 900)));
+
+    drop(feed);
+    let browser = port.running_browser().await.unwrap();
+    let is_cast = || browser.with_tab(&tab_id, |t| t.live.cast.is_some());
+    assert!(eventually(|| async { is_cast() == Some(false) }).await);
+    let mut back = port.live_cast(&tab_ref, 960).await.expect("a cast again");
+    back.look_again();
+    let narrow = next(&mut back, soon).await.expect("the page at once");
+    assert_eq!(narrow.image.width, 960);
     port.shutdown().await;
 }

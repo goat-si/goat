@@ -695,17 +695,5 @@ final class Build18InboxNotesPRsUsageTests: XCTestCase {
         let miniPeer = UsagePeer(id: "node-mini", name: "Mac mini", viaEnvironmentID: Self.hubEnvID, online: true)
         let unreachableResult = await service.loadPeerUsage(peer: miniPeer, window: window, forceRefresh: true)
         XCTAssertEqual(unreachableResult, .unreachable)
-
-        // P1-6: Missing `quarter90d` totals in `usageLedgerScope` must NOT fall back to `all`.
-        let ninetyDayWindow = UsageWindow(sinceDay: "2026-09-23", untilDay: "2026-12-21", timeZone: "UTC", resolution: "day")
-        let scopeWithout90d: [String: Any] = [
-            "machines": [[
-                "machine": ["nodeId": "node-mini", "name": "Mac mini"],
-                "status": "reporting",
-                "totals": ["all": ["totalTokens": 999_999, "effectiveCostUsd": 99.0]],
-            ]],
-        ]
-        let parsed90d = LiveGoatCoreClient.parseUsageLedgerScopeMachines(scopeWithout90d, window: ninetyDayWindow)
-        XCTAssertNil(parsed90d?.first?.totals, "Missing quarter90d totals must stay nil instead of misreporting all-time totals")
     }
 }

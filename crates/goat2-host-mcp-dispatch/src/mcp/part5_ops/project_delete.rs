@@ -12,6 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult};
+use crate::bot::capabilities::authorize_local_owner;
 use crate::core::Host;
 use crate::core::commands::worktree_handoff::invalid_params;
 use crate::projects::{
@@ -23,7 +24,6 @@ use goat2_host_ports::mcp::part5_ops::*;
 
 use super::{
     ProjectDeleteGuard, ensure_project_delete_human_approval, make_project_key, mcp_command_key,
-    require_bot_caller, require_full_access,
 };
 
 /// Defense-in-depth `ProjectThreads` wrapper that refuses deleting any `ThreadKind::Bot` thread
@@ -395,10 +395,7 @@ pub(super) async fn handle_project_delete(
     if !args.confirm {
         return invalid_params("confirm must be true to delete a project");
     }
-    if let Err(err) = require_bot_caller(caller, "bots_only", "Only bots can delete projects.") {
-        return (*err).into();
-    }
-    if let Err(err) = require_full_access(host, caller, "Project deletion") {
+    if let Err(err) = authorize_local_owner(host, caller, "Deleting a project") {
         return (*err).into();
     }
 
@@ -427,9 +424,9 @@ pub(super) async fn handle_project_delete(
             Err(err) => return (*err).into(),
         };
 
-    // 3. Single-call person-only confirmation is ALWAYS required (even in `RuntimeMode::FullAccess`)
-    //    and never burns `clientRequestId` while pending.
-    if let Err(needs_or_denied) = ensure_project_delete_human_approval(
+    // 3. Outside a person's full-access run a person approves this call. A pending approval never
+    //    burns `clientRequestId`.
+    let _fenced = match ensure_project_delete_human_approval(
         host,
         caller,
         &project,
@@ -439,7 +436,11 @@ pub(super) async fn handle_project_delete(
     )
     .await
     {
-        return needs_or_denied;
+        Ok(fenced) => fenced,
+        Err(needs_or_denied) => return needs_or_denied,
+    };
+    if let Err(err) = authorize_local_owner(host, caller, "Deleting a project") {
+        return (*err).into();
     }
 
     let (key_str, project_key) = match project_delete_idempotency_key(caller, &args) {
@@ -456,10 +457,6 @@ pub(super) async fn handle_project_delete(
     // Re-check durable replay under the per-key guard.
     if let Some(replayed) = lookup_project_delete_replay(host, caller, &projects, &args).await {
         return replayed;
-    }
-
-    if let Err(e) = host.fence(caller).await {
-        return *e;
     }
 
     let (_, idle_thread_count) =

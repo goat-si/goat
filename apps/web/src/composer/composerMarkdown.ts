@@ -1,5 +1,6 @@
 // Adapted from GOAT v1 apps/web/src/composer-rich-text-doc.ts, composer-rich-text.ts, and composer-logic.ts
 // (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
+import { withSecretChips, type SecretChipAttrs } from "./composerSecretRef.ts";
 import type { JSONContent } from "@tiptap/core";
 import type { Mark as ProseMirrorMark, Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { EditorState } from "@tiptap/pm/state";
@@ -527,7 +528,7 @@ function paragraphNode(
   tabRecords?: ReadonlyArray<ComposerContextRecord>,
   preserved?: ParseMarkdownOptions,
 ): JSONContent {
-  const content = parseInlineMarkdownToJson(text, richText, parseChips, tabRecords, preserved);
+  const content = withSecretChips(parseInlineMarkdownToJson(text, richText, parseChips, tabRecords, preserved), parseChips ? preserved?.secretChips : undefined);
   return content.length > 0 ? { type: "paragraph", content } : { type: "paragraph" };
 }
 
@@ -542,6 +543,7 @@ export interface ParseMarkdownOptions {
   readonly tabRecords?: ReadonlyArray<ComposerContextRecord>;
   readonly pullRequestChips?: ReadonlyArray<TabChipAttrs>;
   readonly skillChips?: ReadonlyArray<SkillChipAttrs>;
+  readonly secretChips?: ReadonlyArray<SecretChipAttrs> | undefined;
 }
 
 /** Drafts, replies and history can supply plain text even when chip parsing is enabled. */
@@ -627,12 +629,7 @@ export function parseMarkdownToTiptapContent(
     if (headingMatch) {
       const [, hashes = "", headingText = ""] = headingMatch;
       const level = hashes.length;
-      const content = parseInlineMarkdownToJson(headingText, true, parseChips, tabRecords, options);
-      blocks.push({
-        type: "heading",
-        attrs: { level },
-        ...(content.length > 0 ? { content } : {}),
-      });
+      blocks.push({ ...paragraphNode(headingText, true, parseChips, tabRecords, options), type: "heading", attrs: { level } });
       i += 1;
       continue;
     }

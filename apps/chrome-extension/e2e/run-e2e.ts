@@ -2,11 +2,11 @@
 // Real Chromium --load-extension=dist E2E 5-suite verification gate for @goat2/chrome-extension.
 import * as assert from "node:assert/strict";
 
-import { OVERLAY_HOST_ID } from "../src/controlBar.ts";
 import { isRecord, type ExternalTabSummary } from "../src/protocol.ts";
 import { ChromeExtensionE2EHarness, waitForCondition } from "./bridge-harness.ts";
 import { startFixtureServers, type FixtureServers } from "./fixtures.ts";
 import {
+  CONTROL_BAR,
   PNG_SIGNATURE,
   assertOkResult,
   assertOkValue,
@@ -61,7 +61,6 @@ async function runSuite1LifecycleAndRedaction(
 
   // 1c. observe (triggers lazy chrome.debugger attach + Accessibility.getFullAXTree)
   await waitForTabReady(harness, tabId);
-  assertOkResult(await harness.cdpCall(tabId, "Accessibility.enable"), "Accessibility.enable");
   const axRes = assertOkResult(
     await harness.cdpCall(tabId, "Accessibility.getFullAXTree"),
     "Accessibility.getFullAXTree",
@@ -76,7 +75,7 @@ async function runSuite1LifecycleAndRedaction(
       const mounted = await evalTabValue<boolean>(
         harness,
         tabId,
-        `Boolean(document.documentElement && document.getElementById(${JSON.stringify(OVERLAY_HOST_ID)}))`,
+        `Boolean(document.documentElement && ${CONTROL_BAR})`,
         { readOnly: true },
       );
       return mounted ? true : null;
@@ -145,7 +144,7 @@ async function runSuite1LifecycleAndRedaction(
   const overlayDisplayAfter = await evalTabValue<string>(
     harness,
     tabId,
-    `document.getElementById(${JSON.stringify(OVERLAY_HOST_ID)}).style.display`,
+    `(${CONTROL_BAR}).style.display`,
     { readOnly: true },
   );
   assert.equal(overlayDisplayAfter, "block", "overlay must be restored after screenshot capture");
@@ -301,7 +300,6 @@ async function runSuite2UserClaimAndSecretFillRefusal(
     assert.equal(bodyText.includes(secretValue), false, "DOM innerText must not echo plaintext secret");
     assert.ok(bodyText.includes("0"), "page must retain an empty secret field");
 
-    assertOkResult(await harness.cdpCall(userTabId, "Accessibility.enable"), "Accessibility.enable");
     const axTree = assertOkResult(
       await harness.cdpCall(userTabId, "Accessibility.getFullAXTree"),
       "Accessibility.getFullAXTree",

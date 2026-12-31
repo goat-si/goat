@@ -1,5 +1,9 @@
 package si.goat.mobile.features.settings.about
 
+import si.goat.mobile.designsystem.components.GoatSearchClearButton
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -381,6 +385,7 @@ private fun LicenseSearchField(
     val colors = GoatTheme.colors
     val focusRequester = remember { FocusRequester() }
     val searchA11y = localizedSettingsText(SettingsLicenseCopy.SEARCH_A11Y)
+    var focused by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
@@ -401,25 +406,11 @@ private fun LicenseSearchField(
                 modifier = Modifier.size(18.dp),
             )
         },
-        trailingIcon = if (query.isNotEmpty()) {
-            {
-                IconButton(
-                    onClick = {
-                        onQueryChange("")
-                        runCatching { focusRequester.requestFocus() }
-                    },
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = localizedSettingsText(SettingsLicenseCopy.CLEAR_SEARCH_A11Y),
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        } else {
-            null
+        trailingIcon = {
+            GoatSearchClearButton(
+                query, focused, onClear = { onQueryChange(""); runCatching { focusRequester.requestFocus() } },
+                clearLabel = localizedSettingsText(SettingsLicenseCopy.CLEAR_SEARCH_A11Y),
+            )
         },
         shape = RoundedCornerShape(GoatRadius.SearchField),
         colors = OutlinedTextFieldDefaults.colors(
@@ -434,6 +425,7 @@ private fun LicenseSearchField(
             .fillMaxWidth()
             .heightIn(min = GoatTokens.MinTouchTarget)
             .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = searchA11y },
     )
 }

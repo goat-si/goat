@@ -1,4 +1,6 @@
+use super::super::chrome::family::{format_profile_labels, is_aside};
 use super::super::routing;
+use crate::chrome_bridge::broker::ConnectedProfileInfo;
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::{
     ScreenTabOutcome, ScreenTabReceiptKind, ScreenTabRefusalReason,
@@ -8,13 +10,13 @@ use goat2_contracts::{BrowserEngine, EngineAttempt, EngineDiagnosisState};
 pub(super) fn requested_plan(engine: &BrowserEngine, local_dev_page: bool) -> routing::EnginePlan {
     routing::EnginePlan {
         order: vec![engine.clone()],
-        why: routing::PlanWhy::Requested { local_dev_page },
+        why: routing::PlanWhy::Named { local_dev_page },
     }
 }
 
 /// True when a send provably changed nothing, so trying the next engine opens no second tab.
 ///
-/// Only an engine that could not serve at all (unavailable, disconnected, out of tabs) falls
+/// Only an engine that could not serve at all (unavailable, not connected, out of tabs) falls
 /// through. Any other refusal (a blocked page, a permission) is the answer for this open, and a
 /// refusal whose receipt says the request was dispatched (or is unknown) may have landed.
 pub(super) fn nothing_reached_a_page(sent: &TabSend) -> bool {
@@ -27,6 +29,8 @@ pub(super) fn nothing_reached_a_page(sent: &TabSend) -> bool {
                 reason,
                 ScreenTabRefusalReason::Unavailable
                     | ScreenTabRefusalReason::Disconnected
+                    | ScreenTabRefusalReason::ExtensionNotConnected
+                    | ScreenTabRefusalReason::ProfileSelectionRequired
                     | ScreenTabRefusalReason::TabLimit
             ) && receipt
                 .as_ref()
@@ -69,19 +73,38 @@ pub(super) fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     })
 }
 
-/// Only Chrome is reached through an extension; another engine this host does not run is just unavailable.
+/// Chrome and Aside can be connected through the extension; another engine this host does not run is unavailable.
 pub(super) fn missing_engine(engine: &BrowserEngine) -> ScreenTabRefusalReason {
-    if *engine == BrowserEngine::Chrome {
+    if matches!(engine, BrowserEngine::Chrome | BrowserEngine::Aside) {
         ScreenTabRefusalReason::ExtensionNotConnected
     } else {
         ScreenTabRefusalReason::Unavailable
     }
 }
 
+/// Why no single connected profile fits, with the ones to choose from.
+pub(super) fn unpinned_reason(
+    reason: &ScreenTabRefusalReason,
+    aside: bool,
+    connected: &[ConnectedProfileInfo],
+) -> String {
+    if *reason != ScreenTabRefusalReason::ProfileSelectionRequired {
+        return "extension not connected".to_owned();
+    }
+    let labels = format_profile_labels(connected.iter().filter(|p| !aside || is_aside(p)));
+    let reason = format!("profile selection required: connected profiles are {labels}");
+    reason
+        .chars()
+        .take(goat2_contracts::SCREEN_ENGINE_MAX_REASON_CHARS)
+        .collect()
+}
+
+pub(super) fn consent_refusal() -> ScreenTabRefusalReason {
+    ScreenTabRefusalReason::Unknown("chrome_access_refused".into())
+}
+
 pub(super) fn chrome_refused() -> TabSend {
-    refused(ScreenTabRefusalReason::Unknown(
-        "chrome_access_refused".into(),
-    ))
+    refused(consent_refusal())
 }
 
 pub(super) fn diagnosis_to_refusal(state: &EngineDiagnosisState) -> ScreenTabRefusalReason {

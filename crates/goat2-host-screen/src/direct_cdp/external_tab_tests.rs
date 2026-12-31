@@ -688,6 +688,7 @@ async fn a_frame_scope_ends_with_its_document() {
         frame_id: "F".into(),
         session_id: "S".into(),
         loader_id: "L-https://widget.test/embed".into(),
+        card_gateway: false,
     };
     let handle = TabHandle {
         browser: browser.clone(),
@@ -847,7 +848,7 @@ async fn a_child_frames_session_cookie_is_masked_and_its_preferences_are_not() {
     .await;
     assert!(read);
     assert_eq!(
-        browser.with_tab(TAB, |t| t.seen_secrets.clone()),
+        browser.with_tab(TAB, |t| t.seen_secrets.to_vec()),
         Some(vec![
             "w1dget-pass".to_owned(),
             "s3ss10n-widget-77".to_owned()
@@ -889,6 +890,8 @@ async fn a_script_effect_is_declared_for_the_hosts_own_scripts_only() {
         (super::ops_input::HOLDS_FOCUS_FN, Effect::Read),
         (scripts::SET_VALUE_BY_ID_FN, Effect::Act),
         (scripts::SELECT_OPTION_BY_ID_FN, Effect::Act),
+        (scripts::REPLACE_FIELD_FN, Effect::Act),
+        (scripts::PASTE_VIRTUAL_FN, Effect::Act),
         (scripts::SELECT_TEXT_BY_ID_FN, Effect::Act),
         (&edited, Effect::Act),
         ("(function () { return document.title; })", Effect::Act),

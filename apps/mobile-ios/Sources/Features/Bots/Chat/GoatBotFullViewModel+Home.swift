@@ -46,6 +46,7 @@ extension GoatBotFullViewModel {
         bot = target
         chats = target.chats
         chatID = target.chats.first?.id
+        syncChatTitles(from: snapshot.threads, rawChatIDs: Set(chats.map(\.id)))
         machineLabel = target.machineName
         if composerText.isEmpty, composerQuote == nil { showStoredDraft() }
     }
@@ -409,6 +410,27 @@ extension GoatBotFullViewModel {
         }
     }
 
+    private func syncChatTitles(from threads: [ThreadSummary], rawChatIDs: Set<String>) {
+        guard let machine = bot?.machineID ?? requestedMachineID else { return }
+        for thread in threads where thread.machineID == machine {
+            let id = HostScopedThreadID.rawThreadID(from: thread.id)
+            guard rawChatIDs.contains(id), let title = BotL10n.ownTitle(thread.title, source: thread.titleSource) else { continue }
+            let previous = chatCardTitles[id]
+            guard thread.cardSequence >= (previous?.sequence ?? 0) else { continue }
+            let manual = thread.titleSource == "person"
+            if let previous, previous.origin == .pendingRename {
+                // Card updates can lag the RPC. A newer manual rename can also subsume its echo.
+                guard thread.cardSequence > previous.sequence || thread.cardSequence == 0,
+                      manual || (thread.titleSource == nil && title == previous.text) else { continue }
+            } else if previous?.text == title && previous?.sequence == thread.cardSequence {
+                continue
+            }
+            chatCardTitles[id] = ChatTitle(text: title, sequence: thread.cardSequence, origin: manual ? .person : .other)
+        }
+        let updated = chats.map { withCardTitle($0) }
+        if updated != chats { chats = updated }
+    }
+
     /// Synchronizes Bot Home work threads, paired machines summary, and live background active-work
     /// threads from `workspace.snapshot`. `includesHomeWork` is false while Bot Home is closed, since nothing else
     /// reads its work list.
@@ -441,6 +463,7 @@ extension GoatBotFullViewModel {
                 .filter { !$0.isEmpty }
         )
 
+        syncChatTitles(from: snapshot.threads, rawChatIDs: rawChatIDs)
         let nonArchived = snapshot.threads.filter { !$0.isArchived }
         guard includesHomeWork else {
             setRunningActiveWork(launchedByChats(nonArchived.filter {

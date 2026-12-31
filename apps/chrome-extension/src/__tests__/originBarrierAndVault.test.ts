@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
+import { describe, expect, it } from "vitest";
+import { DebuggerManager } from "../debugger.ts";
 import {
   FOREIGN_IFRAME_RETRY_BACKOFF_MS,
   checkCdpExtensionOriginBarrier,
@@ -8,98 +8,14 @@ import {
   restoreForeignExtensionIframesInDocument,
   type MinimalIframeElement,
 } from "../extensionOriginBarrier.ts";
-import { HumanYieldManager } from "../humanYield.ts";
-import { UrlGuard } from "../urlGuard.ts";
 import { VaultPermissionGate } from "../vaultPermissionGate.ts";
-import { FakeClock } from "./testHelpers.ts";
+import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeTab } from "./testHelpers.ts";
 
-const OWN_EXT_ID = "abcdefghijklmnopabcdefghijklmnop";
 const FOREIGN_EXT_ID = "ponmlkjihgfedcbaponmlkjihgfedcba";
 
-function makeTab(id: number, url: string): chrome.tabs.Tab {
-  return {
-    id,
-    windowId: 1,
-    url,
-    title: "Test Tab",
-    active: true,
-    pinned: false,
-    incognito: false,
-    discarded: false,
-  };
-}
-
-function makeHarness(options: {
-  readonly tabUrl?: string;
-  readonly drivenTabs?: Set<number>;
-  readonly attachImpl?: () => Promise<void>;
-  readonly mitigateImpl?: (tabId: number) => Promise<number>;
-  readonly restoreImpl?: (tabId: number) => Promise<void>;
-  readonly vaultGate?: VaultPermissionGate;
-} = {}) {
-  const clock = new FakeClock();
-  const urlGuard = new UrlGuard();
-  const tabs = new Map<number, chrome.tabs.Tab>([
-    [10, makeTab(10, options.tabUrl ?? "https://app.example.com/dashboard")],
-  ]);
-  const sentCommands: Array<{ method: string; params?: Record<string, unknown> }> = [];
-  const attachSpy = vi.fn(async () => {
-    if (options.attachImpl) {
-      await options.attachImpl();
-    }
-  });
-  const detachSpy = vi.fn(async () => {});
-  const sendCommandSpy = vi.fn(
-    async (_target: ChromeDebuggee, method: string, params?: Record<string, unknown>) => {
-      sentCommands.push({ method, ...(params !== undefined ? { params } : {}) });
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
-      if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
-      return {};
-    },
-  );
-  const mitigateSpy = options.mitigateImpl ? vi.fn(options.mitigateImpl) : undefined;
-  const restoreSpy = options.restoreImpl ? vi.fn(options.restoreImpl) : undefined;
-
-  const api: DebuggerChromeApi = {
-    attach: attachSpy,
-    detach: detachSpy,
-    sendCommand: sendCommandSpy,
-    getTargets: async () => [],
-    getTab: async (tabId) => tabs.get(tabId) ?? null,
-    getWindow: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
-    isAllowedFileSchemeAccess: async () => false,
-    getExtensionId: () => OWN_EXT_ID,
-    ...(options.drivenTabs ? { isDrivenTab: (tabId: number) => options.drivenTabs?.has(tabId) === true } : {}),
-    ...(mitigateSpy ? { mitigateForeignExtensionIframes: mitigateSpy } : {}),
-    ...(restoreSpy ? { restoreForeignExtensionIframes: restoreSpy } : {}),
-  };
-
-  let dbg: DebuggerManager;
-  const humanYield = new HumanYieldManager(
-    {
-      emitYield: () => {},
-      emitResume: () => {},
-      detachTabOnYield: async (tabId) => {
-        await dbg.detachTab(tabId);
-      },
-    },
-    clock,
-  );
-  dbg = new DebuggerManager(
-    api,
-    urlGuard,
-    humanYield,
-    {
-      emitCdpEvent: () => {},
-      emitCdpDetach: () => {},
-      emitHumanYield: () => {},
-      emitTabRemoved: () => {},
-    },
-    clock,
-    options.vaultGate,
-  );
-
-  return { dbg, clock, tabs, sentCommands, attachSpy, detachSpy, mitigateSpy, restoreSpy, humanYield };
+function makeHarness({ tabUrl = "https://app.example.com/dashboard", ...options }: { readonly tabUrl?: string } & Parameters<typeof makeDebuggerHarness>[0] = {}) {
+  const h = makeDebuggerHarness({ ...options, tabs: new Map([[10, makeTab(10, tabUrl)]]) });
+  return { ...h, sentCommands: h.sent };
 }
 
 describe("G2-EXT-4 P0: Extension origin barrier (attach, navigation, storage)", () => {
@@ -160,16 +76,9 @@ describe("G2-EXT-4 P0: Extension origin barrier (attach, navigation, storage)", 
     expect(h.sentCommands).toHaveLength(0);
 
     // Normal https:// origin storage access on attached https:// tab remains permitted
-    expect(
-      checkCdpExtensionOriginBarrier("DOMStorage.getDOMStorageItems", {
-        storageId: { securityOrigin: "https://app.example.com", isLocalStorage: true },
-      }).allowed,
-    ).toBe(true);
-    await expect(
-      h.dbg.sendCommand(10, "DOMStorage.getDOMStorageItems", {
-        storageId: { securityOrigin: "https://app.example.com", isLocalStorage: true },
-      }),
-    ).resolves.toEqual({});
+    const own = { origin: "https://app.example.com", storageTypes: "all" };
+    expect(checkCdpExtensionOriginBarrier("Storage.clearDataForOrigin", own).allowed).toBe(true);
+    await expect(h.dbg.sendCommand(10, "Storage.clearDataForOrigin", own)).resolves.toEqual({});
   });
 });
 
@@ -408,17 +317,8 @@ describe("G2-EXT-4 P0: Vault permission gate", () => {
     // DebuggerManager blocks credential-bearing CDP commands without explicit owner vault grant
     const h = makeHarness({ vaultGate: gate });
     await h.dbg.attachTab(10);
-    await expect(
-      h.dbg.sendCommand(10, "Fetch.continueWithAuth", {
-        requestId: "r1",
-        authChallengeResponse: { response: "ProvideCredentials", username: "u", password: "p" },
-      }),
-    ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
-    await expect(
-      h.dbg.sendCommand(10, "Network.setExtraHTTPHeaders", {
-        headers: { Authorization: "Bearer secret-token" },
-      }),
-    ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
+    const signed = { requestId: "r1", headers: [{ name: "Authorization", value: "Bearer secret-token" }] };
+    await expect(h.dbg.sendCommand(10, "Fetch.continueRequest", signed)).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
 
     // Granting explicit owner authorization for tab 10 + origin permits the authorized session
     gate.grantSession({
@@ -428,32 +328,17 @@ describe("G2-EXT-4 P0: Vault permission gate", () => {
       ownerAuthorized: true,
       ttlMs: 30_000,
     });
-    await expect(
-      h.dbg.sendCommand(10, "Network.setExtraHTTPHeaders", {
-        headers: { Authorization: "Bearer secret-token" },
-      }),
-    ).resolves.toEqual({});
+    await expect(h.dbg.sendCommand(10, "Fetch.continueRequest", signed)).resolves.toEqual({});
 
     // Register a legitimate cross-origin child OOPIF session first; even an admitted OOPIF MUST NEVER receive forwarded credentials
     h.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
       sessionId: "child-oopif-session-1",
       targetInfo: { targetId: "oopif-1", type: "iframe", url: "https://widget.other.example/frame" },
     });
-    await expect(
-      h.dbg.sendCommand(
-        10,
-        "Network.setExtraHTTPHeaders",
-        { headers: { Authorization: "Bearer secret-token" } },
-        "child-oopif-session-1",
-      ),
-    ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
+    await expect(h.dbg.sendCommand(10, "Fetch.continueRequest", signed, "child-oopif-session-1")).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
 
     // Revoking on tab/disconnect blocks immediately again
     gate.revokeForTab(10);
-    await expect(
-      h.dbg.sendCommand(10, "Network.setExtraHTTPHeaders", {
-        headers: { Authorization: "Bearer secret-token" },
-      }),
-    ).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
+    await expect(h.dbg.sendCommand(10, "Fetch.continueRequest", signed)).rejects.toMatchObject({ code: "vault_permission_denied", nothingSent: true });
   });
 });

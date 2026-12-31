@@ -393,6 +393,85 @@ pub fn is_external_boundary(host: &Host, thread_id: &ThreadId) -> bool {
     thread_capabilities(host, thread_id).1
 }
 
+/// The capability walk crosses no boundary and every thread in the lineage passes the shared
+/// owned-lineage check (no external channel, remote launch, or archived, unresolvable or non-owner bot).
+pub fn lineage_owned(host: &Host, thread: &ThreadId) -> bool {
+    let (caps, boundary) = thread_capabilities(host, thread);
+    !boundary
+        && caps != BotSessionCapabilities::NO_PERSONAL_CAPABILITIES
+        && goat2_host_ports::push::doorbell::owned_lineage(
+            thread,
+            |id| host.inner.store.card(id),
+            |card| match &card.bot_id {
+                Some(id) => host.bot(id),
+                None => super::registry::bot_of_thread(host, &card.id),
+            },
+        )
+}
+
+/// Whether the local owner talks to this thread directly: a top-level User thread, or a top-level
+/// Bot thread of an active local-owner bot. The two have the same authority. Channel conversations,
+/// lineages that leave the owner's trust, children and workers do not have it, and neither does a
+/// side chat, fork or launch made from a child or worker. A User thread the owner launched here
+/// from a trusted machine does.
+pub fn is_local_owner_conversation(host: &Host, thread: &ThreadId) -> bool {
+    let Some(card) = host.inner.store.card(thread) else {
+        return false;
+    };
+    let launched_by_owner_elsewhere = || {
+        card.kind == ThreadKind::User
+            && card.side_chat_of.is_none()
+            && card.forked_from.is_none()
+            && remote_launch_personal_capabilities(host, thread, true, true)
+                .is_some_and(|caps| caps != BotSessionCapabilities::NO_PERSONAL_CAPABILITIES)
+    };
+    if !lineage_owned(host, thread) {
+        return card.parent.is_none() && launched_by_owner_elsewhere();
+    }
+    // The owned lineage above is local and bounded.
+    let (mut pending, mut seen) = (vec![thread.clone()], std::collections::HashSet::new());
+    while let Some(id) = pending.pop() {
+        let Some(card) = host.inner.store.card(&id) else {
+            return false;
+        };
+        if card.parent.is_some() || !matches!(card.kind, ThreadKind::User | ThreadKind::Bot) {
+            return false;
+        }
+        let launch = (card.launched_by).map(|by| ThreadId::new(by.thread_id.as_str()));
+        let made_from = [
+            card.side_chat_of,
+            card.forked_from.map(|f| f.thread_id),
+            launch,
+        ];
+        pending.extend(
+            made_from
+                .into_iter()
+                .flatten()
+                .filter(|id| seen.insert(id.clone())),
+        );
+    }
+    true
+}
+
+/// [is_local_owner_conversation] for an MCP caller, whose claimed kind must match its thread.
+pub fn authorize_local_owner(
+    host: &Host,
+    caller: &crate::api::Caller,
+    action: &str,
+) -> Result<(), Box<crate::api::SurfaceError>> {
+    let kind_matches =
+        (host.inner.store.card(&caller.thread_id)).is_some_and(|card| card.kind == caller.kind);
+    if kind_matches && is_local_owner_conversation(host, &caller.thread_id) {
+        return Ok(());
+    }
+    Err(Box::new(crate::api::SurfaceError::new(
+        crate::api::ErrorCode::PermissionDenied,
+        "not_allowed",
+        format!("{action} needs a top-level conversation of this machine's owner."),
+        false,
+    )))
+}
+
 /// A thread's board trust partition on this host: external for a channel conversation or a lineage
 /// that crosses an external boundary (a channel, a bot that is not the owner's, a remote launch).
 pub fn board_partition(host: &Host, thread: &ThreadId) -> goat2_contracts::BoardTrustPartition {

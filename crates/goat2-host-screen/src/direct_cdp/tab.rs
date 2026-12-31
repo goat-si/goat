@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use tokio::sync::Notify;
 use tokio::time::Instant;
+use zeroize::Zeroizing;
 
 #[path = "tab_dialog.rs"]
 mod dialog;
@@ -119,7 +120,7 @@ pub(crate) struct TabEntry {
     pub(crate) popup: Option<PopupOf>,
     /// Every sensitive field value seen on this tab while it lived (ops.rs field_secrets), so log
     /// text recorded while a value was present stays masked after the page clears it.
-    pub(crate) seen_secrets: Vec<String>,
+    pub(crate) seen_secrets: Zeroizing<Vec<String>>,
     /// More distinct values than are kept were seen: reads that depend on the set refuse.
     pub(crate) seen_overflow: bool,
     /// A background sweep runs (ops_logs.rs), and whether another was asked for meanwhile.
@@ -280,45 +281,18 @@ struct WatchedDrag {
     data: Option<Value>,
 }
 
-/// The document tokens (settle_target.js) of one request's targets, by child frame and element id.
-#[derive(Default)]
-pub(crate) struct Aims {
-    request_id: String,
-    pub(crate) tokens: HashMap<(Option<String>, u64), String>,
-}
-
 /// What pages reported about themselves that an op looks up later, by tab id.
 #[derive(Default)]
 pub(crate) struct PageEvents {
     /// The drag that runs on a tab (ops_input/drag.rs).
     drags: HashMap<String, WatchedDrag>,
     accepted: HashMap<String, VecDeque<AcceptedDialog>>,
-    /// The documents each tab's latest input found its targets in.
-    aims: HashMap<String, Aims>,
     /// The dialog of each tab that is about to be accepted, while it is still the open one.
     accepting: HashMap<String, u64>,
 }
 
 impl PageEvents {
     const MAX_ACCEPTED: usize = 32;
-
-    /// The targets of this request so far. Those of earlier requests and of tabs that are gone are dropped.
-    pub(crate) fn aims(
-        &mut self,
-        tab: &str,
-        request_id: &str,
-        is_open: impl Fn(&str) -> bool,
-    ) -> &mut Aims {
-        self.aims.retain(|id, _| is_open(id));
-        let aims = self.aims.entry(tab.to_owned()).or_default();
-        if aims.request_id != request_id {
-            *aims = Aims {
-                request_id: request_id.to_owned(),
-                ..Aims::default()
-            };
-        }
-        aims
-    }
 
     pub(crate) fn watch_drag(&mut self, tab: &str, targets: Vec<CdpTarget>) {
         let watched = WatchedDrag {
@@ -527,6 +501,8 @@ pub(crate) struct FrameScope {
     pub(crate) frame_id: String,
     pub(crate) session_id: String,
     pub(crate) loader_id: String,
+    /// A payment gateway's frame, open to one card fill only (oopif.rs card_gateways).
+    pub(crate) card_gateway: bool,
 }
 
 /// What ops hold while they run on one tab (the tab's op lock is held by the caller).

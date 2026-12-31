@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use goat2_contracts::ProjectSecretBinding;
 
 use super::*;
-use crate::read_options::{PROCESS_START_BUDGET, ReadFailureCode};
+use crate::read_options::PROCESS_START_BUDGET;
 
 fn binding(key: &str, reference: &str) -> ProjectSecretBinding {
     ProjectSecretBinding {
@@ -42,6 +42,23 @@ impl MapReader {
             ..Self::default()
         }
     }
+
+    /// The options of every read so far.
+    fn seen(&self) -> Vec<ReadOptions> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// The AWS CLI failing with `stderr`.
+fn aws_failure(stderr: &str) -> ReadFailure {
+    ReadFailure::cli_failed("The AWS CLI (aws)", stderr)
+}
+
+/// A project with `A` from 1Password and `B` from AWS, and a reader that answers `a` and `b`.
+fn one_of_each(a: &str, b: Result<&str, ReadFailure>) -> (MapReader, ProjectSecrets) {
+    let reader = MapReader::with(&[("op://v/i/a", Ok(a)), ("aws://us-east-1/b", b)]);
+    let project = secrets(&[("A", "op://v/i/a"), ("B", "aws://us-east-1/b")]);
+    (reader, project)
 }
 
 #[async_trait]
@@ -85,11 +102,10 @@ fn validation_accepts_good_secrets_and_names_what_is_wrong() {
     good.one_password_account = Some("team.example.com".into());
     validate_project_secrets(&good).unwrap();
 
-    let refused = |s: ProjectSecrets| validate_project_secrets(&s).unwrap_err();
-    assert!(
-        refused(secrets(&[("API_KEY", "op://api/key")])).contains("API_KEY"),
-        "two segments need a default vault"
-    );
+    let refused = |case: &str, s: ProjectSecrets| validate_project_secrets(&s).expect_err(case);
+    // Two segments need a default vault.
+    let no_vault = refused("no vault", secrets(&[("API_KEY", "op://api/key")]));
+    assert!(no_vault.contains("API_KEY"), "{no_vault}");
     for key in [
         "1ABC",
         "A-B",
@@ -99,17 +115,17 @@ fn validation_accepts_good_secrets_and_names_what_is_wrong() {
         "A B",
     ] {
         assert!(!is_secret_env_key(key), "{key:?}");
-        refused(secrets(&[(key, "op://v/i/f")]));
+        refused(key, secrets(&[(key, "op://v/i/f")]));
     }
-    assert!(refused(secrets(&[("A", "op://v/i/f"), ("a", "op://v/i/g")])).contains("twice"));
+    assert!(refused("a", secrets(&[("A", "op://v/i/f"), ("a", "op://v/i/g")])).contains("twice"));
     for reference in ["https://x", "op://v", "aws://us-east-1/--x", "env:HOME"] {
-        refused(secrets(&[("A", reference)]));
+        refused(reference, secrets(&[("A", reference)]));
     }
-    let many: Vec<(String, String)> = (0..=MAX_PROJECT_SECRETS)
-        .map(|i| (format!("K{i}"), "op://v/i/f".to_owned()))
+    let mut many = secrets(&[]);
+    many.env = (0..=MAX_PROJECT_SECRETS)
+        .map(|i| binding(&format!("K{i}"), "op://v/i/f"))
         .collect();
-    let many: Vec<(&str, &str)> = many.iter().map(|(k, r)| (k.as_str(), r.as_str())).collect();
-    refused(secrets(&many));
+    refused("too many", many);
     for (profile, account, vault) in [
         (Some("--x"), None, None),
         (None, Some("--help"), None),
@@ -119,26 +135,20 @@ fn validation_accepts_good_secrets_and_names_what_is_wrong() {
         s.aws_profile = profile.map(Into::into);
         s.one_password_account = account.map(Into::into);
         s.one_password_vault = vault.map(Into::into);
-        refused(s);
+        refused(&format!("{s:?}"), s);
     }
 }
 
 #[tokio::test]
 async fn a_process_start_reads_every_secret_with_the_project_options() {
-    let reader = MapReader::with(&[
-        ("op://v/i/a", Ok("value-aaaa")),
-        ("aws://us-east-1/b", Ok("value-bbbb")),
-    ]);
-    let mut project = secrets(&[("A", "op://v/i/a"), ("B", "aws://us-east-1/b")]);
+    let (reader, mut project) = one_of_each("value-aaaa", Ok("value-bbbb"));
     project.aws_profile = Some("dev".into());
     project.one_password_account = Some("acct".into());
     let env = resolve_project_env(&reader, &project).await.unwrap();
-    assert_eq!(
-        env.vars().collect::<Vec<_>>(),
-        [("A", "value-aaaa"), ("B", "value-bbbb")]
-    );
+    let vars: Vec<_> = env.vars().collect();
+    assert_eq!(vars, [("A", "value-aaaa"), ("B", "value-bbbb")]);
     assert!(!format!("{env:?}").contains("value-"));
-    for options in reader.seen.lock().unwrap().iter() {
+    for options in reader.seen() {
         assert_eq!(options.budget, ReadBudget::ProcessStart);
         assert_eq!(options.aws_profile.as_deref(), Some("dev"));
         assert_eq!(options.one_password_account.as_deref(), Some("acct"));
@@ -147,7 +157,7 @@ async fn a_process_start_reads_every_secret_with_the_project_options() {
     // No secrets, no reads.
     let empty = resolve_project_env(&reader, &secrets(&[])).await.unwrap();
     assert!(empty.is_empty());
-    assert_eq!(reader.seen.lock().unwrap().len(), 2);
+    assert_eq!(reader.seen().len(), 2);
 }
 
 #[tokio::test]
@@ -158,7 +168,7 @@ async fn a_start_with_a_failed_secret_is_refused_by_key_without_values() {
     let tampered = secrets(&[("GOAT2_HOST_TOKEN", "op://v/i/a")]);
     let refused = resolve_project_env(&reader, &tampered).await.unwrap_err();
     assert_eq!(refused.failures[0].key, "GOAT2_HOST_TOKEN");
-    assert!(reader.seen.lock().unwrap().is_empty(), "nothing was read");
+    assert!(reader.seen().is_empty(), "nothing was read");
     let pasted =
         validate_project_secrets(&secrets(&[("value pasted here", "op://v/i/a")])).unwrap_err();
     assert!(!pasted.contains("pasted"), "{pasted}");
@@ -169,22 +179,9 @@ async fn a_start_with_a_failed_secret_is_refused_by_key_without_values() {
     );
     assert!(validate_project_secrets(&secrets(&[(&token_key, "op://v/i/a")])).is_err());
 
-    let reader = MapReader::with(&[
-        ("op://v/i/a", Ok("value-aaaa-1234")),
-        (
-            "aws://us-east-1/b",
-            Err(ReadFailure::cli_failed(
-                "The AWS CLI (aws)",
-                "denied near value-aaaa-1234",
-            )),
-        ),
-    ]);
-    let refused = resolve_project_env(
-        &reader,
-        &secrets(&[("A", "op://v/i/a"), ("B", "aws://us-east-1/b")]),
-    )
-    .await
-    .unwrap_err();
+    let denied = aws_failure("denied near value-aaaa-1234");
+    let (reader, project) = one_of_each("value-aaaa-1234", Err(denied));
+    let refused = resolve_project_env(&reader, &project).await.unwrap_err();
     assert_eq!(refused.failures.len(), 1);
     assert_eq!(refused.failures[0].key, "B");
     let shown = refused.to_string();
@@ -201,97 +198,52 @@ async fn a_start_waits_at_most_3_5_s_for_all_its_secrets() {
             ("op://v/i/b", Ok("value-bbbb")),
         ])
     };
+    let project = secrets(&[("A", "op://v/i/a"), ("B", "op://v/i/b")]);
     let started = tokio::time::Instant::now();
-    let refused = resolve_project_env(
-        &reader,
-        &secrets(&[("A", "op://v/i/a"), ("B", "op://v/i/b")]),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        started.elapsed(),
-        PROCESS_START_BUDGET,
-        "both read at once, one budget"
-    );
+    let refused = resolve_project_env(&reader, &project).await.unwrap_err();
+    let took = started.elapsed();
+    assert_eq!(took, PROCESS_START_BUDGET, "both read at once, one budget");
     assert_eq!(refused.failures.len(), 2);
-    assert!(refused.failures.iter().all(|f| {
-        f.error_redacted
-            .as_deref()
-            .is_some_and(|e| e.contains("3.5 s"))
-    }));
+    for failure in refused.failures {
+        let error = failure.error_redacted.unwrap();
+        assert!(error.contains("3.5 s"), "{}: {error}", failure.key);
+    }
 }
 
 #[tokio::test]
 async fn a_started_process_s_values_are_redacted_while_registered() {
-    let reader = MapReader::with(&[("op://v/i/a", Ok("p15-live-canary-value"))]);
-    let env = resolve_project_env(&reader, &secrets(&[("A", "op://v/i/a")]))
-        .await
-        .unwrap();
-    let live = env.register_live();
-    assert_eq!(live.len(), 1);
-    assert_eq!(
-        goat2_secret_redaction::redact_text("log: p15-live-canary-value"),
-        "log: [REDACTED]"
-    );
-    drop(live);
-    assert_eq!(
-        goat2_secret_redaction::redact_text("log: p15-live-canary-value"),
-        "log: p15-live-canary-value"
-    );
-
-    // A multi-line value (a PEM key, a JSON blob) is redacted line by line, as output is split.
-    let reader = MapReader::with(&[(
-        "op://v/i/pem",
-        Ok("-----BEGIN P15 KEY-----\np15-line-one-of-key\np15-line-two-of-key\n"),
-    )]);
-    let env = resolve_project_env(&reader, &secrets(&[("PEM", "op://v/i/pem")]))
-        .await
-        .unwrap();
-    let live = env.register_live();
-    assert_eq!(
-        goat2_secret_redaction::redact_text("> p15-line-two-of-key"),
-        "> [REDACTED]"
-    );
-    drop(live);
-    assert_eq!(
-        goat2_secret_redaction::redact_text("> p15-line-two-of-key"),
-        "> p15-line-two-of-key"
-    );
+    use goat2_secret_redaction::redact_text;
+    let single = "p15-live-canary-value";
+    // A multi-line value (a PEM key, a JSON blob) is redacted line by line, as output is split: the
+    // whole value, its trimmed form and its three lines are registered.
+    let pem = "-----BEGIN P15 KEY-----\np15-line-one-of-key\np15-line-two-of-key\n";
+    for (value, registered, text, redacted) in [
+        (single, 1, "log: p15-live-canary-value", "log: [REDACTED]"),
+        (pem, 5, "> p15-line-two-of-key", "> [REDACTED]"),
+    ] {
+        let reader = MapReader::with(&[("op://v/i/a", Ok(value))]);
+        let project = secrets(&[("A", "op://v/i/a")]);
+        let env = resolve_project_env(&reader, &project).await.unwrap();
+        let live = env.register_live();
+        assert_eq!(live.len(), registered, "{text}");
+        assert_eq!(redact_text(text), redacted);
+        drop(live);
+        assert_eq!(redact_text(text), text);
+    }
 }
 
 // The check payload carries key, source, status and a redacted reason: never a value, even when a
 // CLI prints one (or a token) in its error.
 #[tokio::test]
 async fn a_check_never_returns_a_value_and_reads_fresh() {
-    let reader = MapReader::with(&[
-        ("op://v/i/a", Ok("check-value-aaaa")),
-        (
-            "aws://us-east-1/b",
-            Err(ReadFailure::cli_failed(
-                "The AWS CLI (aws)",
-                "denied: check-value-aaaa ghp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            )),
-        ),
-    ]);
-    let project = secrets(&[
-        ("A", "op://v/i/a"),
-        ("B", "aws://us-east-1/b"),
-        ("C", "vault://x"),
-    ]);
+    let denied = aws_failure("denied: check-value-aaaa ghp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let (reader, mut project) = one_of_each("check-value-aaaa", Err(denied));
+    project.env.push(binding("C", "vault://x"));
     let checks = check_project_secrets(&reader, &project).await;
-    assert_eq!(
-        reader.forgets.load(Ordering::SeqCst),
-        1,
-        "the cache is cleared first"
-    );
-    assert!(
-        reader
-            .seen
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|o| o.budget == ReadBudget::Interactive)
-    );
+    let forgets = reader.forgets.load(Ordering::SeqCst);
+    assert_eq!(forgets, 1, "the cache is cleared first");
+    let seen = reader.seen();
+    assert!(seen.iter().all(|o| o.budget == ReadBudget::Interactive));
     let payload = serde_json::to_string(&checks).unwrap();
     assert!(!payload.contains("check-value-aaaa"), "{payload}");
     assert!(!payload.contains("ghp_bbbb"), "{payload}");
@@ -301,21 +253,11 @@ async fn a_check_never_returns_a_value_and_reads_fresh() {
     );
     assert_eq!(checks[1].source, SecretSource::AwsSecretsManager);
     assert_eq!(checks[1].status, SecretCheckStatus::Failed);
-    assert!(
-        checks[1]
-            .error_redacted
-            .as_deref()
-            .unwrap()
-            .starts_with("The AWS CLI (aws) failed: denied: [REDACTED]")
-    );
+    let error = checks[1].error_redacted.as_deref().unwrap();
+    assert!(error.starts_with("The AWS CLI (aws) failed: denied: [REDACTED]"));
     assert_eq!(checks[2].source, SecretSource::Unknown);
     assert_eq!(checks[2].status, SecretCheckStatus::Failed);
-    assert_eq!(
-        reader.seen.lock().unwrap().len(),
-        2,
-        "an unknown reference is never read"
-    );
-    let _ = ReadFailureCode::Busy;
+    assert_eq!(seen.len(), 2, "an unknown reference is never read");
 }
 
 /// The same promise through real processes: the host's reader running a fake AWS CLI that prints the
@@ -339,11 +281,8 @@ esac"#,
     .unwrap();
     let aws = AwsSecretsManagerReader::with_script(HashMap::new(), &script);
     let reader = HostReferenceReader::new(OnePasswordReader::new(HashMap::new()), aws);
-    let checks = check_project_secrets(
-        &reader,
-        &secrets(&[("A", "aws://us-east-1/a#pw"), ("B", "aws://us-east-1/b")]),
-    )
-    .await;
+    let project = secrets(&[("A", "aws://us-east-1/a#pw"), ("B", "aws://us-east-1/b")]);
+    let checks = check_project_secrets(&reader, &project).await;
     let payload = serde_json::to_string(&checks).unwrap();
     assert!(!payload.contains("cli-s3cret-aaaa"), "{payload}");
     assert_eq!(checks[0].status, SecretCheckStatus::Ready);

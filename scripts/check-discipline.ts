@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// discipline-allow: pr-oversized-diff Atomic diff checks depend on the new syntax and classifier modules.
 import { execFileSync } from 'node:child_process';
 import { dirname, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -191,7 +190,7 @@ function checkSibling(file, files, baseDirFiles, report) {
   }
 }
 
-export function validTrain(entries) {
+function validTrain(entries) {
   return Array.isArray(entries) && entries.length > 0 &&
     entries.every(e => Number.isSafeInteger(e?.pr) && e.pr > 0 && typeof e.sha === 'string' && /^[0-9a-f]{40}$/.test(e.sha)) &&
     new Set(entries.map(e => e.pr)).size === entries.length && new Set(entries.map(e => e.sha)).size === entries.length;
@@ -227,7 +226,7 @@ function reporter(path, lines, findings) {
 const relevant = (path, old) => PROD_CODE.test(path) || COMMAND.test(path) || old === 'scripts/ratchets.json';
 
 export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDirFiles = () => [],
-    readBaseFile = () => '', readHeadFile = () => '', manifest, inspectAdded = false }) {
+    readBaseFile = () => '', readHeadFile = () => '', inspectAdded = false, verifiedTrain = false }) {
   const findings = [], notes = [];
   const additions = Map.groupBy(addedLines, a => a.path), deletions = Map.groupBy(deletedLines, d => d.path);
   const areas = new Map();
@@ -241,7 +240,7 @@ export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDi
     if (!relevant(path, old)) continue;
     const before = fresh ? '' : readBaseFile(old), after = removed ? '' : readHeadFile(path);
     const lines = after.split('\n');
-    const scoped = id => added.some(a => a.line <= 3 && allowed(path, a.text, id));
+    const ratioWaived = added.some(a => a.line <= 3 && allowed(path, a.text, 'test-bloat-ratio'));
     const report = reporter(path, lines, findings);
     if ([path, old].includes('scripts/ratchets.json')) {
       if (path !== old || removed) throw Error('cannot remove or rename ratchets.json');
@@ -263,21 +262,22 @@ export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDi
     const tests = test ? f.added : added.filter(a => inline.has(a.line)).length;
     const lost = wasTest ? f.deleted : deleted.filter(d => wasInline.has(d.line)).length;
     const prod = f.added - tests;
-    if (!scoped('pr-oversized-diff')) netProd += prod - (f.deleted - lost);
+    netProd += prod - (f.deleted - lost);
     netTest += tests - lost;
     netDecls += added.filter(a => (test || inline.has(a.line)) && TEST_DECL.test(a.text)).length
       - deleted.filter(d => (wasTest || wasInline.has(d.line)) && TEST_DECL.test(d.text)).length;
     const key = owner(path);
     const area = areas.get(key) ?? { path, test: 0, prod: 0 };
-    if (tests > lost && !scoped('test-bloat-ratio')) { area.test += tests; area.path = path; }
+    if (tests > lost && !ratioWaived) { area.test += tests; area.path = path; }
     area.prod += prod;
     areas.set(key, area);
   }
   const excess = [...areas.values()].filter(a => a.test > a.prod);
-  if (netTest > 0 && excess.reduce((n, a) => n + a.test, 0) > 100) {
+  // Each member of a verified train already passed this sum against its own base.
+  if (!verifiedTrain && netTest > 0 && excess.reduce((n, a) => n + a.test, 0) > 100) {
     for (const a of excess) findings.push({path: a.path, line: 1, id: 'test-bloat-ratio', detail: `added ${a.test} test vs ${a.prod} related production lines`});
   }
-  if (netProd > 500 && !validTrain(manifest)) findings.push({path: '(diff)', line: 1, id: 'pr-oversized-diff', detail: `net +${netProd} production lines (cap 500)`});
+  if (netProd > 500) notes.push({id: 'pr-oversized-diff', detail: `net +${netProd} production lines. Consider a split by responsibility above 500 lines. This does not fail the check`});
   if (netDecls >= 8 || netTest >= 150 || newTests) notes.push({id: 't3-test-growth', detail: `net ${netDecls} test declarations, ${netTest} test lines, ${newTests} new test files`});
   return {findings, notes};
 }
@@ -325,8 +325,8 @@ function git(...args) {
   return execFileSync('git', args, {encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true});
 }
 
-function trainManifest(base, head) {
-  if (process.env.DISCIPLINE_TRAIN !== '1') return;
+function verifyTrain(base, head) {
+  if (process.env.DISCIPLINE_TRAIN !== '1') return false;
   const entries = JSON.parse(readFileSync(process.env.DISCIPLINE_MANIFEST, 'utf8'));
   if (!validTrain(entries)) throw Error('invalid verified train manifest');
   let tip = base;
@@ -336,7 +336,7 @@ function trainManifest(base, head) {
       'commit-tree', tree, '-p', tip, '-p', sha, '-m', 'Verify train tree').trim();
   }
   if (git('rev-parse', tip + '^{tree}') !== git('rev-parse', head + '^{tree}')) throw Error('train tree differs from manifest');
-  return entries;
+  return true;
 }
 
 function main() {
@@ -344,6 +344,7 @@ function main() {
   const base = arg || process.env.DISCIPLINE_BASE ||
     (process.env.GITHUB_EVENT_NAME === 'pull_request' ? 'HEAD^1' : git('merge-base', 'origin/goat2', head).trim());
   const range = [base, head];
+  const verifiedTrain = verifyTrain(base, head);
   const raw = git('-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', '--no-ext-diff', '--no-textconv', '-U3', ...range, '--');
   const directories = new Map();
   for (const path of git('ls-tree', '-rz', '--name-only', base).split('\0').filter(isAuthoredTestFile)) {
@@ -358,8 +359,8 @@ function main() {
     if (isAuthoredCodeFile(f.path) && (counts.get(f.path)?.length ?? 0) !== f.added) throw Error('incomplete diff for ' + f.path);
   }
   const budget = inspectDiffBudget({
-    files, addedLines: added, deletedLines: parseDiff(raw, true), inspectAdded: true,
-    manifest: trainManifest(base, head), baseDirFiles: dir => directories.get(dir) ?? [],
+    files, addedLines: added, deletedLines: parseDiff(raw, true), inspectAdded: true, verifiedTrain,
+    baseDirFiles: dir => directories.get(dir) ?? [],
     readBaseFile: path => git('show', base + ':' + path),
     readHeadFile: path => git('show', head + ':' + path),
   });

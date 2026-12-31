@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.detail
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -135,6 +136,7 @@ internal fun PullRequestForgeSheet(
     val colors = GoatTheme.colors
     ModalBottomSheet(
         onDismissRequest = holder::close,
+        modifier = Modifier.clearFocusOnOutsideTouch(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.card,
     ) {

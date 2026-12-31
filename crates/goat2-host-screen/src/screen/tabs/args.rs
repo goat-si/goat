@@ -143,6 +143,12 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         "stale_generation" => {
             "The tab's page changed or requires a fresh observation; call tab.observe() first (or rebind with screen.tab(...) if the tab's guest was replaced) before acting on it."
         }
+        "ambiguous_option" => {
+            "Several options of the list have that label; nothing was sent. Name the one you want by its value."
+        }
+        "target_ambiguous" => {
+            "Several elements match; narrow the selector, or add \" >> nth=0\" when the first one is meant."
+        }
         "tab_limit" => "Close a tab this thread no longer needs, then open the new one.",
         "unavailable" => {
             "The desktop browser window or surface is unavailable right now; nothing was sent. Retry shortly or ask the person to open the GOAT desktop app."
@@ -192,10 +198,10 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "Another element covers the target, so the click was not sent. Close or dismiss the covering layer, observe again, then click."
         }
         "extension_not_connected" => {
-            "No Chrome MV3 extension profile is connected to GOAT. Open Chrome with the GOAT Browser Bridge extension enabled (or run `goat2-host chrome-bridge doctor`), then retry."
+            "No Chrome or Aside profile is connected to GOAT. Open that browser with the GOAT Browser Bridge extension enabled. If the bridge was never set up, the person installs the extension and runs `goat2-host chrome-bridge install --extension-id <id>` (`goat2-host chrome-bridge doctor` shows what is missing), then retry."
         }
         "profile_selection_required" => {
-            "Multiple Chrome profiles are connected. Pass `profile: \"<label>\"` to select the target Chrome profile."
+            "No single connected Chrome or Aside profile fits. Pass `profile: \"<label>\"` with one of the profiles named in engine.attempts."
         }
         "version_mismatch" => {
             "The Chrome Browser Bridge extension and GOAT host protocol versions do not match. Update both to the same major version and retry."
@@ -214,6 +220,12 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         }
         "unclaimed_tab" => {
             "The person opened this tab. Claim it with `screen.claimTab({ engine: \"builtin\", tabId })` when the task needs it, then use the returned tab."
+        }
+        "top_origin_mismatch" => {
+            "The field is in a frame whose surroundings do not fit: every page around a sign-in must be https and of its site, and every page around a card field must have the card's own origin. Do not repeat the fill: for a sign-in, open the frame's site in the tab itself. Otherwise ask the person with goat_handoff_create and a reason that names the frame's site."
+        }
+        "card_form_unclear" => {
+            "The page has a payment form in frames you cannot see, and it is not clear which form takes this card. If the page was still loading, wait and try once more. Otherwise ask the person with goat_handoff_create to enter the card."
         }
         "file_access_not_enabled" => {
             "Open chrome://extensions -> GOAT Browser Bridge -> Details and enable 'Allow access to file URLs', then retry the upload."

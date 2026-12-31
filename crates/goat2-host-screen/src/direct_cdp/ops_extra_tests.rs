@@ -351,7 +351,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
                 main_frame_id: "main".to_owned(),
                 url: "https://top.example/start".to_owned(),
                 title: "Start".to_owned(),
-                seen_secrets: vec!["SeenFieldSecret88".to_owned()],
+                seen_secrets: vec!["SeenFieldSecret88".to_owned()].into(),
                 ..crate::direct_cdp::stability_transport_tests::attached_tab(ctx, "sess-main")
             },
         );

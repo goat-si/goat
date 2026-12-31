@@ -10,7 +10,6 @@ public struct SettingsHubView: View {
     @Bindable private var model: SettingsHubViewModel
     @State private var searchQuery = ""
     @State private var isSearchPresented = false
-    @FocusState private var searchFocused: Bool
 
     static func shouldObserveHostChanges(isTabActive: Bool, scenePhase: ScenePhase) -> Bool {
         isTabActive && scenePhase != .background
@@ -85,13 +84,7 @@ public struct SettingsHubView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if isSearchPresented {
-                TextField(searchSettingsLabel(locale: effectiveLocale), text: $searchQuery)
-                    .focused($searchFocused)
-                    .onAppear { searchFocused = true }
-                    .autocorrectionDisabled()
-                    .textFieldStyle(.roundedBorder)
-                    .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                    .padding(.vertical, 8)
+                WorkspaceSearchField(searchSettingsLabel(locale: effectiveLocale), text: $searchQuery, autoFocus: true) { isSearchPresented = false }
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }

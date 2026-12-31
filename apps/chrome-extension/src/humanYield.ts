@@ -10,6 +10,7 @@ import {
   type HumanYieldReason,
 } from "./protocol.ts";
 import {
+  OVERLAY_ASIDE_SCRIPT,
   OVERLAY_RESTORE_SCRIPT,
   buildOverlayInstallScript,
   buildOverlayPassScript,
@@ -18,7 +19,7 @@ import {
   pointerTarget,
 } from "./controlBar.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
-
+import { LISTEN_AGAIN_SCRIPT, FrameWatch, buildAgentInputWindowScript, buildTrustedInputWatcherScript, expectedInputEchoes, type WatchedFrame } from "./takeoverGuards.ts";
 
 const OBSERVATION_CDP_METHODS = new Set([
   "Accessibility.getFullAXTree",
@@ -33,6 +34,7 @@ const MUTATION_CDP_METHODS = new Set([
   "DOM.focus",
   "DOM.setAttributeValue",
   "DOM.setNodeValue",
+  "Network.setBypassServiceWorker",
   "Page.navigate",
   "Page.reload",
   "Page.navigateToHistoryEntry",
@@ -61,133 +63,8 @@ export function isMutationCdpMethod(
   return true;
 }
 
-/** How long after an agent command its own presses may still arrive. */
-export const AGENT_INPUT_GRACE_MS = 200;
-/** How long a press that matches exactly what was sent is still taken for the agent's own. */
-export const AGENT_INPUT_ECHO_MS = 1_000;
-const MAX_EXPECTED_ECHOES = 32;
 /** Longest a page may take to answer before the tab is let go anyway. */
 const PAGE_ANSWER_MS = 500;
-
-/** A trusted event the page should see because the agent sent it. */
-export type ExpectedInputEcho =
-  | { readonly type: "pointerdown"; readonly x: number; readonly y: number }
-  | { readonly type: "keydown"; readonly key: string; readonly code: string };
-
-/** The presses an Input.* command causes. null: they cannot be told from the command (a synthesized gesture). */
-export function expectedInputEchoes(
-  method: string,
-  params: Record<string, unknown> = {},
-): readonly ExpectedInputEcho[] | null {
-  const type = params["type"];
-  const pointer = (at: Record<string, unknown>): ExpectedInputEcho => ({
-    type: "pointerdown",
-    x: Number(at["x"]) || 0,
-    y: Number(at["y"]) || 0,
-  });
-  switch (method) {
-    case "Input.dispatchMouseEvent":
-    case "Input.emulateTouchFromMouseEvent":
-      return type === "mousePressed" ? [pointer(params)] : [];
-    case "Input.dispatchTouchEvent":
-      return type === "touchStart" && Array.isArray(params["touchPoints"])
-        ? params["touchPoints"].filter(isRecord).slice(0, MAX_EXPECTED_ECHOES).map(pointer)
-        : [];
-    case "Input.dispatchKeyEvent":
-      return type === "keyDown" || type === "rawKeyDown"
-        ? [{ type: "keydown", key: String(params["key"] ?? ""), code: String(params["code"] ?? "") }]
-        : [];
-    case "Input.dispatchDragEvent":
-    case "Input.insertText":
-    case "Input.imeSetComposition":
-      return [];
-    default:
-      return null;
-  }
-}
-
-/** Opens (with the presses the command will cause) or closes the window in which the agent's own input arrives. */
-export function buildAgentInputWindowScript(
-  active: boolean,
-  echoes: readonly ExpectedInputEcho[] | null = null,
-): string {
-  const opened =
-    echoes === null
-      ? "globalThis.__goat2AgentInputUnknown = true;"
-      : `globalThis.__goat2AgentInputEchoes = [...echoes, ...${JSON.stringify(echoes)}].slice(-${MAX_EXPECTED_ECHOES});`;
-  const closed = `if (next === 0) {
-      const now = performance.now();
-      globalThis.__goat2AgentInputGraceUntil = now + ${AGENT_INPUT_GRACE_MS};
-      if (globalThis.__goat2AgentInputUnknown === true) globalThis.__goat2AgentInputUnknownUntil = now + ${AGENT_INPUT_GRACE_MS};
-      globalThis.__goat2AgentInputUnknown = false;
-      for (const echo of echoes) echo.until ??= now + ${AGENT_INPUT_ECHO_MS};
-    }`;
-  return `(() => {
-    const cur = typeof globalThis.__goat2AgentInputCount === "number" ? globalThis.__goat2AgentInputCount : 0;
-    const next = ${active ? "cur + 1" : "Math.max(0, cur - 1)"};
-    const echoes = globalThis.__goat2AgentInputEchoes ?? [];
-    globalThis.__goat2AgentInputCount = next;
-    globalThis.__goat2AgentInputActive = next > 0;
-    ${active ? opened : closed}
-    return next;
-  })()`;
-}
-
-/**
- * Isolated-world Promise script evaluated with `Runtime.evaluate({ awaitPromise: true })`.
- * Resolves on a trusted press or key that is not the agent's own, or on the overlay "Take over" button. Scrolling
- * never resolves it. During a command and its grace time one press of the kind that was sent counts as the agent's,
- * wherever it lands (zoom moves coordinates); after that only the exact press does, until it expires.
- */
-export function buildTrustedInputWatcherScript(): string {
-  return `new Promise((resolve) => {
-    // The page outlives a detach, and so do its listeners: one from before would use up the agent's own presses.
-    globalThis.__goat2StopWatching?.();
-    // A detach in the middle of a click leaves these set, and they would hide the person's input.
-    globalThis.__goat2AgentInputCount = 0;
-    globalThis.__goat2AgentInputActive = globalThis.__goat2AgentInputUnknown = false;
-    globalThis.__goat2AgentInputEchoes = [];
-    let settled = false;
-    const finish = (reason) => {
-      if (settled) return;
-      settled = true;
-      window.removeEventListener("pointerdown", onTrusted, true);
-      window.removeEventListener("keydown", onTrusted, true);
-      globalThis.__goat2ResolveYield = null;
-      resolve({ reason });
-    };
-    const isExact = (echo, event) => echo.type === "pointerdown"
-      ? Math.abs(echo.x - event.clientX) <= 2 && Math.abs(echo.y - event.clientY) <= 2
-      : (echo.key !== "" || echo.code !== "") && (echo.key === "" || echo.key === event.key) && (echo.code === "" || echo.code === event.code);
-    const isAgentInput = (event) => {
-      const now = performance.now();
-      const active = globalThis.__goat2AgentInputActive === true;
-      const echoes = (globalThis.__goat2AgentInputEchoes ?? []).filter((echo) => echo.until === undefined || now < echo.until);
-      globalThis.__goat2AgentInputEchoes = echoes;
-      let index = echoes.findIndex((echo) => echo.type === event.type && isExact(echo, event));
-      if (index < 0 && (active || now < (globalThis.__goat2AgentInputGraceUntil ?? 0))) {
-        index = echoes.findIndex((echo) => echo.type === event.type);
-      }
-      if (index >= 0) {
-        echoes.splice(index, 1);
-        return true;
-      }
-      return (active && globalThis.__goat2AgentInputUnknown === true) || now < (globalThis.__goat2AgentInputUnknownUntil ?? 0);
-    };
-    // The press or key that clicks the control bar's button: its click answers, with the button's own reason.
-    const startsBarClick = (event) => event.target !== undefined && event.target === globalThis.__goat2OverlayHost
-      && (event.type === "pointerdown" || event.key === "Enter" || event.key === " ");
-    const onTrusted = (event) => {
-      if (!event || event.isTrusted !== true) return;
-      if (isAgentInput(event) || startsBarClick(event)) return;
-      finish("trusted_click");
-    };
-    globalThis.__goat2ResolveYield = finish;
-    globalThis.__goat2StopWatching = () => finish(null);
-    window.addEventListener("pointerdown", onTrusted, true);
-    window.addEventListener("keydown", onTrusted, true);
-  })`;
-}
 
 export interface HumanYieldCallbacks {
   readonly emitYield: (frame: HumanYieldFrame) => void;
@@ -200,6 +77,7 @@ export interface HumanYieldCallbacks {
     tabId: number,
     expression: string,
     awaitPromise: boolean,
+    frame?: WatchedFrame,
   ) => Promise<unknown>;
 }
 
@@ -209,6 +87,9 @@ export interface PausedTabState {
 }
 
 export class HumanYieldManager {
+  readonly frames: FrameWatch;
+  /** Ends the wait for a tab's picture once a person takes the tab. */
+  readonly onTaken = new Map<number, () => void>();
   private readonly callbacks: HumanYieldCallbacks;
   private readonly clock: ClockAdapter;
   private readonly pausedTabs = new Map<number, PausedTabState>();
@@ -216,10 +97,22 @@ export class HumanYieldManager {
   private readonly activeOverlayTabs = new Set<number>();
   private readonly activeWatcherTabs = new Set<number>();
   private readonly unusedTabs = new Set<number>();
+  /** While the agent as a whole is paused, the tabs that pause took from it. */
+  private agentPause: Set<number> | null = null;
+  /** Whether the pause, if there is one, outlives this service worker. */
+  isAgentPauseSaved = true;
+  private pauseChanges: Promise<unknown> = Promise.resolve();
+  /** The tabs handed back one by one while the agent as a whole is paused. */
+  private readonly releasedTabs = new Set<number>();
 
   constructor(callbacks: HumanYieldCallbacks, clock: ClockAdapter = SYSTEM_CLOCK) {
     this.callbacks = callbacks;
     this.clock = clock;
+    this.frames = new FrameWatch({
+      evaluate: async (...args) => callbacks.sendIsolatedEval?.(...args),
+      onPerson: (tabId) => { if (!this.isPaused(tabId)) void this.triggerYield(tabId, "trusted_click"); },
+      clock,
+    });
   }
 
   rehydratePausedTabs(tabIds: readonly number[]): void {
@@ -237,6 +130,39 @@ export class HumanYieldManager {
     }
   }
 
+  /** Brings back the pause of an earlier service worker, without the callbacks that would save the state again. */
+  rehydrateAgentPause(takenTabIds: readonly number[] | null): void {
+    this.agentPause = takenTabIds && new Set(takenTabIds);
+    if (takenTabIds === null) this.isAgentPauseSaved = true;
+  }
+
+  /** Whether the person paused the agent as a whole. No tab is the agent's then but those handed back since. */
+  isAgentPaused(): boolean {
+    return this.agentPause !== null;
+  }
+
+  /** The tabs the pause took that are still held for it alone: one handed back, or taken by the person since, is not. */
+  getTabsTakenByPause(): number[] {
+    return [...(this.agentPause ?? [])].filter((tabId) => this.pausedTabs.has(tabId));
+  }
+
+  isHeldByPerson(tabId: number): boolean {
+    return this.pausedTabs.has(tabId) && this.agentPause?.has(tabId) !== true;
+  }
+
+  setAgentPause(takenTabIds: readonly number[] | null): void {
+    this.rehydrateAgentPause(takenTabIds);
+    this.releasedTabs.clear();
+    this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());
+  }
+
+  /** Runs a change of the pause after the ones before it, so the last thing the person asked for is what holds. */
+  changeAgentPause(change: () => Promise<void>): Promise<void> {
+    const changed = this.pauseChanges.then(change);
+    this.pauseChanges = changed.catch(() => {});
+    return changed;
+  }
+
   getPausedTabIds(): number[] {
     return [...this.pausedTabs.keys()];
   }
@@ -250,7 +176,7 @@ export class HumanYieldManager {
   }
 
   isPaused(tabId: number): boolean {
-    return this.pausedTabs.has(tabId);
+    return this.pausedTabs.has(tabId) || (this.isAgentPaused() && !this.releasedTabs.has(tabId));
   }
 
   isMustLookAgain(tabId: number): boolean {
@@ -270,11 +196,10 @@ export class HumanYieldManager {
     params?: Record<string, unknown>,
     effect: CommandEffect = "act",
   ): void {
-    const pause = this.pausedTabs.get(tabId);
-    if (pause !== undefined) {
+    if (this.isPaused(tabId)) {
       throw new BridgeOperationError({
         code: "user_in_control",
-        message: `Tab ${tabId} is under user control (${pause.reason}). Wait for Hand back before continuing.`,
+        message: `Tab ${tabId} is under user control (${this.pausedTabs.get(tabId)?.reason ?? "paused"}). Wait for Hand back before continuing.`,
         nothingSent: true,
       });
     }
@@ -319,8 +244,12 @@ export class HumanYieldManager {
     reason: HumanYieldReason,
     options: { readonly alreadyDetached?: boolean } = {},
   ): Promise<void> {
+    this.releasedTabs.delete(tabId);
+    this.agentPause?.delete(tabId);
     const atMs = this.clock.wallNow();
     this.pausedTabs.set(tabId, { reason, atMs });
+    this.onTaken.get(tabId)?.();
+    this.frames.stop(tabId);
     this.activeOverlayTabs.delete(tabId);
     this.activeWatcherTabs.delete(tabId);
     this.callbacks.cancelPendingInput?.(tabId);
@@ -331,20 +260,20 @@ export class HumanYieldManager {
       await this.callbacks.detachTabOnYield(tabId).catch(() => {});
     }
 
-    this.callbacks.emitYield({
-      v: PROTOCOL_VERSION,
-      t: "human.yield",
-      tabId,
-      reason,
-      atMs,
-    });
+    this.callbacks.emitYield({ v: PROTOCOL_VERSION, t: "human.yield", tabId, reason, atMs });
   }
 
   /**
    * User clicks "Hand back": clear pause state, arm `mustLookAgain = true`, and emit `human.resume`.
    */
   handBack(tabId: number): void {
+    // What they did while they had the tab is no new takeover.
+    this.frames.forget([tabId]);
     this.pausedTabs.delete(tabId);
+    if (this.agentPause !== null) {
+      this.agentPause.delete(tabId);
+      this.releasedTabs.add(tabId);
+    }
     this.mustLookAgainTabs.add(tabId);
     this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());
     this.callbacks.onMustLookAgainChanged?.(this.getMustLookAgainTabIds());
@@ -356,13 +285,17 @@ export class HumanYieldManager {
   }
 
   resetOverlayForNavigation(tabId: number): void {
+    this.frames.stop(tabId);
     this.activeOverlayTabs.delete(tabId);
     this.activeWatcherTabs.delete(tabId);
   }
 
   clearTab(tabId: number): void {
     const wasPaused = this.pausedTabs.delete(tabId);
+    this.releasedTabs.delete(tabId);
     const wasLookAgain = this.mustLookAgainTabs.delete(tabId);
+    this.frames.stop(tabId);
+    this.frames.forget([tabId]);
     this.activeOverlayTabs.delete(tabId);
     this.activeWatcherTabs.delete(tabId);
     if (wasPaused) {
@@ -388,6 +321,12 @@ export class HumanYieldManager {
     // Asked once the person's input is watched, so nothing falls between. A page back from the cache may hold their work.
     const used = await this.evalInTime(tabId, "navigator.userActivation.hasBeenActive");
     if (used === false && !restored) this.unusedTabs.add(tabId);
+  }
+
+  /** A script wrote the page anew: its listeners and the bar are gone, and all else goes on. */
+  async listenAgain(tabId: number): Promise<void> {
+    if (!this.activeWatcherTabs.has(tabId)) return;
+    await this.callbacks.sendIsolatedEval?.(tabId, LISTEN_AGAIN_SCRIPT + buildOverlayInstallScript(), false).catch(() => {});
   }
 
   async setOverlayHiddenForScreenshot(tabId: number, hidden: boolean): Promise<void> {
@@ -429,11 +368,26 @@ export class HumanYieldManager {
   /** Opens the window in which the agent's own input arrives, with the control bar out of a pointer command's way. */
   async openAgentInputWindow(tabId: number, method: string, params?: Record<string, unknown>): Promise<void> {
     const pass = buildOverlayPassScript(pointerTarget(method, params));
-    await this.evalInputWindow(tabId, pass + buildAgentInputWindowScript(true, expectedInputEchoes(method, params)));
+    const echoes = expectedInputEchoes(method, params);
+    this.frames.agentStarts(tabId, echoes);
+    await this.evalInputWindow(tabId, pass + buildAgentInputWindowScript(true, echoes));
   }
 
   async closeAgentInputWindow(tabId: number): Promise<void> {
+    this.frames.agentEnds(tabId);
     await this.evalInputWindow(tabId, OVERLAY_RESTORE_SCRIPT + buildAgentInputWindowScript(false));
+  }
+
+  /** Runs a hit test with the control bar out of its way. */
+  async runThroughOverlay<T>(tabId: number, hitTest: () => Promise<T>): Promise<T> {
+    // Also while the bar is only being put up, right after a navigation.
+    const run = (script: string) => this.callbacks.sendIsolatedEval?.(tabId, script, false).catch(() => {});
+    await run(OVERLAY_ASIDE_SCRIPT);
+    try {
+      return await hitTest();
+    } finally {
+      await run(OVERLAY_RESTORE_SCRIPT);
+    }
   }
 
   private async evalInputWindow(tabId: number, script: string): Promise<void> {
@@ -447,7 +401,7 @@ export class HumanYieldManager {
     }
     this.activeWatcherTabs.add(tabId);
     void this.callbacks
-      .sendIsolatedEval(tabId, buildTrustedInputWatcherScript(), true)
+      .sendIsolatedEval(tabId, buildTrustedInputWatcherScript(this.frames.isPopup(tabId)), true)
       .then((res) => {
         const reason = extractYieldReason(res);
         if (reason === null || !this.activeWatcherTabs.delete(tabId)) return;

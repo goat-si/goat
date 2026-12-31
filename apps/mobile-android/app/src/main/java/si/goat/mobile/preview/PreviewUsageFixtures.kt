@@ -1,8 +1,6 @@
 package si.goat.mobile.preview
 
 import java.time.LocalDate
-import java.time.ZoneId
-import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToLong
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -36,7 +34,6 @@ import si.goat.mobile.features.usage.UsageResetCreditOption
 import si.goat.mobile.features.usage.UsageResetCreditOutcome
 import si.goat.mobile.features.usage.UsageResetCreditStatus
 import si.goat.mobile.features.usage.UsageResetCredits
-import si.goat.mobile.features.usage.UsageResolution
 import si.goat.mobile.features.usage.UsageScopedTarget
 import si.goat.mobile.features.usage.UsageSnapshotData
 import si.goat.mobile.features.usage.UsageSpeedCost
@@ -188,7 +185,7 @@ internal class PreviewUsageStore(
     ): UsageEnvironmentSummary {
         val allDays = generateDailySeries(untilDay = window.untilDay, scale = scale)
         val filteredDays = allDays.filter { it.day >= window.sinceDay && it.day <= window.untilDay }
-        val hourly = if (window.resolution == UsageResolution.HOUR) {
+        val hourly = if (window.sinceDay == window.untilDay) {
             generateHourlySeries(window = window, scale = scale)
         } else {
             emptyList()
@@ -339,9 +336,6 @@ internal class PreviewUsageStore(
     }
 
     private fun generateHourlySeries(window: UsageWindowRequest, scale: Double): List<UsageHourlyBucket> {
-        val zone = runCatching { ZoneId.of(window.timeZone) }.getOrElse { ZoneId.of("UTC") }
-        val day = runCatching { LocalDate.parse(window.untilDay) }.getOrElse { LocalDate.of(2026, 12, 19) }
-        val startOfDay = day.atStartOfDay(zone)
         val hourlyWeights = listOf(
             0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L,
             45_000L, 120_000L, 195_000L, 160_000L, 70_000L, 110_000L, 215_000L, 145_000L,
@@ -349,13 +343,12 @@ internal class PreviewUsageStore(
         )
         return hourlyWeights.mapIndexedNotNull { hour, raw ->
             if (raw <= 0L) return@mapIndexedNotNull null
-            val instant: ZonedDateTime = startOfDay.plusHours(hour.toLong())
             val tokens = (raw * scale).roundToLong()
             val cost = tokens * 0.0000064
             val codexTok = (tokens * 0.55).roundToLong()
             val claudeTok = (tokens - codexTok).coerceAtLeast(0L)
             UsageHourlyBucket(
-                hourIso = instant.toInstant().toString(),
+                hourIso = "%sT%02d".format(window.untilDay, hour),
                 totalTokens = tokens,
                 costUsd = cost,
                 sessions = 1,

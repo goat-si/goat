@@ -32,6 +32,7 @@ pub(in crate::screen) enum TabMethod {
     RightClick,
     Hover,
     TypeText,
+    Paste,
     PressKey,
     Scroll,
     SetValue,
@@ -103,6 +104,7 @@ impl TabMethod {
             "right_click" if tab_target => Self::RightClick,
             "hover" if tab_target => Self::Hover,
             "type_text" if tab_target => Self::TypeText,
+            "tab_paste" => Self::Paste,
             "press_key" if tab_target => Self::PressKey,
             "scroll" if tab_target => Self::Scroll,
             "set_value" if tab_target => Self::SetValue,
@@ -148,6 +150,7 @@ impl TabMethod {
             | Self::RightClick
             | Self::Hover
             | Self::TypeText
+            | Self::Paste
             | Self::PressKey
             | Self::Scroll
             | Self::SetValue

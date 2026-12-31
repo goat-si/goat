@@ -20,18 +20,15 @@ const FOCUS_READ_MS = 25;
 const inFrame = (frameId: string | undefined) => (frameId !== undefined ? { frameId } : {});
 
 /** Where a resolved node's center is now (it may have moved since it was resolved); a point target stays put. */
-export async function readNodeCenter<T extends TargetPoint>(
-  lease: CdpLease,
-  point: T,
-): Promise<T | null> {
-  if (point.backendNodeId === undefined) return point;
+export async function readNodeCenter(lease: CdpLease, point: TargetPoint | FieldNode): Promise<TargetPoint | null> {
+  if ("x" in point && point.backendNodeId === undefined) return point;
   const quads = await lease.send("DOM.getContentQuads", {
     backendNodeId: point.backendNodeId,
     ...inFrame(point.frameId),
   });
-  if (isRefusal(quads)) return point;
+  if (isRefusal(quads)) return null;
   const list = quads.result["quads"];
-  if (!Array.isArray(list)) return point;
+  if (!Array.isArray(list)) return null;
   // No quads: the node has no box any more (it left the layout), so there is nothing to press on.
   const center = list.length > 0 ? quadCenter(list[0]) : null;
   return center ? { ...point, ...center } : null;
@@ -72,17 +69,19 @@ const activeTakesNoText = async (port: AutomationPort, tabRef: AgentTabRef): Pro
   return active !== undefined && isRefusal(active) && active.reason === "field_mismatch";
 };
 
-/** Why no key may follow the click, or null. Only a text field is held to its own focus: a canvas or a custom control
- * may keep the focus elsewhere. An open dialog holds the page, and the caller reports it. */
-export async function focusLost(port: AutomationPort, tabRef: AgentTabRef, point: TargetPoint, named: FieldNode | undefined, needsField: boolean): Promise<ScreenTabOutcome | null> {
+/** An unverified named target must not deliver keys to the page's previous focus. */
+export async function focusLost(port: AutomationPort, tabRef: AgentTabRef, point: TargetPoint, named: FieldNode | undefined, needsField: boolean, key: string, pin = false): Promise<ScreenTabOutcome | null> {
   const node = point.backendNodeId !== undefined ? { backendNodeId: point.backendNodeId, ...inFrame(point.frameId) } : named;
+  if (pin && !node) return null;
   // A page may move the focus a moment after the click.
   for (let left = FOCUS_READS; ; left -= 1) {
-    const probed = await port.actionProbe?.(tabRef, { ...node, readDialog: true });
-    if (probed === undefined || isRefusal(probed) || probed.dialogOpen === true) return null;
+    const probed = await port.actionProbe?.(tabRef, { ...node, readDialog: true, focus: { key, pin } });
+    if (probed === undefined || isRefusal(probed)) return node ? refused(pin ? "field_mismatch" : "focus_mismatch") : null;
+    if (probed.dialogOpen === true) return { kind: "unknown", reason: "lost_channel" };
     const { target } = probed;
+    if (pin) return target?.exists ? null : refused("field_mismatch");
     const holds = node
-      ? target !== undefined && target.exists && (target.filled === undefined || target.states?.includes("focused") === true)
+      ? target?.exists && target.states?.includes("focused")
       : !needsField || !(await activeTakesNoText(port, tabRef));
     if (holds) return null;
     if (left <= 1) return refused("focus_mismatch");

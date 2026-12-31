@@ -8,6 +8,7 @@
 pub mod time;
 pub mod usage_fleet;
 pub mod usage_ledger;
+pub mod usage_series;
 pub mod usage_types;
 pub mod usage_widget;
 pub mod wire_common;
@@ -37,6 +38,7 @@ pub use time::{
 };
 pub use usage_fleet::aggregate_fleet_usage;
 pub use usage_ledger::{USAGE_ALL_TIME_SINCE_DAY, project_usage_environment_ledger};
+pub use usage_series::{UsageMetric, UsageRange, project_usage_series, usage_range_days};
 pub use usage_types::{
     FleetUsageAggregation, UsageBucket, UsageEnvironmentSummary, UsageFleetCloudRun,
     UsageFleetMachine, UsageFleetOverview, UsageFleetThread, UsageFleetThreadState,

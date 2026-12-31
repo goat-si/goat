@@ -29,7 +29,6 @@ import { EffectRefusedError, fenceWithRoutes, maskAgentUrl } from "./AutomationR
 import { pageFavicon } from "./AutomationTabFavicon.ts";
 import { createAgentActivityTracker, finalizeAgentTabOpen } from "./AutomationTabReadiness.ts";
 import { importLocalStorageInIsolatedWorld, type LocalStorageImportInput } from "./localStorageImport.ts";
-import { dispatchVirtualClipboardPaste, type VirtualClipboardPasteInput } from "./virtualClipboardPaste.ts";
 
 export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AgentTabRendererReadyResult, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
@@ -756,7 +755,7 @@ export function createAutomationPorts(deps: {
         const recheck = live(ref);
         if ("kind" in recheck) return recheck;
         const { draft: initialDraft, sensitiveValues: baseSensitiveValues } = buildObservationDraft({
-          ref, surfaceGeneration: recheck.tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField, ...(sources.viewport ? { viewport: sources.viewport } : {}),
+          ref, surfaceGeneration: recheck.tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField, ...(sources.viewport ? { viewport: sources.viewport } : {}), read: options?.read === true,
         });
         const stitched = typeof sources.stitchOopifs === "function" ? await sources.stitchOopifs(initialDraft) : null;
         let draft = stitched ? stitched.draft : initialDraft;
@@ -781,7 +780,7 @@ export function createAutomationPorts(deps: {
         const baseDraft = { ...draft, ...(dialog !== null ? { dialog } : {}), ...(recentAlerts && recentAlerts.length > 0 ? { recentAlerts } : {}) };
         const finalized = maskThenFilter(baseDraft, masking, limits, {
           ...(scopeNodeId !== undefined ? { scope: nodesUnder(sources.snapshot, scopeNodeId) } : {}),
-          interactiveOnly: options?.interactiveOnly, fullPage: options?.fullPage,
+          interactiveOnly: options?.interactiveOnly, fullPage: options?.fullPage, read: options?.read,
         });
         // The whole observation is masked and admitted first, so neither the delivery verdict nor which elements
         // come back depends on a query guess; the query then picks from the delivered values.
@@ -853,11 +852,6 @@ export function createAutomationPorts(deps: {
       async importLocalStorage(ref: AgentTabRef, input: LocalStorageImportInput) {
         const cdp = await pageWriteSession(ref, "localStorage import");
         return "kind" in cdp ? cdp : importLocalStorageInIsolatedWorld({ send: (m, p) => cdp.send(m, p ?? {}) }, input);
-      },
-      async pasteVirtualClipboard(ref: AgentTabRef, input: VirtualClipboardPasteInput) {
-        const cdp = await pageWriteSession(ref, "virtual clipboard paste");
-        if ("kind" in cdp) return cdp;
-        return dispatchVirtualClipboardPaste({ sendForFrame: async (m, p, f) => m === "Input.insertText" && f === undefined && (await deps.tabs.dispatchDirectInput?.(ref.tabId, m, p ?? {})) ? {} : cdp.send(m, p ?? {}, f) }, input);
       },
       receipt(requestId) { return threadLedger().get(requestId); },
       async pendingDialog(ref) { const checked = live(ref); if ("kind" in checked) return checked; const raw = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null; return raw ? maskPendingDialogForThread(sessions, threadKey, raw) : null; },

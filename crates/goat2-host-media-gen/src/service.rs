@@ -230,14 +230,11 @@ impl MediaGenService {
         }
         let vault = ManagedSecretsVault::open(self.data_dir.join("secrets"), system_clock())
             .map_err(|_| MediaGenError::Storage("Could not open host secrets vault.".into()))?;
-        let entries = vault
-            .list()
+        let existing = vault
+            .find_by_name(secret_name)
             .map_err(|_| MediaGenError::Storage("Could not list host secrets vault.".into()))?;
         let value = SecretPlaintext::new(trimmed.to_owned());
-        if let Some(existing) = entries
-            .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(secret_name))
-        {
+        if let Some(existing) = existing {
             vault.rotate(&existing.id, value).map_err(|_| {
                 MediaGenError::Storage("Could not update API key in host secrets vault.".into())
             })?;
@@ -266,13 +263,10 @@ impl MediaGenService {
         let (_, secret_name, _) = byok_key_spec(provider)?;
         let vault = ManagedSecretsVault::open(self.data_dir.join("secrets"), system_clock())
             .map_err(|_| MediaGenError::Storage("Could not open host secrets vault.".into()))?;
-        let entries = vault
-            .list()
+        let existing = vault
+            .find_by_name(secret_name)
             .map_err(|_| MediaGenError::Storage("Could not list host secrets vault.".into()))?;
-        if let Some(existing) = entries
-            .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(secret_name))
-        {
+        if let Some(existing) = existing {
             vault.revoke(&existing.id).map_err(|_| {
                 MediaGenError::Storage("Could not remove API key from host secrets vault.".into())
             })?;

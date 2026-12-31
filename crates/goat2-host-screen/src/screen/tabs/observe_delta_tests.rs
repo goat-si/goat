@@ -38,13 +38,12 @@ fn plain_meta() -> super::super::observation::ObserveMeta {
 /// next observations must be diffs, not the whole cut page again with resetReason base_truncated.
 #[tokio::test]
 async fn a_page_over_the_display_cap_is_followed_by_compact_diffs() {
-    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let step_c = step.clone();
+    let step = std::sync::atomic::AtomicUsize::new(0);
     let clicked = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     let clicked_c = clicked.clone();
     let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => {
-            let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let n = step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let added = json!({"frameId": "F0", "backendNodeId": 900, "role": "button", "name": "Load more"});
             let page = match n {
                 0 | 1 => long_page(&|id| Some(row_name(id)), &[]),
@@ -89,18 +88,14 @@ async fn a_page_over_the_display_cap_is_followed_by_compact_diffs() {
         "#;
     let res = completed_cell(&s, "turn-long", "c-long", code).await;
     let v = &res.frame["value"];
-    assert_eq!(v["o1"]["mode"], "full");
+    let modes = ["o1", "o2", "o3", "o4"].map(|o| [&v[o]["mode"], &v[o]["reset"]]);
+    let diff = [&json!("diff"), &Value::Null];
+    assert_eq!(modes[0][0], "full");
+    assert_eq!(modes[1..], [diff; 3]);
     assert_eq!(v["o1"]["truncated"], true);
-    assert!(
-        v["o1"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("rows left out here")
-    );
-    assert!(!v["o1"]["text"].as_str().unwrap().contains("[150] "));
+    let first = v["o1"]["text"].as_str().unwrap();
+    assert!(first.contains("rows left out here") && !first.contains("[150] "));
 
-    assert_eq!(v["o2"]["mode"], "diff", "{}", v["o2"]["reset"]);
-    assert_eq!(v["o2"]["reset"], Value::Null);
     let quiet = v["o2"]["text"].as_str().unwrap();
     assert!(quiet.starts_with("no change since "), "{quiet}");
     // The agent still has not been shown the whole page, and the count of missing rows stays the same.
@@ -108,7 +103,6 @@ async fn a_page_over_the_display_cap_is_followed_by_compact_diffs() {
     assert_eq!(v["o2"]["complete"], false);
     assert_eq!(v["o2"]["omitted"], v["o1"]["omitted"]);
 
-    assert_eq!(v["o3"]["mode"], "diff", "{}", v["o3"]["reset"]);
     // Row 151 went too, but it was never on display, so naming it would only confuse.
     let expected = format!(
         "~ [2] listitem \"Row two renamed\"\n~ [150] listitem \"Hidden row renamed\"\n+ [301] button \"Load more\"\n- [3] listitem {:?}",
@@ -121,13 +115,8 @@ async fn a_page_over_the_display_cap_is_followed_by_compact_diffs() {
     );
     assert_eq!(*clicked.lock().unwrap(), vec![1, 150, 900]);
 
-    assert_eq!(v["o4"]["mode"], "diff", "{}", v["o4"]["reset"]);
-    assert!(
-        v["o4"]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("no change since ")
-    );
+    let last = v["o4"]["text"].as_str().unwrap();
+    assert!(last.starts_with("no change since "), "{last}");
 }
 
 /// The backend must be asked for more text than the host shows: a backend cut at the display cap would leave the host
@@ -146,11 +135,8 @@ async fn the_backend_is_asked_for_more_text_than_the_display_cap() {
             _ => None,
         })
         .expect("a text limit");
-    assert!(
-        asked as usize > super::super::observe_budget::COMPRESSED_SNAPSHOT_MAX_CHARS
-            && asked <= 24_000,
-        "{asked}"
-    );
+    let shown = super::super::observe_budget::COMPRESSED_SNAPSHOT_MAX_CHARS;
+    assert!((shown + 1..=24_000).contains(&(asked as usize)), "{asked}");
 }
 
 /// The backend observes the whole page unless told otherwise, so leaving fullPage out and passing true are the same
@@ -166,10 +152,8 @@ async fn full_page_true_and_left_out_share_a_diff_base_and_false_does_not() {
             ..
         } => {
             sent_c.lock().unwrap().push((*interactive_only, *full_page));
-            Some(ok(Some(long_page(
-                &|id| (id < 4).then(|| row_name(id)),
-                &[],
-            ))))
+            let page = long_page(&|id| (id < 4).then(|| row_name(id)), &[]);
+            Some(ok(Some(page)))
         }
         other => desktop(other),
     });
@@ -179,32 +163,15 @@ async fn full_page_true_and_left_out_share_a_diff_base_and_false_does_not() {
             for (const options of [{}, { fullPage: true }, { fullPage: false }, { fullPage: false }, {},
                 { compact: true }, { interactiveOnly: true, fullPage: false }, { compact: true, interactiveOnly: false, fullPage: true }]) {
                 const o = await t.observe(options);
-                out.push([o.mode, o.resetReason ?? null]);
+                out.push(o.mode + ':' + (o.resetReason ?? ''));
             }
-            return out;
+            return out.join(' ');
         "#;
     let res = completed_cell(&s, "turn-full", "c-full", code).await;
-    assert_eq!(
-        res.frame["value"],
-        json!([
-            ["full", null],
-            ["diff", null],
-            ["full", "filter_changed"],
-            ["diff", null],
-            ["full", "filter_changed"],
-            ["full", "filter_changed"],
-            ["diff", null],
-            ["full", "filter_changed"]
-        ])
-    );
+    let modes = "full: diff: full:filter_changed diff: full:filter_changed full:filter_changed diff: full:filter_changed";
+    assert_eq!(res.frame["value"], json!(modes));
     let (yes, no) = (Some(true), Some(false));
-    let page = [
-        (None, None),
-        (None, yes),
-        (None, no),
-        (None, no),
-        (None, None),
-    ];
+    let page = [None, yes, no, no, None].map(|full| (None, full));
     assert_eq!(sent.lock().unwrap()[..5], page);
     assert_eq!(sent.lock().unwrap()[5..], [(yes, no), (yes, no), (no, yes)]);
 }
@@ -241,19 +208,11 @@ async fn a_page_the_backend_cut_is_still_followed_by_diffs() {
         assert_eq!(host.observation_id, built.snapshot.observation_id);
     }
     let shorter = long_page(&|id| row(id).filter(|_| id != 5), &[]);
+    let (w, c) = (whole, cut);
     let pages = [
-        whole.clone(),
-        unsaid,
-        whole.clone(),
-        capped,
-        cut.clone(),
-        whole.clone(),
-        cut.clone(),
-        ticked,
-        shorter,
-        cut,
-        whole,
-    ];
+        &w, &unsaid, &w, &capped, &c, &w, &c, &ticked, &shorter, &c, &w,
+    ]
+    .map(Value::clone);
     let step = std::sync::atomic::AtomicUsize::new(0);
     let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => {
@@ -305,22 +264,12 @@ async fn a_page_the_backend_cut_is_still_followed_by_diffs() {
 /// and the read that replaced the diff is a base again.
 #[tokio::test]
 async fn a_diff_over_the_cap_becomes_a_full_read_that_the_next_diff_builds_on() {
-    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let step_c = step.clone();
+    let step = std::sync::atomic::AtomicUsize::new(0);
     let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => {
-            let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let mut page = long_page(
-                &|id| {
-                    let name = row_name(id);
-                    Some(if n == 0 {
-                        name
-                    } else {
-                        format!("{name} again")
-                    })
-                },
-                &[],
-            );
+            let n = step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let again = if n == 0 { "" } else { " again" };
+            let mut page = long_page(&|id| Some(row_name(id) + again), &[]);
             page["scroll"] = json!({"x": 0, "y": 600 * n.min(1), "maxY": 9000});
             Some(ok(Some(page)))
         }
@@ -356,13 +305,8 @@ async fn a_diff_over_the_cap_becomes_a_full_read_that_the_next_diff_builds_on() 
     }
     assert_eq!(v[2]["mode"], "diff", "{v}");
     assert_eq!(v[2]["omitted"], v[1]["omitted"], "{v}");
-    assert!(
-        v[2]["first"]
-            .as_str()
-            .unwrap()
-            .starts_with("no change since "),
-        "{v}"
-    );
+    let first = v[2]["first"].as_str().unwrap();
+    assert!(first.starts_with("no change since "), "{v}");
 }
 
 fn white_png(width: u32, height: u32) -> String {
@@ -380,8 +324,7 @@ fn white_png(width: u32, height: u32) -> String {
 async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
     let clicked = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     let clicked_c = clicked.clone();
-    let inserted = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let inserted_c = inserted.clone();
+    let inserted = std::sync::atomic::AtomicBool::new(false);
     let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => {
             let mut page = long_page(&|id| Some(row_name(id)), &[]);
@@ -390,11 +333,9 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
                 element["bounds"] = json!({"x": 20, "y": id * 40, "width": 200, "height": 30});
             }
             // From the second read on, a banner is first, so every element's place in the page moves by one.
-            if inserted_c.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                page["elements"].as_array_mut().unwrap().insert(
-                    0,
-                    json!({"frameId": "F0", "backendNodeId": 900, "role": "button", "name": "Banner"}),
-                );
+            if inserted.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let banner = json!({"frameId": "F0", "backendNodeId": 900, "role": "button", "name": "Banner"});
+                page["elements"].as_array_mut().unwrap().insert(0, banner);
             }
             page["scroll"] = json!({"x": 0, "y": 6000, "maxY": 11700});
             Some(ok(Some(page)))
@@ -431,10 +372,8 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
     let marks = v["marks"].as_array().unwrap();
     let numbers: Vec<u64> = marks.iter().map(|m| m["n"].as_u64().unwrap()).collect();
     assert_eq!(numbers, (151..=158).collect::<Vec<u64>>());
-    assert_eq!(
-        marks[0]["box"],
-        json!({"x": 20, "y": 0, "width": 200, "height": 30})
-    );
+    let first = json!({"x": 20, "y": 0, "width": 200, "height": 30});
+    assert_eq!(marks[0]["box"], first);
     assert_eq!(*clicked.lock().unwrap(), (150..=157).collect::<Vec<u64>>());
     let text = v["text"].as_str().unwrap();
     assert!(text.starts_with("scroll: y=6000/11700\n[151] "), "{text}");
@@ -442,14 +381,8 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
         assert!(text.contains(&format!("[{n}] ")), "{n}: {text}");
     }
     assert_eq!(v["after"][0], "diff", "{}", v["after"]);
-    assert!(
-        v["after"][2]
-            .as_str()
-            .unwrap()
-            .starts_with("no change since "),
-        "{}",
-        v["after"]
-    );
+    let after = v["after"][2].as_str().unwrap();
+    assert!(after.starts_with("no change since "), "{after}");
 }
 
 /// Rows for an annotated picture are chosen before it is drawn, so nothing that joins the reply later may cut one: every
@@ -458,13 +391,7 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
 fn rows_chosen_for_an_annotated_picture_are_never_cut_afterwards() {
     use super::super::{observation, observe_budget};
     let marked: std::collections::HashSet<usize> = (100..=180).collect();
-    for (max_bytes, some) in [
-        (1_000, false),
-        (6_000, false),
-        (16_000, true),
-        (24_000, true),
-        (65_536, true),
-    ] {
+    for max_bytes in [1_000, 6_000, 16_000, 24_000, 65_536] {
         let page = long_page(&|id| Some(format!("{} \"quoted\" 한글", row_name(id))), &[]);
         let meta = plain_meta();
         let target = json!({"id": "tab-1"});
@@ -472,28 +399,22 @@ fn rows_chosen_for_an_annotated_picture_are_never_cut_afterwards() {
         let mut obs = built.shown.take();
         obs["siteNote"] = json!("\u{1}".repeat(1_024));
         let numbers = observe_budget::rows_for_marks(&mut obs, &mut built, &marked, max_bytes);
-        assert_eq!(!numbers.is_empty(), some, "{max_bytes}");
+        assert_eq!(numbers.is_empty(), max_bytes <= 6_000, "{max_bytes}");
         assert!(numbers.is_subset(&marked));
         if numbers.is_empty() {
             continue;
         }
         let later = 2_048 + 96 * numbers.len();
-        assert!(
-            observe_budget::json_byte_len(&obs) + later <= max_bytes,
-            "{max_bytes}"
-        );
+        let size = observe_budget::json_byte_len(&obs);
+        assert!(size + later <= max_bytes, "{max_bytes}");
         let shown = |obs: &Value| -> std::collections::HashSet<usize> {
-            let entries = obs["elements"].as_array().unwrap();
-            entries
-                .iter()
-                .map(|entry| entry["index"].as_u64().unwrap() as usize)
-                .collect()
+            let entries = obs["elements"].as_array().unwrap().iter();
+            let numbers = entries.map(|entry| entry["index"].as_u64().unwrap() as usize);
+            numbers.collect()
         };
         assert_eq!(shown(&obs), numbers, "{max_bytes}");
-        assert_eq!(
-            obs["omittedNodes"],
-            json!(LONG_PAGE_ROWS - numbers.len() as u64)
-        );
+        let omitted = LONG_PAGE_ROWS - numbers.len() as u64;
+        assert_eq!(obs["omittedNodes"], json!(omitted));
         obs["image"] = json!("m".repeat(1_900));
         let text = obs["indexedText"].clone();
         observe_budget::fit_built_observation(&mut obs, &mut built, max_bytes);
@@ -502,14 +423,9 @@ fn rows_chosen_for_an_annotated_picture_are_never_cut_afterwards() {
         let lines: Vec<&str> = text.as_str().unwrap().lines().collect();
         assert_eq!(lines.len(), numbers.len());
         for (line, entry) in lines.iter().zip(obs["elements"].as_array().unwrap()) {
-            assert!(
-                line.starts_with(&format!("[{}] ", entry["index"])),
-                "{line}"
-            );
-            assert!(
-                line.contains(&format!("{:04}", entry["index"].as_u64().unwrap())),
-                "{line}"
-            );
+            let index = entry["index"].as_u64().unwrap();
+            assert!(line.starts_with(&format!("[{index}] ")), "{line}");
+            assert!(line.contains(&format!("{index:04}")), "{line}");
         }
     }
 }

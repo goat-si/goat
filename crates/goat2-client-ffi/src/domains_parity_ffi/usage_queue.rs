@@ -11,11 +11,12 @@ use std::sync::{Arc, Mutex};
 
 use goat2_client_core::domains::usage_queue::{
     ResetCountdown, USAGE_QUEUE_SCHEMA_VERSION, UsageAndQueueOps, UsageEnvironmentSummary,
-    UsageFleetOverview, UsageProviderKind, UsageQueueEnvelope, UsageQueueError, UtcOffsetSpan,
-    WidgetClock, WireFrameOutput, ZoneOffsets, aggregate_fleet_usage, build_client_frame,
-    build_subscription_frame, build_thread_queue_frame, build_vcs_memory_frame,
-    calculate_reset_countdown, project_usage_environment_ledger, project_widget_summary_with_clock,
-    project_widget_summary_with_offset, sanitize_widget_deep_link, supported_wire_frame_types,
+    UsageFleetOverview, UsageMetric, UsageProviderKind, UsageQueueEnvelope, UsageQueueError,
+    UsageRange, UtcOffsetSpan, WidgetClock, WireFrameOutput, ZoneOffsets, aggregate_fleet_usage,
+    build_client_frame, build_subscription_frame, build_thread_queue_frame, build_vcs_memory_frame,
+    calculate_reset_countdown, project_usage_environment_ledger, project_usage_series,
+    project_widget_summary_with_clock, project_widget_summary_with_offset,
+    sanitize_widget_deep_link, supported_wire_frame_types, usage_range_days as range_days,
 };
 use goat2_contracts::ClientFrame;
 use serde::Serialize;
@@ -395,6 +396,49 @@ pub fn usage_project_ledger_json(
         fallback_limits_json.as_deref(),
     )?;
     wrap_envelope("usage_environment_summary", summary)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiUsageRangeDays {
+    pub since_day: String,
+    pub until_day: String,
+}
+
+/// The days a range (`1d`, `7d`, `30d`, `all`) asks for. `today` is the date on the phone (`YYYY-MM-DD`),
+/// because the core has no time zone database.
+#[uniffi::export]
+pub fn usage_range_days(
+    range: String,
+    today: String,
+) -> Result<FfiUsageRangeDays, FfiUsageQueueError> {
+    let (since_day, until_day) = range_days(UsageRange::parse(&range)?, &today)?;
+    Ok(FfiUsageRangeDays {
+        since_day,
+        until_day,
+    })
+}
+
+/// Merges a JSON array of `UsageEnvironmentSummary` and lays out its totals, rows, chart columns, bands and
+/// calendar for one range and metric (`tokens`, `cost`). Answers a `UsageSeries` as JSON.
+#[uniffi::export]
+pub fn usage_project_series_json(
+    environments_json: String,
+    range: String,
+    metric: String,
+    today: String,
+) -> Result<String, FfiUsageQueueError> {
+    let invalid = |err: serde_json::Error| FfiUsageQueueError::InvalidJson {
+        reason: err.to_string(),
+    };
+    let environments: Vec<UsageEnvironmentSummary> =
+        serde_json::from_str(&environments_json).map_err(invalid)?;
+    let series = project_usage_series(
+        &environments,
+        UsageRange::parse(&range)?,
+        UsageMetric::parse(&metric)?,
+        &today,
+    )?;
+    serde_json::to_string(&series).map_err(invalid)
 }
 
 /// Pure function aggregating fleet usage across a JSON array of `UsageEnvironmentSummary` items.

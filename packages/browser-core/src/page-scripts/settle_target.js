@@ -1,31 +1,28 @@
 (async function (args, node) {
-  // Whether a target is still the one its request began with, and whether it stands still.
-  //   node             the element itself for a closed shadow root, else args.backendNodeId names it
-  //   {token}          the document an earlier call answered for; another one answers "replaced"
-  //   {request, pinned} a ref: what it says must stay the same for the whole request, else "changed"
-  //   {last}           right before the input: compares only the target's own words
-  //   {check}          compares, and does not wait for a movement
-  // Answers null when the target is gone, else {state, token} with state "still", "settled" after a wait, "moving"
-  // when it did not settle within waitMs, "changed" or "replaced".
-
+  // Answers null when an input's target is gone, else "still", "settled" after a wait, "moving" when it did not settle
+  // within waitMs, or "changed". node is the element for a closed shadow root, else args.backendNodeId names it.
+  // With pinned, a ref, what it says must stay the same for the whole request. last comes right before the input and
+  // compares only the target's own words. check only compares.
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
   if (!reg || !(reg.elToId instanceof WeakMap) || !(reg.idToEl instanceof Map)) {
     reg = { elToId: new WeakMap(), idToEl: new Map(), nextId: 1 };
     globalThis[REG_KEY] = reg;
   }
-  if (!reg.token) reg.token = performance.timeOrigin + ":" + Math.random();
-  function answer(state) {
-    return { state: state, token: reg.token };
-  }
-  if (args.token && args.token !== reg.token) return answer("replaced");
   var ref = node || reg.idToEl.get(args.backendNodeId);
   var el = ref instanceof WeakRef ? ref.deref() : ref;
   if (el && el.nodeType === 3) el = el.parentElement;
   if (!el || !el.isConnected || !el.ownerDocument.defaultView) return null;
 
+  // A form can have a field named after a property of its own.
+  function native(proto, name) {
+    var get = Object.getOwnPropertyDescriptor(proto, name).get;
+    return function (at) { return get.call(at); };
+  }
+  var parentOf = native(Node.prototype, "parentElement");
+  var slotOf = native(Element.prototype, "assignedSlot");
   function up(at) {
-    return at.assignedSlot || at.parentElement || (at.getRootNode() || {}).host || null;
+    return slotOf(at) || parentOf(at) || Node.prototype.getRootNode.call(at).host || null;
   }
   function textOf(at) {
     return at.textContent.replace(/\b\d{1,2}:\d{2}:\d{2}\b/g, "").replace(/\s+/g, " ").trim();
@@ -49,7 +46,7 @@
       return false;
     }
     var row = el;
-    for (var around = el.parentElement; around; row = around, around = around.parentElement) {
+    for (var around = parentOf(el); around; row = around, around = parentOf(around)) {
       if (hasTwin(around)) return textOf(row);
     }
     var single = el.closest('dialog,[role="dialog"],[role="alertdialog"],article,[role="article"],li,[role="listitem"],tr,[role="row"],[role="option"]');
@@ -59,11 +56,11 @@
     if (!reg.pins || reg.pins.request !== args.request) reg.pins = { request: args.request, of: new WeakMap() };
     var label = labelOf(el);
     var pin = reg.pins.of.get(el);
-    if (pin && (pin.label !== label || (!args.last && pin.row !== rowOf(label)))) return answer("changed");
+    if (pin && (pin.label !== label || (!args.last && pin.row !== rowOf(label)))) return "changed";
     if (!pin) reg.pins.of.set(el, { label: label, row: rowOf(label) });
   }
   // A hidden page draws no frames, so nothing on it moves.
-  if (args.check || document.hidden) return answer("still");
+  if (args.check || document.hidden) return "still";
 
   // Everything around the target, through shadow roots and same-origin frames, and the roots that hold animations.
   var around = new Set();
@@ -155,5 +152,5 @@
   }
   var state = await settle();
   reg.settledAt = { el: new WeakRef(el), box: boxNow() };
-  return answer(state);
+  return state;
 })

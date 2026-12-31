@@ -137,13 +137,65 @@ function expandedItemPadding(kind: DockQueueKind): string | undefined {
   return QUESTION_KINDS.has(kind) ? "pb-1.5" : undefined;
 }
 
+function DockDeferButton({ onDefer, className, t }: { readonly onDefer: () => void; readonly className?: string; readonly t: Translate }) {
+  return (
+    <button type="button" data-dock-defer="" onClick={onDefer} className={cn(UTILITY_BTN_CLASS, className)}>
+      {t("dock.defer.notNow")}
+    </button>
+  );
+}
+
+// The title row of a card keeps the corner free: 88px holds "Not now" in every language. An approval's buttons stand at the
+// bottom, below the corner when they are beside the text.
+const CORNER_CLEARANCE = cn(
+  "@min-[560px]:[&_[data-composer-banner-layout=approval]>[data-slot=composer-banner-actions]]:self-end",
+  "@min-[560px]:[&_[data-composer-banner-layout=approval]>[data-slot=composer-banner-actions]]:pt-8",
+  "[&_[data-composer-banner-layout=approval]_[role=group]>:first-child]:pr-22",
+  "[&_[data-composer-banner-layout=approval]_[role=group]>:first-child>:first-child]:shrink",
+  "[&_:is([data-cua-approval-headline],[data-cua-resume-headline])]:pr-22",
+  "[&_:is([data-cua-approval-headline],[data-cua-resume-headline])]:break-keep",
+  "[&_:is([data-cua-approval-headline],[data-cua-resume-headline])]:wrap-anywhere",
+  "[&_:is([data-secret-system-header]>:first-child,[data-secret-receipt])]:pr-22",
+  "[&_:is([data-handoff-card]_div:has(>h3),[data-mcp-sign-in-card]_h3)]:pr-22",
+  "[&_[data-handoff-card]_h3]:whitespace-normal [&_[data-handoff-card]_h3]:line-clamp-2",
+);
+
+function deferPlace(kind: DockQueueKind): string {
+  // A question's title row has buttons of its own. It is a flex box, so it ends exactly where the float begins.
+  if (QUESTION_KINDS.has(kind)) return "relative float-right mt-1.5 mr-2 ml-1 max-sm:mt-2";
+  return cn("absolute z-1", BARE_KINDS.has(kind) ? "-top-1 right-0" : "top-1.5 right-3");
+}
+
+/** The open request. When it is the only one, "Not now" stands in the card's top corner, level with its title. */
+export function DockCard({ kind, total, onDefer, t, children }: {
+  readonly kind: DockQueueKind;
+  readonly total: number;
+  readonly onDefer: () => void;
+  readonly t: Translate;
+  readonly children: ReactNode;
+}) {
+  // With more requests the pager has the button. The permission card has a "Not now" of its own.
+  const inCorner = total === 1 && kind !== "permission";
+  return (
+    <div
+      className={cn(
+        "relative",
+        inCorner && ["min-h-8 has-[[data-handoff-card]]:*:data-dock-defer:top-2", CORNER_CLEARANCE],
+        inCorner && QUESTION_KINDS.has(kind) && "[&_[data-question-card]>:first-child]:pr-0",
+      )}
+    >
+      {inCorner ? <DockDeferButton onDefer={onDefer} className={deferPlace(kind)} t={t} /> : null}
+      {children}
+    </div>
+  );
+}
+
 export interface DockQueueHeaderProps {
   readonly activeKind: DockQueueKind;
   readonly activeIndex: number;
   readonly total: number;
   readonly activeTypeLabel: string;
   readonly expandedAll: boolean;
-  readonly showDeferButton: boolean;
   readonly canPagePrev: boolean;
   readonly canPageNext: boolean;
   readonly prevBtnRef: RefObject<HTMLButtonElement | null>;
@@ -162,7 +214,6 @@ export function DockQueueHeader({
   total,
   activeTypeLabel,
   expandedAll,
-  showDeferButton,
   canPagePrev,
   canPageNext,
   prevBtnRef,
@@ -175,25 +226,6 @@ export function DockQueueHeader({
   t,
 }: DockQueueHeaderProps) {
   const spaceBelow = !expandedAll && BARE_KINDS.has(activeKind) && "mb-2.5";
-  if (total <= 1) {
-    if (!showDeferButton) return null;
-    return (
-      <div
-        data-dock-utility-bar=""
-        className={cn("flex h-7 items-center justify-end gap-1 border-b border-border/50 px-2.5 text-xs text-muted-foreground", spaceBelow)}
-      >
-        <button
-          type="button"
-          data-dock-defer=""
-          onClick={onDefer}
-          className={UTILITY_BTN_CLASS}
-        >
-          {t("dock.defer.notNow")}
-        </button>
-      </div>
-    );
-  }
-
   return (
     <div
       role="group"
@@ -249,16 +281,7 @@ export function DockQueueHeader({
         >
           {expandedAll ? t("dock.pager.collapseAll") : t("dock.pager.expandAll")}
         </button>
-        {showDeferButton ? (
-          <button
-            type="button"
-            data-dock-defer=""
-            onClick={onDefer}
-            className={UTILITY_BTN_CLASS}
-          >
-            {t("dock.defer.notNow")}
-          </button>
-        ) : null}
+        <DockDeferButton onDefer={onDefer} t={t} />
       </div>
     </div>
   );

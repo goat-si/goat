@@ -55,6 +55,8 @@ pub struct StallMemberInfo {
     pub active: bool,
     /// True when the member's thread currently has an active running turn on the host.
     pub working: bool,
+    /// True when input (such as an earlier alert's wake) waits in the thread's queue for a turn.
+    pub queued: bool,
     pub done: bool,
     pub muted: bool,
     /// True when the member's queue is held by Stop, UsageLimit, or a blocking human request.
@@ -783,6 +785,16 @@ impl BoardStallTracker {
             entry.first_detected_ms = Some(now_ms);
             entry.alerts_sent = 0;
             entry.last_alert_ms = None;
+        }
+
+        // Input queued for the target starts a turn that can still answer: no alert is spent and the
+        // cap is not reached before that turn has ended.
+        let target = diagnosis.target_thread_key.as_ref();
+        if (snapshot.members.iter()).any(|m| m.queued && Some(&m.thread_key) == target) {
+            return StallDecision::Pending {
+                diagnosis,
+                alerts_sent: entry.alerts_sent,
+            };
         }
 
         if entry.alerts_sent >= self.config.max_alerts_per_signature {

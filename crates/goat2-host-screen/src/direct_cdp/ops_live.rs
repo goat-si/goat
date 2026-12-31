@@ -21,6 +21,9 @@ use goat2_contracts::{
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+pub(crate) mod cast;
+#[cfg(test)]
+mod cast_tests;
 mod frame_cap;
 #[cfg(test)]
 mod frame_cap_tests;
@@ -36,14 +39,18 @@ const MAX_TEXT_UTF16: usize = 10_000;
 const EDITABLE_AT_POINT_FN: &str = "(function (x, y) { var element = document.elementFromPoint(x, y); while (element && element.shadowRoot) { var inner = element.shadowRoot.elementFromPoint(x, y); if (!inner || inner === element) break; element = inner; } if (element && element.tagName === 'LABEL' && element.control) element = element.control; if (!element) return false; if (element.tagName === 'IFRAME' || element.tagName === 'FRAME') return true; if (element.isContentEditable) return true; if (element.tagName === 'TEXTAREA') return !element.disabled && !element.readOnly; if (element.tagName !== 'INPUT') return false; var nonText = ['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']; return nonText.indexOf(element.type) === -1 && !element.disabled && !element.readOnly; })";
 
 /// A paired person's hold on a tab (liveControl.ts TakeoverState).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct LiveState {
     /// The person holds the tab: agent ops wait.
     pub(crate) active: bool,
+    /// Frames timed up to then ([cast::now_micros]) may show the tab in a person's hands.
+    held_until: u64,
     /// Keys the person pressed and has not let go, by code (or key): (key, code).
     pressed_keys: BTreeMap<String, (String, String)>,
     /// Mouse buttons the person pressed and has not let go, with where.
     pressed_buttons: BTreeMap<&'static str, (i32, i32)>,
+    /// The moving picture of the tab, while somebody watches it.
+    pub(crate) cast: Option<cast::CastSlot>,
 }
 
 /// Whether `op` may run while a person holds the tab (tabActions.ts takeover gate).
@@ -284,7 +291,7 @@ pub(crate) fn fitting_capture(
 }
 
 /// Scales the viewport image to at most `max_width` CSS pixels and encodes it as
-/// JPEG, lowering quality (55, 40, 28) and then the scale (4 steps of 3/4) until it fits
+/// JPEG, lowering quality (65, 55, 40, 28) and then the scale (4 steps of 3/4) until it fits
 /// [LIVE_FRAME_MAX_BYTES] (pageAdapter.ts screenshotLiveFrame). None when it never fits.
 #[cfg(test)]
 pub(crate) fn encode_live_jpeg(
@@ -357,9 +364,9 @@ pub(crate) fn encode_live_jpeg_with_cap(
     };
     let mut scale = (max_width as f64 / css_width).min(max_scale);
     let initial_quality = quality.clamp(1, 100);
-    let mut quality_ladder = Vec::with_capacity(4);
+    let mut quality_ladder = Vec::with_capacity(5);
     quality_ladder.push(initial_quality);
-    for lower in [55, 40, 28] {
+    for lower in [65, 55, 40, 28] {
         if lower < *quality_ladder.last().unwrap_or(&0) {
             quality_ladder.push(lower);
         }
@@ -429,6 +436,7 @@ async fn release_control(handle: &TabHandle) -> Value {
     }
     handle.with_tab(|t| {
         t.live.active = false;
+        t.live.held_until = cast::now_micros() + cast::DISPLAY_LEAD.as_micros() as u64;
         t.controller = Controller::Human;
         t.needs_fresh_observe = true;
         t.surface_generation = t.surface_generation.saturating_add(1);

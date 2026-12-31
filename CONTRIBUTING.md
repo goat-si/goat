@@ -93,3 +93,5 @@ Workflow changes run actionlint on pull requests and pushes to goat2. CODEOWNERS
 ### Change discipline
 
 Run `node scripts/check-discipline.ts` to check added lines against `origin/goat2`. For a necessary exception, add a same-line or preceding comment `discipline-allow: <rule-id> <reason>`. CI and lane landing check each change.
+
+Pull requests have no size limit. Above 500 net production lines the check prints a note that recommends splitting by responsibility, and it still passes.

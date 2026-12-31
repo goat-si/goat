@@ -1,60 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_DOWNLOAD_GUARD_MS,
-  DownloadGuardManager,
   buildIsolatedDownloadPath,
   classifyDataUriDownload,
   isBlockedExecutableFilename,
   sanitizeDownloadFilename,
-  type DownloadChangedListener,
-  type DownloadsChromeApi,
-  type FilenameListener,
 } from "../downloads.ts";
-import type { DownloadEventFrame } from "../protocol.ts";
-import { FakeClock } from "./testHelpers.ts";
-
-function createDownloadsHarness(hasPermission: boolean = true) {
-  const clock = new FakeClock();
-  const filenameListeners = new Set<FilenameListener>();
-  const changedListeners = new Set<DownloadChangedListener>();
-  const events: DownloadEventFrame[] = [];
-  const cancelSpy = vi.fn(async (_id: number) => {});
-  const notifySpy = vi.fn((_title: string, _msg: string) => {});
-  const addFilenameSpy = vi.fn((fn: FilenameListener) => {
-    filenameListeners.add(fn);
-  });
-  const removeFilenameSpy = vi.fn((fn: FilenameListener) => {
-    filenameListeners.delete(fn);
-  });
-
-  const api: DownloadsChromeApi = {
-    hasDownloadsPermission: async () => hasPermission,
-    hasNotificationsPermission: async () => true,
-    cancelDownload: cancelSpy,
-    addDeterminingFilenameListener: addFilenameSpy,
-    removeDeterminingFilenameListener: removeFilenameSpy,
-    addChangedListener: (fn) => changedListeners.add(fn),
-    removeChangedListener: (fn) => changedListeners.delete(fn),
-    notifyBlocked: notifySpy,
-  };
-
-  const mgr = new DownloadGuardManager(api, (ev) => events.push(ev), clock);
-  return {
-    clock,
-    mgr,
-    events,
-    filenameListeners,
-    changedListeners,
-    cancelSpy,
-    notifySpy,
-    addFilenameSpy,
-    removeFilenameSpy,
-  };
-}
+import { makeDownloadGuard } from "./testHelpers.ts";
 
 describe("downloads: dynamic 30s guard, startup orphan cleanup, executable blocklist, and path isolation", () => {
   it("registers and immediately removes a no-op listener on SW startup to clear orphan listeners", async () => {
-    const h = createDownloadsHarness(true);
+    const h = makeDownloadGuard();
     const cleaned = await h.mgr.cleanupOrphanListenerOnBoot();
     expect(cleaned).toBe(true);
     expect(h.addFilenameSpy).toHaveBeenCalledTimes(1);
@@ -64,7 +20,7 @@ describe("downloads: dynamic 30s guard, startup orphan cleanup, executable block
   });
 
   it("refuses armDownloadGuard when optional downloads permission is not granted", async () => {
-    const h = createDownloadsHarness(false);
+    const h = makeDownloadGuard(false);
     await expect(h.mgr.armDownloadGuard(10, "sess-1")).rejects.toMatchObject({
       code: "downloads_permission_required",
       nothingSent: true,
@@ -73,7 +29,7 @@ describe("downloads: dynamic 30s guard, startup orphan cleanup, executable block
   });
 
   it("arms dynamic 30s listener, isolates safe filenames, and disarms automatically after 30s", async () => {
-    const h = createDownloadsHarness(true);
+    const h = makeDownloadGuard();
     expect(h.mgr.isListenerAttached()).toBe(false);
 
     await h.mgr.armDownloadGuard(10, "Session #42 / Report", DEFAULT_DOWNLOAD_GUARD_MS);
@@ -171,7 +127,7 @@ describe("downloads: dynamic 30s guard, startup orphan cleanup, executable block
       "goat-downloads/my_session/data.csv",
     );
 
-    const h = createDownloadsHarness(true);
+    const h = makeDownloadGuard();
     let releaseCancel: () => void = () => {};
     h.cancelSpy.mockImplementation(
       () =>
@@ -231,7 +187,7 @@ describe("downloads: data: URI guard (Part 4-2 2.9d)", () => {
   });
 
   it("cancels a dangerous or malformed data: download in the guard before suggest() and reports its state", async () => {
-    const h = createDownloadsHarness(true);
+    const h = makeDownloadGuard();
     await h.mgr.armDownloadGuard(10, "s1", 30_000);
     const listener = [...h.filenameListeners][0];
     const htmlSuggest = vi.fn();
@@ -268,7 +224,7 @@ describe("downloads: data: size and cancel failure (C-Gate #1)", () => {
     const flush = async () => {
       for (let i = 0; i < 20; i += 1) await Promise.resolve();
     };
-    const h = createDownloadsHarness(true);
+    const h = makeDownloadGuard();
     h.cancelSpy.mockImplementation(async () => {
       throw new Error("Download must be in progress");
     });

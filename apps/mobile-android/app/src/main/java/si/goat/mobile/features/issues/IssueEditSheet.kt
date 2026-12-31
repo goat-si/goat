@@ -1,5 +1,6 @@
 package si.goat.mobile.features.issues
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ internal fun IssueEditSheet(editor: IssueEditorState, isSaving: Boolean, locale:
     val form = rememberGoatFormSheet(isDirty = editor.hasEdits, isBusy = isSaving, onClose = viewModel::closeEditor)
     ModalBottomSheet(
         onDismissRequest = viewModel::closeEditor,
+        modifier = Modifier.clearFocusOnOutsideTouch(),
         sheetState = form.state,
         properties = form.properties,
         containerColor = GoatTheme.colors.card,

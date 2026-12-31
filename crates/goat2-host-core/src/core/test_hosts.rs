@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio start_solo_hub moved from bot/commands/tests/auto_roster.rs so actor tests share it
 //! Hosts for tests: a whole [Host] over a scratch data dir with the fake Codex engine signed in and ready
 //! (host-core's tests and goat2-host-mcp-dispatch's, through the test-support feature).
 
@@ -106,4 +107,51 @@ pub async fn make_host_with(
     .await
     .unwrap();
     (host, dir, codex)
+}
+
+/// Makes `host` a Hub-managed solo owner whose roster holds its main bot.
+#[cfg(test)]
+pub(crate) async fn start_solo_hub(
+    host: &Host,
+    dir: &std::path::Path,
+) -> Arc<crate::control_plane::ControlPlaneHandle> {
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
+    use goat2_control::state::{Command, HUB_ENTRY_VERSION, HubCommand, Response};
+    let here = host.this_machine().unwrap().node_id;
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig::from_env(dir.into(), here.clone()))
+        .await
+        .unwrap();
+    let node = cp.node().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while !node
+            .read(|s| {
+                s.home.as_ref() == Some(&here) && s.entry_format_of(node.id()) >= HUB_ENTRY_VERSION
+            })
+            .await
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("auto solo bootstrap");
+    let claim = Command::PoolMainClaim {
+        machine: here.clone(),
+        bot_id: "goat".into(),
+        node: node.id(),
+    };
+    assert!(matches!(
+        node.propose(claim).await.unwrap().1,
+        Response::PoolMain { won: true, .. }
+    ));
+    let init = HubCommand::Initialize {
+        owner: here.clone(),
+        node: node.id(),
+        roster: [(format!("{here}/goat"), "goat".into())].into(),
+    };
+    assert!(matches!(
+        node.propose(init.into()).await.unwrap().1,
+        Response::HubApplied { .. }
+    ));
+    assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+    cp
 }

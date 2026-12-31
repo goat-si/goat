@@ -22,14 +22,8 @@ async fn titled(
 #[tokio::test]
 async fn screenshots_mask_closed_shadow_root_hosts() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            r#"<html><body style="margin:0;background:#fff"><div id="host" style="position:absolute;left:30px;top:30px;width:320px;height:60px"></div>
-<script>const r = document.getElementById('host').attachShadow({mode: 'closed'}); const i = document.createElement('input'); i.type = 'password'; i.value = 'Cl0sedRootPw'; i.style.cssText = 'width:300px;height:40px;border:0;background:#fff'; r.appendChild(i); document.title = 'built';</script></body></html>"#.to_owned(),
-        )
-    }))
+    let server = Server::start(html(r#"<html><body style="margin:0;background:#fff"><div id="host" style="position:absolute;left:30px;top:30px;width:320px;height:60px"></div>
+<script>const r = document.getElementById('host').attachShadow({mode: 'closed'}); const i = document.createElement('input'); i.type = 'password'; i.value = 'Cl0sedRootPw'; i.style.cssText = 'width:300px;height:40px;border:0;background:#fff'; r.appendChild(i); document.title = 'built';</script></body></html>"#))
     .await;
     let tab = open(&port, &server.url("/")).await;
     assert!(titled(&port, &tab, "built").await);
@@ -78,11 +72,7 @@ async fn pdf_refuses_secrets_in_generated_content_and_beforeprint_handlers_never
 #[tokio::test]
 async fn screenshots_mask_closed_root_content_that_overflows_or_has_no_host_box() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            r#"<html><body style="margin:0;background:#fff">
+    let server = Server::start(html(r#"<html><body style="margin:0;background:#fff">
 <div id="tiny" style="position:absolute;left:10px;top:10px;width:4px;height:4px;overflow:visible"></div>
 <div id="contents" style="display:contents"></div>
 <script>
@@ -90,9 +80,7 @@ const put = (host, left, top) => { const r = host.attachShadow({mode: 'closed'})
 put(document.getElementById('tiny'), 400, 200);
 put(document.getElementById('contents'), 30, 500);
 document.title = 'built';
-</script></body></html>"#.to_owned(),
-        )
-    }))
+</script></body></html>"#))
     .await;
     let tab = open(&port, &server.url("/")).await;
     assert!(titled(&port, &tab, "built").await);

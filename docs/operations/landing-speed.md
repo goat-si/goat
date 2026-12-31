@@ -22,7 +22,7 @@ and [ceilings](../../scripts/ratchets.json).
 
 | Scope | Rule |
 |---|---|
-| PR size | Limit net production growth to 500 lines. Only a [verified train](#stage-2-coordinator-train) can exceed this aggregate limit. Each member must pass individually. |
+| PR size | No limit. Above 500 net production lines the check prints the number and recommends splitting by responsibility. It never fails for size. |
 | Modules | Over-limit files cannot grow. Effective line limits are 500 for TS/JS, 600 for `.mjs`, 800 for non-Rust tests and 1,000 for Rust, including tests. Avoid re-export wrappers and mechanical splits. |
 | Functions | Production TS/JS functions have budgets of 200 lines and 40 branches. Neither metric may grow above its own limit or existing larger value. |
 | Tests | Across growing test files, at most 100 added lines may come from areas where tests outgrow same-directory, same-stem production additions. Inline Rust tests count as tests. Review what to keep for any new test file, at least 8 net new tests or at least 150 net new test lines. |
@@ -38,8 +38,8 @@ auth, data integrity, persistence, concurrency and protocol behavior before remo
 
 Where a rule permits an exception, put `// discipline-allow: <rule-id> <reason>` on the affected line or
 immediately above it. Give a specific reason of **at least 12 characters**. Each exception covers **one rule on one path**.
-For a file contribution to `pr-oversized-diff` or `test-bloat-ratio`, add the directive within its first three
-lines. Explain it in review. It excludes only that path from that sum in this diff. File and function
+For a file contribution to `test-bloat-ratio`, add the directive within its first three lines. Explain it in
+review. It excludes only that path from that sum in this diff. File and function
 caps and repository ceilings have no exemption. Mock calls, source reads and test quality violations
 are compared per path and rule against the base. Branch names and commit prefixes have no effect.
 
@@ -92,11 +92,33 @@ application order, using its numeric PR number and full lowercase 40-character h
 [{"pr":123,"sha":"0123456789abcdef0123456789abcdef01234567"},{"pr":124,"sha":"89abcdef0123456789abcdef0123456789abcdef"}]
 ```
 
-Only `ci:train` with a verified manifest can waive the aggregate 500-line limit. Each member must be
-ready against the train base with a successful latest CI run, `PR Fast Gate` and `Repo Ratchets & Bloat Gate`
-on the pinned head. Retarget stacked children after their parent lands. Missing or stale entries
-fail verification. Check the combined diff against the manifest. All other discipline checks and repository
-ratchets still apply.
+Each member must be ready with a successful latest CI run against its own base, `PR Fast Gate` and
+`Repo Ratchets & Bloat Gate` on the pinned head. A train cannot be a member of another train. Missing or stale
+entries fail verification. The combined tree must equal the tree of the declared members. Once that is proven, the
+100-line total for added tests is not applied again to the sum of the members, because each one passed it on its
+own. All other discipline checks and repository ratchets still apply to the combined diff.
+
+**Land a stack.** One train can carry a parent and its children. A member may target the branch of an
+**earlier** member instead of `goat2`, as long as both branches are in this repository, the child's pinned head
+contains the parent's pinned head, and the first member of the chain targets `goat2`. Keep children on their
+parent's branch while they wait. Every layer passes its own checks against its own parent. A CI run from before
+the last retarget or force push of the base does not count. A missing, later, fork or outdated parent fails
+verification. Leave out a parent and you must leave out its children.
+
+A child's gate runs the rules of its parent's branch. If a parent changes the CI workflow or the check scripts, land
+it before its children instead of in the same train.
+
+`git merge --squash` conflicts on a child whose parent is already squashed. Apply the child from its parent's
+pinned head, then commit it as one member.
+
+```sh
+tree=$(git merge-tree --write-tree --merge-base=<parent-sha> HEAD <child-sha>) && git read-tree -u --reset "$tree"
+```
+
+After the train lands, close its members, then retarget every remaining open child of a landed parent to
+`goat2`, merge `origin/goat2` into it and wait for new checks. Delete a parent's branch only after that. GitHub
+moves children by itself only when the parent PR was merged. Train members are closed, so deleting the branch
+first closes the open children.
 
 **Recheck and land.** Fix failures on the train PR. If `goat2` moves, merge the new base into the train,
 resolve conflicts, push and recheck the resulting head, even for disjoint or docs-only changes. A changed

@@ -63,6 +63,8 @@
   "settings.appearance.import.toggleOpen": "JSON importieren",
   "settings.appearance.import.uploadButton": "JSON-Dateien auswählen",
   "settings.appearance.interfaceSection": "Benutzeroberfläche",
+  "settings.appearance.minimap.description": "Lass die Markierungen links im Chat sichtbar, damit du direkt zu deinen Nachrichten springen kannst.",
+  "settings.appearance.minimap.title": "Nachrichten-Minimap immer anzeigen",
   "settings.appearance.mode.ariaLabel": "Designmodus",
   "settings.appearance.mode.dark": "Dunkel",
   "settings.appearance.mode.darkDescription": "Blendarme dunkle Oberfläche",

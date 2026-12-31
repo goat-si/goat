@@ -16,7 +16,9 @@ use std::net::Shutdown;
 use std::sync::{Arc, Weak};
 
 use futures_util::future::BoxFuture;
-use goat2_pen_proto::control::holder::{CLIENTS_SERVICE, HolderClient, invite_spent_line};
+use goat2_pen_proto::control::holder::{
+    BROWSER_SERVICE, CLIENTS_SERVICE, HolderClient, invite_spent_line,
+};
 use zeroize::Zeroizing;
 
 use super::book::{Abort, Book, Reg};
@@ -85,6 +87,11 @@ impl Registrations for Regs {
         self.0.book.with(&reg, |current, rs| {
             if !current {
                 Holder::None
+            } else if reg.name == BROWSER_SERVICE {
+                Holder::Browser {
+                    id: reg.id.clone(),
+                    listed: rs.clients.contains_key(noise_pub),
+                }
             } else if reg.name != CLIENTS_SERVICE {
                 Holder::Other
             } else {
@@ -100,6 +107,10 @@ impl Registrations for Regs {
 
     fn current(&self, reg: &str) -> bool {
         self.0.book.current_id(reg)
+    }
+
+    fn service(&self, reg: &str) -> Option<String> {
+        self.0.book.by_id(reg).map(|r| r.name.clone())
     }
 
     fn listed(&self, reg: &str, noise_pub: &str) -> Option<HolderClient> {

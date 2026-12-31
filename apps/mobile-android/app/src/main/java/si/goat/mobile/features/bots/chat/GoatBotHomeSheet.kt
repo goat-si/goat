@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -267,7 +268,7 @@ internal fun GoatBotHomeSheet(
             if (peekTask != null) viewModel.closeTaskPeek() else onDismiss()
         },
         // On the sheet itself, not on its content: a tall sheet ends below the clock, a short one gets no empty space.
-        modifier = Modifier.statusBarsPadding(),
+        modifier = Modifier.statusBarsPadding().clearFocusOnOutsideTouch(),
         sheetState = sheetState,
         containerColor = colors.screen,
         contentColor = colors.foreground,

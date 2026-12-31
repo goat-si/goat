@@ -5,6 +5,9 @@
 /// The largest file an Auto Hub archive v1 reader takes.
 pub const HUB_MAX_BLOB_BYTES: usize = 32 * 1024 * 1024;
 
+/// Installed with the thread directory when a Hub imports a conversation.
+pub const HUB_SOURCE_MARKER: &str = "hub-source";
+
 /// The refusal a person sees.
 pub const HUB_FILE_TOO_LARGE: &str =
     "Each file in a Hub bot conversation must be 32 MiB or smaller.";

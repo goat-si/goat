@@ -188,12 +188,23 @@ impl TestEnv {
     }
 
     async fn start_thread(&self, key: &str, provider: &str, model: &str) -> (ThreadId, String) {
+        let mode = RuntimeMode::FullAccess;
+        self.start_in(mode, key, provider, model).await
+    }
+
+    async fn start_in(
+        &self,
+        mode: RuntimeMode,
+        key: &str,
+        provider: &str,
+        model: &str,
+    ) -> (ThreadId, String) {
         let resp = self
             .host
             .command(start_thread(&format!("crid-{key}"), json!({
                 "title": format!("Thread {key}"), "cwd": self.workspace_dir.display().to_string(),
                 "modelSelection": {"instanceId": provider, "model": model},
-                "runtimeMode": RuntimeMode::FullAccess, "text": "hello"
+                "runtimeMode": mode, "text": "hello"
             })))
             .await
             .expect("start_thread");
@@ -1087,7 +1098,7 @@ async fn h28_dynamic_workflow_fails_closed_on_windows() {
     assert_eq!(err.code(), ERR_WORKFLOW_SANDBOX_REQUIRED);
 }
 
-/// Paths outside the workspace need a person for every single call, also in a full-access thread.
+/// Outside full access, paths outside the workspace need a person for every single call.
 #[cfg(unix)]
 #[tokio::test]
 async fn workflow_run_asks_a_person_for_each_path_outside_the_workspace() {
@@ -1095,7 +1106,8 @@ async fn workflow_run_asks_a_person_for_each_path_outside_the_workspace() {
 
     let launcher = find_sandbox_exec_bin().expect("run `cargo build -p goat2-sandbox` first");
     let env = TestEnv::start().await;
-    let (thread_id, token) = env.start_thread("wf-ask", "codex", "gpt-6-astra").await;
+    let mode = RuntimeMode::Auto;
+    let (thread_id, token) = env.start_in(mode, "wf-ask", "codex", "gpt-6-astra").await;
     let outside = tempfile::tempdir().unwrap();
     let folder = std::fs::canonicalize(outside.path()).unwrap();
     std::fs::write(folder.join("note"), "from outside").unwrap();
@@ -1141,10 +1153,7 @@ async fn workflow_run_asks_a_person_for_each_path_outside_the_workspace() {
         (folder.join("missing"), "read"),
     ] {
         let refused = call("wf-ask-never", json!([{ "path": path, "access": access }])).await;
-        assert_eq!(
-            refused["error"]["reason"], "filesystem_ask_denied",
-            "{refused}"
-        );
+        assert_eq!(refused["error"]["reason"], "filesystem_ask_denied");
     }
     assert!(requests().is_empty());
 
@@ -1152,10 +1161,7 @@ async fn workflow_run_asks_a_person_for_each_path_outside_the_workspace() {
     assert_eq!(first["status"], "needs_human", "{first}");
     let request = requests().pop().unwrap();
     let shown = request.context.clone().unwrap();
-    assert!(
-        shown.contains(&format!("read {folder:?} and everything in it")),
-        "{shown}"
-    );
+    assert!(shown.contains(&format!("read {folder:?} and everything in it")));
     assert!(!format!("{:?}", request.item).contains("AcceptForSession"));
 
     // The launcher is found next to the host binary in the app and through PATH here.
@@ -1172,19 +1178,12 @@ async fn workflow_run_asks_a_person_for_each_path_outside_the_workspace() {
     assert_eq!(approved["value"]["stdout"], "from outside", "{approved}");
 
     // The approval was for that call only.
-    let second = call("wf-ask-2", read_folder).await;
+    let second = call("wf-ask-2", read_folder.clone()).await;
     assert_eq!(second["status"], "needs_human", "{second}");
     let request = requests().pop().unwrap();
     answer(request.request_id.as_str(), RequestOutcome::Decline).await;
-    let declined = call(
-        "wf-ask-2",
-        json!([{ "path": folder, "access": "read", "recursive": true }]),
-    )
-    .await;
-    assert_eq!(
-        declined["error"]["reason"], "capability_denied",
-        "{declined}"
-    );
+    let declined = call("wf-ask-2", read_folder).await;
+    assert_eq!(declined["error"]["reason"], "capability_denied");
 }
 
 #[cfg(target_os = "linux")]

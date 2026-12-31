@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.bot
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -191,6 +192,7 @@ internal fun BotProfileEditorSheet(
     val form = rememberGoatFormSheet(isDirty = patch.length() > 0, isBusy = busy, onClose = onDismiss)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.clearFocusOnOutsideTouch(),
         sheetState = form.state,
         containerColor = colors.screen,
         properties = form.properties,

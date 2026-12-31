@@ -33,6 +33,15 @@ internal object DirectWave20UsageOmittedUniFfi : Wave20UsageOmittedFfi {
         nowEpochMs: Long,
     ): RustFfiOutcome<RustPeerScopedUsageResult, RustUsageOmittedError> = RustFfiOutcome.Unavailable
 
+    override fun usageParseDirectMachinePayload(
+        nodeId: String,
+        machineName: String,
+        rawJson: String,
+        sinceDay: String,
+        untilDay: String,
+        nowEpochMs: Long,
+    ): RustFfiOutcome<RustPeerScopedUsageResult, RustUsageOmittedError> = RustFfiOutcome.Unavailable
+
     override fun usageAggregateFleetWithCollapse(
         input: RustFleetUsageCollapseInput,
     ): RustFfiOutcome<RustFleetUsageCollapseResult, RustUsageOmittedError> = RustFfiOutcome.Unavailable

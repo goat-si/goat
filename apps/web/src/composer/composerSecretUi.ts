@@ -2,7 +2,7 @@
 // just sent a message that contained a key. It holds names of providers only, never a value.
 import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
-import { secretScopeForRawDraftKey } from "./composerSecretStore.ts";
+import { secretScopeForRawDraftKey } from "./composerSecretScope.ts";
 
 export interface SentSecretNotice {
   readonly providers: ReadonlyArray<string>;
@@ -69,11 +69,11 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
  * loads in its own chunk.
  */
 export async function noteSentSecrets(rawDraftKey: string | null | undefined, sentText: string): Promise<void> {
-  const [{ extractIsolatedSecrets }, { detectPastedSecrets }] = await Promise.all([
+  const [{ findComposerSecrets }, { detectPastedSecrets }] = await Promise.all([
     import("./composerSecretIsolation.ts"),
     import("@goat2/client/secret-paste"),
   ]);
-  const { extracted } = extractIsolatedSecrets({ text: sentText });
+  const extracted = findComposerSecrets(sentText);
   if (extracted.length === 0) return;
   const kinds = [...detectPastedSecrets(sentText).map((span) => span.kind), ...extracted.map((item) => item.ruleId)];
   const providers = [...new Set(kinds.flatMap((kind) => PROVIDER_LABELS[kind] ?? []))];

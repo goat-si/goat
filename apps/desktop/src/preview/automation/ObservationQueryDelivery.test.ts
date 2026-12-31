@@ -94,6 +94,22 @@ describe("the subtree of one node", () => {
   });
 });
 
+test("a read says how many rows the shared text budget left whole, also after rows are taken out of it", () => {
+  const row = (id: number, name: string) => ({ frameId: "top", backendNodeId: id, parentBackendNodeId: null, role: "button", name });
+  const long = "x".repeat(DEFAULT_OBSERVATION_LIMITS.maxNameChars + 5);
+  const draft = { frames: [{ frameId: "top", parentFrameId: null }], elements: [row(1, long), row(2, "Save"), row(3, "Save all"), row(4, "Close")], title: "", url: "" } as unknown as ObservationDraft;
+  const same = { maskDynamic: (text: string) => text, redactText: (text: string) => text, replacement: "[REDACTED]", lookahead: 0 };
+  const read = (maxTextChars: number) => maskThenFilter(draft, same, { ...DEFAULT_OBSERVATION_LIMITS, maxTextChars }, {});
+  // The first name is cut by its own limit, which every read does the same way.
+  assert.equal(read(100_000).wholeElements, 4);
+  const cut = read(DEFAULT_OBSERVATION_LIMITS.maxNameChars + "…[truncated]Save+".length);
+  assert.deepEqual([cut.wholeElements, cut.truncated, cut.elements[2]?.name], [2, true, "S…[truncated]"]);
+  assert.equal(filterObservationByQuery(cut, { name: "save" }).wholeElements, 1);
+  assert.equal(filterObservationByQuery(cut, { name: "s…" }).wholeElements, 0, "the cut row alone");
+  assert.equal(scopeObservation(cut, { rootBackendNodeId: 3 }).wholeElements, 0);
+  assert.equal(scopeObservation(cut, { rootBackendNodeId: 2 }).wholeElements, 1);
+});
+
 test("B5.3: unified parseRoleSelector and findByRoleSelector support substring default, NFC normalization, exact, and RegExp", () => {
   const obs = {
     version: 1, ref: { threadId: "local:b5", tabId: "tab-b5", generation: 1 }, surfaceGeneration: 1, url: "https://app.example/", title: "App", frames: [],

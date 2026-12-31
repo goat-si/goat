@@ -359,7 +359,7 @@ async fn a_kept_grant_ends_with_the_turn_the_token_and_the_setting() {
 }
 
 #[tokio::test]
-async fn only_a_person_turns_it_on() {
+async fn a_thread_changes_it_and_an_outside_client_does_not() {
     let rig = Rig::new().await;
     let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
     let set = |value: bool, key: &str| json!({ "instanceId": "aside", "shareActiveThreadMcp": value, "clientRequestId": key });
@@ -393,16 +393,11 @@ async fn only_a_person_turns_it_on() {
     rig.is_outside(&token, "turned off via provider.update")
         .await;
 
-    // Turning it back on through provider.update still asks a person, in full access too, and leaves "false" intact.
-    let asked = rig.call(&agent, "provider.update", set(true, "b")).await;
-    assert_eq!(asked["status"], "needs_human", "{asked}");
-    assert_eq!(saved().as_deref(), Some("false"));
-    rig.is_outside(&token, "still off while awaiting approval")
-        .await;
     rig.finish(&aside_off).await;
 
-    // Turning it back on via Settings persists "true" and re-enables goatTurn sharing for new turns.
-    rig.share(Some("true")).await;
+    // Turning it back on in full access persists "true" and re-enables goatTurn sharing for new turns.
+    let on = rig.call(&agent, "provider.update", set(true, "b")).await;
+    assert_eq!(on["value"]["shareActiveThreadMcp"], true, "{on}");
     assert_eq!(saved().as_deref(), Some("true"));
     let aside_on = rig.start("aside", "after-on").await;
     let id = rig.goat_turn(&aside_on);

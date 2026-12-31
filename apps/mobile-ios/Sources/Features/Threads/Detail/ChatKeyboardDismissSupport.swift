@@ -107,6 +107,13 @@ enum ChatKeyboardDismisser {
         dismiss(UIResponder.goatCurrentFirstResponder(), scope: scope)
     }
 
+    /// The field with the keyboard. The hidden inputs of a web page or a terminal are not one.
+    static func focusedField(in window: UIWindow) -> UIView? {
+        let focused = UIResponder.goatCurrentFirstResponder()
+        guard let field = (focused as? UITextField) ?? (focused as? UITextView).flatMap({ $0.isEditable ? $0 : nil }) else { return nil }
+        return field.window === window ? field : nil
+    }
+
     static func dismiss(_ focused: UIResponder?, scope: ChatKeyboardDismissScope) {
         guard ChatKeyboardDismissPolicy.shouldResign(owner: owner(of: focused), scope: scope) else { return }
         focused?.resignFirstResponder()

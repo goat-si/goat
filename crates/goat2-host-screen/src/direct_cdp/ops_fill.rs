@@ -17,16 +17,29 @@ use super::ops_input::{Target, parse_target};
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::scripts::FILL_FIELDS_FN;
 use super::tab::{OpError, TabHandle};
-use super::transport::CdpError;
 use crate::screen::auth_diagnostics::{
     LocatorError, SubmissionDiagnostics, SubmissionDiagnosticsBuilder, SubmissionMode,
     SubmissionPhase, SubmissionRejectionReason, classify_request_origin_rejection,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tokio::time::timeout_at;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+#[path = "ops_fill_gateways.rs"]
+mod gateways;
+
+/// Refuses a frame inside a page of another site, and answers the origins around it.
+const FRAME_PROOF_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/fill_frame_proof.js");
+/// The proof and the typing in one call, so no other document fits in between.
+static PROVEN_FILL_FN: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "function (args, target) {{ return {FRAME_PROOF_FN}(args) || {FILL_FIELDS_FN}(args, target); }}"
+    )
+});
 
 /// Distinct values remembered per thread; a fill past it is refused, as its value could not be masked.
 const MAX_FILLED_SECRETS: usize = 256;
@@ -92,6 +105,14 @@ struct ThreadFills {
     filled_at: Option<tokio::time::Instant>,
 }
 
+impl Drop for ThreadFills {
+    fn drop(&mut self) {
+        self.secrets.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for ThreadFills {}
+
 /// What fills left behind, per thread (no Debug: it would print secrets).
 #[derive(Default)]
 pub(crate) struct FillMemory(Mutex<HashMap<String, ThreadFills>>);
@@ -119,6 +140,12 @@ impl FillMemory {
         for (_, thread) in ended.iter().rev().skip(MAX_IDLE_THREADS) {
             threads.remove(thread);
         }
+    }
+
+    /// Forgets the routes that served a test page, as if a real server had.
+    #[cfg(test)]
+    pub(crate) fn forget_served(&self, thread: &str) {
+        self.with(thread, |fills| fills.served.clear());
     }
 
     /// Every value filled in the thread.
@@ -390,14 +417,32 @@ pub(crate) async fn finish(handle: &TabHandle, guard: Option<ScriptGuard>, outco
     }
 }
 
-/// The script's arguments for a request, and the values that count as secrets.
-fn fill_args(op: &str, request: &Map<String, Value>) -> Option<(Value, Vec<String>)> {
+/// The script's arguments for a request, and the values that count as secrets (no Debug: it would print them).
+struct FillValues {
+    args: Value,
+    secrets: Vec<String>,
+}
+
+impl Drop for FillValues {
+    fn drop(&mut self) {
+        for value in self.args.as_object_mut().into_iter().flatten() {
+            if let (_, Value::String(text)) = value {
+                text.zeroize();
+            }
+        }
+        self.secrets.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for FillValues {}
+
+fn fill_values(op: &str, request: &Map<String, Value>) -> Option<FillValues> {
     let text = |key: &str| {
         let value = request.get(key).and_then(Value::as_str);
-        value.filter(|v| !v.is_empty()).map(str::to_owned)
+        value.filter(|v| !v.is_empty())
     };
     let origin = text("origin")?;
-    Some(match op {
+    let (args, secrets) = match op {
         "fill_secret" => {
             let kind = match request.get("kind").and_then(Value::as_str) {
                 None => "secret",
@@ -406,23 +451,25 @@ fn fill_args(op: &str, request: &Map<String, Value>) -> Option<(Value, Vec<Strin
             };
             let value = text("value")?;
             let args = json!({"kind": kind, "origin": origin, "value": value});
-            (args, vec![value])
+            (args, [value].map(str::to_owned).to_vec())
         }
         "fill_login" => {
             let (username, password) = (text("username")?, text("password")?);
             let args = json!({"kind": "login", "origin": origin, "username": username, "password": password});
-            (args, vec![password])
+            (args, [password].map(str::to_owned).to_vec())
         }
         "fill_card" => {
-            let (number, cvc) = (text("number")?, text("cvc")?);
+            let (number, cvc, name) = (text("number")?, text("cvc")?, text("name")?);
+            let (month, year) = (text("expiryMonth")?, text("expiryYear")?);
             let args = json!({
-                "kind": "card", "origin": origin, "number": number, "cvc": cvc, "name": text("name")?,
-                "expiryMonth": text("expiryMonth")?, "expiryYear": text("expiryYear")?,
+                "kind": "card", "origin": origin, "number": number, "cvc": cvc, "name": name,
+                "expiryMonth": month, "expiryYear": year,
             });
-            (args, vec![number, cvc])
+            (args, [number, cvc].map(str::to_owned).to_vec())
         }
         _ => return None,
-    })
+    };
+    Some(FillValues { args, secrets })
 }
 
 /// The document the field is in and the field's id there, or no id for the focused field.
@@ -522,8 +569,33 @@ enum Typing {
     Unknown,
 }
 
+/// The origins around the frame on is scoped to, when all of them belong to its own site. Nothing secret is
+/// sent for this.
+async fn proven_ancestors(on: &TabHandle, origin: &str) -> Result<Value, Value> {
+    let answer = on
+        .call_world(FRAME_PROOF_FN, &[json!({"origin": origin})])
+        .await
+        .map_err(|error| match error {
+            OpError::Expired => refused("expired"),
+            OpError::Closed => refused("tab_closed"),
+            OpError::Failed => refused("params_not_allowed"),
+        })?;
+    let around = answer["ancestors"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let same_site = |ancestor: &Value| {
+        ancestor.as_str().is_some_and(|ancestor| {
+            goat2_host_secrets::public_suffix::is_same_secure_site(origin, ancestor)
+        })
+    };
+    if !around.iter().all(same_site) {
+        return Err(refused("top_origin_mismatch"));
+    }
+    Ok(json!(around))
+}
+
 /// Runs the fill script once. It is never retried: a second run could reach another document.
-async fn type_values(on: &TabHandle, args: Value) -> Typing {
+async fn type_values(on: &TabHandle, args: &Value) -> Typing {
     let context = match on.world().await {
         Ok(context) => context,
         Err(OpError::Expired) => return Typing::NotStarted(refused("expired")),
@@ -531,7 +603,7 @@ async fn type_values(on: &TabHandle, args: Value) -> Typing {
         Err(OpError::Failed) => return Typing::NotStarted(refused("field_mismatch")),
     };
     let call = json!({
-        "functionDeclaration": FILL_FIELDS_FN,
+        "functionDeclaration": *PROVEN_FILL_FN,
         "executionContextId": context,
         "arguments": [{"value": args}],
         "returnByValue": true,
@@ -547,14 +619,11 @@ async fn type_values(on: &TabHandle, args: Value) -> Typing {
         Ok(Some(Ok(ran))) if ran.get("exceptionDetails").is_none() => {
             Typing::Answered(ran["result"]["value"].clone())
         }
-        // The document was replaced before the call reached it, and its world with it.
-        Ok(Some(Err(CdpError::Protocol { message, .. })))
-            if message.contains("Cannot find context") =>
-        {
+        // Also when the context is gone: a page can take its own frame away on the input it just received.
+        _ => {
             on.with_tab(|t| t.world = None);
-            Typing::NotStarted(refused("params_not_allowed"))
+            Typing::Unknown
         }
-        _ => Typing::Unknown,
     }
 }
 
@@ -570,7 +639,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
     if handle.external_tab_id.is_some() {
         return attach_refusal_diagnostics(refused("unsupported_op"), None, &diag.build());
     }
-    let Some((mut args, secrets)) = fill_args(op, request) else {
+    let Some(mut values) = fill_values(op, request) else {
         return attach_refusal_diagnostics(refused("params_not_allowed"), None, &diag.build());
     };
     let Some(thread) = thread_of(handle) else {
@@ -590,9 +659,12 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         }
     };
     if let Some(id) = id {
-        args["id"] = json!(id);
+        values.args["id"] = json!(id);
     }
-    let origin = args["origin"].as_str().unwrap_or_default().to_owned();
+    let origin = values.args["origin"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     let is_child_frame = on.frame.is_some();
     if let Some(tab_url) = handle.with_tab(|t| t.url.clone())
         && !is_child_frame
@@ -617,6 +689,36 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
     if is_routed(handle, &thread, &origin) || is_scripted(handle, &thread, &origin).await {
         return attach_refusal_diagnostics(refused("redaction_refused"), None, &diag.build());
     }
+    if is_child_frame {
+        match proven_ancestors(&on, &origin).await {
+            Ok(ancestors) => values.args["ancestors"] = ancestors,
+            Err(refusal) => {
+                let rejection = SubmissionRejectionReason::ChildFrameOrigin;
+                diag.record_rejection(SubmissionPhase::BeforeSubmit, rejection, None);
+                return attach_refusal_diagnostics(refusal, None, &diag.build());
+            }
+        }
+    }
+    let gateway_fills = if op == "fill_card" && !is_child_frame {
+        match gateways::take_parts(handle, &on, &mut values).await {
+            Ok(fills) => fills,
+            Err(refusal) => {
+                if refusal["reason"] == "top_origin_mismatch" {
+                    let rejection = SubmissionRejectionReason::ChildFrameOrigin;
+                    diag.record_rejection(SubmissionPhase::BeforeSubmit, rejection, None);
+                }
+                return attach_refusal_diagnostics(refusal, None, &diag.build());
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    for fill in &gateway_fills {
+        let origin = &fill.gateway.origin;
+        if is_routed(handle, &thread, origin) || is_scripted(handle, &thread, origin).await {
+            return attach_refusal_diagnostics(refused("redaction_refused"), None, &diag.build());
+        }
+    }
     let Some(before) = document_of(handle, &handle.tab_id).await else {
         return attach_refusal_diagnostics(refused("tab_closed"), None, &diag.build());
     };
@@ -627,7 +729,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
     diag.record_ok(SubmissionPhase::BeforeSubmit);
     // Masked and fenced before anything is typed, so a fill that is cut short leaves both behind.
     let earlier = memory.with(&thread, |fills| {
-        let new = secrets.iter().filter(|s| !fills.secrets.contains(s));
+        let new = values.secrets.iter().filter(|s| !fills.secrets.contains(s));
         let new: Vec<String> = new.cloned().collect();
         if fills.secrets.len() + new.len() > MAX_FILLED_SECRETS {
             return Err(());
@@ -638,36 +740,43 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         let (documents, origins) = fills.filled.entry(handle.tab_id.clone()).or_default();
         documents.add(&before);
         origins.insert(origin.clone());
+        origins.extend(gateway_fills.iter().map(|f| f.gateway.origin.clone()));
         Ok(earlier)
     });
     let Ok(earlier) = earlier else {
         return attach_refusal_diagnostics(refused("redaction_history_lost"), None, &diag.build());
     };
-    handle.with_tab(|t| super::ops::remember_secrets(t, &secrets));
+    handle.with_tab(|t| super::ops::remember_secrets(t, &values.secrets));
     let lift_fence = || {
         memory.with(&thread, |fills| match earlier.clone() {
             Some(earlier) => fills.filled.insert(handle.tab_id.clone(), earlier),
             None => fills.filled.remove(&handle.tab_id),
         });
     };
-    let answer = match type_values(&on, args).await {
+    let unknown = || {
+        memory.with(&thread, |fills| {
+            if let Some((documents, _)) = fills.filled.get_mut(&handle.tab_id) {
+                documents.any = true;
+            }
+        });
+        lost_channel()
+    };
+    let typing = if gateway_fills.is_empty() || gateways::has_parts(&values) {
+        type_values(&on, &values.args).await
+    } else {
+        Typing::Answered(json!({"delivery": "none", "filledFields": []}))
+    };
+    let mut answer = match typing {
         Typing::Answered(answer) => answer,
         Typing::NotStarted(refusal) => {
             lift_fence();
             return attach_refusal_diagnostics(refusal, None, &diag.build());
         }
-        Typing::Unknown => {
-            memory.with(&thread, |fills| {
-                if let Some((documents, _)) = fills.filled.get_mut(&handle.tab_id) {
-                    documents.any = true;
-                }
-            });
-            return lost_channel();
-        }
+        Typing::Unknown => return unknown(),
     };
     if let Some((reason, locator_error)) = parse_script_failure(&answer) {
         lift_fence();
-        if reason == "origin_mismatch" {
+        if matches!(reason, "origin_mismatch" | "top_origin_mismatch") {
             let rej = if is_child_frame {
                 SubmissionRejectionReason::ChildFrameOrigin
             } else {
@@ -679,7 +788,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         }
         let wire_reason = match reason {
             "target_gone" => "params_not_allowed",
-            "origin_mismatch" => "origin_mismatch",
+            "origin_mismatch" | "top_origin_mismatch" => reason,
             _ => "field_mismatch",
         };
         return attach_refusal_diagnostics(
@@ -687,6 +796,18 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             locator_error.as_ref(),
             &diag.build(),
         );
+    }
+    if !gateway_fills.is_empty() {
+        let mut answers = vec![answer];
+        for fill in &gateway_fills {
+            match type_values(&fill.gateway.on, &fill.values.args).await {
+                Typing::Answered(answer) => answers.push(answer),
+                // The frame is gone, and its parts were not typed.
+                Typing::NotStarted(_) => {}
+                Typing::Unknown => return unknown(),
+            }
+        }
+        answer = gateways::joined(&answers);
     }
     if typed_no_secret(op, &answer) {
         lift_fence();

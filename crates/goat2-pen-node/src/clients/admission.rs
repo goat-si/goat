@@ -181,6 +181,25 @@ impl Clients {
         Ok(t)
     }
 
+    /// The slot and handshake of a key registration `reg` lists; tracked first, then its listing is checked again.
+    fn listed_ticket(
+        self: &Arc<Self>,
+        reg: String,
+        key: &str,
+        conn: &BoxConn,
+    ) -> Result<ClientTicket, Refusal> {
+        let (relay, _) = path_of(conn);
+        let (slot, roam) = self
+            .slots
+            .reserve_or_roam(&relay, key)
+            .ok_or(Refusal::BUSY)?;
+        let t = self.track(reg, key, conn, Kind::Listed, slot, roam);
+        if self.regs.listed(&t.reg, key).is_none() {
+            return Err(Refusal::PLAIN);
+        }
+        Ok(t)
+    }
+
     /// `admitClient`: the decision on a kind 0x01 service stream from a key that is not a member, before message 2.
     pub fn admit_client(
         self: &Arc<Self>,
@@ -202,6 +221,11 @@ impl Clients {
         // One read of the registration: its listing of the key and its generations together, as Go's one lock.
         let reg = match self.regs.holder(name, &key) {
             Holder::Goat2(r) if name == CLIENTS_SERVICE => r,
+            // A browser is admitted by its listing alone: any account or web credential beside it, and any key the
+            // list does not name, gets the plain refusal.
+            Holder::Browser { id, listed } if listed && credential.is_none() => {
+                return self.listed_ticket(id, &key, conn);
+            }
             Holder::None if name == CLIENTS_SERVICE => {
                 return Err(Refusal::Explain(REFUSED_UNREGISTERED));
             }
@@ -211,16 +235,7 @@ impl Clients {
             if matches!(credential, Some(ClientCredential::TempWebGrant(_))) {
                 return Err(Refusal::PLAIN);
             }
-            let (relay, _) = path_of(conn);
-            let (slot, roam) = self
-                .slots
-                .reserve_or_roam(&relay, &key)
-                .ok_or(Refusal::BUSY)?;
-            let t = self.track(reg.id, &key, conn, Kind::Listed, slot, roam);
-            if self.regs.listed(&t.reg, &key).is_none() {
-                return Err(Refusal::PLAIN);
-            }
-            return Ok(t);
+            return self.listed_ticket(reg.id, &key, conn);
         }
         match credential {
             Some(ClientCredential::TempWebGrant(g)) => {
@@ -449,10 +464,14 @@ impl Clients {
                 "the client is no longer listed by a current registration",
             ));
         }
+        let service = self
+            .regs
+            .service(&l.reg)
+            .ok_or_else(|| replaced("the registration ended"))?;
         let (mesh, me, name) = (
             v.mesh_id.as_str(),
             self.core.keys().node_id.as_str(),
-            CLIENTS_SERVICE,
+            service.as_str(),
         );
         let line = match &l.kind {
             Kind::Listed => {

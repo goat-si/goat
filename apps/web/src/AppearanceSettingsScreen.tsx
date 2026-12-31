@@ -36,6 +36,7 @@ import {
   applyAppearanceDom,
   initializeAppearance,
   setReducedMotion,
+  useAlwaysShowMessageMinimap,
   useReducedMotion,
 } from "./hooks/useAppearancePrefs";
 import { updateClientSettings, useClientSettings } from "./hooks/useSettings";
@@ -228,7 +229,10 @@ export function AppearanceSettingsScreen() {
   const settings = useClientSettings();
   const reducedMotion = useReducedMotion();
   const brightness = useDarkBrightness();
+  const [showMinimap, setShowMinimap] = useAlwaysShowMessageMinimap();
   const foldLongBotAnswers = useFoldLongBotAnswers();
+  const minimapTitle = webT("settings.appearance.minimap.title");
+  const foldTitle = webT("settings.appearance.botFold.title");
   const palette = useAppearancePaletteState(), { activePaletteId, customThemes } = palette, environmentTheme = reachableEnvironmentTheme(palette);
 
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
@@ -310,6 +314,7 @@ export function AppearanceSettingsScreen() {
     },
   ];
 
+  const setChatWidth = (chatWidth: ChatWidth) => void updateClientSettings({ chatWidth }).then(applyAppearanceDom);
   const chatWidthLabels: Readonly<Record<ChatWidth, string>> = {
     comfortable: webT("settings.appearance.chatWidth.comfortable"),
     wide: webT("settings.appearance.chatWidth.wide"),
@@ -857,11 +862,7 @@ export function AppearanceSettingsScreen() {
                 settings.chatWidth !== DEFAULT_CLIENT_SETTINGS.chatWidth ? (
                   <SettingResetButton
                     label={webT("settings.appearance.chatWidth.resetLabel")}
-                    onClick={() => {
-                      void updateClientSettings({
-                        chatWidth: DEFAULT_CLIENT_SETTINGS.chatWidth,
-                      }).then(() => applyAppearanceDom());
-                    }}
+                    onClick={() => setChatWidth(DEFAULT_CLIENT_SETTINGS.chatWidth)}
                   />
                 ) : null
               }
@@ -870,9 +871,7 @@ export function AppearanceSettingsScreen() {
                   value={settings.chatWidth}
                   onValueChange={(value) => {
                     if (value === "comfortable" || value === "wide" || value === "full") {
-                      void updateClientSettings({ chatWidth: value }).then(() =>
-                        applyAppearanceDom(),
-                      );
+                      setChatWidth(value);
                     }
                   }}
                 >
@@ -894,16 +893,16 @@ export function AppearanceSettingsScreen() {
               }
             />
             <SettingsRow
+              id="message-minimap"
+              title={minimapTitle}
+              description={webT("settings.appearance.minimap.description")}
+              control={<Switch checked={showMinimap} onCheckedChange={setShowMinimap} aria-label={minimapTitle} />}
+            />
+            <SettingsRow
               id="bot-fold-long-answers"
-              title={webT("settings.appearance.botFold.title")}
+              title={foldTitle}
               description={webT("settings.appearance.botFold.description")}
-              control={
-                <Switch
-                  checked={foldLongBotAnswers}
-                  onCheckedChange={(checked) => writeFoldLongBotAnswers(Boolean(checked))}
-                  aria-label={webT("settings.appearance.botFold.title")}
-                />
-              }
+              control={<Switch checked={foldLongBotAnswers} onCheckedChange={writeFoldLongBotAnswers} aria-label={foldTitle} />}
             />
           </SettingsSection>
 

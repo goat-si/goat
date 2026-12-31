@@ -876,6 +876,8 @@
   "src/browser/BrowserPermissionDock.tsx",
   "src/browser/BrowserPromptDock.test.tsx",
   "src/browser/BrowserPromptDock.tsx",
+  "src/browser/BrowserSaveLoginBar.test.tsx",
+  "src/browser/BrowserSaveLoginBar.tsx",
   "src/browser/Goat2BrowserHost.agentTabs.test.tsx",
   "src/browser/Goat2BrowserHost.reloadShortcut.test.tsx",
   "src/browser/Goat2BrowserHost.test.tsx",

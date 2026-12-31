@@ -334,6 +334,9 @@ pub struct HelloFrame {
     pub client_nonce: String,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Whether the person allows file URLs. Absent from an older extension and a browser without the switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_scheme_access: Option<bool>,
 }
 
 /// Step 2: Host -> Extension `auth.challenge` frame.
@@ -405,6 +408,7 @@ const HOST_CAPABILITIES: &[&str] = &[
     "tab_groups",
     "human_yield_overlay",
     "dynamic_downloads",
+    "script_catalog",
 ];
 
 /// Parse a pre-auth JSON frame with strict `<= 16 KiB` cap and duplicate-key rejection.
@@ -434,6 +438,7 @@ pub struct PendingChallenge {
     pub epoch: String,
     pub issued_at_ms: u64,
     pub negotiated_capabilities: Vec<String>,
+    pub file_scheme_access: Option<bool>,
     pub pair_secret: BridgeSecret,
 }
 
@@ -450,6 +455,7 @@ pub struct VerifiedSession {
     pub session_id: String,
     pub epoch: String,
     pub negotiated_capabilities: Vec<String>,
+    pub file_scheme_access: Option<bool>,
 }
 
 /// Validate `hello` before any secret lookup or persistence.
@@ -529,6 +535,7 @@ pub fn begin_handshake(
         epoch: epoch.to_owned(),
         issued_at_ms: now_ms,
         negotiated_capabilities,
+        file_scheme_access: hello.file_scheme_access,
         pair_secret,
     };
     Ok((pending, challenge))
@@ -602,6 +609,7 @@ pub fn complete_handshake(
         session_id: expected_session_id,
         epoch: pending.epoch,
         negotiated_capabilities: pending.negotiated_capabilities,
+        file_scheme_access: pending.file_scheme_access,
     };
     Ok((session, ok))
 }
@@ -661,14 +669,22 @@ pub fn bridge_token_path(data_dir: &Path) -> PathBuf {
 
 /// Generate a fresh per-host-start 256-bit secret and write it atomically with `0600` permissions.
 pub fn write_fresh_bridge_secret(data_dir: &Path) -> Result<BridgeSecret, AuthError> {
+    let secret = BridgeSecret::generate();
+    write_bridge_secret(data_dir, &secret)?;
+    Ok(secret)
+}
+
+/// Write the token of a running host. A symlink in its place is removed, never followed.
+pub(super) fn write_bridge_secret(data_dir: &Path, secret: &BridgeSecret) -> Result<(), AuthError> {
     let run_dir = data_dir.join("run");
     ensure_secure_run_dir(&run_dir).map_err(|_| {
         AuthError::InsecurePermissions("run directory failed security verification")
     })?;
-    let secret = BridgeSecret::generate();
     let target = bridge_token_path(data_dir);
-    write_secret_file_atomic(&run_dir, &target, &secret.to_base64url())?;
-    Ok(secret)
+    if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        std::fs::remove_file(&target)?;
+    }
+    write_secret_file_atomic(&run_dir, &target, &secret.to_base64url())
 }
 
 /// Read the active per-host-start bridge secret, verifying directory and file permissions first.
@@ -847,14 +863,21 @@ fn write_secret_file_atomic(dir: &Path, target: &Path, contents: &str) -> Result
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = opts.open(&tmp)?;
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()?;
+    file.write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all())
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
     drop(file);
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).inspect_err(
+            |_| {
+                let _ = std::fs::remove_file(&tmp);
+            },
+        )?;
     }
 
     std::fs::rename(&tmp, target).inspect_err(|_| {

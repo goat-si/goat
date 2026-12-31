@@ -14,12 +14,13 @@ pub const SNAPSHOT_MAX_AGE_MS: i64 = 15 * 60_000;
 pub const LOW_REMAINING_THRESHOLD: i32 = 10;
 pub const DEFAULT_MAX_WINDOWS_PER_PROVIDER: i32 = 6;
 
-const ALLOWED_WIDGET_SCHEMES: [&str; 5] = [
+const ALLOWED_WIDGET_SCHEMES: [&str; 6] = [
     "goat2",
     "goat2-dev",
     "goat2-preview",
     "goat2-native",
     "goat2-native-dev",
+    "goat2-native-preview",
 ];
 
 pub fn sanitize_widget_deep_link(url: &str) -> String {

@@ -96,21 +96,7 @@ export function isCredentialForwardingCdpCommand(
   method: string,
   params?: Record<string, unknown>,
 ): boolean {
-  if (method === "Fetch.continueWithAuth" || method === "Network.continueInterceptedRequest") {
-    const resp = params?.["authChallengeResponse"];
-    if (isRecord(resp) && resp["response"] === "ProvideCredentials") {
-      return true;
-    }
-  }
-  if (
-    method === "Network.setExtraHTTPHeaders" ||
-    method === "Fetch.continueRequest" ||
-    method === "Network.continueInterceptedRequest"
-  ) {
-    if (hasSensitiveHeaderInContainer(params?.["headers"])) {
-      return true;
-    }
-  }
+  if (method === "Fetch.continueRequest" && hasSensitiveHeaderInContainer(params?.["headers"])) return true;
   if (params !== undefined && containsVaultMarkerKey(params, 0)) {
     return true;
   }

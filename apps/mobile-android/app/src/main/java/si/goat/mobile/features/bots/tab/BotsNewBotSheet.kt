@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.tab
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Alignment
@@ -83,7 +84,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
     val hasText = (nameTyped && name.isNotBlank() && name != initialName) || purpose.isNotBlank()
     val sheet = rememberGoatFormSheet(isDirty = hasText, isBusy = effectiveBusy, onClose = onClose)
     val nameLabel = stringResource(R.string.bot_roster_name)
-    ModalBottomSheet(onDismissRequest = { if (!effectiveBusy) onClose() }, sheetState = sheet.state, properties = sheet.properties, containerColor = GoatTheme.colors.screen) {
+    ModalBottomSheet(onDismissRequest = { if (!effectiveBusy) onClose() }, modifier = Modifier.clearFocusOnOutsideTouch(), sheetState = sheet.state, properties = sheet.properties, containerColor = GoatTheme.colors.screen) {
         GoatFormSheetBack(sheet)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

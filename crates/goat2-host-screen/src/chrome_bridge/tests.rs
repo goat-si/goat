@@ -39,22 +39,32 @@ const VALID_EXT_ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklm
 const VALID_INSTANCE_A: &str = "0123456789abcdef0123456789abcdef";
 const VALID_INSTANCE_B: &str = "fedcba9876543210fedcba9876543210";
 
-fn short_temp_dir() -> tempfile::TempDir {
-    // Keep Unix socket paths comfortably under macOS's 104-byte sun_path limit.
-    #[cfg(unix)]
-    {
-        tempfile::Builder::new()
-            .prefix("g2cb-")
-            .tempdir_in("/tmp")
-            .expect("create short tempdir")
-    }
-    #[cfg(not(unix))]
-    {
-        tempfile::Builder::new()
-            .prefix("g2cb-")
-            .tempdir()
-            .expect("create tempdir")
-    }
+/// Unix socket paths must stay under macOS's 104 bytes, so the folder is directly in /tmp there.
+pub(crate) fn short_temp_dir() -> tempfile::TempDir {
+    let root = if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    };
+    tempfile::Builder::new()
+        .prefix("g2cb-")
+        .tempdir_in(root)
+        .expect("create short tempdir")
+}
+
+pub(crate) async fn send_json(stream: &mut super::ipc::IpcStream, frame: &impl serde::Serialize) {
+    let bytes = serde_json::to_vec(frame).expect("serialize frame");
+    write_frame_async(stream, &bytes, MAX_CLIENT_FRAME_BYTES)
+        .await
+        .expect("write frame");
+}
+
+pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> T {
+    let read = read_frame_async(stream, MAX_HOST_FRAME_BYTES);
+    let bytes = tokio::time::timeout(Duration::from_secs(10), read).await;
+    serde_json::from_slice(&bytes.expect("no frame in time").expect("read frame")).expect("json")
 }
 
 #[test]
@@ -93,39 +103,21 @@ fn chunking_roundtrips_2mib_and_6mib_and_respects_900k_cap() {
     // 2 MiB payload containing JSON quotes and multibyte UTF-8 characters.
     let unit = r#"{"k":"한글\"quoted\"\\data"}"#;
     let payload_2m = unit.repeat((2 * 1024 * 1024) / unit.len() + 1);
-    let frames = encode_host_outbound_frames(&payload_2m).expect("encode 2 MiB");
-    assert!(frames.len() >= 3);
-    for frame in &frames {
-        assert!(
-            frame.len() <= MAX_HOST_FRAME_BYTES,
-            "chunk frame {} exceeded {}",
-            frame.len(),
-            MAX_HOST_FRAME_BYTES
-        );
-    }
-
-    let mut reassembler = ChunkReassembler::new();
-    let mut output = None;
-    for frame in frames {
-        let parsed: ChunkFrame = serde_json::from_slice(&frame).expect("parse chunk");
-        output = reassembler.feed(parsed, 1_000).expect("feed chunk");
-    }
-    assert_eq!(output.as_deref(), Some(payload_2m.as_str()));
-    assert_eq!(reassembler.active_stream_count(), 0);
-
-    // 6 MiB base64-like screenshot payload roundtrip.
+    // 6 MiB base64-like screenshot payload.
     let payload_6m = "A".repeat(6 * 1024 * 1024);
-    let frames_6m = encode_host_outbound_frames(&payload_6m).expect("encode 6 MiB");
-    assert!(frames_6m.len() <= 12);
-    for frame in &frames_6m {
-        assert!(frame.len() <= MAX_HOST_FRAME_BYTES);
+    let mut reassembler = ChunkReassembler::new();
+    for (payload, frame_count, now) in [(payload_2m, 3..=12, 1_000), (payload_6m, 1..=12, 2_000)] {
+        let frames = encode_host_outbound_frames(&payload).expect("encode");
+        assert!(frame_count.contains(&frames.len()), "{}", frames.len());
+        let mut output = None;
+        for frame in frames {
+            assert!(frame.len() <= MAX_HOST_FRAME_BYTES, "{}", frame.len());
+            let parsed: ChunkFrame = serde_json::from_slice(&frame).expect("parse chunk");
+            output = reassembler.feed(parsed, now).expect("feed chunk");
+        }
+        assert!(output.as_deref() == Some(payload.as_str()));
+        assert_eq!(reassembler.active_stream_count(), 0);
     }
-    let mut reassembled_6m = None;
-    for frame in frames_6m {
-        let parsed: ChunkFrame = serde_json::from_slice(&frame).expect("parse 6M chunk");
-        reassembled_6m = reassembler.feed(parsed, 2_000).expect("feed 6M chunk");
-    }
-    assert_eq!(reassembled_6m.as_deref(), Some(payload_6m.as_str()));
 }
 
 #[test]
@@ -144,52 +136,28 @@ fn chunk_reassembler_rejects_corrupt_out_of_order_oversize_and_expired() {
     let err = r.feed(chunk("chk_over12", 0, 13, "abc".to_owned()), 100);
     assert!(matches!(err, Err(FramingError::InvalidChunk(_))));
 
-    // Out-of-order seq evicts stream immediately
-    assert!(
-        r.feed(chunk("chk_ooo", 0, 3, "part0".to_owned()), 100)
-            .expect("seq 0")
-            .is_none()
-    );
-    assert_eq!(r.active_stream_count(), 1);
-    let err = r.feed(chunk("chk_ooo", 2, 3, "part2".to_owned()), 110);
-    assert!(matches!(err, Err(FramingError::InvalidChunk(_))));
-    assert_eq!(r.active_stream_count(), 0);
-
-    // Duplicate seq=0 evicts stream
-    assert!(
-        r.feed(chunk("chk_dup", 0, 2, "a".to_owned()), 200)
-            .expect("seq 0")
-            .is_none()
-    );
-    let err = r.feed(chunk("chk_dup", 0, 2, "a".to_owned()), 210);
-    assert!(matches!(err, Err(FramingError::InvalidChunk(_))));
-    assert_eq!(r.active_stream_count(), 0);
-
-    // Oversize > 8 MiB rejected
-    let big_slice = "x".repeat(4 * 1024 * 1024 + 10);
-    assert!(
-        r.feed(chunk("chk_big", 0, 2, big_slice.clone()), 300)
-            .expect("first half")
-            .is_none()
-    );
-    let err = r.feed(chunk("chk_big", 1, 2, big_slice), 310);
-    assert!(matches!(
-        err,
-        Err(FramingError::ChunkReassemblyTooLarge {
-            max: MAX_CLIENT_FRAME_BYTES
-        })
-    ));
-    assert_eq!(r.active_stream_count(), 0);
-
-    // Expired after 30 s
-    assert!(
-        r.feed(chunk("chk_exp", 0, 2, "a".to_owned()), 1_000)
-            .expect("seq 0")
-            .is_none()
-    );
-    let err = r.feed(chunk("chk_exp", 1, 2, "b".to_owned()), 32_000);
-    assert!(matches!(err, Err(FramingError::InvalidChunk(_))));
-    assert_eq!(r.active_stream_count(), 0);
+    // Out of order, a repeated seq 0, over 8 MiB and older than 30 s: each is refused and evicts its stream.
+    let big = "x".repeat(4 * 1024 * 1024 + 10);
+    for (id, total, first, seq, second, started, at) in [
+        ("chk_ooo", 3, "part0", 2, "part2", 100, 110),
+        ("chk_dup", 2, "a", 0, "a", 200, 210),
+        ("chk_big", 2, big.as_str(), 1, big.as_str(), 300, 310),
+        ("chk_exp", 2, "a", 1, "b", 1_000, 32_000),
+    ] {
+        let begun = r.feed(chunk(id, 0, total, first.to_owned()), started);
+        assert!(begun.expect("seq 0").is_none());
+        assert_eq!(r.active_stream_count(), 1);
+        let err = r.feed(chunk(id, seq, total, second.to_owned()), at);
+        let max = MAX_CLIENT_FRAME_BYTES;
+        match err.expect_err(id) {
+            FramingError::ChunkReassemblyTooLarge { max: cap } => {
+                assert_eq!((id, cap), ("chk_big", max))
+            }
+            FramingError::InvalidChunk(_) => assert_ne!(id, "chk_big"),
+            other => panic!("{id}: {other:?}"),
+        }
+        assert_eq!(r.active_stream_count(), 0);
+    }
 
     // > 8 MiB outbound refused
     let too_large_out = "z".repeat(MAX_CLIENT_FRAME_BYTES + 1);
@@ -227,18 +195,17 @@ fn extension_hello() -> HelloFrame {
         profile_label: "Personal".to_owned(),
         client_nonce: generate_nonce(),
         capabilities: vec![],
+        file_scheme_access: Some(true),
     }
 }
 
 #[test]
 fn auth_handshake_validates_hmac_ttl_skew_version_and_redaction() {
     let secret = BridgeSecret::generate();
-    let debug_str = format!("{secret:?}");
-    let display_str = format!("{secret}");
-    assert!(!debug_str.contains(&secret.to_base64url()));
-    assert!(!display_str.contains(&secret.to_base64url()));
-    assert!(debug_str.contains("REDACTED"));
-    assert!(display_str.contains("REDACTED"));
+    for shown in [format!("{secret:?}"), format!("{secret}")] {
+        assert!(!shown.contains(&secret.to_base64url()));
+        assert!(shown.contains("REDACTED"));
+    }
 
     assert!(validate_extension_id(VALID_EXT_ID));
     assert!(!validate_extension_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
@@ -288,6 +255,7 @@ fn auth_handshake_validates_hmac_ttl_skew_version_and_redaction() {
     let response = respond(&secret, &challenge, 100_500).expect("build response");
     let (session, ok) = complete_handshake(pending, response, 100_600).expect("complete handshake");
     assert_eq!(session.profile_label, "Work");
+    assert_eq!(session.file_scheme_access, Some(true));
     assert!(verify_server_auth_ok(
         &secret,
         VALID_EXT_ID,
@@ -297,31 +265,19 @@ fn auth_handshake_validates_hmac_ttl_skew_version_and_redaction() {
         &ok
     ));
 
-    // Expired challenge (> 10 s) rejected.
-    let (pending_exp, challenge_exp) = begin().expect("begin exp");
-    let resp_exp =
-        respond(&secret, &challenge_exp, 100_000 + CHALLENGE_TTL_MS + 1).expect("build exp");
-    assert!(matches!(
-        complete_handshake(pending_exp, resp_exp, 100_000 + CHALLENGE_TTL_MS + 1),
-        Err(AuthError::ChallengeExpired)
-    ));
-
-    // Clock skew (> 30 s) rejected.
-    let (pending_skew, challenge_skew) = begin().expect("begin skew");
-    let resp_skew = respond(&secret, &challenge_skew, 140_000).expect("build skew");
-    assert!(matches!(
-        complete_handshake(pending_skew, resp_skew, 100_500),
-        Err(AuthError::ClockSkewExceeded)
-    ));
-
-    // Wrong HMAC proof rejected.
-    let (pending_bad, challenge_bad) = begin().expect("begin bad");
-    let wrong_secret = BridgeSecret::generate();
-    let resp_bad = respond(&wrong_secret, &challenge_bad, 100_200).expect("build bad");
-    assert!(matches!(
-        complete_handshake(pending_bad, resp_bad, 100_200),
-        Err(AuthError::InvalidProof)
-    ));
+    // Expired challenge (> 10 s), clock skew (> 30 s) and a wrong HMAC proof are rejected.
+    let refused = |key: &BridgeSecret, responded, completed| {
+        let (pending, challenge) = begin().expect("begin");
+        let response = respond(key, &challenge, responded).expect("build response");
+        complete_handshake(pending, response, completed).err()
+    };
+    let late = 100_000 + CHALLENGE_TTL_MS + 1;
+    let expired = refused(&secret, late, late);
+    assert!(matches!(expired, Some(AuthError::ChallengeExpired)));
+    let skewed = refused(&secret, 140_000, 100_500);
+    assert!(matches!(skewed, Some(AuthError::ClockSkewExceeded)));
+    let forged = refused(&BridgeSecret::generate(), 100_200, 100_200);
+    assert!(matches!(forged, Some(AuthError::InvalidProof)));
 
     // Protocol mismatch -> extension_update_required / host_update_required.
     let mut old_ext = base_hello.clone();
@@ -443,44 +399,39 @@ async fn send_hello(
     let mut stream = connect_ipc(data_dir).await.expect("connect ipc");
 
     let preamble = ShimAuthPreamble::build(bridge_secret, VALID_EXT_ORIGIN).expect("shim preamble");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(&preamble).expect("ser preamble"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write preamble");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(hello).expect("ser hello"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write hello");
+    send_json(&mut stream, &preamble).await;
+    send_json(&mut stream, hello).await;
     stream
 }
 
-async fn connect_fake_extension(
+async fn answer(stream: &mut super::ipc::IpcStream, request: &Value, mut body: Value) {
+    body["v"] = json!(PROTOCOL_VERSION);
+    body["t"] = json!("cdp.res");
+    body["reqId"] = request["reqId"].clone();
+    send_json(stream, &body).await;
+}
+
+pub(crate) async fn connect_fake_extension(
     data_dir: &std::path::Path,
+    browser_family: &str,
     instance_id: &str,
     profile_label: &str,
     existing_pair_key: Option<BridgeSecret>,
 ) -> (super::ipc::IpcStream, BridgeSecret, String) {
     let bridge_secret = read_bridge_secret(data_dir).expect("read bridge secret");
     let hello = HelloFrame {
+        browser_family: browser_family.to_owned(),
         instance_id: instance_id.to_owned(),
         profile_label: profile_label.to_owned(),
-        capabilities: vec!["cdp_flat_session_125".to_owned(), "tab_groups".to_owned()],
+        capabilities: ["cdp_flat_session_125", "script_catalog"]
+            .map(String::from)
+            .into(),
         ..extension_hello()
     };
     let client_nonce = &hello.client_nonce;
     let mut stream = send_hello(data_dir, &bridge_secret, &hello).await;
 
-    let challenge_raw = read_frame_async(&mut stream, MAX_PRE_AUTH_FRAME_BYTES)
-        .await
-        .expect("read challenge");
-    let challenge: super::auth::AuthChallengeFrame =
-        serde_json::from_slice(&challenge_raw).expect("parse challenge");
+    let challenge: super::auth::AuthChallengeFrame = read_json(&mut stream).await;
 
     let pair_secret = match (&challenge.bootstrap_pair_key, existing_pair_key) {
         (Some(b64), _) => BridgeSecret::from_base64url(b64).expect("decode bootstrap key"),
@@ -497,18 +448,9 @@ async fn connect_fake_extension(
         super::broker::now_unix_ms(),
     )
     .expect("build response");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(&response).expect("ser response"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write response");
+    send_json(&mut stream, &response).await;
 
-    let ok_raw = read_frame_async(&mut stream, MAX_PRE_AUTH_FRAME_BYTES)
-        .await
-        .expect("read auth.ok");
-    let ok: super::auth::AuthOkFrame = serde_json::from_slice(&ok_raw).expect("parse auth.ok");
+    let ok: super::auth::AuthOkFrame = read_json(&mut stream).await;
     assert!(verify_server_auth_ok(
         &pair_secret,
         VALID_EXT_ID,
@@ -534,7 +476,7 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
 
     // Connect Profile A (Personal).
     let (mut ext_a, pair_a, key_a) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Personal", None).await;
     let ev = tokio::time::timeout(Duration::from_secs(2), events.recv())
         .await
         .expect("connected event timeout")
@@ -547,7 +489,7 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
 
     // Connect Profile B (Work).
     let (_ext_b, _pair_b, key_b) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_B, "Work", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_B, "Work", None).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), events.recv())
         .await
         .expect("profile b event");
@@ -557,53 +499,66 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
         handle.resolve_profile(None),
         Err(ChromeBridgeError::ProfileSelectionRequired { profiles }) if profiles.len() == 2
     ));
-    assert_eq!(
-        handle
-            .resolve_profile(Some("Work"))
-            .expect("select by label")
-            .profile_key,
-        key_b
-    );
+    let by_label = handle.resolve_profile(Some("Work"));
+    assert_eq!(by_label.expect("select by label").profile_key, key_b);
 
     // Supersede Profile A with a second SW connection using the persisted pair_a (no bootstrap key!).
-    let (mut ext_a2, _, key_a2) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", Some(pair_a)).await;
+    let (mut ext_a2, _, key_a2) = connect_fake_extension(
+        tmp.path(),
+        "chrome",
+        VALID_INSTANCE_A,
+        "Personal",
+        Some(pair_a),
+    )
+    .await;
     assert_eq!(key_a2, key_a);
 
     // Old connection receives replaced_by_newer_connection frame.
-    let superseded_raw = tokio::time::timeout(
-        Duration::from_secs(2),
-        read_frame_async(&mut ext_a, MAX_HOST_FRAME_BYTES),
-    )
-    .await
-    .expect("read superseded timeout")
-    .expect("read superseded frame");
-    let superseded_val: Value = serde_json::from_slice(&superseded_raw).expect("parse superseded");
+    let superseded_val = read_json::<Value>(&mut ext_a).await;
     assert_eq!(superseded_val["code"], "replaced_by_newer_connection");
+
+    // Input and uploads name the page the tab showed last. A frame's own session names none.
+    let frame = json!({"id": "main", "loaderId": "L1", "url": "https://a.test/"});
+    let shown = json!({"v": 1, "t": "cdp.event", "tabId": 42, "method": "Page.frameNavigated", "params": {"frame": frame}});
+    let mut framed = shown.clone();
+    framed["params"]["frame"] = json!({"id": "sub", "parentId": "main", "loaderId": "S1"});
+    for event in [&shown, &framed] {
+        send_json(&mut ext_a2, event).await;
+        while !matches!(events.recv().await, Ok(ChromeBridgeEvent::CdpEvent { .. })) {}
+    }
+    for (session, method, loader) in [
+        (None, "Input.insertText", json!("L1")),
+        (Some("oopif_1"), "Input.insertText", Value::Null),
+        (None, "DOM.setFileInputFiles", json!("L1")),
+    ] {
+        let soon = Instant::now() + Duration::from_secs(5);
+        let typing = handle.send_cdp_call(&key_a2, 42, session, method, json!({}), soon);
+        let (typed, ()) = tokio::join!(typing, async {
+            let request = read_json::<Value>(&mut ext_a2).await;
+            assert_eq!(request["loaderId"], loader);
+            answer(&mut ext_a2, &request, json!({"ok": true, "result": {}})).await;
+        });
+        typed.expect("typed");
+    }
 
     // Send a CDP call and answer with a > 2 MiB chunked response.
     let rpc_handle = handle.clone();
     let call_task = tokio::spawn(async move {
+        let until = Instant::now() + Duration::from_secs(5);
+        let png = json!({ "format": "png" });
         rpc_handle
             .send_cdp_call(
                 &key_a2,
                 42,
                 Some("oopif_1"),
                 "Page.captureScreenshot",
-                json!({ "format": "png" }),
-                Instant::now() + Duration::from_secs(5),
+                png,
+                until,
             )
             .await
     });
 
-    let req_raw = tokio::time::timeout(
-        Duration::from_secs(2),
-        read_frame_async(&mut ext_a2, MAX_HOST_FRAME_BYTES),
-    )
-    .await
-    .expect("read cdp.call")
-    .expect("cdp.call frame");
-    let req_val: Value = serde_json::from_slice(&req_raw).expect("parse cdp.call");
+    let req_val = read_json::<Value>(&mut ext_a2).await;
     assert_eq!(req_val["t"], "cdp.call");
     assert_eq!(req_val["tabId"], 42);
     assert_eq!(req_val["sessionId"], "oopif_1");
@@ -626,51 +581,47 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
             .expect("write response chunk");
     }
 
-    let cdp_result = call_task
-        .await
-        .expect("join rpc")
-        .expect("2MiB chunked cdp result");
-    assert_eq!(
-        cdp_result["data"].as_str().map(str::len),
-        Some(2 * 1024 * 1024)
-    );
+    let answered = call_task.await.expect("join rpc");
+    let cdp_result = answered.expect("2MiB chunked cdp result");
+    let size = cdp_result["data"].as_str().map(str::len);
+    assert_eq!(size, Some(2 * 1024 * 1024));
 
     // Verify PairKeyStore persisted the key on disk with 0600 permissions.
-    let reloaded = PairKeyStore::load(tmp.path()).expect("reload pair store");
-    let _ = reloaded;
+    PairKeyStore::load(tmp.path()).expect("reload pair store");
 
     broker.shutdown().await;
+}
+
+type ShimInput = (mpsc::Sender<Vec<u8>>, tokio::sync::watch::Sender<bool>);
+type ShimOutput = mpsc::UnboundedReceiver<Vec<u8>>;
+
+/// Runs the shim. The senders are its input and its end of input, the receiver is what it prints.
+fn start_shim(data_dir: &std::path::Path) -> (ShimInput, ShimOutput, tokio::task::JoinHandle<()>) {
+    let (stdin_tx, stdin_rx) = mpsc::channel(8);
+    let (eof_tx, eof_rx) = tokio::sync::watch::channel(false);
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    let data_dir = data_dir.to_path_buf();
+    let task = tokio::spawn(async move {
+        let print = move |frame: &[u8]| {
+            let _ = out_tx.send(frame.to_vec());
+            Ok(())
+        };
+        run_shim_loop(&data_dir, VALID_EXT_ORIGIN, stdin_rx, eof_rx, print).await;
+    });
+    ((stdin_tx, eof_tx), out_rx, task)
+}
+
+async fn shim_frame(printed: &mut ShimOutput) -> Value {
+    let frame = tokio::time::timeout(Duration::from_secs(2), printed.recv()).await;
+    serde_json::from_slice(&frame.expect("shim timeout").expect("shim frame")).expect("json")
 }
 
 #[tokio::test]
 async fn shim_emits_host_status_false_when_daemon_down_and_exits_on_eof() {
     let tmp = short_temp_dir();
-    let (_stdin_tx, stdin_rx) = mpsc::channel::<Vec<u8>>(4);
-    let (eof_tx, eof_rx) = tokio::sync::watch::channel(false);
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let ((_stdin_tx, eof_tx), mut out_rx, task) = start_shim(tmp.path());
 
-    let task = tokio::spawn({
-        let data_dir = tmp.path().to_path_buf();
-        async move {
-            run_shim_loop(
-                &data_dir,
-                VALID_EXT_ORIGIN,
-                stdin_rx,
-                eof_rx,
-                move |frame| {
-                    let _ = out_tx.send(frame.to_vec());
-                    Ok(())
-                },
-            )
-            .await;
-        }
-    });
-
-    let first = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
-        .await
-        .expect("host_status timeout")
-        .expect("host_status frame");
-    let parsed: Value = serde_json::from_slice(&first).expect("parse host_status");
+    let parsed = shim_frame(&mut out_rx).await;
     assert_eq!(parsed["t"], "host_status");
     assert_eq!(parsed["running"], false);
 
@@ -701,25 +652,28 @@ fn shim_arg_parser_validates_origin_and_windows_parent_flag() {
 fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     let tmp = short_temp_dir();
     let home = tmp.path().join("home");
-    let data = tmp.path().join("data");
+    let xdg = tmp.path().join("xdg");
     let fake_bin = tmp.path().join("goat2-host");
     std::fs::write(&fake_bin, b"#!/bin/sh\n").expect("fake bin");
 
-    // macOS: 10 browsers enumerated; install writes detected browsers + wrapper.
+    // macOS: 11 browsers enumerated; install writes detected browsers + wrapper.
     let chrome_dir = home.join("Library/Application Support/Google/Chrome");
     let arc_dir = home.join("Library/Application Support/Arc/User Data");
+    let aside_dir = home.join("Library/Application Support/Aside");
     std::fs::create_dir_all(&chrome_dir).expect("chrome dir");
     std::fs::create_dir_all(&arc_dir).expect("arc dir");
+    std::fs::create_dir_all(&aside_dir).expect("aside dir");
 
-    let mac_env = InstallEnv {
-        os: TargetOs::MacOs,
+    let env_for = |os: TargetOs| InstallEnv {
+        os,
         home_dir: home.clone(),
-        xdg_config_home: None,
-        local_app_data: None,
-        data_dir: data.clone(),
+        xdg_config_home: Some(xdg.clone()),
+        local_app_data: Some(tmp.path().join("localappdata")),
+        data_dir: tmp.path().join(format!("data_{os:?}")),
         host_binary: fake_bin.clone(),
     };
-    assert_eq!(mac_env.browser_targets(BridgeChannel::Stable).len(), 10);
+    let mac_env = env_for(TargetOs::MacOs);
+    assert_eq!(mac_env.browser_targets(BridgeChannel::Stable).len(), 11);
 
     let install_rep = install(
         &mac_env,
@@ -739,7 +693,7 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
         .filter(|b| b.installed)
         .map(|b| b.browser_id.as_str())
         .collect();
-    assert_eq!(installed_ids, vec!["chrome", "arc"]);
+    assert_eq!(installed_ids, vec!["chrome", "arc", "aside"]);
 
     // Status matches installed manifests and wrapper.
     let st = status(&mac_env, BridgeChannel::Stable);
@@ -760,18 +714,10 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     );
 
     // Linux: 9 browsers + Flatpak/Snap doctor hints.
-    let xdg = tmp.path().join("xdg");
     std::fs::create_dir_all(xdg.join("google-chrome")).expect("linux chrome");
     std::fs::create_dir_all(home.join(".var/app/com.google.Chrome")).expect("flatpak");
     std::fs::create_dir_all(home.join("snap/chromium")).expect("snap");
-    let linux_env = InstallEnv {
-        os: TargetOs::Linux,
-        home_dir: home.clone(),
-        xdg_config_home: Some(xdg),
-        local_app_data: None,
-        data_dir: tmp.path().join("data_linux"),
-        host_binary: fake_bin.clone(),
-    };
+    let linux_env = env_for(TargetOs::Linux);
     assert_eq!(linux_env.browser_targets(BridgeChannel::Stable).len(), 9);
     let linux_doc = doctor(&linux_env, BridgeChannel::Stable);
     assert!(
@@ -788,15 +734,7 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     );
 
     // Windows: 4 HKCU targets + stable LOCALAPPDATA path.
-    let win_env = InstallEnv {
-        os: TargetOs::Windows,
-        home_dir: home,
-        xdg_config_home: None,
-        local_app_data: Some(tmp.path().join("localappdata")),
-        data_dir: tmp.path().join("data_win"),
-        host_binary: fake_bin,
-    };
-    let win_targets = win_env.browser_targets(BridgeChannel::Stable);
+    let win_targets = env_for(TargetOs::Windows).browser_targets(BridgeChannel::Stable);
     assert_eq!(win_targets.len(), 4);
     assert!(win_targets.iter().all(|t| {
         t.windows_registry_key
@@ -876,28 +814,21 @@ async fn review_r1_regressions_unverified_bootstrap_not_persisted_and_token_remo
             ..extension_hello()
         };
         let mut s = send_hello(tmp.path(), &bridge_secret, &bad_hello).await;
-        let err_raw = read_frame_async(&mut s, MAX_PRE_AUTH_FRAME_BYTES)
-            .await
-            .expect("read auth.error");
-        let err_val: Value = serde_json::from_slice(&err_raw).expect("parse auth.error");
+        let err_val: Value = read_json(&mut s).await;
         assert_eq!(err_val["code"], "invalid_extension_id");
     }
 
     // Attempt 2: valid hello, receive bootstrap_pair_key, then disconnect BEFORE auth.response.
     {
         let mut s = send_hello(tmp.path(), &bridge_secret, &extension_hello()).await;
-        let challenge_raw = read_frame_async(&mut s, MAX_PRE_AUTH_FRAME_BYTES)
-            .await
-            .expect("read challenge");
-        let challenge: super::auth::AuthChallengeFrame =
-            serde_json::from_slice(&challenge_raw).expect("parse challenge");
+        let challenge: super::auth::AuthChallengeFrame = read_json(&mut s).await;
         assert!(challenge.bootstrap_pair_key.is_some());
         // Drop connection without replying; key must NOT be persisted.
     }
 
     // Attempt 3: retry must STILL receive a fresh bootstrap_pair_key and complete cleanly.
     let (_stream, _pair_key, profile_key) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Personal", None).await;
     assert!(profile_key.starts_with("chrome:"));
 
     // P1-4: broker shutdown must remove live chrome-bridge.token.
@@ -913,7 +844,7 @@ async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
     let broker = ChromeBridgeBroker::start(tmp.path(), "0.1.0").expect("start broker");
     let handle = broker.handle();
     let (stream, _, profile_key) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Personal", None).await;
     let (mut ext_read, mut ext_write) = tokio::io::split(stream);
 
     // Concurrently push 3 large chunked RPC calls from host while extension streams pings and
@@ -941,10 +872,7 @@ async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
         let mut reassembler = ChunkReassembler::new();
         let mut handled = 0usize;
         while handled < 3 {
-            let raw = read_frame_async(&mut ext_read, MAX_HOST_FRAME_BYTES)
-                .await
-                .expect("ext read frame");
-            let val: Value = serde_json::from_slice(&raw).expect("ext parse json");
+            let val: Value = read_json(&mut ext_read).await;
             let msg = if val["t"] == "chunk" {
                 let chunk: ChunkFrame = serde_json::from_value(val).expect("chunk");
                 match reassembler.feed(chunk, 1_000).expect("feed") {
@@ -1001,33 +929,10 @@ async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
 async fn review_r1_regression_shim_does_not_spin_or_replay_non_hello() {
     let tmp = short_temp_dir();
     let broker = ChromeBridgeBroker::start(tmp.path(), "0.1.0").expect("start broker");
-    let (stdin_tx, stdin_rx) = mpsc::channel::<Vec<u8>>(8);
-    let (eof_tx, eof_rx) = tokio::sync::watch::channel(false);
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-
-    let task = tokio::spawn({
-        let data_dir = tmp.path().to_path_buf();
-        async move {
-            run_shim_loop(
-                &data_dir,
-                VALID_EXT_ORIGIN,
-                stdin_rx,
-                eof_rx,
-                move |frame| {
-                    let _ = out_tx.send(frame.to_vec());
-                    Ok(())
-                },
-            )
-            .await;
-        }
-    });
+    let ((stdin_tx, eof_tx), mut out_rx, task) = start_shim(tmp.path());
 
     // Wait for connected host_status: true.
-    let first = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
-        .await
-        .expect("status timeout")
-        .expect("status");
-    let first_val: Value = serde_json::from_slice(&first).expect("parse status");
+    let first_val = shim_frame(&mut out_rx).await;
     assert_eq!(first_val["running"], true);
 
     // Send a non-hello frame (`pong`) which broker rejects with auth.error and closes connection.
@@ -1035,11 +940,7 @@ async fn review_r1_regression_shim_does_not_spin_or_replay_non_hello() {
         .send(br#"{"v":1,"t":"pong","ts":1}"#.to_vec())
         .await
         .expect("send pong");
-    let err_frame = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
-        .await
-        .expect("auth.error timeout")
-        .expect("auth.error");
-    let err_val: Value = serde_json::from_slice(&err_frame).expect("parse auth.error");
+    let err_val = shim_frame(&mut out_rx).await;
     assert_eq!(err_val["t"], "auth.error");
 
     // Verify shim backs off instead of immediately spinning out dozens of host_status frames.
@@ -1132,7 +1033,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     let handle = broker.handle();
 
     let (mut ext_stream, _pair_key, profile_key) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Work", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Work", None).await;
 
     // Grant two origins live on this profile session.
     handle
@@ -1152,27 +1053,22 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     let read_handle = handle.clone();
     let pk_for_read = profile_key.clone();
     let in_flight = tokio::spawn(async move {
+        let title = json!({"functionDeclaration": "() => document.title"});
+        let until = Instant::now() + Duration::from_secs(5);
         read_handle
             .send_cdp_call(
                 &pk_for_read,
                 101,
                 None,
                 "Runtime.callFunctionOn",
-                json!({"functionDeclaration": "() => document.title"}),
-                Instant::now() + Duration::from_secs(5),
+                title,
+                until,
             )
             .await
     });
 
     // Wait for the outbound cdp.call frame to arrive at the extension so the RPC is guaranteed in-flight.
-    let inbound_frame = tokio::time::timeout(
-        Duration::from_secs(2),
-        read_frame_async(&mut ext_stream, MAX_HOST_FRAME_BYTES),
-    )
-    .await
-    .expect("read cdp.call timeout")
-    .expect("read cdp.call");
-    let parsed_call: Value = serde_json::from_slice(&inbound_frame).expect("parse cdp.call");
+    let parsed_call = read_json::<Value>(&mut ext_stream).await;
     assert_eq!(parsed_call["t"], "cdp.call");
     assert_eq!(parsed_call["tabId"], 101);
 
@@ -1190,15 +1086,10 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     assert_eq!(err.wire_code(), "origin_grant_revoked");
 
     // Subsequent navigation or read on revoked origin fails immediately without sending to Chrome.
+    let until = Instant::now() + Duration::from_secs(5);
+    let settings = json!({"url": "https://app.example.test/settings"});
     let denied = handle
-        .send_cdp_call(
-            &profile_key,
-            101,
-            None,
-            "Page.navigate",
-            json!({"url": "https://app.example.test/settings"}),
-            Instant::now() + Duration::from_secs(2),
-        )
+        .send_cdp_call(&profile_key, 101, None, "Page.navigate", settings, until)
         .await
         .expect_err("revoked origin must be denied");
     assert_eq!(denied.wire_code(), "origin_grant_revoked");
@@ -1207,44 +1098,79 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     assert_eq!(handle.connected_profiles().len(), 1);
     let docs_handle = handle.clone();
     let pk_docs = profile_key.clone();
+    let observe = crate::direct_cdp::scripts::OBSERVE_FN;
     let docs_call = tokio::spawn(async move {
+        let params = json!({"functionDeclaration": observe, "returnByValue": true});
         docs_handle
-            .send_cdp_call(
-                &pk_docs,
-                102,
-                None,
-                "Runtime.callFunctionOn",
-                json!({"functionDeclaration": "() => 1"}),
-                Instant::now() + Duration::from_secs(5),
-            )
+            .send_cdp_call(&pk_docs, 102, None, "Runtime.callFunctionOn", params, until)
             .await
     });
-    let docs_frame = tokio::time::timeout(
-        Duration::from_secs(2),
-        read_frame_async(&mut ext_stream, MAX_HOST_FRAME_BYTES),
-    )
-    .await
-    .expect("docs cdp.call timeout")
-    .expect("docs cdp.call");
-    let docs_req: Value = serde_json::from_slice(&docs_frame).expect("parse docs cdp.call");
-    let docs_res = json!({
-        "v": PROTOCOL_VERSION,
-        "t": "cdp.res",
-        "reqId": docs_req["reqId"],
-        "ok": true,
-        "result": {"value": 1}
-    });
-    write_frame_async(
+    // A page script goes by name, and in full once the extension says its copy is another one.
+    let named = read_json::<Value>(&mut ext_stream).await;
+    assert_eq!(named["scriptId"], "observe");
+    assert_eq!(named["params"], json!({"returnByValue": true}));
+    let no_script = json!({"code": "NO_SCRIPT", "message": "", "nothingSent": true});
+    answer(
         &mut ext_stream,
-        &serde_json::to_vec(&docs_res).unwrap(),
-        MAX_CLIENT_FRAME_BYTES,
+        &named,
+        json!({"ok": false, "error": no_script}),
     )
-    .await
-    .expect("send docs cdp.res");
+    .await;
+    let full = read_json::<Value>(&mut ext_stream).await;
+    assert_eq!(full["params"]["functionDeclaration"], observe);
+    assert!(full["scriptId"].is_null() && full["effect"] == named["effect"]);
+    answer(
+        &mut ext_stream,
+        &full,
+        json!({"ok": true, "result": {"value": 1}}),
+    )
+    .await;
     assert_eq!(
         docs_call.await.unwrap().expect("docs call ok"),
         json!({"value": 1})
     );
+    let unlisted = handle
+        .send_cdp_call(
+            &profile_key,
+            102,
+            None,
+            "Page.setDocumentContent",
+            json!({}),
+            until,
+        )
+        .await
+        .expect_err("a method that is not on the list");
+    assert_eq!(unlisted.wire_code(), "restricted_cdp_method");
+
+    // Tab 102 goes to the revoked origin: its frames stop at once, also before tab.updated says so.
+    let mut events = handle.subscribe_events();
+    for (method, params) in [
+        ("Page.screencastFrame", json!({})),
+        (
+            "Page.frameNavigated",
+            json!({"frame": {"url": "https://app.example.test/"}}),
+        ),
+        ("Page.screencastFrame", json!({})),
+        (
+            "Page.frameNavigated",
+            json!({"frame": {"url": "http://docs.example.test/"}}),
+        ),
+        ("Page.screencastFrame", json!({})),
+        ("Page.loadEventFired", json!({})),
+    ] {
+        let event =
+            json!({"v": 1, "t": "cdp.event", "tabId": 102, "method": method, "params": params});
+        send_json(&mut ext_stream, &event).await;
+    }
+    for expected in [
+        "Page.screencastFrame",
+        "Page.frameNavigated",
+        "Page.frameNavigated",
+        "Page.loadEventFired",
+    ] {
+        let event = events.recv().await.expect("event");
+        assert!(matches!(event, ChromeBridgeEvent::CdpEvent { method, .. } if method == expected));
+    }
 
     // Unknown tab origin MUST fail closed while scoped grants are active.
     let unknown_tab_denied = handle
@@ -1254,7 +1180,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
             None,
             "Page.captureScreenshot",
             json!({}),
-            Instant::now() + Duration::from_secs(2),
+            until,
         )
         .await
         .expect_err("unknown tab origin must fail closed under scoped grants");
@@ -1263,28 +1189,25 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     // Consent-gated AEAD state handoff on the bridge: unregistered/forged consent rejected,
     // revoked origin rejected, host-registered consent sealed and opened cleanly.
     use crate::direct_cdp::state_handoff::StateHandoffOp;
+    let cookie = |name: &str, value: &str, domain: &str, same_site: &str| BrowserCookieRecord {
+        name: name.into(),
+        value: value.into(),
+        domain: domain.into(),
+        path: "/".into(),
+        secure: true,
+        http_only: true,
+        same_site: Some(same_site.into()),
+        expires: None,
+    };
     let payload = BrowserStatePayload {
         cookies: vec![
-            BrowserCookieRecord {
-                name: "sid".into(),
-                value: "CANARY-BRIDGE-COOKIE-99".into(),
-                domain: "docs.example.test".into(),
-                path: "/".into(),
-                secure: true,
-                http_only: true,
-                same_site: Some("Lax".into()),
-                expires: None,
-            },
-            BrowserCookieRecord {
-                name: "other".into(),
-                value: "CANARY-UNCONSENTED-00".into(),
-                domain: "app.example.test".into(),
-                path: "/".into(),
-                secure: true,
-                http_only: true,
-                same_site: Some("Strict".into()),
-                expires: None,
-            },
+            cookie("sid", "CANARY-BRIDGE-COOKIE-99", "docs.example.test", "Lax"),
+            cookie(
+                "other",
+                "CANARY-UNCONSENTED-00",
+                "app.example.test",
+                "Strict",
+            ),
         ],
         storage: vec![OriginStorageRecords {
             origin: "https://docs.example.test".into(),
@@ -1292,54 +1215,40 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
             session_storage: vec![],
         }],
     };
+    let seal =
+        |id: &str| handle.seal_exported_state(&profile_key, id, &profile_key, 1000, &payload);
+    let open = |id: &str, sealed: &_| {
+        handle.open_imported_state(&profile_key, id, &profile_key, 1000, sealed)
+    };
     // Forged / unregistered consent ID MUST fail closed.
-    assert!(
-        handle
-            .seal_exported_state(
-                &profile_key,
-                "forged-consent-id",
-                &profile_key,
-                1000,
-                &payload
-            )
-            .is_err()
-    );
+    assert!(seal("forged-consent-id").is_err());
 
-    let revoked_consent = StateHandoffConsent {
-        consent_id: "c-rev".into(),
+    let consent = |id: &str, op, origin: &str| StateHandoffConsent {
+        consent_id: id.into(),
         thread_id: profile_key.clone(),
-        op: StateHandoffOp::Export,
-        allowed_origins: BTreeSet::from(["https://app.example.test".to_owned()]),
+        op,
+        allowed_origins: BTreeSet::from([origin.to_owned()]),
         include_cookies: true,
         include_storage: true,
         expires_at_ms: 9_999_999_999_999,
     };
+    let revoked_consent = consent("c-rev", StateHandoffOp::Export, "https://app.example.test");
     handle
         .state_consents()
         .register(revoked_consent, 1000)
         .expect("register revoked-origin consent");
-    assert!(
-        handle
-            .seal_exported_state(&profile_key, "c-rev", &profile_key, 1000, &payload)
-            .is_err()
-    );
+    assert!(seal("c-rev").is_err());
 
-    let granted_export_consent = StateHandoffConsent {
-        consent_id: "c-exp-docs".into(),
-        thread_id: profile_key.clone(),
-        op: StateHandoffOp::Export,
-        allowed_origins: BTreeSet::from(["https://docs.example.test".to_owned()]),
-        include_cookies: true,
-        include_storage: true,
-        expires_at_ms: 9_999_999_999_999,
-    };
+    let granted_export_consent = consent(
+        "c-exp-docs",
+        StateHandoffOp::Export,
+        "https://docs.example.test",
+    );
     handle
         .state_consents()
         .register(granted_export_consent, 1000)
         .expect("register export consent");
-    let exported = handle
-        .seal_exported_state(&profile_key, "c-exp-docs", &profile_key, 1000, &payload)
-        .expect("seal granted origin state");
+    let exported = seal("c-exp-docs").expect("seal granted origin state");
     assert_eq!(exported.cookie_count, 1);
     assert_eq!(exported.storage_entry_count, 1);
     let exported_json = serde_json::to_string(&exported).unwrap();
@@ -1348,40 +1257,18 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     assert!(!exported_json.contains("CANARY-UNCONSENTED-00"));
 
     // Export consent CANNOT be replayed for import (op mismatch must fail closed).
-    assert!(
-        handle
-            .open_imported_state(
-                &profile_key,
-                "c-exp-docs",
-                &profile_key,
-                1000,
-                &exported.sealed_state
-            )
-            .is_err()
-    );
+    assert!(open("c-exp-docs", &exported.sealed_state).is_err());
 
-    let granted_import_consent = StateHandoffConsent {
-        consent_id: "c-imp-docs".into(),
-        thread_id: profile_key.clone(),
-        op: StateHandoffOp::Import,
-        allowed_origins: BTreeSet::from(["https://docs.example.test".to_owned()]),
-        include_cookies: true,
-        include_storage: true,
-        expires_at_ms: 9_999_999_999_999,
-    };
+    let granted_import_consent = consent(
+        "c-imp-docs",
+        StateHandoffOp::Import,
+        "https://docs.example.test",
+    );
     handle
         .state_consents()
         .register(granted_import_consent, 1000)
         .expect("register import consent");
-    let imported = handle
-        .open_imported_state(
-            &profile_key,
-            "c-imp-docs",
-            &profile_key,
-            1000,
-            &exported.sealed_state,
-        )
-        .expect("open sealed state");
+    let imported = open("c-imp-docs", &exported.sealed_state).expect("open sealed state");
     assert_eq!(imported.cookies.len(), 1);
     assert_eq!(imported.cookies[0].value, "CANARY-BRIDGE-COOKIE-99");
     assert_eq!(

@@ -218,10 +218,6 @@ extension LiveGoatCoreClient {
         isRemoteHub: Bool,
         isHubHosted: Bool = false
     ) -> [GoatBotFullBot] {
-        let liveThreadsByRawID = Dictionary(
-            frames.liveThreads(environmentID: botEnvironmentID).map { (HostScopedThreadID.rawThreadID(from: $0.id), $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
         let hostSupportsChatTabs = frames.catalog.botChatTabsSupported(for: transportEnvironmentID)
         let envSnap = frames.botSettings.snapshot(for: transportEnvironmentID)
         let catalogModels = resolvedBotModels(for: transportEnvironmentID)
@@ -233,8 +229,8 @@ extension LiveGoatCoreClient {
                   profile["archivedAt"] == nil || profile["archivedAt"] is NSNull else { return nil }
             let name = (profile["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue ?? raw
             let isMain = LiveGoatCoreClientProjections.isMainBotProfile(profile)
-            let chats = Self.decodeOpenChats(profile: profile, sessionThreadID: thread, botName: name, liveThreadsByRawID: liveThreadsByRawID)
-            let closedChats = Self.decodeClosedChats(profile: profile, botName: name, liveThreadsByRawID: liveThreadsByRawID)
+            let chats = decodeOpenChats(profile: profile, sessionThreadID: thread, botName: name, machineID: botEnvironmentID)
+            let closedChats = decodeClosedChats(profile: profile, botName: name, machineID: botEnvironmentID)
             let decodedFace = BotFaceDescriptor.decode(from: profile["face"] as? [String: Any], isMain: isMain)
             let face: BotFaceDescriptor? = (decodedFace != nil && !isMain && decodedFace!.isGoat)
                 ? BotFaceDescriptor(shape: decodedFace!.shape, color: decodedFace!.color, isGoat: false, imageURL: decodedFace!.imageURL, imageCrop: decodedFace!.imageCrop)
@@ -597,19 +593,25 @@ extension LiveGoatCoreClient {
         return botSettingsDisplayName(for: envID, record: state.records[envID])
     }
 
-    static func decodeOpenChats(
+    func botChatTitle(_ threadID: String, on machineID: String) -> String? {
+        let scoped = HostScopedThreadID.format(environmentID: machineID, threadID: threadID)
+        let card = frames.liveThread(anyOf: [scoped], preferring: machineID)
+        return BotL10n.ownTitle(card?.title, source: card?.titleSource)
+    }
+
+    private func decodeOpenChats(
         profile: [String: Any],
         sessionThreadID: String,
         botName: String,
-        liveThreadsByRawID: [String: ThreadSummary]
+        machineID: String
     ) -> [GoatBotChat] {
-        var chats: [GoatBotChat] = [GoatBotChat(id: sessionThreadID, title: botName)]
+        var chats = [GoatBotChat(id: sessionThreadID, title: botChatTitle(sessionThreadID, on: machineID) ?? botName)]
         var seen: Set<String> = [sessionThreadID]
         for tab in (profile["chatTabs"] as? [[String: Any]]) ?? [] {
             if let closedAt = tab["closedAt"] as? String, !closedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
             guard let tabThread = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !tabThread.isEmpty, !tabThread.contains("::"), seen.insert(tabThread).inserted else { continue }
-            let resolvedTitle = BotL10n.ownTitle(liveThreadsByRawID[tabThread]?.title)
+            let resolvedTitle = botChatTitle(tabThread, on: machineID)
                 ?? (tab["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyValue
                 ?? botName
             chats.append(GoatBotChat(id: tabThread, title: resolvedTitle))
@@ -622,8 +624,8 @@ extension LiveGoatCoreClient {
     }
 
     /// Most recently closed first, as the host's last_closed_chat orders them; the later tab wins a tie.
-    static func decodeClosedChats(
-        profile: [String: Any], botName: String, liveThreadsByRawID: [String: ThreadSummary]
+    private func decodeClosedChats(
+        profile: [String: Any], botName: String, machineID: String
     ) -> [GoatBotChat] {
         let closed = ((profile["chatTabs"] as? [[String: Any]]) ?? []).enumerated().compactMap { index, tab -> (Date, Int, String)? in
             guard let closedAt = (tab["closedAt"] as? String)?.nonEmptyValue,
@@ -632,7 +634,7 @@ extension LiveGoatCoreClient {
             return (RFC3339FastParser.parseDate(closedAt) ?? .distantPast, index, id)
         }
         return closed.sorted { ($0.0, $0.1) > ($1.0, $1.1) }.map { _, _, id in
-            GoatBotChat(id: id, title: BotL10n.ownTitle(liveThreadsByRawID[id]?.title) ?? botName)
+            GoatBotChat(id: id, title: botChatTitle(id, on: machineID) ?? botName)
         }
     }
 

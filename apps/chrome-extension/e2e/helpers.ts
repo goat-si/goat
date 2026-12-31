@@ -35,12 +35,16 @@ export function assertOkResult(
   return res.result;
 }
 
+/** GOAT's control bar: the only element a test page has beside its head and body. */
+export const CONTROL_BAR = "[...document.documentElement.children].find((el) => el.localName === 'div')";
+
 export async function waitForTabReady(harness: ChromeExtensionE2EHarness, tabId: number): Promise<void> {
   await waitForCondition(
     `tab ${tabId} document.readyState === complete`,
     async () => {
       const res = await harness.cdpCall(tabId, "Runtime.evaluate", {
-        expression: "document.readyState",
+        // A new tab first shows an empty page, which is complete as well.
+        expression: "location.href === 'about:blank' ? 'loading' : document.readyState",
         readOnly: true,
         returnByValue: true,
       });
@@ -142,13 +146,11 @@ export async function getNodeCenterViaBoxModel(
   tabId: number,
   nodeId: number,
 ): Promise<{ readonly x: number; readonly y: number }> {
-  const box = assertOkResult(
-    await harness.cdpCall(tabId, "DOM.getBoxModel", { nodeId }),
-    `DOM.getBoxModel(${nodeId})`,
-  );
-  const model = isRecord(box["model"]) ? box["model"] : {};
-  const border = Array.isArray(model["border"]) ? model["border"] : [];
-  assert.ok(border.length >= 8, "DOM.getBoxModel border quad must have 8 coordinates");
+  const border = await waitForCondition("DOM.getContentQuads", async () => {
+    const box = assertOkResult(await harness.cdpCall(tabId, "DOM.getContentQuads", { nodeId }), "DOM.getContentQuads");
+    const quad: unknown = Array.isArray(box["quads"]) ? box["quads"][0] : undefined;
+    return Array.isArray(quad) && quad.length === 8 ? quad : null;
+  }, 5_000, 50);
   const x0 = Number(border[0]);
   const y0 = Number(border[1]);
   const x2 = Number(border[4]);

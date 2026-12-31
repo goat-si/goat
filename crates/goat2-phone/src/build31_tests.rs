@@ -68,6 +68,60 @@ async fn a_warm_device_refreshes_the_app_in_front_and_reads_again() {
 }
 
 #[tokio::test]
+async fn a_moving_simulator_window_needs_a_fresh_position_after_sheet_dismissal() {
+    let window = |y| {
+        frame(json!({
+            "platform":"ios_simulator", "viewportWidth":1024,"viewportHeight":1366,
+            "elements":[{"role":"button","bounds":{"x":130,"y":y,"width":250,"height":44}}]
+        }))
+    };
+    let mut stale = window(1050);
+    stale["surfaceGaps"] = json!(["window_position_unproven"]);
+    let hidden = unattested(json!({
+        "platform":"ios_simulator", "locked":false,"secureScreenDetected":true,
+        "privacyCurtainActive":true, "hasPasswordField":false, "maskedRegions":[],
+        "imageIncluded":false, "curtainTrigger":"secure_screen",
+        "banners":["unidentified_pane_fail_closed","privacy_curtain_active","secure_screen_detected","wait_auth_recommended"],
+        "curtainSignals":{"platform":{"unidentifiedRootRemaining":true}},
+        "surfaceGaps":["window_position_unproven"]
+    }));
+    for interrupted in [stale, hidden.clone()] {
+        let moved = reading(vec![window(922), interrupted, window(922)], None);
+        moved.observe().await;
+        let fresh = moved.observe().await;
+        assert_eq!(fresh.verdict, CommandVerdict::Confirmed);
+        assert_eq!(fresh.detail["elements"][0]["bounds"]["y"], 922);
+        assert_eq!(moved.count("observe"), 3);
+        assert_eq!(moved.count("act"), 0);
+    }
+    let stuck = reading(vec![window(922), hidden.clone()], None);
+    stuck.observe().await;
+    let refusal = stuck.observe().await;
+    refused_with(&refusal, "surface_metadata_invalid", "unresolved origin");
+    assert_eq!(refusal.detail["elements"], json!([]));
+    assert_eq!(stuck.count("observe"), 3);
+    assert!(!stuck.adapter.last_surface_screened_for_test(DEVICE));
+    for (key, value) in [
+        ("hasPasswordField", json!(true)),
+        ("surfaceGaps", json!(["other_apps_unproven"])),
+        ("locked", json!(true)),
+        ("curtainTrigger", json!("secret_entry_hold")),
+        ("banners", json!(["device_locked"])),
+        ("foregroundBundle", json!("other.app")),
+        ("securityMetadataUnavailable", json!(true)),
+        ("control", json!({"paused": true})),
+    ] {
+        let mut hard = hidden.clone();
+        hard[key] = value;
+        let fake = reading(vec![window(922), hard, window(922)], None);
+        fake.observe().await;
+        let refused = fake.observe().await;
+        assert_eq!(refused.verdict, CommandVerdict::Refused, "{key}");
+        assert_eq!(fake.count("observe"), 2, "{key}");
+    }
+}
+
+#[tokio::test]
 async fn a_screen_that_stays_unattested_is_refused_with_its_cause() {
     let fake = reading(
         vec![frame(json!({})), system_layer_unread()],
@@ -154,16 +208,29 @@ async fn a_refusal_names_what_was_wrong_with_the_frame() {
             "accessibility_tree_timeout",
             json!({ "privacyCurtainActive": true, "curtainTrigger": "ax_tree_timeout" }),
         ),
+        ("attestation_missing", json!({"surfaceGaps":["unknown"]})),
         ("attestation_missing", json!({})),
     ] {
         let receipt = reading(vec![unattested(extra)], None).observe().await;
         refused_with(&receipt, "surface_metadata_invalid", expected);
         assert_eq!(cause(&receipt), expected);
     }
-    let malformed = reading(vec![frame(json!({ "windows": "bad" }))], None);
-    let receipt = malformed.observe().await;
-    assert_eq!(cause(&receipt), "surface_field_malformed");
-    assert_eq!(receipt.detail["surfaceField"], "windows");
+    for gap in [
+        "window_position_unproven",
+        "window_size_unknown",
+        "other_apps_unproven",
+    ] {
+        let frame = unattested(json!({"surfaceGaps":[gap]}));
+        let receipt = reading(vec![frame], None).observe().await;
+        refused_with(&receipt, "surface_metadata_invalid", gap);
+        assert_eq!(cause(&receipt), gap);
+    }
+    for field in ["windows", "surfaceGaps"] {
+        let malformed = reading(vec![frame(json!({ (field): "bad" }))], None);
+        let receipt = malformed.observe().await;
+        assert_eq!(cause(&receipt), "surface_field_malformed");
+        assert_eq!(receipt.detail["surfaceField"], field);
+    }
 
     let moved = reading(
         vec![frame(json!({})), unattested(json!({}))],

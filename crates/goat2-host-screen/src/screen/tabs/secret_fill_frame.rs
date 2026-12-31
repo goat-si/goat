@@ -76,6 +76,22 @@ pub(super) fn address_refusal(url: &str, hosts: &[String]) -> Option<Value> {
         .then(|| super::super::blocked_host::blocked(url, hosts))
 }
 
+/// A sign-in frame inside a page of another site. A page made to deceive looks the same around a real sign-in, so
+/// the person decides there.
+pub(super) fn top_origin_mismatch(frame_origin: &str, page_origin: &str) -> Value {
+    let mut body = refused(
+        "top_origin_mismatch",
+        &format!(
+            "This field is in a frame from {frame_origin}, inside the page {page_origin}. GOAT fills a frame only when it and every page around it use https and belong to one site, so nothing was filled. The secretRef still works."
+        ),
+        &format!(
+            "For a sign-in, open {frame_origin} in the tab itself and fill it there. Otherwise ask the person with goat_handoff_create and a reason such as \"Complete the {frame_origin} frame\"."
+        ),
+    );
+    body["error"]["detail"] = json!({"frameOrigin": frame_origin, "pageOrigin": page_origin});
+    body
+}
+
 /// A credential of another site, refused for a field in a frame. The message names both sites: a
 /// credential asked for again has to be saved for the frame's, which the address bar does not show.
 pub(super) fn frame_origin_mismatch(frame_origin: &str, page_origin: &str) -> Value {

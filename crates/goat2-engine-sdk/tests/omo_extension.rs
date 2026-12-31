@@ -35,6 +35,8 @@ import { pathToFileURL } from "node:url";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "goat2-omo-ext-"));
 const file = path.join(dir, "ext.ts");
 fs.copyFileSync(process.env.EXT_PATH, file);
+const prompts = "pi-goat-mcp-prompts.ts";
+fs.copyFileSync(path.join(path.dirname(process.env.EXT_PATH), prompts), path.join(dir, prompts));
 const { default: extension } = await import(pathToFileURL(file).href);
 const gateFile = path.join(dir, "subagents");
 
@@ -68,7 +70,8 @@ async function load({ mode = "approval-required", plan = false, profile = "omo",
 fn loads_without_engine_packages_and_without_a_trust_check() {
     run(r#"
 const session = await load();
-await session.fire("before_agent_start", { systemPrompt: "" });
+const { systemPrompt } = await session.fire("before_agent_start", { systemPrompt: "Base" });
+assert.match(systemPrompt, /^Base\n\n## GOAT development discipline\n/);
 assert.deepEqual(session.notices, []);
 "#);
 }

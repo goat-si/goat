@@ -4,7 +4,6 @@ import * as assert from "node:assert/strict";
 import { DebuggerManager } from "../src/debugger.ts";
 import { DownloadGuardManager } from "../src/downloads.ts";
 import { HumanYieldManager } from "../src/humanYield.ts";
-import { OVERLAY_HOST_ID } from "../src/controlBar.ts";
 import { isRecord, type DownloadEventFrame, type ExternalTabSummary } from "../src/protocol.ts";
 import { UrlGuard } from "../src/urlGuard.ts";
 import { ChromeExtensionE2EHarness, waitForCondition } from "./bridge-harness.ts";
@@ -40,66 +39,50 @@ export async function runSuite4HumanYieldAndMustLookAgain(
     "open_tab yield-test",
   ) as ExternalTabSummary;
   const tabId = opened.externalTabId;
+  const tell = (message: object) =>
+    harness.oracle.evalInExtensionPage<{ readonly ok: boolean }>(`chrome-extension://${harness.extensionId}/popup.html`, `chrome.runtime.sendMessage(${JSON.stringify(message)})`);
 
   try {
     await waitForTabReady(harness, tabId);
 
     // 4a. The person takes over from the popup. Suite 7 presses the button on the control bar.
-    await harness.oracle.evalInExtensionPage(
-      `chrome-extension://${harness.extensionId}/popup.html`,
-      `chrome.runtime.sendMessage({ type: "goat.ui.take_over_tab", tabId: ${tabId} })`,
-    );
+    await tell({ type: "goat.ui.take_over_tab", tabId });
 
-    const yieldFrame = await harness.waitForEvent(
-      (f) => f["t"] === "human.yield" && f["tabId"] === tabId && f["reason"] === "take_over_button",
-      10_000,
-    );
-    assert.equal(yieldFrame["reason"], "take_over_button");
+    await harness.waitForEvent((f) => f["t"] === "human.yield" && f["tabId"] === tabId && f["reason"] === "take_over_button");
 
     // Verify debugger detached and mutations + attach_tab are blocked fail-closed with user_in_control
     const blockedMutation = await harness.cdpCall(tabId, "Runtime.evaluate", {
       expression: `document.getElementById("action-btn").click()`,
     });
-    assert.equal(blockedMutation.ok, false);
     assert.equal(blockedMutation.error?.code, "user_in_control");
     assert.equal(blockedMutation.error?.nothingSent, true);
 
     const blockedReattach = await harness.lifecycleReq("attach_tab", { externalTabId: tabId });
-    assert.equal(blockedReattach.ok, false);
     assert.equal(blockedReattach.error?.code, "user_in_control");
 
     // 4b. Trigger real "Hand back" via loaded extension popup.html -> emits human.resume
-    const handBackReply = await harness.oracle.evalInExtensionPage<{ readonly ok: boolean }>(
-      `chrome-extension://${harness.extensionId}/popup.html`,
-      `chrome.runtime.sendMessage({ type: "goat.ui.hand_back_tab", tabId: ${tabId} })`,
-    );
-    assert.equal(handBackReply.ok, true, "popup Hand back message must succeed");
+    assert.equal((await tell({ type: "goat.ui.hand_back_tab", tabId })).ok, true, "popup Hand back message must succeed");
 
-    const resumeFrame = await harness.waitForEvent(
-      (f) => f["t"] === "human.resume" && f["tabId"] === tabId,
-      10_000,
-    );
-    assert.equal(resumeFrame["tabId"], tabId);
+    await harness.waitForEvent((f) => f["t"] === "human.resume" && f["tabId"] === tabId);
 
     // 4c. mustLookAgain fence: mutation before fresh observation MUST fail with stale_generation
     const staleMutation = await harness.cdpCall(tabId, "Runtime.evaluate", {
       expression: `document.getElementById("action-btn").click()`,
     });
-    assert.equal(staleMutation.ok, false);
-    assert.equal(staleMutation.error?.code, "stale_generation");
-    assert.equal(staleMutation.error?.nothingSent, true);
+    assert.deepEqual([staleMutation.error?.code, staleMutation.error?.nothingSent], ["stale_generation", true]);
 
     // Fresh observation clears mustLookAgain -> follow-up mutation succeeds
-    assertOkResult(
-      await harness.cdpCall(tabId, "Accessibility.getFullAXTree"),
-      "fresh observe clears mustLookAgain",
-    );
-    const countAfterResume = await evalTabValue<string>(
-      harness,
-      tabId,
-      `(() => { document.getElementById("action-btn").click(); return document.getElementById("click-count").textContent; })()`,
-    );
+    assertOkResult(await harness.cdpCall(tabId, "Accessibility.getFullAXTree"), "fresh observe clears mustLookAgain");
+    const countAfterResume = await evalTabValue<string>(harness, tabId, `(() => { document.getElementById("action-btn").click(); return document.getElementById("click-count").textContent; })()`);
     assert.equal(countAfterResume, "1", "mutation must succeed after fresh observation");
+
+    // A pause of the whole browser takes the tab, and refuses new and claimed ones until the person resumes.
+    const read = () => harness.cdpCall(tabId, "Accessibility.getFullAXTree");
+    await tell({ type: "goat.ui.set_agent_paused", paused: true });
+    const refused = [await read(), await harness.lifecycleReq("attach_tab", { externalTabId: tabId }), await harness.lifecycleReq("open_tab", { url: `${fixtures.originA}/login` }), await harness.lifecycleReq("claim_user_tab", { externalTabId: tabId }), await harness.lifecycleReq("close_tab", { externalTabId: tabId })];
+    assert.deepEqual(refused.map((reply) => reply.error?.code), Array(5).fill("user_in_control"));
+    await tell({ type: "goat.ui.set_agent_paused", paused: false });
+    assertOkResult(await read(), "the tab is GOAT's again");
 
     // 4d. canceled_by_user permanent-yield invariant (zero auto-reattach)
     let attachAttempts = 0;
@@ -374,7 +357,7 @@ function assertSensitiveRefusal(
   label: string,
 ): void {
   assert.equal(res.ok, false, `${label} must be refused`);
-  assert.equal(res.error?.code, "sensitive_surface", `${label} refusal code`);
+  assert.equal(res.error?.code, "sensitive_surface", `${label} refusal code (${res.error?.message})`);
   assert.equal(res.error?.nothingSent, true, `${label} must not reach the browser`);
 }
 

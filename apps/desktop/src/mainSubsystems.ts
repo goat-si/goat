@@ -46,6 +46,7 @@ export {
   resolveAgentDownloadsDir,
 } from "./preview/Downloads.ts";
 export { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.ts";
+export { installBrowserLoginOffers } from "./preview/loginOfferIpc.ts";
 export { createLocalPreviewProtocol } from "./preview/LocalPreviewProtocol.ts";
 export { createPreviewManager } from "./preview/Manager.ts";
 export { connectRelayWebSocket, createScreenRelay } from "./screen/ScreenRelay.ts";

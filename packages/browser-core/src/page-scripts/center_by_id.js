@@ -8,7 +8,6 @@
   //   {inner: {x, y}}       the same answer for a point of the document inside the <iframe> `target`
   //   {into: {x, y}}        the same for a point of the document around it, with x and y in the document inside
   //   {fileInput: true}     a file input laid over its styled button counts as that button
-  //   {dialogs: true}       a dialog at an edge covers the target like any other layer
 
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
@@ -187,7 +186,7 @@
   // How far the bar that covers el reaches in from each edge of the area it is pinned to (the viewport, or the
   // scroll container of a sticky one), or null for any other layer. The bar takes less than half of that area, so a
   // target scrolled to the middle of the rest comes out from under it. A small one may float near its edge.
-  function pinnedInset(el, cover, dialogs) {
+  function pinnedInset(el, cover) {
     var win = cover.ownerDocument.defaultView;
     var shared = new Set();
     for (var own = el, i = 0; own && i < 512; own = up(own), i += 1) shared.add(own);
@@ -195,7 +194,7 @@
     var position = "";
     for (var node = cover, steps = 0; node && !shared.has(node) && steps < 512; node = up(node), steps += 1) {
       if (node.nodeType !== 1) continue;
-      if (dialogs && is(node, DIALOG)) return null;
+      if (is(node, DIALOG)) return null;
       var held = win.getComputedStyle(node).position;
       if (held !== "fixed" && held !== "sticky") continue;
       bar = node;
@@ -279,7 +278,7 @@
     if (opts.fileInput && standsIn(el, hit)) return { state: "visible" };
     if (passesOn(el, hit)) return { state: "via_label" };
     if (isWithin(el, hit) || clippedBetween(el, null, x, y)) return { state: "not_in_viewport" };
-    return { state: "occluded", inset: pinnedInset(el, hit, opts.dialogs) };
+    return { state: "occluded", inset: pinnedInset(el, hit) };
   }
 
   // The same through every same-origin frame around the element: each document must show the point on the frame. A
@@ -294,7 +293,7 @@
       if (!at) return found.inset ? found : { state: "unknown" };
       x = at.x;
       y = at.y;
-      var around = hitTest(host, x, y, { dialogs: opts.dialogs });
+      var around = hitTest(host, x, y, {});
       if (around.state !== "visible") return found.inset && (around.inset || around.state === "unknown") ? found : around;
       win = host.ownerDocument.defaultView;
     }
@@ -313,12 +312,12 @@
   if (opts.inner) {
     var outer = outOfFrame(el, opts.inner.x, opts.inner.y);
     if (!outer) return null;
-    var shown = hitTest(el, outer.x, outer.y, { dialogs: opts.dialogs });
+    var shown = hitTest(el, outer.x, outer.y, {});
     return { state: shown.state, pinned: Boolean(shown.inset), x: outer.x, y: outer.y };
   }
 
   if (opts.into) {
-    var held = hitTest(el, opts.into.x, opts.into.y, { dialogs: opts.dialogs });
+    var held = hitTest(el, opts.into.x, opts.into.y, {});
     var inside = intoFrame(el, opts.into.x, opts.into.y);
     return inside && { state: held.state, pinned: Boolean(held.inset), x: inside.x, y: inside.y };
   }

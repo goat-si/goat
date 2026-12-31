@@ -2,62 +2,25 @@
 // blank with "mbp-hub is offline or unreachable" while mbp-hub was online, until the person switched threads): the view
 // keeps its lines and subscribes again from its cursor on its own, after a backoff or as soon as the machine is linked
 // again; any other refusal still waits for the person.
-import { describe, expect, it, vi } from "vitest";
-import type { ClientFrame, HostFrame, ThreadCard } from "@goat2/contracts-rs";
+import { describe, expect, it } from "vitest";
+import type { ClientFrame, ThreadCard } from "@goat2/contracts-rs";
 import { CARD_PUBLISH_MS } from "../clientSharedTypes.ts";
-import { memoryStorage } from "../outbox.ts";
 import { threadKey } from "../threadIdentity.ts";
-import { HostClientCore } from "./core.ts";
-import type { HostClientPlatform, HostClientTransport } from "./platform.ts";
+import { setup as setupClient } from "./coreSetup.test-utils.ts";
 
-type Pending = { readonly run: () => void; readonly ms: number; cleared: boolean; fired: boolean };
 type Subscribe = Extract<ClientFrame, { type: "subscribe_thread" }>;
 
 const MACHINE = { nodeId: "mbp-hub", name: "mbp-hub" };
 const OFFLINE = "mbp-hub is offline or unreachable";
 
 function setup(cardPatch: Record<string, unknown> = {}) {
-  const sent: ClientFrame[] = [];
-  let deliver: (frame: HostFrame) => void = () => {};
-  const transport: HostClientTransport = {
-    state: "open",
-    send: (frame) => { sent.push(frame); },
-    onFrame: (cb) => { deliver = cb; return () => {}; },
-    onState: () => () => {},
-    close: () => {},
-  };
-  const timers: Pending[] = [];
-  const platform = {
-    timers: {
-      setTimeout: (run: () => void, ms: number) => { const timer: Pending = { run, ms, cleared: false, fired: false }; timers.push(timer); return timer; },
-      clearTimeout: (handle: unknown) => { (handle as Pending).cleared = true; },
-    },
-    queueMicrotask: (run: () => void) => run(),
-    hasAnimationFrames: () => false,
-    requestAnimationFrame: vi.fn<(run: () => void) => number>(() => 0),
-    cancelAnimationFrame: vi.fn<(handle: number) => void>(),
-    documentHidden: () => false,
-    perfHook: () => undefined,
-    monotonicNow: () => 0,
-    recordSendTrace: vi.fn<HostClientPlatform["recordSendTrace"]>(),
-    sendTraceDigest: (id: string) => `digest:${id}`,
-    recordCardsReset: vi.fn<HostClientPlatform["recordCardsReset"]>(),
-    hostHttpBase: () => "http://host.test",
-    sanitizeProviders: () => [],
-    remoteThreadContextError: () => null,
-    remoteProviderFlowsOutdatedError: vi.fn<HostClientPlatform["remoteProviderFlowsOutdatedError"]>(),
-    botSessionThreadId: vi.fn<HostClientPlatform["botSessionThreadId"]>(() => "bot-thread"),
-    computerUseStopped: vi.fn<HostClientPlatform["computerUseStopped"]>(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  } satisfies HostClientPlatform;
-  const client = new HostClientCore(transport, { outbox: memoryStorage(), cache: null, demo: null, platform });
-  const emit = (frame: unknown) => deliver(frame as HostFrame);
+  const { client, platform, sent, timers, deliver: emit } = setupClient();
+  platform.queueMicrotask.mockImplementation((run) => run());
   const subscribes = () => sent.filter((f): f is Subscribe => f.type === "subscribe_thread");
   /** The armed timers that are not the card publish cadence, not yet fired or cleared. */
-  const retries = () => timers.filter((t) => !t.cleared && !t.fired && t.ms !== CARD_PUBLISH_MS);
-  const fire = (timer: Pending) => { timer.fired = true; timer.run(); };
-  const flushCards = () => { for (const t of timers) if (!t.cleared && !t.fired && t.ms === CARD_PUBLISH_MS) fire(t); };
+  const retries = () => timers.filter((t) => !t.cleared && t.ms !== CARD_PUBLISH_MS);
+  const fire = (timer: (typeof timers)[number]) => { timer.cleared = true; timer.run(); };
+  const flushCards = () => { for (const t of timers) if (!t.cleared && t.ms === CARD_PUBLISH_MS) fire(t); };
 
   // A caught-up view of a thread on mbp-hub with two lines.
   const card = { id: "t1", kind: "thread", title: "Remote", status: "idle", cardSeq: 1, updatedAt: "2026-12-11T00:00:00Z", machine: MACHINE, ...cardPatch } as unknown as ThreadCard;
@@ -120,6 +83,17 @@ describe("remote thread view recovery", () => {
     expect(subscribes().length).toBe(count + 1);
     expect(subscribes().at(-1)).toMatchObject({ threadId: "t1", machine: MACHINE, after: { epoch: "e", seq: 2 } });
     expect(retries()).toEqual([]);
+  });
+
+  it("reads the whole thread again from its machine when a secret was taken out of it", () => {
+    const { sent, emit, subscribes, view, first, line, flushCards } = setup();
+    emit({ type: "card_removed", subId: "cards-1", threadId: "t1", machine: MACHINE, cardSeq: 2 });
+    flushCards();
+    emit({ type: "thread_event", subId: first.subId, threadId: "t1", machine: MACHINE, line: { ...line(3), type: "secret.scrubbed", replacements: 1 } });
+    const again = subscribes().at(-1)!;
+    expect(sent.slice(-2)).toEqual([{ type: "unsubscribe", subId: first.subId }, again]);
+    expect(again).toMatchObject({ threadId: "t1", machine: MACHINE, after: null });
+    expect(view()).toMatchObject({ subId: again.subId, lines: [], caughtUp: false });
   });
 
   it("leaves other refusals and closed views to the person", () => {

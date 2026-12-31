@@ -14,8 +14,8 @@ use super::Host;
 use super::actor::Msg;
 use crate::projects::vault_fence::{
     self, FenceStatus, FenceUnavailable, FenceWatch, FencedServers, SessionFence,
-    SessionFenceState, SessionInput, VaultFence, ended_by, has_fenced_servers, is_enforced,
-    needs_restart, session_status,
+    SessionFenceState, SessionInput, VaultFence, ended_by, has_fenced_servers, needs_restart,
+    session_status,
 };
 
 /// Keeps everything from starting behind the fence while an update switches links.
@@ -374,20 +374,6 @@ impl Host {
         let host = self.clone();
         let asked = tokio::task::spawn_blocking(move || host.card_runs_fenced(&card));
         asked.await.unwrap_or(false)
-    }
-
-    /// Whether the session of `thread` runs behind a fence that holds in full, right now.
-    pub async fn vault_fence_enforced(&self, thread: &ThreadId) -> bool {
-        let Some(runtime) = self.runtime_of(thread).filter(|now| now.session_alive) else {
-            return false;
-        };
-        let Some(started) = runtime.vault_fence else {
-            return false;
-        };
-        let is_on = self.inner.settings.get().vault_fence_enabled;
-        let generation = runtime.process_generation;
-        let asked = tokio::task::spawn_blocking(move || is_enforced(&started.state, generation));
-        is_on && asked.await.unwrap_or(false)
     }
 
     /// What the windows of this host show about the fence. None where it cannot be turned on.

@@ -108,9 +108,7 @@ struct SettingsChannelRoutingPickerSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                TextField(SettingsChannelRoutingL10n.searchPlaceholder(locale), text: $query)
-                    .settingsBorderedInput(useScreenBackground: false)
-                    .accessibilityLabel(SettingsChannelRoutingL10n.searchPlaceholder(locale))
+                GoatSearchField(SettingsChannelRoutingL10n.searchPlaceholder(locale), text: $query)
 
                 if state == .loading {
                     ProgressView(SettingsChannelRoutingL10n.loading(locale))

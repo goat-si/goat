@@ -24,7 +24,7 @@ fn parse_profile_opt(args: &Value) -> Result<Option<ScreenRelayShortText>, (Valu
             None => Err((
                 invalid_arg(
                     "profile must be a non-empty short string without control characters; nothing was sent.",
-                    "Pass profile: \"Work\" matching a connected Chrome profile label.",
+                    "Pass profile: \"Work\" matching a connected Chrome or Aside profile label.",
                 ),
                 false,
             )),
@@ -74,7 +74,7 @@ pub(super) fn lifecycle_request(
             let requested_engine = parse_engine_opt(
                 args,
                 "engine must be one of \"builtin\", \"chrome\", \"aside\", or \"ego\"; nothing was sent.",
-                "Pass engine: \"chrome\" or engine: \"builtin\" (or omit engine to use host routing).",
+                "Pass engine: \"chrome\", \"aside\" or \"builtin\" (or omit engine to use host routing).",
             )?;
             let requested_profile = parse_profile_opt(args)?;
             match (url(), open_profile(args), requested_engine) {
@@ -117,7 +117,7 @@ pub(super) fn lifecycle_request(
             let requested_engine = parse_engine_opt(
                 args,
                 "engine must be one of \"builtin\", \"chrome\", \"aside\", or \"ego\"; nothing was sent.",
-                "Pass engine: \"chrome\" or engine: \"builtin\" (or omit engine).",
+                "Pass engine: \"chrome\", \"aside\" or \"builtin\" (or omit engine).",
             )?;
             let requested_profile = parse_profile_opt(args)?;
             match requested_engine {
@@ -156,7 +156,7 @@ pub(super) fn lifecycle_request(
                     None => {
                         return Err((
                             invalid_arg(
-                                "claimTab engine must be \"builtin\" or \"chrome\"; nothing was sent.",
+                                "claimTab engine must be \"builtin\", \"chrome\" or \"aside\"; nothing was sent.",
                                 "Pass the engine and tabId of an entry from screen.listTabs() or screen.listTabs({ engine: \"chrome\" }).",
                             ),
                             false,

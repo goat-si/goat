@@ -63,6 +63,8 @@
   "settings.appearance.import.toggleOpen": "Импортировать JSON",
   "settings.appearance.import.uploadButton": "Выбрать файлы JSON",
   "settings.appearance.interfaceSection": "Интерфейс",
+  "settings.appearance.minimap.description": "Метки слева в чате всегда видны, чтобы вы могли быстро переходить к своим сообщениям.",
+  "settings.appearance.minimap.title": "Всегда показывать мини-карту сообщений",
   "settings.appearance.mode.ariaLabel": "Режим темы",
   "settings.appearance.mode.dark": "Тёмная",
   "settings.appearance.mode.darkDescription": "Тёмный фон без бликов",

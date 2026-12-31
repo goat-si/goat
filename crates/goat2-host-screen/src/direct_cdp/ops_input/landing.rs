@@ -1,6 +1,5 @@
 //! Where an input lands: the point of a target, and for a click whether the target takes it there.
 
-use super::super::browser::State;
 use super::super::oopif::{self, OOPIF_ID_OFFSET};
 use super::super::ops::race_with_dialog;
 use super::super::outcome::{lost_channel, refused};
@@ -10,7 +9,6 @@ use super::super::tab::{FrameScope, OpError, TabHandle};
 use super::dispatch::RICH_EDITORS;
 use super::{Effect, Target, expired, resolve_clicked, resolve_element};
 use serde_json::{Value, json};
-use std::collections::hash_map::Entry;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -47,11 +45,15 @@ pub(super) struct HitTest<'a> {
     pub(super) button: &'a str,
     /// The click opens a file chooser: a file input laid over its styled button counts as the button.
     pub(super) file_input: bool,
+    /// The agent named this very element by its ref, so it must still say what it said. A selector may name one whose
+    /// words change while the click waits, as from "Saving" to "Save".
+    pub(super) by_ref: bool,
 }
 
 const LEFT: HitTest<'static> = HitTest {
     button: "left",
     file_input: false,
+    by_ref: false,
 };
 
 impl HitTest<'_> {
@@ -205,7 +207,7 @@ impl Landing {
             return true;
         };
         let mut effect = Effect { started: true };
-        let aim = Aim::new(&self.on, element, None, false, &effect);
+        let aim = Aim::new(&self.on, element, None, &effect);
         let Ok(now) = element.center(&self.on, LEFT.options(true)).await else {
             return false;
         };
@@ -272,6 +274,7 @@ fn parent_of(on: &TabHandle, frame: &str) -> Option<TabHandle> {
         frame_id: parent.clone(),
         session_id: session?,
         loader_id: loader.map(|(_, id)| id.clone()).unwrap_or_default(),
+        card_gateway: false,
     };
     Some(page.scoped(scope))
 }
@@ -395,78 +398,28 @@ struct Aim<'a> {
     on: &'a TabHandle,
     element: Element,
     hit: Option<HitTest<'a>>,
-    /// The agent named this very element. A selector may find another one on each try.
-    is_ref: bool,
     loader: Option<String>,
     had_effect: bool,
 }
 
 impl<'a> Aim<'a> {
-    fn new(
-        on: &'a TabHandle,
-        element: Element,
-        hit: Option<HitTest<'a>>,
-        is_ref: bool,
-        effect: &Effect,
-    ) -> Self {
+    fn new(on: &'a TabHandle, element: Element, hit: Option<HitTest<'a>>, effect: &Effect) -> Self {
         Self {
             on,
             element,
             hit,
-            is_ref,
             loader: on.with_tab(|t| t.loader_id.clone()).flatten(),
             had_effect: effect.started,
         }
     }
 
-    fn with_token<T>(
-        &self,
-        change: impl FnOnce(Entry<'_, (Option<String>, u64), String>) -> T,
-    ) -> T {
-        let id = match self.element {
-            Element::Walker(id) => id,
-            Element::Closed(node) => CLOSED_SHADOW_ID_OFFSET + node,
-        };
-        let frame = self.on.frame.as_ref().map(|scope| scope.frame_id.clone());
-        let mut state = self
-            .on
-            .browser
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let State { tabs, frames, .. } = &mut *state;
-        let is_open = |id: &str| tabs.contains_key(id);
-        let aims = frames
-            .page
-            .aims(&self.on.tab_id, &self.on.request_id, is_open);
-        change(aims.tokens.entry((frame, id)))
-    }
-
-    /// The refusal for a target whose document is gone, and with it whatever this landing scrolled there.
-    fn replaced(&self, effect: &mut Effect) -> Value {
-        effect.started = self.had_effect;
-        effect.fail(if self.is_ref {
-            "stale_reference"
-        } else {
-            "field_mismatch"
-        })
-    }
-
     /// Waits until the target stands still and refuses one that is no longer what it was. True when it moved
     /// meanwhile, so that its point has to be read again.
     async fn settle(&self, stage: Stage, effect: &mut Effect) -> Result<bool, Value> {
-        let token = self.with_token(|entry| match entry {
-            Entry::Occupied(known) if stage == Stage::First && !self.is_ref => {
-                known.remove();
-                None
-            }
-            Entry::Occupied(known) => Some(known.get().clone()),
-            Entry::Vacant(_) => None,
-        });
         let left = self.on.deadline.saturating_duration_since(Instant::now());
         let wait = SETTLE_LIMIT.min(left / 2);
         let args = json!({
-            "request": self.on.request_id, "pinned": self.is_ref, "token": token,
+            "request": self.on.request_id, "pinned": self.hit.is_some_and(|hit| hit.by_ref),
             "last": stage != Stage::First, "check": stage == Stage::Check, "waitMs": wait.as_millis() as u64,
         });
         let asked = race_with_dialog(
@@ -485,14 +438,10 @@ impl<'a> Aim<'a> {
             }
             _ => return Err(effect.fail("unavailable")),
         };
-        if let Some(token) = answer["token"].as_str() {
-            self.with_token(|entry| entry.or_insert_with(|| token.to_owned()).len());
-        }
-        match answer["state"].as_str() {
+        match answer.as_str() {
             Some("still") => Ok(false),
             Some("settled") => Ok(true),
             Some("moving") if self.hit.is_none() => Ok(true),
-            Some("replaced") => Err(self.replaced(effect)),
             Some("changed") => Err(effect.fail("stale_reference")),
             None if stage == Stage::First => Err(refused("field_mismatch")),
             _ => Err(effect.fail("field_mismatch")),
@@ -576,11 +525,10 @@ async fn land(
     on: &TabHandle,
     id: u64,
     hit: Option<HitTest<'_>>,
-    is_ref: bool,
     effect: &mut Effect,
 ) -> Result<Landing, Value> {
     let element = Element::admitted(on, id)?;
-    let aim = Aim::new(on, element, hit, is_ref, effect);
+    let aim = Aim::new(on, element, hit, effect);
     aim.settle(Stage::First, effect).await?;
     if expired(on) {
         return Err(effect.fail("expired"));
@@ -592,7 +540,9 @@ async fn land(
     }
     let loader = on.with_tab(|t| t.loader_id.clone()).flatten();
     if aim.loader.is_some() && loader.is_some() && aim.loader != loader {
-        return Err(aim.replaced(effect));
+        // Whatever this landing scrolled is gone with the document.
+        effect.started = aim.had_effect;
+        return Err(effect.fail("stale_reference"));
     }
     Ok(Landing {
         on: on.clone(),
@@ -613,14 +563,11 @@ pub(super) async fn resolve_typed(
         return resolve_point(handle, target, None, effect).await;
     }
     let (on, id) = resolve_element(handle, target).await?;
-    land(
-        &on,
-        id,
-        Some(LEFT),
-        matches!(target, Target::Ref(_)),
-        effect,
-    )
-    .await
+    let hit = HitTest {
+        by_ref: matches!(target, Target::Ref(_)),
+        ..LEFT
+    };
+    land(&on, id, Some(hit), effect).await
 }
 
 /// The landing point of a target; scrolling an element into view starts the effect. With hit the target must
@@ -661,5 +608,5 @@ pub(super) async fn resolve_point(
             refusal
         }
     })?;
-    land(&on, id, hit, matches!(target, Target::Ref(_)), effect).await
+    land(&on, id, hit, effect).await
 }

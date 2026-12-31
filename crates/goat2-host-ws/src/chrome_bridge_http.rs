@@ -109,6 +109,9 @@ pub struct ChromeBridgeProfileItem {
     pub extension_id: String,
     pub extension_version: String,
     pub attached_tab_count: usize,
+    /// Whether the person allows file URLs. Absent when the extension did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_scheme_access: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -423,6 +426,7 @@ fn build_status_payload(
             extension_id: p.extension_id,
             extension_version: p.extension_version,
             attached_tab_count: p.attached_tabs.len(),
+            file_scheme_access: p.file_scheme_access,
         })
         .collect();
 

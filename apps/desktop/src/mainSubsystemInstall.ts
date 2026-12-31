@@ -177,7 +177,10 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       popupPreload: deps.popupPreload,
       agentTabHost,
       onGuestPromptReset: (webContentsId) => getPromptBridge().cancelForWebContents(webContentsId),
-      onGuestRegistered: (webContentsId) => pageGate?.guestRegistered(webContentsId),
+      onGuestRegistered: (webContentsId) => {
+        pageGate?.guestRegistered(webContentsId);
+        loginOffers.attachGuest(webContentsId);
+      },
       browserPartitions: {
         partitionOf: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
         has: (partition) => getBrowserSessions()?.listPartitions().includes(partition) === true,
@@ -243,6 +246,8 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       },
     },
   );
+  // The host has no command that saves a login yet. Without a writer no page is asked for one.
+  const loginOffers = m.installBrowserLoginOffers({ ipcMain, app, platform: process.platform, clipboard, createClipboardItem: (items) => new ClipboardItem(items), touchId: systemPreferences, manager: previewManager, trustedInvoke, isAppUrl, contentsOf: (id) => webContents.fromId(id), writer: null, log });
   const screenRelay = createScreenRelay({
     guide: { showPermissionGuide: m.showPermissionGuide, closePermissionGuide: m.closePermissionGuide },
     permissionGuideAvailable: packagedGuideAvailable(process.platform, app.isPackaged),
@@ -404,10 +409,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     isTrustedInvoke: trustedInvoke,
     globalShortcut,
     settingsFilePath: join(app.getPath("userData"), "snapshot-settings.json"),
-    getBroadcastTargets: () =>
-      liveAppWindows()
-        .filter((win) => isAppUrl(win.webContents.getURL()))
-        .map((win) => win.webContents),
+    getBroadcastTargets: appUpdateTargets,
     revealMainWindow: () => activateTrayWindow(),
     checkAccessibilityAccess: checkMacAccessibilityAccess,
     readActiveWindowContext: ({ includeAccessibility }: { readonly includeAccessibility: boolean }) =>
@@ -430,10 +432,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     ipcMain,
     bridge: passkeyBridgeServer,
     isTrustedInvoke: trustedInvoke,
-    getBroadcastTargets: () =>
-      liveAppWindows()
-        .filter((win) => isAppUrl(win.webContents.getURL()))
-        .map((win) => win.webContents),
+    getBroadcastTargets: appUpdateTargets,
     log,
   };
   return {

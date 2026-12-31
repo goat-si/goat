@@ -475,8 +475,8 @@ macro_rules! impl_fake_host {
                 } else {
                     Err(api::SurfaceError::new(
                         ErrorCode::PermissionDenied,
-                        "bots_only",
-                        "Only bots can create projects",
+                        "not_allowed",
+                        "Creating a project needs a top-level conversation",
                         false,
                     ))
                 }
@@ -496,7 +496,7 @@ macro_rules! impl_fake_host {
                     Err(api::SurfaceError::new(
                         ErrorCode::PermissionDenied,
                         "not_allowed",
-                        "Only bots can update projects",
+                        "Updating a project needs a top-level conversation",
                         false,
                     ))
                 }

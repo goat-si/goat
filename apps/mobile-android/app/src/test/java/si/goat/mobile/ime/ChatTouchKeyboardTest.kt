@@ -39,6 +39,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.Beta33NoMagnifier
 import si.goat.mobile.Beta33TouchScreen
+import si.goat.mobile.designsystem.components.GoatSearchField
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 
@@ -153,6 +155,37 @@ class ChatTouchKeyboardTest {
         up()
         assertTrue("$name: selecting in the answer keeps its focus", answerFocused)
         assertEquals(name, "hello brave world", answer.text)
+    }
+
+    /** MOB-CRAFT-03 on every other screen: a button outside the field gets its tap and the keyboard closes. */
+    @Test
+    fun aButtonOutsideTheFieldActsAndClosesTheKeyboard() {
+        var query by mutableStateOf("")
+        var searchFocused = false
+        val screen = Beta33TouchScreen {
+            Column(Modifier.fillMaxSize().clearFocusOnOutsideTouch()) {
+                GoatSearchField(query, "Search", { query = it }, Modifier.onFocusChanged { searchFocused = it.hasFocus })
+                Box(Modifier.padding(16.dp).size(160.dp, 48.dp).clickable { sent++ }.semantics { contentDescription = "Row" })
+                BasicTextField(
+                    "Name", {}, Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = "Name" }.onFocusChanged { answerFocused = it.isFocused },
+                )
+            }
+        }
+        try { with(screen) {
+            tap(center("Search"))
+            inputConnection().commitText("abc", 1)
+            settle()
+            tap(center("Search"))
+            assertTrue("a tap in the field keeps it", searchFocused)
+            tap(center("Clear search"))
+            assertEquals("", query)
+            assertTrue("clearing keeps the keyboard", searchFocused)
+            tap(center("Name"))
+            assertTrue("another field takes the keyboard over", answerFocused && !searchFocused)
+            tap(center("Row"))
+            assertEquals("the row got its tap", 1, sent)
+            assertFalse("the row closes the keyboard", answerFocused)
+        } } finally { screen.close() }
     }
 }
 

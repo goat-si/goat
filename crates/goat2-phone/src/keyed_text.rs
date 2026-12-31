@@ -1,25 +1,19 @@
-//! Long text on an iOS Simulator (#7409).
-//!
-//! The Simulator driver types printable ASCII key by key and then reads the field. For 24 and 30
-//! characters that works. From 38 on it does not get its confirmation: it empties the field and
-//! reports an unknown outcome. Other text is pasted. So GOAT has the driver fill in a first piece it
-//! can confirm, types the rest behind it, and reads the field before every further piece.
+//! Printable ASCII on the iOS Simulator. At 32 bytes the native HID bridge switches from keys
+//! to a paste that can leave a cleared field empty. Keep one replacement and checked appends,
+//! stopping if the driver cannot confirm which field still has focus.
 
 use serde_json::Value;
 
 use crate::cover::{is_editable_text_role, is_secure_role, norm};
 
-/// The longest text that goes to the driver in one fill, as measured on the iOS 27.0 Simulator.
-const LONGEST_FILL: usize = 30;
-/// The length of a piece. The measured limit may depend on the time the keys take, and a capital
-/// letter takes longer than a small one, so this stays below it.
+const PASTE_THRESHOLD: usize = 32;
 const PIECE: usize = 24;
 
 /// The pieces to type `text` in, or `None` when the driver takes it in one fill. A piece ends before
 /// white space where it can, because a look does not always show white space at the end.
 pub fn keyed_pieces(text: &str) -> Option<Vec<&str>> {
     let keyed = text.bytes().all(|byte| (0x20..0x7f).contains(&byte));
-    if !keyed || text.len() <= LONGEST_FILL {
+    if !keyed || text.len() < PASTE_THRESHOLD {
         return None;
     }
     let mut pieces = Vec::new();
@@ -60,20 +54,15 @@ impl TypedField {
 
 /// The one plain text field in an observe receipt's `detail` that holds `typed`, and nothing else.
 /// `None` when no field does, when several do, when it is not the `before` one, or when the driver
-/// says that another element has the focus.
+/// does not positively identify this field as the only focused element.
 pub fn find_typed_text(
     detail: &Value,
     typed: &str,
     before: Option<&TypedField>,
 ) -> Option<TypedField> {
     let elements = detail.get("elements")?.as_array()?;
-    let focused = |element: &Value| {
-        ["focused", "isFocused", "is_focused"]
-            .iter()
-            .any(|key| element.get(*key) == Some(&Value::Bool(true)))
-    };
-    let focus_reported = elements.iter().any(focused);
-    let mut holding = elements.iter().filter_map(|element| {
+    let focus_keys = ["focused", "isFocused", "is_focused"];
+    let mut holding = elements.iter().enumerate().filter_map(|(index, element)| {
         let text = |key: &str| element.get(key).and_then(Value::as_str);
         let role = norm(text("role")?);
         let plain = element
@@ -90,13 +79,21 @@ pub fn find_typed_text(
             width: place("width")?,
             exact: value == typed,
         };
-        (value.trim_end() == typed.trim_end()).then_some((field, focused(element)))
+        (value.trim_end() == typed.trim_end()).then_some((field, index))
     });
-    let (Some((field, has_focus)), None) = (holding.next(), holding.next()) else {
+    let (Some((field, target)), None) = (holding.next(), holding.next()) else {
         return None;
     };
     let same = before.is_none_or(|before| before.is_at(&field));
-    (same && (has_focus || !focus_reported)).then_some(field)
+    let consistent = elements.iter().enumerate().all(|(index, element)| {
+        focus_keys
+            .iter()
+            .filter_map(|key| element.get(key))
+            .all(|flag| flag.as_bool() == Some(index == target))
+    });
+    // alpha.30 omits the key for both negative and unknown focus.
+    let focused = focus_keys.iter().any(|key| elements[target][*key] == true);
+    (same && focused && consistent).then_some(field)
 }
 
 #[cfg(test)]
@@ -107,7 +104,9 @@ mod tests {
     #[test]
     fn only_long_text_the_driver_types_by_key_is_split() {
         assert_eq!(keyed_pieces(""), None);
-        assert_eq!(keyed_pieces(&"x".repeat(30)), None);
+        for n in [30, 31] {
+            assert_eq!(keyed_pieces(&"x".repeat(n)), None);
+        }
         for other in [
             "안녕하세요 ".repeat(20),
             "a line\n".repeat(20),
@@ -115,7 +114,7 @@ mod tests {
         ] {
             assert_eq!(keyed_pieces(&other), None);
         }
-        for length in [31, 38, 48, 237, 5000] {
+        for length in [32, 38, 48, 237, 5000] {
             let text: String = ('!'..='~').cycle().take(length).collect();
             let pieces = keyed_pieces(&text).unwrap();
             assert_eq!(pieces.concat(), text);
@@ -143,6 +142,7 @@ mod tests {
     fn field(role: &str, value: &str, x: f64) -> Value {
         json!({
             "role": role, "value": value, "isSecure": false,
+            "focused": role != "static_text",
             "bounds": { "x": x, "y": 10.0, "width": 300.0, "height": 40.0 }
         })
     }
@@ -194,10 +194,14 @@ mod tests {
         assert_eq!(next(field("search_field", "abcdef", 5.0)), None);
 
         let mut here = field("text_field", "abc", 5.0);
-        let mut other = field("text_field", "", 5.0);
-        other["focused"] = json!(true);
-        assert_eq!(find(&[here.clone(), other], "abc"), None);
-        here["focused"] = json!(true);
-        assert!(find(&[here], "abc").is_some());
+        assert!(find(std::slice::from_ref(&here), "abc").is_some());
+        assert_eq!(
+            find(&[here.clone(), field("text_field", "", 5.0)], "abc"),
+            None
+        );
+        here["focused"] = json!(false);
+        assert_eq!(find(std::slice::from_ref(&here), "abc"), None);
+        here.as_object_mut().unwrap().remove("focused");
+        assert_eq!(find(&[here], "abc"), None);
     }
 }

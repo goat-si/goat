@@ -7,13 +7,13 @@
 //! - an explicit, non-boilerplate `reason` explaining why the saved credential cannot be used.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{LazyLock, Mutex};
 
-use goat2_contracts::ManagedSecretEntry;
-use url::Url;
+use goat2_contracts::{ManagedSecretEntry, VaultAgentAccessPolicy, VaultItemKind};
 
-use crate::secrets::{ManagedSecretsVault, normalize_secret_origin};
+use crate::secrets::{
+    BlockedActionKind, ManagedSecretsVault, evaluate_url, normalize_secret_origin, saved_for_origin,
+};
 
 /// Refusal code emitted when a raw login handoff is blocked because a matching saved login exists.
 pub const SAVED_LOGIN_HANDOFF_BLOCKED_CODE: &str = "saved_login_exists";
@@ -87,112 +87,20 @@ fn normalize_origin_key(origin: &str) -> String {
     normalize_secret_origin(origin).unwrap_or_else(|| origin.trim().to_ascii_lowercase())
 }
 
-fn normalize_origin_host(origin: &str) -> Option<String> {
-    let parsed = Url::parse(origin.trim()).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-    let host = parsed
-        .host_str()?
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
-}
-
-fn normalize_entry_domain(domain: &str) -> Option<String> {
-    let trimmed = domain.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
-        return None;
-    }
-
-    // Handle full URLs (including wildcard URLs like `https://*.example.com/login`).
-    let authority = if let Some(idx) = trimmed.find("://") {
-        if let Ok(parsed) = Url::parse(trimmed)
-            && matches!(parsed.scheme(), "http" | "https")
-            && let Some(host) = parsed.host_str()
-        {
-            let h = host
-                .strip_prefix("*.")
-                .unwrap_or(host)
-                .trim_start_matches('.')
-                .trim_end_matches('.')
-                .to_ascii_lowercase();
-            return (!h.is_empty()).then_some(h);
-        }
-        let scheme = &trimmed[..idx];
-        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-            return None;
-        }
-        trimmed[idx + 3..]
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or("")
-    } else {
-        trimmed.split(['/', '?', '#']).next().unwrap_or("")
-    };
-
-    if authority.is_empty() {
-        return None;
-    }
-
-    // Bracketed IPv6 literal with optional port: `[::1]`, `[::1]:8443`, `[2001:db8::1]`.
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let close = after_open.find(']')?;
-        let inner = &after_open[..close];
-        let ip: Ipv6Addr = inner.parse().ok()?;
-        return Some(format!("[{ip}]"));
-    }
-
-    // Bare IPv6 literal without brackets: `::1`, `2001:db8::1`.
-    if let Ok(ip) = authority.parse::<Ipv6Addr>() {
-        return Some(format!("[{ip}]"));
-    }
-
-    // Strip optional wildcard (`*.example.com`) and leading dots (`.example.com`), then drop port.
-    let without_wildcard = authority.strip_prefix("*.").unwrap_or(authority);
-    let without_leading_dots = without_wildcard.trim_start_matches('.');
-    let host_part = without_leading_dots
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host_part.is_empty() {
-        return None;
-    }
-    Some(host_part)
-}
-
-fn is_ip_host(host: &str) -> bool {
-    let bare = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    bare.parse::<IpAddr>().is_ok()
-}
-
-fn host_matches_domain(origin_host: &str, entry_domain: &str) -> bool {
-    if origin_host == entry_domain {
-        return true;
-    }
-    if is_ip_host(origin_host) || is_ip_host(entry_domain) {
-        return false;
-    }
-    origin_host.ends_with(&format!(".{entry_domain}"))
-}
-
-/// Returns `true` when any metadata-only vault entry matches the sign-in `origin` host.
+/// Returns `true` when the list holds a login saved for exactly this site. A site where agents may never fill counts as
+/// having none, because the refusal sends the agent to `tab.fillLogin`.
 pub fn entries_have_matching_saved_login(entries: &[ManagedSecretEntry], origin: &str) -> bool {
-    let Some(origin_host) = normalize_origin_host(origin) else {
+    let Some(origin) = normalize_secret_origin(origin) else {
         return false;
     };
-    entries.iter().any(|entry| {
-        entry
-            .domain
-            .as_deref()
-            .and_then(normalize_entry_domain)
-            .is_some_and(|domain| host_matches_domain(&origin_host, &domain))
-    })
+    let is_login = |entry: &ManagedSecretEntry| {
+        entry.vault.as_ref().is_some_and(|item| {
+            item.item_kind == Some(VaultItemKind::Login)
+                && item.agent_access != Some(VaultAgentAccessPolicy::NeverShare)
+        })
+    };
+    evaluate_url(&origin, BlockedActionKind::SecretFill).is_allowed()
+        && (entries.iter()).any(|e| is_login(e) && saved_for_origin(e.domain.as_deref(), &origin))
 }
 
 /// Checks the host vault's metadata index (never reading plaintext secret bytes) for a credential

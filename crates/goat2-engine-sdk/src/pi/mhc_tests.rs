@@ -473,6 +473,7 @@ async fn pi_and_omo_launches_load_goats_extension() {
         let path = CliPath::new(profile.binary(), &[RECORDING]);
         let handle = start(&path, profile, |_| {}).await.unwrap();
         let extension = path.root.join("cache/pi-goat-mcp-extension.ts");
+        assert!(extension.with_file_name("pi-goat-mcp-prompts.ts").exists());
 
         let mut expected_argv = strings(&["--mode", "rpc"]);
         expected_argv.extend(strings(computer_args));

@@ -54,7 +54,7 @@ pub mod process_hardening;
 pub mod project_env;
 /// The 1Password accounts that a person edits in Settings.
 pub mod provider_accounts;
-mod public_suffix;
+pub mod public_suffix;
 /// Reads with options (budget, profile, account, vault) and value-free reasons.
 pub mod read_options;
 /// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).
@@ -68,6 +68,7 @@ pub mod state_seal;
 pub mod store;
 mod value_cache;
 pub mod vault;
+pub mod vault_commands;
 
 // Moved out of goat2-host (PART_HOT Wave 1a): the old in-crate paths `crate::secrets::...` and
 // `crate::test_self_exe` keep resolving in this crate's tests and in
@@ -153,7 +154,7 @@ pub use state_seal::{
 pub use store::{FileSecretStore, SecretStore, StoreError};
 pub use vault::{
     CreateManagedSecretInput, MAX_MANAGED_SECRETS, ManagedSecretsVault, ResolveSecretError,
-    VaultError, VaultStatus,
+    VaultError, VaultStatus, saved_for_origin,
 };
 
 /// Command input and output an engine reports are text an agent ran, and can quote a credential:

@@ -376,6 +376,7 @@ public struct GoatAppRootView: View {
         let _ = GoatL10n.syncActiveLocaleIfNeeded(activeLocale)
         WorkspaceShellView(viewModel: workspaceViewModel)
             .liveVoiceOverlayMount(store: .shared, navigator: workspaceViewModel.navigator)
+            .modifier(GoatOutsideTapDismissal())
             .overlay(alignment: .top) { hostThemeReview }
             .modifier(GoatInAppLinks(workspace: workspaceViewModel))
             .modifier(GoatHomeScreenSync(workspace: workspaceViewModel))

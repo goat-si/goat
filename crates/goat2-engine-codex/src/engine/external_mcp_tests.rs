@@ -254,7 +254,7 @@ async fn injects_stdio_and_http_skips_conflicts_and_preserves_builtin_goat() {
             "http_headers": {
                 "Authorization": "Bearer goat-session-token-0123456789"
             },
-            "disabled_tools": ["goat_describe", "goat_call"],
+            "disabled_tools": ["goat_describe", "goat_call", "goat_screen_run"],
             "tool_timeout_sec": 3900
         }))
     );
@@ -265,7 +265,7 @@ async fn injects_stdio_and_http_skips_conflicts_and_preserves_builtin_goat() {
             "http_headers": {
                 "Authorization": "Bearer goat-session-token-0123456789"
             },
-            "enabled_tools": ["goat_describe", "goat_call"],
+            "enabled_tools": ["goat_describe", "goat_call", "goat_screen_run"],
             "omit_tools_from": ["code_mode", "deferred"],
             "tool_timeout_sec": 3900
         }))

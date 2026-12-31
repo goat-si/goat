@@ -44,6 +44,8 @@ struct ThreadAIProvider: Equatable, Sendable {
         return nil
     }
 
+    static func isConnected(_ client: any GoatCoreClientProtocol) -> Bool { live(client) != nil }
+
     /// All agents of the registry share one driver name. Their own id tells them apart, and a thread's card uses that id too.
     static func driver(_ driver: String?, instanceID: String?, computerID: String, client: (any GoatCoreClientProtocol)?) -> String? {
         // Without its model, an account such as "muse-2" still belongs to a driver.
@@ -58,6 +60,40 @@ struct ThreadAIProvider: Equatable, Sendable {
     static func listed(threadID: String, computerID: String?, client: any GoatCoreClientProtocol) async -> ThreadAIProvider? {
         guard let live = await LiveGoatCoreClient.resolveLiveClient(from: client) else { return nil }
         return match(threadID: threadID, computerID: computerID, in: live.frames.liveThreads()).flatMap(ThreadAIProvider.init)
+    }
+
+    /// Who to name in a question about a thread that has not loaded, by the rule its composer uses afterwards. The computer is asked for a
+    /// moment only, because the person has just tapped Send. Without an answer nobody is named: the thread list knows who answered last,
+    /// and that is not always who answers next.
+    @MainActor static func named(
+        threadID: String, computerID: String?, client: any GoatCoreClientProtocol, within limit: Duration = .seconds(2)
+    ) async -> AIDataRecipient? {
+        await withCheckedContinuation { continuation in
+            let answer = SingleAnswer<AIDataRecipient?> { continuation.resume(returning: $0) }
+            let asking = Task { @MainActor in answer(await loaded(threadID: threadID, computerID: computerID, client: client)) }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                asking.cancel()
+                answer(nil)
+            }
+        }
+    }
+
+    @MainActor private static func loaded(threadID: String, computerID: String?, client: any GoatCoreClientProtocol) async -> AIDataRecipient? {
+        let node = ComposerRemoteThreadIDParser.parse(threadID).remoteNodeID
+        let computer = node ?? HostScopedThreadID.environmentID(from: threadID) ?? computerID
+        guard let detail = try? await client.loadThreadDetail(threadID: HostScopedThreadID.rawThreadID(from: threadID), machineID: computer) else { return nil }
+        while !Task.isCancelled {
+            let recipient = AIDataRecipient(
+                computerID: node ?? Self.computerID(of: detail.summary), computerName: detail.summary.machineName,
+                models: detail.availableModels, config: detail.composerConfig, threadDriver: detail.summary.providerID, client: client
+            )
+            if recipient.namesKnownProvider { return recipient }
+            // The computer's list of accounts can come after the thread. Only a connected client gets one.
+            guard isConnected(client) else { return nil }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
     }
 
     /// Asks the computer when the list does not have the thread, falling back to thread-specific detail composer config

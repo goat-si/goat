@@ -1,8 +1,10 @@
 // Domain re-arming, OOPIF child session attachment, isolated-world evaluation,
 // onDetach state transitions, and bounded screenshot capture helpers for DebuggerManager.
 
+import { mayForwardEvent, trackMainFrame } from "./cdpAllowlist.ts";
 import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
+import { captureInTime, evaluateInFrame, watchAttachedTab, watchFrames, watchNewFrame, watchPage, type WatchedFrame } from "./takeoverGuards.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { ClockAdapter } from "./nativePort.ts";
 import { trackDialog } from "./tabCommandQueue.ts";
@@ -13,8 +15,10 @@ import {
   CAPTURE_SCREENSHOT_TIMEOUT_MS,
   MAX_IFRAMES_PER_TAB,
   MAX_OOPIF_DEPTH,
+  MAX_REATTACH_LOSSES,
   REATTACH_BACKOFF_MS,
   REATTACH_DEADLINE_MS,
+  REATTACH_MS,
   isFatalAttachRefusal,
   mapCdpCommandError,
   type AttachedTabRuntime,
@@ -34,6 +38,8 @@ export interface SessionHelperContext {
     number,
     { readonly promise: Promise<boolean>; readonly resolve: (ok: boolean) => void }
   >;
+  /** When each tab lost its debugger lately (monotonic). */
+  readonly recentLosses: Map<number, readonly number[]>;
   readonly getTabState: (tabId: number) => TabDebuggerState;
   readonly isUserCanceled: (tabId: number) => boolean;
   readonly recordUserCancel: (tabId: number) => void;
@@ -59,11 +65,13 @@ export async function evaluateInIsolatedWorldHelper(
   tabId: number,
   expression: string,
   awaitPromise: boolean,
+  frame?: WatchedFrame,
 ): Promise<unknown> {
   const runtime = ctx.attachedTabs.get(tabId);
   if (!runtime) {
     throw new Error(`Tab ${tabId} is not attached`);
   }
+  if (frame) return evaluateInFrame(ctx.api, tabId, frame, expression, awaitPromise);
   let frameId = runtime.mainFrameId;
   if (!frameId) {
     const tree = await ctx.api.sendCommand({ tabId }, "Page.getFrameTree");
@@ -148,7 +156,7 @@ export async function rearmAttachedDomainsAndOverlayHelper(
     .catch(() => {});
 
   await armFlatAutoAttachHelper(ctx.api, { tabId });
-  await ctx.humanYield.mountOverlayAndWatch(tabId);
+  await watchAttachedTab(ctx, tabId);
 }
 
 export function handleChildTargetAttachedHelper(
@@ -201,6 +209,7 @@ export function handleChildTargetAttachedHelper(
   runtime.childSessions.set(childSessionId, { targetId, depth: nextDepth });
   const childTarget: ChromeDebuggee = { tabId: runtime.tabId, sessionId: childSessionId };
   void ctx.api.sendCommand(childTarget, "Page.enable").catch(() => {});
+  void watchFrames(ctx, runtime.tabId, childSessionId);
   void ctx.api
     .sendCommand(childTarget, "Network.enable", {
       maxTotalBufferSize: 0,
@@ -242,37 +251,27 @@ export async function executeCaptureScreenshotHelper(
       ? Math.min(CAPTURE_SCREENSHOT_TIMEOUT_MS, effectiveBudgetMs)
       : CAPTURE_SCREENSHOT_TIMEOUT_MS;
 
+  const runtime = ctx.attachedTabs.get(tabId);
+  const loaderId = runtime?.mainLoaderId;
   await ctx.humanYield.setOverlayHiddenForScreenshot(tabId, true);
-  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const target: ChromeDebuggee =
       sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
 
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = ctx.clock.setTimeout(() => {
-        reject(
-          new BridgeOperationError({
-            code: "capture_surface_unavailable",
-            message: `Screenshot capture timed out after ${timeoutMs}ms (compositor surface unavailable).`,
-            nothingSent: true,
-          }),
-        );
-      }, timeoutMs);
-    });
-
-    const result = await Promise.race([
-      ctx.api.sendCommand(target, "Page.captureScreenshot", params),
-      timeoutPromise,
-    ]);
+    ctx.humanYield.assertCommandAllowed(tabId, "Page.captureScreenshot");
+    const result = await captureInTime(ctx, tabId, timeoutMs, () => ctx.api.sendCommand(target, "Page.captureScreenshot", params));
+    // What a person who took the tab does is not for the agent to see.
+    ctx.humanYield.assertCommandAllowed(tabId, "Page.captureScreenshot");
+    if (ctx.attachedTabs.get(tabId) !== runtime || runtime?.mainLoaderId !== loaderId) {
+      const message = "The page changed while its picture was taken. Take it again.";
+      throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
+    }
     ctx.humanYield.recordObservationCompleted(tabId, "Page.captureScreenshot");
     return result ?? {};
   } catch (err) {
     if (err instanceof BridgeOperationError) throw err;
     throw mapCdpCommandError("Page.captureScreenshot", err);
   } finally {
-    if (timer !== null) {
-      ctx.clock.clearTimeout(timer);
-    }
     await ctx.humanYield.setOverlayHiddenForScreenshot(tabId, false);
   }
 }
@@ -285,12 +284,13 @@ export async function handleDebuggerDetachHelper(
   const tabId = source.tabId;
   if (tabId === undefined) return;
 
+  // The news that no tab is attached may apply an update, so each branch first records what puts that off.
   ctx.purgePerTabMaps(tabId);
-  ctx.notifyAttachedChanged();
 
   if (reason === "canceled_by_user") {
     ctx.recordUserCancel(tabId);
     ctx.setTabState(tabId, "user_in_control");
+    ctx.notifyAttachedChanged();
     await ctx.humanYield.triggerYield(tabId, "canceled_by_user", { alreadyDetached: true });
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason });
     return;
@@ -299,49 +299,74 @@ export async function handleDebuggerDetachHelper(
   if (reason === "replaced_with_devtools") {
     ctx.revokeVaultForTab?.(tabId);
     ctx.setTabState(tabId, "devtools_open");
+    ctx.notifyAttachedChanged();
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason });
     return;
   }
 
-  const aliveTab = await ctx.api.getTab(tabId).catch(() => null);
-  if (!aliveTab) {
-    ctx.revokeVaultForTab?.(tabId);
-    ctx.setTabState(tabId, "closed");
-    ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-    ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
-    return;
-  }
+  await takeTabBack(ctx, tabId);
+}
 
-  // If a driven tab navigated onto an embedded PDF viewer or browser internal page,
-  // retain ownership fail-closed in `withheld` state without attempting reattach.
-  const aliveUrl = aliveTab.pendingUrl ?? aliveTab.url;
-  if (
+/** Tells whether the tab is gone, or shows a PDF or a browser page, where it stays GOAT's but unattached, and reports it. */
+function endedWith(ctx: SessionHelperContext, tabId: number, tab: chrome.tabs.Tab | null): boolean {
+  const isWithheld =
+    tab !== null &&
     ctx.api.isDrivenTab?.(tabId) === true &&
-    (classifyWithheldTabUrl(aliveTab.pendingUrl).withheld ||
-      classifyWithheldTabUrl(aliveTab.url).withheld)
-  ) {
-    ctx.markTabWithheld(tabId, aliveUrl);
-    ctx.revokeVaultForTab?.(tabId);
-    ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-    return;
-  }
+    (classifyWithheldTabUrl(tab.pendingUrl).withheld || classifyWithheldTabUrl(tab.url).withheld);
+  if (tab !== null && !isWithheld) return false;
+  if (tab === null) ctx.setTabState(tabId, "closed");
+  else ctx.markTabWithheld(tabId, tab.pendingUrl ?? tab.url);
+  ctx.revokeVaultForTab?.(tabId);
+  ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
+  if (tab === null) ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
+  return true;
+}
 
-  const reattachStart = ctx.clock.monoNow();
-  ctx.setTabState(tabId, "reattaching");
+/** Attaches again to a tab that lost its debugger by itself, and answers the commands that wait for that. */
+async function takeTabBack(ctx: SessionHelperContext, tabId: number): Promise<void> {
+  // Registered before anything is awaited, so that no command takes the tab beside this attempt.
   let resolveWaiter: (ok: boolean) => void = () => {};
   const waiterPromise = new Promise<boolean>((resolve) => {
     resolveWaiter = resolve;
   });
-  ctx.reattachWaiters.set(tabId, { promise: waiterPromise, resolve: resolveWaiter });
+  const waiter = { promise: waiterPromise, resolve: resolveWaiter };
+  const overtaken = ctx.reattachWaiters.get(tabId);
+  if (overtaken) void waiterPromise.then(overtaken.resolve);
+  ctx.reattachWaiters.set(tabId, waiter);
+  ctx.setTabState(tabId, "reattaching");
+  ctx.notifyAttachedChanged();
+  const isOvertaken = (): boolean => ctx.reattachWaiters.get(tabId) !== waiter;
 
-  let reattached = false;
+  let mayGoOn = false;
   let tabStillAlive = true;
   try {
+    /** Ends the attempt when a newer loss, DevTools, a protected page or someone who let go of the tab decided about it. */
+    const isSettled = (): boolean => {
+      const state = ctx.getTabState(tabId);
+      if (isOvertaken() || state !== "detached_idle") return isOvertaken() || state === "devtools_open" || state === "withheld";
+      // Let go of: the next command takes the tab itself, after a new look.
+      ctx.bumpSurfaceGeneration(tabId);
+      mayGoOn = true;
+      return true;
+    };
+    if (endedWith(ctx, tabId, await ctx.api.getTab(tabId).catch(() => null))) return;
+
+    const reattachStart = ctx.clock.monoNow();
+    const losses = (ctx.recentLosses.get(tabId) ?? []).filter((at) => reattachStart - at < REATTACH_MS);
+    ctx.recentLosses.set(tabId, [...losses, reattachStart]);
+    if (losses.length >= MAX_REATTACH_LOSSES) {
+      // Nothing tells the host: it would wait for a reattach. A command that waits here takes the tab back itself.
+      ctx.setTabState(tabId, "detached_idle");
+      ctx.bumpSurfaceGeneration(tabId);
+      mayGoOn = true;
+      return;
+    }
     for (const delayMs of REATTACH_BACKOFF_MS) {
       if (ctx.clock.monoNow() - reattachStart + delayMs > REATTACH_DEADLINE_MS) {
         break;
       }
       await ctx.sleepMs(delayMs);
+      if (isOvertaken()) return;
       if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
         ctx.setTabState(tabId, "user_in_control");
         return;
@@ -359,6 +384,7 @@ export async function handleDebuggerDetachHelper(
       if (!urlDecision.allowed) {
         break;
       }
+      if (isSettled()) return;
       try {
         await ctx.attachAndRearmDomains(tabId);
         if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
@@ -366,14 +392,11 @@ export async function handleDebuggerDetachHelper(
           return;
         }
         ctx.bumpSurfaceGeneration(tabId);
-        reattached = true;
+        mayGoOn = true;
         return;
       } catch (err) {
-        if (
-          (err instanceof BridgeOperationError && err.code === "user_in_control") ||
-          ctx.isUserCanceled(tabId) ||
-          ctx.humanYield.isPaused(tabId)
-        ) {
+        if (isSettled()) return;
+        if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
           ctx.setTabState(tabId, "user_in_control");
           return;
         }
@@ -389,26 +412,15 @@ export async function handleDebuggerDetachHelper(
     }
 
     const finalTab = tabStillAlive ? await ctx.api.getTab(tabId).catch(() => null) : null;
-    if (!finalTab) {
-      ctx.revokeVaultForTab?.(tabId);
-      ctx.setTabState(tabId, "closed");
-      ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-      ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
-    } else if (
-      ctx.api.isDrivenTab?.(tabId) === true &&
-      (classifyWithheldTabUrl(finalTab.pendingUrl).withheld ||
-        classifyWithheldTabUrl(finalTab.url).withheld)
-    ) {
-      ctx.markTabWithheld(tabId, finalTab.pendingUrl ?? finalTab.url);
-      ctx.revokeVaultForTab?.(tabId);
-      ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-    } else {
-      ctx.setTabState(tabId, "detached_idle");
-      ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-    }
+    if (isOvertaken() || endedWith(ctx, tabId, finalTab) || isSettled()) return;
+    ctx.setTabState(tabId, "detached_idle");
+    ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
   } finally {
-    ctx.reattachWaiters.delete(tabId);
-    resolveWaiter(reattached);
+    // Commands that wait for an overtaken attempt get the answer of the newer one.
+    if (!isOvertaken()) {
+      ctx.reattachWaiters.delete(tabId);
+      resolveWaiter(mayGoOn);
+    }
   }
 }
 
@@ -438,9 +450,9 @@ export function handleDebuggerEventHelper(
       return;
     }
   } else {
-    if (ctx.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams) === true) {
-      return;
-    }
+    const isBlocked = ctx.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams) === true;
+    trackMainFrame(runtime, source.sessionId, method, safeParams, isBlocked);
+    if (isBlocked) return;
     if (
       method === "Network.responseReceived" &&
       safeParams["type"] === "Document" &&
@@ -495,15 +507,17 @@ export function handleDebuggerEventHelper(
         ctx.revokeVaultForTabExceptUrl?.(tabId, frameUrl);
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: restoredUnasked(ctx, runtime, isBfCacheRestore) });
         ctx.humanYield.resetOverlayForNavigation(tabId);
-        void ctx.humanYield.mountOverlayAndWatch(tabId, isBfCacheRestore);
+        void watchPage(ctx, tabId, isBfCacheRestore);
       } else if (isBfCacheRestore) {
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: true });
       }
     }
+    watchNewFrame(ctx, runtime, source.sessionId, method, safeParams);
     const dialogSeq = trackDialog(ctx, runtime, source.sessionId, method, safeParams);
     if (dialogSeq !== undefined) safeParams["dialogSeq"] = dialogSeq;
   }
 
+  if (!mayForwardEvent(method, runtime, ctx.getTabState(tabId))) return;
   ctx.callbacks.emitCdpEvent({
     v: PROTOCOL_VERSION,
     t: "cdp.event",

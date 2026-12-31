@@ -15,6 +15,8 @@ import {
   classifyWithheldTabUrl,
 } from "./extensionOriginBarrier.ts";
 import { BridgeOperationError, toErrorMessage } from "./protocol.ts";
+import { classifySensitivePageUrl } from "./sensitiveSurface.ts";
+import { attachInTime, watchAttachedTab } from "./takeoverGuards.ts";
 import {
   armFlatAutoAttachHelper,
   releaseAttachmentHelper,
@@ -48,7 +50,7 @@ export async function attachOrReleaseStaleHelper(
   tabId: number,
 ): Promise<void> {
   try {
-    await ctx.api.attach({ tabId }, CDP_PROTOCOL_VERSION);
+    await attachInTime(ctx.api, ctx.clock, tabId, CDP_PROTOCOL_VERSION);
   } catch (err) {
     if (!/Another debugger is already attached/iu.test(toErrorMessage(err)) || ctx.attachedTabs.has(tabId)) {
       throw err;
@@ -56,7 +58,7 @@ export async function attachOrReleaseStaleHelper(
     if (!(await releaseAttachmentHelper(ctx.api, tabId))) {
       throw err;
     }
-    await ctx.api.attach({ tabId }, CDP_PROTOCOL_VERSION);
+    await attachInTime(ctx.api, ctx.clock, tabId, CDP_PROTOCOL_VERSION);
   }
 }
 
@@ -180,7 +182,7 @@ function rearmRendererDomainsNonBlocking(
 
   void pageEnable.then(() => {
     if (!stillOwned()) return;
-    void ctx.humanYield.mountOverlayAndWatch(tabId).catch(() => {});
+    void watchAttachedTab(ctx, tabId).catch(() => {});
   });
 }
 
@@ -205,6 +207,8 @@ async function probeAdoptedTabBrowserProcess(
   }
 }
 
+const sensitivePageOf = (tab: chrome.tabs.Tab) => classifySensitivePageUrl(tab.url) ?? classifySensitivePageUrl(tab.pendingUrl);
+
 export async function reconcileOrphanAttachmentsHelper(
   ctx: SessionHelperContext,
   trackedTabIds: ReadonlySet<number>,
@@ -227,9 +231,11 @@ export async function reconcileOrphanAttachmentsHelper(
   const orphanUnchanged = (orphan: OrphanCandidate): boolean =>
     ctx.tabEpoch(orphan.tabId) === orphan.epoch && !ctx.attachedTabs.has(orphan.tabId);
 
-  const registerAdoptedRuntime = async (tabId: number): Promise<boolean> => {
+  const registerAdoptedRuntime = async (tabId: number, tab: chrome.tabs.Tab): Promise<boolean> => {
     if (ctx.attachedTabs.has(tabId)) return false;
     const runtime: AttachedTabRuntime = newAttachedTabRuntime(tabId);
+    // A screencast can outlive the worker that started it.
+    runtime.sensitivePage = sensitivePageOf(tab);
     const epoch = ctx.bumpTabEpoch(tabId);
     ctx.attachedTabs.set(tabId, runtime);
     ctx.setTabState(tabId, "attached");
@@ -311,9 +317,11 @@ export async function reconcileOrphanAttachmentsHelper(
             }
 
             const probed = await probeAdoptedTabBrowserProcess(ctx.api, ctx, orphan.tabId);
+            // The tab may have moved on during the probe, and nothing followed it.
+            const now = (await ctx.api.getTab(orphan.tabId).catch(() => null)) ?? tab;
             if (!orphanUnchanged(orphan)) return "left";
             if (probed && mayAdopt()) {
-              return (await registerAdoptedRuntime(orphan.tabId)) ? "adopted" : "left";
+              return (await registerAdoptedRuntime(orphan.tabId, now)) ? "adopted" : "left";
             }
           }
           if (!(await releaseAttachmentHelper(ctx.api, orphan.tabId))) return "left";

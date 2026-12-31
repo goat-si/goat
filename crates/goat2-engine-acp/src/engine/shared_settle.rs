@@ -74,15 +74,10 @@ impl Shared {
             // permission/question) and an earlier prompt has not yet settled, roll `prompt_seq`
             // back to that earlier prompt so the mismatch branch below cancels only the rejected
             // steer and returns `false` without failing the turn or restarting the process.
-            let mut rolled_back = false;
-            if result.is_err()
-                && let Some(turn) = state.turn.as_mut()
-                && turn.prompt_seq == prompt_seq
-                && let Some(prior_seq) = turn.max_prior_active_prompt(prompt_seq)
-            {
-                turn.prompt_seq = prior_seq;
-                rolled_back = true;
+            if result.is_err() {
+                state.active_turn_mut().roll_back_refused(prompt_seq);
             }
+            let rolled_back = result.is_err() && state.active_turn().prompt_seq < prompt_seq;
             if state.active_turn().prompt_seq != prompt_seq {
                 let turn = state.active_turn_mut();
                 turn.note_prompt_finished(prompt_seq, finished);

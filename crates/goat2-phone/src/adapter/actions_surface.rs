@@ -200,44 +200,39 @@ impl Goat2PhoneAdapter {
         Ok((fg, peer_id))
     }
 
-    /// Use the driver's GOAT handler or the host's complete candidate list. Return empty if unknown
-    /// or any candidate falls outside `apps`.
-    async fn goat_link_handlers(
+    /// The driver's handler pin belongs to the daemon that resolved this link. Only an
+    /// older daemon without the resolver can defer a GOAT link to the host's app list.
+    async fn link_handler(
         &self,
         device_id: &str,
         link: &ValidatedOpenUrl,
-        apps: &[&str],
-    ) -> Vec<String> {
+        apps: Option<&[&str]>,
+    ) -> Option<(String, UdsPeerIdentity)> {
         let params = json!({ "deviceId": device_id, "url": link.normalized });
-        let Ok(answer) = self.sidecar.call_raw("resolve_url_handler", params).await else {
-            return Vec::new();
-        };
-        let found = if answer.ok {
-            handler_of(answer.result.as_ref()).into_iter().collect()
-        } else if answer
-            .error
-            .is_some_and(|err| err.code == "method_not_found")
-        {
+        let (answer, peer) = self
+            .sidecar
+            .call_raw_with_identity("resolve_url_handler", params)
+            .await
+            .ok()?;
+        let handler = if answer.ok {
+            handler_of(answer.result.as_ref())?
+        } else {
+            if answer.error?.code != "method_not_found" || apps.is_none() {
+                return None;
+            }
             let tools = self
                 .device_tools
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            match tools {
-                Some(tools) => tools
-                    .link_apps(device_id, &link.normalized)
-                    .await
-                    .unwrap_or_default(),
-                None => Vec::new(),
-            }
-        } else {
-            Vec::new()
+                .clone()?;
+            let found = tools.link_apps(device_id, &link.normalized).await?;
+            let [handler] = found.as_slice() else {
+                return None;
+            };
+            handler.clone()
         };
-        if found.iter().all(|app| takes_goat_link(apps, app)) {
-            found
-        } else {
-            Vec::new()
-        }
+        apps.is_none_or(|allowed| takes_goat_link(allowed, &handler))
+            .then_some((handler, peer))
     }
 
     /// Validate URL, live surface, lock and handler policy. Recheck the curtain before dispatch.
@@ -289,37 +284,24 @@ impl Goat2PhoneAdapter {
         // Universal Links and Android App Links can open denied apps. Require a known, allowed
         // handler and restrict GOAT links to GOAT apps.
         let goat_apps = goat_link_apps(&validated.scheme);
-        let handlers = match goat_apps {
-            Some(apps) => {
-                let steered = target_bundle_id.as_deref().map(str::trim);
-                if steered.is_some_and(|app| !app.is_empty() && !takes_goat_link(apps, app)) {
-                    return sidecar_refused(method, "url_handler_blocked");
-                }
-                self.goat_link_handlers(device_id, &validated, apps).await
-            }
-            None => match self
-                .sidecar
-                .call_raw(
-                    "resolve_url_handler",
-                    json!({ "deviceId": device_id, "url": validated.normalized }),
-                )
-                .await
-            {
-                Ok(resp) if resp.ok => handler_of(resp.result.as_ref()).into_iter().collect(),
-                _ => Vec::new(),
-            },
-        };
-        if handlers.is_empty() {
+        if let Some(apps) = goat_apps
+            && let Some(app) = target_bundle_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            && !takes_goat_link(apps, app)
+        {
             return sidecar_refused(method, "url_handler_blocked");
         }
-        // With several GOAT builds the phone picks one, so each of them has to be allowed.
-        for handler in &handlers {
-            if let Err(refusal) = self
-                .check_sidecar_bundle_allowed(device_id, handler, method, true)
-                .await
-            {
-                return refusal;
-            }
+        let Some((handler, resolver)) = self.link_handler(device_id, &validated, goat_apps).await
+        else {
+            return sidecar_refused(method, "url_handler_blocked");
+        };
+        if let Err(refusal) = self
+            .check_sidecar_bundle_allowed(device_id, &handler, method, true)
+            .await
+        {
+            return refusal;
         }
 
         let (fg_bundle, peer_id) = match self
@@ -329,6 +311,9 @@ impl Goat2PhoneAdapter {
             Ok(v) => v,
             Err(refusal) => return refusal,
         };
+        if resolver != peer_id {
+            return sidecar_refused(method, "url_handler_blocked");
+        }
         let curtain_pre_dispatch = self.privacy_curtain.snapshot(device_id);
         if curtain_pre_dispatch.active || curtain_pre_dispatch != curtain_before {
             return sidecar_refused(method, "privacy_curtain_active");

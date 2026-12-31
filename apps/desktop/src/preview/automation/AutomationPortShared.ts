@@ -6,6 +6,7 @@ import type { PageWaitArgs, PageWitnessArgs } from "@goat2/secret-redaction";
 export const CENTER_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/center_by_id.js", import.meta.url), "utf8");
 export const QUERY_SELECTOR_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/query_selector.js", import.meta.url), "utf8");
 export const FILL_FIELDS_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/fill_fields.js", import.meta.url), "utf8");
+const CHALLENGE_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/challenge_probe.js", import.meta.url), "utf8");
 const PAGE_WAIT_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/page_wait.js", import.meta.url), "utf8");
 const PAGE_WITNESS_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/page_witness.js", import.meta.url), "utf8");
 
@@ -15,6 +16,8 @@ const scriptCall = (script: string, ...args: ReadonlyArray<unknown>): string => 
 export const pageWaitExpression = (args: PageWaitArgs): string => scriptCall(PAGE_WAIT_SCRIPT, args);
 /** Reads (and on first use installs) the action witness; awaitPromise + returnByValue. */
 export const pageWitnessExpression = (args: PageWitnessArgs): string => scriptCall(PAGE_WITNESS_SCRIPT, args);
+/** The CAPTCHA or bot challenge a person sees on the page, or null. It only looks. */
+export const challengeExpression = (): string => scriptCall(CHALLENGE_SCRIPT);
 /** Finds the element itself, not a walker id. */
 export const querySelectorExpression = (selector: string): string => scriptCall(QUERY_SELECTOR_SCRIPT, selector, true);
 

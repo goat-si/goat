@@ -50,18 +50,10 @@ enum class UsageLongRangeView(val id: String, val label: String) {
     CHART("chart", "Chart"),
 }
 
-enum class UsageResolution(val wireName: String) {
-    DAY("day"),
-    HOUR("hour"),
-}
-
 data class UsageWindowRequest(
     val sinceDay: String,
     val untilDay: String,
     val timeZone: String,
-    val resolution: UsageResolution = UsageResolution.DAY,
-    val sinceTimeIso: String? = null,
-    val untilTimeIso: String? = null,
 )
 
 /**
@@ -87,18 +79,10 @@ enum class UsageProviderKind(
     companion object {
         val displayOrder: List<UsageProviderKind> = entries
 
-        fun fromId(raw: String?): UsageProviderKind? = when (raw?.trim()?.lowercase()) {
-            "codex", "openai", "openai-codex" -> CODEX
-            "claude", "claudeagent", "claude-agent", "claude_agent", "anthropic" -> CLAUDE
-            "grok", "xai" -> GROK
-            "cursor" -> CURSOR
-            "opencode" -> OPENCODE
-            "antigravity", "gemini", "google" -> ANTIGRAVITY
-            "pi" -> PI
-            "omo" -> OMO
-            "muse" -> MUSE
-            else -> null
-        }
+        fun byId(id: String): UsageProviderKind? = entries.firstOrNull { it.id == id }
+
+        /** Reads every spelling a host uses. */
+        fun fromId(raw: String?): UsageProviderKind? = raw?.let(RustWave2UsageQueueAdapter::normalizeProviderKind)?.let(::byId)
     }
 }
 
@@ -117,6 +101,7 @@ data class UsageDayBucket(
     val byProvider: List<UsageProviderSlice> = emptyList(),
 )
 
+/** [hourIso] is the hour on the clock of the host, like 2026-12-31T10. */
 data class UsageHourlyBucket(
     val hourIso: String,
     val totalTokens: Long,

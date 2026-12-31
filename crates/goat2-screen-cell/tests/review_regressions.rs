@@ -635,7 +635,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -676,49 +676,21 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
 }
 
 #[test]
-fn low_level_click_requires_an_element() {
-    let mut p = ChildProcess::new();
-    p.cell("low-input", "const tab = await screen.tab(); try { await screen.click({targetRef: tab.targetRef}); return false } catch (e) { return e.nothingSent === true }");
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("low-input", &reference);
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"], true, "{result}");
-}
-
-#[test]
-fn legacy_targetless_scroll_sends_deltas() {
-    let mut p = ChildProcess::new();
-    p.cell(
-        "legacy-scroll",
-        "const tab = await screen.tab(); await tab.scroll({deltaY:120}); return true",
-    );
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("legacy-scroll", &reference);
-    let input = p.next_work();
-    assert_eq!(input["method"], "scroll", "{input}");
-    assert_eq!(input["args"], json!([{"targetRef":reference,"deltaY":120}]));
-    p.send(
-        json!({"t":"reply","cellId":"legacy-scroll","callId":input["callId"],"result":{"v":{}}}),
-    );
-    assert_eq!(p.next_work()["value"], true);
-}
-
-#[test]
-fn newer_observation_retires_old_handle() {
-    let mut p = ChildProcess::new();
-    p.cell("retired", "const tab = await screen.tab(); const a = await tab.observe(); const held = a.ref(1); await tab.observe({diff:false}); try { await tab.click(held); return false } catch (e) { return e.code === 'stale_reference' && e.nothingSent === true }");
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("retired", &reference);
-    for id in ["old", "new"] {
-        let observe = p.next_work();
-        assert_eq!(observe["method"], "observe", "{observe}");
-        let element = json!({"targetId":"one","observationId":id,"index":1});
-        p.send(json!({"t":"reply","cellId":"retired","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":id,"elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
+fn newer_observation_of_either_binding_retires_old_handle() {
+    for (bindings, second) in [(1, "first"), (2, "await screen.tab()")] {
+        let mut p = ChildProcess::new();
+        p.cell("retired", &format!("const first = await screen.tab(); const second = {second}; const held = (await first.observe()).ref(1); await second.observe({{diff:false}}); try {{ await first.click(held); return false }} catch (e) {{ return e.code === 'stale_reference' && e.nothingSent === true }}"));
+        let reference = target_ref("tab", "one");
+        let mut script = vec![json!(["select_tab", {}, {"v":{"targetRef":reference}}]); bindings];
+        for id in ["old", "new"] {
+            let element = json!({"targetId":"one","observationId":id,"index":1});
+            script.push(json!(["observe", {}, {"v":{"targetRef":reference,"observationId":id,"elements":[{"index":1,"name":"only","role":"button","ref":element}]}}]));
+        }
+        play(&mut p, "retired", &json!(script).to_string());
+        let result = p.next_work();
+        assert_eq!(result["t"], "result", "unexpected input: {result}");
+        assert_eq!(result["value"], true, "{result}");
     }
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"], true, "{result}");
 }
 
 #[test]
@@ -766,42 +738,14 @@ fn pagination_keeps_handles_from_same_observation() {
     let reference = target_ref("app", "one");
     p.reply_to_bind("page-handle", &reference);
     let element = json!({"targetId":"one","observationId":"same","index":1});
-    for index in 0..2 {
-        let observe = p.next_work();
-        assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
-        let elements = if index == 0 {
-            json!([{"index":1,"name":"only","role":"button","ref":element}])
-        } else {
-            json!([])
-        };
-        p.send(json!({"t":"reply","cellId":"page-handle","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"same","elements":elements}}}));
-    }
-    let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
-    assert_eq!(click["args"][0]["elementRef"], element);
-    p.send(json!({"t":"reply","cellId":"page-handle","callId":click["callId"],"result":{"v":{}}}));
+    let shown = json!([{"index":1,"name":"only","role":"button","ref":element}]);
+    let script = json!([
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"same","elements":shown}}],
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"same","elements":[]}}],
+        ["click", {"elementRef":element}, {"v":{}}]
+    ]);
+    play(&mut p, "page-handle", &script.to_string());
     assert_eq!(p.next_work()["value"], true);
-}
-
-#[test]
-fn observation_on_second_binding_retires_first_binding_handle() {
-    let mut p = ChildProcess::new();
-    p.cell("second-binding", "const first = await screen.tab(); const second = await screen.tab(); const held = (await first.observe()).ref(1); await second.observe(); try { await first.click(held); return false } catch (e) { return e.code === 'stale_reference' && e.nothingSent === true }");
-    let reference = target_ref("tab", "one");
-    for _ in 0..2 {
-        let bind = p.next_work();
-        assert_eq!(bind["method"], "select_tab", "{bind}");
-        p.send(json!({"t":"reply","cellId":"second-binding","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
-    }
-    for id in ["old", "new"] {
-        let observe = p.next_work();
-        assert_eq!(observe["method"], "observe", "{observe}");
-        let element = json!({"targetId":"one","observationId":id,"index":1});
-        p.send(json!({"t":"reply","cellId":"second-binding","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":id,"elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
-    }
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"], true, "{result}");
 }
 
 #[test]
@@ -1023,6 +967,7 @@ fn v1_tab_wait_and_click_calling_forms() {
       await tab.press('Enter', {send:true});
       await tab.press('Enter', '#name', {send:true});
       await tab.waitFor({text:'Saved'},50);
+      await tab.scroll({deltaY:120});
       for (const attempt of [() => tab.click('#submit',{count:4}), () => tab.click({selector:'#submit',count:9})]) {
         try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || !e.nothingSent) return false; }
       }
@@ -1045,6 +990,7 @@ fn v1_tab_wait_and_click_calling_forms() {
         ("click", json!({"selector":"#name"})),
         ("press_key", json!({"key":"Enter"})),
         ("wait_for", json!({"text":"Saved","timeoutMs":50})),
+        ("scroll", json!({"deltaY":120})),
     ] {
         let call = p.next_work();
         assert_eq!(call["method"], method, "{call}");
@@ -1378,102 +1324,73 @@ fn v1_tab_click_done_and_debug_forms() {
 }
 
 #[test]
-fn low_level_typing_retires_bound_tab_screenshot_points() {
-    let mut p = ChildProcess::new();
-    p.cell("low-retire", r#"return await (async () => {
-      const tab = await screen.tab(); await tab.observe({screenshot:true});
-      await screen.type_text({targetRef:tab.targetRef,text:'hello'});
-      try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
-    })()"#);
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("low-retire", &reference);
-    let observation = p.next_work();
-    p.send(json!({"t":"reply","cellId":"low-retire","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region"}}}}));
-    let input = p.next_work();
-    assert_eq!(input["method"], "type_text", "{input}");
-    p.send(json!({"t":"reply","cellId":"low-retire","callId":input["callId"],"result":{"v":{}}}));
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"], true, "{result}");
-}
-
-#[test]
-fn low_level_navigation_retires_bound_tab_screenshot_points() {
-    let mut p = ChildProcess::new();
-    p.cell("low-nav-retire", r#"return await (async () => {
-      const tab = await screen.tab(); await tab.observe({screenshot:true});
-      await screen.navigate_tab({targetRef:tab.targetRef,url:'https://example.test/next'});
-      try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
-    })()"#);
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("low-nav-retire", &reference);
-    let observation = p.next_work();
-    p.send(json!({"t":"reply","cellId":"low-nav-retire","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region"}}}}));
-    let input = p.next_work();
-    assert_eq!(input["method"], "navigate_tab", "{input}");
-    p.send(
-        json!({"t":"reply","cellId":"low-nav-retire","callId":input["callId"],"result":{"v":{}}}),
-    );
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"], true, "{result}");
-}
-
-#[test]
-fn empty_element_targets_are_refused_without_observation_or_input() {
-    for (kind, observed) in [("app", false), ("app", true), ("tab", false), ("tab", true)] {
+fn low_level_typing_and_navigation_retire_bound_tab_screenshot_points() {
+    for (method, args) in [
+        ("type_text", "text:'hello'"),
+        ("navigate_tab", "url:'https://example.test/next'"),
+    ] {
         let mut p = ChildProcess::new();
-        let code = format!(
-            r#"
-            const target = await screen.{kind}();
-            if ({observed}) await target.observe();
-            const attempts = [];
-            for (const empty of [{{}}, Object.create(null), undefined, null]) {{
-                const calls = [() => target.click(empty), () => target.setValue(empty, 'x'),
-                    () => target.drag(empty, 'destination'), () => target.drag('source', empty)];
-                if (empty !== undefined && empty !== null) calls.push(
-                    () => target.type('x', empty), () => target.scroll(empty, 'down'));
-                if ('{kind}' === 'tab') calls.push(() => target.hover(empty));
-                for (const call of calls) {{
-                    try {{ await call(); attempts.push(false); }}
-                    catch (error) {{ attempts.push(error.code === 'invalid_argument' && error.nothingSent === true); }}
-                }}
-            }}
-            return attempts.every(Boolean)
-        "#
+        let code = r#"return await (async () => {
+      const tab = await screen.tab(); await tab.observe({screenshot:true});
+      await screen.METHOD({targetRef:tab.targetRef,ARGS});
+      try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
+    })()"#;
+        p.cell(
+            "low-retire",
+            &code.replace("METHOD", method).replace("ARGS", args),
         );
-        p.cell("empty-target", &code);
-        let reference = target_ref(kind, "one");
-        p.reply_to_bind("empty-target", &reference);
-        if observed {
-            let call = p.next_work();
-            assert_eq!(
-                call["method"],
-                if kind == "tab" {
-                    "observe"
-                } else {
-                    "get_accessibility_tree"
-                },
-                "{call}"
-            );
-            let element = json!({"targetId":"one","observationId":"obs","index":1});
-            p.send(json!({"t":"reply","cellId":"empty-target","callId":call["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
-        }
+        let reference = target_ref("tab", "one");
+        p.reply_to_bind("low-retire", &reference);
+        let script = json!([
+            ["observe", {}, {"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region"}}}],
+            [method, {}, {"v":{}}]
+        ]);
+        play(&mut p, "low-retire", &script.to_string());
         let result = p.next_work();
-        assert_eq!(
-            result["t"], "result",
-            "unexpected host call for {kind}, observed={observed}: {result}"
-        );
-        assert_eq!(result["status"], "completed", "{result}");
-        assert_eq!(
-            result["value"], true,
-            "{kind}, observed={observed}: {result}"
-        );
+        assert_eq!(result["t"], "result", "unexpected input: {result}");
+        assert_eq!(result["value"], true, "{result}");
     }
 }
 
 #[test]
-fn invalid_target_shapes_never_observe_or_dispatch_input() {
+fn a_response_wait_starts_after_its_cursor_and_skips_open_requests_and_preflights() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "net",
+        r#"const tab = await screen.tab();
+      const { cursor } = await tab.network();
+      const first = await tab.waitForResponse({url:'/api', after:cursor});
+      const next = await tab.waitForResponse({after:first.cursor, timeoutMs:0});
+      const cut = await tab.waitForResponse({method:'options', after:20});
+      const slept = await tab.waitForResponse({after:180, timeoutMs:0});
+      let code; try { await tab.waitForResponse({url:'/api'}); } catch (e) { code = e.code; }
+      return [cursor, first, next, [cut.cursor, cut.earlierOmitted], slept, code];"#,
+    );
+    p.reply_to_bind("net", &target_ref("tab", "one"));
+    // The request 9 failed after its preflight 10 was answered.
+    play(
+        &mut p,
+        "net",
+        r#"[
+          ["tab_network", {"limit":null}, {"v":{"entries":[{"seq":3,"status":200},{"seq":7,"status":200}]}}],
+          ["tab_network", {"url":"/api","after":null,"limit":200}, {"v":{"entries":[{"seq":7,"status":200},{"seq":8,"method":"OPTIONS","resourceType":"other","failed":"net::ERR"},{"seq":9},{"seq":10,"status":204,"resourceType":"preflight"}]}}],
+          ["tab_network", {"url":"/api"}, {"v":{"entries":[{"seq":7},{"seq":8},{"seq":9,"status":500},{"seq":10,"status":204,"resourceType":"preflight"},{"seq":12,"status":200}],"matched":9}}],
+          ["tab_network", {}, {"v":{"entries":[{"seq":8},{"seq":10,"status":204,"resourceType":"preflight"}]}}],
+          ["tab_network", {"limit":1}, {"v":{"entries":[{"seq":10}]}}],
+          ["tab_network", {"method":"options"}, {"v":{"entries":[{"seq":31,"status":204,"resourceType":"preflight"}],"matched":80}}],
+          ["tab_network", {}, {"v":{"entries":[{"seq":4,"status":200}]}}],
+          ["tab_network", {"limit":1}, {"v":{"entries":[{"seq":4,"status":200}]}}]
+        ]"#,
+    );
+    assert_eq!(
+        p.next_work()["value"],
+        json!([7, {"met":true,"response":{"seq":9,"status":500},"cursor":9}, {"met":false,"reason":"timeout","cursor":9},
+            [31, true], {"met":false,"reason":"record_restarted","cursor":0}, "invalid_argument"])
+    );
+}
+
+#[test]
+fn invalid_and_empty_targets_never_observe_or_dispatch_input() {
     for kind in ["app", "tab"] {
         for observed in [false, true] {
             let mut p = ChildProcess::new();
@@ -1483,13 +1400,16 @@ fn invalid_target_shapes_never_observe_or_dispatch_input() {
                 const target = await screen.{kind}();
                 if ({observed}) await target.observe();
                 for (const bad of [true, false, Symbol('x'), () => 1, 1n, [], [1], [1,2,3],
-                    {{name: undefined}}, {{role: undefined}}, {{id: undefined}}, {{name: null}}]) {{
+                    {{name: undefined}}, {{role: undefined}}, {{id: undefined}}, {{name: null}}, {{}}, Object.create(null), undefined, null]) {{
+                    const none = bad === undefined || bad === null;
+                    const empty = none || (typeof bad === 'object' && !Array.isArray(bad) && Object.keys(bad).length === 0);
                     const calls = [() => target.click(bad), () => target.setValue(bad, 'x'),
-                        () => target.type('x', bad), () => target.scroll(bad, 'down'),
                         () => target.drag(bad, 'destination'), () => target.drag('source', bad)];
+                    if (!none) calls.push(() => target.type('x', bad), () => target.scroll(bad, 'down'));
                     if ('{kind}' === 'tab') calls.push(() => target.hover(bad));
                     for (const call of calls) {{
-                        try {{ await call(); return false; }} catch (e) {{ if (!e.nothingSent) return false; }}
+                        try {{ await call(); return false; }}
+                        catch (e) {{ if (e.nothingSent !== true || (empty && e.code !== 'invalid_argument')) return false; }}
                     }}
                 }}
                 return true;
@@ -1814,77 +1734,18 @@ fn tab_drag_scroll_observe_aside_parity_primitives() {
     let bind = p.next_work();
     p.send(json!({"t":"reply","cellId":"aside-primitives","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"t1"}}}}));
 
-    let obs1 = p.next_work();
-    assert_eq!(obs1["method"], "observe", "{obs1}");
-    assert_eq!(obs1["args"][0]["scope"], ".ag-header", "{obs1}");
-    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":obs1["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-1","mode":"full","indexedText":"[1] columnheader \"Name\"","elements":[{"index":1,"role":"columnheader","name":"Name","ref":{"targetId":"tab-1","observationId":"obs-1","frameId":"f","backendNodeId":10}}]}}}));
-
-    let obs2 = p.next_work();
-    assert_eq!(obs2["method"], "observe", "{obs2}");
-    assert_eq!(obs2["args"][0]["scope"], ".ag-header", "{obs2}");
-    assert_eq!(obs2["args"][0]["mode"], "diff", "{obs2}");
-    assert_eq!(obs2["args"][0]["baseObservationId"], "obs-1", "{obs2}");
-    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":obs2["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-2","mode":"diff","indexedText":"~ [1] columnheader \"Name\" [sorted]","elements":[{"index":1,"role":"columnheader","name":"Name","ref":{"targetId":"tab-1","observationId":"obs-2","frameId":"f","backendNodeId":10}}]}}}));
-
-    let scr1 = p.next_work();
-    assert_eq!(scr1["method"], "scroll", "{scr1}");
-    assert_eq!(scr1["args"][0]["x"], 450, "{scr1}");
-    assert_eq!(scr1["args"][0]["y"], 770, "{scr1}");
-    assert_eq!(scr1["args"][0]["deltaY"], 1260, "{scr1}");
-    assert_eq!(scr1["args"][0]["deltaX"], 0, "{scr1}");
-    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":scr1["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    let scr2 = p.next_work();
-    assert_eq!(scr2["method"], "scroll", "{scr2}");
-    assert_eq!(scr2["args"][0]["x"], 450, "{scr2}");
-    assert_eq!(scr2["args"][0]["y"], 770, "{scr2}");
-    assert_eq!(scr2["args"][0]["deltaY"], 400, "{scr2}");
-    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":scr2["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    let drg1 = p.next_work();
-    assert_eq!(drg1["method"], "drag", "{drg1}");
-    assert_eq!(
-        drg1["args"][0]["path"].as_array().unwrap().len(),
-        7,
-        "{drg1}"
-    );
-    assert_eq!(drg1["args"][0]["steps"], 12, "{drg1}");
-    assert_eq!(
-        drg1["args"][0]["sourcePoint"],
-        json!({"x": 480, "y": 340, "coordinateSpace": "css"}),
-        "{drg1}"
-    );
-    assert_eq!(
-        drg1["args"][0]["toPoint"],
-        json!({"x": 770, "y": 525, "coordinateSpace": "css"}),
-        "{drg1}"
-    );
-    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":drg1["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    let drg2 = p.next_work();
-    assert_eq!(drg2["method"], "drag", "{drg2}");
-    assert_eq!(drg2["args"][0]["sourceSelector"], "#column-a", "{drg2}");
-    assert_eq!(
-        drg2["args"][0]["destinationSelector"], "#column-b",
-        "{drg2}"
-    );
-    assert_eq!(drg2["args"][0]["steps"], 10, "{drg2}");
-    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":drg2["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    let drg3 = p.next_work();
-    assert_eq!(drg3["method"], "drag", "{drg3}");
-    assert_eq!(
-        drg3["args"][0]["sourcePoint"],
-        json!({"x": 10, "y": 20, "coordinateSpace": "css"}),
-        "{drg3}"
-    );
-    assert_eq!(
-        drg3["args"][0]["toPoint"],
-        json!({"x": 200, "y": 220, "coordinateSpace": "css"}),
-        "{drg3}"
-    );
-    assert_eq!(drg3["args"][0]["steps"], 8, "{drg3}");
-    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":drg3["callId"],"result":{"v":{},"c":"confirmed"}}));
+    let script = r##"[
+      ["observe", {"scope":".ag-header"}, {"v":{"targetRef":REF,"observationId":"obs-1","mode":"full","indexedText":"[1] columnheader \"Name\"","elements":[{"index":1,"role":"columnheader","name":"Name","ref":{"targetId":"tab-1","observationId":"obs-1","frameId":"f","backendNodeId":10}}]}}],
+      ["observe", {"scope":".ag-header","mode":"diff","baseObservationId":"obs-1"}, {"v":{"targetRef":REF,"observationId":"obs-2","mode":"diff","indexedText":"~ [1] columnheader \"Name\" [sorted]","elements":[{"index":1,"role":"columnheader","name":"Name","ref":{"targetId":"tab-1","observationId":"obs-2","frameId":"f","backendNodeId":10}}]}}],
+      ["scroll", {"x":450,"y":770,"deltaY":1260,"deltaX":0}, {"v":{},"c":"confirmed"}],
+      ["scroll", {"x":450,"y":770,"deltaY":400}, {"v":{},"c":"confirmed"}],
+      ["drag", {"steps":12,"sourcePoint":{"x":480,"y":340,"coordinateSpace":"css"},"toPoint":{"x":770,"y":525,"coordinateSpace":"css"},
+        "path":[{"x":480,"y":340,"coordinateSpace":"css"},{"x":520,"y":366,"coordinateSpace":"css"},{"x":570,"y":398,"coordinateSpace":"css"},{"x":620,"y":430,"coordinateSpace":"css"},{"x":670,"y":462,"coordinateSpace":"css"},{"x":720,"y":494,"coordinateSpace":"css"},{"x":770,"y":525,"coordinateSpace":"css"}]}, {"v":{},"c":"confirmed"}],
+      ["drag", {"steps":10,"sourceSelector":"#column-a","destinationSelector":"#column-b"}, {"v":{},"c":"confirmed"}],
+      ["drag", {"steps":8,"sourcePoint":{"x":10,"y":20,"coordinateSpace":"css"},"toPoint":{"x":200,"y":220,"coordinateSpace":"css"}}, {"v":{},"c":"confirmed"}]
+    ]"##;
+    let script = script.replace("REF", &reference.to_string());
+    play(&mut p, "aside-primitives", &script);
 
     let result = p.next_work();
     assert_eq!(result["t"], "result", "{result}");
@@ -1978,107 +1839,40 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
         })
     };
 
-    // 1. addBtns.count() observes once (and first().text() reuses fresh observation!).
-    let obs1 = p.next_work();
-    assert_eq!(obs1["method"], "observe", "{obs1}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":obs1["callId"],"result":{"v":make_obs("obs-1", false)}}));
-
-    // 2. tab.screenshot({ format: 'png' }) retires seen.observation.
-    let shot = p.next_work();
-    assert_eq!(shot["method"], "screenshot", "{shot}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":shot["callId"],"result":{"v":{"imageRef":"img-1","observationId":"obs-shot","regionId":"reg-1"}}}));
-
-    // 3. addBtns.nth(1).click() re-observes fresh obs-2 and clicks backendNodeId 102.
-    let obs2 = p.next_work();
-    assert_eq!(obs2["method"], "observe", "{obs2}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":obs2["callId"],"result":{"v":make_obs("obs-2", false)}}));
-    let click1 = p.next_work();
-    assert_eq!(click1["method"], "click", "{click1}");
-    assert_eq!(click1["args"][0]["ref"]["backendNodeId"], 102, "{click1}");
-    assert_eq!(
-        click1["args"][0]["ref"]["observationId"], "obs-2",
-        "{click1}"
-    );
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":click1["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    // 4. getByRole('button').filter({ hasText: 'Checkout' }).click() refreshes (dirty after click) & clicks 103.
-    let obs3 = p.next_work();
-    assert_eq!(obs3["method"], "observe", "{obs3}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":obs3["callId"],"result":{"v":make_obs("obs-3", false)}}));
-    let click2 = p.next_work();
-    assert_eq!(click2["method"], "click", "{click2}");
-    assert_eq!(click2["args"][0]["ref"]["backendNodeId"], 103, "{click2}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":click2["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    // 5. locator('#user-name').fill -> set_value directly.
-    let fill = p.next_work();
-    assert_eq!(fill["method"], "set_value", "{fill}");
-    assert_eq!(fill["args"][0]["selector"], "#user-name", "{fill}");
-    assert_eq!(fill["args"][0]["text"], "standard_user", "{fill}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":fill["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    // 6. locator('#note').type -> type_text directly.
-    let typ = p.next_work();
-    assert_eq!(typ["method"], "type_text", "{typ}");
-    assert_eq!(typ["args"][0]["selector"], "#note", "{typ}");
-    assert_eq!(typ["args"][0]["text"], "hello", "{typ}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":typ["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    // 7. locator('#note').press('Enter') -> click '#note' then press_key 'Enter'.
-    let press_click = p.next_work();
-    assert_eq!(press_click["method"], "click", "{press_click}");
-    assert_eq!(press_click["args"][0]["selector"], "#note", "{press_click}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":press_click["callId"],"result":{"v":{},"c":"confirmed"}}));
-    let press_key = p.next_work();
-    assert_eq!(press_key["method"], "press_key", "{press_key}");
-    assert_eq!(press_key["args"][0]["key"], "Enter", "{press_key}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":press_key["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    // 8. locator('.todo-list li').filter({ hasText: 'Buy milk' }).count() & .first().text() via tab_evaluate.
-    let eval_count = p.next_work();
-    assert_eq!(eval_count["method"], "tab_evaluate", "{eval_count}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":eval_count["callId"],"result":{"v":{"result":{"status":"ok","count":1}}}}));
-    let eval_text = p.next_work();
-    assert_eq!(eval_text["method"], "tab_evaluate", "{eval_text}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":eval_text["callId"],"result":{"v":{"result":{"status":"ok","text":"Buy milk"}}}}));
-
-    // 9. Cap truncation fallback on getByRole('button', { name: 'Beyond Cap', exact: true }).click().
-    let obs_cap = p.next_work();
-    assert_eq!(obs_cap["method"], "observe", "{obs_cap}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":obs_cap["callId"],"result":{"v":make_obs("obs-cap", true)}}));
-    let eval_cap = p.next_work();
-    assert_eq!(eval_cap["method"], "tab_evaluate", "{eval_cap}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":eval_cap["callId"],"result":{"v":{"result":{"status":"ok","selector":"html > :nth-child(2) > :nth-child(99)"}}}}));
-    let click_cap = p.next_work();
-    assert_eq!(click_cap["method"], "click", "{click_cap}");
-    assert_eq!(
-        click_cap["args"][0]["selector"], "html > :nth-child(2) > :nth-child(99)",
-        "{click_cap}"
-    );
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":click_cap["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    // 10. W1-A Tier-2 RefusedResult & throwOnRefusal on locator.click().
-    let tier2_refusal = json!({
-        "v": null,
-        "c": "refused",
-        "e": ["driver:effect=refused"],
-        "r": {
-            "recoverable": true,
-            "effectStarted": false,
-            "nothingSent": true,
-            "code": "driver_refused",
-            "refusalCode": "target_obscured",
-            "recoveryAction": "use_different_tool",
-            "reason": "Covered by modal.",
-            "nextStep": "Dismiss modal first."
-        }
-    });
-    let click_ref1 = p.next_work();
-    assert_eq!(click_ref1["method"], "click", "{click_ref1}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":click_ref1["callId"],"result":tier2_refusal}));
-    let click_ref2 = p.next_work();
-    assert_eq!(click_ref2["method"], "click", "{click_ref2}");
-    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":click_ref2["callId"],"result":tier2_refusal}));
+    // The count and the first text share one observation, the screenshot and each click retire it, and
+    // a button the capped observation leaves out is asked for in the page.
+    let refusal = json!({"v":null,"c":"refused","e":["driver:effect=refused"],"r":{
+        "recoverable":true,"effectStarted":false,"nothingSent":true,"code":"driver_refused","refusalCode":"target_obscured",
+        "recoveryAction":"use_different_tool","reason":"Covered by modal.","nextStep":"Dismiss modal first."
+    }});
+    let script = r##"[
+      ["observe", {}, OBS-1],
+      ["screenshot", {}, {"v":{"imageRef":"img-1","observationId":"obs-shot","regionId":"reg-1"}}],
+      ["observe", {}, OBS-2],
+      ["click", {"ref":{"backendNodeId":102,"observationId":"obs-2"}}, {"v":{},"c":"confirmed"}],
+      ["observe", {}, OBS-3],
+      ["click", {"ref":{"backendNodeId":103}}, {"v":{},"c":"confirmed"}],
+      ["set_value", {"selector":"#user-name","text":"standard_user"}, {"v":{},"c":"confirmed"}],
+      ["type_text", {"selector":"#note","text":"hello"}, {"v":{},"c":"confirmed"}],
+      ["click", {"selector":"#note"}, {"v":{},"c":"confirmed"}],
+      ["press_key", {"key":"Enter"}, {"v":{},"c":"confirmed"}],
+      ["tab_evaluate", {}, {"v":{"result":{"status":"ok","count":1}}}],
+      ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":"Buy milk"}}}],
+      ["observe", {}, OBS-CAP],
+      ["tab_evaluate", {}, {"v":{"result":{"status":"ok","selector":"html > :nth-child(2) > :nth-child(99)"}}}],
+      ["click", {"selector":"html > :nth-child(2) > :nth-child(99)"}, {"v":{},"c":"confirmed"}],
+      ["click", {"selector":"#blocked"}, REFUSED],
+      ["click", {"selector":"#blocked"}, REFUSED]
+    ]"##;
+    let script = script.replace("REFUSED", &refusal.to_string());
+    let script = ["obs-1", "obs-2", "obs-3", "obs-cap"]
+        .iter()
+        .fold(script, |all, id| {
+            let shown = json!({"v": make_obs(id, *id == "obs-cap")});
+            all.replace(&format!("{},", id.to_uppercase()), &format!("{shown},"))
+                .replace(&format!("{}]", id.to_uppercase()), &format!("{shown}]"))
+        });
+    play(&mut p, "semantic-locators", &script);
 
     let result = p.next_work();
     assert_eq!(result["t"], "result", "{result}");
@@ -2102,6 +1896,88 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
             "smuggleRefused": true,
             "badOptRefused": true,
         })
+    );
+}
+
+#[test]
+fn a_locator_waits_for_its_element_and_refuses_several() {
+    let cell = "strict-locators";
+    let mut p = ChildProcess::new();
+    p.cell(
+        cell,
+        r##"return await (async () => {
+          const tab = await screen.tab();
+          const refusal = async (run) => {
+            try { await run(); return 'sent'; } catch (e) { return [e.code, e.nothingSent, e.message]; }
+          };
+          const late = await tab.getByText('Ready').text();
+          const several = await refusal(() => tab.getByText('Row').click());
+          await tab.locator('.row').first().click();
+          await tab.click('ul >> li >> nth=-1');
+          await tab.click('role=button >> nth=0');
+          const many = await refusal(() => tab.locator('.row').click());
+          const gone = await refusal(() => tab.getByText('Gone').click({ timeoutMs: 0 }));
+          // A plain CSS locator never runs a script in the page: a secret fill would be refused after it.
+          await tab.locator('.late').fill('x');
+          const none = await refusal(() => tab.locator('.none').click({ timeoutMs: 0 }));
+          await tab.click('li >> text="Save"');
+          await tab.click('css=[href*="/cart"]');
+          const bad = [];
+          for (const target of ['li >> nth=x', 'text=/a/', 'li >> ', 'nth=0', 'a >>> b', 'ul >> role=button', 'role=button >> nth=1']) bad.push((await refusal(() => tab.click(target)))[0]);
+          bad.push((await refusal(() => tab.locator('nth=0')))[0], (await refusal(() => tab.locator('.row').click({ timeoutMs: -1 })))[0]);
+          return { late, several, many, gone: gone[0], none: none[0], bad };
+        })()"##,
+    );
+    let bound = json!({"v":{"targetRef":target_ref("tab", "tab-1"),"tab":{"tabId":"t1"}}});
+    let bind = p.next_work();
+    answer(&mut p, cell, &bind, json!({"result": bound}));
+    play(
+        &mut p,
+        cell,
+        r##"[
+          ["tab_evaluate", {}, {"v":{"result":{"status":"missing"}}}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":"Ready"}}}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ambiguous","count":7,"candidates":[{"role":"row","name":"Row 1"},{"role":"X\\n!","name":""}]}}}],
+          ["click", {"selector":".row >> nth=0"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":"ul li >> nth=-1"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":"role=button >> nth=0"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":".row"}, {"code":"target_ambiguous","effectStarted":false}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"missing"}}}],
+          ["set_value", {"selector":".late"}, {"code":"field_mismatch","effectStarted":false}],
+          ["wait_for", {"selector":".late","state":"attached","timeoutMs":{"upTo":3000}}, {"v":{"status":"met"}}],
+          ["set_value", {"selector":".late"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":".none","timeoutMs":null}, {"code":"field_mismatch","effectStarted":false}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ok","selector":"html > li"}}}],
+          ["click", {"selector":"html > li"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":"[href*=\"/cart\"]"}, {"code":"field_mismatch","effectStarted":false}],
+          ["wait_for", {}, {"code":"params_not_allowed","effectStarted":false}],
+          ["click", {}, {"code":"field_mismatch","effectStarted":false}],
+          ["click", {"selector":"[href*=\"/cart\"]"}, {"v":{},"c":"confirmed"}]
+        ]"##,
+    );
+    let value = p.next_work()["value"].take();
+    let said = value["several"][2].as_str().unwrap();
+    assert!(said.starts_with("7 elements match locator"), "{said}");
+    assert!(said.contains(r#": row "Row 1", element and 5 more; narrow with .first()"#));
+    assert_eq!(
+        json!([
+            value["late"],
+            value["several"][0],
+            value["several"][1],
+            value["many"][2],
+            value["gone"],
+            value["none"],
+            value["bad"]
+        ]),
+        json!([
+            "Ready",
+            "target_ambiguous",
+            true,
+            "Several elements match locator [{\"kind\":\"css\",\"selector\":\".row\"}]; narrow with .first(), .nth(i), or .filter({ hasText }). Nothing was sent.",
+            "target_missing",
+            "field_mismatch",
+            vec!["invalid_argument"; 9]
+        ]),
     );
 }
 
@@ -2710,6 +2586,31 @@ fn answer(p: &mut ChildProcess, cell: &str, call: &Value, answer: Value) {
         .unwrap()
         .extend(answer.as_object().unwrap().clone());
     p.send(reply);
+}
+
+/// Plays a JSON list of [method, fields its first argument has, reply]. A reply with a code is a refusal.
+fn play(p: &mut ChildProcess, cell: &str, script: &str) {
+    fn has(got: &Value, wanted: &Value) -> bool {
+        // Time that is left of a wait: some of it may be gone already.
+        if let Some(most) = wanted["upTo"].as_u64() {
+            return got.as_u64().is_some_and(|ms| ms <= most && ms > most / 2);
+        }
+        match wanted.as_object() {
+            Some(fields) => fields.iter().all(|(key, value)| has(&got[key], value)),
+            None => got == wanted,
+        }
+    }
+    for step in serde_json::from_str::<Vec<Value>>(script).unwrap() {
+        let call = p.next_work();
+        assert_eq!(call["method"], step[0], "{call}");
+        assert!(has(&call["args"][0], &step[1]), "{step} {call}");
+        let kind = if step[2]["code"].is_string() {
+            "error"
+        } else {
+            "result"
+        };
+        answer(p, cell, &call, json!({ kind: step[2] }));
+    }
 }
 
 #[test]

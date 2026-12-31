@@ -226,7 +226,7 @@ export async function runCredentialFillWithDiagnostics(params: {
   if (outcome.kind === "refused") {
     const postLocatorError = mapPostReleaseLocatorError(outcome.reason);
     const rejection: SubmissionRejectionReason | undefined =
-      outcome.reason === "origin_mismatch" ? "request_origin" : undefined;
+      outcome.reason === "origin_mismatch" ? "request_origin" : outcome.reason === "top_origin_mismatch" ? "child_frame_origin" : undefined;
     builder.record("submitting", "rejected", {
       ...(rejection ? { rejection } : {}),
       ...(postLocatorError ? { locator_error: postLocatorError } : {}),

@@ -100,6 +100,7 @@ pub(crate) fn sweep_after_child_log(
                 frame_id: frame.clone(),
                 session_id: session.clone(),
                 loader_id,
+                card_gateway: false,
             });
             if let Ok(Some(values)) =
                 tokio::time::timeout(CHILD_SWEEP_BUDGET, frame_secrets(&on)).await
@@ -141,6 +142,11 @@ impl ChildContexts {
     /// Whether the session reports its script contexts, which it does once its console is on.
     pub(crate) fn knows(&self, session: &str) -> bool {
         self.0.contains_key(session)
+    }
+
+    /// The session no longer tells when a context goes.
+    pub(crate) fn forget(&mut self, session: &str) {
+        self.0.remove(session);
     }
 
     fn track(&mut self, session: &str, method: &str, params: &Value) {
@@ -229,7 +235,8 @@ pub(crate) fn log_source(
     };
     let frame = match (context.as_i64(), contexts) {
         (Some(id), Some(known)) => known.get(&id)?.frame.as_str(),
-        (Some(_), None) => return of_tab,
+        // The console is being turned off or on, and its replay says whose line it was.
+        (Some(_), None) => return of_tab.filter(|_| tab.external_tab_id.is_some()),
         (None, _) => match params["frameId"].as_str() {
             Some(frame) => frame,
             None => return of_tab,

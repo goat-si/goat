@@ -1,3 +1,4 @@
+import { withSecretChips, type SecretChipAttrs } from "./composerSecretRef.ts";
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
@@ -243,9 +244,15 @@ export function tryDispatchPastedThreadLinks(
   return true;
 }
 
-export function dispatchPlainTextPaste(view: EditorView, normalizedText: string): void {
+export function dispatchPlainTextPaste(view: EditorView, normalizedText: string, chips: ReadonlyArray<SecretChipAttrs> = []): void {
   const lines = normalizedText.split("\n");
-  const paragraphType = view.state.schema.nodes.paragraph;
+  // A code block holds only text, so a reference stays text there and the lines stay in the block.
+  const paragraphType = isSelectionInCodeBlock(view.state) ? undefined : view.state.schema.nodes.paragraph;
+  if (chips.length > 0 && paragraphType) {
+    const nodes = lines.map((line) => paragraphType.create(null, withSecretChips(line === "" ? [] : [{ type: "text", text: line }], chips).map((node) => view.state.schema.nodeFromJSON(node))));
+    view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 1, 1)));
+    return;
+  }
   if (lines.length > 1 && paragraphType) {
     const nodes = lines.map((line) =>
       line.length > 0

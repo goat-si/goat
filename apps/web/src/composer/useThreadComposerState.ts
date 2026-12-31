@@ -47,7 +47,6 @@ import {
   usePromptStashStore,
   type PromptStashEntry,
 } from "./promptStashStore.ts";
-import { dropVaultedSecretsForDraft } from "./composerSecretStore.ts";
 import { noteSentSecrets } from "./composerSecretUi.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 
@@ -420,8 +419,6 @@ export function useThreadComposerState(input: {
     contextRecordsRef.current = nextContextRecords;
     if (nextText === "") {
       clearLiveEditorIfMatching();
-      // Undecided keys stay in memory: the message carried only their names, and the agent may now ask for one.
-      dropVaultedSecretsForDraft(historyScopeKey);
     }
   };
 

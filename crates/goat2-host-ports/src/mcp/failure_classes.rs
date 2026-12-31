@@ -434,7 +434,6 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "folder_missing" => fixable(FailedPrecondition),
         "folder_permission_denied" => fixable(PermissionDenied),
         "folder_io_error" => fixable(Unavailable),
-        "bots_only" => fixable(PermissionDenied),
         // `worktree.restore` (P5-07, ThreadWorkspaceRestoreFailure): refused before the restore
         // ran. A moved branch refuses the snapshot: the same key may run the same call again once
         // fixed; mode "fresh" is another call and needs a new clientRequestId.
@@ -470,8 +469,6 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "approval_audit_unavailable" => fixable(Internal),
         "pen_unavailable" => fixable(Unavailable),
         "phones_unavailable" => fixable(Unavailable),
-        "r4_guided_pairing_disabled" => before(Unavailable),
-        "local_ui_required" => fixable(FailedPrecondition),
         "identity_alert_not_found" => fixable(NotFound),
         "pairing_not_found" => fixable(NotFound),
         "invite_not_live" => fixable(NotFound),

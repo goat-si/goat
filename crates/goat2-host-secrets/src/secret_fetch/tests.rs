@@ -14,6 +14,8 @@ use super::*;
 
 #[derive(Clone)]
 struct FakeVault {
+    /// How many uses can still be written down.
+    uses_left: Arc<AtomicUsize>,
     binding: Option<SecretBinding>,
     value: Option<&'static str>,
     reads: Arc<AtomicUsize>,
@@ -34,6 +36,14 @@ impl SecretFetchVault for FakeVault {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let binding = self.find_binding(name)?;
         Ok(binding.zip(self.value.map(SecretPlaintext::from)))
+    }
+    fn record_use(&self, _: &SecretBinding, _: &Url) -> Result<(), SecretFetchError> {
+        let one_less = |left: usize| left.checked_sub(1);
+        let (seen, left) = (Ordering::SeqCst, &self.uses_left);
+        let written = left.fetch_update(seen, seen, one_less);
+        written
+            .map(drop)
+            .map_err(|_| SecretFetchError::VaultUnavailable)
     }
 }
 
@@ -66,6 +76,7 @@ fn vault(domain: &str, value: &'static str) -> FakeVault {
             domain: domain.into(),
             ..Default::default()
         }),
+        uses_left: Arc::new(AtomicUsize::new(100)),
         value: Some(value),
         reads: Arc::new(AtomicUsize::new(0)),
     }
@@ -118,6 +129,7 @@ async fn request_checks_happen_before_secret_read() {
             domain: "api.example".into(),
             ..Default::default()
         }),
+        uses_left: Arc::new(AtomicUsize::new(100)),
         value: Some("marker-secret"),
         reads: reads.clone(),
     };
@@ -136,49 +148,20 @@ async fn request_checks_happen_before_secret_read() {
 
 #[test]
 fn binding_requires_exact_host_and_https_443_or_exact_origin() {
-    let port = "https://api.example:8443/v1";
+    let (site, port) = ("api.example", "https://api.example:8443/v1");
+    let (none, files, own) = (&[][..], &["files.example"][..], &["me.github.io"][..]);
     for (url, domain, hosts, allowed) in [
-        ("https://api.example/v1", "api.example", &[][..], true),
-        ("https://sub.api.example/v1", "api.example", &[], false),
-        (port, "api.example", &[], false),
-        (port, "https://api.example:8443", &[], true),
-        ("https://api.example/v1", "", &[], false),
-        (
-            "https://files.example/v1",
-            "api.example",
-            &["files.example"],
-            true,
-        ),
-        (
-            "https://api.example/v1",
-            "api.example",
-            &["files.example"],
-            true,
-        ),
-        (
-            "https://sub.files.example/v1",
-            "api.example",
-            &["files.example"],
-            false,
-        ),
-        (
-            "https://files.example:8443/v1",
-            "api.example",
-            &["files.example"],
-            false,
-        ),
-        (
-            "http://files.example/v1",
-            "api.example",
-            &["files.example"],
-            false,
-        ),
-        (
-            "https://other.github.io/v1",
-            "api.example",
-            &["me.github.io"],
-            false,
-        ),
+        ("https://api.example/v1", site, none, true),
+        ("https://sub.api.example/v1", site, none, false),
+        (port, site, none, false),
+        (port, "https://api.example:8443", none, true),
+        ("https://api.example/v1", "", none, false),
+        ("https://files.example/v1", site, files, true),
+        ("https://api.example/v1", site, files, true),
+        ("https://sub.files.example/v1", site, files, false),
+        ("https://files.example:8443/v1", site, files, false),
+        ("http://files.example/v1", site, files, false),
+        ("https://other.github.io/v1", site, own, false),
     ] {
         let binding = SecretBinding {
             domain: domain.into(),
@@ -198,6 +181,7 @@ fn binding_requires_exact_host_and_https_443_or_exact_origin() {
 fn method_and_path_constraints_are_enforced() {
     let binding = SecretBinding {
         domain: "api.example".into(),
+        entry_id: String::new(),
         allowed_hosts: Vec::new(),
         methods: Some(vec!["POST".into()]),
         path_prefix: Some("/v1".into()),
@@ -484,16 +468,12 @@ async fn a_redirect_is_followed_only_to_a_place_the_secret_may_go() {
     let to_user =
         b"HTTP/1.1 302 Found\r\nLocation: https://u@files.example/a\r\nContent-Length: 0\r\n\r\n";
     let nowhere = b"HTTP/1.1 304 Not Modified\r\nLocation: /next\r\n\r\n";
+    let five = [vec![TO_SELF; 5], vec![DONE]].concat();
     // How often a name is looked up, and whether the last hop answers. Everything else is refused.
     for (case, responses, lookups, answered) in [
         ("same site", vec![TO_SELF, DONE], 2, true),
         ("listed host", vec![to_listed, DONE], 2, true),
-        (
-            "five times",
-            [vec![TO_SELF; 5], vec![DONE]].concat(),
-            6,
-            true,
-        ),
+        ("five times", five, 6, true),
         ("six times", vec![TO_SELF; 6], 6, false),
         ("private address", vec![to_listed], 2, false),
         ("other host", vec![to_other], 1, false),
@@ -542,6 +522,34 @@ async fn a_redirect_is_followed_only_to_a_place_the_secret_may_go() {
     }
 }
 
+#[tokio::test]
+async fn a_use_that_cannot_be_written_down_is_not_sent() {
+    for (uses, value, sent, left, error) in [
+        (0, "marker-secret", 0, 0, SecretFetchError::VaultUnavailable),
+        (1, "marker-secret", 1, 0, SecretFetchError::RedirectRefused),
+        // Too short to be found in an answer again, so it is neither sent nor written down.
+        (1, "7 chars", 0, 1, SecretFetchError::SecretTooShort),
+    ] {
+        let (address, root, server) = tls_server_for(vec![TO_SELF, DONE]).await;
+        let (mut vault, resolver, request) = local_request(address, "/v1");
+        vault.binding.as_mut().unwrap().allowed_hosts = vec!["files.example".into()];
+        vault.uses_left.store(uses, Ordering::SeqCst);
+        vault.value = Some(value);
+        let connections = Arc::new(AtomicUsize::new(0));
+        let count = connections.clone();
+        let trusted = trust(root);
+        let client = move |builder| {
+            count.fetch_add(1, Ordering::SeqCst);
+            trusted(builder)
+        };
+        let result = fetch_with_policy(&vault, &resolver, request, |_| true, client).await;
+        assert_eq!(result.unwrap_err(), error);
+        assert_eq!(connections.load(Ordering::SeqCst), sent);
+        assert_eq!(vault.uses_left.load(Ordering::SeqCst), left);
+        server.abort();
+    }
+}
+
 /// Another value, or another place, from the second read on.
 struct ChangedVault(FakeVault, FakeVault);
 
@@ -555,6 +563,9 @@ impl SecretFetchVault for ChangedVault {
     ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError> {
         let first = self.0.reads.load(Ordering::SeqCst) == 0;
         if first { &self.0 } else { &self.1 }.read_secret_value(name)
+    }
+    fn record_use(&self, _: &SecretBinding, _: &Url) -> Result<(), SecretFetchError> {
+        Ok(())
     }
 }
 
@@ -702,6 +713,9 @@ impl SecretFetchVault for ReplacedVault {
         name: &str,
     ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError> {
         vault("new.example", "value-for-the-new-site").read_secret_value(name)
+    }
+    fn record_use(&self, _: &SecretBinding, _: &Url) -> Result<(), SecretFetchError> {
+        Ok(())
     }
 }
 

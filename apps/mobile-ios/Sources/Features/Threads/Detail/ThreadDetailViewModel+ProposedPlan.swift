@@ -36,6 +36,8 @@ extension ThreadDetailViewModel {
         if nextConfig.interactionMode == .plan {
             nextConfig.interactionMode = .build
             await updateComposerConfiguration(nextConfig)
+            // Another model can be picked while the computer switches the mode. The mode is read after the answer.
+            guard await agreesToAIData(in: aiDataFeedScope) else { return false }
             guard composerConfig.interactionMode == .build,
                   confirmedComposerConfig.interactionMode == .build else {
                 let failureDetail = sendErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines)

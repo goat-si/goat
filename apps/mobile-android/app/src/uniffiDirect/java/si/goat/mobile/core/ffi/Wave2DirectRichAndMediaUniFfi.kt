@@ -7,10 +7,8 @@ import expo.modules.goatpenrs.core.FfiArtifactEnvelope
 import expo.modules.goatpenrs.core.FfiArtifactWireFrame
 import expo.modules.goatpenrs.core.FfiLiveVoiceEnvelope as NativeLiveVoiceEnvelope
 import expo.modules.goatpenrs.core.FfiLiveVoiceException
-import expo.modules.goatpenrs.core.FfiUsageQueueEnvelope
 import expo.modules.goatpenrs.core.FfiWireFrameBuildResult
 import expo.modules.goatpenrs.core.LiveVoiceSessionHandle
-import expo.modules.goatpenrs.core.UsageAndQueueOpsHandle
 import expo.modules.goatpenrs.core.artifactDefaultCacheLimits as nativeArtifactDefaultCacheLimits
 import expo.modules.goatpenrs.core.artifactResolveExportSpec as nativeArtifactResolveExportSpec
 import expo.modules.goatpenrs.core.artifactValidateWireFrame as nativeArtifactValidateWireFrame
@@ -33,10 +31,7 @@ import si.goat.mobile.features.artifacts.RustWave2ArtifactStoreHandle
 import si.goat.mobile.features.bots.FfiBotSessionEnvelope
 import si.goat.mobile.features.bots.RustWave2BotSessionAdapter
 import si.goat.mobile.features.richcontent.RustWave2RichContentBindings
-import si.goat.mobile.features.usage.RustUsageQueueEnvelope
 import si.goat.mobile.features.usage.RustUsageResetCountdown
-import si.goat.mobile.features.usage.RustWave2UsageAndQueueOpsHandle
-import si.goat.mobile.features.usage.RustWireFrameBuildResult
 import si.goat.mobile.features.voice.live.FfiLiveVoiceEnvelope
 import si.goat.mobile.features.voice.live.RustLiveVoiceError
 import si.goat.mobile.features.voice.live.RustLiveVoiceState
@@ -45,7 +40,7 @@ import si.goat.mobile.features.voice.live.RustWave2LiveVoiceAdapter
 /**
  * Direct compile-time UniFFI bindings (zero reflection, 100% R8-safe) for Wave-2 Rich Content
  * (`rich_*_json`), Artifacts (`ArtifactStoreHandle`), Bot Session (`BotSessionStoreHandle`),
- * Usage & Queue Ops (`UsageAndQueueOpsHandle`), and Live Voice (`LiveVoiceSessionHandle`).
+ * and Live Voice (`LiveVoiceSessionHandle`).
  */
 internal object Wave2DirectRichAndMediaUniFfi {
     private val nativeLoaded: Boolean by lazy {
@@ -123,12 +118,6 @@ internal object Wave2DirectRichAndMediaUniFfi {
         }
 
     fun createBotSessionStore(): RustWave2BotSessionAdapter = DirectBotSessionAdapter(BotSessionStoreHandle())
-
-    fun usageQueueSchemaVersion(): Int? =
-        try { nativeUsageQueueSchemaVersion() } catch (_: LinkageError) { null }
-
-    fun createUsageAndQueueOpsHandle(): RustWave2UsageAndQueueOpsHandle? =
-        try { DirectUsageAndQueueOpsHandle(UsageAndQueueOpsHandle()) } catch (_: LinkageError) { null }
 
     /** Distinguishes `LinkageError` (returns `null`) from Rust returning `null` (wrapped in [Result]). */
     fun usageNormalizeProviderKind(raw: String): Pair<Boolean, String?> =
@@ -281,48 +270,6 @@ private class DirectBotSessionAdapter(private val handle: BotSessionStoreHandle)
 
     override fun buildClientFrameJson(requestJson: String): FfiBotSessionEnvelope =
         handle.buildClientFrameJson(requestJson).let { FfiBotSessionEnvelope(it.schemaVersion, it.payloadJson) }
-}
-
-private class DirectUsageAndQueueOpsHandle(
-    private val handle: UsageAndQueueOpsHandle,
-) : RustWave2UsageAndQueueOpsHandle {
-    override fun schemaVersion(): Int = handle.schemaVersion()
-    override fun trackedEnvironmentCount(): Int = handle.trackedEnvironmentCount()
-
-    override fun recordEnvironmentUsageJson(
-        environmentId: String,
-        label: String,
-        rawLedgerJson: String,
-        sinceDay: String,
-        untilDay: String,
-        nowEpochMs: Long,
-        fallbackLimitsJson: String?,
-    ): RustUsageQueueEnvelope = handle.recordEnvironmentUsageJson(
-        environmentId, label, rawLedgerJson, sinceDay, untilDay, nowEpochMs, fallbackLimitsJson,
-    ).toDomain()
-
-    override fun removeEnvironmentUsage(environmentId: String): Boolean = handle.removeEnvironmentUsage(environmentId)
-
-    override fun fleetUsageSummaryJson(fleetOverviewJson: String?, nowEpochMs: Long): RustUsageQueueEnvelope =
-        handle.fleetUsageSummaryJson(fleetOverviewJson, nowEpochMs).toDomain()
-
-    override fun widgetSummaryJson(
-        nowEpochMs: Long,
-        deepLinkUrl: String,
-        maxWindowsPerProvider: Int,
-        includeAccountBreakdown: Boolean,
-        tzOffsetMinutes: Int?,
-    ): RustUsageQueueEnvelope = handle.widgetSummaryJson(
-        nowEpochMs, deepLinkUrl, maxWindowsPerProvider, includeAccountBreakdown, tzOffsetMinutes,
-    ).toDomain()
-
-    override fun buildClientFrameJson(frameType: String, paramsJson: String): RustWireFrameBuildResult =
-        handle.buildClientFrameJson(frameType, paramsJson).toDomain()
-
-    override fun close() { runCatching { handle.close() } }
-
-    private fun FfiUsageQueueEnvelope.toDomain() = RustUsageQueueEnvelope(schemaVersion, kind, payloadJson)
-    private fun FfiWireFrameBuildResult.toDomain() = RustWireFrameBuildResult(schemaVersion, frameType, frameJson)
 }
 
 private class DirectLiveVoiceAdapter(private val handle: LiveVoiceSessionHandle) : RustWave2LiveVoiceAdapter {

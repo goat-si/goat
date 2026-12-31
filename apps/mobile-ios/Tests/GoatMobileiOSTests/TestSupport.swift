@@ -15,6 +15,8 @@ final class TestGoatCoreClient: PreviewBackedTestClient, @unchecked Sendable {
     var pauseNextQueueOutbox: Bool = false
     var pauseNextRetryOutbox: Bool = false
     private var composerConfigurationRecords: [ComposerConfiguration] = []
+    private var sentRecords: [ComposerConfiguration?] = []
+    var sentConfigurations: [ComposerConfiguration?] { lock.withLock { sentRecords } }
     private var configurationGate: CheckedContinuation<Void, Never>?
     /// Holds the next updateComposerConfiguration call until releaseConfigurationUpdate() (out-of-order tests).
     var pauseNextConfigurationUpdate: Bool = false
@@ -248,6 +250,7 @@ final class TestGoatCoreClient: PreviewBackedTestClient, @unchecked Sendable {
         configuration: ComposerConfiguration?
     ) async throws -> ThreadMessageItem {
         let shouldPause = lock.withLock { () -> Bool in
+            sentRecords.append(configuration)
             if pauseNextSend {
                 pauseNextSend = false
                 return true

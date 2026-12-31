@@ -1,7 +1,7 @@
 // Fail-closed classification for pages and fields where agent actions require a person.
 
 import { SENSITIVE_CARD_PART_PATTERN, SENSITIVE_FIELD_LABEL_PATTERN, SENSITIVE_NAME_PART_PATTERN } from "@goat2/secret-redaction";
-import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
+import { ISOLATED_WORLD_NAME, OWN_BAR } from "./controlBar.ts";
 import { BridgeOperationError, isRecord, type CommandEffect } from "./protocol.ts";
 
 export type SensitivePageKind = "payment" | "oauth_consent";
@@ -47,12 +47,14 @@ export function isSensitiveSurfaceMutation(
     "DOM.setFileInputFiles",
     "DOM.setNodeValue",
     "Page.handleJavaScriptDialog",
+    "Page.startScreencast",
     "Runtime.callFunctionOn",
   ]).has(method);
 }
 
 export function isUnscopedSensitiveMutation(method: string): boolean {
   return (
+    method === "Page.startScreencast" ||
     method === "Runtime.evaluate" ||
     method === "Runtime.callFunctionOn" ||
     method === "DOM.setAttributeValue" ||
@@ -180,7 +182,7 @@ export function buildSensitiveSurfaceProbeExpression(
     const kindAtPoint = (root, x, y, depth, onTop) => {
       seen.add(root);
       // Input passes through GOAT's own control bar, so what lies under it is judged.
-      const stack = root.elementsFromPoint(x, y).filter((el) => el !== globalThis.__goat2OverlayHost);
+      const stack = root.elementsFromPoint(x, y).filter((el) => el !== ${OWN_BAR});
       const hit = stack[0];
       if (onTop && isFrame(hit)) {
         const inner = depth < 8 ? frameDocument(hit) : null;

@@ -2,12 +2,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import pageScripts from "virtual:goat2-page-scripts";
 import { detectBrowserFamilyAndVersion, validateExtensionIdForBrowser } from "../auth.ts";
-import { BridgeController } from "../background.ts";
-import {
-  computeAdvertisedCapabilities,
-  detectRuntimeCapabilities,
-} from "../browserRuntime.ts";
+import { BridgeController, DEFERRED_RELOAD_ALARM_NAME, SESSION_STATE_KEY } from "../background.ts";
+import { handleLifecycleReqHelper, withCatalogScript } from "../backgroundRoutes.ts";
+import { computeAdvertisedCapabilities, detectRuntimeCapabilities } from "../browserRuntime.ts";
+import { HumanYieldManager } from "../humanYield.ts";
 import {
   BROWSER_TARGETS,
   EXPECTED_EXTENSION_CSP,
@@ -157,10 +157,7 @@ describe("browserTargets: 3-target manifest generation & contract validation", (
     expect(safari["minimum_chrome_version"]).toBeUndefined();
     expect(safari["browser_specific_settings"]).toBeUndefined();
     expect(Object.prototype.hasOwnProperty.call(safari, "incognito")).toBe(false);
-    expect(safari["background"]).toEqual({
-      service_worker: "background.js",
-      type: "module",
-    });
+    expect(safari["background"]).toEqual({ service_worker: "background.js", type: "module" });
     expect(safari["permissions"]).not.toContain("debugger");
     expect(safari["permissions"]).not.toContain("tabGroups");
     expect(safari["permissions"]).toContain("webNavigation");
@@ -181,36 +178,30 @@ describe("browserTargets: 3-target manifest generation & contract validation", (
 });
 
 describe("browserRuntime & auth: cross-browser detection and safe boot without Chromium-only APIs", () => {
-  it("accurately classifies Chrome, Edge, Opera, Vivaldi, Firefox 128+, and Safari 17+ user agents", () => {
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      ),
-    ).toEqual({ browserFamily: "chrome", chromeVersion: "131.0.0.0" });
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
-      ),
-    ).toEqual({ browserFamily: "safari", chromeVersion: "17.6" });
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:128.0) Gecko/20100101 Firefox/128.0",
-      ),
-    ).toEqual({ browserFamily: "firefox", chromeVersion: "128.0" });
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
-      ),
-    ).toEqual({ browserFamily: "edge", chromeVersion: "131.0.0.0" });
+  it.each([
+    ["chrome", "131.0.0.0", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"],
+    ["safari", "17.6", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"],
+    ["firefox", "128.0", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:128.0) Gecko/20100101 Firefox/128.0"],
+    ["edge", "131.0.0.0", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"],
+  ])("classifies the %s user agent", (browserFamily, chromeVersion, userAgent) => {
+    expect(detectBrowserFamilyAndVersion(userAgent)).toEqual({ browserFamily, chromeVersion });
+  });
+
+  it("tells Aside from Chrome by the extension namespaces only Aside has", () => {
+    const userAgent = "Mozilla/5.0 Chrome/160.0.0.0 Safari/537.36";
+    vi.stubGlobal("chrome", { ...bareBrowserApi("a".repeat(32)), asideAccount: {} });
+    try {
+      expect(detectBrowserFamilyAndVersion(userAgent)).toEqual({ browserFamily: "aside", chromeVersion: "160.0.0.0" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("validates extension IDs per browser family", () => {
     expect(validateExtensionIdForBrowser("a".repeat(32), "chrome")).toBe(true);
     expect(validateExtensionIdForBrowser("browser-bridge@goat.si", "chrome")).toBe(false);
     expect(validateExtensionIdForBrowser("browser-bridge@goat.si", "firefox")).toBe(true);
-    expect(validateExtensionIdForBrowser("{12345678-1234-1234-1234-123456789abc}", "firefox")).toBe(
-      true,
-    );
+    expect(validateExtensionIdForBrowser("{12345678-1234-1234-1234-123456789abc}", "firefox")).toBe(true);
     expect(validateExtensionIdForBrowser("si.goat.browser-bridge.safari", "safari")).toBe(true);
   });
 
@@ -224,23 +215,138 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     };
 
     const caps = detectRuntimeCapabilities(minimalSafariApi);
-    expect(caps.hasDebugger).toBe(false);
-    expect(caps.hasTabGroups).toBe(false);
-    expect(caps.hasDownloads).toBe(false);
-    expect(caps.supportsOptionalDownloads).toBe(false);
-    expect(caps.hasStorageSession).toBe(false);
-    expect(caps.hasWebNavigation).toBe(true);
-    const advertised = computeAdvertisedCapabilities(caps);
-    expect(advertised).toContain("dns_rebinding_guard");
-    expect(advertised).toContain("web_navigation_guard");
-    expect(advertised).not.toContain("cdp_flat_session_125");
-    expect(advertised).not.toContain("tab_groups");
-    expect(advertised).not.toContain("dynamic_downloads");
-    expect(advertised).not.toContain("web_request_guard");
+    expect(caps).toMatchObject({ hasDebugger: false, hasTabGroups: false, hasDownloads: false, supportsOptionalDownloads: false, hasStorageSession: false, hasWebNavigation: true });
+    expect([...computeAdvertisedCapabilities(caps)].sort()).toEqual(["dns_rebinding_guard", "web_navigation_guard"]);
 
     const controller = new BridgeController(minimalSafariApi);
     await expect(controller.start()).resolves.toBeUndefined();
     controller.nativePort.disconnect();
+
+    // The person's pause holds in the next worker, which has no session state to read. A resume leaves a tab they took before.
+    const [hear] = vi.mocked(minimalSafariApi.runtime.onMessage.addListener).mock.calls[0]!;
+    const tell = (message: object) => new Promise((resolve) => hear(message, { id: minimalSafariApi.runtime.id }, resolve));
+    await tell({ type: "goat.ui.take_over_tab", tabId: 5 });
+    let answer = (_allowed: boolean): void => {};
+    Object.assign(minimalSafariApi, { extension: { isAllowedFileSchemeAccess: vi.fn(async () => false).mockReturnValueOnce(new Promise((resolve) => (answer = resolve))) } });
+    const opening = controller.tabLifecycle.openTab("t", "https://example.com/");
+    const pause = tell({ type: "goat.ui.set_agent_paused", paused: true });
+    await tell({ type: "goat.ui.set_agent_paused", paused: false });
+    answer(false);
+    await expect(opening).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
+    expect([5, 6].map((tabId) => controller.humanYield.isPaused(tabId))).toEqual([true, false]);
+    vi.spyOn(minimalSafariApi.storage.local, "set").mockRejectedValueOnce(new Error("full"));
+    expect([await pause, await tell({ type: "goat.ui.set_agent_paused", paused: true })]).toMatchObject([{ ok: true }, { data: { agentPaused: true, agentPauseSaved: false } }]);
+    expect(await tell({ type: "goat.ui.get_status" })).toMatchObject({ data: { agentPaused: true, agentPauseSaved: true } });
+    for (const isReadable of [true, false]) {
+      const next = new BridgeController(minimalSafariApi);
+      if (!isReadable) vi.spyOn(minimalSafariApi.storage.local, "get").mockRejectedValueOnce(new Error("locked"));
+      await next.start();
+      next.nativePort.disconnect();
+      expect([next.humanYield.isAgentPaused(), next.humanYield.isAgentPauseSaved]).toEqual([true, isReadable]);
+    }
+  });
+
+  it("keeps every tab from a paused agent but those handed back since", async () => {
+    const humanYield = new HumanYieldManager({ emitYield: vi.fn(), emitResume: vi.fn(), detachTabOnYield: async () => {} });
+    humanYield.setAgentPause([]);
+    humanYield.handBack(8);
+    expect([7, 8].map((tabId) => humanYield.isPaused(tabId))).toEqual([true, false]);
+    await expect(handleLifecycleReqHelper({ humanYield } as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "open_tab" })).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
+  });
+
+  it("runs its own copy of a page script only when the host names that very copy", () => {
+    const call = { v: 1, t: "cdp.call", reqId: "r", deadlineMs: 0, budgetMs: 0, tabId: 1, method: "Runtime.callFunctionOn", params: { returnByValue: true }, effect: "read" } as const;
+    const { text = "", sha256 = "" } = pageScripts["observe"] ?? {};
+    expect(withCatalogScript(pageScripts, { ...call, scriptId: "observe", scriptSha256: sha256 })).toEqual({ returnByValue: true, functionDeclaration: text });
+    expect(withCatalogScript(pageScripts, call)).toBe(call.params);
+    for (const named of [{ scriptId: "observe" }, { scriptId: "observe", scriptSha256: "0" }, { scriptId: "constructor", scriptSha256: sha256 }]) {
+      expect(() => withCatalogScript(pageScripts, { ...call, ...named })).toThrow(expect.objectContaining({ code: "NO_SCRIPT", nothingSent: true }));
+    }
+  });
+
+  it("checks an upload part and says it cannot take one yet", async () => {
+    const part = { uploadId: "u", seq: 0, total: 132, chunkBase64: "AA==" };
+    const send = (payload: Record<string, unknown>) => handleLifecycleReqHelper({} as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "upload_parts", payload });
+    await expect(send(part)).rejects.toMatchObject({ code: "unsupported_op", nothingSent: true });
+    for (const wrong of [{ seq: 132 }, { seq: -1 }, { total: 133 }, { chunkBase64: "A".repeat(360_001) }, { fileName: 1 }]) {
+      await expect(send({ ...part, ...wrong })).rejects.toMatchObject({ code: "invalid_params" });
+    }
+  });
+
+  it("puts an update off while a tab is in use, and keeps the tabs a person has over it until the browser closes", async () => {
+    const session = new Map<string, unknown>([[SESSION_STATE_KEY, { pausedTabIds: [7] }]]);
+    const local = new Map<string, unknown>();
+    const reload = vi.fn();
+    let foundTargets = (_targets: []): void => {};
+    let close = (_tabId: number): void => {};
+    const start = async () => {
+      const api = bareBrowserApi("a".repeat(32));
+      const updates: Array<() => void> = [];
+      const alarms: Array<(alarm: { name: string }) => void> = [];
+      const area = (kept: Map<string, unknown>) => ({ get: async () => Object.fromEntries(kept), set: async (items: object) => Object.entries(items).forEach(([key, value]) => kept.set(key, value)) });
+      const controller = new BridgeController({
+        ...api,
+        debugger: { attach: vi.fn(), sendCommand: vi.fn(), onEvent: { addListener: vi.fn() }, onDetach: { addListener: vi.fn() }, getTargets: () => new Promise((resolve) => { foundTargets = resolve; }) },
+        runtime: { ...api.runtime, reload, onUpdateAvailable: { addListener: (heard: () => void) => updates.push(heard) } },
+        storage: { session: area(session), local: area(local) },
+        tabs: { ...api.tabs, query: async () => [{ id: 8 }, { id: 9 }, { id: 11 }], onRemoved: { addListener: (heard: typeof close) => { close = heard; } } },
+        alarms: { ...api.alarms, onAlarm: { addListener: (heard: (alarm: { name: string }) => void) => alarms.push(heard) } },
+      } as unknown as ChromeGlobalApi);
+      const started = controller.start();
+      return { controller, updates, started, wake: async () => { alarms.forEach((heard) => heard({ name: DEFERRED_RELOAD_ALARM_NAME })); await new Promise(setImmediate); } };
+    };
+    const first = await start();
+    first.updates.forEach((heard) => heard());
+    await first.started;
+    await new Promise(setImmediate);
+    expect(session.get(SESSION_STATE_KEY)).toMatchObject({ pausedTabIds: [7], updatePending: true });
+    first.controller.nativePort.disconnect();
+    const second = await start();
+    await second.started;
+    await second.wake();
+    expect(reload).not.toHaveBeenCalled();
+    const { humanYield, debuggerManager, tabLifecycle } = second.controller;
+    humanYield.handBack(7);
+    await second.wake();
+    // Not before it is known which tabs the worker before this one left attached. Then each reason alone holds it back.
+    expect(reload).not.toHaveBeenCalled();
+    const reasons = [
+      () => vi.spyOn(debuggerManager, "isReattaching").mockReturnValue(true),
+      () => vi.spyOn(debuggerManager, "getUserCanceledTabIds").mockReturnValue([8]),
+      () => vi.spyOn(humanYield, "hasAnyPausedTab").mockReturnValue(true),
+      () => vi.spyOn(tabLifecycle, "isMakingTab").mockReturnValue(true),
+    ];
+    let lift = (): void => {};
+    for (const hold of reasons) {
+      const held = hold();
+      lift();
+      lift = () => held.mockRestore();
+      foundTargets([]);
+      await second.wake();
+      expect(reload).not.toHaveBeenCalled();
+    }
+    lift();
+    await second.wake();
+    expect(reload).toHaveBeenCalledOnce();
+    await debuggerManager.handleDebuggerDetach({ tabId: 8 }, "canceled_by_user");
+    // Tab 10 closes while the extension restarts, tab 9 after it did. Tab 11 only a pause of the whole browser took.
+    for (const tabId of [9, 10, 11]) await humanYield.triggerYield(tabId, "take_over_button", { alreadyDetached: true });
+    humanYield.setAgentPause([11]);
+    await new Promise(setImmediate);
+    second.controller.nativePort.disconnect();
+    for (const startsBrowser of [false, true]) {
+      session.clear();
+      const { controller, started } = await start();
+      await started;
+      if (startsBrowser) await controller.startWithBrowser();
+      expect([controller.humanYield.isPaused(8), controller.debuggerManager.isUserCanceled(8)]).toEqual([!startsBrowser, !startsBrowser]);
+      const paused = () => controller.humanYield.getPausedTabIds().sort();
+      expect(paused()).toEqual(startsBrowser ? [] : [8, 9]);
+      close(9);
+      await new Promise(setImmediate);
+      expect(paused()).toEqual(startsBrowser ? [] : [8]);
+      controller.nativePort.disconnect();
+    }
   });
 
   it("advertises optional downloads on Chromium MV3 even when chrome.downloads is undefined before opt-in", () => {

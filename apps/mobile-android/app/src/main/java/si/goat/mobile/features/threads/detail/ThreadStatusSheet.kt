@@ -43,10 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.ZoneId
 import java.util.Locale
-import java.util.TimeZone
 import java.util.UUID
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
@@ -71,8 +69,9 @@ import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.accountOf
 import si.goat.mobile.features.threads.agents.SubagentPillSegment
 import si.goat.mobile.features.threads.openApprovals
+import si.goat.mobile.features.usage.UsageRange
 import si.goat.mobile.features.usage.UsageSnapshotData
-import si.goat.mobile.features.usage.UsageWindowRequest
+import si.goat.mobile.features.usage.usageRangeWindow
 
 /**
  * Typed GOAT composer commands intercepted locally before reaching the model provider
@@ -461,12 +460,7 @@ internal suspend fun dispatchThreadForceStop(
 
 /** Formats a compact one-line usage summary for `/usage` inside [ThreadStatusSheet]. */
 internal suspend fun loadCompactUsageSummaryForStatus(coreClient: GoatCoreClient): String? {
-    val tz = TimeZone.getDefault()
-    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }
-    val nowMs = System.currentTimeMillis()
-    val untilDay = fmt.format(Date(nowMs))
-    val sinceDay = fmt.format(Date(nowMs - 6L * 86_400_000L))
-    val req = UsageWindowRequest(sinceDay = sinceDay, untilDay = untilDay, timeZone = tz.id)
+    val req = usageRangeWindow(UsageRange.DAYS_7, System.currentTimeMillis(), ZoneId.systemDefault())
     val result = runCatching { coreClient.loadUsageSummary(req, null, false) }.getOrNull()
     val snapshot: UsageSnapshotData = (result as? CoreValueResult.Success)?.value ?: return null
     val env = snapshot.environments.firstOrNull { it.hasSummary } ?: return null

@@ -20,7 +20,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -89,6 +88,7 @@ fun GoatWorkspaceSearchField(
     focusRequester: FocusRequester = remember { FocusRequester() },
     onSubmitSearch: (() -> Unit)? = null,
     onFocusChanged: ((Boolean) -> Unit)? = null,
+    onExit: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val focusManager = LocalFocusManager.current
@@ -111,7 +111,7 @@ fun GoatWorkspaceSearchField(
                 color = if (isFocused) colors.focus else colors.border,
                 shape = shape,
             )
-            .padding(start = 16.dp, end = if (query.isNotEmpty()) 0.dp else 16.dp),
+            .padding(start = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -162,27 +162,16 @@ fun GoatWorkspaceSearchField(
                     .semantics { contentDescription = placeholder },
             )
         }
-        if (query.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .size(GoatTokens.MinTouchTarget)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = clearContentDescription
-                    }
-                    .clickable(role = Role.Button) {
-                        onClear()
-                        if (focusRequester.requestFocusSafely()) keyboardController?.show()
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Cancel,
-                    contentDescription = null,
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
+        GoatSearchClearButton(
+            query = query,
+            focused = isFocused,
+            onClear = {
+                onClear()
+                if (focusRequester.requestFocusSafely()) keyboardController?.show()
+            },
+            clearLabel = clearContentDescription,
+            onExit = onExit,
+        )
     }
 }
 

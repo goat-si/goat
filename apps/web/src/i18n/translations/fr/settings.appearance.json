@@ -63,6 +63,8 @@
   "settings.appearance.import.toggleOpen": "Importer du JSON",
   "settings.appearance.import.uploadButton": "Choisir des fichiers JSON",
   "settings.appearance.interfaceSection": "Interface",
+  "settings.appearance.minimap.description": "Gardez les repères visibles à gauche de la conversation pour accéder directement à vos messages.",
+  "settings.appearance.minimap.title": "Toujours afficher la mini-carte des messages",
   "settings.appearance.mode.ariaLabel": "Mode du thème",
   "settings.appearance.mode.dark": "Sombre",
   "settings.appearance.mode.darkDescription": "Fond sombre peu éblouissant",

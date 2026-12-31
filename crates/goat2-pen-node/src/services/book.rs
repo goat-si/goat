@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use goat2_pen_proto::control::holder::{CLIENTS_SERVICE, HolderClient};
+use goat2_pen_proto::control::holder::{BROWSER_SERVICE, CLIENTS_SERVICE, HolderClient};
 use zeroize::Zeroizing;
 
 use super::holder::HolderQueue;
@@ -165,8 +165,8 @@ impl Book {
 
     /// The book half of `revokeAllServiceClientsWithIDs` (`account.go:2383-2407`): every registration forgets its list
     /// and invite; one that listed clients raises its generation and counts it vouched (so a revoked phone reads
-    /// `unlisted`, and no `clients` line is pushed to its holder). The clients revoked and their ids. Raises the book's
-    /// epoch.
+    /// `unlisted`, and no `clients` line is pushed to its holder). The clients revoked and the ids of the phones among
+    /// them (they name push devices; a browser is none). Raises the book's epoch.
     pub fn revoke_all_clients(&self) -> (usize, Vec<String>) {
         let mut st = self.lock();
         st.epoch = st.epoch.wrapping_add(1);
@@ -175,12 +175,14 @@ impl Book {
             let mut rs = lock(&r.st);
             let had = !rs.clients.is_empty();
             revoked += rs.clients.len();
-            ids.extend(
-                rs.clients
-                    .values()
-                    .filter(|c| !c.id.is_empty())
-                    .map(|c| c.id.clone()),
-            );
+            if r.name == CLIENTS_SERVICE {
+                ids.extend(
+                    rs.clients
+                        .values()
+                        .filter(|c| !c.id.is_empty())
+                        .map(|c| c.id.clone()),
+                );
+            }
             rs.clients.clear();
             rs.clients_by_id.clear();
             rs.invite = None;
@@ -290,22 +292,36 @@ impl Book {
     }
 
     fn goat2<R>(&self, f: impl FnOnce(&RegState) -> R) -> Option<R> {
+        self.live(CLIENTS_SERVICE, f)
+    }
+
+    fn live<R>(&self, name: &str, f: impl FnOnce(&RegState) -> R) -> Option<R> {
         let st = self.lock();
-        let reg = st.by_name.get(CLIENTS_SERVICE)?;
+        let reg = st.by_name.get(name)?;
         let rs = lock(&reg.st);
         (!rs.ended).then(|| f(&rs))
     }
 
-    /// `phoneReachable`: the goat2 registration lists a phone or holds an unexpired pairing invite.
+    /// The browser registration lists a browser, or has no list yet when `unknown` counts.
+    fn lists_browser(&self, unknown: bool) -> bool {
+        self.live(BROWSER_SERVICE, |rs| {
+            !rs.clients.is_empty() || unknown && rs.generation == 0
+        })
+        .unwrap_or(false)
+    }
+
+    /// `phoneReachable`: the goat2 registration lists a phone or holds an unexpired pairing invite, or a browser is
+    /// listed (it too reaches this node over a relay).
     pub fn phone_reachable(&self, now_ms: i64) -> bool {
         self.goat2(|rs| {
             !rs.clients.is_empty() || rs.invite.as_ref().is_some_and(|i| now_ms < i.expires_ms)
         })
         .unwrap_or(false)
+            || self.lists_browser(false)
     }
 
     /// `hasSoloBlocker`: the goat2 registration holds paired clients, an unexpired pairing invite, or a list nobody
-    /// vouched for.
+    /// vouched for, or the browser registration lists a browser or has not sent its list yet.
     pub fn has_solo_blocker(&self, now_ms: i64) -> bool {
         self.goat2(|rs| {
             !rs.clients.is_empty()
@@ -314,6 +330,7 @@ impl Book {
                 || rs.vouched != rs.generation
         })
         .unwrap_or(false)
+            || self.lists_browser(true)
     }
 
     /// `lookupClientByID`: the listed client with `id` on the live goat2 registration.

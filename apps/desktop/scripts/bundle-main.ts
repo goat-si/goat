@@ -43,7 +43,7 @@ const sharedOutput = {
   comments: { legal: true, annotation: true, jsdoc: false },
 };
 
-const PAGE_SCRIPT_READ = /readFileSync\(new URL\("([^"]+\/page-scripts\/\w+\.js)", import\.meta\.url\), "utf8"\)/gu;
+const PAGE_SCRIPT_READ = /readFileSync\(new URL\("([^"]+\/page-scripts\/(?:parts\/)?\w+\.js)", import\.meta\.url\), "utf8"\)/gu;
 
 /** Puts the text of a page script (packages/browser-core/src/page-scripts) in place of its read: dist ships no copy of them. */
 const inlinePageScripts = {
@@ -51,7 +51,7 @@ const inlinePageScripts = {
   transform(code: string, id: string) {
     if (!code.includes("/page-scripts/")) return null;
     const inlined = code.replace(PAGE_SCRIPT_READ, (_read, path: string) => JSON.stringify(readFileSync(join(dirname(id), path), "utf8")));
-    if (/new URL\("[^"]*\/page-scripts\//u.test(inlined)) throw new Error(id + " reads a page script in a form the build cannot inline");
+    if (/new URL\([^)]*\/page-scripts\//u.test(inlined)) throw new Error(id + " reads a page script in a form the build cannot inline");
     return { code: inlined, map: null };
   },
 };

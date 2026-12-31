@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.editor
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -115,6 +116,7 @@ internal fun MemberBotEditorSheet(snapshot: GoatBotFullSnapshot, onClose: () -> 
 
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onClose() },
+        modifier = Modifier.clearFocusOnOutsideTouch(),
         sheetState = sheet.state,
         properties = sheet.properties,
         containerColor = colors.screen,

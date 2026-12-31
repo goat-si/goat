@@ -168,11 +168,7 @@ private fun UsageHeatmapView(
         }
     }
 
-    val weekColumns = remember(heatmap) {
-        val grouped = Array(heatmap.weeks) { mutableListOf<HeatmapCell>() }
-        for (cell in heatmap.cells) if (cell.weekIndex in grouped.indices) grouped[cell.weekIndex].add(cell)
-        grouped.map { week -> week.sortedBy { it.dayOfWeek } }
-    }
+    val weekColumns = remember(heatmap) { heatmap.cells.chunked(7) }
     val selectedCell = remember(heatmap, selectedDay) {
         selectedDay?.let { target -> heatmap.cells.firstOrNull { it.inRange && it.day == target } }
     }
@@ -296,23 +292,19 @@ private fun UsageColumnChartView(
     val tr = appCopy()
     val colors = GoatTheme.colors
     val columns = series.columns
-    val peak = remember(columns, metric) { columns.maxOfOrNull { it.valueFor(metric) } ?: 0.0 }
+    val scaleMax = series.scaleMax
 
-    if (columns.isEmpty() || peak <= 0.0) {
+    if (columns.isEmpty() || scaleMax <= 0.0) {
         Box(modifier = Modifier.fillMaxWidth().height(EMPTY_PLOT_HEIGHT), contentAlignment = Alignment.Center) {
             Text(tr("No activity in this window."), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
         }
         return
     }
 
-    val scaleMax = remember(peak) { niceMax(peak).coerceAtLeast(peak) }
     val selectedIndex = remember(columns, selectedColumnKey) {
         selectedColumnKey?.let { key -> columns.indexOfFirst { it.key == key }.takeIf { it >= 0 } }
     }
     val selectedColumn = selectedIndex?.let { columns[it] }
-    val bands = remember(columns, metric, chartKind) {
-        if (chartKind == UsageChartKind.LINE) stackedLineBands(columns, metric) else emptyList()
-    }
     val tickStyle = MaterialTheme.typography.bodySmall.tabular()
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -330,9 +322,9 @@ private fun UsageColumnChartView(
             }
 
             val summary = if (selectedColumn != null) {
-                "${selectedColumn.label}: ${formatChartMetricValue(selectedColumn.valueFor(metric), metric)}"
+                "${selectedColumn.label}: ${formatChartMetricValue(selectedColumn.total, metric)}"
             } else {
-                tr("Usage chart, ${columns.size} intervals, peak ${formatChartMetricValue(peak, metric)}")
+                tr("Usage chart, ${columns.size} intervals, peak ${formatChartMetricValue(columns.maxOf { it.total }, metric)}")
             }
             Box(
                 modifier = Modifier
@@ -357,9 +349,9 @@ private fun UsageColumnChartView(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawGridlines(colors)
                     if (chartKind == UsageChartKind.BAR) {
-                        drawStackedBars(columns, metric, scaleMax, selectedIndex, colors)
+                        drawStackedBars(columns, scaleMax, selectedIndex, colors)
                     } else {
-                        drawStackedLines(columns, bands, metric, scaleMax, selectedIndex, colors)
+                        drawStackedLines(columns, series.bands, scaleMax, selectedIndex, colors)
                     }
                 }
             }
@@ -372,7 +364,7 @@ private fun UsageColumnChartView(
 
         if (series.providers.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (slice in series.providers) {
+                for ((slice) in series.providers) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         UsageColorDot(usageProviderInk(slice.provider, colors), size = 8.dp)
                         Text(slice.provider.label, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
@@ -393,7 +385,6 @@ private fun DrawScope.drawGridlines(colors: GoatColorTokens) {
 
 private fun DrawScope.drawStackedBars(
     columns: List<UsageChartColumn>,
-    metric: UsageMetric,
     scaleMax: Double,
     selectedIndex: Int?,
     colors: GoatColorTokens,
@@ -408,24 +399,23 @@ private fun DrawScope.drawStackedBars(
 
     for (i in columns.indices) {
         val col = columns[i]
-        val total = col.valueFor(metric)
+        val total = col.total
         if (total <= 0.0) continue
         val totalHeight = ((total / scaleMax) * size.height).toFloat().coerceIn(minHeightPx, size.height)
         val left = if (isSingle) (size.width - barWidth) / 2f else i * slotWidth + (slotWidth - barWidth) / 2f
         val top = size.height - totalHeight
         val alpha = if (selectedIndex != null && selectedIndex != i) 0.45f else 1f
-        val slices = orderedNonZeroSlices(col, metric)
 
         val clip = Path().apply {
             addRoundRect(RoundRect(left, top, left + barWidth, size.height, corner, corner, CornerRadius.Zero, CornerRadius.Zero))
         }
         clipPath(clip) {
-            if (slices.isEmpty()) {
+            if (col.segments.isEmpty()) {
                 drawRect(colors.foreground.copy(alpha = alpha), Offset(left, top), Size(barWidth, totalHeight))
             } else {
-                val sliceSum = slices.sumOf { it.second }.coerceAtLeast(1e-9)
+                val sliceSum = col.segments.sumOf { it.value }.coerceAtLeast(1e-9)
                 var bottom = size.height
-                for ((provider, value) in slices) {
+                for ((provider, value) in col.segments) {
                     val segTop = (bottom - ((value / sliceSum) * totalHeight).toFloat()).coerceAtLeast(top)
                     drawRect(usageProviderInk(provider, colors).copy(alpha = alpha), Offset(left, segTop), Size(barWidth, (bottom - segTop).coerceAtLeast(0f)))
                     bottom = segTop
@@ -438,7 +428,6 @@ private fun DrawScope.drawStackedBars(
 private fun DrawScope.drawStackedLines(
     columns: List<UsageChartColumn>,
     bands: List<UsageStackedBand>,
-    metric: UsageMetric,
     scaleMax: Double,
     selectedIndex: Int?,
     colors: GoatColorTokens,
@@ -470,7 +459,7 @@ private fun DrawScope.drawStackedLines(
 
     if (selectedIndex != null) {
         val sx = xAt(selectedIndex)
-        val sy = yAt(columns[selectedIndex].valueFor(metric))
+        val sy = yAt(columns[selectedIndex].total)
         drawLine(colors.foregroundTertiary, Offset(sx, 0f), Offset(sx, size.height), 1.dp.toPx())
         drawCircle(colors.card, radius = 5.5.dp.toPx(), center = Offset(sx, sy))
         drawCircle(colors.foreground, radius = 4.dp.toPx(), center = Offset(sx, sy))
@@ -482,7 +471,6 @@ private fun DrawScope.drawStackedLines(
 private fun ColumnInspectionCallout(column: UsageChartColumn, metric: UsageMetric, onClear: () -> Unit) {
     val tr = appCopy()
     val colors = GoatTheme.colors
-    val breakdown = remember(column, metric) { orderedNonZeroSlices(column, metric) }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = colors.groupedCard,
@@ -492,15 +480,15 @@ private fun ColumnInspectionCallout(column: UsageChartColumn, metric: UsageMetri
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(column.label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(formatChartMetricValue(column.valueFor(metric), metric), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).tabular(), color = colors.foreground, maxLines = 1)
+                    Text(formatChartMetricValue(column.total, metric), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).tabular(), color = colors.foreground, maxLines = 1)
                 }
                 TextButton(onClick = onClear, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
                     Text(tr("Clear"), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
                 }
             }
-            if (breakdown.isNotEmpty()) {
+            if (column.segments.isNotEmpty()) {
                 FlowRow(modifier = Modifier.padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for ((provider, value) in breakdown) {
+                    for ((provider, value) in column.segments) {
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                             UsageColorDot(usageProviderInk(provider, colors), size = 8.dp)
                             Text(provider.label, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
@@ -511,19 +499,6 @@ private fun ColumnInspectionCallout(column: UsageChartColumn, metric: UsageMetri
             }
         }
     }
-}
-
-private fun orderedNonZeroSlices(column: UsageChartColumn, metric: UsageMetric): List<Pair<UsageProviderKind, Double>> {
-    if (column.byProvider.isEmpty()) return emptyList()
-    return UsageProviderKind.displayOrder.mapNotNull { provider ->
-        val sum = column.byProvider.asSequence().filter { it.provider == provider }.sumOf { sliceMetric(it, metric) }
-        if (sum > 0.0) provider to sum else null
-    }
-}
-
-private fun sliceMetric(slice: UsageProviderSlice, metric: UsageMetric): Double = when (metric) {
-    UsageMetric.TOKENS -> slice.totalTokens.toDouble()
-    UsageMetric.COST -> slice.costUsd
 }
 
 private fun formatChartMetricValue(value: Double, metric: UsageMetric): String {

@@ -9,6 +9,13 @@ final class S8P11FeedTapRegionTests: XCTestCase {
     private let feed = CGRect(x: 0, y: 0, width: 400, height: 140)
     private let cardSlot = CGRect(x: 0, y: 140, width: 400, height: 360)
 
+    func testATapBesideAFieldOnItsRowIsOutsideIt() {
+        let field = CGRect(x: 60, y: 490, width: 200, height: 48)
+        XCTAssertFalse(GoatOutsideTapDismissal.isOutside(CGPoint(x: 160, y: 514), field: field))
+        XCTAssertTrue(GoatOutsideTapDismissal.isOutside(CGPoint(x: 300, y: 514), field: field))
+        XCTAssertTrue(GoatOutsideTapDismissal.isOutside(CGPoint(x: 160, y: 400), field: field))
+    }
+
     func testFloatingPiecesOverTheFeedAreNotFeedTaps() {
         let findBar = CGRect(x: 12, y: 60, width: 376, height: 44)
         XCTAssertTrue(ThreadFeedTapRegions.accepts(location: CGPoint(x: 200, y: 20), areas: [feed, cardSlot], excluded: [findBar]))

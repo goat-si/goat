@@ -59,13 +59,18 @@ pub(super) fn leak_detail(method: &str, leak: &SensitiveSurfaceLeak, detail: &Va
         return json!({ "method": method, "reason": leak.reason });
     }
     let evidence = LiveEvidence::from_payload(detail);
-    if evidence.locked == Some(true) || evidence.finding.is_some() {
-        let cause = security_finding_cause();
-        return json!({ "method": method, "reason": cause.reason, "surfaceCause": cause.token });
-    }
-    let cause = cause_of(detail);
+    let security = evidence.locked == Some(true) || evidence.finding.is_some();
+    let cause = if security {
+        security_finding_cause()
+    } else {
+        cause_of(detail)
+    };
     let mut out = json!({ "method": method, "reason": cause.reason, "surfaceCause": cause.token });
-    if let Some(field) = malformed_field(detail) {
+    if security {
+        if let Some(gap) = crate::guards::window_gap(detail) {
+            out["surfaceGap"] = json!(gap.token);
+        }
+    } else if let Some(field) = malformed_field(detail) {
         out["surfaceField"] = json!(field);
     }
     out
@@ -124,6 +129,66 @@ impl Goat2PhoneAdapter {
             == Some(&self.sidecar.daemon_generation())
     }
 
+    // The simulator hides the entire tree while locating a moving window. Only an interactive
+    // read may discard this empty reply and ask for one new frame. Input preflights still refuse.
+    fn hidden_window_transition(&self, device_id: &str, detail: &Value) -> bool {
+        let Some([gap]) = detail["surfaceGaps"].as_array().map(Vec::as_slice) else {
+            return false;
+        };
+        let Some(banners) = detail["banners"].as_array() else {
+            return false;
+        };
+        matches!(
+            gap.as_str(),
+            Some("window_position_unproven" | "window_size_unknown")
+        ) && detail["platform"] == "ios_simulator"
+            && self
+                .last_observed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(device_id)
+                .is_some_and(|seen| {
+                    seen.platform == Some(Platform::IosSimulator)
+                        && seen.surface_screened
+                        && seen.locked == Some(false)
+                        && !seen.secure_screen_detected
+                        && seen
+                            .foreground_bundle
+                            .as_deref()
+                            .is_some_and(|app| detail["foregroundBundle"] == app)
+                })
+            && detail["surfaceAttested"] == false
+            && detail["secureScreenDetected"] == true
+            && detail["privacyCurtainActive"] == true
+            && detail["curtainTrigger"] == "secure_screen"
+            && detail["curtainSignals"]["platform"]["unidentifiedRootRemaining"] == true
+            && detail["locked"] == false
+            && detail["hasPasswordField"] == false
+            && detail["imageIncluded"] == false
+            && detail["control"]["paused"] != true
+            && detail["securityMetadataUnavailable"] != true
+            && detail.get("screenshotBase64").is_none()
+            && detail["elements"].as_array().is_some_and(Vec::is_empty)
+            && detail["maskedRegions"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+            && banners.iter().any(|b| b == "unidentified_pane_fail_closed")
+            && banners.iter().all(|b| {
+                matches!(
+                    b.as_str(),
+                    Some(
+                        "unidentified_pane_fail_closed"
+                            | "privacy_curtain_active"
+                            | "secure_screen_detected"
+                            | "wait_auth_recommended"
+                    )
+                )
+            })
+            && !raises_hard_signal(detail)
+            && detect_sensitive_surface_leak_excluding_unattested(&self.sensitive_denylist, detail)
+                .is_none()
+    }
+
     pub(super) async fn takes_reread(
         &self,
         device_id: &str,
@@ -132,6 +197,24 @@ impl Goat2PhoneAdapter {
     ) -> bool {
         let last_read = rereads.read_started.elapsed();
         let warm = self.was_attested(device_id);
+        if warm
+            && rereads.count == 0
+            && receipt.verdict == CommandVerdict::Confirmed
+            && has_time_for_reread(last_read, BACKGROUND_REREAD_DELAY)
+            && self.hidden_window_transition(device_id, &receipt.detail)
+        {
+            let bundles = LiveEvidence::from_payload(&receipt.detail).bundles;
+            if self
+                .remember_denied_bundle(device_id, "phone.observe", &bundles)
+                .await
+                .is_some()
+            {
+                return false;
+            }
+            self.distrust_last_observation(device_id);
+            rereads.count = MAX_REREADS;
+            return true;
+        }
         let refresh = if warm && rereads.count == 0 {
             FOREGROUND_REFRESH_TIMEOUT
         } else {

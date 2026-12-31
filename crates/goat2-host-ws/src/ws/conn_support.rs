@@ -187,6 +187,7 @@ pub(super) fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Op
         tab_list: listed(crate::screen::relay::TAB_LIST_CAPABILITY),
         tabs_listed: listed(crate::screen::relay::TABS_LISTED_CAPABILITY),
         capture_redaction: listed(crate::screen::relay::CAPTURE_REDACTION_CAPABILITY),
+        field_writes: listed(crate::screen::relay::FIELD_WRITES_CAPABILITY),
     };
     // Same connection + same desktop epoch: update capabilities in place so live tab owners, pending
     // requests and open permission guides are never dropped or poisoned (#7090).

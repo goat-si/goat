@@ -277,23 +277,10 @@ struct FleetSwitcherSearchField: View {
             .focused($isFocused)
             .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
             .accessibilityLabel(TerminalL10n.string(.searchMachines))
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                    isFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(locale.sourceText("Clear search"))
-            }
+            GoatSearchClearButton(text: $text, focus: $isFocused)
         }
         .padding(.leading, 12)
-        .padding(.trailing, text.isEmpty ? 12 : 2)
+        .padding(.trailing, 2)
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(inputFill))
         .overlay(

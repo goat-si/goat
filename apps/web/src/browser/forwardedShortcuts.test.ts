@@ -23,10 +23,10 @@ const onHardReloadChord = (platform: string) =>
   );
 
 describe("forwardedPreviewShortcuts hard reload claim", () => {
-  it("forwards Collapse all / Expand all sections out of a focused page (#7001)", () => {
-    expect(forwardedPreviewShortcuts([], getResolvedKeybindings(), false, "MacIntel")).toContainEqual({
-      command: "sidebar.toggleSections", shortcut: expect.objectContaining({ key: "g", modKey: true, altKey: true, shiftKey: false }),
-    });
+  it("forwards section toggles and sidebar jumps out of a focused page", () => {
+    const forwarded = forwardedPreviewShortcuts([], getResolvedKeybindings(), false, "MacIntel");
+    expect(forwarded).toContainEqual({ command: "sidebar.toggleSections", shortcut: expect.objectContaining({ key: "g", modKey: true, altKey: true, shiftKey: false }) });
+    for (let n = 1; n <= 9; n++) expect(forwarded).toContainEqual({ command: `thread.jump.${n}`, shortcut: expect.objectContaining({ key: String(n), modKey: true, altKey: false, shiftKey: false }) });
   });
 
   it("keeps forwarding Cmd/Ctrl+W and Cmd/Ctrl+Shift+T to the right panel while the bot chat holds focus (#6310)", () => {

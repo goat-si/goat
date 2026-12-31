@@ -1,0 +1,136 @@
+# Mobile interaction craft (MOB-CRAFT)
+
+## Goal
+Ten defects a person reported on the phone apps are gone on iOS and Android, sibling screens included, and the rules that prevent
+them are written down as `MOB-CRAFT-01..09` in `DESIGN.md` §10.2 and in the GOAT skill reference `design-system.md`.
+
+## Baseline & Audit Evidence
+Baseline `a7112752fe9`, 2026-12-31. Findings are read from code (inferred) unless marked observed. iOS paths are under
+`apps/mobile-ios/Sources`, Android paths under `apps/mobile-android/app/src/main/java/si/goat/mobile`.
+
+| # | iOS | Android | Verdict |
+|---|---|---|---|
+| 1 Fake input | `Navigation/WorkspaceMuseDock.swift` draws a Button that looks like a field. `Navigation/WorkspaceAccountMenu.swift` `dockComposerTapped` calls `selectDetail(.goatBot())` or `startNewTask()` | `navigation/WorkspaceMuseDock.kt`, `navigation/WorkspaceShell.kt:642,644` | Confirmed on both |
+| 2 Find and composer | `Features/Bots/Chat/GoatBotChatView.swift:234` draws the composer while `isFindOpen` (:281) | `features/bots/chat/GoatBotChatScreen.kt:494` while `findOpen` (:351) | Confirmed on both. Thread chat has the same shape: `isComposerSlotHidden` does not read Find (`ThreadDetailView.swift:178,743`) and Android mounts its bar in `features/liveview/overlay/Wave11FThreadSurfaces.kt:359` |
+| 3 Keyboard dismissal | 98 of 119 files with a text input contain no dismissal code. Tap outside exists only in the two chat feeds (`GoatBotChatView+Scrolling.swift:153`, `ThreadFeedScrollView.swift:171`) | `dismissKeyboardOnChatTouch` and `dismissKeyboardOnTouch` are used only in the two chat feeds (`GoatBotChatTranscript.kt:309`, `ThreadFeedList.kt:104`). No `imeNestedScroll` anywhere | Confirmed on both. The file count is an upper bound, because a parent view can own the dismissal |
+| 4 Search moves the list | `Features/Bots/Tab/BotsTabView.swift:46`, `Features/Threads/List/ThreadsTabView.swift:136`, `Features/Library/Memory/LibraryTabView.swift:113`, `Features/Settings/SettingsHubView.swift` (top inset) | `navigation/WorkspaceShell.kt:433,447` (`subRow`), `features/library/memory/LibraryScreen.kt:128` | Confirmed on both. Android Settings already swaps its header in place (`SettingsHubScreen.kt:146`) and is the model to copy |
+| 5 Search X | The X needs text, not focus: `WorkspaceTabHeader.swift:333`, `ThreadsFilterRow.swift:223`, `ConnectAppsHeader.swift:190`, `LibraryPrimitives.swift:244`, `FleetSwitcherSheetView.swift:280`, `ComposerModelStageView.swift:223`, `SettingsSkillsSection.swift:34`. No X at all: the Settings hub field, `PullRequestAssigneePickerSheet.swift`, `PullRequestBaseBranchPickerSheet.swift`, `PullRequestMilestonePickerSheet.swift`, `SettingsChannelRoutingPicker.swift` | `GoatWorkspaceControls.kt:165`, `GoatCommonComponents.kt:127`, `FleetControls.kt:50`, `LibraryScreen.kt:135`, `GoatBotHomeFilesView.kt:383`, `SettingsLicenseScreen.kt:404`, `FleetSwitcherSheet.kt:424`, `ModelPickerStageViews.kt:377` | Confirmed on both |
+| 6 Sheet titles | Centered: `GitSheetHeader`, `ComposerModelStageView` and system toolbars. Left: `ThreadOrganizeSheetHeader`, `HistorySearchSheetView`, `PRSheetTitleHeader`. Close is leading in about 60 files with `.cancellationAction`, trailing in the custom headers | Left title, trailing close: `GoatSheetHeader`, `GoatPickerSheetHeader`, `PullRequestSheetHeader`. Centered title, leading close: `GitModalSheetHeader`. Left title, leading close: `DomainHeader`, `ConnectAppsTopBar`. Text close: `GoatBotHomeSheetHeader` | Confirmed on both |
+| 7 Bot Chat header | `GoatBotChatChromeViews.swift:51` (New chat) and `GoatBotChatView.swift:165` (Find) | `GoatBotChatScreen.kt:604,632,648` (New chat, Reopen, Find) | Confirmed on both |
+| 8 Consent twice | See below | No AI provider consent exists. The only consent is Google's in `connectapps/GoogleDataConsent.kt` | iOS only |
+| 9 New Chat and thread | `NewTaskDraftScreen.swift` has a system title and its own toolbar icons. The thread uses `ThreadHeaderToolbar` and `ThreadCompactTitle`. Bottom padding (10) and the capsule style are already shared | `NewTaskScreenHeader` (10dp sides, circle chevron, bold title) against `ThreadHeaderBar` (16dp less the slot inset, arrow, title and subtitle). Both rows are 52dp | Header chrome differs on both. The first-send jump is NOT measured yet |
+| 10 Header budget | 4 in Thread (`ThreadHeaderModel.swift:188`), 3 in New thread (`NewTaskDraftScreen.swift:87`), 3 in Bots (`BotsTabView.swift:163`, folded only under 320pt) | 4 in Thread (`ThreadHeaderModel.kt:498`), 3 in New thread (`NewTaskDraftScreen.kt:241`), 3 in Bots (`BotsTabHeader.kt:53`), 3 in Bot Chat | Confirmed on both. Threads, Inbox, Library and Settings are within two |
+
+### Item 8, root cause (observed)
+`AIDataConsentStore` keeps an agreement under a provider key, and `aiDataRecipient` computes that key at each send from whatever has
+loaded (`Features/AIDataConsent/AIDataRecipients.swift`, `AIDataConsentStore.swift`). A scratch test failed in three ways:
+
+1. A thread that is not loaded asks about nobody, then asks again by name once it has loaded. Asked: `<unnamed>`, `Anthropic`.
+2. An account id that is not mapped yet and its driver get two keys: `work`, then `anthropic`.
+3. A computer name that arrives while the question is open makes a new question, because the gate compares display names too.
+
+4. The thread's card names one provider while its composer is set to a model of another. Found while fixing the first case.
+
+Which of these the reporter met is not known. The fix resolves the provider before it asks, for at most two seconds, by the same rule the
+composer uses, and compares computers and provider keys only. If the computer does not answer in time, a second question is still possible. An agreement about an unknown provider must still not cover a named one (App Review 5.1.2(i), pinned by
+`testAnAgreementIsKeptPerComputerAndProviderAndCanBeTakenBack`).
+
+## Expanded audit, 2026-12-31 (PR 4 and later)
+Five read-only subagents read the code of both apps. Nothing was run. "Confirmed" means the lead opened the cited code as well. The other
+rows are the subagents' reading. Folders are relative to `Sources/Features` (iOS) and `si/goat/mobile/features` (Android).
+
+### P0, typed text lost without a question
+`goatKeepsUnsavedText` guards three iOS screens. Android has `rememberGoatFormSheet`.
+
+| ID | Form | iOS | Android |
+|---|---|---|---|
+| S1 | New issue, Edit issue | defect, confirmed for New issue: `Issues/ForgeIssuesListView.swift:380`. `Issues/ForgeIssueEditSheet.swift:118` | ok |
+| S2 | Bot name, purpose, instructions, tools | defect, confirmed for the member editor: `Bots/Chat/GoatBotMemberEditorSheet.swift:93`. `Settings/Bot/SettingsBotProfileSection.swift:149`, `SettingsBotToolsSection.swift:172`, `Bots/Tab/NewBotSheet.swift:93` | ok, tool list not checked |
+| S3 | Edit message | defect, confirmed: `Threads/Detail/ThreadMessageBranchControls.swift:298` | ok |
+| S4 | Code review comment | defect, confirmed: `DevTools/Diff/ThreadReviewCommentSheet.swift:518` | ok |
+| S5 | Bot draft reply | defect, confirmed: `Bots/Chat/GoatBotDraftReplySheet.swift:78` | defect: `bots/proactive/BotProactiveUi.kt:220` |
+| S6 | Terminal Compose | defect, confirmed: `DevTools/Terminal/TerminalControls.swift:221` | defect: `devtools/terminal/TerminalContextSheet.kt:230` |
+| K7 | Issue comment, PR reply (Back) | defect: `Issues/ForgeIssueDetailView.swift:327`, `PRs/PullRequestReviewRouteScreens.swift:613` | defect: `issues/IssuesScreens.kt:393`, `prs/activity/PullRequestDiscussionScreen.kt:128` (NEEDS-DEVICE) |
+| K8 | Create pull request | defect, confirmed: `Git/GitCreatePullRequestSheet.swift:44` | ok |
+| N2 | Any form, when an app link opens | `Navigation/GoatNavigator.swift:185` asks only screens that registered, and only notes do | defect: `navigation/GoatNavigator.kt:103` never asks |
+
+### P0, one double tap acts twice
+
+| ID | Action | iOS | Android |
+|---|---|---|---|
+| F1 | Generate an image or video | defect, confirmed: `Media/Studio/MediaStudioViewModel.swift:454` | defect, confirmed: `media/studio/MediaStudioController.kt:380` |
+| F2 | Fork from a reply | ok | defect, confirmed: `threads/detail/ThreadFeedController.kt:743` |
+| F3 | New chat in Bot Chat | defect, confirmed: `Bots/Chat/GoatBotFullViewModel+Composer.swift:444` | ok |
+| N1 | Add project | ok | defect, confirmed: `threads/newtask/NewTaskDestinations.kt:591` |
+
+### P1
+- **Navigation:** `push` accepts the route already on top, confirmed in `GoatNavigator.swift:151` and `GoatNavigator.kt:77` (N5). A second
+  tap on Close can also close the page below (N6, NEEDS-DEVICE). Swipe back in a side chat and in a changed scheduled task on iOS 26 (N3,
+  N4, NEEDS-DEVICE).
+- **Sheets:** the webhook secret that is shown once goes away with a stray swipe (S11, both). The mask editor loses its strokes (S7, iOS). The
+  Android warning about a key puts "Send anyway" where Cancel belongs (S10). New bot closes itself when the active computer changes (S12, iOS).
+- **Feedback:** the Threads undo bar sits behind the Android dock at a fixed 80dp, constant confirmed at `ThreadsScreen.kt:702` (F4,
+  NEEDS-DEVICE). Issues say "no comments" while they load (F7). New session can open two terminals (F5, Android, NEEDS-DEVICE).
+- **Touch targets, iOS:** capsules drawn outside the button (T1), a 44pt frame outside the plain button (T2), bare text actions (T3), small icon
+  buttons (T7), the connection pill (T9), the attachment X (T10).
+- **Text:** English only strings in Android review, files and bot steps (T4, T5). Fixed font sizes that ignore Text size on iOS, about 300 by
+  script, an upper bound (T6).
+- **Keyboard:** the Search key does nothing in two Android searches (K10). Return adds a line to an issue title on Android (K11).
+
+### P2
+S14 to S25, K12 to K15, N7 to N13, F8 to F15 and T11 to T24: dialog labels and roles, detents, autofocus and Return in one-field dialogs, first
+load empty states, ripple shapes, haptics, text under 12pt, TalkBack labels, fixed heights.
+
+### Behavior decision
+Tapping the selected tab again does nothing on both platforms. The comments say this follows the archived React Native app, and
+`GoatNavigationTests.swift:176` pins it (N10).
+
+### Order of work
+Approved by the coordinator on 2026-12-31, because lost text and double sends cost people their work:
+PR 1, PR 4 (unsaved text, webhook secret), PR 5 (double taps, duplicate pushes), PR 2, PR 3, then PR 6 (touch targets), PR 7 (Android
+strings) and PR 8 (remaining P1 and P2). Each stays within the 500 line limit, so some will split. Scrolling to the top on a second tab tap
+waits for the owner.
+
+## Decisions
+- PR 1: rules, item 8, item 3, item 5. PR 2: items 1, 2, 4, 9. PR 3: items 6, 7, 10.
+- Android gets no consent sheet. Adding one is a product decision outside this work.
+- The tap-outside helper only watches touches, as the chat feeds do today, so buttons, links and a Korean syllable in progress survive.
+- `Usage*` files are not touched.
+- Android closes the keyboard when a finger drags into it. `imeNestedScroll` also opens the keyboard at the end of a list, so it is not used.
+- Item 6: centered title, close on the leading side, at most one action on the trailing side. Most iOS sheets already look so.
+
+## Proofs
+- Observed: `swift test --filter ScratchDoubleConsentTests`, 3 tests, 3 failures, on the baseline.
+- PR 1, baseline `a7112752fe9`:
+  - iOS: `swift test` without `Build26NewTaskListInboxTests` and the classes in `Tests/rust-list-tests.txt`: 4,441 XCTest and 440 Swift
+    Testing tests passed. `testALinkInADecisionOpensItsThread` of the first class hangs in the macOS test process on the baseline too.
+  - Android: `:app:testPreviewDebugUnitTest` with the UniFFI stub, as in CI: 4,596 unit tests (22 skipped) and 547 Compose tests, 0 failed.
+    Bindings left in `native/goat-pen-rs/generated` by an iOS core build switch Gradle to the direct bindings, and then about 300 Compose
+    tests fail because the library is missing. Set `GOAT_PEN_RS_BINDINGS_DIR` to a folder that does not exist to test as CI does.
+  - `check-ratchets.ts`, `check-discipline.ts` and `check-native-mobile-ratchets.ts` pass.
+  - Real taps on the iOS Simulator with a paired, seeded host: one consent question on the first send and none on the next send or in
+    another thread of the same computer. App Connections search: the X clears and keeps the keyboard, then closes. A tap outside closes the keyboard.
+  - NOT RUN: Android emulator (this Mac lacks the NDK that packaging needs), `goat2-client-core` tests (no Rust file changed).
+  - Android Threads list with the Rust library, as in CI's second step: `:app:testPreviewDebugRustListUnitTest`, 698 tests, 0 failed.
+  - Independent review of `c7a68260ac8` (another model): two P1. The new lookup could answer with the provider the saved thread had
+    instead of the account just picked, or with a thread of another computer. Both now have a test that failed first. After loading, only
+    the composer names the recipient, a lookup must name the destination computer, and the recipient is checked again after the answer.
+  - Review of `1eb543d7a8e`: two more P1, both older than this change. A model picked while a photo was prepared, or while a card's message
+    waited, got a message agreed for another one. The model is now fixed when the person agreed, and a test failed first for both paths.
+    When the lookup timed out, the thread list's provider stood in, which can be the last one and not the next one. Now the question names
+    nobody then. NOT RUN: a test of that timeout, because the test client has no live thread list.
+  - Review of `21b8f8e1a82`: an agreement from when nobody could be named ended the search for a name (older than this change). The search
+    now always runs, and the test failed first. Approving a plan reads the mode after the second question. Kept against the review: when
+    the computer does not name the provider in time, the question says that messages go to the AI provider set up on that computer, and
+    Agree sends the message. Holding it back would end sending to a thread that has not loaded, which is a product decision.
+- `scripts/mobile-paired-e2e.ts` with the released host: after about ten minutes the scratch host updated itself, changed the shared
+  install and restarted outside the script. Stop such a run early, and check that no scratch host is left.
+- Design audit of `3b5da73317a`: two gaps against MOB-CRAFT-03, both fixed. On Android a button or row outside the field now acts and closes
+  the keyboard (`ChatTouchKeyboardTest`, failed first), and chats, composers, the terminal and the remote browser keep their own rule through
+  `ownsKeyboard()`, as on iOS. On iOS a tap beside a field on its row counts as outside, and the X is protected by itself.
+
+## Open
+- Notification replies, the Inbox and voice calls still take the provider from the thread list first (`ThreadAIProvider.find`), so they can
+  name the last provider of a thread and not the next one. Messages in the phone's queue run with the thread's model of that moment.
+- Review P2, for a later PR: the provider lookup does not follow a cancelled caller.
+- Item 1: what sending from the Threads tab does when no project was chosen.

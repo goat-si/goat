@@ -96,7 +96,7 @@ fn secret_values_follow_the_cookie_rule() {
         &["hunter2"],
         &[("theme", "midnight"), ("sid", "abc"), ("seen", "yes")],
     );
-    assert_eq!(secrets.secret_values(), ["hunter2", "abc"]);
+    assert_eq!(*secrets.secret_values(), ["hunter2", "abc"]);
 }
 #[test]
 fn numeric_cookies_hide_the_same_json_number() {

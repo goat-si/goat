@@ -7,154 +7,112 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as GuestProtocol from "./GuestProtocol.ts";
 
-interface RecordedIpcMessage {
-  readonly channel: string;
-  readonly payload: unknown;
-}
+type RecordedIpcMessage = { readonly channel: string; readonly payload: unknown };
 
-interface PreloadHarness {
-  readonly sent: RecordedIpcMessage[];
-  readonly sendSyncCalls: RecordedIpcMessage[];
-  /** The page's own world, where executeInMainWorld runs. */
-  readonly page: vm.Context;
-  readonly dispatchIpc: (channel: string, ...args: unknown[]) => void;
-  readonly dispatchWindow: (type: string, event: Record<string, unknown>) => void;
-  readonly emitPaint: (name: string) => void;
-  readonly flushTimers: () => void;
-  readonly advanceTime: (ms: number) => void;
-  readonly overlayHosts: () => ReadonlyArray<FakeDomElement>;
-}
-
-interface FakeDomElement {
+type PreloadHarness = ReturnType<typeof loadPreload>;
+type FakeEvent = Record<string, unknown>;
+class FakeDomElement {
   readonly tagName: string;
   readonly attributes: Map<string, string>;
-  readonly style: Record<string, string>;
-  readonly children: FakeDomElement[];
-  readonly listeners: Map<string, Array<(event: Record<string, unknown>) => void>>;
+  readonly style: Record<string, string> = {};
+  readonly children: FakeDomElement[] = [];
+  readonly listeners = new Map<string, Array<(event: FakeEvent) => void>>();
   className: string;
   type: string;
   value: string;
-  placeholder: string;
-  textContent: string;
-  parentElement: FakeDomElement | null;
-  shadowRoot: FakeDomElement | null;
-  shadowMode: string | null;
-  removed: boolean;
-  readonly setAttribute: (name: string, val: string) => void;
-  readonly getAttribute: (name: string) => string | null;
-  readonly hasAttribute: (name: string) => boolean;
-  readonly append: (...nodes: FakeDomElement[]) => void;
-  readonly remove: () => void;
-  readonly attachShadow: (init?: { readonly mode?: string }) => FakeDomElement;
-  readonly addEventListener: (type: string, fn: (event: Record<string, unknown>) => void) => void;
-  readonly dispatch: (type: string, event?: Record<string, unknown>) => void;
-  readonly focus: () => void;
-  readonly getBoundingClientRect: () => { left: number; top: number; width: number; height: number };
-  readonly cloneNode: () => FakeDomElement;
-  readonly querySelectorAll: (selector: string) => FakeDomElement[];
-  readonly outerHTML: string;
+  placeholder = "";
+  textContent = "";
+  parentElement: FakeDomElement | null = null;
+  shadowRoot: FakeDomElement | null = null;
+  shadowMode: string | null = null;
+  constructor(tag: string, attrs: Record<string, string> = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attributes = new Map(Object.entries(attrs));
+    this.className = attrs["class"] ?? "";
+    this.type = attrs["type"] ?? "";
+    this.value = attrs["value"] ?? "";
+  }
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  hasAttribute(name: string) { return this.attributes.has(name); }
+  append(...nodes: FakeDomElement[]) {
+    for (const node of nodes) node.parentElement = this;
+    this.children.push(...nodes);
+  }
+  remove() {
+    const siblings = this.parentElement?.children ?? [];
+    if (siblings.includes(this)) siblings.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
+  }
+  attachShadow(init?: { readonly mode?: string }) {
+    this.shadowMode = init?.mode ?? null;
+    return (this.shadowRoot = new FakeDomElement("shadow-root"));
+  }
+  addEventListener(type: string, listener: (event: FakeEvent) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  dispatch(type: string, event: FakeEvent = {}) {
+    const ignore = () => undefined;
+    const full = { isTrusted: true, preventDefault: ignore, stopPropagation: ignore, stopImmediatePropagation: ignore, ...event };
+    for (const listener of this.listeners.get(type) ?? []) listener(full);
+  }
+  focus() {}
+  getBoundingClientRect() { return { left: 20, top: 40, width: 120, height: 36 }; }
+  cloneNode() {
+    const copy = new FakeDomElement(this.tagName, Object.fromEntries(this.attributes));
+    copy.textContent = this.textContent;
+    copy.append(...this.children.map((child) => child.cloneNode()));
+    return copy;
+  }
+  querySelectorAll(selector: string): FakeDomElement[] {
+    const wanted = selector.toUpperCase().split(",").map((part) => part.trim());
+    return this.children.flatMap((child) => [...(wanted.includes(child.tagName) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
+  get outerHTML(): string {
+    const attributes = [...this.attributes].map(([name, value]) => " " + name + '="' + value + '"').join("");
+    const tag = this.tagName.toLowerCase();
+    return "<" + tag + attributes + ">" + (this.children.map((child) => child.outerHTML).join("") || this.textContent) + "</" + tag + ">";
+  }
 }
+const makeFakeElement = (tag: string, attrs?: Record<string, string>): FakeDomElement => new FakeDomElement(tag, attrs);
 
-function makeFakeElement(tag: string, attrs: Record<string, string> = {}, rect = { left: 20, top: 40, width: 120, height: 36 }): FakeDomElement {
-  const attributes = new Map<string, string>(Object.entries(attrs));
-  const children: FakeDomElement[] = [];
-  const listeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
-  const el: FakeDomElement = {
-    tagName: tag.toUpperCase(),
-    attributes,
-    style: {},
-    children,
-    listeners,
-    className: attrs["class"] ?? "",
-    type: attrs["type"] ?? "",
-    value: attrs["value"] ?? "",
-    placeholder: "",
-    textContent: "",
-    parentElement: null,
-    shadowRoot: null,
-    shadowMode: null,
-    removed: false,
-    setAttribute(name: string, val: string) {
-      attributes.set(name, val);
-    },
-    getAttribute(name: string) {
-      return attributes.get(name) ?? null;
-    },
-    hasAttribute(name: string) {
-      return attributes.has(name);
-    },
-    append(...nodes: FakeDomElement[]) {
-      for (const node of nodes) {
-        node.parentElement = el;
-        node.removed = false;
-        children.push(node);
-      }
-    },
-    remove() {
-      el.removed = true;
-      if (el.parentElement) {
-        const idx = el.parentElement.children.indexOf(el);
-        if (idx >= 0) el.parentElement.children.splice(idx, 1);
-        el.parentElement = null;
-      }
-    },
-    attachShadow(init?: { readonly mode?: string }) {
-      const shadow = makeFakeElement("shadow-root");
-      el.shadowRoot = shadow;
-      el.shadowMode = init?.mode ?? null;
-      return shadow;
-    },
-    addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
-      const list = listeners.get(type) ?? [];
-      list.push(fn);
-      listeners.set(type, list);
-    },
-    dispatch(type: string, event: Record<string, unknown> = {}) {
-      const evt = {
-        isTrusted: true,
-        preventDefault: () => undefined,
-        stopPropagation: () => undefined,
-        stopImmediatePropagation: () => undefined,
-        ...event,
-      };
-      for (const fn of listeners.get(type) ?? []) fn(evt);
-    },
-    focus() {},
-    getBoundingClientRect: () => rect,
-    cloneNode() {
-      const copy = makeFakeElement(tag, Object.fromEntries(attributes.entries()), rect);
-      copy.textContent = el.textContent;
-      for (const child of children) copy.append(child.cloneNode());
-      return copy;
-    },
-    querySelectorAll(selector: string) {
-      const wanted = selector.split(",").map((s) => s.trim().toLowerCase());
-      const found: FakeDomElement[] = [];
-      const walk = (node: FakeDomElement) => {
-        for (const child of node.children) {
-          if (wanted.includes(child.tagName.toLowerCase())) found.push(child);
-          walk(child);
-        }
-      };
-      walk(el);
-      return found;
-    },
-    get outerHTML() {
-      const attrStr = [...attributes.entries()].map(([k, v]) => ` ${k}="${v}"`).join("");
-      const inner = children.length > 0 ? children.map((c) => c.outerHTML).join("") : el.textContent;
-      return `<${tag.toLowerCase()}${attrStr}>${inner}</${tag.toLowerCase()}>`;
-    },
+/** A page with one sign-in form, as far as the capture looks at it. */
+const makeLoginPage = () => {
+  class HTMLInputElement {
+    autocomplete = ""; id = ""; inputMode = ""; maxLength = -1; ariaInvalid = null; labels = null; ignored = false;
+    readonly type: string; readonly name: string; value: string;
+    constructor(type: string, name: string, value: string) { this.type = type; this.name = name; this.value = value; }
+    checkVisibility() { return true; }
+    getClientRects() { return [{}]; }
+    getAttribute() { return null; }
+    matches() { return false; }
+    closest() { return this.ignored ? this : null; }
+    compareDocumentPosition() { return 4; }
+    getRootNode() { return {}; }
+  }
+  class HTMLFormElement { querySelectorAll(selector: string) { return selector === "input" ? fields : selector === "*" ? boxes : []; } }
+  const boxes: object[] = [];
+  const fields = [new HTMLInputElement("text", "account", "ann"), new HTMLInputElement("password", "password", "hunter2!")];
+  const form = new HTMLFormElement();
+  const events = new EventEmitter();
+  const userActivation = { isActive: true };
+  let nowMs = 0;
+  class Observer { observe() {} disconnect() {} }
+  const globals = {
+    HTMLInputElement, HTMLFormElement, MutationObserver: Observer, PerformanceObserver: Observer, Element: class {}, ShadowRoot: class {}, Node: { DOCUMENT_POSITION_FOLLOWING: 4, TEXT_NODE: 3 }, TextEncoder, setTimeout, clearTimeout,
+    document: Object.assign(form, { body: { localName: "body", childNodes: [{ nodeType: 3, textContent: "Sign in" }], querySelectorAll: () => [], matches: () => false, checkVisibility: () => true, getClientRects: () => [{}] } }), window: { navigation: new EventTarget() }, navigator: { userActivation }, location: { origin: "https://example.com" }, performance: { now: () => nowMs },
+    getComputedStyle: () => ({ getPropertyValue: () => "none" }), addEventListener: events.on.bind(events),
   };
-  return el;
-}
+  return { globals, fields, boxes, events, userActivation, handedOver: [] as unknown[], submit: () => { nowMs += 1_000; events.emit("submit", { isTrusted: true, target: form, submitter: null }); } };
+};
 
-const loadGuestPreload = (options?: Parameters<typeof loadPreload>[1]): PreloadHarness => loadPreload("guestPreload.cts", options);
+const loadGuestPreload = (options?: Parameters<typeof loadPreload>[1]) => loadPreload("guestPreload.cts", options);
 
 function loadPreload(file: string, options?: {
   readonly hoverTarget?: FakeDomElement;
   readonly paintEntries?: ReadonlyArray<{ name: string }>;
   readonly onSendSync?: (channel: string, payload: unknown) => unknown;
-}): PreloadHarness {
+}) {
   const transpile = (name: string) =>
     ts.transpileModule(readFileSync(new URL("./" + name, import.meta.url), "utf8"), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -188,6 +146,7 @@ function loadPreload(file: string, options?: {
       send: (channel: string, payload?: unknown) => {
         // Clone across VM realm boundaries just as Electron IPC structured-clones messages.
         sent.push({ channel, payload: structuredClone(payload) });
+        loginPage.handedOver.push(payload);
       },
       sendSync: (channel: string, payload?: unknown) => {
         const cloned = structuredClone(payload);
@@ -201,12 +160,8 @@ function loadPreload(file: string, options?: {
 
   const documentElement = makeFakeElement("html");
   class MockDate extends Date {
-    constructor(value?: number) {
-      super(value ?? nowMs);
-    }
-    static override now(): number {
-      return nowMs;
-    }
+    constructor(value = nowMs) { super(value); }
+    static override now(): number { return nowMs; }
   }
 
   const schedule = (callback: () => void) => {
@@ -216,6 +171,7 @@ function loadPreload(file: string, options?: {
   };
   const cancel = (id: number) => timers.delete(id);
   const required: string[] = [];
+  const loginPage = makeLoginPage();
   const sandbox = {
     Date: MockDate,
     Element: Object,
@@ -225,9 +181,8 @@ function loadPreload(file: string, options?: {
       required.push(specifier);
       if (specifier === "electron") return electronMock;
       // The bundler inlines the preload's own module.
-      assert.equal(specifier, "./syncPromptBridge.ts");
       const exports: Record<string, unknown> = {};
-      vm.runInNewContext(transpile("syncPromptBridge.ts").outputText, { exports });
+      vm.runInNewContext(transpile(specifier.slice(2)).outputText, { exports, ...loginPage.globals });
       return exports;
     },
     window: {
@@ -255,15 +210,17 @@ function loadPreload(file: string, options?: {
   };
 
   vm.runInNewContext(transpiled.outputText, sandbox, { filename: file });
-  assert.deepEqual(required, ["electron", "./syncPromptBridge.ts"]);
+  assert.deepEqual(required, ["electron", "./syncPromptBridge.ts", ...(file === "guestPreload.cts" ? ["./guestLoginCapture.ts"] : [])]);
 
   return {
     sent,
+    loginPage,
     sendSyncCalls,
+    /** The page's own world, where executeInMainWorld runs. */
     page,
-    emitPaint: (name) => paintCallback?.({ getEntries: () => [{ name }] }),
-    dispatchIpc: (channel, ...args) => ipc.emit(channel, {}, ...args),
-    dispatchWindow: (type, event) => windowEvents.emit(type, event),
+    emitPaint: (name: string) => paintCallback?.({ getEntries: () => [{ name }] }),
+    dispatchIpc: (channel: string, ...args: unknown[]) => ipc.emit(channel, {}, ...args),
+    dispatchWindow: (type: string, event: FakeEvent) => windowEvents.emit(type, event),
     flushTimers: () => {
       while (timers.size > 0) {
         const entries = [...timers.entries()];
@@ -280,18 +237,8 @@ function loadPreload(file: string, options?: {
 }
 
 const keyEvent = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
-  isTrusted: true,
-  repeat: false,
-  isComposing: false,
-  defaultPrevented: false,
-  key: "a",
-  code: "KeyA",
-  keyCode: 65,
-  ctrlKey: false,
-  metaKey: false,
-  altKey: false,
-  shiftKey: false,
-  ...over,
+  isTrusted: true, repeat: false, isComposing: false, defaultPrevented: false, key: "a", code: "KeyA", keyCode: 65,
+  ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...over,
 });
 
 describe("guestPreload", () => {
@@ -357,7 +304,10 @@ describe("guestPreload", () => {
   it("mounts isolated Shadow-DOM picker overlay, scrubs password input values, and submits annotation cleanly", () => {
     const form = makeFakeElement("form", { id: "login-form" });
     const pwd = makeFakeElement("input", { type: "password", name: "password", value: "s3cr3t-pass" });
-    form.append(pwd);
+    const korean = makeFakeElement("input", { type: "text", placeholder: "비밀번호 입력", value: "kor-pw-123" });
+    const code = makeFakeElement("input", { type: "text", "aria-label": "인증번호", value: "654321" });
+    const remember = makeFakeElement("input", { type: "checkbox", "aria-label": "비밀번호 저장", value: "remember-on" });
+    form.append(pwd, korean, code, remember);
     const harness = loadGuestPreload({ hoverTarget: form });
 
     harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "dark", sendEnabled: false });
@@ -415,8 +365,50 @@ describe("guestPreload", () => {
     assert.equal(payload.submission, "attach");
     assert.equal(payload.element.selector, "#login-form");
     assert.equal(payload.element.tagName, "form");
-    assert.ok(!payload.element.htmlPreview.includes("s3cr3t-pass"));
-    assert.ok(payload.element.htmlPreview.includes("[REDACTED]"));
+    const shown = ["s3cr3t-pass", "kor-pw-123", "654321", "[REDACTED]", "remember-on"].filter((text) => payload.element.htmlPreview.includes(text));
+    assert.deepEqual(shown, ["[REDACTED]", "remember-on"]);
+
+    // Without a comment the element goes out alone, scrubbed the same way.
+    harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "light", sendEnabled: false });
+    clickForm(harness, form, true);
+    const nextPop = harness.overlayHosts()[0]!.shadowRoot!.children.find((child) => child.className === "pop")!;
+    nextPop.children.flatMap((child) => child.children).find((child) => child.textContent === "Attach")!.dispatch("click");
+    const picked = harness.sent.find((msg) => msg.channel === GuestProtocol.ELEMENT_PICKED_CHANNEL)!.payload as { element: { htmlPreview: string } };
+    assert.equal(picked.element.htmlPreview, payload.element.htmlPreview);
+  });
+
+  it("hands main one sign-in of an armed page, wipes its copy, and tells no value when asked about the page", () => {
+    const { loginPage: page, sent, dispatchIpc } = loadGuestPreload();
+    page.fields[0]!.id = "x".repeat(300);
+    dispatchIpc("preview:login-control", { type: "probe", request: 7 });
+    const hints = (type: string, name: string) => ({ type, autocomplete: "", name, id: "", label: "", inputMode: "", maxLength: -1 });
+    const [usernameField, passwordField] = [{ ...hints("text", "account"), id: "x".repeat(256) }, hints("password", "password")];
+    assert.deepEqual(sent.splice(0), [{ channel: "preview:login-state", payload: { request: 7, error: false, loading: false, fields: [usernameField, passwordField] } }]);
+    page.boxes.push({ shadowRoot: Object.assign(new page.globals.ShadowRoot(), { querySelectorAll: (selector: string) => (selector === "input" ? [page.fields[1]] : []) }) }, { shadowRoot: [] });
+    dispatchIpc("preview:login-control", { type: "probe", request: 8 });
+    assert.equal((sent.splice(0)[0]!.payload as { fields: unknown[] }).fields.length, 3, "a form in a shadow root nobody typed in");
+    page.submit();
+    assert.deepEqual([page.events.eventNames(), sent], [[], []], "nothing listens before main arms the page");
+    dispatchIpc("preview:login-control", { type: "arm", token: "t" });
+    page.userActivation.isActive = false;
+    page.submit();
+    page.userActivation.isActive = true;
+    page.fields[1]!.ignored = true;
+    page.submit();
+    assert.deepEqual(sent, [], "a script submitted it, or the page asks password managers to stay away");
+    page.fields[1]!.ignored = false;
+    page.fields[1]!.value = "x".repeat(4_097);
+    page.submit();
+    assert.deepEqual(sent, [], "longer than main takes");
+    page.fields[1]!.value = "hunter2!";
+    page.submit();
+    const bytes = (text: string) => new Uint8Array(Buffer.from(text));
+    assert.deepEqual(sent, [{ channel: "preview:login-capture", payload: { token: "t", origin: "https://example.com", username: bytes("ann"), password: bytes("hunter2!"), usernameField, passwordField } }]);
+    const { username, password } = page.handedOver.at(-1) as Record<"username" | "password", Uint8Array>;
+    assert.ok([...username, ...password].every((byte) => byte === 0));
+    dispatchIpc("preview:login-control", { type: "disarm" });
+    page.submit();
+    assert.equal(sent.length, 1);
   });
 
   it("cancels picking on Escape and cleans up DOM artifacts on main CANCEL_PICK_CHANNEL", () => {
@@ -467,29 +459,5 @@ describe("guestPreload", () => {
     assert.equal(vm.runInContext("prompt('code?')", page), "ok");
     assert.equal(sendSyncCalls.length, 1);
     assert.deepEqual(sent, []);
-  });
-
-  it("P0 #2 (BD-203): scrubs Korean sensitive inputs (placeholder/aria-label/title) in picker HTML while preserving checkboxes", () => {
-    const form = makeFakeElement("form", { id: "kr-form" });
-    const pw = makeFakeElement("input", { type: "text", placeholder: "비밀번호 입력", value: "kor-pw-123" });
-    const otp = makeFakeElement("input", { type: "text", "aria-label": "인증번호", value: "654321" });
-    const chk = makeFakeElement("input", { type: "checkbox", "aria-label": "비밀번호 저장", value: "remember-on" });
-    form.append(pw, otp, chk);
-    const harness = loadGuestPreload({ hoverTarget: form });
-
-    harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "light", sendEnabled: false });
-    clickForm(harness, form, true);
-    const host = harness.overlayHosts()[0]!;
-    const pop = host.shadowRoot!.children.find((child) => child.className === "pop")!;
-    const row = pop.children.find((child) => child.className === "pop-row")!;
-    const attachBtn = row.children.find((child) => child.textContent === "Attach")!;
-    attachBtn.dispatch("click", { isTrusted: true });
-
-    const picked = harness.sent.find((msg) => msg.channel === GuestProtocol.ELEMENT_PICKED_CHANNEL);
-    assert.ok(picked);
-    const html = (picked.payload as { element: { htmlPreview: string } }).element.htmlPreview;
-    assert.ok(!html.includes("kor-pw-123"), "Korean placeholder password must be scrubbed");
-    assert.ok(!html.includes("654321"), "Korean aria-label OTP must be scrubbed");
-    assert.ok(html.includes("remember-on"), "checkbox must not be scrubbed");
   });
 });

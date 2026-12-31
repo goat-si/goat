@@ -529,8 +529,8 @@ pub trait McpHost: Send + Sync + 'static {
         not_supported("artifact.push")
     }
     /// Pre-key authorization for destructive control-plane writes (`settings.write`):
-    /// allowed directly inside `full-access` (except `machine.trust`, which always requires
-    /// explicit person approval for the exact `penNodeId:deviceId` target); otherwise raises an
+    /// allowed directly inside `full-access` (except `machine.decommission`, where a person approves
+    /// the exact machine and plan in every mode); otherwise raises an
     /// inline dock approval popup and returns `Err(SurfaceResult::NeedsHuman { .. })` without
     /// burning `clientRequestId`.
     #[allow(clippy::result_large_err)] // discipline-allow: suppression-reason preserves existing McpHost SurfaceResult refusal boundary

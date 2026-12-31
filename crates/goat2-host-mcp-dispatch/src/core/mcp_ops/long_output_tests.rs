@@ -9,7 +9,7 @@ fn redact(text: &str) -> String {
 
 fn fit(frame: &mut Value, reads: Vec<(String, String)>) -> (Vec<Value>, Vec<String>) {
     let files = RefCell::new(Vec::new());
-    let cut = fit_screen_frame(frame, reads, &redact, &|text| {
+    let cut = fit_screen_frame(frame, reads, 2 * INLINE_TEXT_BYTES, &redact, &|text| {
         files.borrow_mut().push(text.to_owned());
         Some(SavedOutput {
             path: format!("{}.txt", files.borrow().len()).into(),

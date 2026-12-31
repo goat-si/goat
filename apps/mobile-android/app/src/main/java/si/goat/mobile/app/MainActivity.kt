@@ -1,5 +1,6 @@
 package si.goat.mobile.app
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -198,7 +199,7 @@ class MainActivity : FragmentActivity() {
 
             val workspaceContent: @Composable () -> Unit = {
                 DemoModeHost(demoMode) { ComputerThemedApp(client, preferences, darkTheme) {
-                    Box {
+                    Box(Modifier.clearFocusOnOutsideTouch()) {
                         GoatWorkspaceApp(
                             coreClient = client,
                             cutoverStateFlow = app.cutoverMigrationState,

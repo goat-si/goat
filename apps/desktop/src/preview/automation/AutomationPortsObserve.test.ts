@@ -11,7 +11,7 @@ test("localStorage import and virtual paste run no script before unknown-effect 
   const { ref, runtime } = await openTab(h, port);
   const writes = [
     () => port.importLocalStorage?.(ref, { expectedOrigin: "https://example.test", entries: [{ key: "k", value: "v" }] }),
-    () => port.pasteVirtualClipboard?.(ref, { text: "hello" }),
+    () => port.fieldStep?.(ref, undefined, { op: "paste", key: "k", phase: "looks", text: "hello" }),
   ];
   const expectRefused = async (reason: string) => {
     const before = h.sent.filter(([, m]) => m === "Runtime.evaluate").length;
@@ -32,7 +32,7 @@ test("localStorage import and virtual paste run no script before unknown-effect 
   h.ports.destroy();
 });
 
-test("I3b: oversized page log strings/URLs are bounded at insertion and reattach keeps entries without leaking listeners", async () => {
+test("I3b: oversized page log strings/URLs are bounded at insertion and reattach keeps entries without leaking listeners", async (t) => {
   const h = harness();
   const port = h.ports.portFor(THREAD);
   const { ref, runtime } = await openTab(h, port);
@@ -42,7 +42,69 @@ test("I3b: oversized page log strings/URLs are bounded at insertion and reattach
   h.cdpEvent("Network.loadingFailed", { requestId: "big", errorText: "x" });
   const logs = await port.logs(ref, 0);
   assert.ok(!("kind" in logs) && JSON.stringify(logs).length < 20_000);
+  // The console goes off when the tab shows another site, and on again for a reader there.
+  const switches = () => h.sent.map(([, method]) => method).filter((method) => /^Runtime\.(?:en|dis)able$/u.test(method));
+  const shows = (url: string) => h.cdpEvent("Page.frameNavigated", { frame: { id: "main", url } });
+  shows("https://a.test/");
+  await port.logs(ref, 0);
+  const before = switches();
+  shows("https://a.test/next");
+  assert.deepEqual(switches(), before);
+  let isOff = (_answer: object): void => {};
+  h.setOnSend((method) => (method === "Runtime.disable" ? new Promise((resolve) => { isOff = resolve; }) : undefined));
+  shows("https://b.test/");
+  // Logged while a reader waits for the console to go off, and repeated when it comes back.
+  const early = () => h.cdpEvent("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "early b" }], timestamp: 5 });
+  const reader = port.logs(ref, 0);
+  await flush();
+  early();
+  assert.deepEqual(switches().slice(before.length), ["Runtime.disable"]);
+  isOff({});
+  await reader;
+  early();
+  assert.equal(JSON.stringify(await port.logs(ref, 0)).split("early b").length, 2);
+  assert.deepEqual(switches().slice(before.length), ["Runtime.disable", "Runtime.enable"]);
 
+  // DevTools held the debugger meanwhile: the console comes back on the same site only.
+  for (const [site, isBack] of [["b", true], ["c", false]] as const) {
+    h.detach();
+    h.setSendResult({ frameTree: { frame: { id: "main", url: "https://" + site + ".test/" } } });
+    const asked = switches().length;
+    h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState) });
+    await flush();
+    assert.equal(switches().length > asked, isBack, site);
+  }
+  // Nobody waits any more when the tab moves on: a late answer does not turn the console on for that page.
+  await port.logs(ref, 0);
+  const offs: Array<(answer: object) => void> = [];
+  h.setOnSend((method) => (method === "Runtime.disable" ? new Promise((resolve) => { offs.push(resolve); }) : undefined));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  shows("https://d.test/");
+  const late = port.logs(ref, 0);
+  await flush();
+  t.mock.timers.tick(2_000);
+  await late;
+  t.mock.timers.reset();
+  shows("https://e.test/");
+  const asked = switches().length;
+  for (const off of offs) off({});
+  await flush();
+  assert.equal(switches().length, asked);
+  // Nor when it was only coming back after DevTools, for no reader.
+  h.setOnSend(() => undefined);
+  await port.logs(ref, 0);
+  h.detach();
+  h.setSendResult({ frameTree: { frame: { id: "main", url: "https://e.test/" } } });
+  let isOn = (_answer: object): void => {};
+  h.setOnSend((method) => (method === "Runtime.enable" ? new Promise((resolve) => { isOn = resolve; }) : undefined));
+  const back = switches().length;
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState) });
+  await flush();
+  shows("https://f.test/");
+  isOn({});
+  await flush();
+  assert.deepEqual(switches().slice(back), ["Runtime.enable", "Runtime.disable"]);
+  h.setSendResult({});
   h.detach();
   assert.equal(h.listenerCount(), 0);
   h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), webContentsId: 77 });

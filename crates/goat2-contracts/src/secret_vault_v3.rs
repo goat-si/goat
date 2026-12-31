@@ -3,7 +3,7 @@
 //! Only [VaultReply] can carry a value. The metadata has no field for one, nor for a user name or a card number.
 //! [ManagedSecretEntry] is also the row of the Vault's list on disk, so the enums in [VaultItemMetadataSummary] are open: one unknown value must not make the list unreadable.
 //!
-//! Nothing in this build writes that metadata or enforces its [VaultAgentAccessPolicy].
+//! The list repeats what is sealed in an item. Every use reads the sealed [VaultAgentAccessPolicy].
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -516,10 +516,8 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
         .requests()
         .into_iter()
         .map(|(_, _, req)| {
-            serde_json::to_value(&req).unwrap()["op"]
-                .as_str()
-                .unwrap()
-                .to_owned()
+            let op = serde_json::to_value(&req).unwrap()["op"].take();
+            serde_json::from_value(op).unwrap()
         })
         .collect();
     assert_eq!(
@@ -534,17 +532,18 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
             // the page reads the tab's status first.
             "status",
             "click",
+            "status",
             "observe",
             "hover",
             "observe",
             "scroll",
-            "status",
             "observe",
             "set_value",
             // The field may submit itself, so the next call that acts asks where the tab is.
             "status",
             "observe",
             "drag",
+            "status",
             "observe",
             "select_text",
             "verify_state",
@@ -3124,11 +3123,8 @@ async fn fill_secret_thrice(
 /// sent, the ref is spent.
 #[tokio::test]
 async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
-    use goat2_contracts::screen_relay::ScreenTabRefusalReason as R;
-    for (reason, code) in [
-        (R::UserInControl, "user_in_control"),
-        (R::Unknown("origin_mismatch".into()), "origin_mismatch"),
-    ] {
+    for code in ["user_in_control", "origin_mismatch", "target_ambiguous"] {
+        let reason = serde_json::from_value(json!(code)).unwrap();
         let out = fill_secret_thrice_first_refused(reason).await;
         assert_eq!(out[0], json!([code, true]), "{code}: {out}");
         assert_eq!(out[1]["filled"], true, "{code}: {out}");

@@ -1,4 +1,5 @@
 import { deadlineClock } from "./AutomationPort.ts";
+import { isolatedWorld, readTopFrameId, resolveInWorld, type Send } from "./AutomationPortShared.ts";
 import { probeClickTargetAcrossFrames, scrollClearOfStickyInIsolatedWorld, type FrameSendLookup } from "./ClickTargetProbe.ts";
 import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
 
@@ -30,6 +31,8 @@ export type FileUploadStatus =
 
 const FILE_CHOOSER_TIMEOUT_MS = 3_000;
 const TRIGGER_PROBE_TIMEOUT_MS = 1_000;
+const DROP_TIMEOUT_MS = 3_000;
+const DROP_WORLD_NAME = "goat2-file-drop";
 const chooserLockByTab = new Map<string, Promise<void>>();
 
 const SPECIALIZED_INPUT_TYPES: ReadonlySet<string> = new Set([
@@ -79,6 +82,103 @@ async function withTabChooserLock<T>(tabKey: string, run: () => Promise<T>): Pro
       chooserLockByTab.delete(tabKey);
     }
   }
+}
+
+interface ChooserEvent {
+  readonly backendNodeId?: number;
+  readonly mode?: string;
+}
+
+function readChooserEvent({ backendNodeId, mode }: { readonly backendNodeId?: unknown; readonly mode?: unknown }): ChooserEvent {
+  return {
+    ...(typeof backendNodeId === "number" && Number.isInteger(backendNodeId) && backendNodeId > 0 ? { backendNodeId } : {}),
+    ...(typeof mode === "string" ? { mode } : {}),
+  };
+}
+
+const FILE_HOLDER_SOURCE = `function() {
+  const holder = this.ownerDocument.createElement("input");
+  holder.type = "file";
+  holder.multiple = true;
+  return holder;
+}`;
+
+// Answers whether the element, or one around it below the body, took the files. Many pages cancel every drop on the body,
+// the document or the window only to keep the browser from opening the file.
+const DROP_SOURCE = `function(holder, end) {
+  const body = this.ownerDocument.body;
+  // A page that stood still may run this long after it was sent.
+  const canTake = () => this.isConnected && this.ownerDocument.defaultView && Date.now() < end;
+  if (!canTake()) return false;
+  let outer = null;
+  let up = this;
+  for (; up && up !== body; up = up.parentElement ?? up.getRootNode().host) outer = up;
+  if (!up || !outer) return false;
+  const box = this.getBoundingClientRect();
+  const at = { clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 };
+  const send = (type, files) => {
+    const dataTransfer = new DataTransfer();
+    for (const file of files) dataTransfer.items.add(file);
+    const event = new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer, ...at });
+    let before = null;
+    let after = null;
+    const enter = () => { before = event.defaultPrevented; };
+    const leave = () => { after = event.defaultPrevented; };
+    outer.addEventListener(type, enter, true);
+    outer.addEventListener(type, leave);
+    this.dispatchEvent(event);
+    outer.removeEventListener(type, enter, true);
+    outer.removeEventListener(type, leave);
+    return before === false && (after ?? event.defaultPrevented);
+  };
+  const files = [...holder.files];
+  // Before the drop the page gets empty files that carry only the types.
+  const types = files.map((file) => new File([], "", { type: file.type }));
+  send("dragenter", types);
+  if (send("dragover", types) && canTake()) return send("drop", files);
+  send("dragleave", types);
+  return false;
+}`;
+
+/**
+ * Drops the files on an element the page made a drop zone, and answers whether it took them in time. The events come
+ * from a script: a real file drop that nothing takes would open the file in the tab.
+ */
+async function dropOnZone(send: Send, zone: string, files: ReadonlyArray<string>, msLeft: () => number): Promise<boolean> {
+  const made = (await send("Runtime.callFunctionOn", { objectId: zone, functionDeclaration: FILE_HOLDER_SOURCE })) as {
+    readonly result?: { readonly objectId?: string };
+  } | null;
+  const objectId = made?.result?.objectId;
+  if (!objectId) return false;
+  try {
+    await send("DOM.setFileInputFiles", { objectId, files: [...files] });
+    if (msLeft() <= 0) return false;
+    const reply = (await send("Runtime.callFunctionOn", {
+      objectId: zone,
+      functionDeclaration: DROP_SOURCE,
+      arguments: [{ objectId }, { value: Date.now() + msLeft() }],
+      returnByValue: true,
+    })) as { readonly result?: { readonly value?: unknown } } | null;
+    return reply?.result?.value === true;
+  } finally {
+    await send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+  }
+}
+
+async function dropWithin(send: Send, zone: string, files: ReadonlyArray<string>, timeoutMs: number): Promise<boolean> {
+  if (timeoutMs <= 0) return false;
+  const end = deadlineClock() + timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  return Promise.race([dropOnZone(send, zone, files, () => end - deadlineClock()), late]).finally(() => clearTimeout(timer));
+}
+
+async function resolveDropZone(send: Send, backendNodeId: number, triggerFrameId: string | undefined): Promise<string | null> {
+  const frameId = triggerFrameId ?? (await readTopFrameId(send));
+  const world = frameId === null ? null : await isolatedWorld(send, frameId, DROP_WORLD_NAME);
+  return world === null ? null : await resolveInWorld(send, backendNodeId, world);
 }
 
 /** Any failure after the trigger click starts returns `"unknown_after_effect"` so callers never claim `nothingSent: true`. */
@@ -156,13 +256,6 @@ export async function uploadViaFileChooserIntercept(
     if (landing === "occluded" || landing === "occluded_by_sticky") return "scrolled_occluded";
     if (landing === "not_in_viewport") return "scrolled_not_in_viewport";
 
-    interface ChooserEvent {
-      readonly frameId?: string;
-      readonly sessionId?: string;
-      readonly backendNodeId?: number;
-      readonly mode?: string;
-    }
-
     let resolveChooser: ((ev: ChooserEvent | null) => void) | null = null;
     const chooserPromise = new Promise<ChooserEvent | null>((resolve) => {
       resolveChooser = resolve;
@@ -182,17 +275,9 @@ export async function uploadViaFileChooserIntercept(
         if (typeof msgSessionId === "string" && msgSessionId.length > 0) return;
         if (expectedMainFrameId && frameId && frameId !== expectedMainFrameId) return;
       }
-      const ev: ChooserEvent = {
-        ...(frameId !== undefined ? { frameId } : {}),
-        ...(typeof msgSessionId === "string" && msgSessionId.length > 0 ? { sessionId: msgSessionId } : {}),
-        ...(typeof p.backendNodeId === "number" && Number.isInteger(p.backendNodeId) && p.backendNodeId > 0
-          ? { backendNodeId: p.backendNodeId }
-          : {}),
-        ...(typeof p.mode === "string" ? { mode: p.mode } : {}),
-      };
       const done = resolveChooser;
       resolveChooser = null;
-      done(ev);
+      done(readChooserEvent(p));
     };
 
     session.onMessage?.(onMessage);
@@ -201,7 +286,12 @@ export async function uploadViaFileChooserIntercept(
     const armed: Array<FileChooserSession["send"]> = [];
     let effectSent = false;
     let expired = false;
+    // Files go to a main-frame trigger on mainSend, which works before observe(), and to a frame on its own session.
+    const deliver = triggerFrameId ? session.send : mainSend;
+    let zone: string | null = null;
     try {
+      // Named before the click, so a document the click brings in never gets the files. A folder cannot be dropped by script.
+      if (options?.directory !== true) zone = await resolveDropZone(deliver, triggerBackendNodeId, triggerFrameId).catch(() => null);
       // A frame's own target reports Page.fileChooserOpened only once its Page domain is on.
       if (triggerFrameId !== undefined) await session.send("Page.enable", {});
       const releaseMain = session.letGo?.sendMain ?? mainSend;
@@ -248,12 +338,14 @@ export async function uploadViaFileChooserIntercept(
         }),
       ]);
       // Any post-click failure must report unknown_after_effect so callers never claim nothingSent: true.
-      if (!opened || opened.backendNodeId === undefined) return "unknown_after_effect";
+      if (!opened) {
+        if (zone === null || armedSession !== session.chooserSessionId?.()) return "unknown_after_effect";
+        return (await dropWithin(deliver, zone, files, timeLeft(DROP_TIMEOUT_MS))) ? "ok" : "unknown_after_effect";
+      }
+      if (opened.backendNodeId === undefined) return "unknown_after_effect";
       if (files.length > 1 && opened.mode !== "selectMultiple") return "unknown_after_effect";
 
-      // Deliver on mainSend for main-frame triggers (works before observe()) or frame-bound session.send for OOPIFs.
       if (armedSession !== session.chooserSessionId?.()) return "unknown_after_effect";
-      const deliver = triggerFrameId ? session.send : mainSend;
       const input = (await deliver("DOM.describeNode", { backendNodeId: opened.backendNodeId })) as {
         readonly node?: { readonly attributes?: ReadonlyArray<string> };
       } | null;
@@ -270,6 +362,7 @@ export async function uploadViaFileChooserIntercept(
       if (timer !== undefined) clearTimeout(timer);
       resolveChooser = null;
       session.offMessage?.(onMessage);
+      if (zone !== null) void deliver("Runtime.releaseObject", { objectId: zone }).catch(() => undefined);
       for (const send of armed) {
         if (session.isDestroyed() || session.isDevToolsOpened()) break;
         await send("Page.setInterceptFileChooserDialog", { enabled: false }).catch(() => undefined);

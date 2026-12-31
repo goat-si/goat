@@ -9,8 +9,6 @@ import { HostProvider } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { __resetHostedAuthStoreForTests, type HostedAuthSnapshot } from "../../hosted/hostedAuth.ts";
 import { V1I18n } from "../../i18n.tsx";
-import { clearIsolatedSecretsForScope, getIsolatedSecretChips, isolateSecretsInScope } from "../../composer/composerSecretStore.ts";
-import { extractIsolatedSecrets } from "../../composer/composerSecretIsolation.ts";
 import { toDockSecretItem, toSecretHostFacts } from "../../dock/dockItems.ts";
 import type { Goat2DockSecretEntry } from "../../dock/requests.ts";
 import { secretRequestDraftKey, secretRequestDrafts } from "../../dock/secretRequestDraftStore.ts";
@@ -37,7 +35,7 @@ const clearDraft = () => secretRequestDrafts.clear(secretRequestDraftKey(THREAD,
 
 beforeEach(() => { window.localStorage.clear(); });
 afterEach(() => {
-  unmount(); clearDraft(); clearIsolatedSecretsForScope("draft:" + THREAD);
+  unmount(); clearDraft();
   __resetHostedAuthStoreForTests(); vi.useRealTimers(); vi.restoreAllMocks(); document.body.innerHTML = "";
 });
 
@@ -493,13 +491,11 @@ describe("saving a new value", () => {
 });
 
 describe("after the answer", () => {
-  it("clears the typed value and the composer's copy of it", async () => {
+  it("clears the typed value", async () => {
     const token = "ghp_abcdefghij1234567890klmnop";
-    isolateSecretsInScope("draft:" + THREAD, extractIsolatedSecrets({ text: token }).extracted);
     const container = await mount();
     await typeAndSubmit(token);
     expect(secretRequestDrafts.read(secretRequestDraftKey(THREAD, "req_1")).secret).toBe("");
-    expect(getIsolatedSecretChips("draft:" + THREAD)).toEqual([]);
     expect(container.innerHTML).not.toContain("ghp_");
   });
 

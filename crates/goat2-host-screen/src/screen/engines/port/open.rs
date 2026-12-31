@@ -1,14 +1,16 @@
+use super::super::chrome::family::{is_aside, pinned_profile};
 use super::super::chrome_authorizer::ChromeAction;
 use super::super::routing::{self, EngineSelection};
 use super::RoutingTabPort;
 use super::helpers::{
     attempt, chrome_refused, diagnosis_to_refusal, missing_engine, nothing_reached_a_page, refused,
-    requested_plan,
+    requested_plan, unpinned_reason,
 };
 use crate::screen::headless_browser::{append_tabs, listed_tabs, tag_tabs};
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::{
-    ScreenRelayThreadKey, ScreenTabOutcome, ScreenTabRefusalReason, ScreenTabRequest,
+    ScreenRelayShortText, ScreenRelayThreadKey, ScreenTabOutcome, ScreenTabRefusalReason,
+    ScreenTabRequest,
 };
 use goat2_contracts::{BrowserEngine, EngineAttempt, EngineChoice, EngineDiagnosisState, ThreadId};
 use serde_json::{Value, json};
@@ -61,12 +63,22 @@ impl RoutingTabPort {
                 .is_some();
         let mut entries = Vec::new();
         if allowed && let Some(external) = self.external(engine) {
-            let mut sent = external
-                .send(thread_key, ScreenTabRequest::ListTabs {}, deadline)
-                .await;
-            tag_tabs(&mut sent, "engine", engine.as_str());
-            entries = listed_tabs(&sent);
-            entries.retain(|tab| tab["tabId"].as_str().is_some_and(|id| held.remove(id)));
+            // Each connected profile lists only its own tabs.
+            let profiles: BTreeSet<_> = held.iter().map(|id| external.tab_profile(id)).collect();
+            for profile in profiles {
+                let request = match profile.and_then(ScreenRelayShortText::new) {
+                    Some(profile) => ScreenTabRequest::ListEngineTabs {
+                        engine: engine.clone(),
+                        profile: Some(profile),
+                    },
+                    None => ScreenTabRequest::ListTabs {},
+                };
+                let mut sent = external.send(thread_key, request, deadline).await;
+                tag_tabs(&mut sent, "engine", engine.as_str());
+                let mut listed = listed_tabs(&sent);
+                listed.retain(|tab| tab["tabId"].as_str().is_some_and(|id| held.remove(id)));
+                entries.append(&mut listed);
+            }
         }
         entries.extend(
             held.into_iter()
@@ -87,72 +99,113 @@ impl RoutingTabPort {
             ScreenTabRequest::Open { url } => url.as_str().to_owned(),
             _ => return TabSend::Unavailable,
         };
-        let plan = routing::plan(&self.selection, &url);
+        let mut plan = routing::plan(&self.selection, &url);
         let previous = self.previous_engine(thread_key);
         let mut attempts = Vec::new();
+        let skip = |engine: &BrowserEngine, reason: String| EngineAttempt {
+            engine: engine.clone(),
+            ok: false,
+            reason: Some(reason),
+        };
+        // Aside and Chrome are the person's own browsers, whether the extension or a CLI drives them.
+        let personal =
+            |engine: &BrowserEngine| matches!(engine, BrowserEngine::Aside | BrowserEngine::Chrome);
+        // Read again for each engine: a readiness check takes seconds, and both can change meanwhile.
+        let consent_now = |engine: &BrowserEngine| {
+            personal(engine)
+                .then(|| self.chrome_context(thread, None, ChromeAction::OpenTab))
+                .flatten()
+        };
+        let connected = plan
+            .order
+            .first()
+            .and_then(consent_now)
+            .and_then(|_| self.connected_profiles())
+            .unwrap_or_default();
+        plan.prefer_connected(
+            connected.iter().any(is_aside),
+            connected.iter().any(|p| !is_aside(p)),
+        );
         for engine in &plan.order {
             if *engine == BrowserEngine::Chrome && self.external(engine).is_none() {
-                attempts.push(EngineAttempt {
-                    engine: engine.clone(),
-                    ok: false,
-                    reason: Some(routing::NO_ADAPTER_REASON.to_owned()),
-                });
+                attempts.push(skip(engine, routing::NO_ADAPTER_REASON.to_owned()));
                 continue;
             }
-            let chrome_auth = if *engine == BrowserEngine::Chrome {
-                match self.chrome_context(thread, None, ChromeAction::OpenTab) {
-                    Some(ctx) => Some(ctx),
-                    None => {
-                        if matches!(
-                            self.selection,
-                            EngineSelection::Explicit(BrowserEngine::Chrome)
-                        ) {
-                            return chrome_refused();
+            let (mut serving, mut sending) = (engine, request.clone());
+            let mut profile = None;
+            let mut unpinned_chrome = false;
+            let mut consent = consent_now(engine);
+            if personal(engine) {
+                if consent.is_none() {
+                    if self.selection == EngineSelection::Explicit(BrowserEngine::Chrome) {
+                        return chrome_refused();
+                    }
+                    attempts.push(skip(engine, "chrome_access_refused".to_owned()));
+                    continue;
+                }
+                let aside = *engine == BrowserEngine::Aside;
+                let bridge = self.connected_profiles();
+                let connected = bridge.as_deref().unwrap_or_default();
+                match pinned_profile(connected, aside, None, None) {
+                    Ok(None) => unpinned_chrome = !aside && bridge.is_some(),
+                    Ok(Some(key)) => {
+                        serving = &BrowserEngine::Chrome;
+                        profile = ScreenRelayShortText::new(key);
+                        if let ScreenTabRequest::Open { url } = sending {
+                            sending = ScreenTabRequest::OpenInEngine {
+                                url,
+                                engine: BrowserEngine::Chrome,
+                                profile: profile.clone(),
+                            };
                         }
-                        attempts.push(EngineAttempt {
-                            engine: engine.clone(),
-                            ok: false,
-                            reason: Some("chrome_access_refused".into()),
-                        });
+                    }
+                    Err(reason) => {
+                        attempts.push(skip(engine, unpinned_reason(&reason, aside, connected)));
                         continue;
                     }
                 }
-            } else {
-                None
-            };
+            }
             if *engine == BrowserEngine::Builtin {
                 let sent = self
                     .builtin
                     .send_with_upload_roots(thread, request.clone(), deadline, upload_roots)
                     .await;
                 attempts.push(attempt(engine, &sent));
-                return self.settle(thread, &plan, engine, previous, attempts, sent);
+                return self.settle(thread, &plan, (engine, engine), previous, attempts, sent);
             }
-            let Some(external) = self.external(engine) else {
-                attempts.push(EngineAttempt {
-                    engine: engine.clone(),
-                    ok: false,
-                    reason: Some(routing::NO_ADAPTER_REASON.to_owned()),
-                });
+            let Some(external) = self.external(serving) else {
+                attempts.push(skip(engine, routing::NO_ADAPTER_REASON.to_owned()));
                 continue;
             };
-            let diagnosis = external.diagnose().await;
+            let diagnosis = external
+                .diagnose_profile(profile.as_ref().map(|p| p.as_str()))
+                .await;
             if diagnosis.state != EngineDiagnosisState::Ready {
-                attempts.push(EngineAttempt {
-                    engine: engine.clone(),
-                    ok: false,
-                    reason: Some(routing::diagnosis_reason(&diagnosis)),
-                });
+                attempts.push(skip(engine, routing::diagnosis_reason(&diagnosis)));
                 continue;
             }
-            let sent = external.send(thread_key, request.clone(), deadline).await;
+            if unpinned_chrome {
+                // A browser that connected during the check was not chosen, so nothing opens in it.
+                attempts.push(skip(engine, "extension not connected".to_owned()));
+                continue;
+            }
+            // The readiness check may have taken seconds, and consent can end meanwhile.
+            consent = consent_now(engine);
+            if personal(engine) && consent.is_none() {
+                if self.selection == EngineSelection::Explicit(BrowserEngine::Chrome) {
+                    return chrome_refused();
+                }
+                attempts.push(skip(engine, "chrome_access_refused".to_owned()));
+                continue;
+            }
+            let sent = external.send(thread_key, sending, deadline).await;
             attempts.push(attempt(engine, &sent));
             if nothing_reached_a_page(&sent) {
                 continue;
             }
             // Opened, or possibly opened: the tab stays here and is never opened twice.
-            let sent = self.settle(thread, &plan, engine, previous, attempts, sent);
-            self.bind_chrome(&sent, chrome_auth);
+            let sent = self.settle(thread, &plan, (engine, serving), previous, attempts, sent);
+            self.bind_chrome(&sent, consent.filter(|_| personal(engine)));
             return sent;
         }
         TabSend::Unavailable
@@ -174,20 +227,18 @@ impl RoutingTabPort {
         else {
             return TabSend::Unavailable;
         };
-        let chrome_auth = if engine == BrowserEngine::Chrome {
-            match self.chrome_context(
-                thread,
-                profile.as_ref().map(|p| p.as_str()),
-                ChromeAction::OpenTab,
-            ) {
-                Some(ctx) => Some(ctx),
-                None => return chrome_refused(),
-            }
-        } else {
-            None
+        let personal = matches!(engine, BrowserEngine::Chrome | BrowserEngine::Aside);
+        let named = profile.clone();
+        let consent_now = || {
+            let profile = named.as_ref().map(|p| p.as_str());
+            self.chrome_context(thread, profile, ChromeAction::OpenTab)
         };
+        if personal && consent_now().is_none() {
+            return chrome_refused();
+        }
         let previous = self.previous_engine(thread_key);
-        let plan = requested_plan(&engine, routing::is_local_dev_url(url.as_str()));
+        let shown = self.shown_engine(&engine, profile.as_ref().map(|p| p.as_str()));
+        let plan = requested_plan(&shown, routing::is_local_dev_url(url.as_str()));
         if engine == BrowserEngine::Builtin {
             let sent = self
                 .builtin
@@ -199,45 +250,46 @@ impl RoutingTabPort {
                 )
                 .await;
             let attempts = vec![attempt(&BrowserEngine::Builtin, &sent)];
-            return self.settle(
-                thread,
-                &plan,
-                &BrowserEngine::Builtin,
-                previous,
-                attempts,
-                sent,
-            );
+            return self.settle(thread, &plan, (&engine, &engine), previous, attempts, sent);
         }
         // Strict per-call engine pinning (PRD Part 6 §7.4): an explicit `engine: "chrome"` call
         // NEVER silently falls back to `builtin`.
         let Some(external) = self.external(&engine) else {
             return refused(ScreenTabRefusalReason::ExtensionNotConnected);
         };
+        // Only a browser connected through the extension has named profiles; the Aside CLI has none.
+        if engine == BrowserEngine::Aside && profile.is_some() {
+            return refused(ScreenTabRefusalReason::ExtensionNotConnected);
+        }
         let diagnosis = external
             .diagnose_profile(profile.as_ref().map(|p| p.as_str()))
             .await;
         if diagnosis.state != EngineDiagnosisState::Ready {
             let attempts = vec![EngineAttempt {
-                engine: engine.clone(),
+                engine: shown.clone(),
                 ok: false,
                 reason: Some(routing::diagnosis_reason(&diagnosis)),
             }];
             let sent = refused(diagnosis_to_refusal(&diagnosis.state));
-            return self.settle(thread, &plan, &engine, previous, attempts, sent);
+            return self.settle(thread, &plan, (&shown, &engine), previous, attempts, sent);
         }
-        let sent = external
-            .send(
-                thread_key,
-                ScreenTabRequest::OpenInEngine {
-                    url,
-                    engine: engine.clone(),
-                    profile,
-                },
-                deadline,
-            )
-            .await;
-        let attempts = vec![attempt(&engine, &sent)];
-        let sent = self.settle(thread, &plan, &engine, previous, attempts, sent);
+        // As above: the readiness check takes time, and the tab belongs to the consent it was opened with.
+        let chrome_auth = personal.then(consent_now).flatten();
+        if personal && chrome_auth.is_none() {
+            return chrome_refused();
+        }
+        let request = if engine == BrowserEngine::Aside {
+            ScreenTabRequest::Open { url }
+        } else {
+            ScreenTabRequest::OpenInEngine {
+                url,
+                engine: engine.clone(),
+                profile,
+            }
+        };
+        let sent = external.send(thread_key, request, deadline).await;
+        let attempts = vec![attempt(&shown, &sent)];
+        let sent = self.settle(thread, &plan, (&shown, &engine), previous, attempts, sent);
         self.bind_chrome(&sent, chrome_auth);
         sent
     }
@@ -259,6 +311,7 @@ impl RoutingTabPort {
         };
         let engine = engine.clone();
         let profile_str = profile.as_ref().map(|p| p.as_str().to_owned());
+        let shown = self.shown_engine(&engine, profile_str.as_deref());
         let chrome_auth = if engine == BrowserEngine::Chrome {
             match self.chrome_context(thread, profile_str.as_deref(), ChromeAction::ClaimTab) {
                 Some(ctx) => Some(ctx),
@@ -269,10 +322,10 @@ impl RoutingTabPort {
         };
         if engine == BrowserEngine::Builtin {
             let previous = self.previous_engine(thread_key);
-            let plan = requested_plan(&engine, false);
+            let plan = requested_plan(&shown, false);
             let sent = self.builtin.send(thread, request, deadline).await;
-            let attempts = vec![attempt(&engine, &sent)];
-            return self.settle(thread, &plan, &engine, previous, attempts, sent);
+            let attempts = vec![attempt(&shown, &sent)];
+            return self.settle(thread, &plan, (&shown, &engine), previous, attempts, sent);
         }
         let Some(external) = self.external(&engine) else {
             return refused(missing_engine(&engine));
@@ -282,19 +335,59 @@ impl RoutingTabPort {
             return refused(diagnosis_to_refusal(&diagnosis.state));
         }
         let previous = self.previous_engine(thread_key);
-        let plan = requested_plan(&engine, false);
+        let plan = requested_plan(&shown, false);
         let sent = external.send(thread_key, request, deadline).await;
-        let attempts = vec![attempt(&engine, &sent)];
-        let sent = self.settle(thread, &plan, &engine, previous, attempts, sent);
+        let attempts = vec![attempt(&shown, &sent)];
+        let sent = self.settle(thread, &plan, (&shown, &engine), previous, attempts, sent);
         self.bind_chrome(&sent, chrome_auth);
         sent
     }
 
+    /// Refuses a call no single profile fits, and names the connected ones in the attempt.
+    pub(super) fn refuse_pin(
+        &self,
+        thread: &ThreadId,
+        thread_key: &ScreenRelayThreadKey,
+        engine: &BrowserEngine,
+        reason: ScreenTabRefusalReason,
+    ) -> TabSend {
+        let sent = refused(reason.clone());
+        if reason != ScreenTabRefusalReason::ProfileSelectionRequired {
+            return sent;
+        }
+        let connected = self.connected_profiles().unwrap_or_default();
+        let aside = *engine == BrowserEngine::Aside;
+        let attempts = vec![EngineAttempt {
+            engine: engine.clone(),
+            ok: false,
+            reason: Some(unpinned_reason(&reason, aside, &connected)),
+        }];
+        let plan = requested_plan(engine, false);
+        let previous = self.previous_engine(thread_key);
+        self.settle(thread, &plan, (engine, engine), previous, attempts, sent)
+    }
+
+    /// The browser people are told about: a connected Aside is served on the Chrome route.
+    fn shown_engine(&self, engine: &BrowserEngine, profile: Option<&str>) -> BrowserEngine {
+        let in_aside = *engine == BrowserEngine::Chrome
+            && self
+                .connected_profiles()
+                .unwrap_or_default()
+                .iter()
+                .any(|p| profile == Some(p.profile_key.as_str()) && is_aside(p));
+        if in_aside {
+            BrowserEngine::Aside
+        } else {
+            engine.clone()
+        }
+    }
+
+    /// Records the engine a call used: the one people see, and the one whose route the tab keeps.
     fn settle(
         &self,
         thread: &ThreadId,
         plan: &routing::EnginePlan,
-        engine: &BrowserEngine,
+        (shown, engine): (&BrowserEngine, &BrowserEngine),
         previous: Option<BrowserEngine>,
         attempts: Vec<EngineAttempt>,
         sent: TabSend,
@@ -310,9 +403,9 @@ impl RoutingTabPort {
         };
         let choice = EngineChoice {
             device: self.device.clone(),
-            engine: engine.clone(),
+            engine: shown.clone(),
             backend: self.backend_of_engine(engine, thread, opened),
-            reason: routing::choice_reason(plan, engine, previous.as_ref()),
+            reason: routing::choice_reason(plan, shown, previous.as_ref()),
             attempts,
         };
         let mut state = self.lock();

@@ -72,15 +72,6 @@ final class CrashSweepWave2Tests: XCTestCase {
 
     // MARK: - A key sent twice
 
-    func testTwoSpellingsOfOneHourAreAddedInTheChart() {
-        func bucket(_ tokens: Int) -> UsageBucket {
-            UsageBucket(key: "h", totalTokens: tokens, costUsd: 1, sessions: 1, byProvider: [UsageProviderAmount(provider: .codex, totalTokens: tokens, costUsd: 1)])
-        }
-        let columns = buildChartColumns(keys: ["h", "i"], buckets: [bucket(10), bucket(32)], metric: .tokens)
-        XCTAssertEqual(columns.map(\.total), [42, 0])
-        XCTAssertEqual(buildChartColumns(keys: ["h"], buckets: [bucket(10), bucket(32)], metric: .cost).map(\.total), [2])
-    }
-
     func testAProviderNamedTwiceIsAddedOverComputers() throws {
         func computer(_ id: String) -> UsageEnvironmentRecord {
             let amounts = [3, 4].map { UsageProviderAmount(provider: .codex, totalTokens: $0, costUsd: 0.5) }
@@ -88,7 +79,7 @@ final class CrashSweepWave2Tests: XCTestCase {
             let bucket = UsageBucket(key: "2026-12-29", totalTokens: 8, costUsd: 1, sessions: 1, byProvider: amounts)
             return UsageEnvironmentRecord(id: id, label: id, enabled: true, connected: true, hasSummary: true, daily: [bucket], hourly: [bucket])
         }
-        let merged = mergeUsage([computer("a"), computer("b"), computer("c")])
+        let merged = try XCTUnwrap(UsageRustBridge.merge([computer("a"), computer("b"), computer("c")]))
         for bucket in [try XCTUnwrap(merged.daily.first), try XCTUnwrap(merged.hourly.first)] {
             XCTAssertEqual(bucket.totalTokens, 24)
             XCTAssertEqual(bucket.byProvider.map(\.provider).count, 2)

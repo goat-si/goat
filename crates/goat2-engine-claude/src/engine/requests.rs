@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// Calls that are approved one at a time: one session rule for a GOAT dispatcher or for the screen
+/// tool would let every later call of it skip `can_use_tool`, whatever that call does.
+pub(super) fn is_approved_per_call(tool_name: &str, input: &Value) -> bool {
+    tool_name == items::GOAT_CALL_TOOL
+        || items::is_goat_run_mcp_call(tool_name, input)
+        || goat2_contracts::is_screen_tool_call(Some(tool_name), input)
+}
+
 /// v1 `permissionResultFromDecision` + `toSessionPermissionUpdates` (`ClaudeApproval.ts:54-103`).
 pub(super) fn permission_result(
     tool_name: &str,
@@ -18,12 +26,8 @@ pub(super) fn permission_result(
             "decisionClassification": "user_temporary",
         }),
         // Claude offers no "always" grant; v1 never lists it, so it is read as this session.
-        // For `mcp__goat__goat_call` and `mcp__goat__goat_run`, never emit session-wide
-        // `updatedPermissions` so approving one write target cannot bypass `can_use_tool` for
-        // later destructive targets.
         RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways
-            if tool_name == items::GOAT_CALL_TOOL
-                || items::is_goat_run_mcp_call(tool_name, input) =>
+            if is_approved_per_call(tool_name, input) =>
         {
             json!({
                 "behavior": "allow",

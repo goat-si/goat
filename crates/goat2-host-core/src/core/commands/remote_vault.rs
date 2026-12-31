@@ -7,6 +7,7 @@ use goat2_host_mesh::phones::may_operate;
 use goat2_host_mesh::remote_vault::host::{self, PenIdentity, VaultHost};
 use goat2_host_mesh::secret_intake::command::require_request_key;
 use goat2_host_peer::{access::PeerAccess, client::PeerRpcClient};
+use goat2_host_secrets::vault_commands::run_vault_op;
 
 use super::secret_intake::pending_request;
 use super::*;
@@ -68,7 +69,8 @@ impl VaultHost for Host {
         remote_dispatch::open_and_handshake_peer_rpc(dispatch, machine).await
     }
     async fn own_entries(&self, origin: String) -> Result<Vec<ManagedSecretEntry>, CommandError> {
-        secrets::run_vault_op(self, move |vault| vault.items_for_origin(&origin)).await
+        let place = secrets::vault_place(self)?;
+        run_vault_op(place, move |vault| vault.items_for_origin(&origin)).await
     }
     fn pending_request(
         &self,

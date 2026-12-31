@@ -337,35 +337,47 @@ async fn ticket_auth_401_phone_refusal_binary_streaming_and_4401_revocation() {
             if reason == "windowGone"
     ));
 
-    forward_preview_event(
-        &test_queue,
-        &mut dummy_cadence,
-        &mut dummy_seq,
-        &mut dummy_vp,
-        Instant::now(),
-        ControlMediaSurface::Browser,
-        PreviewFrameEvent::Frame {
+    use PreviewFrameMime::{ImageJpeg, ImageWebp};
+    let (jpeg, webp) = (ControlMediaCodec::Jpeg, ControlMediaCodec::Webp);
+    for (mime, data, codec) in [
+        (ImageWebp, "UklGRg==", Some(webp)),
+        (ImageJpeg, "/9j/2Q==", Some(jpeg)),
+        (ImageJpeg, "!!!not-valid-base64!!!", None),
+    ] {
+        let mut viewport = Some((1440, 900));
+        let event = PreviewFrameEvent::Frame {
             seq: 11,
             width: 800,
             height: 600,
             viewport_width: Some(1440),
             viewport_height: Some(900),
-            mime: goat2_contracts::PreviewFrameMime::ImageJpeg,
-            data: "!!!not-valid-base64!!!".to_owned(),
+            mime,
+            data: data.to_owned(),
             captured_at: None,
             age_ms: None,
             cursor: None,
             cursor_state: None,
             window_id: None,
-        },
-        1,
-        true,
-    );
-    let sticky_wipe = test_queue.next_item().await;
-    assert!(matches!(
-        sticky_wipe,
-        Some(OutboundMediaItem::Signal(ControlSignal::PrivateWipe { .. }))
-    ));
+        };
+        forward_preview_event(
+            &test_queue,
+            &mut dummy_cadence,
+            &mut dummy_seq,
+            &mut viewport,
+            Instant::now(),
+            ControlMediaSurface::Browser,
+            event,
+            1,
+            codec.is_none(),
+        );
+        match (test_queue.next_item().await, codec) {
+            (Some(OutboundMediaItem::BinaryFrame { bytes, .. }), Some(codec)) => {
+                assert_eq!(bytes[2], codec.as_u8());
+            }
+            (Some(OutboundMediaItem::Signal(ControlSignal::PrivateWipe { .. })), None) => {}
+            (other, _) => panic!("{mime:?}: {other:?}"),
+        }
+    }
 
     // 5. Instant revocation via POST /api/control/media/revoke -> forced CloseFrame 4401!
     let rev_resp = http

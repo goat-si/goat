@@ -265,7 +265,7 @@ describe("Settings › Appearance", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 
-  it("renders verbatim Typography section alongside high contrast, reduced motion, and desktop material disclosure", async () => {
+  it("applies typography, contrast, minimap and motion preferences and discloses desktop materials", async () => {
     installMatchMediaMock(false);
     const container = await renderAppearanceScreen();
 
@@ -274,21 +274,14 @@ describe("Settings › Appearance", () => {
     expect(notice?.textContent).toMatch(/vibrancy|translucent/i);
     expect(notice?.textContent).not.toMatch(/web slice|desktop shell wiring/i);
 
-    // Verbatim GOAT 1 TypographySection is mounted with Interface font, Monospace font, and Word wrap.
     expect(container.querySelector("#typography")).not.toBeNull();
-    expect(container.querySelector('[aria-label="Interface font size"]')).not.toBeNull();
-    expect(container.querySelector('[aria-label="Code font size"]')).not.toBeNull();
-    expect(
-      container.querySelector('[aria-label="Show advanced typography settings"]'),
-    ).not.toBeNull();
+    expect(container.querySelector('[aria-label="Show advanced typography settings"]')).not.toBeNull();
 
-    // Select a new interface font size (16 px -> 18 px) through GOAT 1's Select control.
-    const interfaceSizeTrigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Interface font size"]',
-    )!;
-    await act(async () => {
-      interfaceSizeTrigger.click();
-    });
+    const interfaceSize = container.querySelector<HTMLButtonElement>('button[aria-label="Interface font size"]');
+    const codeSize = container.querySelector<HTMLButtonElement>('button[aria-label="Code font size"]');
+    expect(interfaceSize).not.toBeNull();
+    expect(codeSize).not.toBeNull();
+    await act(async () => interfaceSize!.click());
     const option18 = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
       (el) => el.textContent?.trim() === "18 px",
     );
@@ -299,12 +292,8 @@ describe("Settings › Appearance", () => {
     });
     expect(document.documentElement.style.fontSize).toBe("18px");
 
-    // Select a new code font size (13 px -> 15 px) through GOAT 1's Select control.
-    const codeSizeTrigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Code font size"]',
-    )!;
     await act(async () => {
-      codeSizeTrigger.click();
+      codeSize!.click();
       await Promise.resolve();
     });
     const openCodePopup =
@@ -320,24 +309,24 @@ describe("Settings › Appearance", () => {
     expect(document.documentElement.style.getPropertyValue("--font-size-code")).toBe("15px");
     expect(document.documentElement.style.getPropertyValue("--diffs-font-size")).toBe("15px");
 
-    // Toggle High contrast.
-    const contrastSwitch = container.querySelector<HTMLElement>('[aria-label="High contrast"]')!;
-    await act(async () => {
-      contrastSwitch.click();
-    });
+    const toggle = (label: string) => container.querySelector<HTMLElement>(`[role="switch"][aria-label="${label}"]`)!;
+    await act(async () => toggle("High contrast").click());
     expect(document.documentElement.getAttribute("data-high-contrast")).toBe("true");
 
-    // Toggle Reduce motion.
-    const motionSwitch = container.querySelector<HTMLElement>('[aria-label="Reduce motion"]')!;
-    await act(async () => {
-      motionSwitch.click();
-    });
+    const minimap = toggle("Always show message minimap");
+    expect(minimap?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => minimap.click());
+    expect(minimap.getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem("goat2:always-show-message-minimap")).toBe("true");
+    await act(async () => minimap.click());
+    expect(minimap.getAttribute("aria-checked")).toBe("false");
+
+    const motionSwitch = toggle("Reduce motion");
+    await act(async () => motionSwitch.click());
     expect(document.documentElement.getAttribute("data-reduced-motion")).toBe("true");
     expect(localStorage.getItem(REDUCED_MOTION_STORAGE_KEY)).toBe("true");
 
-    await act(async () => {
-      motionSwitch.click();
-    });
+    await act(async () => motionSwitch.click());
     expect(document.documentElement.hasAttribute("data-reduced-motion")).toBe(false);
     expect(localStorage.getItem(REDUCED_MOTION_STORAGE_KEY)).toBeNull();
   });

@@ -63,6 +63,8 @@
   "settings.appearance.import.toggleOpen": "JSON をインポート",
   "settings.appearance.import.uploadButton": "JSON ファイルを選択",
   "settings.appearance.interfaceSection": "インターフェース",
+  "settings.appearance.minimap.description": "自分が送ったメッセージにすぐ移動できるように、チャットの左側に目印を常に表示します。",
+  "settings.appearance.minimap.title": "メッセージのミニマップを常に表示",
   "settings.appearance.mode.ariaLabel": "テーマモード",
   "settings.appearance.mode.dark": "ダーク",
   "settings.appearance.mode.darkDescription": "まぶしさを抑えたダークキャンバス",

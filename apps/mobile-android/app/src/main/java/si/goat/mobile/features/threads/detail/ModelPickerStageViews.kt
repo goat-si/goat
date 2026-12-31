@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.components.GoatSearchClearButton
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -317,6 +319,7 @@ private fun ModelSearchFilterLine(
     val tr = appCopy()
     val colors = GoatTheme.colors
     var filterMenuExpanded by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
     val filtered = showLegacy || manageHidden
 
     Row(
@@ -352,6 +355,7 @@ private fun ModelSearchFilterLine(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = GoatTokens.MinTouchTarget)
+                .onFocusChanged { focused = it.isFocused }
                 .semantics { contentDescription = placeholder },
             decorationBox = { inner ->
                 Box(
@@ -374,19 +378,7 @@ private fun ModelSearchFilterLine(
                 }
             },
         )
-        if (query.isNotEmpty()) {
-            IconButton(
-                onClick = { onQueryChange("") },
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Cancel,
-                    contentDescription = tr("Clear model search"),
-                    tint = colors.foregroundTertiary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
+        GoatSearchClearButton(query, focused, onClear = { onQueryChange("") }, clearLabel = tr("Clear model search"))
         Box {
             IconButton(
                 onClick = { filterMenuExpanded = true },

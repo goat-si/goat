@@ -463,7 +463,7 @@ impl StderrLineParser {
             Block::Output => self.batch.line(line),
             // Nothing is known to print this. It is kept, but belongs to no call.
             Block::None if self.calls > 0 => self.batch.unmarked(line),
-            Block::None => {}
+            Block::None => return Some(CliStreamEvent::UnknownLine(line.to_owned())),
         }
         None
     }

@@ -17,12 +17,15 @@ use super::super::transport::CdpTarget;
 use super::LogEntry;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 use tokio::time::Instant;
 
 /// Longest a read waits for the console of the tab and all its child frames.
 const CONSOLE_ENABLE_BUDGET: Duration = Duration::from_secs(2);
+/// Longest a page of another site may take to turn it off. A reader waits no longer than for the console itself.
+const LEAVE_BUDGET: Duration = Duration::from_secs(30);
 /// Sensitive values kept per tab for masking its log lines.
 const MAX_LOG_SECRETS: usize = 4096;
 
@@ -48,15 +51,26 @@ pub(crate) struct Unjudged {
     loader: Option<String>,
 }
 
+/// A session whose console was asked for.
+struct Asked {
+    at: f64,
+    /// What the ring already held then.
+    held: HashMap<Option<String>, f64>,
+    /// Locked until it answered. Turning it off waits for that, or the command to turn it on could come last.
+    asking: Arc<Mutex<()>>,
+}
+
 /// What is known about the console of one tab's sessions.
 #[derive(Default)]
 pub(crate) struct Console {
     /// A reader asked for it: new child frames and a reattached session turn it on by themselves.
     wanted: bool,
-    /// Sessions it is on for: when it was asked for, and what the ring already held then.
-    on: HashMap<String, (f64, HashMap<Option<String>, f64>)>,
+    /// Sessions it is on for.
+    on: HashMap<String, Asked>,
     /// The page's time of the newest message kept per frame (None: the tab's own documents).
     newest: HashMap<Option<String>, f64>,
+    /// Closes once the console is off after the tab went to another site.
+    leaving: Option<watch::Receiver<()>>,
     secrets: Vec<String>,
     secrets_overflow: bool,
 }
@@ -68,14 +82,27 @@ fn now_ms() -> f64 {
 }
 
 impl Console {
-    /// Whether `session` must be asked for its console now; true only once per session.
-    fn claim(&mut self, session: &str) -> bool {
+    /// Whether `session` must be asked for its console now; only once per session. The guard is kept until it answered.
+    pub(super) fn claim(&mut self, session: &str) -> Option<OwnedMutexGuard<()>> {
         if !self.wanted || self.on.contains_key(session) {
-            return false;
+            return None;
         }
-        self.on
-            .insert(session.to_owned(), (now_ms(), self.newest.clone()));
-        true
+        let asked = Asked {
+            at: now_ms(),
+            held: self.newest.clone(),
+            asking: Arc::default(),
+        };
+        self.on.insert(session.to_owned(), asked);
+        self.asking(session)
+    }
+
+    pub(super) fn asking(&self, session: &str) -> Option<OwnedMutexGuard<()>> {
+        self.on.get(session)?.asking.clone().try_lock_owned().ok()
+    }
+
+    /// The end to wait for while the console is on its way off.
+    fn going_off(&self) -> Option<watch::Receiver<()>> {
+        self.leaving.clone().filter(|off| off.has_changed().is_ok())
     }
 
     /// None for a message the ring already holds (a reattached session replays it), else whether it was
@@ -88,11 +115,15 @@ impl Console {
     ) -> Option<bool> {
         let child = child.map(str::to_owned);
         let mut replayed = false;
-        if let Some((asked_at, held)) = self.on.get(session) {
-            if held.get(&child).is_some_and(|newest| logged_at <= *newest) {
+        if let Some(asked) = self.on.get(session) {
+            if asked
+                .held
+                .get(&child)
+                .is_some_and(|newest| logged_at <= *newest)
+            {
                 return None;
             }
-            replayed = logged_at < *asked_at;
+            replayed = logged_at < asked.at;
         }
         let newest = self.newest.entry(child).or_insert(logged_at);
         *newest = newest.max(logged_at);
@@ -110,7 +141,7 @@ impl Console {
             "Runtime.exceptionThrown" => &params["exceptionDetails"]["executionContextId"],
             _ => return None,
         };
-        let (_, held) = self.on.get(session)?;
+        let held = &self.on.get(session)?.held;
         let at = params["timestamp"].as_f64().unwrap_or(0.0);
         if context.as_i64().is_some_and(|id| id != 0) {
             return None;
@@ -158,9 +189,10 @@ pub(crate) async fn enable_if_wanted(
     session: &str,
     deadline: Instant,
 ) {
-    if browser.with_tab(tab_id, |t| t.logs.console.claim(session)) != Some(true) {
+    let claimed = browser.with_tab(tab_id, |t| t.logs.console.claim(session));
+    let Some(_asking) = claimed.flatten() else {
         return;
-    }
+    };
     let answered = browser
         .call_target(
             &CdpTarget::session(session.to_owned()),
@@ -175,9 +207,65 @@ pub(crate) async fn enable_if_wanted(
     }
 }
 
+/// Turns the console off again when the tab shows another site, which would see it too (the state lock is held).
+/// A reader there turns it back on, and gets what that page logged until then.
+pub(crate) fn leave_site(browser: &Arc<Browser>, state: &mut State, tab_id: &str) {
+    let Some(tab) = state.tabs.get_mut(tab_id) else {
+        return;
+    };
+    let console = &mut tab.logs.console;
+    console.wanted = false;
+    let own_session = tab.session_id.clone();
+    let sessions: Vec<(String, Asked)> = console.on.drain().collect();
+    if sessions.is_empty() {
+        return;
+    }
+    for (session, _) in &sessions {
+        state.child_contexts.forget(session);
+    }
+    let (own, frames): (Vec<_>, Vec<_>) = sessions
+        .into_iter()
+        .partition(|(session, _)| *session == own_session);
+    let (done, leaving) = watch::channel(());
+    console.leaving = Some(leaving);
+    let browser = browser.clone();
+    tokio::spawn(async move {
+        let deadline = Instant::now() + LEAVE_BUDGET;
+        let turn_off = |(session, asked): (String, Asked)| {
+            let browser = &browser;
+            async move {
+                let _asked = tokio::time::timeout_at(deadline, asked.asking.lock()).await;
+                let target = CdpTarget::session(session);
+                let _ = browser
+                    .call_target(&target, "Runtime.disable", json!({}), deadline)
+                    .await;
+            }
+        };
+        let page = async {
+            futures_util::future::join_all(own.into_iter().map(turn_off)).await;
+            // The last events from before the answers are ignored first.
+            if let Some(handled) = browser.transport.mark_events() {
+                let _ = tokio::time::timeout_at(deadline, handled).await;
+            }
+            drop(done);
+        };
+        // Nobody waits for the frames of the page before: they are gone, and may never answer.
+        let frames = futures_util::future::join_all(frames.into_iter().map(turn_off));
+        tokio::join!(page, frames);
+    });
+}
+
+/// Whether the session's console is off, or on its way there. Its last events are then ignored: they would leave behind script
+/// contexts nobody hears the end of, and the next reader gets the lines again.
+pub(crate) fn is_off(state: &State, tab_id: &str, session: &str) -> bool {
+    state.tabs.get(tab_id).is_some_and(|tab| {
+        tab.external_tab_id.is_none() && !tab.logs.console.on.contains_key(session)
+    })
+}
+
 /// Whether the tab can have a console. A person's own Chrome tab cannot: its pages would see the client that turns it
 /// on, and no history tells which values to mask in what they logged before. A read says so instead of showing nothing.
-pub(super) fn is_available(handle: &TabHandle) -> bool {
+pub(crate) fn is_available(handle: &TabHandle) -> bool {
     handle.external_tab_id.is_none()
 }
 
@@ -187,32 +275,51 @@ pub(crate) async fn enable(handle: &TabHandle) {
     if !is_available(handle) {
         return;
     }
-    let Some(sessions) = handle.with_tab(|t| {
-        if t.dialog.is_some() {
-            return Vec::new();
-        }
-        t.logs.console.wanted = true;
-        let mut sessions: Vec<String> = t.frame_sessions.values().cloned().collect();
-        sessions.push(t.session_id.clone());
-        let current = &sessions;
-        t.logs.console.on.retain(|on, _| current.contains(on));
-        sessions
-    }) else {
-        return;
-    };
-    if sessions.is_empty() {
-        return;
-    }
     let until = handle.deadline.min(Instant::now() + CONSOLE_ENABLE_BUDGET);
-    futures_util::future::join_all(
-        sessions
-            .iter()
-            .map(|session| enable_if_wanted(&handle.browser, &handle.tab_id, session, until)),
-    )
-    .await;
-    // The replayed messages were queued before the answers: wait until they are handled.
-    if let Some(handled) = handle.browser.transport.mark_events() {
-        let _ = tokio::time::timeout_at(until, handled).await;
+    // Twice, because the tab may go to another site meanwhile, and the reader wants what that page logged.
+    for _ in 0..2 {
+        let sessions = loop {
+            let asked = handle.with_tab(|t| {
+                if t.dialog.is_some() {
+                    return Ok(Vec::new());
+                }
+                // On only after off: then the page repeats all it logged, and nothing of it arrives twice.
+                if let Some(off) = t.logs.console.going_off() {
+                    return Err(off);
+                }
+                t.logs.console.wanted = true;
+                let mut sessions: Vec<String> = t.frame_sessions.values().cloned().collect();
+                sessions.push(t.session_id.clone());
+                let current = &sessions;
+                t.logs.console.on.retain(|on, _| current.contains(on));
+                Ok(sessions)
+            });
+            match asked {
+                None => return,
+                Some(Ok(sessions)) => break sessions,
+                Some(Err(mut off)) => {
+                    if tokio::time::timeout_at(until, off.changed()).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        };
+        if sessions.is_empty() {
+            return;
+        }
+        futures_util::future::join_all(
+            sessions
+                .iter()
+                .map(|session| enable_if_wanted(&handle.browser, &handle.tab_id, session, until)),
+        )
+        .await;
+        // The replayed messages were queued before the answers: wait until they are handled.
+        if let Some(handled) = handle.browser.transport.mark_events() {
+            let _ = tokio::time::timeout_at(until, handled).await;
+        }
+        if handle.with_tab(|t| t.logs.console.wanted) != Some(false) {
+            return;
+        }
     }
 }
 

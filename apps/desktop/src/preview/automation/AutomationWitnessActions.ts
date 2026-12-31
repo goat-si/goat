@@ -15,11 +15,12 @@ import {
 import { domSettleExpression, parseDomSettleReply, type DomSettleArgs, type DomSettleStatus } from "@goat2/browser-core/shared/domSettle";
 import { deadlineClock, refusal, toAutomationNavState, type AgentTabRef, type AutomationNavState, type AutomationRefusal } from "./AutomationPort.ts";
 import { rawNavUrlAndTitle, type ActionContext } from "./AutomationActions.ts";
-import { pageWaitExpression, pageWitnessExpression } from "./AutomationPortShared.ts";
+import { challengeExpression, pageWaitExpression, pageWitnessExpression } from "./AutomationPortShared.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { expandRedactedCookies } from "./cookieEligibility.ts";
 
 const WITNESS_READ_MS = 250;
+const CHALLENGE_READ_MS = 3_000;
 const IN_PAGE_SLACK_MS = 250;
 const SETTLE_REPLY_RESERVE_MS = 50;
 /** Tries in a row a page may leave unanswered while one document replaces another. */
@@ -31,6 +32,7 @@ export interface DomSettleResult {
 }
 
 export interface ActionProbeOptions {
+  readonly focus?: { readonly key: string; readonly pin: boolean };
   readonly backendNodeId?: number;
   readonly frameId?: string;
   readonly readDialog?: boolean;
@@ -49,12 +51,30 @@ export interface ActionProbeResult {
   readonly activeElement?: PageActiveElement | null;
 }
 
+export type ChallengeLook = object | string | null;
+
 export interface AutomationWitnessPort {
   // Retry a null result because navigation can interrupt an in-page wait.
   waitInPage?(ref: AgentTabRef, args: PageWaitArgs, options?: { readonly deadlineAt?: number }): Promise<PageWaitResult | null | AutomationRefusal>;
   domSettle?(ref: AgentTabRef, args: DomSettleArgs, options?: { readonly deadlineAt?: number }): Promise<DomSettleResult | AutomationRefusal>;
   /** Installs the action witness early (after a read), so the next action can tell a quiet page from a busy one. */
   primeWitness?(ref: AgentTabRef): void;
+  /** The CAPTCHA or bot challenge a person sees on the page now, or why the page could not be looked at. */
+  visibleChallenge?(ref: AgentTabRef): Promise<ChallengeLook>;
+}
+
+async function lookForChallenge(ctx: ActionContext, ref: AgentTabRef): Promise<ChallengeLook> {
+  // Manager.ts always gives it. Only a port made for a test runs no page scripts.
+  if (!ctx.tabs.runInPage) return null;
+  // A dialog blocks the page's scripts.
+  const dialogOpen = () => ctx.tabs.hasOpenDialog?.(ref.tabId) === true;
+  const live = ctx.live(ref);
+  if ("kind" in live) return live.reason;
+  if (dialogOpen()) return "dialog_open";
+  const looked = await ctx.tabs.runInPage(ref.tabId, challengeExpression(), CHALLENGE_READ_MS).catch(() => null);
+  if (!looked || typeof looked === "string") return dialogOpen() ? "dialog_open" : (looked ?? "unavailable");
+  const shown = looked.value;
+  return shown === null || (typeof shown === "object" && "vendor" in shown) ? shown : "unavailable";
 }
 
 export function createWitnessActions(ctx: ActionContext): {
@@ -62,6 +82,7 @@ export function createWitnessActions(ctx: ActionContext): {
   waitInPage(ref: AgentTabRef, args: PageWaitArgs, options?: { readonly deadlineAt?: number }): Promise<PageWaitResult | null | AutomationRefusal>;
   domSettle(ref: AgentTabRef, args: DomSettleArgs, options?: { readonly deadlineAt?: number }): Promise<DomSettleResult | AutomationRefusal>;
   primeWitness(ref: AgentTabRef): void;
+  visibleChallenge(ref: AgentTabRef): Promise<ChallengeLook>;
 } {
   const readDoc = createDocIdentityReader(ctx.tabs);
   const historyWired = typeof ctx.tabs.mainFrameHistoryEntryId === "function";
@@ -76,6 +97,8 @@ export function createWitnessActions(ctx: ActionContext): {
 
   return {
     primeWitness,
+
+    visibleChallenge: (ref) => lookForChallenge(ctx, ref),
 
     async actionProbe(ref, options) {
       const first = ctx.live(ref);
@@ -102,7 +125,7 @@ export function createWitnessActions(ctx: ActionContext): {
       const navPhase = toAutomationNavState(checked.state.navStatus, checked.state).phase;
       let target: ActionProbeResult["target"];
       if (!isDialogOpen && options?.backendNodeId !== undefined && Number.isSafeInteger(options.backendNodeId) && options.backendNodeId > 0 && ctx.tabs.probeElementState) {
-        const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId, options.frameId);
+        const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId, options.frameId, options.focus);
         if (probed !== null && typeof probed === "object") target = probed;
       }
       const dialogOpen = options?.readDialog && ctx.tabs.hasOpenDialog ? isDialogOpen : undefined;

@@ -2,7 +2,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getIsolatedSecretChips, readIsolatedSecret } from "../composer/composerSecretStore.ts";
 import { ComposerAddSecretDialog } from "../composer/ComposerAddSecretDialog.tsx";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
@@ -165,8 +164,7 @@ describe("references", () => {
     fill([...document.querySelectorAll("label")][1]?.textContent ?? "", "TOKEN");
     act(() => find("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await settle();
-    expect(inserted).toHaveBeenCalledWith("[secret:TOKEN] ");
-    expect(getIsolatedSecretChips("scope-op").map((chip) => readIsolatedSecret(chip.id))).toEqual(["op://Dev/item/field"]);
+    expect(inserted).toHaveBeenCalledWith("op://Dev/item/field ", [], false);
   });
 });
 

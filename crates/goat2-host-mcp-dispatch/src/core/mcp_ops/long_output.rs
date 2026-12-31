@@ -6,8 +6,16 @@ use goat2_host_kit::output_spill::{
 use serde_json::{Value, json};
 
 use super::*;
+use crate::mcp::outbound::mcp_result_max_bytes;
 
 impl McpSurface {
+    /// What the thread's agent may get in one answer.
+    pub(super) fn answer_bytes(&self, thread: &ThreadId) -> usize {
+        let engine = self.store().card(thread).map(|card| card.engine);
+        let (_, driver, _) = self.provider_registry().grant_facts(engine.as_ref());
+        mcp_result_max_bytes(driver.as_deref())
+    }
+
     /// Whether the thread's agent may read this machine's files: a local thread in full access. Any
     /// other agent gets no path.
     pub(super) fn may_read_saved_files(&self, thread: &ThreadId) -> bool {
@@ -47,11 +55,13 @@ impl McpSurface {
 type Note<'a> = dyn FnMut(&str, &str, Option<(usize, usize)>) + 'a;
 
 /// Shortens a finished screen cell's long texts in place and returns what was left out of each:
-/// every string of its value over [INLINE_TEXT_BYTES], its console, and the page reads the host
-/// had already shortened for the cell (`reads`, by observation id).
+/// every string of its value over [INLINE_TEXT_BYTES] or half of the `answer` it goes in, its
+/// console, and the page reads the host had already shortened for the cell (`reads`, by observation
+/// id). The other half is for JSON escapes and the rest of the cell.
 pub(super) fn fit_screen_frame(
     frame: &mut Value,
     reads: Vec<(String, String)>,
+    answer: usize,
     redact: &dyn Fn(&str) -> String,
     save: &dyn Fn(&str) -> Option<SavedOutput>,
 ) -> Vec<Value> {
@@ -87,7 +97,8 @@ pub(super) fn fit_screen_frame(
                 note(&format!("observation {id}"), &redact(&whole), None);
             }
         }
-        shorten(value, "value", redact, &mut note);
+        let inline = INLINE_TEXT_BYTES.min(answer / 2);
+        shorten(value, "value", inline, redact, &mut note);
     }
     cut
 }
@@ -102,11 +113,17 @@ fn names(value: &Value, wanted: &str) -> bool {
     }
 }
 
-fn shorten(value: &mut Value, at: &str, redact: &dyn Fn(&str) -> String, note: &mut Note<'_>) {
+fn shorten(
+    value: &mut Value,
+    at: &str,
+    inline: usize,
+    redact: &dyn Fn(&str) -> String,
+    note: &mut Note<'_>,
+) {
     match value {
-        Value::String(text) if text.len() > INLINE_TEXT_BYTES => {
+        Value::String(text) if text.len() > inline => {
             let whole = redact(text);
-            if let Some(cut) = head_tail(&whole, INLINE_TEXT_BYTES) {
+            if let Some(cut) = head_tail(&whole, inline) {
                 note(at, &whole, Some((cut.omitted_bytes, cut.omitted_lines)));
                 *text = cut.joined();
             } else {
@@ -115,12 +132,12 @@ fn shorten(value: &mut Value, at: &str, redact: &dyn Fn(&str) -> String, note: &
         }
         Value::Array(items) => {
             for (n, item) in items.iter_mut().enumerate() {
-                shorten(item, &format!("{at}[{n}]"), redact, note);
+                shorten(item, &format!("{at}[{n}]"), inline, redact, note);
             }
         }
         Value::Object(map) => {
             for (key, item) in map.iter_mut() {
-                shorten(item, &format!("{at}.{key}"), redact, note);
+                shorten(item, &format!("{at}.{key}"), inline, redact, note);
             }
         }
         _ => {}

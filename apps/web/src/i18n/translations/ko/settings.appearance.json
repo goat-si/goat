@@ -63,6 +63,8 @@
   "settings.appearance.import.toggleOpen": "JSON 가져오기",
   "settings.appearance.import.uploadButton": "JSON 파일 선택",
   "settings.appearance.interfaceSection": "인터페이스",
+  "settings.appearance.minimap.description": "내가 보낸 메시지로 바로 이동할 수 있도록 채팅 왼쪽에 표식을 항상 보여줘요.",
+  "settings.appearance.minimap.title": "메시지 미니맵 항상 표시",
   "settings.appearance.mode.ariaLabel": "화면 모드",
   "settings.appearance.mode.dark": "다크",
   "settings.appearance.mode.darkDescription": "눈부심이 적은 어두운 화면이에요",

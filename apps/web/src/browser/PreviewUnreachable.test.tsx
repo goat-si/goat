@@ -41,26 +41,19 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** A failed page that retries by itself, with a fresh backoff. */
+const failedPage = (scopeKey: string, url: string, code: number, description: string) => {
+  resetPreviewAutoRetry(scopeKey);
+  const onReload = vi.fn();
+  const page = <PreviewUnreachable url={url} code={code} description={description} onReload={onReload} autoRetry={{ scopeKey, active: true, loading: false }} />;
+  return { onReload, page };
+};
+
 describe("PreviewUnreachable bounded backoff auto-retry", () => {
   it("advances backoff across LoadFailed -> Loading -> LoadFailed remounts (1s, 1s, 2s, 3s, 5s) and resets on Success", () => {
     const scopeKey = "tab:remount-backoff";
-    resetPreviewAutoRetry(scopeKey);
-    const onReload = vi.fn();
-
-    const mountFailed = () =>
-      act(() => {
-        root.render(
-          <StrictMode>
-            <PreviewUnreachable
-              url="http://localhost:4173/"
-              code={-102}
-              description="ERR_CONNECTION_REFUSED"
-              onReload={onReload}
-              autoRetry={{ scopeKey, active: true, loading: false }}
-            />
-          </StrictMode>,
-        );
-      });
+    const { onReload, page } = failedPage(scopeKey, "http://localhost:4173/", -102, "ERR_CONNECTION_REFUSED");
+    const mountFailed = () => act(() => root.render(<StrictMode>{page}</StrictMode>));
 
     const simulateLoadingAndFailAgain = () => {
       // Simulates V1BrowserTab unmounting PreviewUnreachable while navStatus === Loading,
@@ -83,33 +76,14 @@ describe("PreviewUnreachable bounded backoff auto-retry", () => {
     });
     expect(onReload).toHaveBeenCalledTimes(1);
 
-    // Attempt 2: 1000ms after remount.
-    simulateLoadingAndFailAgain();
-    act(() => vi.advanceTimersByTime(999));
-    expect(onReload).toHaveBeenCalledTimes(1);
-    act(() => vi.advanceTimersByTime(1));
-    expect(onReload).toHaveBeenCalledTimes(2);
-
-    // Attempt 3: 2000ms after remount.
-    simulateLoadingAndFailAgain();
-    act(() => vi.advanceTimersByTime(1999));
-    expect(onReload).toHaveBeenCalledTimes(2);
-    act(() => vi.advanceTimersByTime(1));
-    expect(onReload).toHaveBeenCalledTimes(3);
-
-    // Attempt 4: 3000ms after remount.
-    simulateLoadingAndFailAgain();
-    act(() => vi.advanceTimersByTime(2999));
-    expect(onReload).toHaveBeenCalledTimes(3);
-    act(() => vi.advanceTimersByTime(1));
-    expect(onReload).toHaveBeenCalledTimes(4);
-
-    // Attempt 5: 5000ms after remount.
-    simulateLoadingAndFailAgain();
-    act(() => vi.advanceTimersByTime(4999));
-    expect(onReload).toHaveBeenCalledTimes(4);
-    act(() => vi.advanceTimersByTime(1));
-    expect(onReload).toHaveBeenCalledTimes(5);
+    // Attempts 2 to 5, each this long after its remount.
+    for (const [index, delay] of [1_000, 2_000, 3_000, 5_000].entries()) {
+      simulateLoadingAndFailAgain();
+      act(() => vi.advanceTimersByTime(delay - 1));
+      expect(onReload).toHaveBeenCalledTimes(index + 1);
+      act(() => vi.advanceTimersByTime(1));
+      expect(onReload).toHaveBeenCalledTimes(index + 2);
+    }
 
     // Reset (as on Success or manual Reload) restores the 1000ms initial delay.
     resetPreviewAutoRetry(scopeKey);
@@ -119,22 +93,9 @@ describe("PreviewUnreachable bounded backoff auto-retry", () => {
   });
 
   it("pauses while hidden and waits for online on ERR_INTERNET_DISCONNECTED", () => {
-    const scopeKey = "tab:visibility-online";
-    resetPreviewAutoRetry(scopeKey);
-    const onReload = vi.fn();
+    const { onReload, page } = failedPage("tab:visibility-online", "https://example.com/", -106, "ERR_INTERNET_DISCONNECTED");
     setOnline(false);
-
-    act(() => {
-      root.render(
-        <PreviewUnreachable
-          url="https://example.com/"
-          code={-106}
-          description="ERR_INTERNET_DISCONNECTED"
-          onReload={onReload}
-          autoRetry={{ scopeKey, active: true, loading: false }}
-        />,
-      );
-    });
+    act(() => root.render(page));
 
     expect(host.querySelector('[data-preview-auto-retry-status="online"]')).not.toBeNull();
     act(() => vi.advanceTimersByTime(10_000));
@@ -157,21 +118,8 @@ describe("PreviewUnreachable bounded backoff auto-retry", () => {
   });
 
   it("never auto-retries certificate errors or redirect loops", () => {
-    const scopeKey = "tab:cert-error";
-    resetPreviewAutoRetry(scopeKey);
-    const onReload = vi.fn();
-
-    act(() => {
-      root.render(
-        <PreviewUnreachable
-          url="https://self-signed.local/"
-          code={-202}
-          description="ERR_CERT_AUTHORITY_INVALID"
-          onReload={onReload}
-          autoRetry={{ scopeKey, active: true, loading: false }}
-        />,
-      );
-    });
+    const { onReload, page } = failedPage("tab:cert-error", "https://self-signed.local/", -202, "ERR_CERT_AUTHORITY_INVALID");
+    act(() => root.render(page));
 
     expect(host.querySelector("[data-preview-auto-retry-status]")).toBeNull();
     act(() => vi.advanceTimersByTime(30_000));

@@ -1,6 +1,8 @@
 // Lifecycle RPC and extension UI message routing extracted from BridgeController.
 
+import { findScript, type ScriptCatalog } from "@goat2/browser-core/scriptCatalog";
 import type { PersistentIdentityStore, ProfileIdentity } from "./auth.ts";
+import { AGENT_PAUSED_KEY, controlledTabIds } from "./backgroundState.ts";
 import type { BrowserRuntimeCapabilities } from "./browserRuntime.ts";
 import type { DebuggerManager } from "./debugger.ts";
 import type { DownloadGuardManager } from "./downloads.ts";
@@ -8,8 +10,11 @@ import type { HumanYieldManager } from "./humanYield.ts";
 import type { NativePortManager } from "./nativePort.ts";
 import {
   BridgeOperationError,
+  MAX_UPLOAD_CHUNK_CHARS,
+  MAX_UPLOAD_PARTS,
   isRecord,
   type BridgeUiSnapshot,
+  type CdpCallFrame,
   type LifecycleReqFrame,
   type UiMessage,
 } from "./protocol.ts";
@@ -81,10 +86,72 @@ function readRequiredNumber(
   });
 }
 
+/** The command's params, with the extension's own copy of the page script the host named. */
+export function withCatalogScript(catalog: ScriptCatalog, req: CdpCallFrame): Record<string, unknown> | undefined {
+  if (req.scriptId === undefined) return req.params;
+  const functionDeclaration = findScript(catalog, req.scriptId, req.scriptSha256);
+  if (functionDeclaration !== null && req.method === "Runtime.callFunctionOn") return { ...req.params, functionDeclaration };
+  throw new BridgeOperationError({
+    code: "NO_SCRIPT",
+    message: "This extension has no such copy of the page script. Send its text.",
+    nothingSent: true,
+  });
+}
+
+function assertUploadPart(payload: Record<string, unknown>): void {
+  const { uploadId, seq, total, chunkBase64, fileName, mimeType } = payload;
+  const isOptionalText = (value: unknown): boolean => value === undefined || typeof value === "string";
+  if (
+    typeof uploadId === "string" && uploadId.length > 0 &&
+    typeof total === "number" && Number.isInteger(total) && total >= 1 && total <= MAX_UPLOAD_PARTS &&
+    typeof seq === "number" && Number.isInteger(seq) && seq >= 0 && seq < total &&
+    typeof chunkBase64 === "string" && chunkBase64.length <= MAX_UPLOAD_CHUNK_CHARS &&
+    isOptionalText(fileName) && isOptionalText(mimeType)
+  ) return;
+  throw new BridgeOperationError({ code: "invalid_params", message: "Malformed upload part.", nothingSent: true });
+}
+
 export function isUiMessage(value: unknown): value is UiMessage {
   if (!isRecord(value)) return false;
   const type = value["type"];
   return typeof type === "string" && type.startsWith("goat.ui.");
+}
+
+/** For work the pause stops. Once a page may have loaded, the host is not told of a refusal. */
+const agentPausedError = (nothingSent: boolean): BridgeOperationError =>
+  new BridgeOperationError({
+    code: nothingSent ? "user_in_control" : "open_tab_failed",
+    message: "The person paused GOAT in this browser. Wait until they resume it.",
+    nothingSent,
+  });
+
+function assertAgentNotPaused({ humanYield }: BridgeRoutesDeps): void {
+  if (humanYield.isAgentPaused()) throw agentPausedError(true);
+}
+
+/** Keeps the pause for the next worker. One that cannot be saved holds in this worker, and the popup says so and has it tried again. */
+async function savePause({ api, humanYield }: BridgeRoutesDeps): Promise<void> {
+  humanYield.isAgentPauseSaved = await api.storage.local.set({ [AGENT_PAUSED_KEY]: true }).then(() => true, () => false);
+}
+
+/** Takes every tab from the agent, or gives it back those the pause took. A tab the person held before stays theirs. */
+async function setAgentPaused(deps: BridgeRoutesDeps, paused: boolean): Promise<void> {
+  const { humanYield, debuggerManager } = deps;
+  if (!paused) {
+    await deps.api.storage.local.set({ [AGENT_PAUSED_KEY]: false });
+    const taken = humanYield.getTabsTakenByPause();
+    humanYield.setAgentPause(null);
+    for (const tabId of taken) humanYield.handBack(tabId);
+    return;
+  }
+  if (humanYield.isAgentPaused()) return savePause(deps);
+  // Nothing waits between choosing the tabs and taking them, or one the person takes meanwhile would count as the pause's.
+  humanYield.setAgentPause([]);
+  deps.tabLifecycle.withdrawOpenings(agentPausedError);
+  const taken = [...controlledTabIds(deps)].filter((tabId) => !humanYield.getPauseState(tabId) && !debuggerManager.isUserCanceled(tabId));
+  const yields = taken.map((tabId) => humanYield.triggerYield(tabId, "take_over_button"));
+  humanYield.setAgentPause(taken);
+  await Promise.all([savePause(deps), ...yields]);
 }
 
 export async function handleLifecycleReqHelper(
@@ -94,6 +161,7 @@ export async function handleLifecycleReqHelper(
   const payload = req.payload ?? {};
   switch (req.op) {
     case "open_tab": {
+      assertAgentNotPaused(deps);
       const threadKey = readString(payload, "threadKey", "default");
       const url = readRequiredString(payload, "url");
       return deps.tabLifecycle.openTab(threadKey, url);
@@ -101,6 +169,7 @@ export async function handleLifecycleReqHelper(
     case "list_tabs":
       return deps.tabLifecycle.listTabs();
     case "claim_user_tab": {
+      assertAgentNotPaused(deps);
       const threadKey = readString(payload, "threadKey", "default");
       const externalTabId = readRequiredNumber(payload, "externalTabId", "tabId");
       const expectedUrl = readOptionalString(payload, "expectedUrl");
@@ -128,6 +197,7 @@ export async function handleLifecycleReqHelper(
     }
     case "close_tab": {
       const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      if (deps.humanYield.isPaused(tabId)) assertAgentNotPaused(deps);
       const allowUserOwned = payload["allowUserOwned"] === true;
       deps.tabLifecycle.assertCanCloseTab(tabId, { allowUserOwned });
       const unused = await deps.humanYield.isUnusedByPerson(tabId);
@@ -244,6 +314,9 @@ export async function handleLifecycleReqHelper(
       const windowId = readRequiredNumber(payload, "windowId", "windowId");
       return deps.panelFallback.openForWindow(windowId);
     }
+    case "upload_parts":
+      assertUploadPart(payload);
+    // falls through: no handler puts the parts together yet.
     default:
       throw new BridgeOperationError({
         code: "unsupported_op",
@@ -259,6 +332,9 @@ export async function handleUiMessageHelper(
 ): Promise<BridgeUiSnapshot> {
   switch (message.type) {
     case "goat.ui.get_status":
+      if (!deps.humanYield.isAgentPauseSaved) {
+        await deps.humanYield.changeAgentPause(async () => (deps.humanYield.isAgentPaused() ? savePause(deps) : undefined));
+      }
       return deps.buildUiSnapshot();
     case "goat.ui.set_profile_label": {
       const saved = await deps.identityStore.saveProfileLabel(message.profileLabel);
@@ -275,6 +351,9 @@ export async function handleUiMessageHelper(
       return deps.buildUiSnapshot();
     case "goat.ui.hand_back_tab":
       deps.humanYield.handBack(message.tabId);
+      return deps.buildUiSnapshot();
+    case "goat.ui.set_agent_paused":
+      await deps.humanYield.changeAgentPause(() => setAgentPaused(deps, message.paused === true));
       return deps.buildUiSnapshot();
     case "goat.ui.detach_all":
       await deps.debuggerManager.detachAll();

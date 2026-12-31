@@ -1,37 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { MAX_EVENT_BUDGET, MAX_EVENT_STRING_UNITS } from "../consoleEventCaps.ts";
-import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
-import { HumanYieldManager } from "../humanYield.ts";
-import type { CdpEventFrame } from "../protocol.ts";
-import { UrlGuard } from "../urlGuard.ts";
-import { FakeClock } from "./testHelpers.ts";
+import { makeDebuggerHarness } from "./testHelpers.ts";
 
 /** What the extension sends to the host for one event of the debugger. */
 function emitted(method: string, params: Record<string, unknown>): Record<string, unknown> {
-  const clock = new FakeClock();
-  const frames: CdpEventFrame[] = [];
-  const api: DebuggerChromeApi = {
-    attach: async () => {},
-    detach: async () => {},
-    sendCommand: async () => ({}),
-    getTargets: async () => [],
-    getTab: async () => null,
-    getWindow: async () => null,
-    isAllowedFileSchemeAccess: async () => false,
-    getExtensionId: () => "abcdefghijklmnopabcdefghijklmnop",
-  };
-  const humanYield = new HumanYieldManager(
-    { emitYield: () => {}, emitResume: () => {}, detachTabOnYield: async () => {} },
-    clock,
-  );
-  const callbacks = {
-    emitCdpEvent: (frame: CdpEventFrame) => frames.push(frame),
-    emitCdpDetach: () => {},
-    emitHumanYield: () => {},
-    emitTabRemoved: () => {},
-  };
-  const manager = new DebuggerManager(api, new UrlGuard(), humanYield, callbacks, clock);
-  manager.handleDebuggerEvent({ tabId: 10 }, method, params);
+  const { dbg, frames } = makeDebuggerHarness();
+  dbg.handleDebuggerEvent({ tabId: 10 }, method, params);
   expect(frames).toHaveLength(1);
   return frames[0]?.params ?? {};
 }

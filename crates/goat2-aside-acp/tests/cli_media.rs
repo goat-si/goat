@@ -17,7 +17,7 @@ const GIF: &[u8] = b"GIF89asecond";
 /// Keeps the prompt it got and a copy of every attached file, then runs <dir>/work.sh.
 const FAKE_CLI: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
-[ "$1" = usage ] && { echo '{}'; exit 0; }
+case "$1" in usage|--version) echo '{}'; exit 0 ;; esac
 for prompt; do :; done
 printf '%s' "$prompt" > "$dir/prompt"
 printf '%s\n' "$prompt" | sed -n 's/^\[Attached image .* is saved at: \(.*\)\]$/\1/p' > "$dir/paths"

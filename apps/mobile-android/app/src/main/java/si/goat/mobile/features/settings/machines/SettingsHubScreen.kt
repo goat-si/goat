@@ -167,6 +167,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                     onQueryChange = viewModel::setQuery,
                     modifier = Modifier.weight(1f),
                     autoFocus = true,
+                    onExit = closeSearch,
                 )
             }
         } else {

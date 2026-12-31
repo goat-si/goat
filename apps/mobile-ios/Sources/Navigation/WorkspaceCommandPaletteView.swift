@@ -125,6 +125,7 @@ struct WorkspaceCommandPaletteView: View {
                 #endif
                 .accessibilityLabel(text("search_label", "Search commands, projects, and threads"))
                 .accessibilityIdentifier("command-palette-search")
+            GoatSearchClearButton(text: $model.query, focus: $searchFocused, onExit: onClose)
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .frame(minHeight: 52)

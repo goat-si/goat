@@ -9,7 +9,7 @@ use super::UsageQueueError;
 const MS_PER_SECOND: i64 = 1_000;
 const MS_PER_MINUTE: i64 = 60 * MS_PER_SECOND;
 const MS_PER_HOUR: i64 = 60 * MS_PER_MINUTE;
-const MS_PER_DAY: i64 = 24 * MS_PER_HOUR;
+pub(super) const MS_PER_DAY: i64 = 24 * MS_PER_HOUR;
 /// Widest offset java.time and Foundation accept.
 const MAX_UTC_OFFSET_SECONDS: u32 = 18 * 3_600;
 

@@ -44,6 +44,9 @@ const COLLECT_BUDGET: Duration = Duration::from_secs(4);
 /// How long one child session may take to answer its frame tree.
 const TREE_BUDGET: Duration = Duration::from_secs(1);
 
+#[path = "oopif_gateways.rs"]
+mod gateways;
+pub(crate) use gateways::{CardGateway, card_gateways};
 #[path = "oopif_logs.rs"]
 mod logs;
 pub(crate) use logs::{ChildContexts, LogSource, log_source, sweep_after_child_log, sweep_secrets};
@@ -252,6 +255,7 @@ impl FrameMap {
                     frame_id: frame.to_owned(),
                     session_id,
                     loader_id: own.loader.clone(),
+                    card_gateway: false,
                 });
             }
             let node = self.nodes.get(current)?;
@@ -385,8 +389,8 @@ fn owners_of(frames: &[Value], offset: usize) -> HashMap<u64, usize> {
         .collect()
 }
 
-/// The [FRAME_BOX_FN] answer for the `<iframe>` element of `frame_id`, asked where the element is.
-async fn measure(on: &TabHandle, frame_id: &str) -> Option<Value> {
+/// The answer of function, such as [FRAME_BOX_FN], for the `<iframe>` element of `frame_id`, asked where the element is.
+async fn measure(on: &TabHandle, frame_id: &str, function: &str) -> Option<Value> {
     let owner = on
         .cdp("DOM.getFrameOwner", json!({"frameId": frame_id}))
         .await
@@ -403,7 +407,7 @@ async fn measure(on: &TabHandle, frame_id: &str) -> Option<Value> {
     let measured = on
         .cdp(
             "Runtime.callFunctionOn",
-            json!({"objectId": object, "functionDeclaration": FRAME_BOX_FN, "returnByValue": true}),
+            json!({"objectId": object, "functionDeclaration": function, "returnByValue": true}),
         )
         .await;
     let _ = on
@@ -414,7 +418,7 @@ async fn measure(on: &TabHandle, frame_id: &str) -> Option<Value> {
 
 /// Finds the frame's `<iframe>` element in `parent`: its frames index and placement.
 async fn locate(parent: &Observed, frame_id: &str) -> Option<(usize, Placement)> {
-    let measured = measure(&parent.handle, frame_id).await?;
+    let measured = measure(&parent.handle, frame_id, FRAME_BOX_FN).await?;
     let index = *parent.owners.get(&measured["id"].as_u64()?)?;
     Some((index, parent.placement.inner(&measured)?))
 }
@@ -446,7 +450,7 @@ pub(crate) async fn session_point(on: &TabHandle, x: f64, y: f64) -> Option<(f64
             Some(frame) => tab.scoped(map.admit(frame, &blocked_hosts)?),
             None => tab.clone(),
         };
-        let shown = measure(&around, &current).await?;
+        let shown = measure(&around, &current, FRAME_BOX_FN).await?;
         let at = |pointer: &str| shown.pointer(pointer).and_then(Value::as_f64);
         let scale = at("/scale")?;
         x = at("/x")? + x * scale;
@@ -896,6 +900,9 @@ pub(crate) fn scope_is_open(handle: &TabHandle, scope: &FrameScope) -> Result<()
         return Err(OpError::Failed);
     }
     match state.frames.url.get(&scope.frame_id) {
+        Some(url) if scope.card_gateway => gateways::is_card_gateway(url, &blocked_hosts)
+            .then_some(())
+            .ok_or(OpError::Failed),
         Some(url) if is_fenced_frame_url(url, &blocked_hosts) => Err(OpError::Failed),
         _ => Ok(()),
     }

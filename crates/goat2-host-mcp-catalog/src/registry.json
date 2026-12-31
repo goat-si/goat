@@ -3247,7 +3247,7 @@
         "args": {"code":"return 1"}
       }
     ],
-    "guide": "After an unknown outcome, observe first; never auto-replay. code is checked at 65536 UTF-8 bytes; the schema maxLength counts characters, so a multibyte source within it can still be refused.",
+    "guide": "After an unknown outcome, observe first; never auto-replay. Return only what you need, such as tab.read({ scope }) or tab.observe({ compact: true }): an answer over this agent's limit is cut to a preview, value (cellId, status, safety, possiblyLandedCallIds, error) and, when saved, fullOutput.path. code is checked at 65536 UTF-8 bytes; the schema maxLength counts characters, so a multibyte source within it can still be refused.",
     "idempotencyReason": "May send input; observe after unknown outcomes and never auto-replay.",
     "annotations": {"idempotentHint": false, "openWorldHint": true}
   },

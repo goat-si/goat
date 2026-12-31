@@ -2,11 +2,8 @@
 // extracted from DebuggerManager to keep each module focused and <= 550 lines.
 
 import { redactAxTreePasswords } from "@goat2/browser-core/passwordAxMask";
+import { guardPage, isAllowedCdpMethod, touchesClipboard } from "./cdpAllowlist.ts";
 import {
-  activateTabWithoutFocusSteal,
-  assertActivationTargetMatchesTab,
-  isForbiddenCdpMethod,
-  isNonFocusStealingActivationMethod,
   mapCdpCommandError,
   type AttachedTabRuntime,
   type DebuggerChromeApi,
@@ -21,10 +18,8 @@ import {
   historyEntryUrl,
   classifyWithheldTabUrl,
 } from "./extensionOriginBarrier.ts";
-import { passHitTestThroughOverlay } from "./controlBar.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
-import { BridgeOperationError, toErrorMessage, type CommandEffect } from "./protocol.ts";
-import { assertSensitiveSurfaceAllowed } from "./sensitiveSurface.ts";
+import { BridgeOperationError, toErrorMessage, isRecord, type CallTerms, type CommandEffect } from "./protocol.ts";
 import type { ClockAdapter } from "./nativePort.ts";
 import type { AssertWanted } from "./tabCommandQueue.ts";
 import type { UrlGuard } from "./urlGuard.ts";
@@ -73,6 +68,7 @@ export async function attachTabLockedHelper(
   ctx: CommandExecContext,
   tabId: number,
 ): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
+  await waitForReattach(ctx, tabId);
   const state = ctx.getTabState(tabId);
   if (state === "user_in_control") {
     throw new BridgeOperationError({
@@ -206,13 +202,22 @@ export async function handleTabUrlChangedLocked(
   }
 }
 
+/** A page can keep an attempt waiting without end, and what lets go of the tab waits behind this command. */
+const REATTACH_WAIT_MS = 10_000;
+
 /** Waits for a reattach under way, and refuses with nothing sent when it ended without the tab. */
 async function waitForReattach(ctx: CommandExecContext, tabId: number): Promise<void> {
   const waiter = ctx.reattachWaiters.get(tabId);
   if (waiter !== undefined) {
-    const recovered = await waiter.promise;
+    const gaveUp = ctx.sessionContext().sleepMs(REATTACH_WAIT_MS).then(() => null);
+    const recovered = await Promise.race([waiter.promise, gaveUp]);
+    if (recovered === null) {
+      const message = "The page does not let the tab be taken back. The command was not sent.";
+      throw new BridgeOperationError({ code: "timeout", message, nothingSent: true });
+    }
     if (!recovered) {
       const postState = ctx.getTabState(tabId);
+      if (postState === "devtools_open") return;
       throw new BridgeOperationError({
         code:
           postState === "user_in_control"
@@ -276,27 +281,26 @@ async function assertTargetInfoOfTab(ctx: CommandExecContext, tabId: number, tar
   });
 }
 
-/** The command as it goes to Chrome: a hit test runs with the control bar out of the way. */
-function commandParams(params: Record<string, unknown> | undefined, effect: CommandEffect): Record<string, unknown> | undefined {
-  const source = params?.["functionDeclaration"];
-  if (effect !== "hit_test" || typeof source !== "string") return params;
-  return { ...params, functionDeclaration: passHitTestThroughOverlay(source) };
+/** The tab's history without the titles and typed addresses of pages the person visited. */
+function withoutTitles(history: Record<string, unknown> | undefined): Record<string, unknown> {
+  const entries = Array.isArray(history?.["entries"]) ? history["entries"].filter(isRecord) : [];
+  return { currentIndex: history?.["currentIndex"], entries: entries.map(({ id, url }) => ({ id, url })) };
 }
 
-export async function executeSendCommandLocked(
-  ctx: CommandExecContext,
-  tabId: number,
-  method: string,
-  params?: Record<string, unknown>,
-  sessionId?: string,
-  effectiveBudgetMs?: number,
-  effect: CommandEffect = "act",
-  assertWanted: AssertWanted = () => {},
-): Promise<Record<string, unknown>> {
-  if (isForbiddenCdpMethod(method, params)) {
+/** What is refused by the command alone, whatever the tab shows. */
+function assertCommandShape(method: string, params: Record<string, unknown> | undefined, actor: CallTerms["actor"]): void {
+  if (!isAllowedCdpMethod(method, params)) {
     throw new BridgeOperationError({
       code: "restricted_cdp_method",
       message: `CDP method "${method}" is blocked by extension firewall.`,
+      nothingSent: true,
+    });
+  }
+
+  if (actor === "agent" && touchesClipboard(method, params)) {
+    throw new BridgeOperationError({
+      code: "clipboard_blocked",
+      message: "The agent may not copy, cut, paste or middle-click in the person's browser, because that uses their clipboard.",
       nothingSent: true,
     });
   }
@@ -309,6 +313,30 @@ export async function executeSendCommandLocked(
       nothingSent: true,
     });
   }
+}
+
+async function sendToPage(ctx: CommandExecContext, target: ChromeDebuggee, tabId: number, method: string, params: Record<string, unknown> | undefined, effect: CommandEffect) {
+  const send = () => {
+    ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+    return ctx.api.sendCommand(target, method, params);
+  };
+  const result = effect === "hit_test" && target.sessionId === undefined ? await ctx.humanYield.runThroughOverlay(tabId, send) : await send();
+  // What a person who took the tab does meanwhile is not for the agent to see.
+  if (method === "Page.printToPDF") ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+  return result;
+}
+
+export async function executeSendCommandLocked(
+  ctx: CommandExecContext,
+  tabId: number,
+  method: string,
+  params?: Record<string, unknown>,
+  sessionId?: string,
+  effectiveBudgetMs?: number,
+  { effect = "act", actor, loaderId }: CallTerms = {},
+  assertWanted: AssertWanted = () => {},
+): Promise<Record<string, unknown>> {
+  assertCommandShape(method, params, actor);
 
   if (ctx.userCanceledTabs.has(tabId)) {
     throw new BridgeOperationError({
@@ -356,7 +384,7 @@ export async function executeSendCommandLocked(
 
   const allowFileScheme = await ctx.api.isAllowedFileSchemeAccess().catch(() => false);
 
-  if (method === "Page.navigate" || method === "Target.createTarget") {
+  if (method === "Page.navigate") {
     const navUrl = typeof params?.["url"] === "string" ? params["url"] : undefined;
     const navDecision = ctx.urlGuard.checkUrl(navUrl, {
       allowFileScheme,
@@ -458,15 +486,8 @@ export async function executeSendCommandLocked(
     });
   }
 
-  if (isNonFocusStealingActivationMethod(method)) {
-    await assertActivationTargetMatchesTab(ctx.api, tabId, method, params);
-    try {
-      await activateTabWithoutFocusSteal(tabId, ctx.api.updateTab);
-      return {};
-    } catch (err) {
-      throw mapCdpCommandError(method, err);
-    }
-  }
+  // The person keeps the tab they look at. A tab in the background takes input and pictures as well.
+  if (method === "Page.bringToFront") return {};
 
   if (method === "Page.captureScreenshot") {
     return executeCaptureScreenshotHelper(
@@ -481,38 +502,28 @@ export async function executeSendCommandLocked(
   const target: ChromeDebuggee =
     sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
 
-  await assertSensitiveSurfaceAllowed(
-    (probeMethod, probeParams) => ctx.api.sendCommand(target, probeMethod, probeParams),
-    tab.url,
-    method,
-    params,
-    // An iframe target's id is the id of the frame it holds.
-    target.sessionId === undefined
-      ? runtime.mainFrameId
-      : (runtime.childSessions.get(target.sessionId)?.targetId ?? null),
-    effect,
-  );
-
+  const lookAtPage = guardPage(ctx, runtime, tab.url, target, { method, params, effect, loaderId });
+  // Before the page is told to expect the agent's press: one that never comes would hide a person's.
+  await lookAtPage();
   const isInputMethod = method.startsWith("Input.");
   if (isInputMethod) {
     await ctx.humanYield.openAgentInputWindow(tabId, method, params);
   }
 
   try {
-    if (method === "Network.disable") {
-      runtime.hostEnabledNetwork = false;
-      return {};
-    }
-    // Everything above may have waited for the page while the person took the tab.
+    // Everything above may have waited for the page while the person took the tab, and so may another look.
+    ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+    await lookAtPage();
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
-    const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
+    const result = await sendToPage(ctx, target, tabId, method, params, effect);
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;
     }
     if (!sessionId && result?.["exceptionDetails"] === undefined) {
       ctx.humanYield.recordObservationCompleted(tabId, method, effect);
     }
+    if (method === "Page.getNavigationHistory") return withoutTitles(result);
     return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
   } catch (err) {
     if (

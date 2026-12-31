@@ -90,6 +90,8 @@ public final class ThreadDetailViewModel {
         }
     }
     public internal(set) var composerConfig: ComposerConfiguration = ComposerConfiguration()
+    /// The scopes whose message still looks for its provider, see agreesToAIData.
+    @ObservationIgnored var aiDataLookups: Set<String> = []
     public internal(set) var outboxEntries: [OutboxMessageEntry] = [] {
         didSet {
             cachedFeedDetail = nil

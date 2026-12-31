@@ -43,13 +43,17 @@ impl ContextGauge {
             return;
         };
         self.reported = true;
-        let _ = self.updates.send(json!({
-            "sessionUpdate": "usage_update",
-            "used": used,
-            // ACP needs a number. The client takes zero for unknown and looks in a table of its own.
-            "size": self.window.unwrap_or(0)
-        }));
+        let _ = self.updates.send(usage_update(used, self.window));
     }
+}
+
+pub(crate) fn usage_update(used: u64, window: Option<u64>) -> Value {
+    json!({
+        "sessionUpdate": "usage_update",
+        "used": used,
+        // ACP needs a number. The client takes zero for unknown and looks in a table of its own.
+        "size": window.unwrap_or(0)
+    })
 }
 
 /// The tokens a usage counts, cached ones included. None for zero, which an aborted message reports.

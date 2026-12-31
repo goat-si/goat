@@ -187,19 +187,10 @@ struct ConnectAppsSearchBar: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 #endif
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                    isFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(palette.iconMuted.color).goatMinTouchTarget()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(ConnectAppsText.clearSearch.string(language))
-            }
+            GoatSearchClearButton(text: $text, focus: $isFocused)
         }
         .padding(.leading, 16)
-        .padding(.trailing, text.isEmpty ? 16 : 4)
+        .padding(.trailing, 4)
         .frame(minHeight: 48)
         .background(palette.card.color, in: Capsule())
         .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))

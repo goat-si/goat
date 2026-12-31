@@ -77,12 +77,45 @@ describe("form actions through the port", () => {
     const refused = await lease.send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 }, h.id());
     assert.ok("kind" in refused);
     assert.deepEqual([refused.reason, refused.nothingSent, refused.message], ["unavailable", true, "Nothing was sent."]);
-    const pasted = await h.port.pasteVirtualClipboard?.(h.ref, { text: "" });
-    assert.ok(pasted && !("kind" in pasted));
     assert.equal(h.sent.some((method) => method.startsWith("Input.")), false, "the root target gets no input");
     // The refusal leaves no unknown effect behind: the next input goes out.
     assert.equal("receipt" in (await lease.send("Input.insertText", { text: "한글" }, h.id())), true);
     h.destroy();
+  });
+
+  it("replaces or pastes with one insert, and holds the tab when the page gave no clear answer", async () => {
+    for (const [answers, text, expected, inputs] of [
+      [["ok", "ok", "ok"], "new", "ok", ["Input.insertText"]],
+      [["ok", "ok", "ok"], "", "ok", ["Input.dispatchKeyEvent", "Input.dispatchKeyEvent"]],
+      [["ok", "ok", "differs"], "new", "ok differs", ["Input.insertText"]],
+      [["redaction_refused"], "new", "redaction_refused", []],
+      [["ok", "focus_mismatch"], "new", "focus_mismatch", []],
+      [["ok", "redaction_refused"], "new", "unknown redaction_refused", []],
+      [["ok", null], "new", "unknown lost_channel", []],
+      [["ok", "ok", "not_replaced"], "new", "unknown lost_channel", ["Input.insertText"]],
+      [["ok", "handled", "ok"], "new", "ok", []],
+      [["ok", "insert\nnew", "ok"], "new", "ok", ["Input.insertText"]],
+      [["ok", "handled", "not_pasted"], "new", "unknown lost_channel", []],
+    ] as const) {
+      const left: Array<string | null> = [...answers], sent: string[] = [];
+      const send = async (method: string): Promise<unknown> => {
+        sent.push(method);
+        return { root: { nodeId: 1 }, quads: [[0, 0, 20, 0, 20, 20, 0, 20]] };
+      };
+      const h = await setup({
+        cdp: async () => ({ devtoolsOpen: () => false, onEvent: () => () => undefined, onDetach: () => () => undefined, send }),
+        probeElementState: async () => ({ exists: true, states: ["focused"] }),
+        fieldStep: async () => left.shift() ?? null,
+      });
+      const pastes = answers.some((answer) => answer !== null && /^(?:handled|insert)/.test(answer));
+      const said = await h.serve({ ...(pastes ? { op: "paste" } : { op: "type_text", replace: true }), target: { kind: "ref", elementRef: { backendNodeId: 7 } }, text });
+      const differs = "value" in said && (said.value as { matches?: boolean } | undefined)?.matches === false;
+      assert.equal([said.kind === "refused" ? "" : said.kind, differs ? "differs" : "reason" in said ? said.reason : ""].join(" ").trim(), expected, answers.join());
+      assert.deepEqual([left.length, sent.filter((method) => method.startsWith("Input.") && method !== "Input.dispatchMouseEvent")], [0, inputs], answers.join());
+      const lease = await h.port.cdp(h.ref);
+      assert.equal("send" in lease && "receipt" in (await lease.send("Input.insertText", { text: "x" }, h.id())), said.kind !== "unknown", answers.join());
+      h.destroy();
+    }
   });
 
   it("answers a fill whose outcome is not known as unknown, and a missing target as nothing sent", async () => {

@@ -462,12 +462,13 @@ pub(super) async fn handle_otp_handle_fill(
         .unwrap_or_else(|e| e.into_inner())
     {
         let le = resolve_fill_locator_error(port, thread, &otp_tab_id, &err_body);
-        if err_body.pointer("/error/code").and_then(Value::as_str) == Some("origin_mismatch") {
-            diag.record_rejection(
-                SubmissionPhase::Submitting,
-                SubmissionRejectionReason::RequestOrigin,
-                le.clone(),
-            );
+        let rejection = match err_body.pointer("/error/code").and_then(Value::as_str) {
+            Some("origin_mismatch") => Some(SubmissionRejectionReason::RequestOrigin),
+            Some("top_origin_mismatch") => Some(SubmissionRejectionReason::ChildFrameOrigin),
+            _ => None,
+        };
+        if let Some(rejection) = rejection {
+            diag.record_rejection(SubmissionPhase::Submitting, rejection, le.clone());
         }
         return (
             attach_error_diagnostics(err_body, le.as_ref(), &diag.build()),

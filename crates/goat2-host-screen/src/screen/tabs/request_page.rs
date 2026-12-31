@@ -329,22 +329,24 @@ pub(super) fn page_request(
                     Some(parsed)
                 }
             };
-            if value.is_none() && label.is_none() && values.is_none() {
+            let index = parse_u32_opt(args.get("index"));
+            let named = value.is_some() || label.is_some() || values.is_some();
+            let (Ok(index), true) = (index, index.is_ok_and(|i| i.is_some() != named)) else {
                 return Err((
                     invalid_arg(
-                        "select requires value, label, or values; nothing was sent.",
-                        "Pass value, label, or values for the option(s) to select.",
+                        "select requires value, label or values, or a non-negative integer index alone; nothing was sent.",
+                        "Pass value, label, or values for the option(s) to select, or the position of one from 0 as index.",
                     ),
                     false,
                 ));
-            }
+            };
             ScreenTabRequest::Select {
                 tab_ref: tab_ref.clone(),
                 target,
                 value,
                 label,
                 values,
-                index: None,
+                index,
             }
         }
         TabMethod::Emulate => match emulate_request(args, tab_ref) {

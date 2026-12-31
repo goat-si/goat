@@ -3,7 +3,7 @@ import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 
-import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { getLocalStorageItem, useLocalStorage } from "../../hooks/useLocalStorage";
 import {
   launchAncestorKeys,
   shownLaunchChildren,
@@ -31,6 +31,20 @@ function setSession(next: LaunchGroupSession) {
 }
 const subscribeSession = subscribeToSet(sessionListeners);
 const readSession = () => session;
+
+function groupExpansion(stored: Readonly<Record<string, boolean>>, ancestors: readonly string[], collapsed: ReadonlySet<string>) {
+  return (key: string) => ancestors.includes(key) ? !collapsed.has(key) : stored[key] === true;
+}
+
+export function readLaunchGroupExpansion(route: string | null, ancestors: readonly string[]) {
+  let stored = NO_EXPANDED;
+  try {
+    stored = getLocalStorageItem(EXPANDED_KEY, ExpandedRecord) ?? NO_EXPANDED;
+  } catch {
+    // Match useLocalStorage's initial value when the stored preference is unreadable.
+  }
+  return groupExpansion(stored, ancestors, session.route === route ? session.routeCollapsed : NO_KEYS);
+}
 
 /** Tests start each case from a fresh session. */
 export function resetLaunchGroupSession() {
@@ -80,10 +94,7 @@ export function useLaunchGroups<T extends LaunchFoldThread>(
       ...Object.fromEntries(pendingReveal.map((key) => [key, true])),
     }));
   }, [pendingReveal, setStored]);
-  const isExpanded = (parentKey: string) =>
-    routeAncestors.includes(parentKey)
-      ? !routeCollapsed.has(parentKey)
-      : stored[parentKey] === true;
+  const isExpanded = groupExpansion(stored, routeAncestors, routeCollapsed);
   const shownChildren = (parentKey: string): readonly T[] =>
     shownLaunchChildren(fold.childrenByParentKey.get(parentKey) ?? [], {
       expanded: isExpanded(parentKey),

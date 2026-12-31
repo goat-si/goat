@@ -9,7 +9,9 @@ use super::super::outcome::{dispatched_ok, lost_channel, refused};
 use super::super::tab::{OpError, TabHandle, call_while};
 use super::super::transport::CdpTarget;
 use super::landing::resolve_point;
-use super::{Effect, Target, dispatch, expired, is_screenshot_point, mouse, parse_target};
+use super::{
+    Effect, Target, dispatch, expired, is_screenshot_point, mouse, parse_target, resolve_node,
+};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -334,6 +336,14 @@ pub(super) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
                     .any(|t| matches!(t, Target::ScreenshotPoint(..)))
             {
                 return refused("stale_reference");
+            }
+            // An end that fits several elements is refused before the start is scrolled into view. The end itself is
+            // looked up after that, because the page may draw other things into its elements while it scrolls.
+            if matches!(to, Target::Selector(_))
+                && let Err(o) = resolve_node(handle, &to).await
+                && o["reason"] == "target_ambiguous"
+            {
+                return o;
             }
             let mut start = match resolve_point(handle, &from, None, &mut effect).await {
                 Ok(p) => p,

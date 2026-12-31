@@ -368,11 +368,12 @@ pub(super) fn input_request(
                     false,
                 ));
             };
-            let Ok(target) = parse_target(args) else {
+            let replace = args.get("replace").map_or(Some(false), Value::as_bool);
+            let (Ok(target), Some(replace)) = (parse_target(args), replace) else {
                 return Err((
                     invalid_arg(
-                        "Invalid target for type_text; nothing was sent.",
-                        "Pass an observed element handle, CSS selector, or omit target.",
+                        "Invalid target or replace for type_text; nothing was sent.",
+                        "Pass an observed element handle, CSS selector, or omit target. replace is true or false.",
                     ),
                     false,
                 ));
@@ -381,8 +382,31 @@ pub(super) fn input_request(
                 tab_ref: tab_ref.clone(),
                 text,
                 target,
-                replace: None,
+                replace: replace.then_some(true),
             }
+        }
+        TabMethod::Paste => {
+            let text = args.get("text").and_then(Value::as_str);
+            let html = args.get("html").map_or(Some(false), Value::as_bool);
+            let (Some(text), Some(html), Ok(target)) = (
+                text.and_then(ScreenRelayText::new),
+                html,
+                parse_target(args),
+            ) else {
+                return Err((
+                    invalid_arg(
+                        "tab_paste requires valid text; nothing was sent.",
+                        "Pass a text string up to 65536 characters, html as true or false, and an observed element handle or CSS selector, or omit target.",
+                    ),
+                    false,
+                ));
+            };
+            ScreenTabRequest::Paste(goat2_contracts::screen_relay::ScreenTabPaste {
+                tab_ref: tab_ref.clone(),
+                text,
+                target,
+                html: html.then_some(true),
+            })
         }
         TabMethod::PressKey => {
             let Some(key) = args

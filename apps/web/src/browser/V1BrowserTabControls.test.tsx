@@ -10,6 +10,7 @@ import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybi
 const menuActionListeners = new Set<(action: string) => void>();
 const bridgeCalls: Array<[string, ...unknown[]]> = [];
 let windowZoomFactor = 1;
+let loginOffers: ReadonlyArray<object> = [];
 
 const recordCall =
   (name: string) =>
@@ -17,29 +18,16 @@ const recordCall =
     bridgeCalls.push([name, ...args]);
   };
 
+const RECORDED = [
+  "setForwardedShortcuts", "createTab", "closeTab", "registerWebview", "navigate", "goBack", "goForward", "refresh", "stopLoading", "zoomIn",
+  "zoomOut", "resetZoom", "setZoomFactor", "hardReload", "setAudioMuted", "openDevTools", "captureScreenshot", "revealArtifact",
+  "copyArtifactToClipboard",
+] as const;
 const fakePreview = Object.freeze({
-  setForwardedShortcuts: recordCall("setForwardedShortcuts"),
-  createTab: recordCall("createTab"),
-  closeTab: recordCall("closeTab"),
-  registerWebview: recordCall("registerWebview"),
-  navigate: recordCall("navigate"),
-  goBack: recordCall("goBack"),
-  goForward: recordCall("goForward"),
-  refresh: recordCall("refresh"),
-  stopLoading: recordCall("stopLoading"),
-  zoomIn: recordCall("zoomIn"),
-  zoomOut: recordCall("zoomOut"),
-  resetZoom: recordCall("resetZoom"),
-  setZoomFactor: recordCall("setZoomFactor"),
-  hardReload: recordCall("hardReload"),
-  setAudioMuted: recordCall("setAudioMuted"),
-  openDevTools: recordCall("openDevTools"),
+  ...Object.fromEntries(RECORDED.map((name) => [name, recordCall(name)])),
   getPreviewConfig: async () => ({ partition: "persist:goat2-browser", webPreferences: "sandbox=yes" }),
   onStateChange: () => () => undefined,
   onOpenLink: () => () => undefined,
-  captureScreenshot: recordCall("captureScreenshot"),
-  revealArtifact: recordCall("revealArtifact"),
-  copyArtifactToClipboard: recordCall("copyArtifactToClipboard"),
   recording: {
     startScreencast: recordCall("startScreencast"),
     stopScreencast: recordCall("stopScreencast"),
@@ -59,6 +47,7 @@ const fakePreview = Object.freeze({
     };
   },
   getWindowZoomFactor: () => windowZoomFactor,
+  loginOffers: { list: async () => loginOffers, onEvent: () => () => undefined },
 });
 
 // jsdom lacks ResizeObserver and getAnimations by default; BrowserSurfaceSlot / Base UI use them.
@@ -108,6 +97,7 @@ afterEach(() => {
   bridgeCalls.length = 0;
   menuActionListeners.clear();
   windowZoomFactor = 1;
+  loginOffers = [];
   vi.restoreAllMocks();
 });
 
@@ -115,7 +105,7 @@ function emitMenuAction(action: string) {
   for (const listener of [...menuActionListeners]) listener(action);
 }
 
-function mountBrowserTab(options: { readonly tabId: string | null; readonly visible?: boolean }) {
+function mountRoot() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -123,6 +113,11 @@ function mountBrowserTab(options: { readonly tabId: string | null; readonly visi
     act(() => root.unmount());
     container.remove();
   });
+  return { container, root };
+}
+
+function mountBrowserTab(options: { readonly tabId: string | null; readonly visible?: boolean }) {
+  const { container, root } = mountRoot();
   const render = (visible = options.visible ?? true) => {
     act(() => {
       root.render(
@@ -164,11 +159,15 @@ function seedLoadedTab(tabId: string, patch: Partial<Parameters<typeof applyPrev
   } as unknown as Parameters<typeof applyPreviewDesktopState>[2]);
 }
 
+/** A visible tab with a loaded page. */
+function openTab(patch?: Parameters<typeof seedLoadedTab>[1], tabId = "tab-1") {
+  seedLoadedTab(tabId, patch);
+  return { runtimeTabId: goat2RuntimeTabId(ref, tabId), ...mountBrowserTab({ tabId, visible: true }) };
+}
+
 describe("V1BrowserTab controls, actions, recovery, and history", () => {
   it("handles previewActionBus and goat2Desktop.onMenuAction only while visible", () => {
-    seedLoadedTab("tab-1");
-    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
-    const { container, render } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const { container, render, runtimeTabId } = openTab();
 
     act(() => {
       dispatchPreviewAction("refresh");
@@ -217,23 +216,15 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
   });
 
   it("hard-reloads on the hard-reload bus action and on Shift+Click of Refresh, and a plain click still refreshes", () => {
-    seedLoadedTab("tab-1");
-    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
-    const { container, render } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const { container, render, runtimeTabId } = openTab();
 
-    act(() => {
-      dispatchPreviewAction("hard-reload");
-    });
+    act(() => dispatchPreviewAction("hard-reload"));
     expect(bridgeCalls).toEqual([["hardReload", runtimeTabId]]);
 
     const refresh = container.querySelector<HTMLButtonElement>('[aria-label="Refresh"]');
     expect(refresh).not.toBeNull();
-    act(() => {
-      refresh!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
-    });
-    act(() => {
-      refresh!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    });
+    act(() => refresh!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true })));
+    act(() => refresh!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
     expect(bridgeCalls).toEqual([
       ["hardReload", runtimeTabId],
       ["hardReload", runtimeTabId],
@@ -243,9 +234,7 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
     // A hidden tab ignores the bus action.
     bridgeCalls.length = 0;
     render(false);
-    act(() => {
-      dispatchPreviewAction("hard-reload");
-    });
+    act(() => dispatchPreviewAction("hard-reload"));
     expect(bridgeCalls).toEqual([]);
   });
 
@@ -254,13 +243,18 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
     const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Preview menu"]');
-    act(() => {
-      trigger!.click();
-    });
+    act(() => trigger!.click());
     const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
       el.textContent?.includes("Hard reload"),
     );
     expect(item?.querySelector('[data-slot="menu-shortcut"]')?.textContent).toBe("\u21e7\u2318R");
+  });
+
+  it("offers to save a login in the tab it was used in", async () => {
+    loginOffers = ["another", goat2RuntimeTabId(ref, "tab-1")].map((tabId) => ({ offerId: tabId, tabId, origin: "https://" + tabId.length + ".test", username: "", update: false, state: "offered" }));
+    const { container, runtimeTabId } = openTab();
+    await act(async () => undefined);
+    expect([...container.querySelectorAll("[data-browser-save-login]")].map((bar) => bar.textContent?.includes(runtimeTabId.length + ".test"))).toEqual([true]);
   });
 
   it("opens the current URL externally via Open in system browser", () => {
@@ -270,31 +264,23 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
 
     const button = container.querySelector<HTMLButtonElement>('[aria-label="Open in system browser"]');
     expect(button).not.toBeNull();
-    act(() => {
-      button!.click();
-    });
+    act(() => button!.click());
     expect(openSpy).toHaveBeenCalledWith("https://example.com/", "_blank", "noopener,noreferrer");
   });
 
   it("wires PreviewMoreMenu controls (DevTools, Hard Reload, Zoom, Mute, Device Toolbar)", async () => {
-    seedLoadedTab("tab-1");
-    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
-    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const { container, runtimeTabId } = openTab();
 
     const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Preview menu"]');
     expect(trigger).not.toBeNull();
-    act(() => {
-      trigger!.click();
-    });
+    act(() => trigger!.click());
 
     const clickMenuText = (label: string) => {
       const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
         el.textContent?.includes(label),
       );
       expect(item, `expected menu item ${label}`).toBeTruthy();
-      act(() => {
-        item!.click();
-      });
+      act(() => item!.click());
     };
 
     clickMenuText("Hard reload");
@@ -358,30 +344,20 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
       const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
       const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Preview menu"]');
       expect(trigger).not.toBeNull();
-      act(() => {
-        trigger!.click();
-      });
+      act(() => trigger!.click());
       const labels = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim());
       // The Hard reload item also shows its chord (Cmd+Shift+R / Ctrl+Shift+R).
       expect(labels.some((label) => label?.startsWith("Hard reload"))).toBe(true);
       expect(labels).toContain("Open DevTools");
       expect(labels.some((label) => label?.includes("device toolbar"))).toBe(false);
     } finally {
-      act(() => {
-        useAgentBrowserSessions.getState().close(runtimeTabId);
-      });
+      act(() => useAgentBrowserSessions.getState().close(runtimeTabId));
     }
   });
 
   it("hides the webview surface and renders PreviewUnreachable recovery on LoadFailed", () => {
     seedLoadedTab("tab-1", {
-      navStatus: {
-        _tag: "LoadFailed",
-        url: "http://localhost:4173/",
-        title: "",
-        code: -102,
-        description: "ERR_CONNECTION_REFUSED",
-      },
+      navStatus: { _tag: "LoadFailed", url: "http://localhost:4173/", title: "", code: -102, description: "ERR_CONNECTION_REFUSED" },
     });
     const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
     const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
@@ -399,9 +375,7 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
       (btn) => btn.textContent?.trim() === "Reload",
     );
     expect(reloadBtn).toBeTruthy();
-    act(() => {
-      reloadBtn!.click();
-    });
+    act(() => reloadBtn!.click());
     expect(bridgeCalls).toContainEqual(["refresh", runtimeTabId]);
   });
 
@@ -423,13 +397,10 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
   it("advances auto-retry backoff across V1BrowserTab LoadFailed -> Loading -> LoadFailed transitions and resets on Success", () => {
     vi.useFakeTimers();
     try {
-      const failedNav = {
-        _tag: "LoadFailed" as const,
-        url: "http://localhost:4173/",
-        title: "",
-        code: -102,
-        description: "ERR_CONNECTION_REFUSED",
-      };
+      const url = "http://localhost:4173/";
+      const failedNav = { _tag: "LoadFailed" as const, url, title: "", code: -102, description: "ERR_CONNECTION_REFUSED" };
+      const go = (navStatus: NonNullable<NonNullable<Parameters<typeof seedLoadedTab>[1]>["navStatus"]>) =>
+        act(() => seedLoadedTab("tab-retry", { navStatus, loading: navStatus._tag === "Loading" }));
       seedLoadedTab("tab-retry", { navStatus: failedNav });
       const runtimeTabId = goat2RuntimeTabId(ref, "tab-retry");
       const { container } = mountBrowserTab({ tabId: "tab-retry", visible: true });
@@ -445,46 +416,25 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
       expect(refreshCount()).toBe(1);
 
       // Simulate reload -> Loading (unmounts PreviewUnreachable) -> LoadFailed again.
-      act(() => {
-        seedLoadedTab("tab-retry", {
-          navStatus: { _tag: "Loading", url: "http://localhost:4173/", title: "" },
-          loading: true,
-        });
-      });
+      go({ _tag: "Loading", url, title: "" });
       expect(container.querySelector("[data-preview-unreachable]")).toBeNull();
-      act(() => {
-        seedLoadedTab("tab-retry", { navStatus: failedNav, loading: false });
-      });
+      go(failedNav);
 
       // Attempt 2 fires after 1000ms.
       act(() => vi.advanceTimersByTime(1000));
       expect(refreshCount()).toBe(2);
 
       // Simulate reload -> Loading -> LoadFailed again -> Attempt 3 must wait 2000ms.
-      act(() => {
-        seedLoadedTab("tab-retry", {
-          navStatus: { _tag: "Loading", url: "http://localhost:4173/", title: "" },
-          loading: true,
-        });
-      });
-      act(() => {
-        seedLoadedTab("tab-retry", { navStatus: failedNav, loading: false });
-      });
+      go({ _tag: "Loading", url, title: "" });
+      go(failedNav);
       act(() => vi.advanceTimersByTime(1999));
       expect(refreshCount()).toBe(2);
       act(() => vi.advanceTimersByTime(1));
       expect(refreshCount()).toBe(3);
 
       // Reaching Success resets persisted backoff so a subsequent failure retries at 1000ms again.
-      act(() => {
-        seedLoadedTab("tab-retry", {
-          navStatus: { _tag: "Success", url: "http://localhost:4173/", title: "Ready" },
-          loading: false,
-        });
-      });
-      act(() => {
-        seedLoadedTab("tab-retry", { navStatus: failedNav, loading: false });
-      });
+      go({ _tag: "Success", url, title: "Ready" });
+      go(failedNav);
       act(() => vi.advanceTimersByTime(1000));
       expect(refreshCount()).toBe(4);
     } finally {
@@ -493,9 +443,7 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
   });
 
   it("shows the level with minus, plus and reset in the toolbar only while the page is not at 100%", () => {
-    seedLoadedTab("tab-1", { zoomFactor: 1 });
-    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
-    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const { container, runtimeTabId } = openTab({ zoomFactor: 1 });
     const control = () => container.querySelector("[data-panel-zoom]");
     expect(control()).toBeNull();
     act(() => seedLoadedTab("tab-1", { zoomFactor: 1.25 }));
@@ -511,9 +459,7 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
   });
 
   it("ignores a zoom meant for another visible Browser tab, from the app and from inside a page", () => {
-    seedLoadedTab("tab-1");
-    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
-    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const { container, runtimeTabId } = openTab();
     expect(container.querySelector("[data-preview-view]")?.getAttribute("data-browser-runtime-tab")).toBe(runtimeTabId);
     const zooms = () => bridgeCalls.filter(([name]) => name === "zoomIn").length;
     act(() => dispatchPreviewAction("zoom-in", "another-tab"));
@@ -537,22 +483,18 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
   });
 
   it("shows ZoomIndicator when desktopOverlay zoomFactor changes", () => {
-    seedLoadedTab("tab-1", { zoomFactor: 1 });
-    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const { container } = openTab({ zoomFactor: 1 });
 
     const indicator = () => container.querySelector<HTMLElement>("[data-preview-zoom-indicator]");
     expect(indicator()?.getAttribute("aria-hidden")).toBe("true");
 
-    act(() => {
-      seedLoadedTab("tab-1", { zoomFactor: 1.25 });
-    });
+    act(() => seedLoadedTab("tab-1", { zoomFactor: 1.25 }));
     expect(indicator()?.getAttribute("aria-hidden")).toBe("false");
     expect(indicator()?.textContent).toBe("125%");
   });
 
   it("records browser history visits on URL submit", async () => {
-    seedLoadedTab("tab-1");
-    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const { container } = openTab();
 
     const form = container.querySelector("form")!;
     const input = container.querySelector<HTMLInputElement>("[data-preview-url-input]")!;
@@ -573,13 +515,7 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
   });
 
   it("keeps browser:new chrome controls minimal with Ask last until a tab is created", () => {
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const { container, root } = mountRoot();
     act(() => {
       root.render(
         <V1Boundary>
@@ -605,14 +541,7 @@ describe("lifted desktop bridge consumers", () => {
       computed = useBrowserLayoutZoomFactor(1.5);
       return null;
     }
-    const el = document.createElement("div");
-    document.body.append(el);
-    const root = createRoot(el);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      el.remove();
-    });
-    act(() => root.render(<Probe />));
+    act(() => mountRoot().root.render(<Probe />));
     expect(computed).toBe(1);
   });
 
@@ -624,14 +553,7 @@ describe("lifted desktop bridge consumers", () => {
         {
           open: true,
           keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
-          getShortcutContext: () => ({
-            terminalFocus: false,
-            terminalOpen: false,
-            previewFocus: false,
-            previewOpen: false,
-            isWeb: false,
-            isDesktop: true,
-          }),
+          getShortcutContext: () => ({ terminalFocus: false, terminalOpen: false, previewFocus: false, previewOpen: false, isWeb: false, isDesktop: true }),
         },
         [{ available: true }],
         refBtn,
@@ -639,14 +561,7 @@ describe("lifted desktop bridge consumers", () => {
       menuOpen = state.addSurfaceMenuOpen;
       return null;
     }
-    const el = document.createElement("div");
-    document.body.append(el);
-    const root = createRoot(el);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      el.remove();
-    });
-    act(() => root.render(<Probe />));
+    act(() => mountRoot().root.render(<Probe />));
     expect(menuOpen).toBe(false);
     act(() => emitMenuAction("rightPanel.new"));
     expect(menuOpen).toBe(true);

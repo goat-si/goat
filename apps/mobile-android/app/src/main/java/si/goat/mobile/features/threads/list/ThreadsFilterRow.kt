@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -341,6 +342,7 @@ internal fun ThreadsProjectPickerSheet(
 
     ModalBottomSheet(
         onDismissRequest = ::close,
+        modifier = Modifier.clearFocusOnOutsideTouch(),
         sheetState = sheetState,
         containerColor = colors.card,
         shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),

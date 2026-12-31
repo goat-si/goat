@@ -300,15 +300,15 @@ public struct WorkspaceSearchField: View {
     @Binding public var text: String
     /// RN `autoFocus`: the Threads field focuses as it opens (`ThreadsTabHeader.tsx:102-106`).
     public let autoFocus: Bool
-    /// What the clear button does after it emptied the field. Nil keeps the keyboard for the next words.
-    public let onClear: (() -> Void)?
+    /// What the X does once the field is empty. Nil only puts the keyboard away.
+    public let onExit: (() -> Void)?
     @FocusState private var isFocused: Bool
 
-    public init(_ placeholder: String, text: Binding<String>, autoFocus: Bool = false, onClear: (() -> Void)? = nil) {
+    public init(_ placeholder: String, text: Binding<String>, autoFocus: Bool = false, onExit: (() -> Void)? = nil) {
         self.placeholder = placeholder
         self._text = text
         self.autoFocus = autoFocus
-        self.onClear = onClear
+        self.onExit = onExit
     }
 
     public var body: some View {
@@ -330,27 +330,10 @@ public struct WorkspaceSearchField: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 #endif
-            if !text.isEmpty {
-                Button {
-                    // RN clears and keeps the keyboard (`ThreadsTabHeader.tsx:109-112`).
-                    text = ""
-                    if let onClear { onClear() } else { isFocused = true }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 18))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .frame(
-                            width: GoatTokens.Layout.minTouchTarget,
-                            height: GoatTokens.Layout.minTouchTarget
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(GoatL10n.sourceText("Clear search"))
-            }
+            GoatSearchClearButton(text: $text, focus: $isFocused, onExit: onExit)
         }
         .padding(.leading, 16)
-        .padding(.trailing, text.isEmpty ? 16 : 4)
+        .padding(.trailing, 4)
         .frame(height: 48)
         .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))

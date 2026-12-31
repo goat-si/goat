@@ -8,6 +8,7 @@ use goat2_contracts::{ProjectCloneInput, ProjectText};
 use serde_json::{Value, json};
 
 use crate::api::{Caller, SurfaceError, SurfaceResult};
+use crate::bot::capabilities::authorize_local_owner;
 use crate::core::Host;
 use crate::core::commands::worktree_handoff::invalid_params;
 use crate::projects::{
@@ -25,7 +26,7 @@ use crate::worktree::directory::managed_worktrees_directories;
 use goat2_host_ports::mcp::part5_ops::*;
 
 use super::{
-    derived_project_id, make_project_key, mcp_command_key, require_bot_caller, require_full_access,
+    derived_project_id, make_project_key, mcp_command_key, require_full_access,
     resolve_contained_target_dir,
 };
 
@@ -306,7 +307,7 @@ pub(super) async fn handle_project_clone(
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    if let Err(err) = require_bot_caller(caller, "bots_only", "Only bots can clone projects.") {
+    if let Err(err) = authorize_local_owner(host, caller, "Cloning a project") {
         return (*err).into();
     }
     if let Err(err) = require_full_access(host, caller, "Project cloning") {

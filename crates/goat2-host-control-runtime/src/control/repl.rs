@@ -12,7 +12,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use axum::routing::post;
-use goat2_contracts::{ThreadId, ThreadKind};
+use goat2_contracts::ThreadId;
 use goat2_host_kit::http_guard::HttpGuard;
 use serde::Deserialize;
 use serde_json::json;
@@ -212,11 +212,11 @@ async fn post_run(
                 "specified threadId does not exist".into(),
             );
         };
-        if card.kind != ThreadKind::User {
+        if !goat2_host_core::bot::capabilities::is_local_owner_conversation(&state.host, &card.id) {
             return bad(
                 StatusCode::FORBIDDEN,
                 "unauthorized_thread",
-                "REPL thread binding is restricted to user threads".into(),
+                "REPL thread binding needs a top-level conversation of this machine's owner".into(),
             );
         }
         (tid.clone(), tid, Some(card))
@@ -355,6 +355,7 @@ mod tests {
     use axum::http::HeaderValue;
     use goat2_contracts::{
         EngineConfig, FollowUpMode, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadCreated,
+        ThreadKind,
     };
     use goat2_host_kit::http_guard::HttpGuardConfig;
     use serde_json::Value;
@@ -658,7 +659,7 @@ mod tests {
         let missing_body: Value = missing.json().await.unwrap();
         assert_eq!(missing_body["error"]["code"], "thread_not_found");
 
-        // 2. Non-user threads (Bot, Worker) -> 403 unauthorized_thread.
+        // 2. A worker, and a bot thread whose bot does not exist -> 403 unauthorized_thread.
         for forbidden_tid in ["bot-thread-1", "worker-thread-1"] {
             let res = client
                 .run(&json!({"code": "return 1", "threadId": forbidden_tid}))

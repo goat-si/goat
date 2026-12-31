@@ -17,7 +17,7 @@ use serde_json::Value;
 use serde_json::json;
 use support::cli_config;
 #[cfg(unix)]
-use support::fake_cli;
+use support::{TestClient, fake_cli};
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -66,6 +66,18 @@ async fn new_session_answer(config: AsideAcpConfig) -> Value {
     let line = lines.next_line().await.expect("read").expect("a line");
     server.abort();
     serde_json::from_str(&line).expect("json")
+}
+
+/// The answer to a first message, and what came before it.
+#[cfg(unix)]
+async fn one_turn(config: AsideAcpConfig, text: &str) -> (Value, Vec<Value>) {
+    let mut client = TestClient::start(config);
+    let (opened, _) = client.call("session/new", json!({"cwd": ""})).await;
+    let session = &opened["result"]["sessionId"];
+    let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]});
+    let turn = client.call("session/prompt", prompt).await;
+    client.shutdown().await;
+    turn
 }
 
 /// Waits (bounded) until the fake child wrote `path`.
@@ -222,6 +234,10 @@ async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
             &format!(
                 r#"echo "$*" >> "{}"
 case "$*" in
+  exec*odd) printf 'Signed in with quota left: 40%% on port 54290 é%.0s' $(seq 900) >&2; exit 1 ;;
+  exec*) [ {version} != {old} ] || {{ echo "Warning: aside login" >&2; echo "error: unknown option '--agent'" >&2; exit 1; }}
+    echo "created new session: ses_1" >&2 ;;
+  "session inspect"*) echo '{{"session":{{"contextWindow":{{"usedTokens":7}}}}}}' ;;
   "account list --json") echo '{{"currentAccountId":0,"accounts":[{{"id":0}},{{"id":1,"hasSession":true}}]}}' ;;
   *u0) echo 'Error: Account u0 is signed out. Sign in to it in Aside Browser.' >&2; exit 1 ;;
   *) echo '{{"plan":{{"name":"Pro"}}}}' ;;
@@ -246,6 +262,21 @@ esac"#,
         let counts = |call: &&str| !call.starts_with("skills");
         let calls: Vec<_> = calls.lines().filter(counts).collect();
         assert_eq!(calls.join("|"), asked);
+        let (answer, updates) = one_turn(cfg.clone(), "go").await;
+        let said = answer["error"]["message"].as_str().unwrap_or_default();
+        let too_old = said.starts_with("Aside CLI 1.26.906.1630 is too old for GOAT. Update");
+        assert_eq!(too_old, version == old, "{answer}");
+        let sized = updates.iter().any(|u| u["params"]["update"]["used"] == 7);
+        assert_eq!(sized, app == open && version == current, "{updates:?}");
+        if version == current {
+            // Any text can stand there, so no word of it means something, and it is cut inside a line.
+            let (answer, _) = one_turn(cfg.clone(), "odd").await;
+            let error = &answer["error"];
+            assert_eq!(error["data"]["kind"], "internal", "{answer}");
+            let said = error["message"].as_str().expect("message");
+            assert!(said.starts_with("Signed in with quota") && said.len() <= 4096);
+        }
+        std::fs::remove_file(&log).expect("log");
         if app == closed {
             let report = goat2_aside_acp::ext::collect_diagnostics(&cfg).await;
             let errors = report.discovery_errors.iter();

@@ -6,14 +6,14 @@ import Observation
 @Observable
 @MainActor
 public final class UsageViewModel {
-    public private(set) var range: UsageRange = .sevenDays
+    public private(set) var range: UsageRange = .sevenDays { didSet { updateSeries() } }
     public private(set) var metric: UsageChartMetric = .tokens
     public private(set) var chartKind: UsageChartKind = .bar
     public private(set) var longRangeView: UsageLongRangeView = .heatmap
     public private(set) var selectedDayKey: String?
-    public private(set) var selectedEnvironmentIDs: Set<String>?
-    public private(set) var selectedPeer: UsagePeer?
-    public private(set) var snapshot: UsageSnapshot
+    public private(set) var selectedEnvironmentIDs: Set<String>? { didSet { updateSeries() } }
+    public private(set) var selectedPeer: UsagePeer? { didSet { updateSeries() } }
+    public private(set) var snapshot: UsageSnapshot { didSet { updateSeries() } }
     public private(set) var isRefreshing = false
     public private(set) var isLoading = false
     public private(set) var loadError: String?
@@ -27,7 +27,7 @@ public final class UsageViewModel {
     private let service: (any UsageServiceProtocol)?
     private let tabParam: String?
     private var choice: UsageTab?
-    private var scopeIsFleet = false
+    private var scopeIsFleet = false { didSet { updateSeries() } }
     private var reloadGeneration = 0
     private var peerReloadGeneration = 0
     @ObservationIgnored private var rangeReloadTask: Task<Void, Never>?
@@ -36,7 +36,7 @@ public final class UsageViewModel {
     @ObservationIgnored private var nextRangeReloadToken: UInt64 = 0
     /// The time the current window was chosen. A range change or refresh reads the clock again, like RN's
     /// usageRangeWindow(range) in selectWindow and refreshWindow (UsageRouteScreen.tsx:372-391).
-    public private(set) var now: Date
+    public private(set) var now: Date { didSet { updateSeries() } }
     public let timeZone: TimeZone
     @ObservationIgnored private let clock: @MainActor () -> Date
 
@@ -59,6 +59,9 @@ public final class UsageViewModel {
         self.now = self.clock()
         self.timeZone = timeZone
         self.snapshot = initialSnapshot
+        guard !initialSnapshot.environments.isEmpty else { return }
+        let input = seriesInput(of: initialSnapshot)
+        series = (input, input.project())
     }
 
     public var fleetVisible: Bool {
@@ -90,7 +93,9 @@ public final class UsageViewModel {
         usageRangeWindow(range, now: now, timeZone: timeZone)
     }
 
-    public var selectedEnvironments: [UsageEnvironmentRecord] {
+    public var selectedEnvironments: [UsageEnvironmentRecord] { environments(of: snapshot) }
+
+    private func environments(of snapshot: UsageSnapshot) -> [UsageEnvironmentRecord] {
         if selectedPeer != nil { return [] }
         guard let selectedEnvironmentIDs else { return snapshot.environments }
         return snapshot.environments.filter { selectedEnvironmentIDs.contains($0.id) }
@@ -101,22 +106,54 @@ public final class UsageViewModel {
         selectedEnvironments.filter { limitsRefreshFailedIDs.contains($0.id) }.map(\.label)
     }
 
-    public var merged: UsageMergedSeries {
-        if let selectedPeer {
-            return mergeUsage(snapshot.peerLedgers[selectedPeer.id].map { [$0] } ?? [])
+    /// The numbers and the chart in each metric, with what they were made of.
+    private var series: (input: SeriesInput, byMetric: [UsageChartMetric: UsageSeries])?
+    @ObservationIgnored private var seriesTask: Task<Void, Never>?
+
+    private struct SeriesInput: Equatable, Sendable {
+        let sources: [UsageEnvironmentRecord]
+        let range: UsageRange, today: String
+
+        func project() -> [UsageChartMetric: UsageSeries] {
+            UsageChartMetric.allCases.reduce(into: [:]) { byMetric, metric in
+                var series = UsageRustBridge.series(of: sources, range: range, metric: metric, today: today) ?? .empty
+                series.totals.addCostSplits(of: sources)
+                byMetric[metric] = series
+            }
         }
-        if scopeIsFleet, let totals = snapshot.fleetTotals {
-            return UsageMergedSeries(
-                totals: totals,
-                providers: snapshot.fleetProviders,
-                models: [],
-                daily: snapshot.fleetDaily,
-                hourly: snapshot.fleetHourly,
-                activeDayCount: snapshot.fleetDaily.filter { $0.totalTokens > 0 }.count,
-                activeHourCount: snapshot.fleetHourly.filter { $0.totalTokens > 0 }.count
-            )
+
+        /// Two years of five computers take longer than a frame.
+        func projectInBackground() async -> [UsageChartMetric: UsageSeries] {
+            await Task.detached(priority: .userInitiated) { project() }.value
         }
-        return mergeUsage(selectedEnvironments)
+    }
+
+    public var merged: UsageSeries { series?.byMetric[metric] ?? .empty }
+
+    /// The task starts after the caller has made all its changes.
+    private func updateSeries() {
+        seriesTask?.cancel()
+        seriesTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            let input = seriesInput(of: snapshot)
+            guard input != series?.input else { return }
+            let byMetric = await input.projectInBackground()
+            guard !Task.isCancelled else { return }
+            series = (input, byMetric)
+        }
+    }
+
+    private func seriesInput(of snapshot: UsageSnapshot) -> SeriesInput {
+        SeriesInput(sources: countedUsage(shownUsage(in: snapshot)), range: range, today: usageDayKey(now, timeZone: timeZone))
+    }
+
+    private func shownUsage(in snapshot: UsageSnapshot) -> [UsageEnvironmentRecord] {
+        if let selectedPeer { return snapshot.peerLedgers[selectedPeer.id].map { [$0] } ?? [] }
+        guard scopeIsFleet, let totals = snapshot.fleetTotals else { return environments(of: snapshot) }
+        return [UsageEnvironmentRecord(
+            id: "fleet", label: "", enabled: true, connected: true, daily: snapshot.fleetDaily, hourly: snapshot.fleetHourly,
+            totals: totals, providers: snapshot.fleetProviders
+        )]
     }
 
     public var mergedTokens: Int { merged.totals.totalTokens }
@@ -130,7 +167,7 @@ public final class UsageViewModel {
         let series = merged
         guard !scopeIsFleet, series.models.count == 1,
               series.totals.totalTokens > 0 || series.totals.costUsd > 0,
-              let model = series.models.first else { return nil }
+              let model = series.models.first?.row else { return nil }
         let summaries = selectedEnvironments.compactMap(\.modelChartData)
         let matches: (UsageModelIdentity) -> Bool = { $0.model == model.model && $0.provider == model.provider }
         guard summaries.allSatisfy({ summary in
@@ -349,6 +386,7 @@ public final class UsageViewModel {
 
     /// Cancels any in-flight range or peer reload task (e.g. when the Usage screen disappears).
     public func cancelPendingLoad() {
+        seriesTask?.cancel()
         rangeReloadTask?.cancel()
         rangeReloadTask = nil
         peerReloadTask?.cancel()
@@ -533,6 +571,9 @@ public final class UsageViewModel {
                 if generation == reloadGeneration { limitsRefreshFailedIDs = limitsRefreshFailedIDs.subtracting(targets.map(\.id)).union(failed) }
             }
             let result = try await service.loadUsage(window: window, forceRefresh: refreshing)
+            // The new numbers and the new chart appear together.
+            let input = seriesInput(of: result)
+            let byMetric = await input.projectInBackground()
             guard !Task.isCancelled, generation == reloadGeneration else {
                 if generation == reloadGeneration {
                     isLoading = false
@@ -540,6 +581,8 @@ public final class UsageViewModel {
                 }
                 return
             }
+            // Another choice made meanwhile asks for its own numbers when the snapshot changes.
+            if input == seriesInput(of: result) { series = (input, byMetric) }
             snapshot = result
             loadError = nil
             // P0-6: Re-fetch selected peer's full scoped ledger for the new window/refresh.

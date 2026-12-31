@@ -554,6 +554,20 @@ Full motion choreography lives in [docs/MOTION.md](docs/MOTION.md). Binding rule
   - **Fixed-top, composite, banner, error, denied, or fallback screens:** wrap once in `NativeHeaderTopInset` (which reads the settled column/provider top inset synchronously and zeroes `top` in downstream `SafeAreaInsetsContext`, `HeaderHeightContext`, and `NativeColumnLayoutMetricsContext` so no child can double-pad), with inner scroll/web/source views set to `contentInsetAdjustmentBehavior="never"` / `headerInsetTop={0}` / `topInsetHandled`.
   - **Overlap-aware feeds (`Thread`, `GoatBot`, `Home`):** gate top clearance on actual iOS sibling-header overlap (`Platform.OS === "ios"`), **never** on `NATIVE_LIQUID_GLASS_SUPPORTED`, preserving scroll anchors, end-follow, and keyboard inset math across iOS versions. Enforced permanently across all 103 registered routes (`95` `Stack.tsx` + `8` `goat-settings-screens.ts`) by `apps/mobile/src/navigation/nativeHeaderTopInset.test.ts`.
 
+#### 10.2.1 Mobile Interaction Craft (`MOB-CRAFT-01`..`MOB-CRAFT-09`)
+
+Binding for `apps/mobile-ios` and `apps/mobile-android`, with the same behavior on both.
+
+- **`MOB-CRAFT-01` Inputs Are Real:** A control that looks like a text field is one. It takes focus where it stands and never opens a page to type in. Only the tab bar yields, and it leaves together with the keyboard, never on press, because a field that moves before the finger lifts loses the tap. Check it with a real tap.
+- **`MOB-CRAFT-02` One Input Mode:** Search or Find and the composer never show together. Entering one hides the other and keeps its draft.
+- **`MOB-CRAFT-03` The Keyboard Gets Out of the Way:** A tap outside the focused field and a drag into the keyboard close it, on every screen and sheet. Buttons, links and rows keep their tap, and a Korean syllable in progress is kept. iOS: `GoatOutsideTapDismissal` at the app root. Android: `clearFocusOnOutsideTouch()` at the app root and on every sheet with a field. A screen that manages its own keyboard says so with `ownsKeyboard()`. Scrolling never opens the keyboard, so Android does not use `imeNestedScroll`.
+- **`MOB-CRAFT-04` Search Never Moves the List:** Search replaces the header in place or sits above the keyboard. The first row stays where it was.
+- **`MOB-CRAFT-05` Every Search Field Has an X:** Clearing and leaving look different. With text, a filled X empties the field and keeps the keyboard. Focused and empty, a plain X that reads as closing the search leaves it. Use `GoatSearchClearButton` on both platforms.
+- **`MOB-CRAFT-06` One Sheet Header:** One shared component per platform sets the title, the close button and the action, so no two sheets differ. GOAT's choice is a centered title, close on the leading side and at most one action on the trailing side. Neither Apple nor Material requires a centered title.
+- **`MOB-CRAFT-07` Two Trailing Actions at Most:** A header shows at most two trailing controls, the `...` menu included. Everything else goes into that menu. This is GOAT's own rule and stricter than either platform's guidance.
+- **`MOB-CRAFT-08` Ask Once:** A consent question names the real recipient and appears once for each computer and provider. Late names and loading states never ask again. A recipient that is really new always asks, and an agreement about an unknown provider never covers a named one.
+- **`MOB-CRAFT-09` New Chat Is the Chat:** A new chat and an open one share the header, the composer and the canvas. The first send moves nothing.
+
 ---
 
 ## 11. Pre-Ship Verification Checklist & Shipped PR Ledger

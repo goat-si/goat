@@ -1,5 +1,9 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.designsystem.components.GoatSearchClearButton
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -343,6 +347,7 @@ private fun BotFilesSearchBar(
 ) {
     val colors = GoatTheme.colors
     val placeholder = if (isKo) "파일 검색" else "Search files"
+    var focused by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -377,22 +382,11 @@ private fun BotFilesSearchBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("goat-bot-files-search")
+                    .onFocusChanged { focused = it.isFocused }
                     .semantics { contentDescription = placeholder },
             )
         }
-        if (query.isNotEmpty()) {
-            IconButton(
-                onClick = { onQueryChange("") },
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = if (isKo) "검색 지우기" else "Clear search",
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
+        GoatSearchClearButton(query, focused, onClear = { onQueryChange("") }, clearLabel = if (isKo) "검색 지우기" else "Clear search")
     }
 }
 

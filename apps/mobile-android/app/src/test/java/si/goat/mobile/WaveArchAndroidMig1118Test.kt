@@ -44,7 +44,6 @@ import si.goat.mobile.features.library.RustMemoryStoreBridge
 import si.goat.mobile.features.library.memory.MemoryController
 import si.goat.mobile.features.library.memory.MemoryLoad
 import si.goat.mobile.features.library.projects.sanitizeAccountError
-import si.goat.mobile.features.usage.RustWave2UsageAndQueueOpsHandle
 import si.goat.mobile.features.usage.RustWave2UsageQueueAdapter
 import si.goat.mobile.features.usage.UsageFormatting
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetSnapshot
@@ -60,7 +59,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
  * Focused regression and contract tests for Wave-Arch-Android-MIG11-18:
  * - Direct UniFFI handle bridges (MemoryStoreHandle,
  *   DiagnosticsCollectorHandle, NotificationCoordinatorHandle)
- * - Zero-reflection R8-safe Wave-2 adapters (ArtifactStoreHandle, UsageAndQueueOpsHandle,
+ * - Zero-reflection R8-safe Wave-2 adapters (ArtifactStoreHandle,
  *   ConversationFindHandle, wire_rich_ffi helpers)
  * - Build-7 P0 safeguards and PAR-14 notification quick-reply/privacy invariants.
  */
@@ -70,7 +69,6 @@ class WaveArchAndroidMig1118Test {
     fun setUp() {
         ArtifactInvalidationEpochStore.resetForTesting()
         RustWave2ArtifactsAdapter.resetForTests()
-        RustWave2UsageQueueAdapter.resetForTests()
         RustWave2WireAndFindAdapter.resetForTests()
     }
 
@@ -78,7 +76,6 @@ class WaveArchAndroidMig1118Test {
     fun tearDown() {
         ArtifactInvalidationEpochStore.resetForTesting()
         RustWave2ArtifactsAdapter.resetForTests()
-        RustWave2UsageQueueAdapter.resetForTests()
         RustWave2WireAndFindAdapter.resetForTests()
     }
 
@@ -350,19 +347,16 @@ class WaveArchAndroidMig1118Test {
     }
 
     @Test
-    fun wave2UsageQueueAdapter_normalizesProvidersComputesCountdownSanitizesWidgetAndBuildsFrames() {
-        assertEquals(1, RustWave2UsageQueueAdapter.schemaVersion())
+    fun wave2UsageQueueAdapter_normalizesProvidersComputesCountdownAndSanitizesWidget() {
         assertEquals("claude", RustWave2UsageQueueAdapter.normalizeProviderKind("claudeAgent"))
         assertEquals("codex", RustWave2UsageQueueAdapter.normalizeProviderKind("openai"))
         assertNull(RustWave2UsageQueueAdapter.normalizeProviderKind("unknown-xyz"))
 
         val cd = RustWave2UsageQueueAdapter.calculateResetCountdown(
-            resetsAtRfc3339 = null,
             resetsAtEpochMs = 1_000_000L + 3_900_000L, // +1h 5m
             nowEpochMs = 1_000_000L,
-            observedAtEpochMs = 1_000_000L,
             windowDurationMins = 300,
-        )
+        )!!
         assertEquals("1h 5m", cd.durationLabel)
         assertEquals("↻ 1h 5m", cd.quotaResetSuffix)
         assertEquals(3_900_000L, cd.delayMs)
@@ -375,27 +369,6 @@ class WaveArchAndroidMig1118Test {
         val snap = SubscriptionUsageWidgetSnapshot.unpaired("goat2://settings/usage?tab=limits")
         val roundTrip = SubscriptionUsageWidgetSnapshot.fromJson(snap.toJson())
         assertEquals(snap, roundTrip)
-
-        val handle: RustWave2UsageAndQueueOpsHandle = RustWave2UsageQueueAdapter.createHandle()
-        val envSummary = handle.recordEnvironmentUsageJson(
-            environmentId = "env-1",
-            label = "Mac Studio",
-            rawLedgerJson = """{"today":{"totals":{"totalTokens":42000,"effectiveCostUsd":0.95,"eventCount":4}}}""",
-            sinceDay = "2026-12-20",
-            untilDay = "2026-12-20",
-            nowEpochMs = 1_797_768_000_000L,
-            fallbackLimitsJson = null,
-        )
-        assertEquals(1, envSummary.schemaVersion)
-        assertEquals(1, handle.trackedEnvironmentCount())
-        val fleet = handle.fleetUsageSummaryJson(null, 1_797_768_000_000L)
-        assertTrue(fleet.payloadJson.contains("42000"))
-
-        val built = handle.buildClientFrameJson("memory_search", """{"query":"rust","limit":10}""")
-        assertEquals(1, built.schemaVersion)
-        assertEquals("memory_search", built.frameType)
-        assertTrue(built.frameJson.contains("\"type\":\"memory_search\""))
-        assertTrue(built.frameJson.contains("\"query\":\"rust\""))
     }
 
     @Test

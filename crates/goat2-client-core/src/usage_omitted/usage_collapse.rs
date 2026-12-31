@@ -15,7 +15,6 @@ use crate::domains::usage_queue::{
 
 use super::{MAX_SAFE_WIRE_INTEGER, UsageOmittedError};
 
-const ANDROID_ALL_TIME_SINCE_DAY: &str = "2000-01-01";
 const MAX_FLEET_HUB_INPUTS: usize = 64;
 const MAX_PEER_CARDS: usize = 1024;
 
@@ -823,7 +822,7 @@ fn is_valid_usage_ledger_object(raw: Option<&Value>) -> bool {
 
 fn select_window_key(since_day: &str, until_day: &str) -> &'static str {
     let (s, u) = (since_day.trim(), until_day.trim());
-    if s == USAGE_ALL_TIME_SINCE_DAY || s == ANDROID_ALL_TIME_SINCE_DAY {
+    if !s.is_empty() && s <= USAGE_ALL_TIME_SINCE_DAY {
         return "all";
     }
     if !s.is_empty() && s == u {

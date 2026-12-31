@@ -1,6 +1,11 @@
+use std::sync::atomic::Ordering::SeqCst;
+
+use tempfile::TempDir;
+
 use super::*;
 use crate::keyring::VaultBackend;
 use crate::keyring::tests::FakeKeyring;
+use crate::mcp_oauth_sealed::MCP_OAUTH_SEALED_FILENAME;
 
 pub(super) fn record(server: &str) -> McpOAuthRecord {
     McpOAuthRecord {
@@ -31,22 +36,64 @@ pub(super) fn record(server: &str) -> McpOAuthRecord {
     }
 }
 
+fn account(server: &str, id: &str) -> McpOAuthRecord {
+    let mut rec = record(server);
+    rec.account_id = Some(id.into());
+    rec
+}
+
+fn secret_folder() -> (TempDir, Arc<FileSecretStore>) {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = FileSecretStore::open(dir.path().join("secrets")).unwrap();
+    (dir, Arc::new(secrets))
+}
+
+/// A store whose sealing key is sealed under `keyring`.
+fn keyring_store(secrets: &Arc<FileSecretStore>, keyring: &FakeKeyring) -> McpOAuthTokenStore {
+    McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys())
+}
+
+/// A store given its key by the OS keychain.
+fn keychain_store(secrets: &Arc<FileSecretStore>, key: [u8; 32]) -> McpOAuthTokenStore {
+    McpOAuthTokenStore::with_secret_store_and_keychain(secrets.clone(), Some(key))
+}
+
+/// Overwrites the item `name` with bytes that do not open.
+fn damage(secrets: &FileSecretStore, name: &str) {
+    secrets.set(name, &[SEAL_VERSION; 64]).unwrap();
+}
+
+/// Writes `server`'s record past the index, as before the index existed.
+fn save_unindexed(secrets: &FileSecretStore, store: &McpOAuthTokenStore, server: &str) {
+    let sealed = store.seal(&record(server)).unwrap();
+    secrets.set(&record_name(server), &sealed).unwrap();
+}
+
+/// No file under `secrets/` holds any of `texts` in the clear.
+fn assert_sealed(dir: &TempDir, texts: &[&str]) {
+    for entry in std::fs::read_dir(dir.path().join("secrets")).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        for text in texts {
+            let found = bytes.windows(text.len()).any(|w| w == text.as_bytes());
+            assert!(!found, "{text} written in the clear in {path:?}");
+        }
+    }
+}
+
+const CANARIES: [&str; 4] = ["CANARY-access", "CANARY-refresh", "CANARY-client", "linear"];
+
 #[test]
 fn locked_sealed_bundle_refuses_writes_without_overwriting_existing_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let secrets_dir = dir.path().join("secrets");
-    let fs_store = Arc::new(FileSecretStore::open(&secrets_dir).unwrap());
-    let store_a =
-        McpOAuthTokenStore::with_secret_store_and_keychain(fs_store.clone(), Some([0x11u8; 32]));
-    let rec = record("linear");
-    store_a.save(&rec).unwrap();
+    let (dir, secrets) = secret_folder();
+    let store_a = keychain_store(&secrets, [0x11u8; 32]);
+    store_a.save(&record("linear")).unwrap();
 
-    let sealed_path = secrets_dir.join(crate::mcp_oauth_sealed::MCP_OAUTH_SEALED_FILENAME);
+    let sealed_path = dir.path().join("secrets").join(MCP_OAUTH_SEALED_FILENAME);
     let original_bytes = std::fs::read(&sealed_path).unwrap();
 
     // Opening with a mismatched keychain master key locks fail-closed and NEVER overwrites!
-    let store_wrong =
-        McpOAuthTokenStore::with_secret_store_and_keychain(fs_store, Some([0x22u8; 32]));
+    let store_wrong = keychain_store(&secrets, [0x22u8; 32]);
     let err = store_wrong.save(&record("notion")).unwrap_err();
     assert_eq!(err.kind(), "locked");
     assert!(store_wrong.is_locked());
@@ -61,22 +108,17 @@ fn locked_sealed_bundle_refuses_writes_without_overwriting_existing_file() {
 fn multi_account_storage_keys_stay_isolated_while_preserving_server_identity() {
     let dir = tempfile::tempdir().unwrap();
     let store = McpOAuthTokenStore::open(dir.path()).unwrap();
-    let default_rec = record("gmail");
-    let mut work_rec = record("gmail");
-    work_rec.account_id = Some("work".into());
+    let mut work_rec = account("gmail", "work");
     work_rec.account_label = Some("Work Gmail".into());
     work_rec.access_token = "CANARY-work-token".into();
 
-    store.save(&default_rec).unwrap();
+    store.save(&record("gmail")).unwrap();
     store.save(&work_rec).unwrap();
 
-    let loaded_default = store.load_account("gmail", None).unwrap().unwrap();
-    let loaded_work = store.load_account("gmail", Some("work")).unwrap().unwrap();
-    assert_eq!(loaded_default.server, "gmail");
-    assert_eq!(loaded_default.account_id, None);
-    assert_eq!(loaded_work.server, "gmail");
-    assert_eq!(loaded_work.account_id.as_deref(), Some("work"));
-    assert_eq!(loaded_work.access_token, "CANARY-work-token");
+    let loaded_default = store.load_account("gmail", None).unwrap();
+    let loaded_work = store.load_account("gmail", Some("work")).unwrap();
+    assert_eq!(loaded_default, Some(record("gmail")));
+    assert_eq!(loaded_work, Some(work_rec));
 
     // Removing work account leaves default account intact.
     assert!(store.remove_account("gmail", Some("work")).unwrap());
@@ -93,13 +135,7 @@ fn records_are_sealed_on_disk_and_round_trip() {
     assert!(store.load("linear").unwrap().as_ref() == Some(&rec));
 
     // Nothing on disk holds a token, the client secret or the server name in the clear.
-    for entry in std::fs::read_dir(dir.path().join("secrets")).unwrap() {
-        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
-        let text = String::from_utf8_lossy(&bytes);
-        for canary in ["CANARY-access", "CANARY-refresh", "CANARY-client", "linear"] {
-            assert!(!text.contains(canary), "{canary} written in the clear");
-        }
-    }
+    assert_sealed(&dir, &CANARIES);
 
     // A fresh store instance (host restart) opens it with the persisted key.
     let reopened = McpOAuthTokenStore::open(dir.path()).unwrap();
@@ -135,17 +171,16 @@ fn debug_and_connection_never_show_secrets() {
     assert_eq!(rec.secret_values().count(), 3);
 }
 
-fn file_store(dir: &std::path::Path) -> (Arc<FileSecretStore>, McpOAuthTokenStore) {
-    let secrets = Arc::new(FileSecretStore::open(dir.join("secrets")).unwrap());
+fn file_store() -> (TempDir, Arc<FileSecretStore>, McpOAuthTokenStore) {
+    let (dir, secrets) = secret_folder();
     let backend = VaultBackend::EnvKey(goat2_contracts::HostSecret::new([5; 32]));
     let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, backend.into_keys());
-    (secrets, store)
+    (dir, secrets, store)
 }
 
 #[test]
 fn the_index_names_every_saved_server_until_it_is_removed() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_, store) = file_store(dir.path());
+    let (_dir, _, store) = file_store();
     store.save(&record("linear")).unwrap();
     store.save(&record("github")).unwrap();
     store.save(&record("linear")).unwrap();
@@ -154,52 +189,32 @@ fn the_index_names_every_saved_server_until_it_is_removed() {
     assert_eq!(store.indexed_servers().unwrap(), ["github"]);
     // An entry left without its record (a crash between the two writes) is dropped on request.
     store.ensure_indexed("ghost").unwrap();
-    assert_eq!(
-        store.indexed_servers().unwrap(),
-        ["github"],
-        "no record, no entry"
-    );
+    let indexed = store.indexed_servers().unwrap();
+    assert_eq!(indexed, ["github"], "no record, no entry");
     store.unindex_if_absent("github").unwrap();
-    assert_eq!(
-        store.indexed_servers().unwrap(),
-        ["github"],
-        "a server with a record stays"
-    );
+    let indexed = store.indexed_servers().unwrap();
+    assert_eq!(indexed, ["github"], "a server with a record stays");
 }
 
 #[test]
 fn only_records_no_index_or_configured_server_names_are_swept() {
-    let dir = tempfile::tempdir().unwrap();
-    let (secrets, store) = file_store(dir.path());
+    let (dir, secrets, store) = file_store();
     // Saved before the index existed: written past it.
-    for server in ["removed-before-upgrade", "configured"] {
-        secrets
-            .set(&record_name(server), &store.seal(&record(server)).unwrap())
-            .unwrap();
-    }
+    save_unindexed(&secrets, &store, "removed-before-upgrade");
+    save_unindexed(&secrets, &store, "configured");
     store.save(&record("indexed")).unwrap();
     secrets.set("other-secret", b"not ours").unwrap();
-    secrets
-        .set("mcp-oauth-record-not-a-digest", b"not a record name")
-        .unwrap();
+    let not_a_digest = "mcp-oauth-record-not-a-digest";
+    secrets.set(not_a_digest, b"not a record name").unwrap();
 
     let keep = BTreeSet::from(["configured".to_owned()]);
     assert_eq!(store.remove_unindexed_records(&keep).unwrap(), 1);
-    assert!(
-        secrets
-            .get(&record_name("removed-before-upgrade"))
-            .unwrap()
-            .is_none()
-    );
+    let removed = record_name("removed-before-upgrade");
+    assert!(secrets.get(&removed).unwrap().is_none());
     assert!(store.load("configured").unwrap().is_some());
     assert!(store.load("indexed").unwrap().is_some());
     assert!(secrets.get("other-secret").unwrap().is_some());
-    assert!(
-        secrets
-            .get("mcp-oauth-record-not-a-digest")
-            .unwrap()
-            .is_some()
-    );
+    assert!(secrets.get(not_a_digest).unwrap().is_some());
     assert!(dir.path().join("secrets/mcp-oauth-seal-key.vault").exists());
     assert!(
         secrets.get(MCP_OAUTH_KEY_NAME).unwrap().is_none(),
@@ -213,18 +228,10 @@ fn only_records_no_index_or_configured_server_names_are_swept() {
 
 #[test]
 fn an_unreadable_index_deletes_nothing_and_sign_in_still_saves() {
-    let dir = tempfile::tempdir().unwrap();
-    let (secrets, store) = file_store(dir.path());
+    let (_dir, secrets, store) = file_store();
     store.save(&record("indexed")).unwrap();
-    secrets
-        .set(
-            &record_name("unindexed"),
-            &store.seal(&record("unindexed")).unwrap(),
-        )
-        .unwrap();
-    secrets
-        .set(MCP_OAUTH_INDEX_NAME, &[SEAL_VERSION; 64])
-        .unwrap();
+    save_unindexed(&secrets, &store, "unindexed");
+    damage(&secrets, MCP_OAUTH_INDEX_NAME);
 
     assert!(store.indexed_servers().is_err());
     assert!(store.remove_unindexed_records(&BTreeSet::new()).is_err());
@@ -237,30 +244,15 @@ fn an_unreadable_index_deletes_nothing_and_sign_in_still_saves() {
 
 #[test]
 fn sealed_bundle_tracks_saves_and_removals_while_corrupt_bin_fails_closed() {
-    let dir = tempfile::tempdir().unwrap();
-    let (secrets, store) = file_store(dir.path());
-    let rec = record("linear");
-    store.save(&rec).unwrap();
+    let (dir, secrets, store) = file_store();
+    store.save(&record("linear")).unwrap();
 
-    let sealed_path = dir
-        .path()
-        .join("secrets")
-        .join(crate::mcp_oauth_sealed::MCP_OAUTH_SEALED_FILENAME);
+    let sealed_path = dir.path().join("secrets").join(MCP_OAUTH_SEALED_FILENAME);
     assert!(sealed_path.is_file(), "mcp-oauth.sealed must be created");
-
-    let raw_sealed = std::fs::read(&sealed_path).unwrap();
-    let text = String::from_utf8_lossy(&raw_sealed);
-    for canary in ["CANARY-access", "CANARY-refresh", "CANARY-client", "linear"] {
-        assert!(
-            !text.contains(canary),
-            "{canary} leaked into mcp-oauth.sealed"
-        );
-    }
+    assert_sealed(&dir, &CANARIES);
 
     // Corrupting the per-server .bin record must still fail closed (never fall back to .sealed).
-    secrets
-        .set(&record_name("linear"), &[SEAL_VERSION; 64])
-        .unwrap();
+    damage(&secrets, &record_name("linear"));
     assert!(
         store.load("linear").is_err(),
         "corrupt .bin record must fail closed rather than falling back to mcp-oauth.sealed"
@@ -280,10 +272,9 @@ fn sealed_bundle_tracks_saves_and_removals_while_corrupt_bin_fails_closed() {
 /// Everything an older version stored under a plaintext seal key opens after the key is sealed.
 #[test]
 fn a_plaintext_seal_key_is_sealed_and_every_old_record_still_opens() {
-    let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(FileSecretStore::open(dir.path().join("secrets")).unwrap());
+    let (dir, secrets) = secret_folder();
     let old_key = *b"CANARY-seal-key-of-an-old-host!!";
-    let old = McpOAuthTokenStore::with_secret_store_and_keychain(secrets.clone(), Some(old_key));
+    let old = keychain_store(&secrets, old_key);
     old.save(&record("linear")).unwrap();
     let mut gone = record("gone");
     gone.revocation_endpoint = Some("https://auth.example.com/revoke".into());
@@ -295,7 +286,7 @@ fn a_plaintext_seal_key_is_sealed_and_every_old_record_still_opens() {
 
     let keyring = FakeKeyring::default();
     for _restart in 0..2 {
-        let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
+        let store = keyring_store(&secrets, &keyring);
         assert!(store.load("linear").unwrap().as_ref() == Some(&record("linear")));
         assert_eq!(store.indexed_servers().unwrap(), ["linear"]);
         assert_eq!(store.list_pending_revocations().unwrap().len(), 1);
@@ -305,28 +296,19 @@ fn a_plaintext_seal_key_is_sealed_and_every_old_record_still_opens() {
         store.save(&record("linear")).unwrap();
         assert!(secrets.get(MCP_OAUTH_KEY_NAME).unwrap().is_none());
     }
-    for entry in std::fs::read_dir(dir.path().join("secrets")).unwrap() {
-        let path = entry.unwrap().path();
-        let bytes = std::fs::read(&path).unwrap();
-        assert!(
-            !bytes.windows(6).any(|w| w == b"CANARY"),
-            "{}",
-            path.display()
-        );
-    }
+    assert_sealed(&dir, &["CANARY"]);
 }
 
 /// The previous release on a folder this version already sealed: it makes a plaintext key.
 fn older_release(secrets: &Arc<FileSecretStore>) -> McpOAuthTokenStore {
     let key = *b"CANARY-key-an-older-release-made";
     secrets.create(MCP_OAUTH_KEY_NAME, &key).unwrap();
-    McpOAuthTokenStore::with_secret_store_and_keychain(secrets.clone(), Some(key))
+    keychain_store(secrets, key)
 }
 
 #[test]
 fn a_first_sign_in_on_an_older_release_does_not_lock_the_store() {
-    let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(FileSecretStore::open(dir.path().join("secrets")).unwrap());
+    let (_dir, secrets) = secret_folder();
     let keyring = FakeKeyring::default();
     // The vault is there for another secret; MCP OAuth was never used.
     let vault = VaultCore::new(secrets.directory().unwrap(), keyring.keys().unwrap());
@@ -338,15 +320,11 @@ fn a_first_sign_in_on_an_older_release_does_not_lock_the_store() {
     older.save(&record("linear")).unwrap();
     older.save_sealed_connector_secret("gmail", b"x").unwrap();
     for restart in 0..2 {
-        let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
+        let store = keyring_store(&secrets, &keyring);
         // Signed out rather than locked, also for the server the older release signed in to.
         assert_eq!(store.load("linear").unwrap().is_some(), restart == 1);
-        assert!(
-            store
-                .load_sealed_connector_secret("gmail")
-                .unwrap()
-                .is_none()
-        );
+        let connector = store.load_sealed_connector_secret("gmail").unwrap();
+        assert!(connector.is_none());
         store.save(&record("linear")).unwrap();
         assert_eq!(store.indexed_servers().unwrap(), ["linear"]);
         assert!(!store.is_locked());
@@ -358,19 +336,17 @@ fn a_first_sign_in_on_an_older_release_does_not_lock_the_store() {
 
 #[test]
 fn an_older_release_beside_a_sealed_key_costs_only_what_it_saved() {
-    let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(FileSecretStore::open(dir.path().join("secrets")).unwrap());
+    let (_dir, secrets) = secret_folder();
     let keyring = FakeKeyring::default();
-    let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
-    store
-        .save_sealed_connector_secret("gmail", b"ours")
-        .unwrap();
+    let store = keyring_store(&secrets, &keyring);
+    let ours = b"ours";
+    store.save_sealed_connector_secret("gmail", ours).unwrap();
     let older = older_release(&secrets);
     older.save(&record("linear")).unwrap();
     for _restart in 0..2 {
-        let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
+        let store = keyring_store(&secrets, &keyring);
         let connector = store.load_sealed_connector_secret("gmail").unwrap();
-        assert_eq!(connector.unwrap().as_slice(), b"ours");
+        assert_eq!(connector.unwrap().as_slice(), ours);
         assert!(store.load("linear").unwrap().is_none());
         store.save(&record("notion")).unwrap();
         assert!(store.remove("notion").unwrap());
@@ -380,38 +356,27 @@ fn an_older_release_beside_a_sealed_key_costs_only_what_it_saved() {
     store.save(&record("notion")).unwrap();
     let older = older_release(&secrets);
     assert!(older.save(&record("linear")).is_err());
-    let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
+    let store = keyring_store(&secrets, &keyring);
     assert!(store.load("notion").unwrap().as_ref() == Some(&record("notion")));
     assert_eq!(store.indexed_servers().unwrap(), ["notion"]);
     assert!(secrets.get(MCP_OAUTH_KEY_NAME).unwrap().is_none());
 
     // A damaged index is made again from the bundle, so no sign-in is swept without being revoked.
-    let mut work = record("notion");
-    work.account_id = Some("work".into());
-    store.save(&work).unwrap();
-    secrets
-        .set(MCP_OAUTH_INDEX_NAME, &[SEAL_VERSION; 64])
-        .unwrap();
+    store.save(&account("notion", "work")).unwrap();
+    damage(&secrets, MCP_OAUTH_INDEX_NAME);
     older_release(&secrets);
-    let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
-    assert!(
-        store
-            .load_account("notion", Some("work"))
-            .unwrap()
-            .is_some()
-    );
+    let store = keyring_store(&secrets, &keyring);
+    let work = store.load_account("notion", Some("work")).unwrap();
+    assert!(work.is_some());
     assert_eq!(store.remove_unindexed_records(&BTreeSet::new()).unwrap(), 0);
     assert_eq!(store.indexed_servers().unwrap().len(), 2);
 }
 
 #[test]
 fn without_a_usable_key_nothing_is_saved_and_no_key_file_appears() {
-    let dir = tempfile::tempdir().unwrap();
-    let secrets = Arc::new(FileSecretStore::open(dir.path().join("secrets")).unwrap());
+    let (_dir, secrets) = secret_folder();
     let keyring = FakeKeyring::default();
-    keyring
-        .refuses
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    keyring.refuses.store(true, SeqCst);
     for keys in [None, keyring.keys()] {
         let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keys);
         assert!(store.load("linear").unwrap().is_none());
@@ -422,18 +387,15 @@ fn without_a_usable_key_nothing_is_saved_and_no_key_file_appears() {
             "it works again once the keyring unlocks"
         );
     }
-    keyring
-        .refuses
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    let store = McpOAuthTokenStore::with_keys(secrets, None, keyring.keys());
+    keyring.refuses.store(false, SeqCst);
+    let store = keyring_store(&secrets, &keyring);
     store.save(&record("linear")).unwrap();
 }
 
 /// The borrowed form that is written has every field the stored form reads.
 #[test]
 fn the_written_record_reads_back_whole() {
-    let mut full = record("linear");
-    full.account_id = Some("work".into());
+    let mut full = account("linear", "work");
     full.account_label = Some("Work".into());
     full.revocation_endpoint = Some("https://auth.example.com/revoke".into());
     full.needs_sign_in = true;
@@ -461,12 +423,8 @@ fn the_secrets_of_one_connector_are_deleted_by_their_beginning() {
         store.save_sealed_connector_secret(key, b"value").unwrap();
     }
     assert_eq!(store.remove_sealed_connector_secrets_of("").unwrap(), 0);
-    assert_eq!(
-        store
-            .remove_sealed_connector_secrets_of("connector-install-acme_")
-            .unwrap(),
-        2
-    );
+    let removed = store.remove_sealed_connector_secrets_of("connector-install-acme_");
+    assert_eq!(removed.unwrap(), 2);
     let there = |key: &str| store.load_sealed_connector_secret(key).unwrap().is_some();
     assert!(!there("connector-install-acme_1-key") && !there("connector-install-acme_2-key"));
     assert!(there("connector-install-acme-2_1-key") && there("gmail"));
@@ -477,10 +435,9 @@ fn the_secrets_of_one_connector_are_deleted_by_their_beginning() {
 #[test]
 fn two_stores_saving_at_once_keep_every_account_through_the_sweep() {
     let dir = tempfile::tempdir().unwrap();
-    McpOAuthTokenStore::open(dir.path())
-        .unwrap()
-        .save(&record("gmail"))
-        .unwrap();
+    let store = McpOAuthTokenStore::open(dir.path()).unwrap();
+    store.save(&record("gmail")).unwrap();
+    drop(store);
     const ACCOUNTS: usize = 12;
     let start = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
@@ -491,9 +448,8 @@ fn two_stores_saving_at_once_keep_every_account_through_the_sweep() {
                 store.indexed_servers().unwrap();
                 start.wait();
                 for n in 0..ACCOUNTS {
-                    let mut rec = record("gmail");
-                    rec.account_id = Some(format!("p{process}-{n}"));
-                    store.save(&rec).unwrap();
+                    let id = format!("p{process}-{n}");
+                    store.save(&account("gmail", &id)).unwrap();
                 }
             });
         }
@@ -503,14 +459,9 @@ fn two_stores_saving_at_once_keep_every_account_through_the_sweep() {
     assert_eq!(store.remove_unindexed_records(&configured).unwrap(), 0);
     for process in 0..2 {
         for n in 0..ACCOUNTS {
-            let account = format!("p{process}-{n}");
-            assert!(
-                store
-                    .load_account("gmail", Some(&account))
-                    .unwrap()
-                    .is_some(),
-                "{account} was lost"
-            );
+            let id = format!("p{process}-{n}");
+            let kept = store.load_account("gmail", Some(&id)).unwrap();
+            assert!(kept.is_some(), "{id} was lost");
         }
     }
 }

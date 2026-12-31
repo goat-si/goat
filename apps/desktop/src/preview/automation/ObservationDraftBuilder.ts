@@ -6,6 +6,7 @@ import { isSensitiveOopifOrigin, isSensitiveOrigin } from "../sensitiveOriginHos
 import { type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect, type ScrollOffset } from "./Observation.ts";
 import { authoredName, fieldLabelOf, isDrawnAsDots, maskObservationSources } from "./ObservationDraftAxMask.ts";
 import { isOutsideViewport, collectElementStates, computeOccludedNodes } from "./ObservationElementMeta.ts";
+import { rowsInReadingOrder } from "./observationFlow.ts";
 import { finiteOr0 } from "./snapshotGeometry.ts";
 
 export interface DomSnapshot {
@@ -54,6 +55,7 @@ export const SNAPSHOT_STYLES = [
   "border-top-width",
   "padding-left",
   "padding-top",
+  "display",
 ] as const;
 
 export const MAX_DRAFT_ELEMENTS = 16_384;
@@ -96,6 +98,11 @@ const MAX_TYPED_VALUES = 512;
 const MAX_TYPED_CHARS = 65_536;
 const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const hintsOf = (a: Readonly<Record<string, string>>): FieldAttributes => ({
+  type: a["type"] ?? null, autocomplete: a["autocomplete"] ?? null, name: a["name"] ?? null, id: a["id"] ?? null,
+  ariaLabel: a["aria-label"] ?? null, placeholder: a["placeholder"] ?? null, title: a["title"] ?? null,
+});
 
 const originOf = (url: string): string | null => {
   try {
@@ -163,7 +170,7 @@ export function buildObservationDraft(input: {
   readonly fencedOrigins?: ReadonlySet<string>;
   readonly isFencedOrigin?: (origin: string) => boolean;
   readonly contentType?: "application/pdf";
-  readonly viewport?: { readonly width: number; readonly height: number };
+  readonly viewport?: { readonly width: number; readonly height: number }; readonly read?: boolean;
 }): { readonly draft: ObservationDraft; readonly sensitiveValues: ReadonlyArray<string> } {
   const { snapshot } = input;
   const budget = input.maxDraftElements ?? MAX_DRAFT_ELEMENTS;
@@ -407,15 +414,7 @@ export function buildObservationDraft(input: {
         const value = str(inputValues.get(node));
         if (
           isMaskableSensitiveValue(value) &&
-          input.isSensitiveField({
-            type: a["type"] ?? null,
-            autocomplete: a["autocomplete"] ?? null,
-            name: a["name"] ?? null,
-            id: a["id"] ?? null,
-            ariaLabel: a["aria-label"] ?? null,
-            placeholder: a["placeholder"] ?? null,
-            title: a["title"] ?? null,
-          })
+          input.isSensitiveField(hintsOf(a))
         )
           sensitiveValues.push(value);
         skip[node] = 1;
@@ -467,16 +466,7 @@ export function buildObservationDraft(input: {
       const fieldBackendId = nodes.backendNodeId?.[node] ?? -1;
       const fieldAx = masked.axOf(frameId, fieldBackendId);
       const sensitive =
-        input.isSensitiveField({
-          type: a["type"] ?? null,
-          autocomplete: a["autocomplete"] ?? null,
-          name: a["name"] ?? null,
-          id: a["id"] ?? null,
-          ariaLabel: a["aria-label"] ?? null,
-          placeholder: a["placeholder"] ?? null,
-          title: a["title"] ?? null,
-          label: fieldLabelOf(fieldAx),
-        }) ||
+        input.isSensitiveField({ ...hintsOf(a), label: fieldLabelOf(fieldAx) }) ||
         isDrawnAsDots(styleOf(node, "-webkit-text-security"));
       if (sensitive) {
         sensitiveField[node] = 1;
@@ -512,7 +502,9 @@ export function buildObservationDraft(input: {
       const name = emittedNames.get(ancestor) ?? "";
       return name !== "" && name.length <= MAX_NAME_STANDING_FOR_TEXT && collapse(name) === collapse(text);
     };
+    const first = elements.length, starts: number[] = [];
     for (let node = 0; node < count; node++) {
+      starts.push(elements.length);
       if (closed[node]) {
         const parent = parentOf(node);
         if (parent >= 0 && !closed[parent] && !reportedClosedHosts.has(parent)) {
@@ -536,7 +528,7 @@ export function buildObservationDraft(input: {
         // Text of a field (textarea text, editable content, option labels) is never a text run.
         if (fieldOf[node] !== -1) continue;
         const text = dotted.nodes.has(node) ? PASSWORD_VALUE_MASK : layoutText(node);
-        if (!layoutOf.has(node) || text.trim() === "" || styleOf(parent, "visibility") === "hidden" || namedByParent(node, text)) continue;
+        if (!layoutOf.has(node) || (text.trim() === "" && !input.read) || styleOf(parent, "visibility") === "hidden" || (!input.read && namedByParent(node, text))) continue;
         const bounds = boundsOf(node);
         push({ frameId, backendNodeId, parentBackendNodeId, role: "text", text, ...(isOutsideViewport(bounds, docViewport) ? { states: ["offscreen"] } : {}), ...(bounds ? { bounds } : {}) });
         continue;
@@ -630,6 +622,14 @@ export function buildObservationDraft(input: {
       }
       if (contentDoc !== undefined) walkDocument(contentDoc, childShift(node, contentDoc), visibleWithin(docViewport, boundsOf(node)));
     }
+    if (!input.read) return;
+    const rows = elements.splice(first);
+    const rowsAt = (node: number) => rows.slice((starts[node] ?? first) - first, (starts[node + 1] ?? Infinity) - first);
+    elements.push(...rowsInReadingOrder({
+      url, count, parentOf, tagOf, attrsOf: attrs, textOf: layoutText, styleOf, typeOf: (node) => nodes.nodeType?.[node],
+      rowOf: (node) => rowsAt(node).find((row) => row.frameId === frameId),
+      insideOf: (node) => rowsAt(node).filter((row) => row.frameId !== frameId),
+    }));
   };
   const inView = input.viewport && input.viewport.width > 0 && input.viewport.height > 0 ? input.viewport : undefined;
   walkDocument(0, { x: 0, y: 0 }, inView && { ...inView, scrollX: finiteOr0(top?.scrollOffsetX), scrollY: finiteOr0(top?.scrollOffsetY) });

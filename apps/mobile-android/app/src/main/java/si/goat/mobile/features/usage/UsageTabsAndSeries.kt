@@ -1,8 +1,7 @@
 package si.goat.mobile.features.usage
 
-import java.time.LocalDate
-import java.time.ZoneId
 import kotlin.math.abs
+import org.json.JSONObject
 
 /** True when paired environments alone warrant the Fleet tab (mirrors RN `usageTabs.ts:26-33`). */
 fun pairedFleetVisible(environments: List<UsageEnvironmentSummary>): Boolean {
@@ -60,6 +59,7 @@ fun heatmapRangeOf(range: UsageRange): UsageRange? = when (range) {
     UsageRange.DAY_1, UsageRange.DAYS_7 -> null
 }
 
+/** The numbers and the chart of the shown computers in one metric. */
 data class MergedUsageSeries(
     val totalTokens: Long,
     val costUsd: Double,
@@ -70,10 +70,11 @@ data class MergedUsageSeries(
     val reasoningTokens: Long,
     val cacheSavingsUsd: Double,
     val sessions: Int,
-    val recordCount: Int,
-    val providers: List<UsageProviderSlice>,
-    val models: List<UsageModelSummary>,
+    val providers: List<UsageShare<UsageProviderSlice>>,
+    val models: List<UsageShare<UsageModelSummary>>,
     val columns: List<UsageChartColumn>,
+    val bands: List<UsageStackedBand>,
+    val scaleMax: Double,
     val usesHourlyColumns: Boolean,
     val heatmap: HeatmapLayoutSpec?,
     val categoryCost: UsageCategoryCost,
@@ -85,158 +86,106 @@ data class MergedUsageSeries(
     val sourceMessages: List<String>,
     val chatGptAccounts: List<String>,
     val externalUsageLinks: List<UsageExternalLink>,
-    val activeUnitCount: Int,
     val tokensPerActiveUnit: Long,
-    val excludedMismatchEnvs: List<UsageEnvironmentSummary> = emptyList(),
-    val contributingEnvironmentIds: List<String> = emptyList(),
 ) {
-    val observedInputTokens: Long get() = cachedInputTokens + uncachedInputTokens
-
     val cachedInputShare: Double
-        get() = if (observedInputTokens <= 0L) 0.0 else (cachedInputTokens.toDouble() / observedInputTokens).coerceIn(0.0, 1.0)
+        get() {
+            val observed = cachedInputTokens + uncachedInputTokens
+            return if (observed <= 0L) 0.0 else (cachedInputTokens.toDouble() / observed).coerceIn(0.0, 1.0)
+        }
 
-    val isEmpty: Boolean
-        get() = totalTokens <= 0L && costUsd <= 0.0 && columns.all { it.totalTokens <= 0L && it.costUsd <= 0.0 } && models.isEmpty()
+    val isEmpty: Boolean get() = totalTokens <= 0L && costUsd <= 0.0 && scaleMax <= 0.0 && models.isEmpty()
 }
 
 /**
- * Merges selected environments into a single chart/breakdown series.
- * Environments with `!canReadDiagnostics` or `contractMismatch != null` (or `!hasSummary`) are
- * strictly excluded from totals, providers, models, and chart columns.
+ * Asks the shared core for the series of [selected] in one metric. A computer that may not be read, that speaks another
+ * contract or that has no summary does not count. Years of history are a megabyte of JSON, so keep this off the main thread.
  */
-fun mergeUsageEnvironments(
-    environments: List<UsageEnvironmentSummary>,
-    selectedIds: Set<String>?,
-    range: UsageRange,
-    window: UsageWindowRequest,
-    metric: UsageMetric,
-    zoneId: ZoneId,
-): MergedUsageSeries {
-    val selected = if (selectedIds == null) environments else environments.filter { it.environmentId in selectedIds }
-    val excludedMismatch = selected.filter { it.contractMismatch != null }
-    val contributing = selected.filter { it.canReadDiagnostics && it.contractMismatch == null && it.hasSummary }
-
-    val totalTokens = contributing.sumOf { it.totalTokens }
-    val costUsd = contributing.sumOf { it.costUsd }
-    val recordCount = contributing.sumOf { it.recordCount.coerceAtLeast(0) }
-    val unpricedShare = if (recordCount > 0) {
-        (contributing.sumOf { it.unpricedShare.coerceIn(0.0, 1.0) * it.recordCount.coerceAtLeast(0) } / recordCount)
-            .coerceIn(0.0, 1.0)
-    } else {
-        0.0
-    }
-
-    val providers = mergeAndSortProviders(contributing, metric)
-    val models = mergeAndSortModels(contributing, metric)
-    val mergedDaily = mergeDailyBuckets(contributing)
-    val mergedHourly = mergeHourlyBuckets(contributing)
-
-    val sinceTimeIso = window.sinceTimeIso
-    val untilTimeIso = window.untilTimeIso
-    val canUseHourly = range == UsageRange.DAY_1 &&
-        window.resolution == UsageResolution.HOUR &&
-        sinceTimeIso != null &&
-        untilTimeIso != null &&
-        hourlyCoversDays(mergedHourly, mergedDaily)
-
-    val rawColumns: List<UsageChartColumn>
-    val heatmapSinceDay: String
-    if (canUseHourly) {
-        val byHour = mergedHourly.associateBy { it.hourIso }
-        rawColumns = enumerateHourStarts(sinceTimeIso!!, untilTimeIso!!).map { hourIso ->
-            val b = byHour[hourIso]
-            UsageChartColumn(
-                key = hourIso,
-                label = UsageFormatting.formatHourLabel(hourIso, zoneId),
-                totalTokens = b?.totalTokens ?: 0L,
-                costUsd = b?.costUsd ?: 0.0,
-                sessions = b?.sessions ?: 0,
-                byProvider = b?.byProvider.orEmpty(),
-            )
-        }
-        heatmapSinceDay = window.sinceDay
-    } else {
-        val byDay = mergedDaily.associateBy { it.day }
-        val effectiveSince = resolveEffectiveSinceDay(range, window, mergedDaily)
-        val unTrimmed = enumerateDays(effectiveSince, window.untilDay).map { day ->
-            val b = byDay[day]
-            UsageChartColumn(
-                key = day,
-                label = UsageFormatting.formatDayShort(day),
-                totalTokens = b?.totalTokens ?: 0L,
-                costUsd = b?.costUsd ?: 0.0,
-                sessions = b?.sessions ?: 0,
-                byProvider = b?.byProvider.orEmpty(),
-            )
-        }
-        rawColumns = if (range == UsageRange.ALL) trimLeadingIdleDays(unTrimmed, ALL_MIN_COLUMNS) else unTrimmed
-        heatmapSinceDay = rawColumns.firstOrNull()?.key ?: window.sinceDay
-    }
-
-    val activeUnitCount = rawColumns.count { it.totalTokens > 0L || it.costUsd > 0.0 }
-    val columns = groupChartColumns(rawColumns, MAX_CHART_COLUMNS)
-    val heatmap = heatmapRangeOf(range)?.let {
-        buildHeatmapLayout(mergedDaily, heatmapSinceDay, window.untilDay, metric)
-    }
-    val transcriptCounts = linkedMapOf<String, Int>()
-    contributing.forEach { env ->
-        env.sharedTranscriptSource?.trim()?.takeIf { it.isNotEmpty() }?.let { src ->
-            transcriptCounts[src] = (transcriptCounts[src] ?: 0) + 1
+internal fun projectUsageSeries(selected: List<UsageEnvironmentSummary>, range: UsageRange, metric: UsageMetric, today: String): MergedUsageSeries {
+    val counted = selected.filter { it.canReadDiagnostics && it.contractMismatch == null && it.hasSummary }
+    val series = UsageRustPayloads.series(counted, range, metric, today) ?: JSONObject()
+    val totals = series.optJSONObject("totals") ?: JSONObject()
+    val totalTokens = totals.optLong("totalTokens")
+    val costUsd = totals.optFiniteDouble("costUsd")
+    val sources = counted.flatMap { it.models }.groupBy { it.provider to it.modelId }
+    val models = series.optJSONArray("models").mapObjects { row ->
+        UsageRustPayloads.model(row)?.let { model ->
+            val same = sources[model.provider to model.modelId].orEmpty()
+            val named = model.copy(displayName = same.firstOrNull()?.displayName ?: model.displayName, hasDailyBuckets = same.any { it.hasDailyBuckets })
+            UsageShare(named, row.optFiniteDouble("share"))
         }
     }
-    val externalLinks = linkedMapOf<String, UsageExternalLink>()
-    selected.flatMap { it.externalUsageLinks }.forEach { link ->
-        val existing = externalLinks[link.url]
-        externalLinks[link.url] = if (existing == null) {
-            link.copy(accounts = link.accounts.distinct())
-        } else {
-            existing.copy(
-                accounts = (existing.accounts + link.accounts).distinct(),
-                message = existing.message ?: link.message,
-            )
-        }
-    }
-
+    val hourly = series.optBoolean("hourly")
+    val activeUnits = series.optInt(if (hourly) "activeHourCount" else "activeDayCount")
+    val transcripts = counted.mapNotNull { it.sharedTranscriptSource?.trim()?.ifEmpty { null } }.groupingBy { it }.eachCount()
     return MergedUsageSeries(
         totalTokens = totalTokens,
         costUsd = costUsd,
-        cachedInputTokens = contributing.sumOf { it.cachedInputTokens },
-        uncachedInputTokens = contributing.sumOf { it.uncachedInputTokens },
-        cacheWriteTokens = contributing.sumOf { it.cacheWriteTokens },
-        outputTokens = contributing.sumOf { it.outputTokens },
-        reasoningTokens = contributing.sumOf { it.reasoningTokens },
-        cacheSavingsUsd = contributing.sumOf { it.cacheSavingsUsd },
-        sessions = contributing.sumOf { it.sessions },
-        recordCount = recordCount,
-        providers = providers,
+        cachedInputTokens = totals.optLong("cachedInputTokens"),
+        uncachedInputTokens = totals.optLong("uncachedInputTokens"),
+        cacheWriteTokens = totals.optLong("cacheCreationTokens"),
+        outputTokens = totals.optLong("outputTokens"),
+        reasoningTokens = totals.optLong("reasoningTokens"),
+        cacheSavingsUsd = totals.optFiniteDouble("cacheSavingsUsd"),
+        sessions = totals.optInt("sessions"),
+        providers = series.optJSONArray("providers").mapObjects { row -> UsageRustPayloads.provider(row)?.let { UsageShare(it, row.optFiniteDouble("share")) } },
         models = models,
-        columns = columns,
-        usesHourlyColumns = canUseHourly,
-        heatmap = heatmap,
+        columns = series.optJSONArray("columns").mapObjects(::chartColumn),
+        bands = series.optJSONArray("bands").mapObjects(::chartBand),
+        scaleMax = series.optFiniteDouble("scaleMax"),
+        usesHourlyColumns = hourly,
+        heatmap = series.optJSONObject("heatmap")?.let(::heatmap),
         categoryCost = UsageCategoryCost(
-            inputUsd = contributing.sumOf { it.categoryCost.inputUsd },
-            cacheReadUsd = contributing.sumOf { it.categoryCost.cacheReadUsd },
-            cacheWriteUsd = contributing.sumOf { it.categoryCost.cacheWriteUsd },
-            outputUsd = contributing.sumOf { it.categoryCost.outputUsd },
+            inputUsd = counted.sumOf { it.categoryCost.inputUsd },
+            cacheReadUsd = counted.sumOf { it.categoryCost.cacheReadUsd },
+            cacheWriteUsd = counted.sumOf { it.categoryCost.cacheWriteUsd },
+            outputUsd = counted.sumOf { it.categoryCost.outputUsd },
         ),
         speedCost = UsageSpeedCost(
-            standardUsd = contributing.sumOf { it.speedCost.standardUsd },
-            fastUsd = contributing.sumOf { it.speedCost.fastUsd },
-            ultrafastUsd = contributing.sumOf { it.speedCost.ultrafastUsd },
+            standardUsd = counted.sumOf { it.speedCost.standardUsd },
+            fastUsd = counted.sumOf { it.speedCost.fastUsd },
+            ultrafastUsd = counted.sumOf { it.speedCost.ultrafastUsd },
         ),
-        unpricedShare = unpricedShare,
-        periodOnlyModel = models.singleOrNull()?.takeIf { (totalTokens > 0L || costUsd > 0.0) && !it.hasDailyBuckets },
-        showsLiveThreadSnapshots = contributing.any { it.isThreadSnapshotOnly },
-        duplicateTranscriptSources = transcriptCounts.filterValues { it >= 2 }.keys.toList(),
+        unpricedShare = totals.optFiniteDouble("unpricedShare"),
+        periodOnlyModel = models.singleOrNull()?.row?.takeIf { (totalTokens > 0L || costUsd > 0.0) && !it.hasDailyBuckets },
+        showsLiveThreadSnapshots = counted.any { it.isThreadSnapshotOnly },
+        duplicateTranscriptSources = transcripts.filterValues { it >= 2 }.keys.toList(),
         sourceMessages = selected.flatMap { it.sourceMessages }.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
         chatGptAccounts = selected.flatMap { it.chatGptAccounts }.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
-        externalUsageLinks = externalLinks.values.toList(),
-        activeUnitCount = activeUnitCount,
-        tokensPerActiveUnit = if (activeUnitCount > 0) totalTokens / activeUnitCount else 0L,
-        excludedMismatchEnvs = excludedMismatch,
-        contributingEnvironmentIds = contributing.map { it.environmentId },
+        externalUsageLinks = selected.flatMap { it.externalUsageLinks }.groupBy { it.url }.values.map { links ->
+            links.first().copy(accounts = links.flatMap { it.accounts }.distinct(), message = links.firstNotNullOfOrNull { it.message })
+        },
+        tokensPerActiveUnit = if (activeUnits > 0) totalTokens / activeUnits else 0L,
     )
 }
+
+private fun chartColumn(row: JSONObject) = UsageChartColumn(
+    key = row.optString("key"),
+    startKey = row.optString("startKey"),
+    endKey = if (row.isNull("endKey")) null else row.optString("endKey"),
+    total = row.optFiniteDouble("total"),
+    segments = row.optJSONArray("segments").mapObjects { part ->
+        UsageProviderKind.byId(part.optString("provider"))?.let { UsageChartSegment(it, part.optFiniteDouble("value")) }
+    },
+)
+
+private fun chartBand(row: JSONObject): UsageStackedBand? {
+    val provider = UsageProviderKind.byId(row.optString("provider")) ?: return null
+    val points = row.optJSONArray("points") ?: return null
+    return UsageStackedBand(provider, (0 until points.length()).map { i -> points.getJSONArray(i).let { it.getDouble(0) to it.getDouble(1) } })
+}
+
+private fun heatmap(row: JSONObject) = HeatmapLayoutSpec(
+    weeks = row.optInt("weeks"),
+    cells = row.optJSONArray("days").mapObjects { day ->
+        HeatmapCell(
+            day = day.optString("date"), inRange = day.optBoolean("inRange"), totalTokens = day.optLong("totalTokens"),
+            costUsd = day.optFiniteDouble("costUsd"), sessions = day.optInt("sessions"), grade = day.optInt("grade"),
+        )
+    },
+    months = row.optJSONArray("months").mapObjects { HeatmapMonthMarker(it.optInt("week"), it.optInt("month")) },
+    activeDayCount = row.optInt("activeDays"),
+)
 
 /**
  * Folds duplicate subscription limit accounts across environments sharing `(provider, email)`,
@@ -311,97 +260,6 @@ fun findAccountDetail(
         return ResolvedUsageAccountDetail(group = group, account = account, selectedWindow = selectedWindow)
     }
     return null
-}
-
-private fun mergeAndSortProviders(contributing: List<UsageEnvironmentSummary>, metric: UsageMetric): List<UsageProviderSlice> {
-    val merged = mergeProviderSlices(contributing.flatMap { it.providers })
-    val comparator = when (metric) {
-        UsageMetric.COST -> compareByDescending<UsageProviderSlice> { it.costUsd }
-            .thenByDescending { it.totalTokens }.thenBy { it.provider.ordinal }
-        UsageMetric.TOKENS -> compareByDescending<UsageProviderSlice> { it.totalTokens }
-            .thenByDescending { it.costUsd }.thenBy { it.provider.ordinal }
-    }
-    return merged.sortedWith(comparator)
-}
-
-private fun mergeAndSortModels(contributing: List<UsageEnvironmentSummary>, metric: UsageMetric): List<UsageModelSummary> {
-    val byKey = LinkedHashMap<Pair<String, UsageProviderKind>, UsageModelSummary>()
-    for (model in contributing.flatMap { it.models }) {
-        val key = model.modelId to model.provider
-        val prev = byKey[key]
-        byKey[key] = if (prev == null) {
-            model
-        } else {
-            val combinedCost = if (prev.costUsd == null && model.costUsd == null) null else (prev.costUsd ?: 0.0) + (model.costUsd ?: 0.0)
-            prev.copy(
-                totalTokens = prev.totalTokens + model.totalTokens,
-                costUsd = combinedCost,
-                hasDailyBuckets = prev.hasDailyBuckets || model.hasDailyBuckets,
-            )
-        }
-    }
-    val comparator = when (metric) {
-        UsageMetric.COST -> compareByDescending<UsageModelSummary> { it.costUsd ?: -1.0 }
-            .thenByDescending { it.totalTokens }.thenBy { it.displayName }
-        UsageMetric.TOKENS -> compareByDescending<UsageModelSummary> { it.totalTokens }
-            .thenByDescending { it.costUsd ?: -1.0 }.thenBy { it.displayName }
-    }
-    return byKey.values.sortedWith(comparator)
-}
-
-private fun mergeDailyBuckets(contributing: List<UsageEnvironmentSummary>): List<UsageDayBucket> {
-    val byDay = LinkedHashMap<String, UsageDayBucket>()
-    for (b in contributing.flatMap { it.daily }) {
-        val prev = byDay[b.day]
-        byDay[b.day] = if (prev == null) {
-            b.copy(byProvider = mergeProviderSlices(b.byProvider))
-        } else {
-            UsageDayBucket(
-                day = b.day,
-                totalTokens = prev.totalTokens + b.totalTokens,
-                costUsd = prev.costUsd + b.costUsd,
-                sessions = prev.sessions + b.sessions,
-                byProvider = mergeProviderSlices(prev.byProvider + b.byProvider),
-            )
-        }
-    }
-    return byDay.values.sortedBy { it.day }
-}
-
-private fun mergeHourlyBuckets(contributing: List<UsageEnvironmentSummary>): List<UsageHourlyBucket> {
-    val byHour = LinkedHashMap<String, UsageHourlyBucket>()
-    for (b in contributing.flatMap { it.hourly }) {
-        val prev = byHour[b.hourIso]
-        byHour[b.hourIso] = if (prev == null) {
-            b.copy(byProvider = mergeProviderSlices(b.byProvider))
-        } else {
-            UsageHourlyBucket(
-                hourIso = b.hourIso,
-                totalTokens = prev.totalTokens + b.totalTokens,
-                costUsd = prev.costUsd + b.costUsd,
-                sessions = prev.sessions + b.sessions,
-                byProvider = mergeProviderSlices(prev.byProvider + b.byProvider),
-            )
-        }
-    }
-    return byHour.values.sortedBy { it.hourIso }
-}
-
-private fun resolveEffectiveSinceDay(
-    range: UsageRange,
-    window: UsageWindowRequest,
-    mergedDaily: List<UsageDayBucket>,
-): String {
-    if (range != UsageRange.ALL) return window.sinceDay
-    val untilLocal = runCatching { LocalDate.parse(window.untilDay) }.getOrNull() ?: return window.sinceDay
-    val windowSince = runCatching { LocalDate.parse(window.sinceDay) }.getOrNull() ?: untilLocal
-    val minStart = untilLocal.minusDays((ALL_MIN_COLUMNS - 1).toLong())
-    val firstActive = mergedDaily
-        .filter { it.totalTokens > 0L || it.costUsd > 0.0 }
-        .mapNotNull { runCatching { LocalDate.parse(it.day) }.getOrNull() }
-        .minOrNull()
-    val desired = if (firstActive != null && firstActive.isBefore(minStart)) firstActive else minStart
-    return (if (desired.isBefore(windowSince)) windowSince else desired).toString()
 }
 
 private fun UsageLimitAccount.withEnvironmentLabel(envLabel: String): UsageLimitAccount {

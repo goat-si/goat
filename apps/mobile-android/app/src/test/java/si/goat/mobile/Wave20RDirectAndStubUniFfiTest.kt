@@ -183,6 +183,7 @@ class Wave20RDirectAndStubUniFfiTest {
         assertNull(usage.usageFormatOmittedMachinesNotice(1L, null))
         assertUnavailable(usage.usageParseScopedFleetPayload("e", "l", "{}", "2026-12-16", "2026-12-22", NOW_MS))
         assertUnavailable(usage.usageParsePeerScopedPayload("n", "N", "{}", "2026-12-16", "2026-12-22", NOW_MS))
+        assertUnavailable(usage.usageParseDirectMachinePayload("n", "N", "{}", "2026-12-16", "2026-12-22", NOW_MS))
         assertUnavailable(usage.usageAggregateFleetWithCollapse(fleetInput("{}")))
         assertUnavailable(usage.deferredParseFoldedTurnRangesJson("{}"))
         assertUnavailable(usage.deferredResolveTurnRange(listOf(range), listOf(RustTurnSeqAnchor("r", 1L)), "r"))

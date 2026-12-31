@@ -61,6 +61,10 @@ pub const BLOCKED_HOSTS_CAPABILITY: &str = "blocked_browser_hosts";
 /// it is left out there, and that desktop goes on screening every site.
 pub const CAPTURE_REDACTION_CAPABILITY: &str = "browser_capture_redaction";
 
+/// The desktop's capability to replace a field's text, choose an option by its index and paste. An older one ignores
+/// the `replace` of a request and would add to the text, so without it these requests are refused before they are sent.
+pub const FIELD_WRITES_CAPABILITY: &str = "browser_field_writes";
+
 /// Advertised by an attached desktop when it cannot host or bootstrap browser tabs (e.g. quitting or hidden-window
 /// bootstrap failed; #7090). `is_attached()` stays true for non-tab capabilities like permission guides, while
 /// `tabs_available()` returns false so `availability.tab` never falsely reports available.
@@ -373,14 +377,7 @@ struct Attachment {
     next_request: u64,
     sink: RelaySink,
     pending: HashMap<String, Pending>,
-    /// The attach listed "permission_guide".
-    guide: bool,
-    /// The attach listed [BLOCKED_HOSTS_CAPABILITY].
-    blocked_hosts: bool,
-    /// The desktop listed [CAPTURE_REDACTION_CAPABILITY].
-    capture_redaction: bool,
-    /// False when the attach listed [TABS_UNAVAILABLE_CAPABILITY] (#7090).
-    tabs_available: bool,
+    caps: DesktopCaps,
     /// Guides this attachment may still show (shown or unanswered), each closed at most once.
     open_guides: VecDeque<String>,
 }
@@ -838,6 +835,15 @@ impl TabPort for TabRelay {
                 request,
                 ScreenTabRequest::Close { .. } | ScreenTabRequest::ReleaseClaimedTabs { .. }
             );
+        let writes_field = matches!(
+            request,
+            ScreenTabRequest::Paste(_)
+                | ScreenTabRequest::Select { index: Some(_), .. }
+                | ScreenTabRequest::TypeText {
+                    replace: Some(true),
+                    ..
+                }
+        );
         let claims = matches!(request, ScreenTabRequest::ClaimExternalTab { .. });
         let claim_run = claims.then(super::claim_run::current).flatten();
         let claim_thread = thread_key.as_str().to_owned();
@@ -853,15 +859,18 @@ impl TabPort for TabRelay {
                 // seen either here or not at all before this request is queued.
                 |state| {
                     let current = state.current.as_ref();
-                    if current.is_some_and(|a| !a.tabs_available) {
+                    if current.is_some_and(|a| !a.caps.tabs_available) {
                         return Some(TabSend::Unavailable);
                     }
                     reads_capture_redaction.store(
-                        current.is_some_and(|a| a.capture_redaction),
+                        current.is_some_and(|a| a.caps.capture_redaction),
                         Ordering::Relaxed,
                     );
-                    if unsupported && current.is_some_and(|a| !a.blocked_hosts) {
+                    if unsupported && current.is_some_and(|a| !a.caps.blocked_hosts) {
                         return Some(refused(ScreenTabRefusalReason::BlockedHostsUnsupported));
+                    }
+                    if writes_field && current.is_some_and(|a| !a.caps.field_writes) {
+                        return Some(refused(ScreenTabRefusalReason::UnsupportedOp));
                     }
                     if claims && !state.claims.admit(&claim_thread, claim_run.as_deref()) {
                         return Some(refused(ScreenTabRefusalReason::Expired));

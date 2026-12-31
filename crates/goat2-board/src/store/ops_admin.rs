@@ -796,6 +796,7 @@ impl BoardHandle {
                     is_owner: Some(id) == self.owner_member.as_ref(),
                     active: m.active,
                     working: false,
+                    queued: false,
                     done: self.state.done_members.contains(id),
                     muted: self.state.muted_members.contains(id),
                     held: false,

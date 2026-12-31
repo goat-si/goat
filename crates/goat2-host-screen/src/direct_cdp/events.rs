@@ -2,6 +2,8 @@
 //! lifecycle and dialogs. Events are handled in order; anything that needs a CDP round trip runs
 //! in its own task so a slow call never holds up the next paused request.
 
+#[path = "events_screencast.rs"]
+mod screencast;
 #[path = "events_transport.rs"]
 mod transport;
 
@@ -232,7 +234,12 @@ pub(super) fn handle_with_target(
         "Page.frameStartedLoading"
         | "Page.frameStoppedLoading"
         | "Page.lifecycleEvent"
-        | "Page.loadEventFired" => on_lifecycle(browser, session, &event.method, params),
+        | "Page.loadEventFired" => {
+            screencast::on_lifecycle(browser, session, &event.method, params);
+        }
+        "Page.screencastFrame" | "Page.screencastVisibilityChanged" => {
+            screencast::on_screencast(browser, session, &event.method, params);
+        }
         "Page.javascriptDialogOpening" => {
             if let Some(tab) = tab_of_session_or_child(browser, session) {
                 let kind = str_at(params, "/type").unwrap_or("alert").to_owned();
@@ -334,6 +341,11 @@ pub(super) fn handle_with_target(
                 let (source, unjudged, document) = {
                     let blocked_hosts = (browser.policy)().blocked_hosts;
                     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if method.starts_with("Runtime.")
+                        && super::ops_logs::is_off(&state, &tab, session)
+                    {
+                        return;
+                    }
                     if super::ops_logs::withhold_orphan(&mut state, &tab, session, method, params) {
                         return;
                     }
@@ -950,6 +962,7 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
         entry.main_frame_id = frame.to_owned();
     }
     let cross_document = entry.loader_id != loader;
+    let leaves_site = cross_document && !super::network_record::same_origin(&entry.url, url);
     entry.url = url.to_owned();
     if cross_document {
         entry
@@ -959,37 +972,8 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
         entry.invalidate_document();
     }
     entry.changed.notify_waiters();
-}
-
-fn on_lifecycle(browser: &Arc<Browser>, session: Option<&str>, method: &str, params: &Value) {
-    let Some(tab) = tab_of_session(browser, session) else {
-        return;
-    };
-    let frame = str_at(params, "/frameId");
-    browser.with_tab(&tab, |entry| {
-        if frame.is_some_and(|f| f != entry.main_frame_id) {
-            return;
-        }
-        match (method, str_at(params, "/name")) {
-            ("Page.frameStartedLoading", _) => {
-                entry.nav_phase = "loading";
-                entry.load_fired = false;
-                entry.paint_state.mark_unpainted();
-            }
-            ("Page.frameStoppedLoading", _)
-            | ("Page.loadEventFired", _)
-            | ("Page.lifecycleEvent", Some("load")) => {
-                entry.nav_phase = "loaded";
-                entry.load_fired = true;
-            }
-            (
-                "Page.lifecycleEvent",
-                Some("firstPaint" | "firstContentfulPaint" | "firstMeaningfulPaint"),
-            ) => {
-                entry.paint_state.mark_painted();
-            }
-            _ => return,
-        }
-        entry.changed.notify_waiters();
-    });
+    if leaves_site {
+        let tab_id = entry.tab_id.clone();
+        super::ops_logs::leave_site(browser, &mut state, &tab_id);
+    }
 }

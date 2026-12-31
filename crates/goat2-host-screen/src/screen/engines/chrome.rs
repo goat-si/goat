@@ -33,7 +33,6 @@ use crate::chrome_bridge::broker::{
     ConnectedProfileInfo,
 };
 use crate::chrome_bridge::event_bus::BridgeDelivery;
-use crate::chrome_bridge::installer::{self, BridgeChannel, InstallEnv};
 use crate::direct_cdp::browser::Browser;
 use crate::direct_cdp::egress::AgentPolicy;
 use crate::direct_cdp::lifecycle::{
@@ -49,18 +48,13 @@ use crate::screen::engines::port::ExternalTabEngine;
 use crate::screen::headless_browser::request_tab_owned;
 use crate::screen::relay::TabSend;
 
+#[path = "chrome_family.rs"]
+pub(super) mod family;
 #[path = "chrome_handoff.rs"]
 mod handoff;
 
 const MAX_TABS_PER_THREAD: usize = 8;
 const MAX_TABS_TOTAL: usize = 32;
-
-const NEXT_START_HOST: &str =
-    "Start GOAT host with Chrome bridge enabled and run `goat2-host chrome-bridge install`.";
-const NEXT_INSTALL: &str =
-    "Run `goat2-host chrome-bridge install` and install the GOAT Browser Bridge Chrome extension.";
-const NEXT_CONNECT: &str =
-    "Open Chrome with the GOAT Browser Bridge extension enabled so it connects to GOAT.";
 
 struct ProfileRuntime {
     transport: Arc<NativeMessagingCdpTransport>,
@@ -115,97 +109,6 @@ impl ChromeExtensionEngine {
             runtimes: AsyncMutex::new(HashMap::new()),
             tab_profiles: StdMutex::new(HashMap::new()),
         }
-    }
-
-    /// Diagnoses Chrome extension readiness, optionally narrowed to a requested `profile` label/key.
-    pub async fn diagnose_for_profile(&self, profile: Option<&str>) -> EngineDiagnosis {
-        let checked_at = Utc::now().to_rfc3339();
-        let make = |state: EngineDiagnosisState, next_step: Option<String>| EngineDiagnosis {
-            device: self.device.clone(),
-            engine: BrowserEngine::Chrome,
-            state,
-            next_step,
-            checked_at: checked_at.clone(),
-        };
-        let Some(broker) = &self.broker else {
-            return make(
-                EngineDiagnosisState::NotRunning,
-                Some(NEXT_START_HOST.to_owned()),
-            );
-        };
-        match broker.resolve_profile(profile) {
-            Ok(_) => make(EngineDiagnosisState::Ready, None),
-            Err(ChromeBridgeError::ExtensionNotConnected) => {
-                if self.manifests_installed() {
-                    make(
-                        EngineDiagnosisState::ExtensionNotConnected,
-                        Some(NEXT_CONNECT.to_owned()),
-                    )
-                } else {
-                    make(
-                        EngineDiagnosisState::NotInstalled,
-                        Some(NEXT_INSTALL.to_owned()),
-                    )
-                }
-            }
-            Err(ChromeBridgeError::ProfileSelectionRequired { profiles }) => {
-                let labels = format_profile_labels(&profiles);
-                make(
-                    EngineDiagnosisState::ProfileSelectionRequired,
-                    Some(format!(
-                        "Multiple Chrome profiles are connected ({labels}); pass `profile` (e.g. profile: \"{}\").",
-                        profiles
-                            .first()
-                            .map(|p| p.profile_label.as_str())
-                            .unwrap_or("Work")
-                    )),
-                )
-            }
-            Err(ChromeBridgeError::ProfileNotFound(wanted)) => {
-                let connected = broker.connected_profiles();
-                let labels = format_profile_labels(&connected);
-                let step = if connected.is_empty() {
-                    NEXT_CONNECT.to_owned()
-                } else {
-                    format!(
-                        "Chrome profile `{wanted}` is not connected. Connected profiles: {labels}."
-                    )
-                };
-                make(EngineDiagnosisState::ProfileSelectionRequired, Some(step))
-            }
-            Err(ChromeBridgeError::Remote { code, .. })
-                if matches!(
-                    code.as_str(),
-                    "version_mismatch" | "extension_update_required" | "host_update_required"
-                ) =>
-            {
-                make(
-                    EngineDiagnosisState::VersionMismatch,
-                    Some(
-                        "Update the GOAT Browser Bridge extension and GOAT host to matching protocol versions."
-                            .to_owned(),
-                    ),
-                )
-            }
-            Err(_) => make(
-                EngineDiagnosisState::NotRunning,
-                Some(NEXT_CONNECT.to_owned()),
-            ),
-        }
-    }
-
-    fn manifests_installed(&self) -> bool {
-        let Some(dir) = &self.data_dir else {
-            return true;
-        };
-        InstallEnv::from_system(dir.clone(), None)
-            .map(|env| {
-                installer::status(&env, BridgeChannel::for_data_dir(dir))
-                    .browsers
-                    .iter()
-                    .any(|b| b.installed)
-            })
-            .unwrap_or(true)
     }
 
     async fn runtime_for_profile(
@@ -306,11 +209,7 @@ impl ChromeExtensionEngine {
         };
         let info = broker.resolve_profile(profile).map_err(|err| match err {
             ChromeBridgeError::ExtensionNotConnected => {
-                if self.manifests_installed() {
-                    refused_reason(ScreenTabRefusalReason::ExtensionNotConnected)
-                } else {
-                    refused_reason(ScreenTabRefusalReason::Unavailable)
-                }
+                refused_reason(ScreenTabRefusalReason::ExtensionNotConnected)
             }
             ChromeBridgeError::ProfileSelectionRequired { .. }
             | ChromeBridgeError::ProfileNotFound(_) => {
@@ -345,12 +244,22 @@ impl ChromeExtensionEngine {
             Ok(pair) => pair,
             Err(send) => return send,
         };
+        if !runtime.browser.has_room_for_tab(thread_key.as_str()) {
+            return refused_reason(ScreenTabRefusalReason::TabLimit);
+        }
+        // From here on a page may be open, so no answer may read as "nothing happened".
+        let maybe_opened = || {
+            TabSend::Answered(ScreenTabOutcome::Unknown {
+                reason: ScreenTabUnknownReason::LostChannel,
+            })
+        };
         let summary = match runtime
             .lifecycle
             .open_tab(thread_key.as_str(), url, deadline)
             .await
         {
             Ok(summary) => summary,
+            Err(LifecycleError::Protocol(_) | LifecycleError::Timeout) => return maybe_opened(),
             Err(err) => return map_lifecycle_error(err, true),
         };
         let post_policy = self
@@ -361,17 +270,30 @@ impl ChromeExtensionEngine {
         if !post_policy.agent_access
             || url_is_blocked(&summary.url, &post_policy.blocked_browser_hosts)
         {
-            let _ = runtime
+            let closed = runtime
                 .lifecycle
                 .close_tab(
                     summary.external_tab_id,
                     Instant::now() + Duration::from_secs(2),
                 )
                 .await;
+            if closed.is_err() {
+                return maybe_opened();
+            }
             return refused_reason(ScreenTabRefusalReason::BlockedHost);
         }
-        self.register_and_reply(thread_key, &info, &runtime, summary, true)
-            .await
+        let external_tab_id = summary.external_tab_id;
+        let registered = self
+            .register_and_reply(thread_key, &info, &runtime, summary, true)
+            .await;
+        if matches!(registered, TabSend::Answered(ScreenTabOutcome::Ok { .. })) {
+            return registered;
+        }
+        let _ = runtime
+            .lifecycle
+            .close_tab(external_tab_id, Instant::now() + Duration::from_secs(2))
+            .await;
+        maybe_opened()
     }
 
     async fn handle_list_tabs(&self, profile: Option<&str>, deadline: Instant) -> TabSend {
@@ -776,7 +698,7 @@ fn format_tab_id(profile_key: &str, external_tab_id: i64) -> String {
     let short: String = profile_key
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
-        .take(12)
+        .take(14)
         .collect();
     if short.is_empty() {
         format!("chrome:{external_tab_id}")
@@ -798,14 +720,6 @@ pub(crate) fn parse_external_tab_id(raw: &str) -> Option<i64> {
         return (n > 0).then_some(n);
     }
     None
-}
-
-fn format_profile_labels(profiles: &[ConnectedProfileInfo]) -> String {
-    profiles
-        .iter()
-        .map(|p| p.profile_label.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// Hands one delivery to the profile's browser; false once that browser is gone. After a gap the

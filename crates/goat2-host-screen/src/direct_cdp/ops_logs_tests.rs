@@ -345,12 +345,17 @@ async fn logs_can_start_at_a_time() {
 #[tokio::test]
 async fn an_attached_chrome_tab_says_its_console_is_unavailable() {
     let mut fixture = logged_at(&[]).await;
-    let headless = super::ops_logs::run(&fixture.handle, &serde_json::Map::new()).await;
+    let request = serde_json::Map::new();
+    let headless = super::ops_logs::run(&fixture.handle, &request).await;
     assert_eq!(headless["value"].get("consoleUnavailable"), None);
+    let analysis = super::ops_network::run(&fixture.handle, "analyze", &request).await;
+    assert_eq!(analysis["value"].get("consoleUnavailable"), None);
     let asked = fixture.transport.sent("Runtime.enable");
     fixture.handle.external_tab_id = Some(7);
     fixture.handle.with_tab(|t| t.external_tab_id = Some(7));
-    let attached = super::ops_logs::run(&fixture.handle, &serde_json::Map::new()).await;
+    let attached = super::ops_logs::run(&fixture.handle, &request).await;
     assert_eq!(attached["value"]["consoleUnavailable"], true, "{attached}");
+    let analysis = super::ops_network::run(&fixture.handle, "analyze", &request).await;
+    assert_eq!(analysis["value"]["consoleUnavailable"], true, "{analysis}");
     assert_eq!(fixture.transport.sent("Runtime.enable"), asked);
 }
