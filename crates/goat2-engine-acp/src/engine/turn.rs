@@ -130,6 +130,15 @@ impl ActiveTurn {
         self.active_prompts.range(..prompt_seq).next_back().copied()
     }
 
+    /// The agent refused the newest prompt while an earlier one is open: the turn goes on under that one.
+    pub(super) fn roll_back_refused(&mut self, prompt_seq: u64) {
+        if self.prompt_seq == prompt_seq
+            && let Some(prior) = self.max_prior_active_prompt(prompt_seq)
+        {
+            self.prompt_seq = prior;
+        }
+    }
+
     /// Drains unsettled steers proven to have been answered by an assistant reply: no earlier
     /// prompt (`< steer.prompt_seq`) remains in flight, the steer was sent, its own prompt has
     /// not already failed/cancelled, and any steer tainted by an unresolved permission decline is
