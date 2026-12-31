@@ -50,6 +50,7 @@ struct SecretRequestSheet: View {
                 if stacks { footer }
             }
             .scrollDismissesKeyboard(.interactively)
+            .modifier(ShowsSecretNotice(notice: stacks ? flow.notice : nil))
             .background(palette.sheet.color.ignoresSafeArea())
             .safeAreaInset(edge: .bottom, spacing: 0) { if !stacks { footer } }
             .navigationTitle(SecretVaultL10n.pick("비밀 정보 요청", "Secret request"))
@@ -197,6 +198,7 @@ struct SecretRequestSheet: View {
                     .foregroundStyle(palette.danger.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .id(SecretFlowNotice.scrollID)
             }
             let layout = stacks ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             layout {

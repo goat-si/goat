@@ -104,6 +104,26 @@ extension DynamicTypeSize {
     }
 }
 
+/// Brings a message at the end of a scrolling form into view and reads it out. The message carries `SecretFlowNotice.scrollID`.
+struct ShowsSecretNotice: ViewModifier {
+    let notice: SecretFlowNotice?
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.task(id: notice) {
+                guard let notice else { return }
+                // A sheet that is still coming up takes neither a scroll position nor an announcement.
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(SecretFlowNotice.scrollID, anchor: .top)
+                AccessibilityNotification.Announcement(SecretVaultL10n.notice(notice)).post()
+            }
+        }
+    }
+}
+
+extension SecretFlowNotice { static let scrollID = "secret-notice" }
+
 /// Ink pill for the one main action, tonal pill for the rest.
 struct SecretPillButton: View {
     @Environment(\.goatPalette) private var palette
