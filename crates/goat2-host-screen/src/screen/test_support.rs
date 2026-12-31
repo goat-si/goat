@@ -63,6 +63,10 @@ fn build() -> PathBuf {
     );
     let built = helper_target.join("debug").join(&name);
     let dest = profile_dir.join(&name);
+    // Windows refuses to replace a helper that runs, and a host of another test may be probing it.
+    if std::fs::read(&dest).ok() == Some(std::fs::read(&built).expect("read goat2-screen-cell")) {
+        return dest;
+    }
     // Copy then rename so a concurrent test process never runs a half-written file
     // and a running copy is never rewritten in place (ETXTBSY).
     let staging = profile_dir.join(format!(".{name}.{}.tmp", std::process::id()));
