@@ -156,6 +156,7 @@ data class ThreadSummary(
     val createdAtMs: Long? = null,
     /** Host reports auto-review active on this thread card; silent (`false`) by default (`PHIL-02`). */
     val autoReviewActive: Boolean = false,
+    val titleSource: String? = null,
 )
 
 data class ThreadPageCursor(

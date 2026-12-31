@@ -400,9 +400,10 @@ impl<'a> Identity<'a> {
 
 impl Unlocked<'_> {
     pub(crate) fn open_item(&self, record: &RecordRef) -> Result<VaultItem, VaultError> {
-        self.open_sealed_record(Format::Item, record)?
-            .ok_or(VaultError::NotFound)
-            .and_then(|sealed| VaultItem::from_sealed(&sealed))
+        let sealed = self.open_sealed_record(Format::Item, record)?;
+        let mut item = VaultItem::from_sealed(&sealed.ok_or(VaultError::NotFound)?)?;
+        item.access = self.rule_that_counts(record, item.access);
+        Ok(item)
     }
 }
 
@@ -421,9 +422,9 @@ impl ManagedSecretsVault {
     }
 
     pub(crate) fn read_item(&self, entry: &ManagedSecretEntry) -> Result<VaultItem, VaultError> {
-        self.core
-            .open_record_as(Format::Item, &managed_record(entry))?
-            .ok_or(VaultError::NotFound)
-            .and_then(|sealed| VaultItem::from_sealed(&sealed))
+        crate::keyring::blocking(|| {
+            self.core
+                .open_item_held(&self.core.hold()?, &managed_record(entry))
+        })
     }
 }

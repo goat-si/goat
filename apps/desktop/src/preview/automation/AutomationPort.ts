@@ -74,7 +74,7 @@ export type AutomationRefusalReason =
   | "unavailable"
   | "unclaimed_tab" | "user_owned_tab" | "restricted_url" | "stale_tab_mention"
   | "occluded" | "scrolled_occluded" | "scrolled_not_in_viewport"
-  | "no_open_dialog" | "ambiguous_option"
+  | "no_open_dialog" | "ambiguous_option" | "target_ambiguous"
   | "user_edited_field"
   | "disconnected"
   | "evaluation_failed"

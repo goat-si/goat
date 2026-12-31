@@ -9,7 +9,7 @@ import {
 import { HumanYieldManager } from "../humanYield.ts";
 import { BridgeOperationError, type CdpDetachFrame, type HumanYieldFrame, type TabRemovedFrame } from "../protocol.ts";
 import { UrlGuard } from "../urlGuard.ts";
-import { FakeClock } from "./testHelpers.ts";
+import { FakeClock, deferred } from "./testHelpers.ts";
 
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
 
@@ -40,16 +40,10 @@ class FakeChromeDebugger {
     method: string,
     options: { readonly answerFirst?: boolean } = {},
   ): { readonly started: Promise<void>; readonly release: () => void } {
-    let started: () => void = () => {};
-    let release: () => void = () => {};
-    const startedPromise = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const releasePromise = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    this.held = { method, answerFirst: options.answerFirst === true, started, release: releasePromise };
-    return { started: startedPromise, release };
+    const started = deferred();
+    const release = deferred();
+    this.held = { method, answerFirst: options.answerFirst === true, started: started.resolve, release: release.promise };
+    return { started: started.promise, release: release.resolve };
   }
 
   async attach(target: ChromeDebuggee): Promise<void> {
@@ -164,15 +158,7 @@ function createHarness(options: {
         params["expression"].includes("__goat2SensitiveSurfaceProbe")
       ) {
         if (options.sensitiveProbeError === true) throw new Error("probe unavailable");
-        return {
-          result: {
-            value: options.sensitiveProbeResult ?? {
-              pageKind: null,
-              targetKind: null,
-              hasSecretInputs: false,
-            },
-          },
-        };
+        return { result: { value: options.sensitiveProbeResult ?? { pageKind: null, targetKind: null, hasSecretInputs: false } } };
       }
       if (options.chrome) {
         return options.chrome.sendCommand(target, method);
@@ -226,20 +212,7 @@ function createHarness(options: {
     clock,
   );
 
-  return {
-    clock,
-    tabs,
-    windows,
-    dbg,
-    humanYield,
-    attachSpy,
-    detachSpy,
-    sendCommandSpy,
-    sentCommands,
-    cdpDetaches,
-    yields,
-    tabRemovals,
-  };
+  return { clock, tabs, windows, dbg, humanYield, attachSpy, detachSpy, sendCommandSpy, sentCommands, cdpDetaches, yields, tabRemovals };
 }
 
 describe("debugger: lazy attach, domains, idle detach, and turn-end detach", () => {
@@ -441,30 +414,21 @@ describe("debugger: error mapping & orphan reconciliation", () => {
       nothingSent: true,
     });
 
-    // 5. Compositor 3,000 ms screenshot timeout -> capture_surface_unavailable
-    let signalCaptureStarted: () => void = () => {};
-    const captureStarted = new Promise<void>((resolve) => {
-      signalCaptureStarted = resolve;
-    });
-    const h4 = createHarness({
-      sendCommandHandler: async (_t, method) => {
-        if (method === "Page.captureScreenshot") {
-          signalCaptureStarted();
-          return new Promise<Record<string, unknown>>(() => {
-            // Never resolves (simulates hung compositor)
-          });
-        }
-        return {};
-      },
-    });
-    await h4.dbg.attachTab(10);
-    const shotPromise = h4.dbg.sendCommand(10, "Page.captureScreenshot");
-    const caughtPromise = shotPromise.catch((e: unknown) => e);
-    await captureStarted;
-    await h4.clock.advanceAsync(CAPTURE_SCREENSHOT_TIMEOUT_MS + 50);
-    const err = await caughtPromise;
-    expect(err).toBeInstanceOf(BridgeOperationError);
-    expect((err as BridgeOperationError).code).toBe("capture_surface_unavailable");
+    // 5. A hung capture ends with its budget, or at once when a person takes the tab
+    for (const [budgetMs, waitMs, code] of [[4_000, 4_000, "capture_surface_unavailable"], [60_000, CAPTURE_SCREENSHOT_TIMEOUT_MS, "capture_surface_unavailable"], [4_000, 3_500, "user_in_control"]] as const) {
+      const chrome = new FakeChromeDebugger();
+      const h4 = createHarness({ chrome });
+      await h4.dbg.attachTab(10);
+      const capture = chrome.hold("Page.captureScreenshot");
+      let ended: unknown;
+      void h4.dbg.sendCommand(10, "Page.captureScreenshot", {}, undefined, budgetMs).catch((e: unknown) => { ended = e; });
+      await capture.started;
+      await h4.clock.advanceAsync(waitMs - 1);
+      expect(ended).toBeUndefined();
+      if (code === "user_in_control") await h4.humanYield.triggerYield(10, "take_over_button");
+      else await h4.clock.advanceAsync(1);
+      expect(ended).toMatchObject({ code });
+    }
 
     // 6. Discarded tab -> tab_discarded
     const h5 = createHarness({

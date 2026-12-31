@@ -1,13 +1,16 @@
 use std::sync::atomic::Ordering;
 
-use goat2_contracts::{SecretPlaintext, SecretScope};
+use goat2_contracts::{
+    SecretMetadataPatch, SecretPlaintext, SecretScope, VaultAgentAccessPolicyKnown as Rule,
+};
 
 use super::*;
 use crate::keyring::tests::{FakeKeyring, FakeNote};
 use crate::keyring::{KeychainProbeFailure, VaultBackend};
 use crate::migration::stop_at;
 use crate::store::FileSecretStore;
-use crate::vault::{CreateManagedSecretInput, ManagedSecretsVault};
+use crate::vault::items::VaultPayload;
+use crate::vault::{CreateManagedSecretInput, ManagedSecretsVault, VALUE_KEY_PREFIX};
 
 struct Place {
     temp: tempfile::TempDir,
@@ -578,4 +581,127 @@ fn a_passphrase_is_checked_against_the_file_alone() {
     add(&other, "KEPT").unwrap();
     let not_a_passphrase = verify(&other, RIGHT);
     assert_eq!(not_a_passphrase, Err(VaultError::Unavailable));
+}
+
+fn set_rule(vault: &ManagedSecretsVault, id: &str, rule: Rule) -> Result<(), VaultError> {
+    let patch = SecretMetadataPatch {
+        agent_access: Some(rule),
+        ..Default::default()
+    };
+    vault.update_metadata(id, patch).map(drop)
+}
+
+fn record_of(place: &Place, id: &str) -> PathBuf {
+    place
+        .dir
+        .join(sealed_name(&format!("{VALUE_KEY_PREFIX}{id}")))
+}
+
+/// In this process and in a new one, nothing gets the value without asking.
+#[track_caller]
+fn asks(place: &Place, vault: &ManagedSecretsVault, id: &str) {
+    for vault in [vault, &place.open()] {
+        assert!(
+            vault
+                .record_use(id, None, "https://a.example", true)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn an_older_record_put_back_never_loosens_the_rule_of_its_owner() {
+    // The raw value from before any rule, an item that was free to use, and a rule that was tightened.
+    for (before, after) in [
+        (None, Rule::NeverShare),
+        (None, Rule::AskEveryTime),
+        (Some(Rule::AutoUse), Rule::NeverShare),
+        (Some(Rule::AskEveryTime), Rule::NeverShare),
+    ] {
+        let place = Place::new();
+        let vault = place.open();
+        let id = add(&vault, "RULED").unwrap();
+        if let Some(rule) = before {
+            set_rule(&vault, &id, rule).unwrap();
+        }
+        let record = record_of(&place, &id);
+        let older = fs::read(&record).unwrap();
+        set_rule(&vault, &id, after).unwrap();
+        let current = fs::read(&record).unwrap();
+        fs::write(&record, &older).unwrap();
+        // Another change does not make the older rule the current one.
+        add(&vault, "OTHER").unwrap();
+        asks(&place, &vault, &id);
+        if after == Rule::NeverShare {
+            let read = value(&place.open(), "RULED");
+            assert!(!matches!(read, Ok(Some(_))), "{before:?}");
+        }
+        // The record itself opens again, and its owner can still loosen the rule.
+        fs::write(&record, &current).unwrap();
+        set_rule(&vault, &id, Rule::AutoUse).unwrap();
+        has(&place.open(), "RULED");
+        // A new key seals the older record again, and its rule still does not count.
+        set_rule(&vault, &id, after).unwrap();
+        fs::write(&record, &older).unwrap();
+        let _ = vault.rotate_master_key();
+        asks(&place, &vault, &id);
+    }
+}
+
+#[test]
+fn an_older_record_put_back_while_a_rule_is_saved_does_not_count() {
+    for before in [None, Some(Rule::AutoUse)] {
+        let place = Place::new();
+        let vault = place.open();
+        let id = add(&vault, "RULED").unwrap();
+        if let Some(rule) = before {
+            set_rule(&vault, &id, rule).unwrap();
+        }
+        let path = record_of(&place, &id);
+        let older = fs::read(&path).unwrap();
+        // The new record is sealed, and the older one is back before the rule is repeated.
+        let item = VaultItem {
+            name: "RULED".into(),
+            domain: None,
+            access: Some(VaultAgentAccessPolicy::NeverShare),
+            payload: VaultPayload::Secret("value".into()),
+        };
+        let record = migration::managed_record(&vault.list().unwrap()[0]);
+        {
+            let held = vault.core.hold().unwrap();
+            let mut unlocked = vault.core.unlock_to_write(&held).unwrap();
+            unlocked.allow_items().unwrap();
+            let plain = serde_json::to_vec(&item).unwrap();
+            let swap = || fs::write(&path, &older).map_err(|_| VaultError::Storage);
+            let saved = unlocked.replace_record(Format::Item, &record, &plain, swap, || {});
+            saved.unwrap();
+        }
+        asks(&place, &vault, &id);
+    }
+}
+
+#[test]
+fn a_change_of_a_rule_that_did_not_finish_leaves_the_stricter_one() {
+    let place = Place::new();
+    let vault = place.open();
+    let id = add(&vault, "RULED").unwrap();
+    let record = record_of(&place, &id);
+    set_rule(&vault, &id, Rule::AutoUse).unwrap();
+    let (loose, counter) = (fs::read(&record).unwrap(), place.counter().unwrap());
+    let generation = fs::read(place.dir.join(GENERATION_FILE)).unwrap();
+    set_rule(&vault, &id, Rule::NeverShare).unwrap();
+    // A crash right after the stricter record: the next change of anything repeats its rule.
+    fs::write(place.dir.join(GENERATION_FILE), generation).unwrap();
+    place.set_counter(Some(&counter));
+    let vault = place.open();
+    add(&vault, "OTHER").unwrap();
+    let strict = fs::read(&record).unwrap();
+    fs::write(&record, &loose).unwrap();
+    asks(&place, &vault, &id);
+    // The counter does not take the looser rule.
+    fs::write(&record, strict).unwrap();
+    stop_at("generation-written", 0);
+    assert!(set_rule(&vault, &id, Rule::AutoUse).is_err());
+    fs::write(&record, &loose).unwrap();
+    asks(&place, &vault, &id);
 }

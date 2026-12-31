@@ -331,6 +331,45 @@ async fn probe_when_visible(handle: &TabHandle) -> Result<Value, OpError> {
     }
 }
 
+/// How long the agent's input waits for a page that is still loading to paint.
+const INPUT_PAINT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Waits a moment for the first paint of the loading page, so that input sent right after a navigation is not
+/// refused. Ends when the page paints, loads or opens a dialog. Answers the document that was waited for, which
+/// the caller compares before it sends anything. Another one that took its place is refused: the input was not
+/// meant for that.
+pub(crate) async fn wait_first_paint(handle: &TabHandle) -> Result<u64, Value> {
+    let until = handle
+        .deadline
+        .min(tokio::time::Instant::now() + INPUT_PAINT_WAIT);
+    let mut document = None;
+    loop {
+        let Some(changed) = handle.with_tab(|t| t.changed.clone()) else {
+            return Err(refused("tab_closed"));
+        };
+        let notified = changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let now = handle.with_tab(|t| {
+            let paint = &t.paint_state;
+            let may_paint = paint.readiness == PaintReadiness::Unpainted
+                && !paint.discarded
+                && paint.hidden != Some(true);
+            let waits = may_paint && t.nav_phase == "loading" && t.dialog.is_none();
+            (t.doc_generation, waits)
+        });
+        let Some((generation, waits)) = now else {
+            return Err(refused("tab_closed"));
+        };
+        if *document.get_or_insert(generation) != generation {
+            return Err(refused(UNPAINTED_TAB_CODE));
+        }
+        if !waits || tokio::time::timeout_at(until, notified).await.is_err() {
+            return Ok(generation);
+        }
+    }
+}
+
 /// Checks whether a tab is painted and visible before executing interactive input or capture.
 ///
 /// Fails closed with `{"kind": "refused", "reason": "unpainted_tab"}` when discarded, hidden,
@@ -486,159 +525,90 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unpainted_hidden_discarded_and_zero_viewport_are_rejected() {
-        let discarded = TabPaintSnapshot {
-            readiness: PaintReadiness::Painted,
-            hidden: Some(false),
-            discarded: true,
-            viewport: Some((1280, 720)),
-            nav_phase: "loaded".into(),
-        };
-        let err = evaluate_paint_readiness(&discarded, false).expect_err("discarded");
-        assert_eq!(err.code, UNPAINTED_TAB_CODE);
-        assert_eq!(err.reason, UnpaintedReason::TabDiscarded);
-
-        let hidden = TabPaintSnapshot {
-            readiness: PaintReadiness::Painted,
-            hidden: Some(true),
-            discarded: false,
-            viewport: Some((1280, 720)),
-            nav_phase: "loaded".into(),
-        };
-        let err = evaluate_paint_readiness(&hidden, false).expect_err("hidden");
-        assert_eq!(err.code, UNPAINTED_TAB_CODE);
-        assert_eq!(err.reason, UnpaintedReason::TabHidden);
-
-        let zero_w = TabPaintSnapshot {
-            readiness: PaintReadiness::Painted,
-            hidden: Some(false),
-            discarded: false,
-            viewport: Some((0, 720)),
-            nav_phase: "loaded".into(),
-        };
-        let err = evaluate_paint_readiness(&zero_w, false).expect_err("zero width");
-        assert_eq!(err.reason, UnpaintedReason::ZeroViewport);
-
-        let zero_h = TabPaintSnapshot {
-            readiness: PaintReadiness::Painted,
-            hidden: Some(false),
-            discarded: false,
-            viewport: Some((1280, 0)),
-            nav_phase: "loaded".into(),
-        };
-        let err = evaluate_paint_readiness(&zero_h, false).expect_err("zero height");
-        assert_eq!(err.reason, UnpaintedReason::ZeroViewport);
-
-        let unpainted = TabPaintSnapshot {
-            readiness: PaintReadiness::Unpainted,
-            hidden: Some(false),
-            discarded: false,
-            viewport: Some((1280, 720)),
-            nav_phase: "loading".into(),
-        };
-        let err = evaluate_paint_readiness(&unpainted, false).expect_err("unpainted");
-        assert_eq!(err.reason, UnpaintedReason::NotPainted);
-    }
-
-    #[test]
-    fn painted_visible_non_zero_viewport_passes_through() {
-        let painted = TabPaintSnapshot {
-            readiness: PaintReadiness::Painted,
-            hidden: Some(false),
-            discarded: false,
-            viewport: Some((1440, 900)),
-            nav_phase: "loaded".into(),
-        };
-        assert!(evaluate_paint_readiness(&painted, false).is_ok());
-        assert!(evaluate_paint_readiness(&painted, true).is_ok());
-
-        // Strict mode rejects Unknown even when no explicit negative signal is present.
-        let unknown = TabPaintSnapshot {
-            readiness: PaintReadiness::Unknown,
-            hidden: None,
-            discarded: false,
-            viewport: None,
-            nav_phase: "loaded".into(),
-        };
-        assert!(evaluate_paint_readiness(&unknown, false).is_ok());
-        assert!(evaluate_paint_readiness(&unknown, true).is_err());
+    fn a_tab_is_ready_only_when_painted_visible_loaded_and_of_some_size() {
+        use PaintReadiness::{Painted, Unknown, Unpainted};
+        use UnpaintedReason::{NotPainted, TabDiscarded, TabHidden, ZeroViewport};
+        let seen = Some(false);
+        let size = Some((1280, 720));
+        for (readiness, hidden, discarded, viewport, phase, wrong) in [
+            (Painted, seen, true, size, "loaded", Some(TabDiscarded)),
+            (Painted, Some(true), false, size, "loaded", Some(TabHidden)),
+            (
+                Painted,
+                seen,
+                false,
+                Some((0, 720)),
+                "loaded",
+                Some(ZeroViewport),
+            ),
+            (
+                Painted,
+                seen,
+                false,
+                Some((1280, 0)),
+                "loaded",
+                Some(ZeroViewport),
+            ),
+            (Unpainted, seen, false, size, "loading", Some(NotPainted)),
+            (Painted, seen, false, size, "loaded", None),
+            (Unknown, None, false, None, "loaded", None),
+        ] {
+            let nav_phase = phase.to_owned();
+            let tab = TabPaintSnapshot {
+                readiness,
+                hidden,
+                discarded,
+                viewport,
+                nav_phase,
+            };
+            let refusal = evaluate_paint_readiness(&tab, false).err();
+            assert!(
+                refusal
+                    .as_ref()
+                    .is_none_or(|e| e.code == UNPAINTED_TAB_CODE)
+            );
+            assert_eq!(refusal.map(|e| e.reason), wrong, "{tab:?}");
+            // Strict mode also wants a positive sign of a paint.
+            let is_sure = wrong.is_none() && readiness == Painted;
+            assert_eq!(
+                evaluate_paint_readiness(&tab, true).is_ok(),
+                is_sure,
+                "{tab:?}"
+            );
+        }
     }
 
     #[test]
     fn layout_viewport_parser_preserves_zero_dimensions() {
-        assert_eq!(
-            parse_layout_viewport_metrics(&json!({
-                "cssLayoutViewport": {"clientWidth": 0, "clientHeight": 900}
-            })),
-            Some((0, 900))
-        );
-        assert_eq!(
-            parse_layout_viewport_metrics(&json!({
-                "layoutViewport": {"clientWidth": 1280, "clientHeight": 0}
-            })),
-            Some((1280, 0))
-        );
-        assert_eq!(
-            parse_layout_viewport_metrics(&json!({
-                "cssLayoutViewport": {"clientWidth": 1440, "clientHeight": 900}
-            })),
-            Some((1440, 900))
-        );
+        for (viewport, width, height) in [
+            ("cssLayoutViewport", 0, 900),
+            ("layoutViewport", 1280, 0),
+            ("cssLayoutViewport", 1440, 900),
+        ] {
+            let metrics = json!({viewport: {"clientWidth": width, "clientHeight": height}});
+            assert_eq!(
+                parse_layout_viewport_metrics(&metrics),
+                Some((width, height))
+            );
+        }
     }
 
     #[test]
     fn paint_probe_parser_distinguishes_hidden_unpainted_and_painted() {
-        let hidden = parse_paint_probe_result(
-            &json!({
-                "visibilityState": "hidden",
-                "readyState": "complete",
-                "innerWidth": 1280,
-                "innerHeight": 720,
-                "paintEntries": 2,
-                "hasBody": true
-            }),
-            "loaded",
-        )
-        .expect("parse hidden");
-        assert_eq!(
-            evaluate_paint_readiness(&hidden, true)
-                .expect_err("hidden")
-                .reason,
-            UnpaintedReason::TabHidden
-        );
-
-        let loading = parse_paint_probe_result(
-            &json!({
-                "visibilityState": "visible",
-                "readyState": "loading",
-                "innerWidth": 1280,
-                "innerHeight": 720,
-                "paintEntries": 0,
-                "hasBody": false
-            }),
-            "loading",
-        )
-        .expect("parse loading");
-        assert_eq!(
-            evaluate_paint_readiness(&loading, true)
-                .expect_err("unpainted")
-                .reason,
-            UnpaintedReason::NotPainted
-        );
-
-        let painted = parse_paint_probe_result(
-            &json!({
-                "visibilityState": "visible",
-                "readyState": "complete",
-                "innerWidth": 1440,
-                "innerHeight": 900,
-                "paintEntries": 1,
-                "hasBody": true
-            }),
-            "loaded",
-        )
-        .expect("parse painted");
-        assert!(evaluate_paint_readiness(&painted, true).is_ok());
+        use UnpaintedReason::{NotPainted, TabHidden};
+        for (visibility, ready, paints, has_body, phase, wrong) in [
+            ("hidden", "complete", 2, true, "loaded", Some(TabHidden)),
+            ("visible", "loading", 0, false, "loading", Some(NotPainted)),
+            ("visible", "complete", 1, true, "loaded", None),
+        ] {
+            let raw = json!({
+                "visibilityState": visibility, "readyState": ready, "innerWidth": 1280, "innerHeight": 720,
+                "paintEntries": paints, "hasBody": has_body,
+            });
+            let tab = parse_paint_probe_result(&raw, phase).expect("a readable probe");
+            let refusal = evaluate_paint_readiness(&tab, true).err();
+            assert_eq!(refusal.map(|e| e.reason), wrong, "{raw}");
+        }
     }
 
     #[test]

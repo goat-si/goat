@@ -1169,36 +1169,26 @@ async fn local_only_routines_stay_home_and_follow_a_self_installed_archive() {
 
 #[tokio::test]
 async fn hub_archive_exports_and_restores_more_than_32_bot_chat_tabs() {
+    use crate::api::WsHost;
     let (_src, a) = desk().await;
     let (_dst, b) = desk().await;
     let main_id = BotId::new("goat");
     let mut tab_ids = Vec::new();
     for i in 0..40 {
-        let id = bot_chat_tab(
-            &a,
-            &main_id,
-            BotChatTabAction::Open {
-                title: Some(format!("Chat {i}")),
-                model_selection: None,
-            },
-        )
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-        tab_ids.push(id);
+        let action = BotChatTabAction::Open {
+            title: Some(if i == 15 {
+                "GOAT".into()
+            } else {
+                format!("Chat {i}")
+            }),
+            model_selection: None,
+        };
+        let tab = bot_chat_tab(&a, &main_id, action).await.unwrap();
+        tab_ids.push(tab.thread_id.unwrap());
     }
-    // Close 15 tabs so the archive exercises both open and closed tabs past the old 32 cap.
-    for id in tab_ids.iter().take(15) {
-        bot_chat_tab(
-            &a,
-            &main_id,
-            BotChatTabAction::Close {
-                thread_id: id.clone(),
-            },
-        )
-        .await
-        .unwrap();
+    for thread_id in tab_ids.into_iter().take(15) {
+        let action = BotChatTabAction::Close { thread_id };
+        bot_chat_tab(&a, &main_id, action).await.unwrap();
     }
     let bytes = export(&a, &roster()).await.unwrap();
     let map = stage(&b, "move-many-tabs", &bytes).await.unwrap();
@@ -1207,18 +1197,15 @@ async fn hub_archive_exports_and_restores_more_than_32_bot_chat_tabs() {
     let restored = b.bot(&BotId::new(&map["A/goat"])).unwrap();
     assert_eq!(restored.chat_tabs.len(), 40);
     assert_eq!(restored.open_chats().len(), 26); // session + 25 open tabs
-    assert_eq!(
-        restored
-            .chat_tabs
-            .iter()
-            .filter(|t| t.closed_at.is_some())
-            .count(),
-        15
-    );
-    assert_eq!(
-        restored.last_closed_chat(),
-        Some(&restored.chat_tabs[14].thread_id)
-    );
+    let tabs = &restored.chat_tabs;
+    assert_eq!(tabs.iter().filter(|t| t.closed_at.is_some()).count(), 15);
+    assert_eq!(restored.last_closed_chat(), Some(&tabs[14].thread_id));
+    let id = &tabs[15].thread_id;
+    let send = serde_json::from_value(serde_json::json!({
+        "type":"send_input", "reqId":"r", "clientRequestId":"hello", "threadId":id, "mode":"followup", "text":"hi"
+    })).unwrap();
+    b.command(send).await.unwrap();
+    assert_eq!(b.store().card(id).unwrap().title, "GOAT");
     a.shutdown().await;
     b.shutdown().await;
 }

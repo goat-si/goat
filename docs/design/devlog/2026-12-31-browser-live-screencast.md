@@ -21,6 +21,16 @@ call on the tab, so a page that scrolled was shown at 4 to 10 pictures a second,
   a gate change passes it. When there is no cast or no picture within a second, they poll for five seconds.
 - The browser gives a tab back a moment after the hub knows. A picture marked as a person's is asked for once more before
   its viewers go back to polling.
+- The line of a viewer is judged once for each picture that is sent. It was late when another picture had to give way
+  since the one sent before. Three late ones in a row lower the JPEG quality from 65 to 40, twelve in time restore it, and two
+  seconds lie between two changes. Counting each replaced picture instead missed a line that always loses half of them,
+  and one short stall was enough to lower the quality.
+- A cast has one quality for everybody, so one viewer whose line keeps up keeps it at 65. The sharp picture of a resting
+  page stays as it is. Only the line of the machine that has the browser is judged: when another machine passes the
+  pictures on, its own line to the viewer is not.
+- The agent's input waits up to a second for the first paint of a page that is loading. Another document that takes its
+  place meanwhile never gets the input, however ready it is. A person's input does not wait like this, but taking control
+  waits for an agent's input that is under way, which can now be a second longer.
 
 ## Stack
 
@@ -40,5 +50,8 @@ Observed on Linux with Chromium 160, page of 1440x900:
 - The tests of the cast and of the hub that follows it passed 50 of 50 runs with every core kept busy, with the code of
   the second part of the stack.
 - The test of older frames fails without the 50 ms margin, and without the check of a frame's time.
+- The quality switch on a moving page in real Chromium, three runs: 44 to 60 pictures a second while low, and no gap above
+  73 ms. The plain test page became only 4 % smaller. A full page went from 117 KB to 87 KB in the raw protocol.
 
+NOT RUN: the quality switch over a real slow network.
 NOT RUN: any of this on macOS or Windows. The wrong page size of Chrome on macOS is covered by a scripted browser only.

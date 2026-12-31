@@ -10,9 +10,9 @@ extension BotL10n {
     }
 
     /// Nil for a thread without a title. The thread list fills an empty title in with the English words.
-    static func ownTitle(_ title: String?) -> String? {
+    static func ownTitle(_ title: String?, source: String? = nil) -> String? {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty || trimmed == "Untitled thread" ? nil : trimmed
+        return trimmed.isEmpty || (source == nil && trimmed == "Untitled thread") ? nil : trimmed
     }
 
     /// A thread's title as it shows.

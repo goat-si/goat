@@ -6,6 +6,7 @@ use goat2_contracts::{
     BlobRef, ChatAttachment, Fold, FollowUpMode, InputId, LogEvent, LogLine, ModelSelection,
     RequestId, RequestKind, RuntimeMode, ThreadChanged, ThreadCreated, ThreadKind, TurnItemBody,
 };
+use goat2_host_ports::bot::hub_files::HUB_SOURCE_MARKER;
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_thread_store::{Store, StoreOptions};
 
@@ -558,7 +559,7 @@ pub(super) fn build(
             let dest = threads.join(id.as_str());
             if let Some(card) = host.store().card(id) {
                 directory(root, &dest, false)?;
-                if read(&dest.join("hub-source"), 128)?.as_deref() != Some(marker.as_bytes())
+                if read(&dest.join(HUB_SOURCE_MARKER), 128)?.as_deref() != Some(marker.as_bytes())
                     || card.kind != ThreadKind::Bot
                     || host
                         .queue_control(id)
@@ -570,7 +571,7 @@ pub(super) fn build(
                 continue;
             }
             let path = scratch.0.join("threads").join(id.as_str());
-            publish(&path.join("hub-source"), marker.as_bytes())?;
+            publish(&path.join(HUB_SOURCE_MARKER), marker.as_bytes())?;
             queues.push((id.clone(), chat.queue_held, chat.queue_revision));
             installs.push((id, path));
         }

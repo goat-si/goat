@@ -37,6 +37,8 @@ pub(crate) const QUERY_SELECTOR_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/query_selector.js");
 pub(crate) const CENTER_BY_ID_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/center_by_id.js");
+pub(crate) const CHALLENGE_PROBE_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/challenge_probe.js");
 pub(crate) const SELECT_OPTION_BY_ID_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/select_option_by_id.js");
 pub(crate) const SELECT_TEXT_BY_ID_FN: &str =

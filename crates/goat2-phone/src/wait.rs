@@ -686,7 +686,7 @@ fn copy_surface_cause(frame: &Value, detail: &mut Value) {
     if frame.get("surfaceCause").is_none() {
         return;
     }
-    for key in ["reason", "surfaceCause", "surfaceField"] {
+    for key in ["reason", "surfaceCause", "surfaceField", "surfaceGap"] {
         if let Some(value) = frame.get(key) {
             detail[key] = value.clone();
         }

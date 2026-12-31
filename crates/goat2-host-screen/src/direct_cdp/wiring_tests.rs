@@ -1,7 +1,7 @@
 //! The host's headless browser is the direct backend: it starts no browser until a tab opens, and the fallback
 //! port routes headless tab calls, live frames and policy pushes through it.
 
-use super::test_support::Server;
+use super::test_support::{Server, html};
 use crate::screen::headless_browser::{
     FallbackTabPort, HeadlessBrowser, HeadlessBrowserConfig, HeadlessReadiness,
 };
@@ -48,13 +48,9 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
     let port = FallbackTabPort::new(Arc::new(relay), Some(client.clone()));
     assert!(port.enabled());
     assert_eq!(client.readiness(), HeadlessReadiness::Ready);
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            "<html><head><title>Wired</title></head><body>hi</body></html>".to_owned(),
-        )
-    }))
+    let server = Server::start(html(
+        "<html><head><title>Wired</title></head><body>hi</body></html>",
+    ))
     .await;
     let thread = ThreadId::new("t1");
     let deadline = Instant::now() + Duration::from_secs(30);

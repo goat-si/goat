@@ -25,6 +25,7 @@ static METHODS: LazyLock<HashSet<String>> = LazyLock::new(|| {
 /// Ids of packages/browser-core/src/scriptCatalog.ts for the scripts the host calls.
 const SCRIPTS: &[(&str, &str)] = &[
     ("center_by_id", scripts::CENTER_BY_ID_FN),
+    ("challenge_probe", scripts::CHALLENGE_PROBE_FN),
     ("clear_session_storage", scripts::CLEAR_SESSION_FN),
     ("collect_redaction", scripts::COLLECT_REDACTION_FN),
     ("dom_settle", scripts::DOM_SETTLE_FN),

@@ -203,19 +203,14 @@ fn chosen(
 #[test]
 fn a_backend_is_chosen_explicitly_or_from_a_system_keyring_and_never_guessed() {
     let hex = "ab".repeat(32);
-    let phrase = "a long passphrase";
+    let (phrase, sealed) = ("a long passphrase", "PassphraseKdf(<redacted>)");
     assert_eq!(chosen(None, None, None, true), "Keyring");
     assert_eq!(chosen(Some("keyring"), None, None, false), "Keyring");
     for (name, key, passphrase, backend) in [
         ("external-provider-only", None, None, "ExternalProviderOnly"),
         ("ephemeral-memory-only", None, None, "EphemeralMemory"),
         ("env-key", Some(&*hex), None, "EnvKey(<redacted>)"),
-        (
-            "passphrase-kdf",
-            None,
-            Some(phrase),
-            "PassphraseKdf(<redacted>)",
-        ),
+        ("passphrase-kdf", None, Some(phrase), sealed),
     ] {
         assert_eq!(chosen(Some(name), key, passphrase, true), backend);
     }
@@ -314,10 +309,7 @@ fn a_wrapped_key_opens_only_with_its_own_secret_slot_and_parameters() {
     let key = VaultMasterKey::from_slice(&[9; 32]).unwrap();
     let env = |byte: u8| WrappedKeyStore::env_key(HostSecret::new([byte; 32]));
     for (right, wrong) in [
-        (
-            passphrase("correct horse battery"),
-            passphrase("correct horse batterz"),
-        ),
+        (passphrase("right phrase 1"), passphrase("right phrase 2")),
         (env(1), env(2)),
     ] {
         right.store(slot(dir.path()), &key).unwrap();
@@ -505,4 +497,34 @@ fn scratch_keychain_round_trip_reports_its_tier() {
     keyring.delete(slot, tier).unwrap();
     assert!(keyring.load(slot, tier).unwrap().is_none());
     keyring.delete(slot, tier).unwrap();
+}
+
+#[test]
+fn a_locked_keychain_is_not_asked_for_a_key_again_at_once() {
+    let keyring = FakeKeyring::default();
+    let keys = keyring.keys().unwrap();
+    let slot = KeySlot {
+        dir: Path::new("vault"),
+        vault_id: "v",
+        epoch: 1,
+        key_id: "k",
+    };
+    for failure in [
+        KeychainProbeFailure::KeychainLocked,
+        KeychainProbeFailure::BiometricAuthRequired,
+    ] {
+        let before = Instant::now();
+        *keyring.refuse_failure.lock().unwrap() = Some(failure);
+        assert!(keys.load(slot, None).is_err());
+        assert!(keys.backoff.check(before).is_err(), "{failure:?}");
+        // Long enough for a slow machine.
+        for _ in 0..5 {
+            let locked = Err::<(), _>(KeyStoreUnavailable::new(failure));
+            keys.backoff.note(&locked, Instant::now());
+        }
+        *keyring.refuse_failure.lock().unwrap() = None;
+        assert_eq!(keys.load(slot, None).unwrap_err().failure, failure);
+        assert!(keyring.asked_tiers.lock().unwrap().is_empty());
+        keys.backoff.note(&Ok(()), Instant::now());
+    }
 }

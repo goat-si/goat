@@ -5,15 +5,23 @@ use crate::guards::ControlLockDenied;
 use crate::protocol::{CommandReceipt, PhoneError};
 use crate::sidecar::UdsError;
 
+fn read_reply(raw: serde_json::Value) -> crate::UdsResponse {
+    let mut line = serde_json::to_vec(&raw).unwrap();
+    line.push(b'\n');
+    parse_uds_response(&line).unwrap()
+}
+
+fn fault(code: &str, message: impl Into<String>) -> Option<UdsError> {
+    Some(UdsError {
+        code: code.into(),
+        message: message.into(),
+        dispatched: None,
+    })
+}
+
 #[test]
 fn mixed_case_accessibility_busy_only_proves_nothing_sent_on_reads() {
-    let error = || {
-        Some(UdsError {
-            code: " Accessibility_Busy ".into(),
-            message: "occupied".into(),
-            dispatched: None,
-        })
-    };
+    let error = || fault(" Accessibility_Busy ", "occupied");
     let write = map_uds_error(error());
     assert!(matches!(write, PhoneError::Transport(_)), "{write:?}");
     assert_eq!(
@@ -106,11 +114,7 @@ fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
             "UiAutomation failed to connect",
         ),
     ] {
-        let observe_err = map_observe_uds_error(Some(UdsError {
-            code: code.to_owned(),
-            message: message.to_owned(),
-            dispatched: None,
-        }));
+        let observe_err = map_observe_uds_error(fault(code, message));
         assert!(
             matches!(
                 &observe_err,
@@ -129,11 +133,7 @@ fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
         assert!(crate::recovery_next_step(code).is_some(), "{code}");
 
         // Mutating RPCs use map_uds_error and MUST fail closed as Transport (tainted/Unknown).
-        let mutating_err = map_uds_error(Some(UdsError {
-            code: code.to_owned(),
-            message: message.to_owned(),
-            dispatched: None,
-        }));
+        let mutating_err = map_uds_error(fault(code, message));
         let write = crate::adapter_helpers::sidecar_error_receipt("act", &mutating_err, true);
         assert_eq!(write.effect, crate::ActionEffect::Unknown);
         assert!(!write.nothing_sent);
@@ -149,11 +149,7 @@ fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
             .contains("phone.observe()")
     );
 
-    let unknown_observe = map_observe_uds_error(Some(UdsError {
-        code: "unexpected_driver_fault".to_owned(),
-        message: "socket reset".to_owned(),
-        dispatched: None,
-    }));
+    let unknown_observe = map_observe_uds_error(fault("unexpected_driver_fault", "socket reset"));
     assert!(
         matches!(unknown_observe, PhoneError::Transport(_)),
         "unknown UDS error codes must remain Transport even on observe, got {unknown_observe:?}"
@@ -174,11 +170,7 @@ fn observe_developer_mode_disabled_maps_to_actionable_policy_denied_while_writes
             "CoreDeviceError 12040: disk image restricted",
         ),
     ] {
-        let read_err = map_observe_uds_error(Some(UdsError {
-            code: code.to_owned(),
-            message: msg.to_owned(),
-            dispatched: None,
-        }));
+        let read_err = map_observe_uds_error(fault(code, msg));
         assert!(
             matches!(
                 &read_err,
@@ -186,11 +178,7 @@ fn observe_developer_mode_disabled_maps_to_actionable_policy_denied_while_writes
             ),
             "expected developer_mode_disabled on observe for ({code}, {msg}), got {read_err:?}"
         );
-        let write_err = map_uds_error(Some(UdsError {
-            code: code.to_owned(),
-            message: msg.to_owned(),
-            dispatched: None,
-        }));
+        let write_err = map_uds_error(fault(code, msg));
         assert!(
             matches!(write_err, PhoneError::Transport(_)),
             "mutating RPC must stay Transport for ({code}, {msg}), got {write_err:?}"
@@ -200,89 +188,46 @@ fn observe_developer_mode_disabled_maps_to_actionable_policy_denied_while_writes
 
 #[test]
 fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
-    // Pre-dispatch injector busy/unavailable guarantee NotSent on both observe and act.
-    let busy_obs = map_observe_uds_error(Some(UdsError {
-        code: " Input_Injector_Busy ".to_owned(),
-        message: "HID queue saturated".to_owned(),
-        dispatched: None,
-    }));
-    assert!(
-        matches!(
-            &busy_obs,
-            PhoneError::Busy { code, reason }
-                if code == "input_injector_busy" && reason == "HID queue saturated"
+    for (method, busy, unavailable) in [
+        (
+            "observe",
+            " Input_Injector_Busy ",
+            "input_injector_unavailable",
         ),
-        "expected Busy for input_injector_busy on observe, got {busy_obs:?}"
-    );
-    let busy_obs_receipt =
-        crate::adapter_helpers::sidecar_error_receipt("observe", &busy_obs, false);
-    assert_eq!(busy_obs_receipt.effect, crate::ActionEffect::NotSent);
-    assert!(busy_obs_receipt.nothing_sent);
-    assert_eq!(
-        busy_obs_receipt.error_code.as_deref(),
-        Some("input_injector_busy")
-    );
+        ("act", "input_injector_busy", "INPUT_INJECTOR_UNAVAILABLE"),
+    ] {
+        let map = if method == "observe" {
+            map_observe_uds_error
+        } else {
+            map_uds_error
+        };
+        let busy = map(fault(busy, "HID queue saturated"));
+        let unavailable = map(fault(unavailable, "CoreHID driver unavailable"));
+        assert!(
+            matches!(&busy, PhoneError::Busy { code, reason }
+            if code == "input_injector_busy" && reason == "HID queue saturated"),
+            "{method}: {busy:?}"
+        );
+        assert!(
+            matches!(&unavailable, PhoneError::PolicyDenied { code, reason }
+            if code == "input_injector_unavailable" && reason == "CoreHID driver unavailable"),
+            "{method}: {unavailable:?}"
+        );
+        for (error, expected) in [
+            (busy, "input_injector_busy"),
+            (unavailable, "input_injector_unavailable"),
+        ] {
+            let receipt =
+                crate::adapter_helpers::sidecar_error_receipt(method, &error, method == "act");
+            assert_eq!(receipt.effect, crate::ActionEffect::NotSent);
+            assert!(receipt.nothing_sent);
+            assert_eq!(receipt.error_code.as_deref(), Some(expected));
+            assert!(crate::recovery_next_step(expected).is_some());
+        }
+    }
     assert!(crate::refusal::is_transient_busy_code(
         "input_injector_busy"
     ));
-    assert!(crate::recovery_next_step("input_injector_busy").is_some());
-
-    let busy_act = map_uds_error(Some(UdsError {
-        code: "input_injector_busy".to_owned(),
-        message: "HID queue saturated".to_owned(),
-        dispatched: None,
-    }));
-    assert!(
-        matches!(
-            &busy_act,
-            PhoneError::Busy { code, reason }
-                if code == "input_injector_busy" && reason == "HID queue saturated"
-        ),
-        "expected Busy for input_injector_busy on act, got {busy_act:?}"
-    );
-    let busy_act_receipt = crate::adapter_helpers::sidecar_error_receipt("act", &busy_act, true);
-    assert_eq!(busy_act_receipt.effect, crate::ActionEffect::NotSent);
-    assert!(busy_act_receipt.nothing_sent);
-    assert_eq!(
-        busy_act_receipt.error_code.as_deref(),
-        Some("input_injector_busy")
-    );
-
-    let unavail_obs = map_observe_uds_error(Some(UdsError {
-        code: "input_injector_unavailable".to_owned(),
-        message: "CoreHID driver unavailable".to_owned(),
-        dispatched: None,
-    }));
-    assert!(
-        matches!(
-            &unavail_obs,
-            PhoneError::PolicyDenied { code, reason }
-                if code == "input_injector_unavailable" && reason == "CoreHID driver unavailable"
-        ),
-        "expected PolicyDenied for input_injector_unavailable on observe, got {unavail_obs:?}"
-    );
-
-    let unavail_act = map_uds_error(Some(UdsError {
-        code: "INPUT_INJECTOR_UNAVAILABLE".to_owned(),
-        message: "CoreHID driver unavailable".to_owned(),
-        dispatched: None,
-    }));
-    assert!(
-        matches!(
-            &unavail_act,
-            PhoneError::PolicyDenied { code, reason }
-                if code == "input_injector_unavailable" && reason == "CoreHID driver unavailable"
-        ),
-        "expected PolicyDenied for input_injector_unavailable on act, got {unavail_act:?}"
-    );
-    let unavail_receipt = crate::adapter_helpers::sidecar_error_receipt("act", &unavail_act, true);
-    assert_eq!(unavail_receipt.effect, crate::ActionEffect::NotSent);
-    assert!(unavail_receipt.nothing_sent);
-    assert_eq!(
-        unavail_receipt.error_code.as_deref(),
-        Some("input_injector_unavailable")
-    );
-    assert!(crate::recovery_next_step("input_injector_unavailable").is_some());
 
     // Additional alpha.18 observe-only NotSent refusals must preserve their exact codes on observe
     // (including in emitted CommandReceipts and recovery_next_step) while remaining fail-closed
@@ -297,11 +242,7 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
         "accessibility_unavailable",
         "screen_capture_unavailable",
     ] {
-        let obs = map_observe_uds_error(Some(UdsError {
-            code: code.to_owned(),
-            message: format!("detail for {code}"),
-            dispatched: None,
-        }));
+        let obs = map_observe_uds_error(fault(code, format!("detail for {code}")));
         assert!(
             matches!(&obs, PhoneError::PolicyDenied { code: c, .. } if c == code),
             "observe must preserve {code} as PolicyDenied, got {obs:?}"
@@ -320,11 +261,7 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
             "recovery_next_step must cover {code}"
         );
 
-        let act = map_uds_error(Some(UdsError {
-            code: code.to_owned(),
-            message: format!("detail for {code}"),
-            dispatched: None,
-        }));
+        let act = map_uds_error(fault(code, format!("detail for {code}")));
         assert!(
             matches!(act, PhoneError::Transport(_)),
             "mutating map_uds_error must keep {code} fail-closed as Transport, got {act:?}"
@@ -332,11 +269,7 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
     }
 
     // stale_observation on observe maps to StaleSnapshot (NotSent), not Transport.
-    let stale = map_observe_uds_error(Some(UdsError {
-        code: "stale_observation".to_owned(),
-        message: "snapshot superseded".to_owned(),
-        dispatched: None,
-    }));
+    let stale = map_observe_uds_error(fault("stale_observation", "snapshot superseded"));
     assert!(
         matches!(stale, PhoneError::StaleSnapshot { .. }),
         "expected StaleSnapshot for stale_observation, got {stale:?}"
@@ -363,10 +296,7 @@ fn alpha18_additive_diagnostic_fields_survive_receipt_and_error_response_mapping
             "lockStateSignals": { "hidLock": false, "springboard": "unlocked" }
         }
     });
-    let mut line = serde_json::to_vec(&raw_ok).expect("serialize ok response");
-    line.push(b'\n');
-
-    let parsed = parse_uds_response(&line).expect("parse ok UDS response");
+    let parsed = read_reply(raw_ok);
     assert!(parsed.ok);
     let receipt: CommandReceipt =
         serde_json::from_value(parsed.result.expect("result present")).expect("decode receipt");
@@ -402,9 +332,7 @@ fn alpha18_additive_diagnostic_fields_survive_receipt_and_error_response_mapping
             "surface_attested": true
         }
     });
-    let mut conflict_line = serde_json::to_vec(&raw_conflict).expect("serialize conflict");
-    conflict_line.push(b'\n');
-    let parsed_conflict = parse_uds_response(&conflict_line).expect("parse conflict response");
+    let parsed_conflict = read_reply(raw_conflict);
     let conflict_receipt: CommandReceipt =
         serde_json::from_value(parsed_conflict.result.expect("result")).expect("decode receipt");
     assert_eq!(
@@ -433,9 +361,7 @@ fn alpha18_additive_diagnostic_fields_survive_receipt_and_error_response_mapping
             "lockStateSignals": { "passcodeVisible": true }
         }
     });
-    let mut err_line = serde_json::to_vec(&raw_err).expect("serialize err response");
-    err_line.push(b'\n');
-    let parsed_err = parse_uds_response(&err_line).expect("parse err UDS response");
+    let parsed_err = read_reply(raw_err);
     assert!(!parsed_err.ok);
     let mapped = map_observe_uds_error(parsed_err.error);
     match mapped {
@@ -457,9 +383,7 @@ fn alpha18_additive_diagnostic_fields_survive_receipt_and_error_response_mapping
         "ok": true,
         "result": { "devices": [] }
     });
-    let mut legacy_line = serde_json::to_vec(&legacy).expect("serialize legacy");
-    legacy_line.push(b'\n');
-    let parsed_legacy = parse_uds_response(&legacy_line).expect("parse legacy response");
+    let parsed_legacy = read_reply(legacy);
     assert_eq!(parsed_legacy.result, Some(json!({ "devices": [] })));
 }
 
@@ -481,9 +405,7 @@ fn diagnostics_fail_closed_on_same_key_attestation_conflict_and_do_not_corrupt_l
             "surfaceAttested": true
         }
     });
-    let mut line = serde_json::to_vec(&raw_detail_vs_result).expect("serialize");
-    line.push(b'\n');
-    let parsed = parse_uds_response(&line).expect("parse");
+    let parsed = read_reply(raw_detail_vs_result);
     let receipt: CommandReceipt =
         serde_json::from_value(parsed.result.expect("result")).expect("decode");
     assert_eq!(
@@ -508,9 +430,7 @@ fn diagnostics_fail_closed_on_same_key_attestation_conflict_and_do_not_corrupt_l
             "clearCondition": "resume_after_pause"
         }
     });
-    let mut lock_line = serde_json::to_vec(&raw_lock_err).expect("serialize");
-    lock_line.push(b'\n');
-    let parsed_lock = parse_uds_response(&lock_line).expect("parse lock err");
+    let parsed_lock = read_reply(raw_lock_err);
     let phone_err = map_uds_error(parsed_lock.error);
     assert_eq!(
         phone_err_to_lock_denied("dev-1", phone_err),
@@ -529,9 +449,7 @@ fn diagnostics_fail_closed_on_same_key_attestation_conflict_and_do_not_corrupt_l
             "driverDiagnostics": { "real": true }
         }
     });
-    let mut spoof_line = serde_json::to_vec(&raw_spoof).expect("serialize");
-    spoof_line.push(b'\n');
-    let parsed_spoof = parse_uds_response(&spoof_line).expect("parse spoof");
+    let parsed_spoof = read_reply(raw_spoof);
     let msg = parsed_spoof.error.expect("error").message;
     assert!(
         msg.contains(r#""real":true"#),
@@ -545,19 +463,11 @@ fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant()
     for (is_observe, err) in [
         (
             true,
-            map_observe_uds_error(Some(UdsError {
-                code: " Operator_Only ".to_owned(),
-                message: "device is operator-only".to_owned(),
-                dispatched: None,
-            })),
+            map_observe_uds_error(fault(" Operator_Only ", "device is operator-only")),
         ),
         (
             false,
-            map_uds_error(Some(UdsError {
-                code: "operator_only".to_owned(),
-                message: "device is operator-only".to_owned(),
-                dispatched: None,
-            })),
+            map_uds_error(fault("operator_only", "device is operator-only")),
         ),
     ] {
         assert!(
@@ -585,11 +495,7 @@ fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant()
 
     // `ax_timeout` (#74) is NotSent ONLY on read-only observe RPCs; mutating RPCs MUST stay
     // fail-closed Transport (Effect::Unknown + taint).
-    let ax_obs = map_observe_uds_error(Some(UdsError {
-        code: " AX_Timeout ".to_owned(),
-        message: "AX query exceeded deadline".to_owned(),
-        dispatched: None,
-    }));
+    let ax_obs = map_observe_uds_error(fault(" AX_Timeout ", "AX query exceeded deadline"));
     assert!(
         matches!(
             &ax_obs,
@@ -608,32 +514,19 @@ fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant()
     );
     assert!(crate::recovery_next_step("ax_timeout").is_some());
 
-    let ax_act = map_uds_error(Some(UdsError {
-        code: "ax_timeout".to_owned(),
-        message: "AX query exceeded deadline".to_owned(),
-        dispatched: None,
-    }));
-    assert!(
-        matches!(ax_act, PhoneError::Transport(_)),
-        "mutating map_uds_error MUST keep ax_timeout fail-closed as Transport, got {ax_act:?}"
-    );
-    let ax_act_receipt = crate::adapter_helpers::sidecar_error_receipt("act", &ax_act, true);
-    assert_eq!(ax_act_receipt.effect, crate::ActionEffect::Unknown);
-    assert!(!ax_act_receipt.nothing_sent);
-
-    // `paste_permission_prompt_detected` MUST stay fail-closed Transport on mutating UDS errors.
-    let paste_act = map_uds_error(Some(UdsError {
-        code: "paste_permission_prompt_detected".to_owned(),
-        message: "iOS paste prompt interrupted typing".to_owned(),
-        dispatched: None,
-    }));
-    assert!(
-        matches!(paste_act, PhoneError::Transport(_)),
-        "mutating map_uds_error MUST keep paste_permission_prompt_detected fail-closed as Transport, got {paste_act:?}"
-    );
-    let paste_act_receipt = crate::adapter_helpers::sidecar_error_receipt("act", &paste_act, true);
-    assert_eq!(paste_act_receipt.effect, crate::ActionEffect::Unknown);
-    assert!(!paste_act_receipt.nothing_sent);
+    for (code, message) in [
+        ("ax_timeout", "AX query exceeded deadline"),
+        (
+            "paste_permission_prompt_detected",
+            "iOS paste prompt interrupted typing",
+        ),
+    ] {
+        let err = map_uds_error(fault(code, message));
+        assert!(matches!(err, PhoneError::Transport(_)), "{code}: {err:?}");
+        let receipt = crate::adapter_helpers::sidecar_error_receipt("act", &err, true);
+        assert_eq!(receipt.effect, crate::ActionEffect::Unknown);
+        assert!(!receipt.nothing_sent);
+    }
 
     // `flagSecureAllowedByHost` on outer envelope merges fail-closed into receipt.detail.
     let raw_flag_secure = json!({
@@ -649,9 +542,7 @@ fn alpha20_operator_only_and_ax_timeout_respect_fail_closed_mutation_invariant()
             "detail": { "flagSecureAllowedByHost": false }
         }
     });
-    let mut fs_line = serde_json::to_vec(&raw_flag_secure).expect("serialize");
-    fs_line.push(b'\n');
-    let parsed_fs = parse_uds_response(&fs_line).expect("parse flagSecureAllowedByHost response");
+    let parsed_fs = read_reply(raw_flag_secure);
     let fs_receipt: CommandReceipt =
         serde_json::from_value(parsed_fs.result.expect("result")).expect("decode");
     assert_eq!(
@@ -675,11 +566,7 @@ fn policy_and_tier2_uds_error_codes_preserve_exact_code_as_unsent_policy_denied(
         ("active_call_in_progress", "active_call_in_progress"),
         ("incoming_call_active", "incoming_call_active"),
     ] {
-        let act_err = map_uds_error(Some(UdsError {
-            code: raw_code.to_owned(),
-            message: format!("specific reason for {raw_code}"),
-            dispatched: None,
-        }));
+        let act_err = map_uds_error(fault(raw_code, format!("specific reason for {raw_code}")));
         assert!(
             matches!(
                 &act_err,
@@ -695,11 +582,8 @@ fn policy_and_tier2_uds_error_codes_preserve_exact_code_as_unsent_policy_denied(
         assert_eq!(crate::refusal::policy_denied_code(raw_code), expected_code);
         assert!(crate::recovery_next_step(raw_code).is_some(), "{raw_code}");
 
-        let obs_err = map_observe_uds_error(Some(UdsError {
-            code: raw_code.to_owned(),
-            message: format!("specific reason for {raw_code}"),
-            dispatched: None,
-        }));
+        let obs_err =
+            map_observe_uds_error(fault(raw_code, format!("specific reason for {raw_code}")));
         assert!(
             matches!(
                 &obs_err,

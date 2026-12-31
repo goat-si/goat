@@ -338,8 +338,10 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
 struct RecordingTransport {
     calls: Mutex<Vec<(CdpTarget, String, Value)>>,
     notify: Notify,
-    /// How many screenshots get no answer in time before one does.
+    /// How many screenshots fail before one does not.
     stalled_captures: std::sync::atomic::AtomicUsize,
+    /// What the extension says about those. Empty: they get no answer in time.
+    capture_refusal: Mutex<&'static str>,
     /// How many changes the page counts during each screenshot.
     changes_per_capture: std::sync::atomic::AtomicUsize,
 }
@@ -350,6 +352,7 @@ impl RecordingTransport {
             calls: Mutex::new(Vec::new()),
             notify: Notify::new(),
             stalled_captures: Default::default(),
+            capture_refusal: Default::default(),
             changes_per_capture: Default::default(),
         }
     }
@@ -366,7 +369,7 @@ impl CdpTransport for RecordingTransport {
         target: &CdpTarget,
         method: &str,
         params: Value,
-        _deadline: Instant,
+        deadline: Instant,
     ) -> Result<Value, CdpError> {
         // Mirror NativeMessagingCdpTransport's strict external_tab_id check.
         if target.external_tab_id.is_none() {
@@ -440,7 +443,17 @@ impl CdpTransport for RecordingTransport {
                 .stalled_captures
                 .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1));
             if stalled.is_ok() {
-                return Err(CdpError::Timeout);
+                let refusal = *self.capture_refusal.lock().unwrap();
+                if refusal.is_empty() || refusal.contains("time") {
+                    tokio::time::sleep_until(deadline).await;
+                }
+                return Err(match refusal {
+                    "" => CdpError::Timeout,
+                    message => CdpError::Protocol {
+                        code: -32000,
+                        message: message.to_owned(),
+                    },
+                });
             }
             // Minimal valid 1x1 PNG base64.
             return Ok(json!({
@@ -870,23 +883,34 @@ async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and
 }
 
 /// A screenshot the browser does not answer in time is asked for once more, with the page read again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_screenshot_that_times_out_is_tried_twice_at_most() {
-    for (stalls, changes, answer, tries) in [
-        (0, 0, "ok", 1),
-        (1, 0, "ok", 2),
-        (2, 0, "capture_timeout", 2),
-        (9, 0, "capture_timeout", 2),
+    use std::sync::atomic::Ordering::SeqCst;
+    let late = "capture_surface_unavailable: Screenshot capture timed out after 4800ms.";
+    let over = "timeout: CDP exceeded budget.";
+    let minimized = "capture_surface_unavailable: Browser window is minimized.";
+    for (seconds, stalls, changes, refusal, answer, tries) in [
+        (30, 0, 0, "", "ok", 1),
+        (30, 1, 0, "", "ok", 2),
+        (30, 2, 0, "", "capture_timeout", 2),
+        (30, 9, 0, "", "capture_timeout", 2),
         // The second try is the last one, also when the page changed during it.
-        (1, 1, "transient_frame_navigation", 2),
+        (30, 1, 1, "", "transient_frame_navigation", 2),
+        // An attached Chrome says so itself, and names what else kept it from a picture.
+        (30, 1, 0, late, "ok", 2),
+        (30, 9, 0, over, "capture_timeout", 2),
+        (30, 1, 0, "stale_generation: The page changed.", "ok", 2),
+        (30, 9, 0, minimized, "capture_surface_unavailable", 1),
+        (30, 9, 0, "user_in_control: Tab 42.", "user_in_control", 1),
+        (30, 9, 0, "attach_failed: No.", "unavailable", 1),
+        // With 6 seconds for the request there is no time for a second try, and with 4 not for the whole first one.
+        (6, 9, 0, late, "capture_timeout", 1),
+        (4, 9, 0, late, "expired", 1),
     ] {
         let recorder = Arc::new(RecordingTransport::new());
-        recorder
-            .stalled_captures
-            .store(stalls, std::sync::atomic::Ordering::SeqCst);
-        recorder
-            .changes_per_capture
-            .store(changes, std::sync::atomic::Ordering::SeqCst);
+        recorder.stalled_captures.store(stalls, SeqCst);
+        recorder.changes_per_capture.store(changes, SeqCst);
+        *recorder.capture_refusal.lock().unwrap() = refusal;
         let (browser, _tx) = make_external_test_browser(
             recorder.clone(),
             Arc::new(RefusingCloseLifecycle),
@@ -908,20 +932,21 @@ async fn a_screenshot_that_times_out_is_tried_twice_at_most() {
                 "screenshot",
                 "req-shot",
                 request.as_object().unwrap(),
-                Instant::now() + Duration::from_secs(30),
+                Instant::now() + Duration::from_secs(seconds),
             )
             .await;
+        let case = format!("{seconds} s, {stalls} stalls, {refusal}");
         let answered = shot["reason"].as_str().or(shot["kind"].as_str());
-        assert_eq!(answered, Some(answer), "{stalls} stalls: {shot}");
+        assert_eq!(answered, Some(answer), "{case}: {shot}");
         let calls = recorder.snapshot();
         let count = |method: &str| calls.iter().filter(|(_, m, _)| m == method).count();
-        assert_eq!(count("Page.captureScreenshot"), tries, "{stalls} stalls");
+        assert_eq!(count("Page.captureScreenshot"), tries, "{case}");
         // The page runs again whatever happened.
         let scripts: Vec<&Value> = calls
             .iter()
             .filter(|(_, m, _)| m == "Emulation.setScriptExecutionDisabled")
             .map(|(_, _, params)| &params["value"])
             .collect();
-        assert_eq!(scripts, [&json!(true), &json!(false)], "{stalls} stalls");
+        assert_eq!(scripts, [&json!(true), &json!(false)], "{case}");
     }
 }

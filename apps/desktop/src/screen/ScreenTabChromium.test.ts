@@ -12,6 +12,7 @@ import type { AgentTabRef, AutomationPort, AutomationRefusal, CdpLease } from ".
 import { createAutomationPorts } from "../preview/automation/AutomationPorts.ts";
 import { CHROME, launchTestChrome, type ChromePage, type TestChrome } from "./testing/chromeBrowser.ts";
 import { createChromeTabSource } from "./testing/chromeTabSource.ts";
+import { serveRequest } from "./ScreenRelay.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 
@@ -37,7 +38,7 @@ const PAGE = `<!doctype html>
   <label class="row"><input type="checkbox" id="linked"><a class="art" href="#terms">Terms</a></label>
   <label class="row"><input type="checkbox" id="off" disabled><span class="art">Off</span></label>
   <div class="row"><input type="checkbox" id="foreign"><label class="art" for="inside">Other control</label></div>
-  <div class="row"><button id="quiet" type="button" class="art">Quiet</button><div id="cover" class="art">Loading</div></div>
+  <div class="row" style="margin-top:150vh"><button id="quiet" type="button" class="art">Quiet</button><div id="cover" class="art">Loading</div></div>
   <script>
     document.getElementById("toggle").addEventListener("click", function () {
       var modal = document.createElement("div");
@@ -251,11 +252,56 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     }
   });
 
+  it("names a challenge a person has to answer, and sends nothing that could act on the page while it shows", async () => {
+    const page = async (html: string) => void (await cdp?.send("Runtime.evaluate", { expression: `document.getElementById("later-slot").innerHTML = ${JSON.stringify(html)}; window.pressed = 0; 0` }));
+    const serve = (op: string, request: Record<string, unknown> = {}) => serveRequest(port, `0123456789abcdef0123456789abcdef.t:${(seq += 1)}`, { op, tabRef: REF, ...request }, performance.now() + 10_000, () => performance.now()) as Promise<{ kind: string; reason?: string; value?: { challenge?: unknown } }>;
+    // Nothing is loaded from the vendors: the frames keep their address and their size.
+    await cdp?.send("Network.enable");
+    await cdp?.send("Network.setBlockedURLs", { urls: ["https://*"] });
+    const frame = (src: string, style = "width:304px;height:78px") => `<iframe src="https://${src}" style="${style}"></iframe>`;
+    const token = (name: string, value = "") => `<textarea name="${name}" style="display:none">${value}</textarea>`;
+    const turnstile = (value: string, name = "cf-turnstile-response") => `<div class="${name === "mine" ? "" : "cf-turnstile"}"><div><div style="height:65px"></div><input type="hidden" name="${name}" id="cf-chl-widget-${name}_response" value="${value}"></div></div>`;
+    const [anchor, puzzle] = ["www.google.com/recaptcha/api2/anchor?k=1&size=", "www.recaptcha.net/recaptcha/enterprise/bframe?k=1"];
+    const hcaptcha = "newassets.hcaptcha.com/captcha/v1/a/static/hcaptcha.html#frame=";
+    for (const [html, vendor] of [
+      [`<div>${frame(anchor + "normal") + token("g-recaptcha-response")}</div>`, "recaptcha"], [`<div>${frame(anchor + "normal") + token("g-recaptcha-response", "03A")}</div>`, null],
+      [frame(anchor + "invisible"), null], [frame(puzzle), "recaptcha"], [`<div style="position:absolute;top:-9999px">${frame(puzzle)}</div>`, null],
+      [`<div>${frame(hcaptcha + "checkbox&size=normal") + token("h-captcha-response")}</div>`, "hcaptcha"], [frame(hcaptcha + "checkbox&size=invisible"), null], [frame(hcaptcha + "challenge&size=invisible"), "hcaptcha"],
+      // As Turnstile builds it: the frame is in a closed shadow root, and only the field tells the widget.
+      [turnstile(""), "turnstile"], [turnstile("0.x"), null], [turnstile("0.x") + turnstile("", "mine"), "turnstile"], [turnstile("0.x") + '<div class="cf-turnstile" style="height:65px"></div>', "turnstile"],
+      // One answered widget says nothing about the one beside it.
+      [`<div>${frame(anchor + "normal") + token("g-recaptcha-response", "03A") + token("g-recaptcha-response")}</div>`, "recaptcha"],
+      [`<div>${frame(anchor + "normal") + frame(anchor + "normal") + token("g-recaptcha-response", "03A")}</div>`, "recaptcha"],
+      ['<form action="/?__cf_chl_tk=1"></form>', "cloudflare"], [frame("geo.captcha-delivery.com/captcha/"), "datadome"], [frame("client-api.arkoselabs.com/fc/"), "arkose"],
+      ['<div id="px-captcha" style="height:100px"></div>', "perimeterx"], ['<div id="px-captcha" style="height:20px"></div>', null], [frame("hcaptcha.com.evil.test/#frame=challenge"), null], [frame("www.google.com/maps/embed"), null],
+    ] as const) {
+      await page(html);
+      assert.equal(((await port.visibleChallenge?.(REF)) as { vendor?: string } | null)?.vendor ?? null, vendor, html);
+    }
+    await page('<div id="px-captcha" style="height:100px"></div>');
+    await cdp?.send("Runtime.evaluate", { expression: "document.addEventListener('pointerdown', () => { window.pressed += 1; }, true); 0" });
+    const target = { kind: "selector", selector: "#inert" };
+    for (const [op, request] of [["click", { target }], ["click", { target: { kind: "point", point: { x: 20, y: 20 } } }], ["type_text", { text: "x" }], ["paste", { target, text: "x" }], ["press_key", { key: "Enter" }], ["evaluate", { expression: "pressed = 9" }], ["hover", { target }], ["scroll", {}], ["select_text", {}], ["emulate", { emulation: { offline: true } }]] as const)
+      assert.deepEqual(await serve(op, request), { kind: "refused", reason: "bot_challenge" }, op);
+    const count = async () => ((await cdp?.send("Runtime.evaluate", { expression: "pressed", returnByValue: true })) as { result: { value: number } }).result.value;
+    assert.equal(await count(), 0);
+    assert.deepEqual((await serve("observe")).value?.challenge, { vendor: "perimeterx", kind: "widget" });
+    // The person answered it. Chrome may still give the button's place from before the page moved up, so the click may retry.
+    await page("");
+    assert.equal((await serve("click", { target, timeoutMs: 5_000 })).kind, "ok");
+    assert.equal((await serve("observe")).value?.challenge, undefined);
+    // A click that did not take is not tried again once it brought up a challenge.
+    await page('<input type="checkbox" id="brings" onclick="event.preventDefault(); this.nextSibling.id = \'px-captcha\'"><div style="height:100px"></div>');
+    assert.equal((await serve("click", { target: { kind: "selector", selector: "#brings" }, checked: true, timeoutMs: 5_000 })).kind, "ok");
+    assert.equal(await count(), 1);
+    await page("");
+  });
+
   it("does not count a layer that went away before the click as the click's effect", async () => {
-    // A wait installs the witness, and the 700 ms below outlast the page's own late insert, so the page is quiet when the click starts.
+    // The first hit test cannot see the layer. Only scrolling the button into view starts its removal.
     await timedWait({ target: { kind: "selector", selector: "#quiet" } });
     // discipline-allow: test-fixed-sleep the page removes its own cover later; the click waits for that with timeoutMs
-    await cdp?.send("Runtime.evaluate", { expression: `new Promise((r) => setTimeout(r, 700)).then(() => { setTimeout(() => document.getElementById("cover").remove(), 250); })`, awaitPromise: true });
+    await cdp?.send("Runtime.evaluate", { expression: `new Promise((r) => setTimeout(r, 700)).then(() => addEventListener("scroll", () => setTimeout(() => document.getElementById("cover").remove(), 250), { once: true }))`, awaitPromise: true });
     const clicked = await run("click", { target: { kind: "selector", selector: "#quiet" }, timeoutMs: 5_000 });
     assert.equal(clicked.kind, "ok", JSON.stringify(clicked));
     assert.ok(!(verdict(clicked)?.evidence ?? []).includes("observed:dom_mutated"), JSON.stringify(verdict(clicked)));

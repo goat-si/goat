@@ -3,10 +3,12 @@
 import { vi } from "vitest";
 import type { KeyValueStorage } from "../auth.ts";
 import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
-import { DownloadGuardManager, type FilenameListener } from "../downloads.ts";
+import type { DebuggerManagerCallbacks } from "../debuggerPolicy.ts";
+import { DownloadGuardManager, type DownloadChangedListener, type FilenameListener } from "../downloads.ts";
 import { HumanYieldManager } from "../humanYield.ts";
 import type { ClockAdapter } from "../nativePort.ts";
 import type { CdpEventFrame, DownloadEventFrame } from "../protocol.ts";
+import type { PanelFallbackChromeApi } from "../uiPanelFallback.ts";
 import { UrlGuard } from "../urlGuard.ts";
 import type { VaultPermissionGate } from "../vaultPermissionGate.ts";
 
@@ -16,6 +18,11 @@ interface ScheduledTask {
   dueMonoMs: number;
   readonly intervalMs: number | null;
   cancelled: boolean;
+}
+
+export function deferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {
+  let resolve = (): void => {};
+  return { promise: new Promise<void>((done) => { resolve = done; }), resolve: () => resolve() };
 }
 
 export class FakeClock implements ClockAdapter {
@@ -164,7 +171,7 @@ export function makeDebuggerHarness(options: {
   readonly attachImpl?: () => Promise<void>;
   readonly mitigateImpl?: (tabId: number) => Promise<number>;
   readonly restoreImpl?: (tabId: number) => Promise<void>;
-  readonly onCdpNetworkInspect?: () => boolean;
+  readonly onCdpNetworkInspect?: DebuggerManagerCallbacks["onCdpNetworkInspect"];
   readonly windowType?: "popup";
   /** Runs the scripts of the control bar and the watchers through sendCommandImpl. */
   readonly isWatched?: boolean;
@@ -180,7 +187,7 @@ export function makeDebuggerHarness(options: {
   const attachSpy = vi.fn(async () => {
     if (options.attachImpl) await options.attachImpl();
   });
-  const detachSpy = vi.fn(async () => {});
+  const detachSpy = vi.fn(async (_target: ChromeDebuggee) => {});
   const mitigateSpy = options.mitigateImpl ? vi.fn(options.mitigateImpl) : undefined;
   const restoreSpy = options.restoreImpl ? vi.fn(options.restoreImpl) : undefined;
 
@@ -237,25 +244,53 @@ export function makeDebuggerHarness(options: {
 }
 
 /** A download guard with the listeners Chrome would call. download() reports one from its start to the question where it goes. */
-export function makeDownloadGuard() {
+export function makeDownloadGuard(hasPermission = true) {
   const clock = new FakeClock();
   const events: DownloadEventFrame[] = [];
-  const listeners: { filename: FilenameListener | null; created: ((item: chrome.downloads.DownloadItem) => void) | null } = { filename: null, created: null };
+  const filenameListeners = new Set<FilenameListener>();
+  const changedListeners = new Set<DownloadChangedListener>();
+  const createdListeners = new Set<(item: chrome.downloads.DownloadItem) => void>();
+  const spies = {
+    cancelSpy: vi.fn(async (_id: number) => {}),
+    notifySpy: vi.fn((_title: string, _message: string) => {}),
+    addFilenameSpy: vi.fn((fn: FilenameListener) => void filenameListeners.add(fn)),
+    removeFilenameSpy: vi.fn((fn: FilenameListener) => void filenameListeners.delete(fn)),
+  };
   const mgr = new DownloadGuardManager({
-    hasDownloadsPermission: async () => true,
-    hasNotificationsPermission: async () => false,
-    cancelDownload: async () => {},
-    addDeterminingFilenameListener: (fn) => { listeners.filename = fn; },
-    removeDeterminingFilenameListener: () => { listeners.filename = null; },
-    addChangedListener: () => {},
-    removeChangedListener: () => {},
-    addCreatedListener: (fn) => { listeners.created = fn; },
-    removeCreatedListener: () => { listeners.created = null; },
+    hasDownloadsPermission: async () => hasPermission,
+    hasNotificationsPermission: async () => true,
+    cancelDownload: spies.cancelSpy,
+    addDeterminingFilenameListener: spies.addFilenameSpy,
+    removeDeterminingFilenameListener: spies.removeFilenameSpy,
+    addChangedListener: (fn) => changedListeners.add(fn),
+    removeChangedListener: (fn) => changedListeners.delete(fn),
+    addCreatedListener: (fn) => createdListeners.add(fn),
+    removeCreatedListener: (fn) => createdListeners.delete(fn),
+    notifyBlocked: spies.notifySpy,
   }, (event) => events.push(event), clock);
   const suggested: Array<chrome.downloads.FilenameSuggestion | undefined> = [];
+  const begun = (id: number, url: string, filename: string) => createdListeners.forEach((heard) => heard({ id, url, filename }));
   const download = (id: number, url: string, filename: string, mime?: string, atFirst = filename) => {
-    listeners.created?.({ id, url, filename: atFirst });
-    listeners.filename?.({ id, url, filename, ...(mime ? { mime } : {}) }, (suggestion) => suggested.push(suggestion));
+    begun(id, url, atFirst);
+    filenameListeners.forEach((ask) => ask({ id, url, filename, ...(mime ? { mime } : {}) }, (suggestion) => suggested.push(suggestion)));
   };
-  return { mgr, clock, events, listeners, suggested, download };
+  return { mgr, clock, events, filenameListeners, changedListeners, suggested, begun, download, ...spies };
+}
+
+/** The browser's windows, 1 an ordinary one and 2 an app's, and what the extension does with them. */
+export function makePanelApi() {
+  const windows = new Map<number, chrome.windows.Window>();
+  const add = (id: number, type: "normal" | "app" | "popup", focused = true): chrome.windows.Window => {
+    const win = { id, focused, incognito: false, state: "normal", type } as const;
+    windows.set(id, win);
+    return win;
+  };
+  add(1, "normal");
+  add(2, "app");
+  let nextId = 100;
+  const createWindow = vi.fn(async (props: chrome.windows.CreateData) => add(nextId++, "popup", props.focused === true));
+  const updateWindow = vi.fn(async (id: number) => windows.get(id) ?? Promise.reject(new Error("No window")));
+  const openSidePanel = vi.fn(async (_options: { readonly windowId: number }) => {});
+  const api: PanelFallbackChromeApi = { getWindow: async (id) => windows.get(id) ?? null, createWindow, updateWindow, openSidePanel, getPopupUrl: () => "chrome-extension://" + OWN_EXT_ID + "/popup.html" };
+  return { windows, api, createWindow, updateWindow, openSidePanel };
 }

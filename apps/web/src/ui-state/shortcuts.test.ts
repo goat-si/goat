@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { copyThreadReferenceMarkdown } from "../surfaces.ts";
 import type { BotRowData } from "../host/store.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import {
   readDomShortcutContext,
   resolveAdjacentThreadId,
@@ -143,19 +144,13 @@ describe("daily keyboard shortcuts", () => {
   });
 
   it("extracts visible sidebar thread IDs in display order while skipping pagination and shelf header rows", () => {
-    const fakeRows = [
-      { getAttribute: () => "goat2-local::t1" },
-      { getAttribute: () => "priority:more" },
-      { getAttribute: () => "shelf:settled" },
-      { getAttribute: () => "goat2-local::t2" },
-      { getAttribute: () => "shelf:snoozed" },
-      { getAttribute: () => "t3" },
-      { getAttribute: () => "settled:more" },
+    const list = document.createElement("div");
+    const rows = [
+      "goat2-local:t1", "priority:more", "shelf:settled", "goat2-local:t2", "shelf:snoozed", "t3", "settled:more", "settled:less",
+      "goat2-local:cloud:local:s", "peer:cloud:peer:s", "goat2-local:external-job:job",
     ];
-    const ids = visibleSidebarThreadIds({
-      querySelectorAll: () => fakeRows as unknown as NodeListOf<HTMLElement>,
-    });
-    expect(ids).toEqual(["t1", "t2", "t3"]);
+    list.innerHTML = `<ul data-goat2-thread-list>${rows.map(id => `<li data-sidebar-row="${id}"></li>`).join("")}</ul>`;
+    expect(visibleSidebarThreadIds(list)).toEqual(["t1", "t2", "t3", "cloud:local:s", threadKey("cloud:peer:s", { nodeId: "peer" }), "external-job:job"]);
   });
 
   it("classifies a TipTap contenteditable main composer as isMainComposer (allows Escape stop_turn, skips Cmd+B)", () => {
@@ -329,7 +324,7 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
   function dispatchDeps(ui: UiState, setUi: DailyShortcutDispatchDeps["setUi"], cards: Record<string, ThreadCard> = {}) {
     return {
       state: { ui, rows: [], main: null, bot: null, cards, projects: [] },
-      client: { command: vi.fn(async () => ({ ok: true as const, value: undefined })) } as never,
+      client: { command: vi.fn<DailyShortcutDispatchDeps["client"]["command"]>() },
       setUi,
       toggleSidebar: vi.fn(),
       lookup: liveDailyShortcutLookup,
@@ -451,14 +446,8 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
   });
 
   it("dispatches modelPicker.toggle, thread.previous/next, thread.pin, thread.settle, thread.copyReference, and editor.openFavorite", async () => {
-    // Mount fake sidebar list rows for visibleSidebarThreadIds(document).
-    document.body.innerHTML = `
-      <div data-goat2-thread-list="">
-        <div data-sidebar-row="goat2-local::t1"></div>
-        <div data-sidebar-row="goat2-local::t2"></div>
-        <div data-sidebar-row="goat2-local::t3"></div>
-      </div>
-    `;
+    const rows = ["t1", "t2", "t3"].map(id => `<div data-sidebar-row="goat2-local:${id}"></div>`);
+    document.body.innerHTML = `<div data-goat2-thread-list>${rows.join("")}</div>`;
 
     const t1 = makeCard("t1", {
       projectId: "proj-1",
@@ -630,34 +619,39 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     expect(errors).toEqual([]);
   });
 
-  it("skips shelf:* headers and non-card sentinel rows during thread.previous, thread.next, and Cmd+1..9 jump_slot", () => {
+  it("jumps to local and remote rows in display order, skipping shelf headers and non-card sentinels", () => {
+    const machine = { nodeId: "peer", name: "Peer" };
+    const remote = threadKey("t1", machine);
     document.body.innerHTML = `
+      <div data-goat2-composer-editor="true" contenteditable="true"></div>
       <div data-goat2-thread-list="">
         <div data-sidebar-row="shelf:settled"></div>
-        <div data-sidebar-row="goat2-local::t1"></div>
+        <div data-sidebar-row="goat2-local:t1"></div>
+        <div inert aria-hidden="true"><div data-sidebar-row="goat2-local:t1"></div></div>
         <div data-sidebar-row="custom-sentinel"></div>
         <div data-sidebar-row="shelf:snoozed"></div>
-        <div data-sidebar-row="goat2-local::t2"></div>
+        <div data-sidebar-row="peer:t1"></div>
+        <button data-top-member="t1"></button><div data-sidebar-row="goat2-local:external-job:job"></div>
       </div>
     `;
-    const t1 = makeCard("t1");
-    const t2 = makeCard("t2");
     const uiPatches: Array<Partial<UiState>> = [];
-    const ui: UiState = { ...DEFAULT_UI, mode: "threads", threadId: "t1" };
-    const deps = dispatchDeps({ ...ui, threadsFoldOpen: true }, (patch) => {
-      uiPatches.push(typeof patch === "function" ? patch(ui) : patch);
-    }, { t1, t2 });
-
-    // Next from t1 jumps straight to t2 (skipping custom-sentinel and shelf:snoozed).
-    const nextEvt = dispatchableEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" });
-    expect(dispatchDailyShortcut(nextEvt, deps)).toBe(true);
-    expect(uiPatches.at(-1)).toEqual({ mode: "threads", threadId: "t2", nativeAgent: null });
-
-    // Cmd+1 lands on t1 (not shelf:settled), Cmd+2 lands on t2 (not custom-sentinel).
-    expect(dispatchDailyShortcut(dispatchableEvent("1", { metaKey: true, code: "Digit1" }), deps)).toBe(true);
-    expect(uiPatches.at(-1)).toEqual({ mode: "threads", threadId: "t1", nativeAgent: null });
-    expect(dispatchDailyShortcut(dispatchableEvent("2", { metaKey: true, code: "Digit2" }), deps)).toBe(true);
-    expect(uiPatches.at(-1)).toEqual({ mode: "threads", threadId: "t2", nativeAgent: null });
+    const ui: UiState = { ...DEFAULT_UI, mode: "threads", threadId: "t1", threadsFoldOpen: true };
+    const deps = dispatchDeps(ui, patch => uiPatches.push(typeof patch === "function" ? patch(ui) : patch),
+      { [remote]: makeCard("t1", { machine }), t1: makeCard("t1") });
+    const target = document.querySelector("[contenteditable]");
+    for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
+      for (const [index, threadId] of ["t1", remote].entries()) {
+        const digit = String(index + 1);
+        const evt = dispatchableEvent(digit, { code: `Digit${digit}`, target, metaKey: platform === "MacIntel", ctrlKey: platform !== "MacIntel" });
+        expect(dispatchDailyShortcut(evt, { ...deps, platform })).toBe(true);
+        expect(evt.prevented()).toBe(true);
+        expect(uiPatches.at(-1)).toEqual({ mode: "threads", threadId, nativeAgent: null });
+      }
+    }
+    expect(dispatchDailyShortcut(dispatchableEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" }), deps)).toBe(true);
+    expect(uiPatches.at(-1)).toEqual({ mode: "threads", threadId: remote, nativeAgent: null });
+    expect(dispatchForwardedCommand("thread.jump.3", deps) && uiPatches.at(-1)?.externalJobId).toBe("job");
+    expect(dispatchForwardedCommand("thread.jump.1", deps) && uiPatches.at(-1)).toEqual({ mode: "threads", threadId: "t1", nativeAgent: null });
   });
 
   it("falls back to 'Thread' label in copyThreadReferenceMarkdown when card title is empty or whitespace", async () => {
@@ -791,56 +785,44 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
   });
 
   it("cycles threads (Cmd+Shift+[/]) and jumps (Cmd+1..9) when sidebar DOM is collapsed, and honors confirmThreadUnpin", async () => {
-    // Ensure sidebar DOM list is NOT mounted (collapsed sidebar).
-    document.body.innerHTML = "";
+    const machine = { nodeId: "peer", name: "Peer" };
+    const remote = threadKey("t1", machine);
+    const pin = makeCard("t1", { pinnedAt: "2026-12-01T10:00:00.000Z", pinOrderKey: "a", organizedParentThreadId: "t2" });
     const cards: Record<string, ThreadCard> = {
-      t1: makeCard("t1", { title: "Pinned", pinnedAt: "2026-12-01T10:00:00.000Z", pinOrderKey: "a", updatedAt: "2026-12-01T10:00:00.000Z" }),
-      t2: makeCard("t2", { title: "Second", updatedAt: "2026-12-01T11:00:00.000Z" }),
-      t3: makeCard("t3", { title: "Third", updatedAt: "2026-12-01T09:00:00.000Z" }),
+      [remote]: { ...pin, machine }, t1: pin, t2: makeCard("t2", { status: "running" }),
+      grouped: makeCard("grouped", { organizedParentThreadId: "t2", settledOverride: "active", unsettledAt: "2026-12-01T11:00:00.000Z" }),
+      t3: makeCard("t3", { settledOverride: "active" }), t4: makeCard("t4"),
     };
-    const commands: unknown[] = [];
     const patches: Array<Partial<UiState>> = [];
     const confirmFn = vi.fn(async () => false);
-    const ui: UiState = { ...DEFAULT_UI, mode: "threads", threadId: "t1", threadsFoldOpen: true };
+    const ui: UiState = { ...DEFAULT_UI, mode: "threads", threadId: "t1", threadsFoldOpen: false };
     const deps = {
-      ...dispatchDeps(ui, (patch) => {
-        patches.push(typeof patch === "function" ? patch(DEFAULT_UI) : patch);
-      }, cards),
-      client: {
-        command: vi.fn(async (cmd: unknown) => {
-          commands.push(cmd);
-          return { ok: true as const, value: undefined };
-        }),
-      } as never,
-      getThreadConfirmations: () => ({
-        confirmThreadUnpin: true,
-        confirmThreadArchive: false,
-        confirmThreadDelete: false,
-      }),
+      ...dispatchDeps(ui, patch => patches.push(typeof patch === "function" ? patch(ui) : patch), cards),
+      getThreadConfirmations: () => ({ confirmThreadUnpin: true, confirmThreadArchive: false, confirmThreadDelete: false }),
       confirmDialog: confirmFn,
     };
 
-    // Cmd+Shift+] moves from t1 -> t2 even with no DOM sidebar list.
-    const nextEvt = dispatchableEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" });
-    expect(dispatchDailyShortcut(nextEvt, deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "threads", threadId: "t2", nativeAgent: null });
+    const jump = (n: number) => dispatchDailyShortcut(dispatchableEvent(String(n), { metaKey: true, code: `Digit${n}` }), deps);
+    expect([1, 2, 3, 4, 5].map(n => jump(n) ? patches.at(-1)?.threadId : null)).toEqual(["t1", remote, "t2", "t3", null]);
+    for (const [from, to] of [["t1", remote], ["t2", "t3"]] as const) {
+      ui.threadId = from;
+      expect(dispatchDailyShortcut(dispatchableEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" }), deps)).toBe(true);
+      expect(patches.at(-1)).toEqual({ mode: "threads", threadId: to, nativeAgent: null });
+    }
+    ui.threadId = "t1";
+    localStorage.setItem("goat:sidebar:launch-groups-expanded", JSON.stringify({ "goat2-local:t2": true }));
+    expect(jump(4) && patches.at(-1)?.threadId).toBe("grouped");
+    localStorage.removeItem("goat:sidebar:launch-groups-expanded");
+    ui.threadsFoldOpen = true;
+    expect(jump(5) && patches.at(-1)).toEqual({ mode: "threads", threadId: "t4", nativeAgent: null });
 
-    // Cmd+3 jumps to t3 (3rd derived sidebar thread) even with no DOM sidebar list.
-    const jump3Evt = dispatchableEvent("3", { metaKey: true, code: "Digit3" });
-    expect(dispatchDailyShortcut(jump3Evt, deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "threads", threadId: "t3", nativeAgent: null });
-
-    // Cmd+Shift+P on pinned t1 with confirmThreadUnpin=true asks confirmation and aborts when declined.
-    const unpinEvt = dispatchableEvent("P", { metaKey: true, shiftKey: true, code: "KeyP" });
-    expect(dispatchDailyShortcut(unpinEvt, deps)).toBe(true);
+    expect(dispatchDailyShortcut(dispatchableEvent("P", { metaKey: true, shiftKey: true, code: "KeyP" }), deps)).toBe(true);
     await Promise.resolve();
     expect(confirmFn).toHaveBeenCalledTimes(1);
-    expect(commands).toEqual([]);
+    expect(deps.client.command).not.toHaveBeenCalled();
 
-    // Cmd+U toggles Usage screen (works in composer/contenteditable, guarded in overlay/terminal).
     const usageEvt = dispatchableEvent("u", { metaKey: true, code: "KeyU" });
-    expect(dispatchDailyShortcut(usageEvt, deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "usage" });
+    expect(dispatchDailyShortcut(usageEvt, deps) && patches.at(-1)).toEqual({ mode: "usage" });
     expect(dispatchDailyShortcut(usageEvt, { ...deps, state: { ...deps.state, ui: { ...deps.state.ui, mode: "usage" } } })).toBe(true);
     expect(patches.at(-1)).toEqual({ mode: "threads" });
     expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, code: "KeyU" }), macCtx({ inContentEditable: true }))).toEqual({ type: "open_usage" });
@@ -864,22 +846,25 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     expect(resolveDailyShortcut(keyEvent("U", { metaKey: true, shiftKey: true, code: "KeyU" }), macCtx(), liveDailyShortcutLookup)).toEqual({ type: "toggle_sidebar_activity" });
   });
 
-  it("ignores inline [data-thread-details-panel='inline'] while [data-thread-details-panel='popover'] blocks Cmd+N", () => {
-    const readWithPanel = (mode: "inline" | "popover") => {
-      const el = document.createElement("div");
-      el.setAttribute("data-thread-details-panel", mode);
-      document.body.appendChild(el);
-      const ctx = readDomShortcutContext({ target: document.body }, { confirmDialogActive: false, canStopTurn: true, platform: "MacIntel", doc: document });
-      el.remove();
-      return ctx;
-    };
-    const inlineCtx = readWithPanel("inline");
-    expect(inlineCtx.hasOverlay).toBe(false);
-    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, code: "KeyN" }), inlineCtx, liveDailyShortcutLookup)).toEqual({ type: "new_thread" });
-    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, code: "KeyN" }), inlineCtx)).toEqual({ type: "new_thread" });
-    const popoverCtx = readWithPanel("popover");
-    expect(popoverCtx.hasOverlay).toBe(true);
-    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, code: "KeyN" }), popoverCtx, liveDailyShortcutLookup)).toBeNull();
+  it("allows jumps through Threads panels but keeps dialogs, menus and pending confirmations in control", () => {
+    const read = (confirmDialogActive = false) => readDomShortcutContext({}, { confirmDialogActive, canStopTurn: true, platform: "MacIntel", doc: document });
+    const jump = keyEvent("1", { metaKey: true, code: "Digit1" });
+    const create = keyEvent("n", { metaKey: true, code: "KeyN" });
+    document.body.innerHTML = '<aside data-thread-details-panel="inline"></aside>';
+    expect(read().hasOverlay).toBe(false);
+    for (const lookup of [undefined, liveDailyShortcutLookup]) expect(resolveDailyShortcut(create, read(), lookup)).toEqual({ type: "new_thread" });
+    for (const panel of [
+      '<div data-sidebar-col data-sidebar-overlay="true"></div>',
+      '<div role="dialog" data-slot="popover-popup" data-workspace-area="details"><div data-thread-details-panel="popover"></div></div>',
+    ]) {
+      document.body.innerHTML = panel;
+      expect(read().hasOverlay).toBe(true);
+      expect(resolveDailyShortcut(create, read(), liveDailyShortcutLookup)).toBeNull();
+      expect(resolveDailyShortcut(jump, read(), liveDailyShortcutLookup)).toEqual({ type: "jump_slot", index: 0 });
+      expect(resolveDailyShortcut(jump, read(true), liveDailyShortcutLookup)).toBeNull();
+      document.body.insertAdjacentHTML("beforeend", '<div role="menu"></div>');
+      expect(resolveDailyShortcut(jump, read(), liveDailyShortcutLookup)).toBeNull();
+    }
   });
 
   it("resolves Cmd+N / Ctrl+N during Korean/CJK IME composition while blocking plain Escape", () => {

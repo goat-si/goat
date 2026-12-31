@@ -253,7 +253,13 @@ class SliceReuseTests(unittest.TestCase):
                         dict(jobs[0], status="queued"), dict(jobs[0], conclusion="cancelled")):
                 self.assertFalse(reused([bad, *jobs[1:]]))
             self.assertFalse(reused([*jobs, jobs[0]]))
-            self.assertFalse(reused([dict(jobs[0], conclusion="cancelled"), *jobs[1:]], jobs))
+            cancelled = [dict(jobs[0], conclusion="cancelled"), *jobs[1:]]
+            self.assertFalse(reused(cancelled, jobs[:1]))
+            self.assertTrue(reused(cancelled, jobs))
+            self.assertFalse(reused([*cancelled, dict(jobs[1], run_attempt=2, conclusion="failure")], jobs))
+            self.assertFalse(reused([dict(cancelled[0], run_attempt=2), dict(jobs[0], conclusion="failure"), *jobs[1:]], jobs))
+            self.assertTrue(reused([dict(cancelled[0], run_attempt=3), dict(jobs[0], run_attempt=2),
+                                    dict(jobs[0], conclusion="failure"), *jobs[1:]], jobs))
             self.assertFalse(reused([dict(jobs[0], run_attempt=2, conclusion="failure"), *jobs], jobs))
             self.assertTrue(reused([dict(jobs[0], run_attempt=2), dict(jobs[0], conclusion="failure"), *jobs[1:]]))
 
@@ -374,24 +380,32 @@ class SliceReuseTests(unittest.TestCase):
             self.assertEqual(by_slice["pr-rust-test:core"]["prior_run"], f"500/{shas['p1'][:7]}")
             self.assertEqual(by_slice["pr-rust-test:host-crates"]["prior_run"], f"501/{shas['p1'][:7]}")
 
-    def test_newer_failure_blocks_reusing_stale_older_pass(self) -> None:
+    def test_cancellation_skips_to_older_pass_but_failure_blocks_it(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            shas = make_pr_merge_repo(root)
+            shas = make_pr_merge_repo(root, p2_files={"docs/unrelated.md": "push after body edit"})
             core_fp = self._forward_fp(
                 root, "pr-rust-test:core", rust_commands=["cargo test --locked --no-fail-fast -p goat2-mesh"]
             )
+            name = "PR Rust tests (opt-in) (core)"
+            passed = mk_job(name, "success", proof_step=reuse_mod.proof_step_name("pr-rust-test:core", core_fp))
             api = FakeGitHubApi(
-                runs=[mk_run(502, shas["p1"]), mk_run(500, shas["p1"])],
-                jobs_by_run={
-                    502: ([mk_job("PR Rust tests (opt-in) (core)", "failure")], True),
-                    500: ([mk_job("PR Rust tests (opt-in) (core)", "success", proof_step=reuse_mod.proof_step_name("pr-rust-test:core", core_fp))], True),
-                },
+                runs=[dict(mk_run(502, shas["p1"]), conclusion="cancelled"), mk_run(500, shas["p1"])],
+                jobs_by_run={500: ([passed], True)},
             )
-            res = self._resolve(root, shas["p2"], api, pr_rust_shards=["core"])
-            self.assertTrue(res["pr_rust_test"])
-            self.assertEqual(res["pr_rust_shards"], ["core"])
-            self.assertEqual(res["decisions"][0]["reason"], "failed_prev")
+            for conclusion in ("failure", "timed_out", "startup_failure", "action_required"):
+                with self.subTest(conclusion=conclusion):
+                    api.jobs_by_run[502] = ([mk_job(name, conclusion)], True)
+                    res = self._resolve(root, shas["p2"], api, pr_rust_shards=["core"])
+                    self.assertTrue(res["pr_rust_test"])
+                    self.assertEqual(res["pr_rust_shards"], ["core"])
+                    self.assertEqual(res["decisions"][0]["reason"], "failed_prev")
+            for job in (mk_job(name, "cancelled"), passed):
+                with self.subTest(cancelled_run_job=job["conclusion"]):
+                    api.jobs_by_run[502] = ([job], True)
+                    res = self._resolve(root, shas["p2"], api, pr_rust_shards=["core"])
+                    self.assertFalse(res["pr_rust_test"])
+                    self.assertEqual(res["decisions"][0]["prior_run"], f"500/{shas['p1'][:7]}")
 
     def test_tamper_then_revert_rejected_including_truncated_compare_dir_check(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -419,6 +433,12 @@ class SliceReuseTests(unittest.TestCase):
             res = self._resolve(root, shas["p2"], api, pr_rust_shards=["core"])
             self.assertTrue(res["pr_rust_test"])
             self.assertEqual(res["decisions"][0]["action"], "RUN")
+            self.assertEqual(res["decisions"][0]["reason"], "input_changed")
+
+            # A cancelled intermediate head must not conceal a guarded file change.
+            api.runs = [dict(mk_run(501, shas["p1"]), conclusion="cancelled"), mk_run(500, shas["b0"])]
+            api.jobs_by_run[501] = ([mk_job("PR Rust tests (opt-in) (core)", "cancelled")], True)
+            res = self._resolve(root, shas["p2"], api, pr_rust_shards=["core"])
             self.assertEqual(res["decisions"][0]["reason"], "input_changed")
 
             # Truncated compare (>=300 files): added-then-deleted file in .github/actions/prepare-runner-env/ is caught.

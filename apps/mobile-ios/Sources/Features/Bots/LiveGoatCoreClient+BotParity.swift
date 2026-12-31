@@ -274,8 +274,7 @@ extension LiveGoatCoreClient {
               !threadID.isEmpty, !threadID.contains("::") else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a valid thread ID for the new bot chat tab.")
         }
-        let title = BotL10n.ownTitle(frames.liveThreads(environmentID: target.botEnvironmentID)
-            .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title)
+        let title = botChatTitle(threadID, on: target.botEnvironmentID)
             ?? ((root?["bot"] as? [String: Any])?["name"] as? String)
             ?? BotL10n.newChat(GoatL10n.activeLocale)
         return GoatBotChat(id: threadID, title: title)
@@ -338,8 +337,7 @@ extension LiveGoatCoreClient {
               !threadID.isEmpty, !threadID.contains("::") else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a valid thread ID for the reopened bot chat tab.")
         }
-        let title = BotL10n.ownTitle(frames.liveThreads(environmentID: target.botEnvironmentID)
-            .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title)
+        let title = botChatTitle(threadID, on: target.botEnvironmentID)
             ?? ((root?["bot"] as? [String: Any])?["name"] as? String)
             ?? BotL10n.newChat(GoatL10n.activeLocale)
         return GoatBotChat(id: threadID, title: title)

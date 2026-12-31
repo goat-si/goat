@@ -63,6 +63,8 @@
   "settings.appearance.import.toggleOpen": "Importar JSON",
   "settings.appearance.import.uploadButton": "Escolher arquivos JSON",
   "settings.appearance.interfaceSection": "Interface",
+  "settings.appearance.minimap.description": "Mantenha os marcadores visíveis à esquerda do chat para ir direto às suas mensagens.",
+  "settings.appearance.minimap.title": "Sempre mostrar o minimapa de mensagens",
   "settings.appearance.mode.ariaLabel": "Modo do tema",
   "settings.appearance.mode.dark": "Escuro",
   "settings.appearance.mode.darkDescription": "Fundo escuro, com pouco brilho",

@@ -5,18 +5,11 @@ use super::test_support::*;
 use base64::Engine as _;
 use goat2_contracts::screen_relay::ScreenTabOutcome;
 use serde_json::json;
-use std::sync::Arc;
 
 #[tokio::test]
 async fn evaluate_redacts_passwords_in_same_origin_frames() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            r#"<html><body><iframe srcdoc="<input type='password' value='Fr4meSecretPw7'>"></iframe></body></html>"#.to_owned(),
-        )
-    }))
+    let server = Server::start(html(r#"<html><body><iframe srcdoc="<input type='password' value='Fr4meSecretPw7'>"></iframe></body></html>"#))
     .await;
     let tab = open(&port, &server.url("/")).await;
     let expression =
@@ -42,16 +35,10 @@ async fn evaluate_redacts_passwords_in_same_origin_frames() {
 #[tokio::test]
 async fn screenshots_pause_css_animations_and_still_mask() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            r#"<html><head><style>
+    let server = Server::start(html(r#"<html><head><style>
 @keyframes slide { from { left: 20px; } to { left: 600px; } }
 #pw { position: absolute; top: 40px; left: 20px; width: 300px; height: 40px; border: 0; background: #fff; animation: slide 0.4s linear infinite alternate; }
-</style></head><body style="margin:0;background:#fff"><input id="pw" type="password" value="An1matedSecret"></body></html>"#.to_owned(),
-        )
-    }))
+</style></head><body style="margin:0;background:#fff"><input id="pw" type="password" value="An1matedSecret"></body></html>"#))
     .await;
     let tab = open(&port, &server.url("/")).await;
     // A field that moves on every frame captures (animations are paused) and is masked where it is.
@@ -71,13 +58,7 @@ async fn screenshots_pause_css_animations_and_still_mask() {
 #[tokio::test]
 async fn pdf_refuses_secrets_inside_closed_shadow_roots() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            r#"<html><body><div id="host"></div><script>const r = document.getElementById('host').attachShadow({mode: 'closed'}); const p = document.createElement('p'); p.textContent = 'card ' + ['4111', '1111', '1111', '1111'].join(' '); r.appendChild(p); document.title = 'built';</script></body></html>"#.to_owned(),
-        )
-    }))
+    let server = Server::start(html(r#"<html><body><div id="host"></div><script>const r = document.getElementById('host').attachShadow({mode: 'closed'}); const p = document.createElement('p'); p.textContent = 'card ' + ['4111', '1111', '1111', '1111'].join(' '); r.appendChild(p); document.title = 'built';</script></body></html>"#))
     .await;
     let tab = open(&port, &server.url("/")).await;
     assert!(

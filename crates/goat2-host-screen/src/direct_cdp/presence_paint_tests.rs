@@ -31,6 +31,8 @@ struct RecordingTransport {
     layout_viewport: Arc<Mutex<(u32, u32)>>,
     jpeg_b64: String,
     probe_result: Arc<Mutex<Option<Value>>>,
+    /// The browser counts as gone once this is dropped.
+    events: Mutex<Option<mpsc::UnboundedSender<TransportEvent>>>,
 }
 
 impl RecordingTransport {
@@ -45,6 +47,7 @@ impl RecordingTransport {
             layout_viewport: Arc::new(Mutex::new((width, height))),
             jpeg_b64: base64::engine::general_purpose::STANDARD.encode(jpeg),
             probe_result: Arc::new(Mutex::new(None)),
+            events: Mutex::default(),
         }
     }
 }
@@ -102,7 +105,8 @@ async fn make_port_with_tab(
     nav_phase: &'static str,
     live_active: bool,
 ) -> (DirectCdpTabPort, Arc<Browser>, Value) {
-    let (_tx, rx) = mpsc::unbounded_channel();
+    let (events, rx) = mpsc::unbounded_channel();
+    *transport.events.lock().expect("events") = Some(events);
     let policy: Arc<dyn Fn() -> AgentPolicy + Send + Sync> = Arc::new(AgentPolicy::default);
     let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
     let browser = Browser::from_external_transport(
@@ -196,34 +200,36 @@ async fn presence_lease_blocks_all_effecting_ops_including_close_and_claim_until
     let (port, _browser, tab_ref) =
         make_port_with_tab(transport.clone(), painted, "loaded", false).await;
 
-    // 1. Human lease blocks agent click, claim, navigate, and close with user_in_control.
-    let human_lease = port
-        .presence_leases()
-        .acquire(
-            "thr-1",
-            "tab-1",
-            "viewer-1",
-            LeaseOwnerKind::HumanLocal,
-            Some(Duration::from_secs(30)),
-        )
-        .expect("human lease");
-
     let deadline = Instant::now() + Duration::from_secs(5);
+    let hold = |holder: &str, kind| {
+        let time = Some(Duration::from_secs(30));
+        let lease = port
+            .presence_leases()
+            .acquire("thr-1", "tab-1", holder, kind, time);
+        lease.expect("lease").lease_id
+    };
+    let let_go = |lease, holder: &str| {
+        let released = port
+            .presence_leases()
+            .release("thr-1", "tab-1", lease, holder);
+        assert_eq!(released, Ok(true));
+    };
+    let ask = async |id: &str, op: &str, mut body: Value| {
+        body["tabRef"] = tab_ref.clone();
+        port.dispatch_for_test("thr-1", op, id, &req_map(body), deadline)
+            .await
+    };
+    let click = json!({"target": {"kind": "point", "point": {"x": 10, "y": 10}}});
+
+    // 1. Human lease blocks agent click, claim, navigate, and close with user_in_control.
+    let human_lease = hold("viewer-1", LeaseOwnerKind::HumanLocal);
     for (op, body) in [
-        (
-            "click",
-            json!({"tabRef": tab_ref, "target": {"kind": "point", "point": {"x": 10, "y": 10}}}),
-        ),
-        ("claim", json!({"tabRef": tab_ref})),
-        (
-            "navigate",
-            json!({"tabRef": tab_ref, "url": "https://example.test/next"}),
-        ),
-        ("close", json!({"tabRef": tab_ref})),
+        ("click", click.clone()),
+        ("claim", json!({})),
+        ("navigate", json!({"url": "https://example.test/next"})),
+        ("close", json!({})),
     ] {
-        let out = port
-            .dispatch_for_test("thr-1", op, "req-1", &req_map(body), deadline)
-            .await;
+        let out = ask("req-1", op, body).await;
         assert_eq!(out["kind"], "refused", "op={op} out={out}");
         assert_eq!(out["reason"], "user_in_control", "op={op} out={out}");
     }
@@ -233,54 +239,15 @@ async fn presence_lease_blocks_all_effecting_ops_including_close_and_claim_until
     );
 
     // 2. Release human lease; acquire conflicting second-agent lease -> presence_lease_conflict.
-    assert_eq!(
-        port.presence_leases()
-            .release("thr-1", "tab-1", human_lease.lease_id, "viewer-1"),
-        Ok(true)
-    );
-    let other_agent = port
-        .presence_leases()
-        .acquire(
-            "thr-1",
-            "tab-1",
-            "other-agent-session",
-            LeaseOwnerKind::Agent,
-            Some(Duration::from_secs(30)),
-        )
-        .expect("other agent lease");
-    let click_conflict = port
-        .dispatch_for_test(
-            "thr-1",
-            "click",
-            "req-2",
-            &req_map(
-                json!({"tabRef": tab_ref, "target": {"kind": "point", "point": {"x": 10, "y": 10}}}),
-            ),
-            deadline,
-        )
-        .await;
+    let_go(human_lease, "viewer-1");
+    let other_agent = hold("other-agent-session", LeaseOwnerKind::Agent);
+    let click_conflict = ask("req-2", "click", click).await;
     assert_eq!(click_conflict["kind"], "refused");
     assert_eq!(click_conflict["reason"], PRESENCE_LEASE_CONFLICT_CODE);
 
     // 3. After releasing the conflicting lease, agent claim succeeds.
-    assert_eq!(
-        port.presence_leases().release(
-            "thr-1",
-            "tab-1",
-            other_agent.lease_id,
-            "other-agent-session",
-        ),
-        Ok(true)
-    );
-    let claim_ok = port
-        .dispatch_for_test(
-            "thr-1",
-            "claim",
-            "req-3",
-            &req_map(json!({"tabRef": tab_ref})),
-            deadline,
-        )
-        .await;
+    let_go(other_agent, "other-agent-session");
+    let claim_ok = ask("req-3", "claim", json!({})).await;
     assert_eq!(claim_ok["kind"], "ok", "{claim_ok}");
 }
 
@@ -320,42 +287,41 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
         "unpainted guard must reject before sending CDP input or capture; saw {sent_calls:?}"
     );
 
-    // 2. Mark painted via backend state -> live_frame passes through cleanly!
-    browser.with_tab("tab-1", |t| {
-        t.nav_phase = "loaded";
-        t.paint_state.mark_painted();
-    });
+    // 2. A click sent while the page loads waits for its first paint, then everything passes.
+    let point = json!({"kind": "point", "point": {"x": 10, "y": 10}});
+    let click = req_map(json!({"tabRef": tab_ref, "target": point}));
+    let paints = async {
+        browser.with_tab("tab-1", |t| {
+            t.paint_state.mark_painted();
+            t.changed.notify_waiters();
+        })
+    };
+    let clicks = port.dispatch_for_test("thr-1", "click", "req-early", &click, deadline);
+    let (clicked, _) = tokio::join!(clicks, paints);
+    assert_ne!(clicked["reason"], UNPAINTED_TAB_CODE, "{clicked}");
+    browser.with_tab("tab-1", |t| t.nav_phase = "loaded");
     let frame_ok = live_frame(&port, &tab_ref, "req-painted", deadline).await;
     assert_eq!(frame_ok["kind"], "ok", "{frame_ok}");
 
     // 3. Live TabUpdated marking minimized -> fails closed with unpainted_tab!
-    handle_transport_event(
-        &browser,
-        TransportEvent::TabUpdated {
+    let set_minimized = |minimized: bool| {
+        let event = TransportEvent::TabUpdated {
             external_tab_id: 77,
             url: None,
             title: None,
             status: Some("complete".to_owned()),
             discarded: false,
-            minimized: true,
-        },
-    );
+            minimized,
+        };
+        handle_transport_event(&browser, event);
+    };
+    set_minimized(true);
     let min_refused = live_frame(&port, &tab_ref, "req-min", deadline).await;
     assert_eq!(min_refused["kind"], "refused");
     assert_eq!(min_refused["reason"], UNPAINTED_TAB_CODE);
 
     // 4. Unminimize, then zero-size layout viewport -> live_frame rejects with unpainted_tab!
-    handle_transport_event(
-        &browser,
-        TransportEvent::TabUpdated {
-            external_tab_id: 77,
-            url: None,
-            title: None,
-            status: Some("complete".to_owned()),
-            discarded: false,
-            minimized: false,
-        },
-    );
+    set_minimized(false);
     *transport.layout_viewport.lock().expect("viewport") = (0, 720);
     let zero_vp = live_frame(&port, &tab_ref, "req-zero-vp", deadline).await;
     assert_eq!(zero_vp["kind"], "refused");
@@ -371,28 +337,53 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
     browser.with_tab("tab-1", |t| {
         t.paint_state.mark_hidden(true);
     });
-    *transport.probe_result.lock().expect("probe") = Some(json!({
-        "visibilityState": "hidden",
-        "readyState": "loading",
-        "innerWidth": 1280,
-        "innerHeight": 720,
-        "paintEntries": 1,
-        "hasBody": true
-    }));
+    let set_probe = |visibility: &str, ready: &str| {
+        *transport.probe_result.lock().expect("probe") = Some(json!({
+            "visibilityState": visibility, "readyState": ready, "innerWidth": 1280, "innerHeight": 720,
+            "paintEntries": 1, "hasBody": true,
+        }));
+    };
+    set_probe("hidden", "loading");
     let still_hidden = live_frame(&port, &tab_ref, "req-dom-hidden", deadline).await;
     assert_eq!(still_hidden["kind"], "refused");
     assert_eq!(still_hidden["reason"], UNPAINTED_TAB_CODE);
 
-    *transport.probe_result.lock().expect("probe") = Some(json!({
-        "visibilityState": "visible",
-        "readyState": "complete",
-        "innerWidth": 1280,
-        "innerHeight": 720,
-        "paintEntries": 1,
-        "hasBody": true
-    }));
+    set_probe("visible", "complete");
     let recovered_vis = live_frame(&port, &tab_ref, "req-dom-visible", deadline).await;
     assert_eq!(recovered_vis["kind"], "ok", "{recovered_vis}");
+
+    // 7. Another document that takes over while a click waits never gets it, however ready it is.
+    transport.calls.lock().expect("calls").clear();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for in_one_event in [true, false] {
+        browser.with_tab("tab-1", |t| {
+            t.nav_phase = "loading";
+            t.paint_state.mark_unpainted();
+        });
+        let takes_over = async {
+            if in_one_event {
+                let event = TransportEvent::TabUpdated {
+                    external_tab_id: 77,
+                    url: Some("https://example.test/other".to_owned()),
+                    title: None,
+                    status: Some("complete".to_owned()),
+                    discarded: false,
+                    minimized: false,
+                };
+                return handle_transport_event(&browser, event);
+            }
+            browser.with_tab("tab-1", |t| {
+                t.invalidate_document();
+                t.paint_state.mark_painted();
+                t.changed.notify_waiters();
+            });
+        };
+        let clicks = port.dispatch_for_test("thr-1", "click", "req-late", &click, deadline);
+        let (clicked, ()) = tokio::join!(clicks, takes_over);
+        assert_eq!(clicked["reason"], UNPAINTED_TAB_CODE, "{clicked}");
+    }
+    let sent = transport.calls.lock().expect("calls").clone();
+    assert!(!sent.iter().any(|m| m.starts_with("Input.")), "{sent:?}");
 }
 
 #[tokio::test]

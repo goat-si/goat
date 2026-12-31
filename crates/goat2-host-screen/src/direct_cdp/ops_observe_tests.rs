@@ -779,3 +779,60 @@ async fn dom_generation_records_mutations_even_when_the_visible_rows_return_to_n
     assert!(before.is_u64(), "{before}");
     assert!(after.as_u64() > before.as_u64(), "{before} then {after}");
 }
+
+#[tokio::test]
+async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|path: &str| {
+        let wall = r##"<div id="px-captcha" style="height:100px"></div>"##;
+        let shown = if path.starts_with("/wall") { wall } else { "" };
+        // The box stays as it is and brings up a challenge.
+        let ticked = r##"fetch('/ticked'); event.preventDefault(); w.id = 'px-captcha'"##;
+        let page = format!(r##"<!doctype html>{shown}<button id="b" onclick="fetch('/pressed')">Go</button><input id="c" type="checkbox" onclick="{ticked}"><div id="w" style="height:100px"></div>"##);
+        ("text/html".to_owned(), Vec::new(), page)
+    }))
+    .await;
+    let press = json!({"op": "click", "target": {"kind": "selector", "selector": "#b"}});
+    let look = json!({"op": "observe"});
+    let sent = async |tab: &Value, request: &Value| {
+        let mut request = request.clone();
+        request["tabRef"] = tab.clone();
+        send(&port, request).await
+    };
+    let named = async |tab: &Value| ok_parts(sent(tab, &look).await).1.unwrap()["challenge"].take();
+    let tab = open(&port, &server.url("/wall")).await;
+    let shown = json!({"vendor": "perimeterx", "kind": "widget"});
+    assert_eq!(named(&tab).await, shown);
+    for request in [
+        press.clone(),
+        json!({"op": "click", "target": {"kind": "point", "point": {"x": 40, "y": 40}}}),
+        json!({"op": "press_key", "key": "Enter"}),
+        json!({"op": "hover", "target": press["target"]}),
+        json!({"op": "scroll", "deltaY": 40}),
+        json!({"op": "select_text", "target": press["target"], "text": "Go"}),
+        json!({"op": "emulate", "emulation": {"offline": true}}),
+        json!({"op": "evaluate", "expression": "b.click()"}),
+    ] {
+        let answer = refusal(sent(&tab, &request).await);
+        assert_eq!(answer, "bot_challenge", "{request}");
+    }
+    assert!(!server.hits().iter().any(|(path, _)| path == "/pressed"));
+    // The host takes back its own emulation also then.
+    let reset = json!({"op": "emulate", "emulation": {"reset": true}});
+    ok_parts(sent(&tab, &reset).await);
+    // Leaving the page stays possible, and an ordinary page is used as before.
+    let away = json!({"op": "navigate", "url": server.url("/plain")});
+    ok_parts(sent(&tab, &away).await);
+    assert!(named(&tab).await.is_null());
+    ok_parts(sent(&tab, &press).await);
+    // A click that did not take is not tried again once it brought up a challenge.
+    let mut tick = press.clone();
+    tick["target"]["selector"] = json!("#c");
+    tick["checked"] = json!(true);
+    let (_, tried) = ok_parts(sent(&tab, &tick).await);
+    assert_eq!(tried.unwrap()["checked"], false);
+    assert_eq!(refusal(sent(&tab, &press).await), "bot_challenge");
+    let hits = server.hits();
+    assert_eq!(hits.iter().filter(|hit| hit.0 == "/ticked").count(), 1);
+    port.shutdown().await;
+}

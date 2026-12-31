@@ -10,6 +10,8 @@ import {
 } from "../appearanceLayout.ts";
 import { __resetSafeAppearanceForTests, isSafeAppearance, scheduleAppearanceBootHealthy } from "../appearanceSafeMode.ts";
 import { useSyncExternalStore } from "react";
+import * as Schema from "effect/Schema";
+import { useLocalStorage } from "./useLocalStorage.ts";
 import {
   DEFAULT_APPEARANCE_CONTRAST,
   DEFAULT_CLIENT_SETTINGS,
@@ -47,6 +49,10 @@ export { connectAppearanceHost };
 
 export const REDUCED_MOTION_STORAGE_KEY = "goat2:reduced-motion";
 export const HIGH_CONTRAST_VALUE = 135;
+
+export function useAlwaysShowMessageMinimap() {
+  return useLocalStorage("goat2:always-show-message-minimap", false, Schema.Boolean);
+}
 
 const LOCAL_STORAGE_CHANGE_EVENT = "goat:local_storage_change";
 

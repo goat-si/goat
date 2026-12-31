@@ -94,8 +94,10 @@ jobs:
   pr-web:
     runs-on: ubuntu-latest
     steps:
-      - name: Build web and check ratchets
-        run: pnpm check:ratchets
+      - name: Test desktop
+        run: pnpm --filter @goat2/desktop test
+      - name: Build web
+        run: pnpm --filter @goat2/web build
   pr-web-browser:
     runs-on: ubuntu-latest
     steps:
@@ -332,6 +334,42 @@ class SliceFingerprintSyntheticTests(unittest.TestCase):
             bd_base1 = self._fp(root, "pr-web:build-desktop", ref=b1, base_ref=b1)["fingerprint"]
             self.assertNotEqual(bd_base0, bd_base1)
 
+    def test_screen_source_is_independent_of_desktop_and_acp_but_not_engine_api(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            base = make_fixture_repo(root)
+            screen = "crates/goat2-host-screen/src/direct_cdp/"
+            write_files(root, {
+                "crates/goat2-engine-acp/Cargo.toml": '[package]\nname="goat2-engine-acp"\n[dependencies]\ngoat2-engine-api={path="../goat2-engine-api"}\n',
+                "crates/goat2-engine-api/Cargo.toml": '[package]\nname="goat2-engine-api"\n',
+                "crates/goat2-host-screen/Cargo.toml": '[package]\nname="goat2-host-screen"\n',
+            })
+            git(root, "add", "-A")
+            git(root, "commit", "-qm", "engine manifests")
+
+            def fingerprints(mode):
+                return {name: self._fp(root, key, mode=mode, base_ref=base, rust_commands=[cmd])["fingerprint"]
+                        for name, key, cmd in (("desktop", "pr-web:build-desktop", ""),
+                                               ("acp", "pr-rust-test:engines", "cargo test -p goat2-engine-acp"),
+                                               ("api", "pr-rust-test:engines", "cargo test -p goat2-engine-api"))}
+
+            before = {mode: fingerprints(mode) for mode in ("forward", "retro")}
+            for path, content, invalidates in (
+                (screen + "ops.rs", "pub fn op() {}", {"api"}),
+                (screen + "testdata/pdf/fixture.pdf", "fixture", {"desktop"}),
+                ("crates/goat2-host-screen/Cargo.toml", '[package]\nname="goat2-host-screen"\nversion="1.0.0"', {"acp", "api"}),
+                ("crates/goat2-engine-api/src/lib.rs", "pub fn api() {}", {"acp", "api"}),
+                ("apps/desktop/src/main.ts", "export const d = 2;", {"desktop"}),
+            ):
+                write_files(root, {path: content})
+                git(root, "add", "-A")
+                git(root, "commit", "-qm", path)
+                for mode, old in before.items():
+                    with self.subTest(path=path, mode=mode):
+                        current = fingerprints(mode)
+                        self.assertEqual({k for k in old if old[k] != current[k]}, invalidates)
+                        before[mode] = current
+
     def test_fast_proofs_bind_rust_windows_and_wire_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -510,6 +548,11 @@ class SliceFingerprintLiveRepoTests(unittest.TestCase):
             base_tree=tree,
         )
         self.assertTrue(any(p.startswith("pen/") for p in bd_res["inputs"]))
+        for path in ("crates/goat2-contracts/src/connector.rs",
+                     "crates/goat2-host-screen/src/direct_cdp/testdata/wait_cases.json",
+                     "crates/goat2-host-service/src/update/release-mldsa65-public-key.pem",
+                     "crates/goat2-client-wire/tests/fixtures/priority-rows.json"):
+            self.assertIn(path, bd_res["inputs"])
         web_res = fp_mod.compute_slice_fingerprint(
             tree,
             "pr-web:unit-1-of-3",

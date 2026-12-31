@@ -27,6 +27,11 @@ site, the kind and the owner's rule together with the value.
   next try waits 1 second, then twice as long each time, up to a minute. The MCP sign-ins, which share its key, go on. With the
   system keychain nothing could unlock it before the next start, so it cannot be locked there.
 - **An item can have no rule.** Then nobody has chosen one, as for every raw value. A card always gets one that asks.
+- **An older record put back does not loosen a rule.** The sealed generation file repeats the rule of every item, taken from the
+  item that was sealed and not from the folder. Of two rules that differ the stricter one counts, and a raw record of an item is
+  refused. A looser rule is repeated only once the counter outside the folder has advanced.
+- **A locked keychain is asked less and less often.** After a locked or busy answer or a cancelled prompt the next try waits
+  1 second, then twice as long each time, up to 30 seconds.
 
 ## Known limits
 
@@ -39,6 +44,11 @@ site, the kind and the owner's rule together with the value.
   can swap two such names.
 - The history can hold a use that a later check refused, such as a saved card with a mistyped security code.
 - Putting back a state file from before the first item is not noticed.
+- An older record of the same item still brings back its older value, name, site and hosts, under the stricter rule.
+- Until the first change with this build no rule is repeated, so an older record put back before that is not noticed.
+- A build from before the repeated rules refuses the whole Vault once there is an item in it, the MCP sign-ins included. Nothing
+  is lost, and the newer build opens it again.
+- After the person unlocks the keychain, a value can stay unavailable for up to 30 seconds.
 
 ## Proof
 

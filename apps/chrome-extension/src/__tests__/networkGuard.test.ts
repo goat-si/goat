@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { DebuggerManager } from "../debugger.ts";
-import { HumanYieldManager } from "../humanYield.ts";
 import { NetworkNavigationGuard, type NetworkViolation } from "../networkGuard.ts";
 import { classifyIpAddress, UrlGuard } from "../urlGuard.ts";
+import { makeDebuggerHarness, makeTab } from "./testHelpers.ts";
 
 describe("urlGuard: fail-closed private-IP, IPv6 128-bit, obfuscation, and allowlist policy", () => {
   it("blocks all loopback, RFC1918, CGNAT, ULA, unspecified, multicast, and metadata IPs by default", () => {
@@ -262,54 +261,11 @@ describe("networkGuard: webRequest / navigation / CDP DNS-rebinding & redirect d
   });
 
   it("wires CDP Network.responseReceived & redirectResponse into DebuggerManager without flooding Native Messaging", async () => {
-    const guard = new UrlGuard();
-    const emittedEvents: Array<{ readonly method: string }> = [];
-    const sentCommands: string[] = [];
-    const detachedTabs: number[] = [];
-
-    const yieldMgr = new HumanYieldManager({
-      emitYield: () => {},
-      emitResume: () => {},
-      detachTabOnYield: async () => {},
-      sendIsolatedEval: async () => ({}),
-    });
-
     let netGuard!: NetworkNavigationGuard;
-    const dbg = new DebuggerManager(
-      {
-        attach: async () => {},
-        detach: async (target) => {
-          if (target.tabId !== undefined) detachedTabs.push(target.tabId);
-        },
-        sendCommand: async (_target, method) => {
-          sentCommands.push(method);
-          return {};
-        },
-        getTargets: async () => [],
-        getTab: async (tabId) => ({
-          id: tabId,
-          windowId: 1,
-          url: "https://public-rebind.example/",
-          active: true,
-          pinned: false,
-          incognito: false,
-        }),
-        getWindow: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
-        isAllowedFileSchemeAccess: async () => false,
-        getExtensionId: () => "a".repeat(32),
-      },
-      guard,
-      yieldMgr,
-      {
-        emitCdpEvent: (f) => emittedEvents.push({ method: f.method }),
-        emitCdpDetach: () => {},
-        emitHumanYield: () => {},
-        emitTabRemoved: () => {},
-        onCdpNetworkInspect: (tabId, method, params) => {
-          return netGuard.handleCdpEvent(tabId, method, params) !== null;
-        },
-      },
-    );
+    const { dbg, urlGuard: guard, events, sent, detachSpy } = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://public-rebind.example/")]]),
+      onCdpNetworkInspect: (tabId, method, params) => netGuard.handleCdpEvent(tabId, method, params) !== null,
+    });
 
     let detachPromise: Promise<void> | null = null;
     netGuard = new NetworkNavigationGuard(guard, {
@@ -320,20 +276,20 @@ describe("networkGuard: webRequest / navigation / CDP DNS-rebinding & redirect d
     });
 
     await dbg.attachTab(10);
-    expect(sentCommands).toContain("Network.enable");
+    expect(sent.map(({ method }) => method)).toContain("Network.enable");
 
     // Normal public Network.responseReceived is inspected locally and NOT forwarded (zero frame flood)
     dbg.handleDebuggerEvent({ tabId: 10 }, "Network.responseReceived", {
       response: { url: "https://public-rebind.example/", remoteIPAddress: "93.184.216.34" },
     });
-    expect(emittedEvents.filter((e) => e.method.startsWith("Network."))).toHaveLength(0);
+    expect(events.filter((method) => method.startsWith("Network."))).toHaveLength(0);
 
     // Attaching a child OOPIF arms zero-buffer Network.enable + Page.enable on the child session
     dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
       sessionId: "child-oopif-1",
       targetInfo: { targetId: "t-child", type: "iframe", url: "https://cdn.example/frame" },
     });
-    expect(sentCommands.filter((c) => c === "Network.enable").length).toBeGreaterThanOrEqual(2);
+    expect(sent.filter(({ method }) => method === "Network.enable").length).toBeGreaterThanOrEqual(2);
 
     // DNS rebinding via CDP redirectResponse to bracketed [::1] quarantines & detaches!
     dbg.handleDebuggerEvent({ tabId: 10 }, "Network.requestWillBeSent", {
@@ -347,7 +303,7 @@ describe("networkGuard: webRequest / navigation / CDP DNS-rebinding & redirect d
     await detachPromise;
 
     expect(guard.isHostQuarantined("public-rebind.example")).toBe(true);
-    expect(detachedTabs).toContain(10);
+    expect(detachSpy).toHaveBeenCalledWith({ tabId: 10 });
   });
 
   it("blocks embedded control chars, non-:// delimiters, IDNA fullwidth IPv4, malformed IPv6, and enforces quarantine over allowlist", () => {

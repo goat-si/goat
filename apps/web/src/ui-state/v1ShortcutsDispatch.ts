@@ -5,7 +5,7 @@ import { effectiveThreadCwd, isWorktreeCardNotReady } from "../host/threadCwd.ts
 // components/chat/composerShortcuts.ts, components/chat/useThreadLifecycle.tsx, components/chat/OpenInPicker.tsx.
 import { resetAppearanceToDefault } from "../appearance/appearanceRecovery.ts";
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
-import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
+import { RAIL_JUMP_KEYBINDING_COMMANDS, THREAD_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
 import {
   closeThreadRightPanelTab,
   moveWorkspaceFocus,
@@ -28,6 +28,7 @@ import {
   toggleThreadRightPanel,
 } from "../surfaces.shell.ts";
 import type { HostClient } from "../host/client.ts";
+import { readLocalNodeId, type FleetWatchable } from "../fleet/fleetSnapshot.ts";
 import type { BotRowData } from "../host/store.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";
@@ -50,12 +51,12 @@ import {
 } from "./shortcuts.ts";
 import { cloudCode } from "../cloud-agents/cloudSidebarCode.ts";
 import { cloudRefOfRow, openRowKey, placeOfRow } from "./rowPlace.ts";
-import { isNewChatOpen, panelKeyOf, type UiState } from "./uiState.ts";
-import { threadKey } from "../host/threadIdentity.ts";
+import { isNewChatOpen, JOB_KEY_PREFIX, panelKeyOf, type UiState } from "./uiState.ts";
+import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { homeBotOrder } from "../bot-home/botHomeModel.ts";
 import { stepBotId } from "./botNavigation.ts";
 import { runBotTabCommand } from "./botTabCommands.ts";
-import { innerSidebarJumpItems, railSlotElement, topSectionsToggle, visibleSpaceRows } from "./sidebarJump.ts";
+import { innerSidebarJumpItems, jumpToSidebarSlot, railSlotElement, topSectionsToggle } from "./sidebarJump.ts";
 import { webT } from "../i18n/index.ts";
 
 export interface ModelPickerToggleRequest {
@@ -109,7 +110,7 @@ export interface DailyShortcutStateSnapshot {
 
 export interface DailyShortcutDispatchDeps {
   readonly state: DailyShortcutStateSnapshot;
-  readonly client: Pick<HostClient, "command"> & Partial<Pick<HostClient, "remoteThreadCommands">>;
+  readonly client: Pick<HostClient, "command"> & Partial<Pick<HostClient, "remoteThreadCommands">> & FleetWatchable;
   readonly setUi: (patch: Partial<UiState> | ((prev: UiState) => Partial<UiState>)) => void;
   readonly toggleSidebar: () => void;
   readonly toggleSidebarActivity?: (() => void) | undefined;
@@ -144,13 +145,16 @@ export interface DispatchableKeyboardEvent extends ShortcutKeyEventLike {
 
 function resolveVisibleThreadIds(
   doc: Document | null,
-  cur: DailyShortcutStateSnapshot,
+  { state: cur, client }: DailyShortcutDispatchDeps,
 ): string[] {
   if (hasMountedSidebarThreadList(doc)) {
-    return visibleSidebarThreadIds(doc).filter((id) => Object.hasOwn(cur.cards, id) || cloudRefOfRow(id) !== null);
+    const ids = visibleSidebarThreadIds(doc);
+    if (doc?.querySelector('[data-sidebar-view="archived"]')) return ids;
+    return ids.filter(id => Object.hasOwn(cur.cards, id) || id.startsWith(JOB_KEY_PREFIX) || threadKeyParts(id) || cloudRefOfRow(id));
   }
   return deriveSidebarThreadIds({
     cards: cur.cards,
+    localNodeId: readLocalNodeId(client),
     projects: cur.projects,
     activeThreadId: cur.ui.threadId,
     foldOpen: cur.ui.threadsFoldOpen ?? false,
@@ -412,7 +416,7 @@ export function dispatchDailyShortcut(
     case "previous_thread":
     case "next_thread": {
       if (cur.ui.mode !== "threads") return false;
-      const visibleIds = resolveVisibleThreadIds(doc, cur);
+      const visibleIds = resolveVisibleThreadIds(doc, deps);
       const targetId = resolveAdjacentThreadId({
         threadIds: visibleIds,
         currentThreadId: openRowKey(cur.ui),
@@ -616,19 +620,9 @@ export function dispatchDailyShortcut(
     case "jump_slot": {
       // Cmd+1..9 is the inner sidebar's Nth item, top to bottom; the far-left rail has its own chord (jump_rail).
       if (cur.ui.mode === "threads") {
-        // Spaces sit above Pinned and Priority, so they take the first slots.
-        const spaces = visibleSpaceRows(doc);
-        const space = spaces[action.index];
-        if (space) {
-          event.preventDefault();
-          space.click();
-          return true;
-        }
-        const targetId = resolveVisibleThreadIds(doc, cur)[action.index - spaces.length];
-        if (!targetId) return false;
-        event.preventDefault();
-        deps.setUi(placeOfRow(targetId));
-        return true;
+        const opened = jumpToSidebarSlot(doc, action.index, () => resolveVisibleThreadIds(doc, deps), key => deps.setUi(placeOfRow(key)));
+        if (opened) event.preventDefault();
+        return opened;
       }
       if (cur.ui.mode === "bots") {
         const target = homeBotOrder(cur.rows)[action.index];
@@ -670,6 +664,7 @@ const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
   "view.reopenClosed",
   "settings.open",
   "shortcuts.help",
+  ...THREAD_JUMP_KEYBINDING_COMMANDS,
   ...RAIL_JUMP_KEYBINDING_COMMANDS,
 ]);
 

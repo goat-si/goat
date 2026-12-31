@@ -49,7 +49,7 @@ MAX_RETRO_FETCH_DEPTH = 200
 MAX_RUN_AGE_DAYS = 7
 COMPARE_TRUNCATION_LIMIT = 300
 
-FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required", "cancelled"})
+FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
 PROOF_ONLY = {
     "fast-rust": "Fast Rust check",
     "fast-rust-more": "Fast Rust check",
@@ -861,12 +861,16 @@ def resolve_reuse(
                 # Never skip past a newer truncated run to accept an older pass (may hide a failure on unreturned page).
                 break
             jobs_by_name = latest_jobs(jobs)
+            cancelled_run = run.get("conclusion") == "cancelled"
+            # A cancelled retry neither clears a failure nor supplies a proof.
+            prior_results = latest_jobs([j for j in jobs if j.get("conclusion") != "cancelled"])
+            failed = {name for name, job in prior_results.items() if job.get("conclusion") in FAILURE_CONCLUSIONS}
 
             still_unresolved: list[str] = []
             for s in unresolved:
                 members = [f"{s}:{p}" for p in rust_parts] if s.endswith("-more") else [s]
                 group = {key: jobs_by_name.get(slice_job_name(key), {}) for key in members}
-                if any(j.get("conclusion") in FAILURE_CONCLUSIONS for j in group.values()):
+                if any(j.get("name") in failed for j in group.values()):
                     decisions_map[s] = {
                         "slice": s,
                         "action": "RUN",
@@ -875,6 +879,13 @@ def resolve_reuse(
                         "prior_run": f"{rid}/{r_head_sha[:7]}",
                         "mode": "",
                     }
+                    continue
+                if cancelled_run or any(j.get("conclusion") == "cancelled" for j in group.values()):
+                    if not verify_tamper_free_forward(client, fp_mod, base_tree.commit_sha, head_sha,
+                                                      head2_tree, r_head_sha, tamper_cache):
+                        saw_mismatch.add(s)
+                        continue
+                    still_unresolved.append(s)
                     continue
                 if not group or any(j.get("status") != "completed" or j.get("conclusion") != "success"
                                     for j in group.values()):

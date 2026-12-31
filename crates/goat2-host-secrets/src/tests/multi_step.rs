@@ -252,38 +252,20 @@ async fn a_pick_that_cannot_be_used_is_refused_and_nothing_is_stored() {
     let (vault_item_id, cvc) = ("sec_1".into(), "003".into());
     let card = SecretRequestAnswer::UseSavedCard { vault_item_id, cvc };
     let vault = goat2_contracts::LOCAL_VAULT_PROVIDER;
+    use Reason::{AnswerMismatch, ReferenceUnreadable as Unreadable};
     use SecretRequestKind::{Card, Login, Secret};
+    let one_password = reference("one_password");
     for (case, kind, answer, refusal) in [
-        (
-            "1Password for a login",
-            Login,
-            reference("one_password"),
-            Reason::AnswerMismatch,
-        ),
-        (
-            "login for a card",
-            Card,
-            reference(vault),
-            Reason::AnswerMismatch,
-        ),
-        (
-            "no Vault for a login",
-            Login,
-            reference(vault),
-            Reason::ReferenceUnreadable,
-        ),
+        ("1Password for a login", Login, one_password, AnswerMismatch),
+        ("login for a card", Card, reference(vault), AnswerMismatch),
+        ("no Vault for a login", Login, reference(vault), Unreadable),
         (
             "no Vault for a secret",
             Secret,
             reference(vault),
-            Reason::ReferenceUnreadable,
+            Unreadable,
         ),
-        (
-            "no Vault for a card",
-            Card,
-            card,
-            Reason::ReferenceUnreadable,
-        ),
+        ("no Vault for a card", Card, card, Unreadable),
     ] {
         let h = Harness::new(Options {
             kind: Some(kind),

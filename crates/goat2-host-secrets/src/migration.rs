@@ -102,7 +102,7 @@ fn record_for_plaintext(name: &str, entries: &[ManagedSecretEntry]) -> RecordRef
 }
 
 /// The record a sealed file is; `None` for one nothing names.
-fn record_for_sealed(name: &str, entries: &[ManagedSecretEntry]) -> Option<RecordRef> {
+pub(crate) fn record_for_sealed(name: &str, entries: &[ManagedSecretEntry]) -> Option<RecordRef> {
     if let Some(plaintext) = name.strip_prefix(ORPHAN_PREFIX) {
         return Some(orphan_record(plaintext));
     }

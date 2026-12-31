@@ -414,7 +414,7 @@ extension GoatBotFullViewModel {
               let updated = listed.first(where: { matchesSeededBot($0, seededBotID: bot.id, seededMachineID: bot.machineID) }) else { return false }
         bots = listed
         self.bot = updated
-        chats = updated.chats
+        chats = updated.chats.map { withCardTitle($0) }
         // The composer sends the mode it shows with the next model change, so it must not keep the old one.
         if chatID == updated.chats.first?.id, let state = updated.modelState { activeModelState = state }
         return true

@@ -323,6 +323,9 @@ async fn handle_observe_reply<'a>(
         prev_obs.as_ref(),
     );
     let mut obs = built.shown.take();
+    if let Some(challenge) = ok.value.get("challenge") {
+        obs["challenge"] = challenge.clone();
+    }
     // Before the picture: an annotated one numbers only the rows that fit beside the note.
     let obs_url = obs
         .get("url")

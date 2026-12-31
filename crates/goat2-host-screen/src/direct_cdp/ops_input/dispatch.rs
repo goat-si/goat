@@ -1,5 +1,7 @@
+use super::super::ops::race_with_dialog;
 use super::super::ops_keys::{editing_command, key_def, modifier_key, modifier_mask};
 use super::super::tab::{OpError, TabHandle};
+use super::landing::Element;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use unicode_normalization::UnicodeNormalization;
@@ -10,9 +12,9 @@ pub(super) const MAX_KEY_CHARS: usize = 64;
 /// The code and rich text editors of js/set_value_by_id.js, which keep their own document.
 pub(super) const RICH_EDITORS: &str = ".ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor";
 
-/// Read-only isolated-world classifier distinguishing rich editors, textareas, and standard inputs. The editor
-/// list is the one of js/set_value_by_id.js.
-pub(crate) const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; for (var d = 0; e && d < 32; d += 1) { var inner = null; try { inner = e.shadowRoot ? e.shadowRoot.activeElement : e.contentDocument ? e.contentDocument.activeElement : null; } catch (_) { inner = null; } if (!inner) break; e = inner; } if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
+/// Read the keyboard destination and its text handling together so classification cannot outlive the focus check.
+pub(crate) const ACTIVE_INPUT_KIND_FN: &str =
+    include_str!("../../../../../packages/browser-core/src/page-scripts/active_input_kind.js");
 
 pub(super) fn parse_modifiers(raw: Option<&Value>) -> Option<Vec<String>> {
     let Some(raw) = raw else {
@@ -111,6 +113,7 @@ pub(super) async fn press_combo(
     handle: &TabHandle,
     key: &str,
     modifiers: &[String],
+    element: Option<Element>,
 ) -> Result<(), OpError> {
     let mut mask = 0;
     for m in modifiers {
@@ -119,6 +122,9 @@ pub(super) async fn press_combo(
         key_event(handle, "keyDown", name, mask).await?;
     }
     let pressed = async {
+        if !modifiers.is_empty() {
+            check_focus(handle, element).await?;
+        }
         key_event(handle, "keyDown", key, mask).await?;
         key_event(handle, "keyUp", key, mask).await
     }
@@ -171,101 +177,129 @@ pub(super) async fn click_at(
     clicked
 }
 
-/// Returns `(translate_enter, translate_tab)` for the currently focused element.
-pub(super) async fn active_text_translation(handle: &TabHandle) -> (bool, bool) {
-    let active_kind = handle
-        .call_world(ACTIVE_INPUT_KIND_FN, &[])
+pub(super) async fn input_kind(
+    handle: &TabHandle,
+    target: Option<Element>,
+    pin: bool,
+) -> Option<Value> {
+    let probe = async {
+        match target {
+            Some(element) => {
+                element
+                    .call(
+                        handle,
+                        ACTIVE_INPUT_KIND_FN,
+                        json!({"key":handle.request_id, "pin":pin}),
+                    )
+                    .await
+            }
+            None => handle.call_world(ACTIVE_INPUT_KIND_FN, &[]).await,
+        }
+    };
+    race_with_dialog(handle, probe).await.ok().flatten()
+}
+
+pub(super) async fn active_text_translation(
+    handle: &TabHandle,
+    target: Option<Element>,
+) -> Option<(bool, bool)> {
+    match input_kind(handle, target, false)
         .await
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "input".to_owned());
-    (
-        active_kind == "rich" || active_kind == "textarea",
-        active_kind == "rich",
-    )
+        .as_ref()
+        .and_then(Value::as_str)
+    {
+        Some("rich") => Some((true, true)),
+        Some("textarea") => Some((true, false)),
+        Some("input") => Some((false, false)),
+        _ => None,
+    }
 }
 
-/// Dispatches Unicode NFC-normalized text. Only translates `\n` into real `Enter` and `\t` into
-/// real `Tab` when requested (rich editors vs textareas vs native single-line inputs).
-pub(super) async fn insert_rich_text(
-    handle: &TabHandle,
-    raw_text: &str,
-    translate_enter: bool,
-    translate_tab: bool,
-) -> Result<(), OpError> {
-    let normalized: String = raw_text
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .nfc()
-        .collect();
-    if !translate_enter && !translate_tab {
-        if !normalized.is_empty() {
-            dispatch(handle, "Input.insertText", json!({"text": &normalized})).await?;
-        }
-        return Ok(());
-    }
-    let mut buf = String::new();
-    for ch in normalized.chars() {
-        if ch == '\n' && translate_enter {
-            if !buf.is_empty() {
-                dispatch(handle, "Input.insertText", json!({"text": &buf})).await?;
-                buf.clear();
-            }
-            press_combo(handle, "Enter", &[]).await?;
-        } else if ch == '\t' && translate_tab {
-            if !buf.is_empty() {
-                dispatch(handle, "Input.insertText", json!({"text": &buf})).await?;
-                buf.clear();
-            }
-            press_combo(handle, "Tab", &[]).await?;
-        } else {
-            buf.push(ch);
-        }
-    }
-    if !buf.is_empty() {
-        dispatch(handle, "Input.insertText", json!({"text": &buf})).await?;
+pub(super) async fn check_focus(on: &TabHandle, element: Option<Element>) -> Result<(), OpError> {
+    if element.is_some() && active_text_translation(on, element).await.is_none() {
+        return Err(OpError::Failed);
     }
     Ok(())
 }
 
-/// Clears the currently focused editor/input reliably across macOS/Linux/Windows using explicit
-/// CDP editing commands (`selectAll` + `deleteBackward`). Each key goes up again, also after a key down that
-/// failed, so the page never keeps one held.
-pub(super) async fn clear_focused_input(handle: &TabHandle) -> Result<(), OpError> {
-    for (key, command) in [("a", "selectAll"), ("Backspace", "deleteBackward")] {
-        let down = dispatch(
-            handle,
-            "Input.dispatchKeyEvent",
-            json!({"type": "rawKeyDown", "key": key, "commands": [command]}),
-        )
-        .await;
-        let up = dispatch(
-            handle,
-            "Input.dispatchKeyEvent",
-            json!({"type": "keyUp", "key": key}),
-        )
-        .await;
-        down.and(up)?;
-    }
-    Ok(())
+pub(super) struct Keyboard {
+    pub(super) on: TabHandle,
+    pub(super) element: Option<Element>,
+    pub(super) translation: Option<(bool, bool)>,
 }
 
-/// Clears the focused editor and inserts `text` if non-empty. When `translation` is `None`, classifies the
-/// focused element after clearing.
-pub(super) async fn clear_and_insert(
-    handle: &TabHandle,
-    text: &str,
-    translation: Option<(bool, bool)>,
-) -> Result<(), OpError> {
-    clear_focused_input(handle).await?;
-    if !text.is_empty() {
-        let (translate_enter, translate_tab) = match translation {
-            Some(pair) => pair,
-            None => active_text_translation(handle).await,
+impl Keyboard {
+    /// A key handler or an input event may redirect the rest of a multiline edit to another field.
+    pub(super) async fn insert(&self, raw: &str) -> Result<(), OpError> {
+        let normalized: String = raw
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .nfc()
+            .collect();
+        if normalized.is_empty() {
+            return Ok(());
+        }
+        let (enter, tab) = match self.translation {
+            Some(kind) => kind,
+            None => active_text_translation(&self.on, None)
+                .await
+                .ok_or(OpError::Failed)?,
         };
-        insert_rich_text(handle, text, translate_enter, translate_tab).await?;
+        let mut start = 0;
+        for (at, ch) in normalized.char_indices() {
+            let key = match ch {
+                '\n' if enter => "Enter",
+                '\t' if tab => "Tab",
+                _ => continue,
+            };
+            if at > start {
+                dispatch(
+                    &self.on,
+                    "Input.insertText",
+                    json!({"text":&normalized[start..at]}),
+                )
+                .await?;
+                check_focus(&self.on, self.element).await?;
+            }
+            press_combo(&self.on, key, &[], self.element).await?;
+            start = at + ch.len_utf8();
+            if start < normalized.len() {
+                check_focus(&self.on, self.element).await?;
+            }
+        }
+        if start < normalized.len() {
+            dispatch(
+                &self.on,
+                "Input.insertText",
+                json!({"text":&normalized[start..]}),
+            )
+            .await?;
+        }
+        Ok(())
     }
-    Ok(())
+
+    pub(super) async fn clear_and_insert(&self, text: &str) -> Result<(), OpError> {
+        for (key, command) in [("a", "selectAll"), ("Backspace", "deleteBackward")] {
+            let down = dispatch(
+                &self.on,
+                "Input.dispatchKeyEvent",
+                json!({"type": "rawKeyDown", "key": key, "commands": [command]}),
+            )
+            .await;
+            // Always release the key, including when the down event lost its answer.
+            let up = dispatch(
+                &self.on,
+                "Input.dispatchKeyEvent",
+                json!({"type": "keyUp", "key": key}),
+            )
+            .await;
+            down.and(up)?;
+            if key == "a" || !text.is_empty() {
+                check_focus(&self.on, self.element).await?;
+            }
+        }
+        self.insert(text).await
+    }
 }
 
 /// The viewport center in CSS pixels.

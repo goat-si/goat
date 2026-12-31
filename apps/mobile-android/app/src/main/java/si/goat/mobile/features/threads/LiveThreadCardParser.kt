@@ -203,6 +203,7 @@ internal object LiveThreadCardParser {
         return ThreadSummary(
             id = HostScopedThreadId.format(envId, rawId),
             title = title,
+            titleSource = obj.string("titleSource"),
             projectName = resolvedProject,
             threadCwd = resolvedThreadCwd,
             workspaceRoot = resolvedWorkspaceRoot,

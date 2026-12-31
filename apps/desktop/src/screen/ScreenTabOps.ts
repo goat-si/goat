@@ -5,10 +5,11 @@ import type {
   CdpLease,
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
+import { retryOnLadder } from "../preview/automation/ActionabilityRetry.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { clickTargetBlocked, scrollClearOfSticky } from "./ScreenTabClickTarget.ts";
 import { focusLost, readNodeCenter, resolveFieldNode, type LandingBlock, type TargetPoint } from "./ScreenTabInputLanding.ts";
-import { refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
+import { refuseSeveral, refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
 import { dispatchRichTextSteps, normalizeInputText } from "./ScreenTabRichInput.ts";
@@ -117,12 +118,19 @@ interface StepState {
   effectStarted: boolean;
   /** An effect step went to the lease (it may be in flight with no answer yet). */
   attempted?: boolean;
+  recheckFocus?: () => Promise<boolean>;
+  keyboardStarted?: boolean;
+  keyDown?: boolean;
   readonly deadline: number;
   readonly now: () => number;
 }
 
 const failStep = (state: StepState, reason: string): ScreenTabOutcome =>
   state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : refused(reason);
+
+/** null is not a number of steps. */
+const parseDragSteps = (raw: unknown): number | null | undefined =>
+  raw === undefined || (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= MAX_DRAG_POINTS) ? raw : null;
 
 async function resolveTargetPoint(
   port: AutomationPort,
@@ -141,13 +149,7 @@ async function resolveTargetPoint(
     backendNodeId: node.backendNodeId,
     ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
   };
-  const readQuadCenter = async (): Promise<{ readonly x: number; readonly y: number } | null> => {
-    const quadsRes = await lease.send("DOM.getContentQuads", nodeTarget);
-    if (isRefusal(quadsRes)) return null;
-    const quads = quadsRes.result["quads"];
-    return Array.isArray(quads) && quads.length > 0 ? quadCenter(quads[0]) : null;
-  };
-  const quadBefore = await readQuadCenter();
+  const quadBefore = await readNodeCenter(lease, nodeTarget);
   if (beforeScroll && quadBefore) {
     const stop = await beforeScroll({ ...quadBefore, ...nodeTarget });
     if (stop) return stop;
@@ -155,24 +157,13 @@ async function resolveTargetPoint(
   const scrolled = await sendEffectStep(lease, "DOM.scrollIntoViewIfNeeded", nodeTarget, scrollStepId, state);
   if ("kind" in scrolled) return scrolled;
   if (state.now() >= state.deadline) return failStep(state, "expired");
-  const quadAfter = await readQuadCenter();
-  const elementMoved =
-    quadAfter !== null && (quadBefore === null || quadAfter.x !== quadBefore.x || quadAfter.y !== quadBefore.y);
-  if (elementMoved) {
-    const remaining = Math.max(0, state.deadline - state.now());
-    if (remaining > 0) {
-      const settlePort = port as AutomationPort & { settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void> };
-      if (typeof settlePort.settleFrame === "function") {
-        await raceWithTimeout(settlePort.settleFrame(tabRef, node.frameId), Math.min(100, remaining));
-      } else {
-        await new Promise((resolve) => setTimeout(resolve, Math.min(16, remaining)));
-      }
-    }
+  const quadAfter = await readNodeCenter(lease, nodeTarget);
+  if (quadAfter) {
+    if (quadBefore && quadAfter.x === quadBefore.x && quadAfter.y === quadBefore.y) return quadAfter;
+    await settleScroll(port, tabRef, node, state);
     if (state.now() >= state.deadline) return failStep(state, "expired");
-    const settledCenter = await readQuadCenter();
-    if (settledCenter) return { ...settledCenter, ...nodeTarget };
-  } else if (quadAfter) {
-    return { ...quadAfter, ...nodeTarget };
+    const settledCenter = await readNodeCenter(lease, nodeTarget);
+    if (settledCenter) return settledCenter;
   }
   if (state.now() >= state.deadline) return failStep(state, "expired");
   const boxRes = await lease.send("DOM.getBoxModel", nodeTarget);
@@ -182,6 +173,13 @@ async function resolveTargetPoint(
   return center ? { ...center, ...nodeTarget } : failStep(state, "unavailable");
 }
 
+async function settleScroll(port: AutomationPort & { settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void> }, tab: AgentTabRef, node: FieldNode, state: StepState) {
+  const remaining = state.deadline - state.now();
+  if (remaining <= 0) return;
+  if (port.settleFrame) await raceWithTimeout(port.settleFrame(tab, node.frameId), Math.min(100, remaining));
+  else await new Promise((resolve) => setTimeout(resolve, Math.min(16, remaining)));
+}
+
 async function sendEffectStep(
   lease: CdpLease,
   method: string,
@@ -189,7 +187,16 @@ async function sendEffectStep(
   requestId: string,
   state: StepState,
 ): Promise<{ readonly receipt: AutomationReceipt } | ScreenTabOutcome> {
-  if (state.now() >= state.deadline) return failStep(state, "expired");
+  const release = params["type"] === "keyUp";
+  if (release && !state.keyDown) return failStep(state, "focus_mismatch");
+  if (!release && state.now() >= state.deadline) return failStep(state, "expired");
+  // The probe can use the last of the budget. Only releasing a key we sent may follow expiry.
+  if (state.recheckFocus && !release) {
+    if (!(await state.recheckFocus())) return state.keyboardStarted ? failStep(state, "focus_mismatch") : refused("focus_mismatch");
+    if (state.now() >= state.deadline) return failStep(state, "expired");
+    state.keyboardStarted = true;
+  }
+  if (method === "Input.dispatchKeyEvent") state.keyDown = params["type"] !== "keyUp";
   state.attempted = true;
   const answer = await lease.send(method, params, requestId);
   if (isRefusal(answer)) return failStep(state, answer.reason);
@@ -234,39 +241,49 @@ async function outsideViewport(lease: CdpLease, points: ReadonlyArray<{ readonly
   return points.some((pt) => pt.x < 0 || pt.y < 0 || pt.x >= width || pt.y >= height);
 }
 
-async function pointClearOfSticky(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, point: TargetPoint, state: StepState): Promise<TargetPoint> {
-  if (state.now() >= state.deadline || !(await scrollClearOfSticky(port, tabRef, point))) return point;
-  state.effectStarted = true;
-  const settlePort = port as AutomationPort & { settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void> };
-  await raceWithTimeout(settlePort.settleFrame?.(tabRef, point.frameId) ?? Promise.resolve(), Math.min(100, Math.max(1, state.deadline - state.now())));
-  return (await readNodeCenter(lease, point)) ?? point;
-}
-
-/**
- * The point an input on a target goes to. A target in view but covered is refused before anything goes out. After the
- * scroll into view, a target still clipped or covered is refused as scrolled_* (the scroll went out, no input).
- */
 async function landOnTarget(
   port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, target: ScreenTabTarget, scrollStepId: string, state: StepState,
-  node: FieldNode | undefined, blockedAt: (point: TargetPoint, probeOnly: boolean) => Promise<LandingBlock>,
+  node?: FieldNode, button: "left" | "right" = "left", waitUntil?: number,
 ): Promise<TargetPoint | ScreenTabOutcome> {
-  let pt = await resolveTargetPoint(port, lease, tabRef, target, scrollStepId, state, node, async (before) => ((await blockedAt(before, true)) === "occluded" ? refused("occluded") : null));
-  if ("kind" in pt) return pt;
-  let blocked = await blockedAt(pt, false);
-  if (blocked === "occluded_by_sticky") {
-    pt = await pointClearOfSticky(port, lease, tabRef, pt, state);
-    blocked = await blockedAt(pt, false);
-  }
-  return blocked ? refused(blocked === "not_in_viewport" ? "scrolled_not_in_viewport" : "scrolled_occluded") : pt;
+  const { deadline, now } = state;
+  const blockedAt = (pt: TargetPoint, probeOnly: boolean): Promise<LandingBlock> => clickTargetBlocked(port, lease, tabRef, target, pt, deadline, probeOnly, button);
+  const pt = await resolveTargetPoint(port, lease, tabRef, target, scrollStepId, state, node, async (before) => ((await blockedAt(before, true)) === "occluded" ? refused("occluded") : null));
+  if ("kind" in pt || pt.backendNodeId === undefined) return pt;
+  const blocked = await blockedAt(pt, false);
+  if (!blocked) return pt;
+  if (blocked === "not_in_viewport") return refused("scrolled_not_in_viewport");
+  // Only a fresh, positive hit on the original node can clear a known obstruction.
+  const covered = refused("scrolled_occluded");
+  const pinned = { backendNodeId: pt.backendNodeId, ...(pt.frameId !== undefined ? { frameId: pt.frameId } : {}) };
+  let sticky = blocked === "occluded_by_sticky";
+  return retryOnLadder<TargetPoint | ScreenTabOutcome>({
+    now, until: waitUntil, retry: (answer) => answer === covered,
+    attempt: async () => {
+      if (now() >= deadline) return covered;
+      if (sticky && await scrollClearOfSticky(port, tabRef, pinned)) await settleScroll(port, tabRef, pinned, state);
+      const at = await readNodeCenter(lease, pinned);
+      if (!at) return refused("scrolled_occluded");
+      const hit = await port.probeClickTarget?.(tabRef, pinned, { point: { x: at.x, y: at.y }, deadlineAt: deadline });
+      if (!hit || isRefusal(hit)) return refused("scrolled_occluded");
+      if (hit.state === "visible" || (button === "left" && hit.state === "via_label")) return at;
+      if (hit.state === "not_in_viewport") return refused("scrolled_not_in_viewport");
+      sticky = hit.state === "occluded_by_sticky";
+      return covered;
+    },
+  });
 }
 
 /** The click that puts the caret into a field before keys go out. Refused when the focus is elsewhere afterwards. */
 async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, target: ScreenTabTarget, id: string, state: StepState, node?: FieldNode, needsField = false): Promise<ScreenTabOutcome> {
-  const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "c0"), state, node, (at, probeOnly) => clickTargetBlocked(port, lease, tabRef, target, at, state.deadline, probeOnly));
+  const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "c0"), state, node);
   if ("kind" in pt) return pt;
+  const lost = (pin = false) => focusLost(port, tabRef, pt, node, needsField, id, pin);
+  const missing = await lost(true);
+  if (missing) return missing;
   const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, state);
   if (clicked.kind !== "ok") return clicked;
-  return (await focusLost(port, tabRef, pt, node, needsField)) ?? clicked;
+  state.recheckFocus = async () => (await lost()) === null;
+  return (await lost()) ?? clicked;
 }
 
 const leasedInput = (port: AutomationPort, tabRef: AgentTabRef, id: string, steps: StepState): WithInput => (work) => withLease(port, tabRef, (lease) =>
@@ -279,33 +296,19 @@ async function clickAt(
   state: StepState,
 ): Promise<ScreenTabOutcome> {
   const prefix = opts.stepPrefix ?? "";
-  const move = await sendEffectStep(
-    lease,
-    "Input.dispatchMouseEvent",
-    { type: "mouseMoved", x: point.x, y: point.y, modifiers: opts.modifiers },
-    stepRequestId(opts.id, `${prefix}m`),
-    state,
-  );
+  const mouse = (type: string, id: string, clickCount?: number) => sendEffectStep(lease, "Input.dispatchMouseEvent", {
+    type, x: point.x, y: point.y, modifiers: opts.modifiers,
+    ...(clickCount === undefined ? {} : { button: opts.button, clickCount }),
+  }, id, state);
+  const move = await mouse("mouseMoved", stepRequestId(opts.id, `${prefix}m`));
   if ("kind" in move) return move;
   let primaryReceipt: AutomationReceipt | undefined;
   for (let clickIndex = 1; clickIndex <= opts.count; clickIndex += 1) {
     const pressId = prefix === "" && clickIndex === 1 ? opts.id : stepRequestId(opts.id, `${prefix}p${clickIndex}`);
-    const pressed = await sendEffectStep(
-      lease,
-      "Input.dispatchMouseEvent",
-      { type: "mousePressed", x: point.x, y: point.y, button: opts.button, clickCount: clickIndex, modifiers: opts.modifiers },
-      pressId,
-      state,
-    );
+    const pressed = await mouse("mousePressed", pressId, clickIndex);
     if ("kind" in pressed) return pressed;
     if (clickIndex === 1) primaryReceipt = pressed.receipt;
-    const released = await sendEffectStep(
-      lease,
-      "Input.dispatchMouseEvent",
-      { type: "mouseReleased", x: point.x, y: point.y, button: opts.button, clickCount: clickIndex, modifiers: opts.modifiers },
-      stepRequestId(opts.id, `${prefix}r${clickIndex}`),
-      state,
-    );
+    const released = await mouse("mouseReleased", stepRequestId(opts.id, `${prefix}r${clickIndex}`), clickIndex);
     if ("kind" in released) return released;
   }
   return primaryReceipt ? receiptToOutcome(primaryReceipt) : failStep(state, "unavailable");
@@ -391,11 +394,13 @@ export async function serveExtendedTabOp(input: {
       }
       const verifyTarget = preResolvedNode ?? (await resolveVerifyNode(port, tabRef, target));
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
-      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
+      let before: Awaited<ReturnType<typeof captureActionSnapshot>> = null;
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
-        const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode, (at, probeOnly) => clickTargetBlocked(port, lease, tabRef, target, at, deadline, probeOnly, button));
+        const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode, button, waitUntil);
         if ("kind" in pt) return pt;
+        // A layer that disappeared while we waited is not evidence of the click.
+        before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
       if (typeof checked === "boolean" && outcome.kind === "ok") {
@@ -413,7 +418,7 @@ export async function serveExtendedTabOp(input: {
               if (cancelled) return (lease.end(), refused("expired"));
               held = lease;
               try {
-                const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "rs0"), retrySteps, preResolvedNode);
+                const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "rs0"), retrySteps, preResolvedNode, button);
                 if ("kind" in pt) return pt;
                 return await clickAt(lease, pt, { button, count: count as number, modifiers, id, stepPrefix: "r" }, retrySteps);
               } finally {
@@ -489,40 +494,38 @@ export async function serveExtendedTabOp(input: {
       if (typeof key !== "string" || key.length === 0 || key.length > 64 || modifiers === null || (rawTarget !== undefined && !target)) {
         return refused("params_not_allowed");
       }
-      const targetNodeForVerify = (await resolveVerifyNode(port, tabRef, target))?.backendNodeId;
+      const field = target && target.kind !== "point" ? await resolveFieldNode(port, tabRef, target) : { node: undefined };
+      if ("kind" in field) return field;
+      const verifyOpts = verifyTargetOpts(field.node, deadline, now);
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
-      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
+      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyOpts);
       const desc = keyDescriptor(key, modifiers);
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
         if (target) {
-          const clicked = await focusTarget(port, lease, tabRef, target, id, steps);
+          const clicked = await focusTarget(port, lease, tabRef, target, id, steps, field.node);
           if (clicked.kind !== "ok") return clicked;
         }
         const command = editingCommand(key, modifiers);
-        const downParams: Record<string, unknown> = {
-          type: command ? "rawKeyDown" : "keyDown",
-          ...(command ? { commands: [command] } : {}),
+        const keyParams = {
           key: desc.key,
           modifiers,
           ...(desc.code !== undefined ? { code: desc.code } : {}),
           ...(desc.vk !== undefined ? { windowsVirtualKeyCode: desc.vk, nativeVirtualKeyCode: desc.vk } : {}),
+        };
+        const downParams = {
+          ...keyParams,
+          type: command ? "rawKeyDown" : "keyDown",
+          ...(command ? { commands: [command] } : {}),
           ...(desc.text !== undefined ? { text: desc.text, unmodifiedText: desc.text } : {}),
         };
         const down = await sendEffectStep(lease, "Input.dispatchKeyEvent", downParams, id, steps);
         if ("kind" in down) return down;
-        const upParams: Record<string, unknown> = {
-          type: "keyUp",
-          key: desc.key,
-          modifiers,
-          ...(desc.code !== undefined ? { code: desc.code } : {}),
-          ...(desc.vk !== undefined ? { windowsVirtualKeyCode: desc.vk, nativeVirtualKeyCode: desc.vk } : {}),
-        };
-        const up = await sendEffectStep(lease, "Input.dispatchKeyEvent", upParams, stepRequestId(id, "up"), steps);
+        const up = await sendEffectStep(lease, "Input.dispatchKeyEvent", { ...keyParams, type: "keyUp" }, stepRequestId(id, "up"), steps);
         if ("kind" in up) return up;
         return receiptToOutcome(down.receipt);
       });
-      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "press_key", outcome, hadDialogBefore, before, verifyOpts: { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now } });
+      return finalizeDialogGuardedInputOutcome({ port, tabRef, op: "press_key", outcome, hadDialogBefore, before, verifyOpts });
     }
     case "scroll": {
       const deltaX = request["deltaX"] ?? 0;
@@ -674,13 +677,7 @@ export async function serveExtendedTabOp(input: {
     }
     case "drag": {
       const rawPath = request["path"];
-      const rawSteps = request["steps"];
-      const requestedSteps =
-        rawSteps === undefined
-          ? undefined
-          : typeof rawSteps === "number" && Number.isSafeInteger(rawSteps) && rawSteps >= 1 && rawSteps <= MAX_DRAG_POINTS
-            ? rawSteps
-            : null;
+      const requestedSteps = parseDragSteps(request["steps"]);
       if (requestedSteps === null) return refused("params_not_allowed");
       const explicitPath = rawPath === undefined ? undefined : parsePointArray(rawPath);
       if (rawPath !== undefined && !explicitPath) return refused("params_not_allowed");
@@ -697,6 +694,8 @@ export async function serveExtendedTabOp(input: {
           if (scaled.length !== explicitPath.length) return refused("stale_reference");
           waypoints = scaled.length === 2 && scaled[0] && scaled[1] ? interpolateDragSegment(scaled[0], scaled[1], requestedSteps) : scaled;
         } else {
+          const several = await refuseSeveral(port, tabRef, to as ScreenTabTarget);
+          if (several) return several;
           const start = await resolveTargetPoint(port, lease, tabRef, from as ScreenTabTarget, stepRequestId(id, "f0"), steps);
           if ("kind" in start) return start;
           const end = await resolveTargetPoint(port, lease, tabRef, to as ScreenTabTarget, stepRequestId(id, "t0"), steps);
