@@ -286,9 +286,15 @@ importers:
       '@goat2/browser-core':
         specifier: workspace:*
         version: link:../../packages/browser-core
+      '@goat2/pen-protocol':
+        specifier: workspace:*
+        version: link:../../packages/pen-protocol
       '@goat2/secret-redaction':
         specifier: workspace:*
         version: link:../../packages/secret-redaction
+      '@noble/curves':
+        specifier: 'catalog:'
+        version: 1.9.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
