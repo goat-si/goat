@@ -170,7 +170,8 @@ export function resumeBrowserCard(
   }
   if (client && card.threadId && typeof client.getSnapshot === "function" && typeof client.command === "function") {
     const threadView = client.getSnapshot().state.threads[card.threadId];
-    const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
+    // Done on a CAPTCHA has its own card, which asks the host to look at the page.
+    const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff" && req.handoff?.need !== "captcha");
     if (openHandoff) {
       void Promise.resolve(
         client.command({

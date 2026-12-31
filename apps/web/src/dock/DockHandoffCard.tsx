@@ -25,7 +25,7 @@ export function DockHandoffCard({ threadId, entry, machine, disabled, onResolve,
     return <McpSignInCard target={signIn} machine={machine} disabled={disabled} onDismiss={() => onResolve("cancel")} />;
   }
   if (entry.handoff.need === "captcha" && entry.handoff.target.kind === "browser") {
-    return <DockCaptchaCard {...{ threadId, entry, machine, disabled, onResolve, onTakeOver }} />;
+    return <DockCaptchaCard {...{ threadId, entry, machine, disabled, onResolve }} />;
   }
   return (
     <HandoffCard

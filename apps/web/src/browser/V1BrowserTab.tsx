@@ -630,7 +630,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
               void clearDesktopExplicitHumanTakeover(runtimeTabId, reportError);
               if (hostClient) {
                 const threadView = hostClient.getSnapshot().state.threads[threadRef.threadId];
-                const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
+                const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff" && req.handoff?.need !== "captcha");
                 if (openHandoff && typeof hostClient.command === "function") {
                   void Promise.resolve(
                     hostClient.command({ type: "resolve_request", threadId: threadRef.threadId, requestId: openHandoff.requestId, outcome: "accept" }),

@@ -9,12 +9,14 @@ the agent.
 - **Its own card, chosen by `need: "captcha"` and a browser target.** The general card called every browser handoff a sign-in, and its
   "Take over" opened nothing.
 - **"Solve in browser" shows the agent's own tab as it is.** Loading it again would replace the CAPTCHA.
-- **Done gives the tab back first and then asks the host**, because the host refuses Done while a person has the tab. That holds for a tab
-  of this window and for the picture of a tab on another machine.
-- **A tab in the person's own Chrome is not opened here.** The card says where it is. A tab that this window does not know gets no button,
-  because the browser panel would open an empty tab.
-- **The card sends Done itself.** The composer and the Inbox replace or drop the reason of the host, and here the person needs it: the
-  CAPTCHA is still there, the tab is in use, or this device may not confirm.
+- **The card takes no lasting hold on the tab.** After such a hold the desktop app returns the tab only when the agent claims it, and the
+  host refuses Done until then. A click or a key press returns by itself after at most three seconds, so Done tries again for four.
+- **The picture of a tab is asked for by the host's whole tab id**, and its control is released before Done.
+- **A tab in the person's own Chrome, on another machine or in a browser without a window is not opened here.** The card says where to
+  go. The browser panel would open an empty tab.
+- **No Done for a thread on another machine.** The host takes it only from its own window and its own phones.
+- **The card sends Done itself.** The composer and the Inbox replace or drop the reason of the host, and here the person needs it.
+- **"Hand back" on a browser tab or its preview card does not answer a CAPTCHA any more.** It only returns the tab.
 - **A chunk of its own**, like the sign-in card of an MCP server, because few threads need it.
 
 ## Known limits
@@ -22,3 +24,6 @@ the agent.
 - In a browser without the desktop app the person still chooses "Take control" above the picture of the tab.
 - The reasons are matched by the English text of the host, because all of them have the same code. A new text is shown as it is.
 - A host that does not name the need still gets the general card.
+- After "Take over" on the preview card of the tab, the desktop app keeps the tab with the person, and Done is refused. The desktop app has
+  to report the tab as returned.
+- The Inbox moves on when the feed says that the request is closed, not right after Done.

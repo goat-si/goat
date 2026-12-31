@@ -1,15 +1,8 @@
-// The browser tab a CAPTCHA handoff is about: how this window shows it, and who has it. The host takes Done only after the
-// person gave the tab back.
+// The browser tab a CAPTCHA handoff is about, and how this window shows it.
 import { ThreadId } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { extractRuntimeTabId, threadKey, threadKeyParts } from "@goat2/client";
-import {
-  clearDesktopExplicitHumanTakeover,
-  noteExplicitBrowserTakeover,
-  setDesktopExplicitHumanTakeover,
-} from "../browser/personHold.ts";
-import { goat2RuntimeTabId } from "../browser/browserRuntimeTabId.ts";
+import { extractRuntimeTabId, threadKeyParts } from "@goat2/client";
 import { readGoat2PreviewBridge } from "../components/preview/previewBridge.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { readGoat2ThreadBrowser } from "../previewStateStore.ts";
@@ -19,48 +12,32 @@ import type { Goat2DockHandoffEntry } from "./requests.ts";
 /** Ids of tabs in the person's own Chrome: a number, or chrome, a profile and a number. */
 const OWN_CHROME_TAB = /^(?:chrome:.*)?\d+$/;
 
-export interface CaptchaTab {
-  /** The thread as its own host names it. */
-  readonly threadId: string;
-  readonly machine: MachineRef | undefined;
-  readonly tabId: string;
-  /** panel: a tab this window draws. live: a picture of the tab from its host. chrome: only in the person's Chrome. */
-  readonly place: "panel" | "live" | "chrome";
-}
+export type CaptchaTab =
+  /** This window draws the tab (panel), or a picture of it from the host (live). */
+  | { readonly place: "panel" | "live"; readonly threadId: string; readonly tabId: string }
+  /** In the person's Chrome, on another machine, or in a browser this window cannot show. */
+  | { readonly place: "chrome" | "machine" | "hidden" };
 
-const panelRef = (threadId: string, machine: MachineRef | undefined) =>
-  scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(machine ? threadKey(threadId, machine) : threadId));
+const panelRef = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
 
-/** Null when this window has no such tab to show. */
-export function captchaTab(entry: Goat2DockHandoffEntry, thread: string, machine: MachineRef | undefined): CaptchaTab | null {
+export function captchaTab(entry: Goat2DockHandoffEntry, thread: string, machine: MachineRef | undefined): CaptchaTab {
+  // The host takes Done only from its own window and its own phones.
+  if (machine) return { place: "machine" };
   const target = entry.handoff.target;
-  if (!("tabId" in target) || typeof target.tabId !== "string") return null;
+  if (!("tabId" in target) || typeof target.tabId !== "string") return { place: "hidden" };
+  if (OWN_CHROME_TAB.test(target.tabId)) return { place: "chrome" };
   const threadId = threadKeyParts(thread)?.threadId ?? thread;
+  // The host finds the picture of a tab by its whole id.
+  if (readGoat2PreviewBridge() === null) return { place: "live", threadId, tabId: target.tabId };
   const tabId = extractRuntimeTabId(target.tabId) ?? target.tabId;
-  const tab = { threadId, machine, tabId };
-  if (OWN_CHROME_TAB.test(tabId)) return { ...tab, place: "chrome" };
-  if (machine || readGoat2PreviewBridge() === null) return { ...tab, place: "live" };
-  return readGoat2ThreadBrowser(panelRef(threadId, machine)).tabs[tabId] ? { ...tab, place: "panel" } : null;
+  return readGoat2ThreadBrowser(panelRef(threadId)).tabs[tabId] ? { place: "panel", threadId, tabId } : { place: "hidden" };
 }
 
-const runtimeIdOf = ({ threadId, machine, tabId }: CaptchaTab): string => {
-  const ref = panelRef(threadId, machine);
-  return readGoat2ThreadBrowser(ref).tabs[tabId]?.runtimeTabId ?? goat2RuntimeTabId(ref, tabId);
-};
-
-/** Shows the tab as it is. Nothing loads again, because that would replace the CAPTCHA. */
-export async function showCaptchaTab(tab: CaptchaTab): Promise<void> {
-  const ref = panelRef(tab.threadId, tab.machine);
-  openPanelTab(ref, (store) => store.openBrowser(ref, tab.tabId));
-  if (tab.place !== "panel") return;
-  const runtimeTabId = runtimeIdOf(tab);
-  noteExplicitBrowserTakeover(tab.threadId, runtimeTabId, true);
-  await setDesktopExplicitHumanTakeover(runtimeTabId, true);
-}
-
-export async function giveBackCaptchaTab(tab: CaptchaTab): Promise<void> {
-  if (tab.place !== "panel") return;
-  const runtimeTabId = runtimeIdOf(tab);
-  noteExplicitBrowserTakeover(tab.threadId, runtimeTabId, false);
-  await clearDesktopExplicitHumanTakeover(runtimeTabId);
+/**
+ * Shows the tab as it is. Nothing loads again, because that would replace the CAPTCHA. The person gets no lasting hold on the
+ * tab: the desktop app returns such a tab to the agent only when the agent claims it, and until then the host refuses Done.
+ */
+export function showCaptchaTab({ threadId, tabId }: { readonly threadId: string; readonly tabId: string }): void {
+  const ref = panelRef(threadId);
+  openPanelTab(ref, (store) => store.openBrowser(ref, tabId));
 }

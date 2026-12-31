@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ThreadId } from "@goat2/contracts";
 import type { LiveViewControlState } from "@goat2/contracts-rs";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -18,18 +17,19 @@ import type { Goat2DockHandoffEntry } from "./requests.ts";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t1"));
-const RUNTIME = "runtime-tab";
+/** As the desktop app names its tabs to the host. */
+const HOST_TAB = JSON.stringify(["env", "t1", null, "tab-1"]);
 const STUDIO = { nodeId: "studio", name: "Mac Studio" };
 let unmount = () => {};
 let steps: unknown[] = [];
-let refusal: string | null = null;
+let refusals: string[] = [];
 let control: ((state: LiveViewControlState) => void) | null = null;
 
-beforeEach(() => { steps = []; refusal = null; control = null; });
+beforeEach(() => { steps = []; refusals = []; control = null; });
 afterEach(() => {
   unmount();
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
-  reloadPersonHoldsForTests();
+  vi.useRealTimers();
   useRightPanelStore.setState({ byThreadKey: {} });
 });
 
@@ -42,7 +42,8 @@ const client = () => ({
   liveViewReleaseControl: async (target: unknown) => { steps.push(["release", target]); return { ok: true }; },
   command: async (body: { outcome: string }) => {
     steps.push(body);
-    return refusal === null ? { ok: true } : { ok: false, error: { reason: "not_allowed", message: refusal } };
+    const message = refusals.shift();
+    return message === undefined ? { ok: true } : { ok: false, error: { reason: "not_allowed", message } };
   },
 }) as unknown as HostClient;
 
@@ -56,7 +57,7 @@ async function mount(tabId: string, machine?: typeof STUDIO) {
   unmount = () => { act(() => root.unmount()); page.remove(); };
   await act(async () => root.render(
     <HostProvider value={{ client: client(), now: () => new Date(0), desktop: false, build: null }} offline={null}><V1I18n>
-      <DockCaptchaCard threadId="t1" entry={entry} machine={machine} disabled={false} onTakeOver={async () => { steps.push("take over"); }} onResolve={async (outcome) => { steps.push(outcome); }} />
+      <DockCaptchaCard threadId="t1" entry={entry} machine={machine} disabled={false} onResolve={async (outcome) => { steps.push(outcome); }} />
     </V1I18n></HostProvider>,
   ));
   return page;
@@ -64,51 +65,64 @@ async function mount(tabId: string, machine?: typeof STUDIO) {
 const press = (name: "show" | "done" | "dismiss") => act(async () => document.querySelector<HTMLButtonElement>("[data-captcha-" + name + "]")!.click());
 const panel = (threadId = "t1") => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)));
 
-it("shows the agent's own tab without loading it again, and gives it back before Done", async () => {
-  const hold = vi.fn(async (id: string, active: boolean) => { steps.push([id, active]); });
+const DONE = { type: "resolve_request", threadId: "t1", requestId: "captcha_1", outcome: "accept" };
+const alert = () => document.querySelector('[role="alert"]')?.textContent;
+
+it("shows the agent's own tab without loading it again, and says why Done was refused", async () => {
+  const hold = vi.fn();
   (window as { goat2Desktop?: unknown }).goat2Desktop = { preview: { setExplicitHumanTakeover: hold } };
-  openGoat2BrowserTab(ref, "tab-1", "https://shop.example.com/", RUNTIME);
+  openGoat2BrowserTab(ref, "tab-1", "https://shop.example.com/");
   const before = readGoat2ThreadBrowser(ref);
-  const page = await mount("tab-1");
+  await mount(HOST_TAB);
   await press("show");
-  expect([steps, panel().activeSurfaceId, readGoat2ThreadBrowser(ref) === before]).toEqual([["take over", [RUNTIME, true]], "browser:tab-1", true]);
-  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers).toEqual({ [RUNTIME]: "t1" });
-  steps = [];
-  refusal = "The browser could not confirm that the CAPTCHA is gone.";
+  // A lasting hold would keep the host from ever taking Done.
+  expect([panel().activeSurfaceId, readGoat2ThreadBrowser(ref) === before, hold.mock.calls, steps]).toEqual(["browser:tab-1", true, [], []]);
+  refusals = ["The browser could not confirm that the CAPTCHA is gone."];
   await press("done");
-  const done = { type: "resolve_request", threadId: "t1", requestId: "captcha_1", outcome: "accept" };
-  expect([steps, page.querySelector('[role="alert"]')?.textContent]).toEqual([[[RUNTIME, false], done], "The CAPTCHA is still there. Solve it, then choose Done again."]);
-  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers).toEqual({});
-  refusal = null;
+  expect([steps, alert()]).toEqual([[DONE], "The CAPTCHA seems to be there still. Solve it, then choose Done again."]);
   await press("done");
-  expect(page.querySelector('[role="alert"]')).toBeNull();
-  steps = [];
-  await press("dismiss");
-  expect(steps.at(-1)).toBe("cancel");
+  await press("done");
+  expect([steps, alert()]).toEqual([[DONE, DONE], undefined]);
 });
 
-it("releases a tab of another machine that the person controls here", async () => {
-  await mount("tab-1", STUDIO);
-  await press("show");
-  const key = Object.keys(useRightPanelStore.getState().byThreadKey)[0]!;
-  expect(key).toContain("studio");
-  const threadId = key.slice(key.indexOf(":") + 1);
-  await act(async () => control!({ threadId, surface: "browser", tabId: "tab-1", controller: "you", canOperate: true, generation: 1 } as unknown as LiveViewControlState));
-  steps = [];
+it("waits while the tab still counts as in use, and not for ever", async () => {
+  vi.useFakeTimers();
+  const inUse = "Release control of this tab before choosing Done.";
+  await mount(HOST_TAB);
+  refusals = [inUse, inUse];
   await press("done");
-  expect(steps).toEqual([
-    ["release", { threadId: "t1", surface: "browser", tabId: "tab-1", machine: STUDIO }],
-    { type: "resolve_request", threadId: "t1", requestId: "captcha_1", outcome: "accept", machine: STUDIO },
-  ]);
-});
-
-it("points to the person's own Chrome, and opens no empty tab for it or for a tab that is gone", async () => {
-  (window as { goat2Desktop?: unknown }).goat2Desktop = { preview: {} };
-  expect((await mount("chrome:profile:42")).textContent).toContain("open in your Chrome");
-  expect(document.querySelector("[data-captcha-show]")).toBeNull();
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("Checking the page…");
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect([steps.length, alert()]).toEqual([3, undefined]);
   unmount();
-  await mount("closed-tab");
-  expect(document.querySelector("[data-captcha-show]")).toBeNull();
+  steps = [];
+  await mount(HOST_TAB);
+  refusals = Array(9).fill(inUse);
   await press("done");
-  expect([steps.length, panel().surfaces]).toEqual([1, []]);
+  await act(() => vi.advanceTimersByTimeAsync(20_000));
+  expect([steps.length, alert()]).toEqual([5, "The tab is still in use. Release control of it, then choose Done again."]);
+});
+
+it("shows a picture by the host's whole tab id, and releases it before Done and Dismiss", async () => {
+  await mount(HOST_TAB);
+  await press("show");
+  expect(panel().activeSurfaceId).toBe("browser:" + HOST_TAB);
+  await act(async () => control!({ threadId: "t1", surface: "browser", tabId: HOST_TAB, controller: "you", canOperate: true, generation: 1 } as unknown as LiveViewControlState));
+  const release = ["release", { threadId: "t1", surface: "browser", tabId: HOST_TAB }];
+  await press("dismiss");
+  await press("done");
+  expect(steps).toEqual([release, "cancel", release, DONE]);
+});
+
+it("opens nothing for a tab it cannot show, and says where to go", async () => {
+  (window as { goat2Desktop?: unknown }).goat2Desktop = { preview: {} };
+  for (const [tabId, machine, said, canFinish] of [
+    ["chrome:profile:42", undefined, "open in your Chrome", true],
+    ["closed-tab", undefined, "this window cannot show", true],
+    [HOST_TAB, STUDIO, "on Mac Studio", false],
+  ] as const) {
+    expect((await mount(tabId, machine)).textContent).toContain(said);
+    expect([document.querySelector("[data-captcha-show]"), document.querySelector("[data-captcha-done]") !== null]).toEqual([null, canFinish]);
+    unmount();
+  }
 });
