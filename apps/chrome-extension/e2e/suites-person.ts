@@ -2,7 +2,7 @@
 // Korean labels or behind changed DOM functions.
 import * as assert from "node:assert/strict";
 
-import { AGENT_INPUT_ECHO_MS } from "../src/humanYield.ts";
+import { AGENT_INPUT_ECHO_MS } from "../src/takeoverGuards.ts";
 import { OVERLAY_HOST_ID } from "../src/controlBar.ts";
 import { isRecord, type ExternalTabSummary } from "../src/protocol.ts";
 import { waitForCondition, type ChromeExtensionE2EHarness } from "./bridge-harness.ts";
@@ -77,9 +77,12 @@ async function runPersonInput(harness: ChromeExtensionE2EHarness, fixtures: Fixt
 
   harness.clearEvents();
   const clicked = await openTab(harness, url);
-  const again = await watching(clicked);
+  await watching(clicked);
   const clicking = await personAt(harness, url);
   try {
+    // A page that writes itself anew takes the bar and the listeners with it, and both come back.
+    await clicking.send("Runtime.evaluate", { expression: "document.open(); document.write('<button id=\\'action-btn\\'>again</button>'); document.close()" });
+    const again = await watching(clicked);
     await dispatchMouseClick(harness, clicked, again.x, again.y);
     // discipline-allow: test-fixed-sleep the agent's own press must have expired before the person's press at the same point
     await new Promise((resolve) => setTimeout(resolve, AGENT_INPUT_ECHO_MS + 50));
@@ -112,6 +115,43 @@ async function runTakeOver(harness: ChromeExtensionE2EHarness, fixtures: Fixture
   } finally {
     await person.leave();
     await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});
+  }
+}
+
+/** A press inside a frame, in the page's own process or in another one, and scrolling in a popup window. */
+async function runTakeOverElsewhere(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<void> {
+  const yields = async (tabId: number) => (await harness.waitForEvent((frame) => frame["t"] === "human.yield" && frame["tabId"] === tabId, 10_000))["reason"];
+  const inExtension = <T>(script: string) => harness.oracle.evalInExtensionServiceWorker<T>(harness.extensionId, script);
+  for (const frame of ["ordinary", "cross-button"]) {
+    const url = `${fixtures.originA}/framed-secret?frame=${frame}`;
+    harness.clearEvents();
+    const tabId = await openTab(harness, url);
+    await waitForCondition("the frame", async () => (await read(harness, tabId, 'document.body.dataset.framed === "ready"')) || null, 10_000, 50);
+    const { x, y } = await read<{ x: number; y: number }>(harness, tabId, 'document.getElementById("frame").getBoundingClientRect().toJSON()');
+    const press = { type: "mousePressed", x: x + 40, y: y + 40, button: "left", clickCount: 1 };
+    const person = await personAt(harness, url);
+    try {
+      if (frame === "ordinary") for (const type of ["mousePressed", "mouseReleased"]) assertOkResult(await harness.cdpCall(tabId, "Input.dispatchMouseEvent", { ...press, type }), "the agent's own press in the frame");
+      await person.send("Input.dispatchMouseEvent", press);
+      assert.equal(await yields(tabId), "trusted_click", frame);
+    } finally {
+      await person.leave();
+      await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});
+    }
+  }
+  const url = `${fixtures.originA}/yield-test?suite=7-popup`;
+  const popup = await inExtension<{ id: number; tabId: number }>(`chrome.windows.create({ url: ${JSON.stringify(url)}, type: "popup", width: 500, height: 500 }).then(({ id, tabs }) => ({ id, tabId: tabs[0].id }))`);
+  try {
+    await waitForCondition("the popup is claimed", async () => (await harness.lifecycleReq("claim_user_tab", { threadKey: "e2e-suite-7", externalTabId: popup.tabId })).ok || null, 10_000, 100);
+    harness.clearEvents();
+    const wheel = { type: "mouseWheel", x: 200, y: 200, deltaX: 0, deltaY: 120 };
+    assertOkResult(await harness.cdpCall(popup.tabId, "Input.dispatchMouseEvent", wheel), "the agent's own scrolling");
+    const person = await personAt(harness, url);
+    await person.send("Input.dispatchMouseEvent", wheel);
+    assert.equal(await yields(popup.tabId), "trusted_click", "popup");
+    await person.leave();
+  } finally {
+    await inExtension(`chrome.windows.remove(${popup.id}).then(() => true)`);
   }
 }
 
@@ -316,6 +356,7 @@ export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtu
 export async function runSuite7PersonInputAndHiddenSecrets(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {
   await runPersonInput(harness, fixtures);
   await runTakeOver(harness, fixtures);
+  await runTakeOverElsewhere(harness, fixtures);
   const refusals = await runHiddenSecretFields(harness, fixtures);
-  return `agent clicks and a person's scrolling keep control, a person's key, press and Take over click take it; secret fields in nested shadow roots refused (${refusals} refusals), ordinary ones usable`;
+  return `agent clicks and a person's scrolling keep control, a person's key, press (also in a frame), Take over click and scrolling in a popup take it; secret fields in nested shadow roots refused (${refusals} refusals), ordinary ones usable`;
 }

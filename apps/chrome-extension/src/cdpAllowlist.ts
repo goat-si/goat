@@ -5,7 +5,7 @@ import attachedCdpMethods from "@goat2/browser-core/shared/attachedCdpMethods.js
 import type { CommandExecContext } from "./debuggerCommandExec.ts";
 import type { AttachedTabRuntime, TabDebuggerState } from "./debuggerPolicy.ts";
 import { BridgeOperationError, isRecord, type CommandEffect } from "./protocol.ts";
-import { assertSensitiveSurfaceAllowed, classifySensitivePageUrl, isSensitiveSurfaceMutation } from "./sensitiveSurface.ts";
+import { assertSensitiveSurfaceAllowed, classifySensitivePageUrl, isSensitiveSurfaceMutation, sensitiveSurfaceRefusal } from "./sensitiveSurface.ts";
 
 const ALLOWED_METHODS: ReadonlySet<string> = new Set(attachedCdpMethods);
 
@@ -77,7 +77,7 @@ const MAX_PAGE_LOOKS = 3;
  * looked at before. The host's document counts only when both sides know one.
  */
 export function guardPage(
-  { api, attachedTabs }: Pick<CommandExecContext, "api" | "attachedTabs">,
+  { api, attachedTabs, humanYield }: Pick<CommandExecContext, "api" | "attachedTabs" | "humanYield">,
   runtime: AttachedTabRuntime,
   url: string | undefined,
   target: ChromeDebuggee,
@@ -100,9 +100,15 @@ export function guardPage(
     while (looks < (isJudged ? MAX_PAGE_LOOKS : 1) && runtime.navigations !== lookedAt && runtime.mainLoaderId === documentId) {
       looks += 1;
       lookedAt = runtime.navigations;
+      // The page may have changed its address since the command began, and a frame's session does not show that.
+      if (isJudged && runtime.sensitivePage !== null) throw sensitiveSurfaceRefusal(runtime.sensitivePage);
       // An iframe target's id is the id of the frame it holds.
       const frameId = target.sessionId === undefined ? runtime.mainFrameId : (runtime.childSessions.get(target.sessionId)?.targetId ?? null);
-      await assertSensitiveSurfaceAllowed((probe, probeParams) => api.sendCommand(target, probe, probeParams), url, method, params, frameId, effect);
+      await assertSensitiveSurfaceAllowed((probe, probeParams) => api.sendCommand(target, probe, probeParams), url, method, params, frameId, effect).catch((err: unknown) => {
+        // A look fails when a person takes the tab during it, and then that is the reason.
+        humanYield.assertCommandAllowed(runtime.tabId, method, params, effect);
+        throw err;
+      });
     }
     assertSame();
   };
@@ -140,11 +146,11 @@ export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | 
   }
   const isSamePage = method === "Page.navigatedWithinDocument" && params["frameId"] === runtime.mainFrameId;
   const url = frame ? frame["url"] : isSamePage ? params["url"] : undefined;
-  if (typeof url === "string") runtime.isPageSensitive = classifySensitivePageUrl(url) !== null;
+  if (typeof url === "string") runtime.sensitivePage = classifySensitivePageUrl(url);
 }
 
 /** A live frame shows whatever the person does, so none leaves once they have the tab. Log entries hold unmasked text. */
 export function mayForwardEvent(method: string, runtime: AttachedTabRuntime | undefined, state: TabDebuggerState): boolean {
   if (method === "Log.entryAdded") return false;
-  return method !== "Page.screencastFrame" || (runtime !== undefined && state === "attached" && !runtime.isPageSensitive && !runtime.isPageBlocked);
+  return method !== "Page.screencastFrame" || (runtime !== undefined && state === "attached" && runtime.sensitivePage === null && !runtime.isPageBlocked);
 }

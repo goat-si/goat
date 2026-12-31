@@ -194,10 +194,10 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
   it("says nothing was opened when the browser refuses to create the tab", async () => {
     const h = createLifecycleHarness();
     Object.assign(h.api, { createTab: () => Promise.reject(new Error("No current window")) });
-    await expect(h.manager.openTab("thread-a", "https://example.com/")).rejects.toMatchObject({
-      code: "open_tab_failed",
-      nothingSent: true,
-    });
+    const opening = () => h.manager.openTab("thread-a", "https://example.com/");
+    await expect(opening()).rejects.toMatchObject({ code: "open_tab_failed", nothingSent: true });
+    Object.assign(h.api, { createTab: async () => { void h.manager.handleHostGone(); throw new Error("No current window"); } });
+    await expect(opening()).rejects.toMatchObject({ code: "disconnected", nothingSent: true });
   });
 
   it("never groups pinned tabs", async () => {

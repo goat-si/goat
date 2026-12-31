@@ -260,20 +260,23 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     }
   });
 
-  it("puts an update off while a person has a tab or one may be attached, over a restart of the worker too", async () => {
+  it("puts an update off while a tab is in use, and keeps the tabs a person has over it until the browser closes", async () => {
     const session = new Map<string, unknown>([[SESSION_STATE_KEY, { pausedTabIds: [7] }]]);
+    const local = new Map<string, unknown>();
     const reload = vi.fn();
     let foundTargets = (_targets: []): void => {};
+    let close = (_tabId: number): void => {};
     const start = async () => {
       const api = bareBrowserApi("a".repeat(32));
       const updates: Array<() => void> = [];
       const alarms: Array<(alarm: { name: string }) => void> = [];
-      const area = { get: async () => Object.fromEntries(session), set: async (items: object) => Object.entries(items).forEach(([key, value]) => session.set(key, value)) };
+      const area = (kept: Map<string, unknown>) => ({ get: async () => Object.fromEntries(kept), set: async (items: object) => Object.entries(items).forEach(([key, value]) => kept.set(key, value)) });
       const controller = new BridgeController({
         ...api,
         debugger: { attach: vi.fn(), sendCommand: vi.fn(), onEvent: { addListener: vi.fn() }, onDetach: { addListener: vi.fn() }, getTargets: () => new Promise((resolve) => { foundTargets = resolve; }) },
         runtime: { ...api.runtime, reload, onUpdateAvailable: { addListener: (heard: () => void) => updates.push(heard) } },
-        storage: { ...api.storage, session: area },
+        storage: { session: area(session), local: area(local) },
+        tabs: { ...api.tabs, query: async () => [{ id: 8 }, { id: 9 }], onRemoved: { addListener: (heard: typeof close) => { close = heard; } } },
         alarms: { ...api.alarms, onAlarm: { addListener: (heard: (alarm: { name: string }) => void) => alarms.push(heard) } },
       } as unknown as ChromeGlobalApi);
       const started = controller.start();
@@ -289,18 +292,47 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     await second.started;
     await second.wake();
     expect(reload).not.toHaveBeenCalled();
-    second.controller.humanYield.handBack(7);
+    const { humanYield, debuggerManager, tabLifecycle } = second.controller;
+    humanYield.handBack(7);
     await second.wake();
-    // Not before it is known which tabs the worker before this one left attached, nor while one is taken back.
+    // Not before it is known which tabs the worker before this one left attached. Then each reason alone holds it back.
     expect(reload).not.toHaveBeenCalled();
-    const reattaching = vi.spyOn(second.controller.debuggerManager, "isReattaching").mockReturnValue(true);
-    foundTargets([]);
-    await second.wake();
-    expect(reload).not.toHaveBeenCalled();
-    reattaching.mockRestore();
+    const reasons = [
+      () => vi.spyOn(debuggerManager, "isReattaching").mockReturnValue(true),
+      () => vi.spyOn(debuggerManager, "getUserCanceledTabIds").mockReturnValue([8]),
+      () => vi.spyOn(humanYield, "hasAnyPausedTab").mockReturnValue(true),
+      () => vi.spyOn(tabLifecycle, "isMakingTab").mockReturnValue(true),
+    ];
+    let lift = (): void => {};
+    for (const hold of reasons) {
+      const held = hold();
+      lift();
+      lift = () => held.mockRestore();
+      foundTargets([]);
+      await second.wake();
+      expect(reload).not.toHaveBeenCalled();
+    }
+    lift();
     await second.wake();
     expect(reload).toHaveBeenCalledOnce();
+    await debuggerManager.handleDebuggerDetach({ tabId: 8 }, "canceled_by_user");
+    // Tab 10 closes while the extension restarts, tab 9 after it did.
+    for (const tabId of [9, 10]) await humanYield.triggerYield(tabId, "take_over_button", { alreadyDetached: true });
+    await new Promise(setImmediate);
     second.controller.nativePort.disconnect();
+    for (const startsBrowser of [false, true]) {
+      session.clear();
+      const { controller, started } = await start();
+      await started;
+      if (startsBrowser) await controller.startWithBrowser();
+      expect([controller.humanYield.isPaused(8), controller.debuggerManager.isUserCanceled(8)]).toEqual([!startsBrowser, !startsBrowser]);
+      const paused = () => controller.humanYield.getPausedTabIds().sort();
+      expect(paused()).toEqual(startsBrowser ? [] : [8, 9]);
+      close(9);
+      await new Promise(setImmediate);
+      expect(paused()).toEqual(startsBrowser ? [] : [8]);
+      controller.nativePort.disconnect();
+    }
   });
 
   it("advertises optional downloads on Chromium MV3 even when chrome.downloads is undefined before opt-in", () => {

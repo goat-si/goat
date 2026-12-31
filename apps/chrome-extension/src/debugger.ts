@@ -39,6 +39,7 @@ import {
   type SessionHelperContext,
 } from "./debuggerSessions.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
+import type { WatchedFrame } from "./takeoverGuards.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 import {
   BridgeOperationError,
@@ -218,6 +219,7 @@ export class DebuggerManager {
   }
 
   async attachTab(tabId: number): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
+    this.humanYield.frames.turnGoesOn(tabId);
     return this.queue.run(tabId, () => attachTabLockedHelper(this.commandContext(), tabId));
   }
 
@@ -257,7 +259,9 @@ export class DebuggerManager {
     };
     if (kept()) return;
     await this.queue.run(tabId, async () => {
-      if (!kept()) await this.detachLocked(tabId);
+      if (kept()) return;
+      if (this.attachedTabs.has(tabId)) this.humanYield.frames.released(tabId);
+      await this.detachLocked(tabId);
     });
   }
 
@@ -267,12 +271,14 @@ export class DebuggerManager {
   }
 
   async notifyTurnEnded(tabIds?: readonly number[]): Promise<void> {
+    this.humanYield.frames.forget(tabIds);
     await Promise.all((tabIds ?? this.getAttachedTabIds()).map((tabId) => this.releaseTab(tabId)));
   }
 
-  /** The host went away: nothing it still waited for may run later. */
+  /** The host went away: nothing it still waited for may run later, and no turn goes on. */
   dropHostCommands(): void {
     this.queue.dropHostCommands();
+    this.humanYield.frames.forget();
   }
 
   async sendCommand(
@@ -283,6 +289,8 @@ export class DebuggerManager {
     effectiveBudgetMs?: number,
     terms?: CallTerms,
   ): Promise<Record<string, unknown>> {
+    // The host sets up each new frame's session by itself, also when no turn goes on.
+    if (!sessionId) this.humanYield.frames.turnGoesOn(tabId);
     if (method === "Page.handleJavaScriptDialog") {
       return answerDialog(this.commandContext(), tabId, params, sessionId);
     }
@@ -305,8 +313,9 @@ export class DebuggerManager {
     tabId: number,
     expression: string,
     awaitPromise: boolean,
+    frame?: WatchedFrame,
   ): Promise<unknown> {
-    return evaluateInIsolatedWorldHelper(this.sessionContext(), tabId, expression, awaitPromise);
+    return evaluateInIsolatedWorldHelper(this.sessionContext(), tabId, expression, awaitPromise, frame);
   }
 
   handleDebuggerEvent(

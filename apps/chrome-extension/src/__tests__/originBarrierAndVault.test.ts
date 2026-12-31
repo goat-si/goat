@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
+import { describe, expect, it } from "vitest";
+import { DebuggerManager } from "../debugger.ts";
 import {
   FOREIGN_IFRAME_RETRY_BACKOFF_MS,
   checkCdpExtensionOriginBarrier,
@@ -8,98 +8,14 @@ import {
   restoreForeignExtensionIframesInDocument,
   type MinimalIframeElement,
 } from "../extensionOriginBarrier.ts";
-import { HumanYieldManager } from "../humanYield.ts";
-import { UrlGuard } from "../urlGuard.ts";
 import { VaultPermissionGate } from "../vaultPermissionGate.ts";
-import { FakeClock } from "./testHelpers.ts";
+import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeTab } from "./testHelpers.ts";
 
-const OWN_EXT_ID = "abcdefghijklmnopabcdefghijklmnop";
 const FOREIGN_EXT_ID = "ponmlkjihgfedcbaponmlkjihgfedcba";
 
-function makeTab(id: number, url: string): chrome.tabs.Tab {
-  return {
-    id,
-    windowId: 1,
-    url,
-    title: "Test Tab",
-    active: true,
-    pinned: false,
-    incognito: false,
-    discarded: false,
-  };
-}
-
-function makeHarness(options: {
-  readonly tabUrl?: string;
-  readonly drivenTabs?: Set<number>;
-  readonly attachImpl?: () => Promise<void>;
-  readonly mitigateImpl?: (tabId: number) => Promise<number>;
-  readonly restoreImpl?: (tabId: number) => Promise<void>;
-  readonly vaultGate?: VaultPermissionGate;
-} = {}) {
-  const clock = new FakeClock();
-  const urlGuard = new UrlGuard();
-  const tabs = new Map<number, chrome.tabs.Tab>([
-    [10, makeTab(10, options.tabUrl ?? "https://app.example.com/dashboard")],
-  ]);
-  const sentCommands: Array<{ method: string; params?: Record<string, unknown> }> = [];
-  const attachSpy = vi.fn(async () => {
-    if (options.attachImpl) {
-      await options.attachImpl();
-    }
-  });
-  const detachSpy = vi.fn(async () => {});
-  const sendCommandSpy = vi.fn(
-    async (_target: ChromeDebuggee, method: string, params?: Record<string, unknown>) => {
-      sentCommands.push({ method, ...(params !== undefined ? { params } : {}) });
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
-      if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
-      return {};
-    },
-  );
-  const mitigateSpy = options.mitigateImpl ? vi.fn(options.mitigateImpl) : undefined;
-  const restoreSpy = options.restoreImpl ? vi.fn(options.restoreImpl) : undefined;
-
-  const api: DebuggerChromeApi = {
-    attach: attachSpy,
-    detach: detachSpy,
-    sendCommand: sendCommandSpy,
-    getTargets: async () => [],
-    getTab: async (tabId) => tabs.get(tabId) ?? null,
-    getWindow: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
-    isAllowedFileSchemeAccess: async () => false,
-    getExtensionId: () => OWN_EXT_ID,
-    ...(options.drivenTabs ? { isDrivenTab: (tabId: number) => options.drivenTabs?.has(tabId) === true } : {}),
-    ...(mitigateSpy ? { mitigateForeignExtensionIframes: mitigateSpy } : {}),
-    ...(restoreSpy ? { restoreForeignExtensionIframes: restoreSpy } : {}),
-  };
-
-  let dbg: DebuggerManager;
-  const humanYield = new HumanYieldManager(
-    {
-      emitYield: () => {},
-      emitResume: () => {},
-      detachTabOnYield: async (tabId) => {
-        await dbg.detachTab(tabId);
-      },
-    },
-    clock,
-  );
-  dbg = new DebuggerManager(
-    api,
-    urlGuard,
-    humanYield,
-    {
-      emitCdpEvent: () => {},
-      emitCdpDetach: () => {},
-      emitHumanYield: () => {},
-      emitTabRemoved: () => {},
-    },
-    clock,
-    options.vaultGate,
-  );
-
-  return { dbg, clock, tabs, sentCommands, attachSpy, detachSpy, mitigateSpy, restoreSpy, humanYield };
+function makeHarness({ tabUrl = "https://app.example.com/dashboard", ...options }: { readonly tabUrl?: string } & Parameters<typeof makeDebuggerHarness>[0] = {}) {
+  const h = makeDebuggerHarness({ ...options, tabs: new Map([[10, makeTab(10, tabUrl)]]) });
+  return { ...h, sentCommands: h.sent };
 }
 
 describe("G2-EXT-4 P0: Extension origin barrier (attach, navigation, storage)", () => {

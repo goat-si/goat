@@ -110,7 +110,7 @@ export interface AttachedTabRuntime {
   /** How often the page or a frame in it navigated, also without loading, or moved to another process while attached. */
   navigations: number;
   /** The page is a payment or authorization page, or one the network guard blocked: live frames of it stay here. */
-  isPageSensitive: boolean;
+  sensitivePage: SensitivePageKind | null;
   isPageBlocked: boolean;
   /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
   wentThroughHistoryAt: number | null;
@@ -127,7 +127,7 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
     hostEnabledNetwork: false,
     mainLoaderId: null,
     navigations: 0,
-    isPageSensitive: false,
+    sensitivePage: null,
     isPageBlocked: false,
     wentThroughHistoryAt: null,
   };

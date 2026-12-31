@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { OVERLAY_HOST_ID, buildOverlayInstallScript, buildOverlayRemoveScript, buildOverlayVisibilityScript } from "../controlBar.ts";
-import { HumanYieldManager, buildAgentInputWindowScript, buildTrustedInputWatcherScript } from "../humanYield.ts";
+import { HumanYieldManager } from "../humanYield.ts";
+import { buildAgentInputWindowScript, buildTrustedInputWatcherScript } from "../takeoverGuards.ts";
 import type { HumanResumeFrame, HumanYieldFrame } from "../protocol.ts";
-import { FakeClock } from "./testHelpers.ts";
+import { FakeClock, makeDebuggerHarness } from "./testHelpers.ts";
 
 describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/Trusted-Types safe overlay", () => {
   it("blocks commands with user_in_control after yield, then blocks mutations with stale_generation after Hand back until observe()", async () => {
@@ -126,11 +127,7 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
   });
 
   it("P1-7: rehydrates mustLookAgainTabs across SW restarts", () => {
-    const mgr = new HumanYieldManager({
-      emitYield: () => {},
-      emitResume: () => {},
-      detachTabOnYield: async () => {},
-    });
+    const mgr = makeDebuggerHarness().humanYield;
     mgr.rehydrateMustLookAgainTabs([42]);
     expect(mgr.getMustLookAgainTabIds()).toEqual([42]);
     expect(() => mgr.assertCommandAllowed(42, "Input.dispatchMouseEvent")).toThrow(

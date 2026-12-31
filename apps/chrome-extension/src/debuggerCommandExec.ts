@@ -323,6 +323,13 @@ function assertCommandShape(method: string, params: Record<string, unknown> | un
   }
 }
 
+async function sendToPage(ctx: CommandExecContext, target: ChromeDebuggee, tabId: number, method: string, params: Record<string, unknown> | undefined, effect: CommandEffect) {
+  const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
+  // What a person who took the tab does meanwhile is not for the agent to see.
+  if (method === "Page.printToPDF") ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+  return result;
+}
+
 export async function executeSendCommandLocked(
   ctx: CommandExecContext,
   tabId: number,
@@ -513,7 +520,7 @@ export async function executeSendCommandLocked(
     await lookAtPage();
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
-    const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
+    const result = await sendToPage(ctx, target, tabId, method, params, effect);
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;
     }
