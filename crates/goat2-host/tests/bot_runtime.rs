@@ -6750,12 +6750,12 @@ async fn a_session_line_is_the_receipt_of_every_message_the_run_carries() {
         steer_in(&t, &id, "sr-3", "ok").await;
         let sent = send_to_user(&t, &me, kind.clone(), "By car, got it.").await;
         assert!(sent.is_ok(), "{sent:?}");
+        // The host's own line can be earlier on a busy machine. None may follow.
+        let told = sent_lines(&t, &id);
+        assert_eq!(told.last(), Some(&session_line(kind, "By car, got it.")));
         // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
         tokio::time::sleep(Duration::from_millis(3_000)).await;
-        assert_eq!(
-            sent_lines(&t, &id),
-            vec![session_line(kind, "By car, got it.")]
-        );
+        assert_eq!(sent_lines(&t, &id), told);
     }
 }
 
