@@ -14,6 +14,7 @@ use super::presence_lease::{
 use super::process::{self, LaunchError};
 use super::stability::{BrowserOwnership, WsInstanceGuard};
 use super::tab::{Controller, TabHandle};
+use crate::screen::handoff_lease::READING;
 use crate::screen::headless_browser::HeadlessReadiness;
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::{ScreenBrowserPolicy, ScreenRelayThreadKey, ScreenTabRequest};
@@ -882,6 +883,7 @@ impl DirectCdpTabPort {
             let _ = leases.renew(thread, tab_id, lease_id, thread, None);
         }
         if matches!(op, "observe" | "screenshot")
+            && READING.try_with(|_| ()).is_err()
             && result.get("kind").and_then(Value::as_str) == Some("ok")
         {
             browser.with_tab(tab_id, |t| {

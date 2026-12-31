@@ -408,7 +408,7 @@ fn parse_and_preflight_batch(
         if !seen_navigation
             && let Some(refusal) =
                 agent_url::refusal(&req, initial_tab_url.as_deref(), &policy.blocked_hosts)
-                    .or_else(|| auth_wall::refusal(method, initial_tab_url.as_deref()))
+                    .or_else(|| auth_wall::guard(method, initial_tab_url.as_deref(), &tab_ref))
         {
             return Err(refusal);
         }

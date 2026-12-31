@@ -63,5 +63,5 @@
       if (frame && el.contentDocument && el.contentDocument.documentElement && seen(el)) roots.push(el.contentDocument);
     }
   }
-  return null;
+  return false;
 })
