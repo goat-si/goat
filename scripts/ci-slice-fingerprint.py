@@ -108,8 +108,6 @@ IMPLICIT_FORWARD_DEPS: tuple[tuple[str, str], ...] = (
 # Crates whose tests walk broad repository directories via CARGO_MANIFEST_DIR.
 # Applied whenever the crate itself is in the shard's tested crates.
 CRATE_TEST_SCAN_PREFIXES: dict[str, tuple[str, ...]] = {
-    "goat2-engine-api": ("crates/",),
-    "goat2-engine-acp": ("crates/",),
     "goat2-host-core": ("crates/",),
     "goat2-host-testkit": ("crates/",),
     "goat2-host-ws": ("crates/",),
@@ -319,18 +317,19 @@ RATCHET_BASE_REF_FILES: tuple[str, ...] = (
     "scripts/regex-linear-baseline.json",
 )
 
-# Repo-wide prefixes covered by desktop build proofs.
-BUILD_DESKTOP_RATCHET_PREFIXES: tuple[str, ...] = (
+# The separate repo-policy job owns repo-wide ratchets. Desktop tests also read
+# Rust contracts, the release public key and dynamically named CDP fixtures.
+BUILD_DESKTOP_PREFIXES: tuple[str, ...] = (
     "apps/",
     "packages/",
-    "crates/",
+    *WEB_EXTRA_PREFIXES,
+    "crates/goat2-contracts/src/connector.rs",
+    "crates/goat2-host-service/src/update/release-mldsa65-public-key.pem",
+    "crates/goat2-host-screen/src/direct_cdp/testdata/",
     "native/",
     "pen/",
     "scripts/",
     "tools/",
-    "assets/goat2/",
-    "third-party-licenses.config.json",
-    "third-party-licenses/",
 )
 
 RUST_INCLUDE_RE = re.compile(r"""(?:include_str!|include_bytes!)\(\s*"([^"\n]+)"\s*\)""")
@@ -366,6 +365,10 @@ class GitTreeIndex:
         self.sorted_paths: tuple[str, ...] = tuple(sorted(self.entries))
         self._blob_cache: dict[str, bytes] = {}
         self._workspace_cache: dict[str, Any] | None = None
+
+    @functools.cached_property
+    def web_relative_escapes(self) -> set[str]:
+        return scan_web_relative_escapes(self)
 
     @functools.cached_property
     def workspace_rust_inputs(self) -> set[str]:
@@ -948,6 +951,13 @@ def collect_slice_inputs(
             scan_prefixes = CRATE_TEST_SCAN_PREFIXES.get(crate)
             if scan_prefixes:
                 input_paths.update(tree.matching_paths(scan_prefixes))
+        if {"goat2-engine-acp", "goat2-engine-api"}.intersection(tested_crates):
+            # ACP's layer_invariants reads every manifest. Only API's own_device_tests
+            # walks Rust sources in every crate, and only when testing API itself.
+            crate_paths = tree.matching_paths(["crates/"])
+            input_paths.update(p for p in crate_paths if p.count("/") == 2 and p.endswith("/Cargo.toml"))
+            if "goat2-engine-api" in tested_crates:
+                input_paths.update(p for p in crate_paths if p.endswith(".rs") and re.match(r"crates/[^/]+/src/", p))
         if shard.startswith("host-it-"):
             it_targets = extract_test_targets_from_commands(rust_commands)
             if "vault_fence_starts" in it_targets:
@@ -1010,15 +1020,15 @@ def collect_slice_inputs(
         shard = slice_key.split(":", 1)[1]
         input_paths.update(tree.matching_paths([*PNPM_GLOBAL_PATHS, *PNPM_GLOBAL_PREFIXES]))
         input_paths.update(workspace_package_json_paths(tree))
+        input_paths.update(tree.web_relative_escapes)
         if shard == "build-desktop":
-            input_paths.update(tree.matching_paths(BUILD_DESKTOP_RATCHET_PREFIXES))
+            input_paths.update(tree.matching_paths(BUILD_DESKTOP_PREFIXES))
             if base_tree is None:
                 raise ValueError("pr-web:build-desktop requires base_tree to bind check:ratchets frozen baselines")
             for bpath in RATCHET_BASE_REF_FILES:
                 extra_base_blobs[bpath] = base_tree.entries.get(bpath, ("000000", "missing"))
         else:
             input_paths.update(tree.matching_paths(["apps/web/", "packages/", *WEB_EXTRA_PREFIXES]))
-            input_paths.update(scan_web_relative_escapes(tree))
             # Drop ephemeral directories if any were ever tracked.
             input_paths = {p for p in input_paths if not p.startswith(("apps/web/dist/", "apps/web/.vitest/", "apps/web/e2e/"))}
         meta_records.append(f"shard={shard}")
@@ -1035,7 +1045,7 @@ def collect_slice_inputs(
         input_paths.update(tree.matching_paths([*PNPM_GLOBAL_PATHS, *PNPM_GLOBAL_PREFIXES]))
         input_paths.update(workspace_package_json_paths(tree))
         input_paths.update(tree.matching_paths(["apps/web/", "packages/", "apps/desktop/src/", *WEB_EXTRA_PREFIXES]))
-        input_paths.update(scan_web_relative_escapes(tree))
+        input_paths.update(tree.web_relative_escapes)
         input_paths = {p for p in input_paths if not p.startswith(("apps/web/dist/", "apps/web/.vitest/", "apps/web/e2e/"))}
         meta_records.append(f"browser_mode={web_browser_mode}")
         if web_browser_mode == "changed":
