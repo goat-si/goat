@@ -59,16 +59,13 @@ fn targets_parse_like_the_helper() {
     }
 
     // ops_wait::evaluate_condition supports RegExp role selectors too.
+    let order = Target::Selector(r#"role=button[name=/order #\d+$/i]"#.into());
     let cond = crate::direct_cdp::ops_wait::Condition {
-        target: Some(Target::Selector(
-            r#"role=button[name=/order #\d+$/i]"#.into(),
-        )),
+        target: Some(order),
         ..Default::default()
     };
-    let obs = json!({
-        "title": "Shop",
-        "elements": [{"backendNodeId": 5, "role": "button", "name": "Submit Order #42"}]
-    });
+    let button = json!({"backendNodeId": 5, "role": "button", "name": "Submit Order #42"});
+    let obs = json!({"title": "Shop", "elements": [button]});
     let checked = crate::direct_cdp::ops_wait::evaluate_condition(
         ("https://a.example/", "Shop", "loaded"),
         &cond,
@@ -218,20 +215,13 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, B6_PAGE).await;
 
-    let ok = async |op: Value| {
-        ok_parts(run_op(&port, &tab, op).await)
-            .1
-            .unwrap_or_default()
-    };
+    let ok = async |op: Value| value_of(&port, &tab, op).await;
 
     // 1. Lit nested Shadow DOM + <slot> + fallback + <canvas> role in observe() and read_page().
     let obs = ok(json!({"op": "observe"})).await;
     let find = |key: &str, wanted: &str| {
-        let found = obs["elements"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| e[key] == wanted);
+        let mut all = obs["elements"].as_array().unwrap().iter();
+        let found = all.find(|e| e[key] == wanted);
         found.unwrap_or_else(|| panic!("no {key} {wanted}: {obs}"))
     };
     let at =
@@ -274,15 +264,11 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     std::fs::write(&f2, b"world").unwrap();
     let roots = vec![tmp.path().to_path_buf()];
 
-    let upload = async |files: Value| match port
+    let upload = async |files: Value| {
+        match port
         .send(
             &thread(),
-            request(json!({
-                "op": "upload",
-                "tabRef": tab,
-                "target": selector("#upload-trigger"),
-                "files": files,
-            })),
+            request(json!({"op": "upload", "tabRef": tab, "target": selector("#upload-trigger"), "files": files})),
             soon(),
             &roots,
         )
@@ -290,6 +276,7 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     {
         crate::screen::relay::TabSend::Answered(o) => o,
         other => panic!("not answered: {other:?}"),
+    }
     };
     let multi_after_click = upload(json!([f1.to_string_lossy(), f2.to_string_lossy()])).await;
     assert!(
@@ -307,16 +294,11 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
         assert!(size(key) > 0.0, "{key}: {shot}");
     }
     let scale = size("scale");
-    assert!(
-        (scale - size("pixelWidth") / size("cssWidth")).abs() < 0.01,
-        "{shot}"
-    );
+    let ratio = size("pixelWidth") / size("cssWidth");
+    assert!((scale - ratio).abs() < 0.01, "{shot}");
     // Canvas sits at CSS (320..520, 10..110); click CSS (420, 60) via screenshot pixels (420 * scale, 60 * scale).
-    let (x, y) = (
-        (420.0 * scale).round() as i32,
-        (60.0 * scale).round() as i32,
-    );
-    let point = json!({"x": x, "y": y, "coordinateSpace": "screenshot"});
+    let pixel = |css: f64| (css * scale).round() as i32;
+    let point = json!({"x": pixel(420.0), "y": pixel(60.0), "coordinateSpace": "screenshot"});
     ok(json!({"op": "click", "target": {"kind": "point", "point": point}})).await;
     assert!(page_text(&port, &tab).await.contains("canvas:420,60"));
 
@@ -342,11 +324,7 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
       </script></body>"#;
     let (_server, tab) = open_page(&port, html).await;
 
-    let ok = async |op: Value| {
-        ok_parts(run_op(&port, &tab, op).await)
-            .1
-            .unwrap_or_default()
-    };
+    let ok = async |op: Value| value_of(&port, &tab, op).await;
     let refuses = async |op: Value| {
         assert_eq!(refusal(run_op(&port, &tab, op).await), "field_mismatch");
     };
@@ -473,6 +451,11 @@ async fn framed(
 async fn run_op(port: &Port, tab: &Value, mut op: Value) -> ScreenTabOutcome {
     op["tabRef"] = tab.clone();
     send(port, op).await
+}
+
+async fn value_of(port: &Port, tab: &Value, op: Value) -> Value {
+    let (_, value) = ok_parts(run_op(port, tab, op).await);
+    value.unwrap_or_default()
 }
 
 /// The first observed element whose name or text holds the label, as a ref target.
@@ -1384,17 +1367,19 @@ const MOVING: &str = r#"<!doctype html><body style="margin:0;height:4000px"><sty
 @keyframes slide { from { transform: translateX(-8000px) } }
 @keyframes jump { to { transform: translateX(900px) } }
 @keyframes pulse { to { transform: scale(1.4) } } @keyframes rise { to { transform: translateY(40px) } }
+@keyframes push { to { transform: translateX(280px) } }
 @keyframes toast { 0%, 100% { transform: translateX(-3000px) } 10%, 90% { transform: none } }
 button, a { position: absolute; left: 300px } #drawer.open { animation: slide 1s linear } #drawer button { width: 10px; padding: 0 }
 #jumps { top: 100px; left: 0; animation: jump 150ms linear infinite alternate }
 #pulses { top: 200px; animation: pulse 300ms infinite alternate } #flat { top: 300px; width: 90px; animation: rise 20s }
-.open ~ #toasts { top: 400px; animation: toast 6s } #streams { top: 0; left: 600px; width: 200px; transition: height .3s }
+.open ~ #toasts { top: 400px; animation: toast 6s } #pushed.open { animation: push 300ms cubic-bezier(.4,0,.2,1) both } #pushed button { width: 32px; padding: 0 } #streams { top: 0; left: 600px; width: 200px; transition: height .3s }
 </style>
-<div id="drawer"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="toasts">Undo</button>
+<div id="drawer"></div><div id="pushed"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="toasts">Undo</button>
 <a id="flat"><i style="position:absolute;width:90px;height:40px;background:#ccc"></i></a>
 <form><input name="parentElement" hidden><input name="getRootNode" hidden></form>
 <div id="streams" style="position:absolute;height:60px"><button type="button" id="stops" style="left:0">Stop</button></div><p id="out" style="position:fixed;top:0">log:</p><script>
 for (let i = 0; i < 60; i++) drawer.innerHTML += '<button id="d' + i + '" style="left:' + i * 10 + 'px">.</button>';
+for (let i = 0; i < 9; i++) pushed.innerHTML += '<button id="p' + i + '" style="top:500px;left:' + i * 32 + 'px">.</button>';
 onclick = (e) => { out.textContent += ' ' + (e.target.closest('[id]')?.id || 'page'); };
 let height = 60; const stream = () => { streams.style.height = (height += 0.2) + 'px'; requestAnimationFrame(stream); }; stream();
 </script></body>"#;
@@ -1406,6 +1391,8 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
     let run = |js: &str| run_op(&port, &tab, json!({"op": "evaluate", "expression": js}));
     ok_parts(run("drawer.className = 'open'").await);
     ok_parts(run_op(&port, &tab, click_on("#d30")).await);
+    ok_parts(run("pushed.className = 'open'").await);
+    ok_parts(run_op(&port, &tab, click_on("#p4")).await);
     let started = Instant::now();
     for slow_enough in ["#toasts", "#pulses", "#flat", "#stops"] {
         assert_outcomes(&port, &tab, [(click_on(slow_enough), "ok")]).await;
@@ -1415,7 +1402,7 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
     assert_refusal(&port, &tab, click_on("#jumps"), "field_mismatch").await;
     let text = page_text(&port, &tab).await;
     assert!(
-        text.contains("log: d30 toasts pulses flat stops\""),
+        text.contains("log: d30 p4 toasts pulses flat stops\""),
         "{text}"
     );
     ok_parts(run("void (out.animate([], 700).onfinish = () => alert('Hi'))").await);
@@ -1423,37 +1410,51 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
     port.shutdown().await;
 }
 
-/// Rows with two buttons that say the same, the first row under a layer that is part of it. The page behind ?next has
-/// no layer.
-const COVERED_ROWS: &str = r#"<!doctype html><body><div><b>Ann</b> <span>am <button id="ann">Drop</button></span><span>pm <button>Drop</button></span>
-<i id="done">45%</i><div id="cover" style="position:fixed;inset:0;background:#ccc">Loading</div></div>
-<div id="bob"><b>Bob</b> <span>am <button>Drop</button></span></div><p id="out">log:</p><script>if (location.search) cover.remove();
+/// Rows in a list, the first under a layer. The page behind ?next has no layer.
+const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Ann</b> <button id="ann">Drop</button></div></div>
+<p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.closest('div').firstChild.textContent; };
 const then = (change) => { out.animate([], 700).onfinish = change; };
-const reuse = () => { document.querySelector('b').textContent = 'Eve'; };
+const slide = (ms = 1500) => { cover.remove(); list.animate([{ translate: '-9000px' }, {}], ms); };
+// The layer leaves once the page was scrolled to the button, which then slides in for longer than one try waits.
+const lower = () => { list.style.marginTop = '3000px'; cover.style.pointerEvents = 'none';
+  const lid = list.appendChild(cover); lid.style = 'position:absolute;width:100%;height:60px;margin-top:-60px;background:#ccc';
+  onscroll = () => { onscroll = null; then(() => slide(4500)); }; };
 </script></body>"#;
 
-/// A click with a timeout waits for a layer to leave. One by ref then goes to what the ref meant when it began, while
-/// the words of an element that a selector names may have changed.
+/// A click with a timeout waits for a layer to leave and for its target to slide in. One by ref goes only to a page
+/// that still says the same after the slide, while the words of what a selector names may change.
 #[tokio::test]
-async fn a_waiting_click_by_ref_never_reaches_another_row_or_document() {
+async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_document() {
     let Some(port) = port_or_skip() else { return };
-    let loaded =
-        "then(() => { done.textContent = '90%'; bob.remove(); cover.replaceWith('In stock') })";
-    let renamed = "then(() => { ann.textContent = 'Drop now'; cover.remove() })";
-    let reused = "then(() => { reuse(); cover.remove() })";
-    let slides =
-        "cover.remove(); then(reuse); document.body.animate([{ translate: '-9000px' }, {}], 1500)";
-    let next = "then(() => { location.search = 'next' })";
     for (change, by_ref, expected, log) in [
         ("0", false, "occluded", "log:\""),
-        (loaded, true, "ok", "log: Ann"),
-        (reused, true, "stale_reference", "log:\""),
-        (slides, true, "stale_reference", "log:\""),
-        (slides, false, "ok", "log: Eve"),
-        (renamed, true, "stale_reference", "log:\""),
-        (renamed, false, "ok", "log: Ann"),
-        (next, true, "stale_reference", "log:\""),
+        ("then(() => cover.remove())", true, "ok", "log: Ann"),
+        ("lower()", true, "ok", "log: Ann"),
+        (
+            "slide(); then(() => list.append('More'))",
+            true,
+            "ok",
+            "log: Ann",
+        ),
+        (
+            "slide(); then(() => { list.querySelector('b').textContent = 'Eve' })",
+            true,
+            "stale_reference",
+            "log:\"",
+        ),
+        (
+            "slide(); then(() => { list.querySelector('b').textContent = 'Eve' })",
+            false,
+            "ok",
+            "log: Eve",
+        ),
+        (
+            "then(() => { location.search = 'next' })",
+            true,
+            "stale_reference",
+            "log:\"",
+        ),
     ] {
         let (_server, tab) = open_page(&port, COVERED_ROWS).await;
         let target = match by_ref {
@@ -1462,7 +1463,7 @@ async fn a_waiting_click_by_ref_never_reaches_another_row_or_document() {
         };
         let later = json!({"op": "evaluate", "expression": format!("void ({{ go() {{ {change} }} }}).go()")});
         ok_parts(run_op(&port, &tab, later).await);
-        let wait = if change == "0" { 600 } else { 5000 };
+        let wait = if change == "0" { 600 } else { 9000 };
         let click = json!({"op": "click", "target": target, "timeoutMs": wait});
         assert_outcomes(&port, &tab, [(click, expected)]).await;
         assert!(read_until(&port, &tab, log).await, "{change}");

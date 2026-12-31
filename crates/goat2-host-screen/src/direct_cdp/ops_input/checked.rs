@@ -169,8 +169,10 @@ impl Checkable {
                     let again = self.read_until(handle, target, want, until).await;
                     state = again.or(state.filter(|_| self.may_click_again(handle)));
                 }
-                // Nothing of the retry was clicked: the first click's state stands.
-                Err(outcome) if outcome["kind"] == "refused" => {}
+                // Nothing of the retry was clicked: the first click's state stands, unless the page went on meanwhile.
+                Err(outcome) if outcome["kind"] == "refused" => {
+                    state = state.filter(|_| self.may_click_again(handle));
+                }
                 Err(outcome) => return outcome,
             }
         }

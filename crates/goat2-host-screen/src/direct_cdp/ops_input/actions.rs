@@ -491,7 +491,7 @@ pub(super) async fn admitted_element(
 }
 
 /// The documents behind a handle: the page's, and that of the child frame it is scoped to.
-pub(super) fn documents_of(on: &TabHandle) -> (Option<u64>, Option<String>) {
+fn documents_of(on: &TabHandle) -> (Option<u64>, Option<String>) {
     let page = on.with_tab(|t| t.doc_generation);
     let state = on.browser.state.lock().unwrap_or_else(|e| e.into_inner());
     let frame = on.frame.as_ref().map(|scope| &scope.frame_id);

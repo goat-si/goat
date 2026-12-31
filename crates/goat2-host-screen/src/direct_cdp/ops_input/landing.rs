@@ -6,7 +6,6 @@ use super::super::outcome::{lost_channel, refused};
 use super::super::pierce::{self, CLOSED_SHADOW_ID_OFFSET};
 use super::super::scripts;
 use super::super::tab::{FrameScope, OpError, TabHandle};
-use super::actions::documents_of;
 use super::dispatch::RICH_EDITORS;
 use super::{Effect, Target, expired, resolve_clicked, resolve_element};
 use serde_json::{Value, json};
@@ -46,8 +45,8 @@ pub(super) struct HitTest<'a> {
     pub(super) button: &'a str,
     /// The click opens a file chooser: a file input laid over its styled button counts as the button.
     pub(super) file_input: bool,
-    /// The agent named this very element by its ref, so after a wait it must still say what it said. A selector may name
-    /// one whose words change meanwhile, as from "Saving" to "Save".
+    /// The agent named this very element by its ref, for what the page said there. After a wait for a moving target the
+    /// page must still say so. A selector may name an element whose words change meanwhile.
     pub(super) by_ref: bool,
     /// When the caller's own timeout ends, before which the target has to slow down.
     pub(super) until: Option<Instant>,
@@ -437,7 +436,7 @@ pub(super) async fn resolve_point(
         }
     };
     let element = Element::admitted(&on, id)?;
-    let (before, documents) = (effect.started, documents_of(&on));
+    let (before, documents) = (effect.started, loaders_of(&on));
     // A hover or a drag presses where it is told to. Its two ends are scrolled one after the other, so a wait for the
     // second would let the page change around the first.
     if let Some(hit) = hit {
@@ -447,7 +446,9 @@ pub(super) async fn resolve_point(
         return Err(effect.fail("expired"));
     }
     let landing = scroll_to(on, element, hit, effect).await?;
-    if documents_of(&landing.on) != documents {
+    let left =
+        |(was, is): (&Option<String>, &Option<String>)| was.is_some() && is.is_some() && was != is;
+    if documents.iter().zip(&loaders_of(&landing.on)).any(left) {
         // Whatever was scrolled is gone with the document.
         effect.started = before;
         return Err(effect.fail("stale_reference"));
@@ -462,8 +463,17 @@ const SETTLE_LOOK: Duration = Duration::from_millis(150);
 /// What the page may take on top of that to answer.
 const SETTLE_GRACE: Duration = Duration::from_secs(1);
 
-/// Waits while the target moves too fast to hit, and refuses a click on one that goes on, or that is no longer what the
-/// agent's ref meant. A page that does not answer is left to the calls that follow.
+/// The documents of the page and of the child frame a handle is scoped to, as far as they are known.
+fn loaders_of(on: &TabHandle) -> [Option<String>; 2] {
+    let page = on.with_tab(|t| t.loader_id.clone()).flatten();
+    let state = on.browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    let frame = on.frame.as_ref();
+    let frame = frame.and_then(|scope| state.frames.loader.get(&scope.frame_id));
+    [page, frame.map(|(_, id)| id.clone())]
+}
+
+/// Waits while the target moves too fast to hit, and refuses a click on one that goes on, or whose page
+/// no longer says what the agent's ref was given for. A page that does not answer is left to the calls that follow.
 async fn settle(
     on: &TabHandle,
     element: Element,
@@ -477,7 +487,7 @@ async fn settle(
         .map_or(limit, |until| until.saturating_duration_since(now));
     let wait = limit.min(own.max(SETTLE_LOOK));
     let args = json!({
-        "request": on.request_id, "pinned": hit.by_ref, "retries": hit.until.is_some(), "waitMs": wait.as_millis() as u64,
+        "pinned": hit.by_ref, "waitMs": wait.as_millis() as u64,
     });
     let asked = race_with_dialog(on, element.call(on, scripts::SETTLE_TARGET_FN, args));
     match tokio::time::timeout(wait + SETTLE_GRACE, asked).await {

@@ -348,7 +348,7 @@ async fn uploads_without_file_access_go_in_parts() {
         ("lost", 5, 1, "lost_channel", "lost_channel"),
         ("lost", PART + 1, 1, "unavailable", "lost_channel"),
         ("changed", PART + 1, 1, "field_mismatch", "lost_channel"),
-        ("navigated", 5, 0, "field_mismatch", "stale_reference"),
+        ("navigated", 5, 0, "field_mismatch", "lost_channel"),
         ("taken before", 5, 0, "user_in_control", "lost_channel"),
         ("taken", PART + 1, 1, "user_in_control", "lost_channel"),
         ("dialog", PART + 1, 1, "unavailable", "lost_channel"),
