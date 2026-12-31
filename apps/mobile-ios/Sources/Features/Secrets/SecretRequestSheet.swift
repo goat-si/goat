@@ -264,7 +264,9 @@ struct SecretRequestSheet: View {
         if kind == .card, form.wrappedValue.savedCard != nil {
             guard let pickedCard, let code = form.wrappedValue.card["cvc"] else { return }
             let seen = route
-            Task { if await flow.send(card: pickedCard, code: code, seen: seen) { dismiss() } }
+            Task {
+                if await flow.send(card: pickedCard, code: code, seen: seen, isStillPicked: { form.wrappedValue.savedCard == pickedCard }) { dismiss() }
+            }
             return
         }
         let submission = form.wrappedValue.submission(kind)

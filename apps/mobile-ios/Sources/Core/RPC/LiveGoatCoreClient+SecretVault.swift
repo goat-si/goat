@@ -83,11 +83,11 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         var intake = try Self.parseSecretIntake(raw)
         capability.remember(targetID)
         // A card is no answer by reference. The route also stays the same when only the cards change.
-        let offered = intake.choices
-        if request.kind == "card" { intake.choices = offered.map { _ in [] } }
+        let (offered, skip) = (intake.choices, intake.skip)
+        if request.kind == "card" { (intake.choices, intake.skip) = (nil, nil) }
         var check = SecretIntakeCheck(
             reply: SecretIntakeCapability.reply(intake, viaHub: viaHub, hub: hub, hubID: hubID), pin: pin, machineName: ownName,
-            choices: intake.choices, skip: intake.skip
+            choices: intake.choices, skip: skip
         )
         if viaHub {
             applySealingRule(to: &check, intake: intake, targetID: targetID, hubID: hubID,

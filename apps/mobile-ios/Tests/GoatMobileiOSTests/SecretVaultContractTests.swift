@@ -13,8 +13,7 @@ final class SecretVaultContractTests: XCTestCase {
     func testOlderHostHasNoVaultFieldsAndStaysUsable() throws {
         XCTAssertNil(SecretVaultDetails.parse(try json(#"{"kind":"secret","label":"npm token","reason":"Publish"}"#)))
         XCTAssertNil(SecretVaultDetails.parse(nil))
-        XCTAssertFalse(SecretVaultDetails(route: nil).locksInput)
-        XCTAssertFalse(SecretRouteState.notReported.locksInput)
+        XCTAssertFalse(SecretVaultDetails(route: nil).locksInput || SecretRouteState.notReported.locksInput)
     }
 
     func testEveryRouteKindMapsToItsTierAndLock() throws {
@@ -51,7 +50,7 @@ final class SecretVaultContractTests: XCTestCase {
           {"id":"sec_1","name":"Duplicate"},
           {"id":"two\nlines","name":"Bad id"},
           {"id":"sec_2","name":"Bad provider","provider":"-x"},
-          {"id":"sec_3"}, {"id":"sec_4","name":"Damaged provider","provider":7}, 7]}
+          {"id":"sec_3"}, {"id":"sec_4","name":"Damaged provider","provider":7}, {"id":"sec_5","name":"No provider","provider":null}, 7]}
         """#)))
         XCTAssertEqual(details.choices.map(\.id), ["sec_1", "op://Work/GitHub/password"])
         XCTAssertEqual(details.choices.map(\.provider), ["local_vault", "1password"])

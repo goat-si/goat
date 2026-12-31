@@ -25,7 +25,7 @@ final class SecretRequestFlowTests: XCTestCase {
         var isOpen = true
         var answers: [InboxSecretSubmission] = []
         var choices: [VaultChoiceItem] = []
-        var cards = SavedCards(), codes: [String] = [], isOutdated = false
+        var cards = SavedCards(), codes: [String] = [], isOutdated = false, isPicked = true
         var confirm: () -> BiometricAuthorizationOutcome = { .authorized }
         var created: [String] = []
         var createResults: [VaultSaveResult]
@@ -315,15 +315,22 @@ final class SecretRequestFlowTests: XCTestCase {
             (.cardGone, { $0.cards = cards(start + "1234", start + " 1234"); return .authorized }),
             (.routeChanged, { $0.route = .hubUnconfirmed(hub: "Hub", id: "h", trusted: true); return .authorized }),
             (.answeredElsewhere, { $0.isOpen = false; return .authorized }), (.routeChanged, { $0.isOutdated = true; return .authorized }),
+            (.cardGone, { $0.isPicked = false; return .authorized }),
         ]
-        for (notice, change) in changes {
-            let host = Host(), flow = host.flow()
-            (host.route, host.cards, host.pin) = (direct, offered, SecretRoutePin(environmentID: "mac", nodeID: "n", socketID: "s1"))
-            host.confirm = { change(host) }
-            let sent = await flow.send(card: card, code: "123", seen: direct)
-            XCTAssertEqual(sent, notice == nil)
-            XCTAssertEqual(flow.notice, notice)
-            XCTAssertEqual(host.codes, notice == nil ? ["sec_0 123 s2"] : [])
+        // Each change comes during the question, and then before the first check too.
+        for isEarly in [false, true] {
+            for (notice, change) in changes {
+                let host = Host(direct), flow = host.flow()
+                (host.cards, host.pin) = (offered, SecretRoutePin(environmentID: "mac", nodeID: "n", socketID: "s1"))
+                if isEarly { _ = change(host) }
+                host.confirm = {
+                    XCTAssertFalse(isEarly && [SecretFlowNotice?.some(.cardGone), .some(.routeChanged), .some(.answeredElsewhere)].contains(notice), "there is nothing left to ask")
+                    return change(host)
+                }
+                let sent = await flow.send(card: card, code: "123", seen: direct, isStillPicked: { host.isPicked })
+                XCTAssertEqual(flow.notice, notice)
+                XCTAssertEqual([sent ? "sent" : "kept"] + host.codes, notice == nil ? ["sent", "sec_0 123 s2"] : ["kept"])
+            }
         }
         var form = SecretRequestForm(card: ["number": "4000000000000000", "cvc": "123"])
         form.pickCard(card)
@@ -339,8 +346,7 @@ final class SecretRequestFlowTests: XCTestCase {
         let older = await store.check("k", details: nil) { nil }
         XCTAssertEqual(older, .notReported)
         let failed = await store.check("k", details: nil) { throw GoatCoreError.transportBackpressure }
-        XCTAssertEqual(failed, .failed)
-        XCTAssertEqual(store.state("k"), .failed)
+        XCTAssertEqual([failed, store.state("k")], [.failed, .failed])
         let hub = await store.check("h", details: nil) { .hubUnconfirmed(hub: "office", id: "a") }
         XCTAssertTrue(hub.locksInput)
         store.trustHub("h")

@@ -90,7 +90,7 @@ extension SecretVaultDetails {
             // Only a missing one means the vault of the machine.
             let provider: String
             switch object["provider"] {
-            case nil, is NSNull: provider = VaultChoiceItem.localVault
+            case nil: provider = VaultChoiceItem.localVault
             case let named as String: provider = named
             default: return nil
             }

@@ -188,8 +188,7 @@ final class ComposerSecretFlowTests: XCTestCase {
         XCTAssertEqual(vm.handlePastedText(key, selectionLength: 0), .attached)
         XCTAssertEqual(SecretRequestDraftStore.shared.form(scope: vm.draftKey, requestID: "r1").value, key)
         XCTAssertEqual(ComposerSecretState.shared.requestedSheet, vm.secretRouteKey("r1"))
-        XCTAssertTrue(vm.composerSecretChips.isEmpty)
-        XCTAssertTrue(client.answers.isEmpty)
+        XCTAssertTrue(vm.composerSecretChips.isEmpty && client.answers.isEmpty)
         ComposerSecretState.shared.requestedSheet = nil
     }
 
@@ -298,8 +297,7 @@ final class ComposerSecretFlowTests: XCTestCase {
 
     #if os(iOS)
     func testOnlySignInFieldsNameAContentType() {
-        XCTAssertNil(SecretInputKind.plain.contentType)
-        XCTAssertNil(SecretInputKind.number.contentType)
+        XCTAssertNil(SecretInputKind.plain.contentType ?? SecretInputKind.number.contentType)
         XCTAssertEqual(SecretInputKind.password.contentType, .password)
         XCTAssertEqual(SecretInputKind.username.contentType, .username)
         XCTAssertEqual(SecretInputKind.oneTimeCode.contentType, .oneTimeCode)
@@ -350,8 +348,7 @@ final class ComposerSecretFlowTests: XCTestCase {
                 XCTAssertEqual([hub, id], ["hub", "h"], "the name comes from this phone, not from the report")
                 XCTAssertFalse([.unverified, .directUnpinnedSas].contains(tier))
             case .intake(let intake):
-                XCTAssertTrue([.unverified, .directUnpinnedSas].contains(tier))
-                XCTAssertTrue(SecretRouteState.reported(intake).locksInput)
+                XCTAssertTrue([.unverified, .directUnpinnedSas].contains(tier) && SecretRouteState.reported(intake).locksInput)
             // A report alone never makes a route sealed. Only an offer that this phone checked does.
             case .notReported, .sealed, .offerRefused: XCTFail("\(tier)")
             }

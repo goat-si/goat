@@ -148,21 +148,15 @@ final class SecretSealingRouteTests: XCTestCase {
         XCTAssertNil(world.client.lock.withLock { world.client.pairedMachines[world.hub] })
     }
 
-    func testExistingAndRestoredRecordsStartUnchecked() async throws {
-        let world = SealedWorld()
-        XCTAssertTrue(world.keychain.values.keys.allSatisfy { !$0.contains(MachinePinStore.keyPrefix) })
-        world.reply(offer: world.offer())
-        let check = try await world.open()
-        XCTAssertNil(check.ticket)
-    }
-
     func testAPinIsForOneEnvironmentNodeAndKey() async throws {
         for (what, pin) in [
+            ("an existing or restored record, without a check", { (_: SealedWorld) in }),
             ("another environment", { (world: SealedWorld) in world.pinMac(environmentID: "elsewhere") }),
             ("another key", { $0.pinMac(key: 9) }),
             ("another node", { $0.pinMac(node: "othernode") }),
         ] {
             let world = SealedWorld()
+            XCTAssertTrue(world.keychain.values.keys.allSatisfy { !$0.contains(MachinePinStore.keyPrefix) })
             pin(world)
             world.reply(offer: world.offer())
             let check = try await world.open()
@@ -192,13 +186,17 @@ final class SecretSealingRouteTests: XCTestCase {
         world.facts = SecretRequestFacts(kind: "card", origin: site)
         world.reply(kind: "direct_encrypted", extra: ["vaultChoices": [["id": "sec_1", "name": "Visa", "origin": site]]])
         let check = try await world.client.openSecretIntake(threadID: thread, requestID: "r1", request: world.facts)
-        XCTAssertEqual(check.choices, [], "a card is no answer by reference")
+        XCTAssertNil(check.choices, "a card is no answer by reference")
         let card = try XCTUnwrap(check.cards.items.first), pin = try XCTUnwrap(check.pin)
         try await world.client.answerThreadSecretRequest(threadID: thread, requestID: "r1", card: card, code: "123", pin: pin)
         let sent = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(world.sent("answer_secret_request")[0]))
         XCTAssertEqual(sent["answer"] as? [String: String], ["type": "use_saved_card", "vaultItemId": "sec_1", "cvc": "123"])
+        world.reply(kind: "direct_encrypted", extra: ["vaultSkip": "no_secret"])
+        let without = try await world.client.openSecretIntake(threadID: thread, requestID: "r1", request: world.facts)
+        XCTAssertEqual(without.reply, check.reply, "the same route, only without the card")
+        world.reply(extra: ["vaultChoices": [["id": "sec_1", "name": "Visa", "origin": site]]])
         let behindHub = try await world.open()
-        XCTAssertEqual(behindHub.cards, SavedCards(), "a hub could make them up to get the code")
+        XCTAssertEqual([without.cards, behindHub.cards], [SavedCards(), SavedCards()], "a hub could make them up to get the code")
     }
 
     // MARK: Sending

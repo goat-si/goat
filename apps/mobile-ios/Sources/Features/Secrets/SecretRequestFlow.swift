@@ -157,12 +157,18 @@ final class SecretRequestFlow {
     }
 
     /// The question can stay open for long, so everything is checked again after it. The answer takes the connection of that check.
-    func send(card: VaultChoiceItem, code: String, seen route: SecretRouteState) async -> Bool {
-        await run(seen: route) { check in
-            guard check.cards.items.contains(card) else {
-                self.notice = .cardGone
-                return false
-            }
+    /// A newer check can drop the pick meanwhile. That ends this attempt, also when the card comes back.
+    func send(card: VaultChoiceItem, code: String, seen route: SecretRouteState, isStillPicked: @escaping () -> Bool) async -> Bool {
+        func isUsable(_ check: SecretRouteCheck) -> Bool {
+            if check.state != route || check.isOutdated || check.pin == nil {
+                notice = .routeChanged
+            } else if !check.cards.items.contains(card) || !isStillPicked() {
+                notice = .cardGone
+            } else { return true }
+            return false
+        }
+        return await run(seen: route) { check in
+            guard isUsable(check) else { return false }
             switch await self.actions.confirmCard(card) {
             case .authorized: break
             case .cancelled:
@@ -174,15 +180,7 @@ final class SecretRequestFlow {
             }
             guard self.mayContinue() else { return false }
             let current = await self.actions.checkRoute()
-            guard self.mayContinue() else { return false }
-            guard current.state == route, !current.isOutdated, let pin = current.pin else {
-                self.notice = .routeChanged
-                return false
-            }
-            guard current.cards.items.contains(card) else {
-                self.notice = .cardGone
-                return false
-            }
+            guard self.mayContinue(), isUsable(current), let pin = current.pin else { return false }
             return await self.deliver { try await self.actions.answerCard(card, code, pin) }
         }
     }
