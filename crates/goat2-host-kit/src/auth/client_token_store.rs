@@ -324,6 +324,20 @@ impl ClientTokenStore {
         keys
     }
 
+    /// Whether Aside signed in lately with a key that still counts.
+    pub fn is_aside_key_in_use(&self) -> bool {
+        let now = Utc::now();
+        self.aside_keys().iter().any(|key| {
+            let used = key
+                .last_used_at
+                .as_deref()
+                .map(DateTime::parse_from_rfc3339);
+            let Some(Ok(used)) = used else { return false };
+            let age = now - used.with_timezone(&Utc);
+            (chrono::Duration::minutes(-1)..ASIDE_KEY_IN_USE).contains(&age)
+        })
+    }
+
     /// Whether the key Aside uses ends soon.
     pub fn is_aside_key_ending(&self) -> bool {
         let tokens = self.load_cached_tokens().ok().flatten();
@@ -633,6 +647,9 @@ fn format_rfc3339(dt: DateTime<Utc>) -> String {
 
 /// A key made for Aside ends when Aside does not use it in this time.
 const UNUSED_ASIDE_KEY_TTL: chrono::Duration = chrono::Duration::minutes(10);
+
+/// How long a sign-in shows that Aside has an entry. After that a person who removed the entry can connect again.
+const ASIDE_KEY_IN_USE: chrono::Duration = chrono::Duration::minutes(10);
 
 /// How long before its end a key of Aside gets a new one.
 const ASIDE_KEY_RENEWAL: chrono::Duration = chrono::Duration::days(14);

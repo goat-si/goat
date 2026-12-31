@@ -69,6 +69,7 @@
   "providers.aside.goatTools.help": "Ayuda de Aside",
   "providers.aside.goatTools.key": "Clave para Aside",
   "providers.aside.goatTools.keyEndsSoon": "La clave que Aside usa para este GOAT caduca pronto. Crea una nueva y ponla en la entrada de GOAT en Aside. La anterior funciona hasta entonces.",
+  "providers.aside.goatTools.keyInUse": "Aside ha usado su clave para este GOAT.",
   "providers.aside.goatTools.keyRefused": "Aside entra en este GOAT con una clave que ya no es válida. Crea una nueva y ponla en la entrada de GOAT en Aside.",
   "providers.aside.goatTools.keyUnused": "Creada el {made}, aún sin usar",
   "providers.aside.goatTools.keyUsed": "Creada el {made}, último uso el {used}, caduca el {ends}",

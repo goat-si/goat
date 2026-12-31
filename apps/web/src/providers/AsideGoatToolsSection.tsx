@@ -18,6 +18,7 @@ const PROBLEMS: Partial<Record<string, WebTranslationKey>> = {
   wrong_address: "providers.aside.goatTools.wrongAddress",
   key_refused: "providers.aside.goatTools.keyRefused",
   key_ends_soon: "providers.aside.goatTools.keyEndsSoon",
+  key_used: "providers.aside.goatTools.keyInUse",
 };
 // Aside has the entry already, and only its key changes.
 const HAS_ENTRY = ["no_tools", "key_refused", "key_ends_soon"];
@@ -51,6 +52,7 @@ export function AsideGoatToolsSection({ instanceId, config }: { readonly instanc
     <Section title={tr("providers.aside.goatTools")}>
       {step === "done" ? say(tr("providers.aside.goatTools.done")) : problem ? say(tr(problem, { address: address ?? "" })) : null}
       {step === "closed" || step === "failed" || step === "used" ? say(tr(`providers.aside.goatTools.${step}`)) : null}
+      {state === "key_used" ? <AsideKeyRows instanceId={instanceId} config={config} /> : null}
       {made ? (
         <>
           <span style={text(13, INK)}>{tr(hasEntry ? "providers.aside.goatTools.stepsEdit" : "providers.aside.goatTools.steps", ASIDE)}</span>

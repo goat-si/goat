@@ -457,9 +457,17 @@ describe("Aside diagnostics & folder grants panel", () => {
     expect(container.textContent).not.toContain(goatTools.key);
     await press("Copy: HTTP headers");
     expect(clipboard.text).toBe("Authorization=Bearer goat_mcp_secret");
+    goatTools.state = "key_used";
     await press("Cancel");
     expect(section()?.textContent).toContain("Aside already uses this key");
     expect(section()?.querySelector("code")).toBeNull();
+    // It does not say that there is no entry, and offers a new connection only once the key is gone.
+    expect(section()?.textContent).toContain("Aside has used its key for this GOAT.");
+    expect(section()?.textContent).not.toMatch(/no entry|Connect GOAT tools/);
+    goatTools.state = "missing";
+    confirmDialogMock.mockResolvedValueOnce(true);
+    await press("Revoke");
+    expect(section()?.textContent).not.toContain("so it stays");
     await press("Connect GOAT tools");
     // An entry Aside has already only gets the new key.
     goatTools.state = "key_ends_soon";

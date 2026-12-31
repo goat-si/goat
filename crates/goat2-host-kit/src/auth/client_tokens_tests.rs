@@ -213,6 +213,12 @@ fn restart_persistence_across_new_store_instances() {
     assert!(store2.is_aside_key_ending() && signs_in(&store2, &next));
     assert!(store2.sign_in(&renewed.token).is_some() && !store2.is_aside_key_ending());
     assert!(!signs_in(&store2, &next));
+    // A use counts as a sign of an entry for ten minutes, and not after the key was revoked.
+    for key in store2.aside_keys() {
+        assert!(store2.is_aside_key_in_use() && store2.revoke(&key.id).unwrap());
+    }
+    assert!(!store2.is_aside_key_in_use());
+    let renewed = create(&store2, "Aside", ASIDE, None);
     // Unused for ten minutes it ends by itself, and once used it stays.
     for (is_used, age, stays) in [
         (true, 11, true),
@@ -225,6 +231,7 @@ fn restart_persistence_across_new_store_instances() {
             last.last_used_at = is_used.then(|| last.created_at.clone());
         });
         assert_eq!(signs_in(&store2, &renewed), stays);
+        assert!(!store2.is_aside_key_in_use());
         assert_eq!(
             store2
                 .aside_keys()

@@ -69,6 +69,7 @@
   "providers.aside.goatTools.help": "Aside のヘルプ",
   "providers.aside.goatTools.key": "Aside 用のキー",
   "providers.aside.goatTools.keyEndsSoon": "Aside がこの GOAT に使うキーはまもなく期限切れになります。新しいキーを作成し、Aside の GOAT の項目に入力してください。それまでは古いキーを使えます。",
+  "providers.aside.goatTools.keyInUse": "Aside はこの GOAT 用のキーを使用しました。",
   "providers.aside.goatTools.keyRefused": "Aside は、すでに無効なキーでこの GOAT にサインインしています。新しいキーを作成し、Aside の GOAT の項目に入力してください。",
   "providers.aside.goatTools.keyUnused": "{made} に作成、未使用",
   "providers.aside.goatTools.keyUsed": "{made} に作成、最終使用 {used}、期限 {ends}",

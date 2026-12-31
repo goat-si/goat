@@ -69,6 +69,7 @@
   "providers.aside.goatTools.help": "Aside 도움말",
   "providers.aside.goatTools.key": "Aside용 키",
   "providers.aside.goatTools.keyEndsSoon": "Aside가 이 GOAT에 쓰는 키가 곧 만료돼요. 새 키를 만들어 Aside의 GOAT 항목에 넣으세요. 그때까지는 이전 키를 쓸 수 있어요.",
+  "providers.aside.goatTools.keyInUse": "Aside가 이 GOAT용 키를 사용했어요.",
   "providers.aside.goatTools.keyRefused": "Aside가 더 이상 쓸 수 없는 키로 이 GOAT에 접속하고 있어요. 새 키를 만들어 Aside의 GOAT 항목에 넣으세요.",
   "providers.aside.goatTools.keyUnused": "{made}에 만듦, 아직 사용 안 함",
   "providers.aside.goatTools.keyUsed": "{made}에 만듦, 마지막 사용 {used}, 만료 {ends}",

@@ -69,6 +69,7 @@
   "providers.aside.goatTools.help": "Aside 帮助",
   "providers.aside.goatTools.key": "Aside 的密钥",
   "providers.aside.goatTools.keyEndsSoon": "Aside 用于此 GOAT 的密钥即将过期。请创建新密钥，并填入 Aside 中 GOAT 的条目。在此之前旧密钥仍然有效。",
+  "providers.aside.goatTools.keyInUse": "Aside 已使用过此 GOAT 的密钥。",
   "providers.aside.goatTools.keyRefused": "Aside 正在用已失效的密钥登录此 GOAT。请创建新密钥，并填入 Aside 中 GOAT 的条目。",
   "providers.aside.goatTools.keyUnused": "创建于 {made}，尚未使用",
   "providers.aside.goatTools.keyUsed": "创建于 {made}，上次使用 {used}，到期 {ends}",

@@ -347,6 +347,11 @@ async fn get_goat_tools(
         found = json!("key_refused");
     } else if found == "connected" && tokens.is_some_and(|tokens| tokens.is_aside_key_ending()) {
         found = json!("key_ends_soon");
+    } else if matches!(found.as_str(), Some("missing" | "other_goat"))
+        && tokens.is_some_and(|tokens| tokens.is_aside_key_in_use())
+    {
+        // A sign-in proves more than a look that found no entry, such as one with another name for this computer.
+        found = json!("key_used");
     }
     // Only the window of this computer can end one.
     let keys = tokens

@@ -416,7 +416,7 @@ export interface AsideKey {
 
 /** Whether Aside has this GOAT's MCP server. "state" is null while GOAT does not know. */
 export interface AsideGoatTools {
-  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | "key_refused" | "key_ends_soon" | null;
+  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | "key_refused" | "key_ends_soon" | "key_used" | null;
   readonly address: string | null;
   readonly canShow: boolean;
   readonly keys: readonly AsideKey[];
@@ -522,7 +522,11 @@ export async function cancelAsideGoatTools(key: string): Promise<void> {
   void forgetCopied(made.header);
   const res = await askGoatTools(entry, "goat-tools/key", "DELETE", made.id);
   const { used } = res?.ok ? ((await res.json().catch(() => ({}))) as { used?: boolean }) : {};
-  if (used && !entry.snapshot.made) goatToolsStore.emit(entry, { ...entry.snapshot, step: "used" });
+  if (used && !entry.snapshot.made) {
+    // The list from before the use would say that nobody used it.
+    goatToolsStore.emit(entry, { ...entry.snapshot, state: "key_used", step: "used", keys: [] });
+    await loadGoatTools(entry);
+  }
 }
 
 /** Whether the key is gone. */
@@ -530,6 +534,8 @@ export async function revokeAsideKey(key: string, id: string): Promise<boolean> 
   const entry = goatToolsEntry(key);
   if (!entry) return false;
   const res = await askGoatTools(entry, "goat-tools/key", "DELETE", id, true);
+  // What the page said about the key before is over.
+  if (res?.ok) goatToolsStore.emit(entry, { ...entry.snapshot, step: null });
   await loadGoatTools(entry);
   return res?.ok === true;
 }

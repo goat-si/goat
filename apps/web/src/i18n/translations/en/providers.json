@@ -69,6 +69,7 @@
   "providers.aside.goatTools.help": "Aside's help",
   "providers.aside.goatTools.key": "Key for Aside",
   "providers.aside.goatTools.keyEndsSoon": "The key Aside uses for this GOAT ends soon. Make a new one and put it into GOAT's entry in Aside. The old one works until then.",
+  "providers.aside.goatTools.keyInUse": "Aside has used its key for this GOAT.",
   "providers.aside.goatTools.keyRefused": "Aside signs in to this GOAT with a key that no longer counts. Make a new one and put it into GOAT's entry in Aside.",
   "providers.aside.goatTools.keyUnused": "Made {made}, not used yet",
   "providers.aside.goatTools.keyUsed": "Made {made}, last used {used}, ends {ends}",

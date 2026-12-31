@@ -187,7 +187,7 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
         </Row>
       ) : null}
 
-      <AsideKeyRows instanceId={instanceId} config={config} />
+      {goatTools.state === "key_used" ? null : <AsideKeyRows instanceId={instanceId} config={config} />}
 
       <Row
         label={tr("providers.aside.shareThread")}

@@ -69,6 +69,7 @@
   "providers.aside.goatTools.help": "Справка Aside",
   "providers.aside.goatTools.key": "Ключ для Aside",
   "providers.aside.goatTools.keyEndsSoon": "Срок ключа, с которым Aside входит в этот GOAT, скоро закончится. Создайте новый и укажите его в записи GOAT в Aside. До этого действует старый.",
+  "providers.aside.goatTools.keyInUse": "Aside использовал свой ключ для этого GOAT.",
   "providers.aside.goatTools.keyRefused": "Aside входит в этот GOAT с ключом, который больше не действует. Создайте новый и укажите его в записи GOAT в Aside.",
   "providers.aside.goatTools.keyUnused": "Создан {made}, ещё не использован",
   "providers.aside.goatTools.keyUsed": "Создан {made}, последнее использование {used}, действует до {ends}",
