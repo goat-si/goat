@@ -383,6 +383,36 @@ export interface DesktopPreviewPromptSettledEvent {
   readonly reason: DesktopPreviewPromptSettledReason;
 }
 
+/** A login the person may save. The password is not in it: Electron main keeps that. */
+export interface DesktopPreviewLoginOffer {
+  readonly offerId: string;
+  readonly webContentsId: number;
+  readonly origin: string;
+  readonly username: string;
+  /** The Vault has another password for this site and user name. */
+  readonly update: boolean;
+  readonly state: "offered" | "saving" | "locked" | "failed";
+}
+
+export type DesktopPreviewLoginOfferResponse =
+  /** updateShownFor: the user name the window showed an update for, or null. Only that is consent to replace its password. */
+  | { readonly action: "save"; readonly username: string; readonly updateShownFor: string | null }
+  | { readonly action: "dismiss" };
+export type DesktopPreviewLoginOfferOutcome = "created" | "updated" | "unchanged" | "dismissed" | "expired" | "discarded";
+/** confirm-update: the user name was edited to one the Vault has, so the person has to agree to the update first. */
+export type DesktopPreviewLoginOfferResult =
+  | Exclude<DesktopPreviewLoginOfferOutcome, "expired" | "discarded">
+  | "locked" | "confirm-update" | "failed" | "busy" | "gone";
+export type DesktopPreviewLoginOfferEvent =
+  | { readonly type: "offer"; readonly offer: DesktopPreviewLoginOffer }
+  | { readonly type: "settled"; readonly offerId: string; readonly outcome: DesktopPreviewLoginOfferOutcome };
+
+export interface DesktopPreviewLoginOffersBridge {
+  list: () => Promise<ReadonlyArray<DesktopPreviewLoginOffer>>;
+  respond: (offerId: string, response: DesktopPreviewLoginOfferResponse) => Promise<DesktopPreviewLoginOfferResult>;
+  onEvent: (listener: (event: DesktopPreviewLoginOfferEvent) => void) => () => void;
+}
+
 export type DesktopPreviewPermissionDecision = "allow-once" | "allow-origin" | "block";
 export type DesktopPreviewPermissionResponseDecision = DesktopPreviewPermissionDecision | "dismiss";
 export type DesktopPreviewPermissionKind = "clipboard-read" | "geolocation" | "media" | "openExternal";
