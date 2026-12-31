@@ -1,7 +1,7 @@
 use super::*;
 use crate::bot::runtime::Stall;
 use crate::core::commands::{NewThread, ask, create_thread, engine_config};
-use crate::core::test_hosts::{make_host_with, selection};
+use crate::core::test_hosts::{make_host_with, selection, start_solo_hub};
 use crate::engine::fake::FakeScript;
 
 async fn stalled_send(stall: Stall, seconds: u64) -> Refusal {
@@ -319,6 +319,96 @@ async fn ui_send_ack_does_not_wait_for_protected_turn_completion() {
             .input_id,
         Some(queue[0].input_id.clone())
     );
+}
+
+/// #7998: on a Hub-managed host the reply to a bot's retry waits for the retried turn. Other
+/// commands, a repeated retry and Stop must still be answered while that turn runs.
+#[tokio::test]
+async fn hub_bot_retry_keeps_other_commands_answering_until_its_turn_ends() {
+    use crate::api::WsHost;
+    use tokio::time::{Duration, timeout};
+
+    let script = FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    };
+    let (host, dir, fake) = make_host_with(|_| {}, script).await;
+    let bot = host
+        .bot(&goat2_contracts::BotId::new("goat"))
+        .unwrap()
+        .session_thread_id;
+    let cp = start_solo_hub(&host, dir.path()).await;
+    assert!(host.hub_managed());
+    // Every bot write is protected, and its receipt succeeds once the turn has ended.
+    host.bot_admission().stall.set(Stall::Receipt).unwrap();
+    let wait_turn = async || {
+        timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&bot).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("turn did not start");
+        fake.active_turn(&bot).unwrap()
+    };
+    let command = |kind: &str, key: &str| {
+        let mut frame = serde_json::json!({"type":kind, "reqId":key, "clientRequestId":key});
+        if kind != "list_scheduled_tasks" {
+            frame["threadId"] = serde_json::json!(bot);
+        }
+        let (host, frame) = (host.clone(), serde_json::from_value(frame).unwrap());
+        tokio::spawn(async move { host.command(frame).await })
+    };
+    let answer = async |what: &str, task: tokio::task::JoinHandle<crate::api::CommandReply>| {
+        let reply = timeout(Duration::from_secs(5), task).await;
+        let holder = host.inner.command_lock.holder();
+        reply
+            .unwrap_or_else(|_| panic!("{what} got no answer; command lock holder: {holder:?}"))
+            .unwrap()
+    };
+
+    let first = send(&host, &bot, "start");
+    let limit = async {
+        let turn_id = wait_turn().await;
+        let limited = EngineEvent::UsageLimited {
+            turn_id: Some(turn_id.clone()),
+            message: "limit".into(),
+            reset_at: None,
+        };
+        let outcome = TurnOutcome::Failed {
+            reason: "limit".into(),
+        };
+        assert!(fake.emit(&bot, limited));
+        assert!(fake.emit(&bot, EngineEvent::TurnFinished { turn_id, outcome }));
+    };
+    let (first, ()) = timeout(Duration::from_secs(20), async {
+        tokio::join!(first, limit)
+    })
+    .await
+    .expect("limited turn did not end");
+    first.unwrap();
+
+    let retried = command("retry_thread", "retry");
+    wait_turn().await;
+    let list = command("list_scheduled_tasks", "list");
+    answer("list_scheduled_tasks", list).await.unwrap();
+
+    // The same request joins the first one. A new one is refused, and neither starts a turn.
+    let repeated = command("retry_thread", "retry");
+    let again = command("retry_thread", "retry-again");
+    let refused = answer("a second retry", again).await.unwrap_err();
+    assert_eq!(refused.reason, "not_allowed");
+    assert!(!retried.is_finished() && !repeated.is_finished());
+
+    let stop = command("stop_thread", "stop");
+    answer("stop_thread", stop).await.unwrap();
+    assert!(fake.active_turn(&bot).is_none());
+    assert_eq!(answer("retry", retried).await.unwrap().deduped, None);
+    let repeated = answer("the repeated retry", repeated).await.unwrap();
+    assert_eq!(repeated.deduped, Some(true));
+    assert_eq!(fake.turn_inputs(&bot).len(), 2);
+    host.shutdown().await;
+    cp.shutdown().await;
 }
 
 #[tokio::test]
