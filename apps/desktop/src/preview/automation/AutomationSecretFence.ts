@@ -10,6 +10,7 @@ import {
   type FillDeliveryResult,
 } from "./AutomationPort.ts";
 import type { FillRefusal } from "./AutomationCredentialFill.ts";
+import { keepElements } from "./Observation.ts";
 import type { CaptureTaint } from "../captureRedactionPolicy.ts";
 import type { ActionContext } from "./AutomationActions.ts";
 
@@ -18,7 +19,7 @@ const MAX_FILLED_SECRETS_PER_THREAD = 256;
 const MAX_FILLED_VALUES = 4_096;
 
 /** Applied after observation masking/admission; omitted elements never match name or text. */
-export function filterObservationByQuery<T extends { readonly elements: ReadonlyArray<{ readonly role: string; readonly name?: string | undefined; readonly text?: string | undefined; readonly omitted?: string | undefined }> }>(
+export function filterObservationByQuery<T extends { readonly elements: ReadonlyArray<{ readonly role: string; readonly name?: string | undefined; readonly text?: string | undefined; readonly omitted?: string | undefined }>; readonly wholeElements?: number }>(
   observation: T,
   query: { readonly text?: string; readonly role?: string; readonly name?: string } | undefined,
 ): T {
@@ -29,7 +30,7 @@ export function filterObservationByQuery<T extends { readonly elements: Readonly
     has(el.role, query.role) &&
     ((query.text === undefined && query.name === undefined) || el.omitted === undefined) &&
     has(el.name, query.name) && has((el.name ?? "") + " " + (el.text ?? ""), query.text));
-  return { ...observation, elements };
+  return keepElements(observation, elements);
 }
 
 export interface DocIdentity {
@@ -41,8 +42,7 @@ export type DocIdentityReader = (runtimeTabId: string) => Promise<DocIdentity>;
 
 interface DocRecord {
   failClosed: boolean;
-  readonly loaderIds: Set<string>;
-  readonly historyEntryIds: Set<number>;
+  readonly loaderIds: Set<string>; readonly historyEntryIds: Set<number>;
 }
 
 interface TabFenceRecord {

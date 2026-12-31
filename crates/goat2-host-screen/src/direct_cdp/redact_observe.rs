@@ -1,14 +1,16 @@
 //! Observation finalization, limits enforcement, cross-frame split-fragment redaction,
 //! exact numeric field value preservation, and read-page formatting split from `redact.rs`.
 
+#[path = "redact_observe/pieces.rs"]
+mod pieces;
+
 use super::{ROLES, is_sensitive_subframe_url, redact_observed_with, redact_url_with};
 use crate::direct_cdp::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
 use crate::direct_cdp::sensitive_redaction::redact_cross_frame_fragments;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ops::Range;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,8 +43,18 @@ impl ObserveLimits {
     pub(crate) fn retain(observation: &mut Value, mut keep: impl FnMut(&Value) -> bool) {
         let mut dropped: Vec<String> = Vec::new();
         if let Some(elements) = observation["elements"].as_array_mut() {
-            elements.retain(|el| {
+            let mut apart = false;
+            elements.retain_mut(|el| {
                 let kept = keep(el);
+                // What stood around a text that goes must not be read as one word.
+                if kept
+                    && std::mem::take(&mut apart)
+                    && el["flow"].is_object()
+                    && let Some(text) = el["text"].as_str()
+                {
+                    el["text"] = json!([" ", text].concat());
+                }
+                apart |= !kept;
                 if !kept && let Some(reason) = el["omitted"].as_str() {
                     dropped.push(reason.to_owned());
                 }
@@ -126,10 +138,11 @@ impl ObserveLimits {
         let mut last_link = None;
         if let Some(elements) = observation["elements"].as_array_mut() {
             for element in elements.iter_mut().filter_map(Value::as_object_mut) {
-                let link = element.get("flow").and_then(|flow| flow["link"].as_u64());
-                // Every text of a link has its address, which counts once.
-                let counted = link.is_some() && link == last_link;
-                last_link = link;
+                let flow = element.get("flow").unwrap_or(&Value::Null);
+                let link = (flow["link"].as_u64(), flow["block"].as_u64());
+                // Every text of a link has its address, which a read writes once in a line.
+                let counted = link.0.is_some() && Some(link) == last_link;
+                last_link = Some(link);
                 for (key, cap) in [
                     ("name", limits.max_name_chars),
                     ("text", limits.max_run_chars),
@@ -284,7 +297,22 @@ pub(crate) fn finalize_observation(
     }
     let items = raw["elements"].as_array().map_or(&[][..], Vec::as_slice);
     let mut elements = Vec::new();
-    let masked_texts = masked_texts(raw, redactor);
+    let (masked_texts, spent) = pieces::masked_texts(raw, redactor);
+    truncated |= spent;
+    // The page sends the address of a link once.
+    let link_of = |e: &Value| {
+        Some((
+            e["frameId"].as_str()?.to_owned(),
+            e["flow"]["link"].as_u64()?,
+        ))
+    };
+    let mut addresses = HashMap::new();
+    for e in items {
+        if let (Some(link), Some(href)) = (link_of(e), e["href"].as_str()) {
+            let cleaned = || clean(href, redactor, true);
+            addresses.entry(link).or_insert_with(cleaned);
+        }
+    }
     for (i, e) in items.iter().enumerate() {
         if i >= limits.max_elements {
             truncated = true;
@@ -365,8 +393,16 @@ pub(crate) fn finalize_observation(
         ] {
             let read = key == "text" || key == "name" && e["text"].is_null();
             let masked = masked_texts.get(&i).filter(|_| read);
-            if let Some(s) = masked.map(String::as_str).or_else(|| e[key].as_str()) {
-                let s = clamp(clean(s, redactor, is_url), cap, &mut budget, &mut truncated);
+            let address = link_of(e).and_then(|link| addresses.get(&link));
+            let s = match address.filter(|_| is_url) {
+                Some(address) => Some(address.clone()),
+                None => {
+                    let s = masked.map(String::as_str).or_else(|| e[key].as_str());
+                    s.map(|s| clean(s, redactor, is_url))
+                }
+            };
+            if let Some(s) = s {
+                let s = clamp(s, cap, &mut budget, &mut truncated);
                 if !s.is_empty() {
                     v[key] = json!(s);
                 }
@@ -472,230 +508,6 @@ fn is_apart(element: &Value) -> bool {
     element["flow"]["gap"].is_u64() || element["text"].is_null()
 }
 
-/// The places [clean] hides in a text. What it kept is found again in order, and where that is not certain, more counts
-/// as hidden.
-fn hidden_in(text: &str, redactor: Option<&DynamicSecretRedactor>) -> Vec<Range<usize>> {
-    const MASK: &str = "[REDACTED]";
-    let marked = |text: &str| {
-        let cleaned = clean(text, redactor, false).replace("%5BREDACTED%5D", MASK);
-        cleaned.replace("data:,…", MASK)
-    };
-    let cleaned = marked(text);
-    // The rule for addresses takes a password or a fragment out and leaves no mark.
-    let parts = |s: &str| s.matches(['@', '#']).count();
-    let harmless = |new: &str, old: &str| !new.contains(MASK) && parts(new) >= parts(old);
-    if harmless(&cleaned, text) {
-        return Vec::new();
-    }
-    // It also spells harmless addresses anew, which must not look like something hidden. Each is put back once.
-    let (mut spelled, mut rest) = (String::new(), cleaned.as_str());
-    for old in text
-        .split_whitespace()
-        .filter(|word| word.contains("://"))
-        .take(100)
-    {
-        let new = marked(old);
-        if harmless(&new, old)
-            && let Some((before, after)) = rest.split_once(new.as_str())
-        {
-            spelled += &[before, old].concat();
-            rest = after;
-        }
-    }
-    let cleaned = spelled + rest;
-    let kept: Vec<&str> = cleaned.split(MASK).collect();
-    let (first, last) = (kept[0], kept[kept.len() - 1]);
-    // Each part costs a search through the text, so a text with very many is hidden from there on.
-    let middle = kept.iter().take(kept.len() - 1).skip(1).take(100);
-    let same = |(a, b): &(char, char)| a == b;
-    let size = |(c, _): (char, char)| c.len_utf8();
-    let start = text.chars().zip(first.chars()).take_while(same);
-    let mut at: usize = start.map(size).sum();
-    let end = text[at..].chars().rev().zip(last.chars().rev());
-    let end = text.len() - end.take_while(same).map(size).sum::<usize>();
-    let mut hidden = Vec::new();
-    for part in middle.filter(|part| !part.is_empty()) {
-        let rest = &text[at..end];
-        if let Some(found) = rest.find(part)
-            && rest.rfind(part) == Some(found)
-        {
-            hidden.push(at..at + found);
-            at += found + part.len();
-        }
-    }
-    hidden.push(at..end);
-    hidden
-}
-
-/// Texts put together, and for each byte the text and the place it comes from. Way 0 keeps the texts as they are. Rules
-/// end a value at a line break or a tab, so the others make one line: 1 without space between, 2 with, 3 as shown, and
-/// 4 with only the space the page has. Each text comes with the gap before it: 1 for space the page has, 2 for space
-/// only the read shows, 0 for none.
-fn put_together(texts: &[(&str, u64)], way: usize) -> (String, Vec<(usize, usize)>) {
-    let (mut whole, mut from) = (String::new(), Vec::new());
-    for (n, (text, gap)) in texts.iter().enumerate() {
-        let apart = way == 2 || way == 3 && *gap > 0 || way == 4 && *gap == 1;
-        if n > 0 && apart {
-            whole.push(' ');
-            from.push((usize::MAX, 0));
-        }
-        let (start, end) = (text.len() - text.trim_start().len(), text.trim_end().len());
-        for (at, c) in text.char_indices() {
-            if matches!(way, 1 | 2) && !(start..end).contains(&at) {
-                continue;
-            }
-            if way == 0 || !c.is_whitespace() {
-                whole.push(c);
-            } else if !whole.ends_with(' ') {
-                whole.push(' ');
-            }
-            from.resize(whole.len(), (n, at));
-        }
-    }
-    (whole, from)
-}
-
-/// Where to search texts that were put together: from the start, and from where a text goes on in the middle of a word or
-/// begins with the name of a header, to the end of the word or line. Rules find both only where one starts.
-fn searches(whole: &str, from: &[(usize, usize)]) -> Vec<Range<usize>> {
-    const HEADERS: [&str; 4] = ["cookie", "set-cookie", "authorization", "proxy-"];
-    let in_word = |c: char| c.is_alphanumeric() || "_*.-".contains(c);
-    // What follows "data:" belongs to one address.
-    let goes_on = |c: char| in_word(c) || ":;,".contains(c);
-    let starts = (1..whole.len()).filter_map(|at| {
-        if from[at].0 == from[at - 1].0 || from[at].0 == usize::MAX {
-            return None;
-        }
-        let after = &whole[at..whole.floor_char_boundary(at + 65_536)];
-        let line = after.trim_start();
-        let is_name = |name: &str| {
-            line.get(..name.len())
-                .is_some_and(|s| s.eq_ignore_ascii_case(name))
-        };
-        let end = if HEADERS.into_iter().any(is_name) {
-            line.find(['\r', '\n'])
-                .map(|end| end + after.len() - line.len())
-        } else if whole[..at].ends_with(goes_on) && after.starts_with(in_word) {
-            // "Bearer x" and "key = x" are one secret.
-            after
-                .match_indices(char::is_whitespace)
-                .nth(2)
-                .map(|space| space.0)
-        } else {
-            return None;
-        };
-        let end = end.unwrap_or(after.len()).max(512);
-        Some(at..whole.floor_char_boundary(at + end))
-    });
-    std::iter::once(0..whole.len()).chain(starts).collect()
-}
-
-/// Whether texts count up, as the days of a month and the links to more pages do. The digits of a card never do.
-fn counts_up(texts: &[(&str, u64)]) -> bool {
-    let numbers = texts.iter().map(|text| text.0.trim().parse().ok());
-    let numbers: Option<Vec<u32>> = numbers.collect();
-    let next = |n: &[u32]| n[0].checked_add(1) == Some(n[1]) || n[0] >= 28 && n[1] == 1;
-    // Fewer digits make no card, and what else hides them is right.
-    let digits: usize = texts.iter().map(|text| text.0.trim().len()).sum();
-    digits >= 13 && numbers.is_some_and(|all| all.windows(2).all(next))
-}
-
-/// The texts of a read by their place in raw, masked. A page may break a card number or a key with a link, a line
-/// break or a box, and a read puts the pieces next to each other again. So whatever a read puts together, and what
-/// stands right inside one element, is searched as a whole too, and masked in each of its pieces.
-fn masked_texts(raw: &Value, redactor: Option<&DynamicSecretRedactor>) -> HashMap<usize, String> {
-    let items = raw["elements"].as_array().map_or(&[][..], Vec::as_slice);
-    let words = |at: usize| {
-        let text = items[at]["text"].as_str().or(items[at]["name"].as_str());
-        text.unwrap_or("")
-    };
-    // Bounds the work a hostile page can ask for: what is not searched any more is hidden.
-    let mut left = 8_000_000_usize;
-    let mut together: HashMap<_, Vec<usize>> = HashMap::new();
-    for (at, item) in items.iter().enumerate() {
-        let flow = &item["flow"];
-        if !flow.is_object() || item["sensitive"] == true || words(at).is_empty() {
-            continue;
-        }
-        together.insert(("", None, at as u64, None), vec![at]);
-        let parts = ["block", "box", "pre", "row", "own"].into_iter();
-        let parts = parts.filter_map(|part| Some((part, flow[part].as_u64()?)));
-        let inside = flow["inside"].as_array().into_iter().flatten();
-        let inside = inside.filter_map(|id| Some(("inside", id.as_u64()?)));
-        for (part, id) in parts.chain(inside) {
-            let cell = (part == "row").then(|| column_of(item));
-            let place = (part, item["frameId"].as_str(), id, cell);
-            together.entry(place).or_default().push(at);
-        }
-    }
-    let mut hidden: HashMap<usize, Vec<Range<usize>>> = HashMap::new();
-    for places in together.into_values().collect::<BTreeSet<_>>() {
-        let mut before = &Value::Null;
-        let text = |at: &usize| {
-            let item = &items[*at];
-            let shown = is_apart(item) || before["text"].is_null() || !share(before, item, "block");
-            before = item;
-            let gap = item["flow"]["gap"].as_u64().filter(|gap| *gap == 1);
-            (words(*at), gap.unwrap_or(if shown { 2 } else { 0 }))
-        };
-        let texts: Vec<(&str, u64)> = places.iter().map(text).collect();
-        let mut searched = HashSet::new();
-        for way in [0, 3, 4, 1, 2] {
-            let (whole, from) = put_together(&texts, way);
-            if !searched.insert(whole.clone()) {
-                continue;
-            }
-            let mut parts = searches(&whole, &from);
-            // Where all space is taken out or put in, every text would seem to go on in a word.
-            parts.truncate(if matches!(way, 1 | 2) { 1 } else { parts.len() });
-            let mut spans = Vec::new();
-            for (n, part) in parts.into_iter().enumerate() {
-                left = left.saturating_sub(if n > 0 { part.len() } else { 0 });
-                if n > 0 && left == 0 {
-                    spans.push(part.start..whole.len());
-                    break;
-                }
-                let found = hidden_in(&whole[part.clone()], redactor).into_iter();
-                spans.extend(found.map(|span| part.start + span.start..part.start + span.end));
-            }
-            for span in spans {
-                let bytes = from[span].iter().filter(|(n, _)| *n != usize::MAX);
-                let bytes: Vec<_> = bytes.collect();
-                let ends = bytes.first().zip(bytes.last());
-                if ends.is_none_or(|(first, last)| counts_up(&texts[first.0..=last.0])) {
-                    continue;
-                }
-                for piece in bytes.chunk_by(|a, b| a.0 == b.0) {
-                    let (n, last) = *piece[piece.len() - 1];
-                    let end = last + texts[n].0[last..].chars().next().map_or(0, char::len_utf8);
-                    hidden.entry(places[n]).or_default().push(piece[0].1..end);
-                }
-            }
-        }
-    }
-    let read = (0..items.len()).filter(|at| items[*at]["flow"].is_object());
-    let masked = |at: usize| {
-        let mut spans = hidden.remove(&at).unwrap_or_default();
-        spans.sort_by_key(|span| span.start);
-        let (mut text, mut done) = (String::new(), 0);
-        for span in spans.into_iter().filter(|span| !span.is_empty()) {
-            if span.start >= done {
-                text += &[&words(at)[done..span.start], "[REDACTED]"].concat();
-            }
-            done = done.max(span.end);
-        }
-        text += &words(at)[done..];
-        let mut text = clean(&text, redactor, false);
-        if items[at]["flow"]["pre"].is_null() {
-            // Space that no read shows must not use up its budget.
-            let mut blank = false;
-            text.retain(|c| !(std::mem::replace(&mut blank, c.is_whitespace()) && blank));
-        }
-        (at, text)
-    };
-    read.map(masked).collect()
-}
-
 /// One line of a page read as text, or a whole table or code block.
 struct PageRow<'a> {
     frame: &'a Value,
@@ -736,6 +548,7 @@ fn inline_text(line: &[&Value], markdown: bool) -> String {
         }
         let link = (run[0]["href"].as_str(), one_spaced(&words));
         if link.0.is_some() && link == before {
+            out.push(' ');
             continue;
         }
         match link.0.filter(|_| markdown && !link.1.is_empty()) {

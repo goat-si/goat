@@ -1,6 +1,6 @@
 // What of a page an observation delivers. The whole page is masked first: a secret split over elements is only
 // recognised while all of them are there.
-import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, type Observation, type ObservationDraft, type ObservationLimits, type ObservationMasking, type ObservedElement } from "./Observation.ts";
+import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, TRUNCATION_MARKER, type Observation, type ObservationDraft, type ObservationLimits, type ObservationMasking, type ObservedElement } from "./Observation.ts";
 import type { DomSnapshot } from "./ObservationDraftBuilder.ts";
 
 const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
@@ -71,5 +71,13 @@ export function maskThenFilter(draft: ObservationDraft, masking: ObservationMask
     (filter.interactiveOnly !== true || isInteractive(el)) &&
     (filter.fullPage !== false || !el.states?.includes("offscreen")));
   const masked = { ...draft, url, title, ...(dialog ? { dialog } : {}), ...(recentAlerts ? { recentAlerts } : {}), frames, elements: kept };
-  return finalizeObservation({ ...masked, omittedCap: (draft.omittedCap ?? 0) + edge.size }, masking, limits);
+  const out = finalizeObservation({ ...masked, omittedCap: (draft.omittedCap ?? 0) + edge.size }, masking, limits);
+  // Its own limit cuts a text the same way in every read, the shared budget does not.
+  const alone = (text: string | undefined, max: number) => (text !== undefined && text.length > max ? text.slice(0, max) + TRUNCATION_MARKER : text);
+  const cut = out.elements.findIndex((el, at) => {
+    const whole = kept[at];
+    return el.backendNodeId !== whole?.backendNodeId || el.name !== alone(whole.name, limits.maxNameChars) || el.text !== alone(whole.text, limits.maxRunChars) ||
+      el.href !== alone(whole.href, limits.maxUrlChars) || JSON.stringify(el.field) !== JSON.stringify(whole.field);
+  });
+  return { ...out, wholeElements: cut < 0 ? out.elements.length : cut };
 }

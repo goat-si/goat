@@ -6,9 +6,18 @@
   var flowIds = 0;
   // What stood between two texts of a line: 1 for space the page has, 2 for the edge of a box, 0 for nothing.
   var gap = 0;
-  // More than any read delivers. It bounds what the host has to search.
-  var charsLeft = 3000000;
+  // Space right after a line break shows nowhere.
+  var broke = false;
+  var sentLink;
+  // Bounds the answer, as it is sent: the browser connection ends at 64 MiB, and a read is searched for secrets whole.
+  var charsLeft = reading ? 3000000 : 40000000;
+  // The browser sends every other character as six.
+  function sentSize(value) {
+    return JSON.stringify(value).replace(/[^ -~]/g, "\\u0000").length;
+  }
   var textCut = false;
+  // Far more than is delivered of an address or a title.
+  var MAX_ADDRESS = 100000;
   // Counts the texts and fields read, to tell an element that said nothing.
   var said = 0;
   function newFlowId() {
@@ -16,14 +25,14 @@
   }
   function regionOf(el, tag) {
     if (frame.depth > 0) return flow.region;
-    var role = (el.getAttribute("role") || "").trim().toLowerCase();
+    var role = (attributeOf(el, "role") || "").trim().toLowerCase();
     if (tag === "MAIN" || role === "main") return "main";
     if (flow.region === "main" || flow.region === "live") return flow.region;
     // What speaks to the person wherever it stands on the page.
     if (tag === "DIALOG" || /^(?:alert|alertdialog|dialog|status)$/.test(role)) return "live";
     if (flow.region) return flow.region;
     if (tag === "NAV" || role === "navigation" || role === "contentinfo") return "side";
-    return tag === "FOOTER" && !el.closest("article, aside, main, nav, section") ? "side" : undefined;
+    return tag === "FOOTER" && !closestOf(el, "article, aside, main, nav, section") ? "side" : undefined;
   }
   // Many pages lay out their columns with a table.
   function isDataTable(el, tag, role) {
@@ -56,7 +65,7 @@
   function enterFlow(el) {
     var style = frame.win.getComputedStyle(el);
     if (!isDisplayed(el, style)) return null;
-    var tag = el.tagName.toUpperCase();
+    var tag = tagOf(el);
     var role = computeRole(el);
     var next = Object.assign({}, flow);
     next.hidden = isHiddenSelf(style);
@@ -67,7 +76,7 @@
       next.href = el.href;
       next.link = newFlowId();
     }
-    if (role === "heading") next.level = Number(/^H[1-6]$/.test(tag) ? tag.slice(1) : el.getAttribute("aria-level")) || 2;
+    if (role === "heading") next.level = Number(/^H[1-6]$/.test(tag) ? tag.slice(1) : attributeOf(el, "aria-level")) || 2;
     enterList(el, tag, role, next);
     enterTable(el, tag, role, next);
     var inline = /^(?:inline|contents|ruby)/.test(style.display);
@@ -81,7 +90,8 @@
     var before = flow;
     function step() {
       if (breaks) lineNow += 1;
-      gap = breaks ? 0 : gap || (style.display.indexOf("inline-") === 0 ? 2 : 0);
+      broke = broke || breaks;
+      gap = gap || (style.display.indexOf("inline-") === 0 ? 2 : 0);
     }
     step();
     flow = next;
@@ -91,19 +101,22 @@
     };
   }
   function flowRecord() {
-    return Object.assign({}, flow, { block: lineNow, gap: gap || undefined, cells: undefined, count: undefined });
+    return Object.assign({}, flow, { block: lineNow, gap: gap || undefined, href: undefined, cells: undefined, count: undefined });
   }
   // The new element for a text node, or null when it says nothing. Each comes alone and whole: only the host may join
   // or cut texts, once it has searched them for secrets.
   function readPiece(raw) {
     if (flow.hidden || !raw) return null;
     if (!flow.pre && !raw.trim()) {
-      gap = 1;
+      if (!broke) gap = 1;
       return null;
     }
     var piece = { role: "text", text: raw, flow: flowRecord() };
     gap = 0;
-    if (flow.href) piece.href = flow.href;
+    broke = false;
+    // The host gives it to the other texts of the link.
+    if (flow.href && frame.id + flow.link !== sentLink) piece.href = flow.href.slice(0, MAX_ADDRESS);
+    sentLink = frame.id + flow.link;
     if (flow.level) piece.level = flow.level;
     if (raw.trim()) said += 1;
     return piece;
@@ -111,7 +124,6 @@
   function readField(entry) {
     entry.flow = flowRecord();
     gap = 0;
+    broke = false;
     said += 1;
   }
-  // A page can name a form's field childNodes, and the form answers with that.
-  var nativeChildNodes = Object.getOwnPropertyDescriptor(Node.prototype, "childNodes").get;

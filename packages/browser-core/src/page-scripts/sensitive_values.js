@@ -147,7 +147,8 @@
       if (hosts[k].shadowRoot) visitRoot(hosts[k].shadowRoot);
       // Same-origin frames: page scripts can read their fields through contentDocument, so their
       // values are masked too (cross-origin frames are unreadable to page scripts).
-      var tag2 = hosts[k].tagName ? hosts[k].tagName.toUpperCase() : "";
+      // A form with a field of that name answers with the field.
+      var tag2 = String(hosts[k].tagName).toUpperCase();
       if (tag2 === "IFRAME" || tag2 === "FRAME") {
         var doc = null;
         try { doc = hosts[k].contentDocument; } catch (e) { doc = null; }
