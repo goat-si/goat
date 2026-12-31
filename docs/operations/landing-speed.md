@@ -105,6 +105,9 @@ parent's branch while they wait. Every layer passes its own checks against its o
 the last retarget or force push of the base does not count. A missing, later, fork or outdated parent fails
 verification. Leave out a parent and you must leave out its children.
 
+A child's gate runs the rules of its parent's branch. If a parent changes the CI workflow or the check scripts, land
+it before its children instead of in the same train.
+
 `git merge --squash` conflicts on a child whose parent is already squashed. Apply the child from its parent's
 pinned head, then commit it as one member.
 
