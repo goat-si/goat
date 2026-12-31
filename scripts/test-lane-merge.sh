@@ -17,6 +17,8 @@ COMPAT_REF=""
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 ln -s "$ROOT/node_modules" "$WORK/node_modules"
+# A git hook hands GIT_DIR to what it starts, and the repositories made below would then be that one.
+unset "${!GIT_@}"
 # Isolate from the caller's git config (signing, hooks, templates) and pin dates, so shas repeat across fixtures.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_DATE="2026-12-04T00:00:00Z" GIT_COMMITTER_DATE="2026-12-04T00:00:00Z"

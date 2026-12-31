@@ -421,6 +421,36 @@ describe("saved items", () => {
     expect(sfind("vault-skip")?.textContent).toContain("One-time entry only");
   });
 
+  it("asks only for the security code of a picked card, and sends no card number", async () => {
+    let offered: Record<string, unknown> = { vaultChoices: choices, vaultSkip: "account_choice" };
+    let accept = false;
+    const host = intakeHost(() => trust("local", {}, offered), {}, { answer_secret_request: () => ({ ok: accept }) });
+    await mount(host, { kind: "card", siteOrigin: ORIGIN });
+    const inputs = () => [...document.querySelectorAll<HTMLInputElement>("[data-secret-request-card] input")].map((input) => input.value);
+    type("4111111111111111");
+    const numberInput = passwordInput();
+    expect(sfind("vault-skip")).not.toBeNull();
+    await click('[data-secret-vault-choice="s1"]');
+    expect([numberInput.value, document.activeElement === passwordInput(), sfind("vault-skip")]).toEqual(["", true, null]);
+    expect([inputs(), find('[aria-pressed="true"]')?.dataset.secretVaultChoice, answers(host)]).toEqual([[""], "s1", []]);
+    await typeAndSubmit("12");
+    expect(answers(host)).toEqual([]);
+    await click('[data-secret-vault-choice="s1"]');
+    expect(inputs()).toEqual(["", "", "", "", ""]);
+    await click('[data-secret-vault-choice="s1"]');
+    offered = { vaultSkip: "vault_locked" };
+    await typeAndSubmit("123");
+    // The answer failed and the item is gone, so its code is gone too.
+    expect([answers(host).length, inputs()]).toEqual([1, ["", "", "", "", ""]]);
+    offered = { vaultChoices: choices };
+    accept = true;
+    await mount(host, { kind: "card", siteOrigin: ORIGIN });
+    await click('[data-secret-vault-choice="s1"]');
+    await typeAndSubmit("123");
+    expect(answers(host)[1]).toEqual({ type: "use_saved_card", vaultItemId: "s1", cvc: "123" });
+    expect(sfind("receipt")?.dataset.secretReceipt).toBe("vault_item_sent");
+  });
+
   it("sends a typed 1Password reference as a reference", async () => {
     const host = makeHost({ secrets: true });
     await mount(host);

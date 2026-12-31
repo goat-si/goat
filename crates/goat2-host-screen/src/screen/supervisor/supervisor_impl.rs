@@ -584,7 +584,13 @@ impl Supervisor {
             let path = self.path.clone();
             let (cancel, receiver) = watch::channel(false);
             let task = tokio::spawn(async move {
-                let child = ScreenChild::spawn_cancellable(&path, receiver).await?;
+                let child = ScreenChild::spawn_cancellable(&path, receiver).await;
+                // The answer to the caller only says that the runtime is unavailable.
+                let child = child.inspect_err(|error| {
+                    if !matches!(error, ChildError::StartupStopped) {
+                        tracing::warn!(%error, "the program of a cell did not start");
+                    }
+                })?;
                 Ok(Session {
                     child: Some(child),
                     live: Some(live),
@@ -713,7 +719,10 @@ impl Supervisor {
                 };
                 (synthetic, None, None, true)
             }
-            Err(other) => return Err(other.into()),
+            Err(other) => {
+                tracing::warn!(error = %other, "the program of a cell stopped in the middle of it");
+                return Err(other.into());
+            }
         };
         if poisoned {
             child.kill().await;

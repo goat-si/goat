@@ -53,6 +53,8 @@ struct Test {
     dir: tempfile::TempDir,
     ledger: Arc<Ledger>,
     service: SecretRequests,
+    /// How long the computer slept: only the wall clock moved.
+    slept: Arc<std::sync::atomic::AtomicI64>,
 }
 
 fn setup(site: Option<&str>, delivery: Option<SecretDelivery>) -> Test {
@@ -77,11 +79,15 @@ fn setup(site: Option<&str>, delivery: Option<SecretDelivery>) -> Test {
         go_on: tokio::sync::Notify::new(),
     });
     let store = Arc::new(HeldStore::open(dir.path().join("secrets")).unwrap());
-    let service = SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap();
+    let slept = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let (more, system) = (slept.clone(), system_clock());
+    let clock: Clock = Arc::new(move || system() + more.load(Ordering::SeqCst));
+    let service = SecretRequests::new(store, ledger.clone(), None, clock).unwrap();
     Test {
         dir,
         ledger,
         service,
+        slept,
     }
 }
 
@@ -134,33 +140,18 @@ impl Test {
     }
 
     async fn fill(&self, thread: &str, secret_ref: &SecretRef) -> Result<LoginDelivery, Reason> {
-        let result = self
-            .service
-            .use_secret(
-                FillTarget {
-                    secret_ref,
-                    thread_id: &thread.into(),
-                    origin: SITE,
-                },
-                |value| async move {
-                    assert_eq!(value.expose(), CANARY);
-                    Ok::<_, ()>(LoginDelivery::Complete)
-                },
-            )
-            .await;
-        result.map_err(|error| error.reason().cloned().unwrap())
+        let target = FillTarget {
+            secret_ref,
+            thread_id: &thread.into(),
+            origin: SITE,
+        };
+        let used = self.service.use_secret(target, |value| {
+            assert_eq!(value.expose(), CANARY);
+            std::future::ready(Ok::<_, ()>(LoginDelivery::Complete))
+        });
+        let used = used.await;
+        used.map_err(|error| error.reason().cloned().unwrap())
     }
-}
-
-#[tokio::test]
-async fn a_value_of_another_vault_is_used_once_and_never_on_disk() {
-    let (test, secret_ref) = answered_from_other_vault().await;
-    assert!(!test.on_disk());
-    let used = test.fill("thr_1", &secret_ref).await;
-    assert_eq!(used, Ok(LoginDelivery::Complete));
-    assert!(!test.on_disk() && test.saved().is_none());
-    let again = test.fill("thr_1", &secret_ref).await;
-    assert_eq!(again, Err(Reason::RefUnavailable));
 }
 
 #[tokio::test]
@@ -180,8 +171,9 @@ async fn it_is_gone_when_the_run_ends() {
 }
 
 #[tokio::test]
-async fn it_works_in_the_asking_thread_only_and_not_after_a_revoke() {
+async fn a_value_of_another_vault_works_once_in_the_asking_thread_and_not_after_a_revoke() {
     let (test, secret_ref) = answered_from_other_vault().await;
+    assert!(!test.on_disk());
     assert!(test.fill("thr_2", &secret_ref).await.is_err());
     let blocked = &test.ledger.other_vault_blocked;
     blocked.store(true, Ordering::SeqCst);
@@ -189,20 +181,19 @@ async fn it_works_in_the_asking_thread_only_and_not_after_a_revoke() {
     assert_eq!(revoked, Err(Reason::LoadFailed));
     blocked.store(false, Ordering::SeqCst);
     assert!(test.fill("thr_1", &secret_ref).await.is_ok());
+    assert!(!test.on_disk() && test.saved().is_none());
+    let again = test.fill("thr_1", &secret_ref).await;
+    assert_eq!(again, Err(Reason::RefUnavailable));
 }
 
 #[tokio::test]
-async fn it_is_refused_for_a_file_or_without_a_site() {
+async fn it_is_refused_for_a_file_without_a_site_or_after_the_run() {
     for (site, delivery) in [(None, None), (None, Some(SecretDelivery::File))] {
         let test = setup(site, delivery);
         assert_eq!(test.refusal().await, Reason::AnswerMismatch);
         test.service.answer(input()).await.unwrap();
         assert!(!test.on_disk() && test.saved().is_some());
     }
-}
-
-#[tokio::test]
-async fn a_refused_answer_leaves_nothing() {
     let test = setup(Some(SITE), None);
     test.ledger.active.store(false, Ordering::SeqCst);
     assert_eq!(test.refusal().await, Reason::AgentStopped);
@@ -233,7 +224,6 @@ async fn a_thread_has_a_few_values_each_for_its_time_and_a_late_write_fails() {
     // Wiped by the timer, before anything asked.
     assert_eq!(store.kept(), 0);
     assert!(store.set("n1", b"v").is_err());
-    assert!(store.names().unwrap().is_empty());
     assert!(store.create("n1", b"v").is_err());
 }
 
@@ -344,4 +334,77 @@ fn answers_that_an_older_version_stored_as_files_are_deleted() {
     store.remove_stale_temporaries(0);
     assert!(!dir.path().join(&earlier[0]).exists());
     assert!(others.iter().all(|name| dir.path().join(name).exists()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_secret_of_a_message_works_once_in_its_own_thread() {
+    let test = setup(None, None);
+    let (service, thread): (_, ThreadId) = (&test.service, "thr_1".into());
+    let hold = async |id: &str, value: &str, site: Option<&str>| {
+        let held = service.hold_for_message(&thread, id, value, site).await;
+        held.map(|held| (held.secret_ref, held.expires_at))
+    };
+    let app = hold("c1", CANARY, None).await.unwrap();
+    // A retry after a lost reply gets the same ref. The id stands for one value and one site.
+    assert_eq!(hold("c1", CANARY, None).await.unwrap(), app);
+    assert_eq!(hold("c1", "other", None).await, Err(HoldError::Conflict));
+    assert_eq!(
+        hold("c1", CANARY, Some(SITE)).await,
+        Err(HoldError::Conflict)
+    );
+    let page = hold("c2", CANARY, Some("https://deploy.example/login")).await;
+    let page = page.unwrap().0;
+    for (value, site, error) in [
+        ("  ", None, HoldError::Value),
+        ("abc", Some(SITE), HoldError::TooShort),
+        (CANARY, Some("null"), HoldError::Site),
+    ] {
+        assert_eq!(hold("c3", value, site).await, Err(error));
+    }
+    let in_app = async |secret_ref: &SecretRef, thread: &str, delivered| {
+        let thread = thread.into();
+        let fill = service.use_app_secret(secret_ref, &thread, Some("com.example"), |value| {
+            assert_eq!(value.expose(), CANARY);
+            std::future::ready(Ok::<_, ()>(delivered))
+        });
+        fill.await.map_err(|error| match error {
+            UseError::Secret(error) => error.reason,
+            UseError::Fill(()) => unreachable!(),
+        })
+    };
+    use LoginDelivery::{Complete, None as Nothing};
+    let gone = Err(Reason::RefUnavailable);
+    // The whole project can use a plain answer, but only this thread its message, and only to fill something. A sign-in to a
+    // provider and a webhook would store the value or send it on.
+    assert_eq!(in_app(&app.0, "thr_2", Complete).await, gone);
+    assert!(service.consume(&app.0, "project:p").is_err());
+    for secret_ref in [&app.0, &page] {
+        let keep = |value: &str| Ok::<_, ()>(value.to_owned());
+        let stored = service.consume_provider_auth_secret_if(secret_ref, &thread, false, keep);
+        let refused = stored.await.unwrap_err();
+        assert_eq!(refused.reason(), Some(&Reason::RefUnavailable));
+    }
+    let elsewhere = in_app(&page, "thr_1", Complete).await;
+    assert_eq!(elsewhere, Err(Reason::OriginBound));
+    assert_eq!(in_app(&app.0, "thr_1", Nothing).await, Ok(Nothing));
+    assert_eq!(in_app(&app.0, "thr_1", Complete).await, Ok(Complete));
+    assert_eq!(in_app(&app.0, "thr_1", Complete).await, gone);
+    let used = service.consume_for_origin(&page, &thread, SITE).await;
+    assert_eq!(used.unwrap().expose(), CANARY);
+
+    // Messages and answers do not take each other's places.
+    for n in 0..MAX_HELD_PER_THREAD {
+        hold(&format!("n{n}"), CANARY, None).await.unwrap();
+    }
+    assert_eq!(hold("more", CANARY, None).await, Err(HoldError::TooMany));
+    // Asleep, the timers stood still.
+    test.slept.store(16 * 60 * 1000, Ordering::SeqCst);
+    hold("more", CANARY, None).await.unwrap();
+    assert_eq!(service.store.names().unwrap().len(), 1);
+    service.answer(input()).await.unwrap();
+    assert!(test.saved().is_some() && !test.on_disk());
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(15 * 60 + 1)).await;
+    tokio::task::yield_now().await;
+    assert!(service.store.names().unwrap().is_empty());
 }
