@@ -302,14 +302,11 @@ pub(crate) fn redact_cross_frame_fragments(
         let from = &elements[at]["nameFrom"];
         *slot != FieldSlot::Name || from != "extra" && !(from == "words" && repeats.contains(&at))
     };
-    let kinds: [&dyn Fn(usize, &FieldSlot) -> bool; 4] = [
-        &|_, _| true,
-        &|_, slot| !is_label(slot),
-        &once,
-        &|at, slot| !is_label(slot) && once(at, slot),
-    ];
-    for (sep, is_read) in kinds.iter().flat_map(|kind| [("", kind), (" ", kind)]) {
-        let segments = segments.iter().filter(|(at, slot, _)| is_read(*at, slot));
+    let with = [(true, true), (false, true), (true, false), (false, false)];
+    for (sep, (labels, all)) in with.iter().flat_map(|with| [("", with), (" ", with)]) {
+        let segments = segments
+            .iter()
+            .filter(|(at, slot, _)| (*labels || !is_label(slot)) && (*all || once(*at, slot)));
         let mut joined = String::new();
         let mut ranges: Vec<(usize, usize, usize, FieldSlot)> = Vec::new();
         for (seg_i, (elem_idx, slot, text)) in segments.enumerate() {
