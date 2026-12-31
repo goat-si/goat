@@ -178,7 +178,6 @@ waits for the owner.
 - PR 2, review P2 (Android), open: a chat that is already on screen beside the dock, as on a tablet, does not take a new message by itself.
   The words stay in the dock. A chat whose draft key changes during an edit ends the handover too, and the words stay there as well.
 - PR 2, review P2: a new thread whose stored draft is missing leaves the words in the dock and does not ask again while it is open.
-- For PR 3: the bot chat shows two controls that close Find, one in the header and one in the find bar.
 - Design audit P2, for a later PR: in Android Add project, switching GitHub publishing on while an ordinary add runs can start a second one
   (`NewTaskDestinations.kt`). Lock the switch meanwhile and share one guard between both ways to submit.
 
@@ -193,3 +192,16 @@ waits for the owner.
 - From the design audit of PR 4: in a window 280dp high, Done in the Android webhook secret sheet was 9dp high, and it is the only way out. The sheet
   scrolls now. iOS also has Done in its header.
 - Open: a second tap on Close can close the page below (N6), and two quick taps on New session on Android (F5). Both need a device.
+
+## PR 3, one sheet header and two header controls (items 6, 7, 10)
+- One header for each platform. iOS `GoatSheetHeader` serves the sheets without a navigation bar, and `GoatSheetCloseItem` puts the same close button
+  in the ones with a bar. Android `GoatSheetHeader` serves all of them. The title is centered, close is on the leading side and one action may be on the
+  trailing side. The older headers are deleted: four on iOS, and on Android the picker, Git, pull request and Connect apps ones.
+- "Done" stays where it applies something, such as the mask of Media Studio. A sheet that only closes has the X.
+- Bot Chat has one menu with New chat, Find and the closed chats. This also removes the second control that closed Find.
+- Threads and new threads keep Terminal beside the menu, on phones and tablets. Files and Git are the first rows of the menu.
+- Bots has the menu with Search and Connect apps, and New bot. When only one of the two is offered it stays a button. The mark for a needed sign-in
+  is on the menu.
+- Found by a scan of every header: the terminal had a third button for Close terminal, which its menu already had, and a file in an archive on
+  Android had a third one for the source, which is now the same switch as in other files.
+- Cost: Files, Git, Search and Connect apps need one tap more than before.

@@ -158,8 +158,10 @@ class Beta21ThreadDetailWiringTest {
         // The list hands over its row id, which names the machine; a link hands over the bare id.
         for (id in listOf(HostScopedThreadId.format(env, rawThread), rawThread)) {
             mountedThread(client = client, ref = GoatThreadRef(env, id), registry = registry) {
-                assertNotNull("Files for $id", findByDescription("Open files"))
                 assertNotNull("Terminal for $id", findByDescription("Open terminal") ?: findByDescription("Open terminal (1 running)"))
+                assertNull("Two controls at most", findByDescription("Open files"))
+                clickDescription("Thread actions")
+                assertNotNull("Files for $id", findByText("Open files"))
             }
         }
     }

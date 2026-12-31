@@ -14,8 +14,8 @@ import ImageIO
 /// 2. Back button policy: hides only at split-view detail root (never on nested routes, iPhone Plus/Max landscape,
 ///    or presented modal stacks).
 /// 3. Empty detail root hides Maximize button; transient `lateAnswer` never inverts user toggle intent.
-/// 4. Narrow 280pt sidebar ergonomics: `PinnedBotsLayout` steps down to 2/row, `WorkspaceTabHeaderLayout` folds
-///    extra actions below 320pt (except while search is open), and `ThreadReviewAuxiliaryPolicy` requires >= 820pt.
+/// 4. Narrow 280pt sidebar ergonomics: `PinnedBotsLayout` steps down to 2/row, and
+///    `ThreadReviewAuxiliaryPolicy` requires >= 820pt.
 /// 5. Headless Light & Dark renders using real shipped iOS views (`WorkspaceTabHeader`, `WorkspaceMachinePill`,
 ///    `ThreadsFilterRow`, `PinnedBotsStrip`, `WorkspaceEmptyDetail`, `WorkspaceSidebarTogglePresentation`).
 final class ExpandedScreenUxParityTests: XCTestCase {
