@@ -40,7 +40,10 @@ fn looks_unparsed(evaluated: &Value) -> bool {
 /// Only read: an error thrown to find out would run the page's own `prepareStackTrace`.
 const FRAMES_SHOWN: &str = r#"(() => {
   const limit = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit")?.value;
-  return typeof Error.prepareStackTrace !== "function" && typeof limit === "number" && limit >= 1;
+  let owner = Error;
+  while (owner && !Object.hasOwn(owner, "prepareStackTrace")) owner = Object.getPrototypeOf(owner);
+  const format = owner ? Object.getOwnPropertyDescriptor(owner, "prepareStackTrace") : {};
+  return !format.get && typeof format.value !== "function" && typeof limit === "number" && limit >= 1;
 })()"#;
 
 async fn errors_show_frames(handle: &TabHandle) -> bool {

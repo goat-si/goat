@@ -144,6 +144,11 @@ impl ChildContexts {
         self.0.contains_key(session)
     }
 
+    /// The session no longer tells when a context goes.
+    pub(crate) fn forget(&mut self, session: &str) {
+        self.0.remove(session);
+    }
+
     fn track(&mut self, session: &str, method: &str, params: &Value) {
         let text = |pointer: &str| params.pointer(pointer).and_then(Value::as_str);
         match method {
@@ -230,7 +235,8 @@ pub(crate) fn log_source(
     };
     let frame = match (context.as_i64(), contexts) {
         (Some(id), Some(known)) => known.get(&id)?.frame.as_str(),
-        (Some(_), None) => return of_tab,
+        // The console is being turned off or on, and its replay says whose line it was.
+        (Some(_), None) => return of_tab.filter(|_| tab.external_tab_id.is_some()),
         (None, _) => match params["frameId"].as_str() {
             Some(frame) => frame,
             None => return of_tab,

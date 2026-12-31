@@ -135,8 +135,9 @@ impl Server {
     }
 }
 
-pub(crate) fn html(body: &'static str) -> Route {
-    Arc::new(move |_path| ("text/html".to_owned(), Vec::new(), body.to_owned()))
+pub(crate) fn html(body: impl Into<String>) -> Route {
+    let body = body.into();
+    Arc::new(move |_path| ("text/html".to_owned(), Vec::new(), body.clone()))
 }
 
 pub(crate) fn thread() -> ScreenRelayThreadKey {

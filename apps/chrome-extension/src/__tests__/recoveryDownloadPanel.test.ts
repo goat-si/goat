@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { DOWNLOAD_CORRELATION_WINDOW_MS } from "../downloadCorrelation.ts";
-import { AppModePopupFallbackManager, type PanelFallbackChromeApi } from "../uiPanelFallback.ts";
-import { OWN_EXT_ID, makeDebuggerHarness, makeDownloadGuard, makeTab } from "./testHelpers.ts";
+import { AppModePopupFallbackManager } from "../uiPanelFallback.ts";
+import { OWN_EXT_ID, makeDebuggerHarness, makeDownloadGuard, makePanelApi, makeTab } from "./testHelpers.ts";
 
 describe("G2-EXT-4 P0: Respect user debugger cancel across restarts and withheld transitions", () => {
   it("records explicit user cancellation, persists across SW restart, forbids auto-reattach, and requires explicit re-consent", async () => {
@@ -43,7 +43,7 @@ describe("G2-EXT-4 P0: Respect user debugger cancel across restarts and withheld
 describe("G2-EXT-4 P1: Bounded 5 s FIFO download correlation", () => {
   it("correlates Page.downloadWillBegin with chrome.downloads.onCreated in FIFO order and expires after 5 s", async () => {
     expect(DOWNLOAD_CORRELATION_WINDOW_MS).toBe(5_000);
-    const { mgr, clock, events, listeners, suggested, download } = makeDownloadGuard();
+    const { mgr, clock, events, begun, suggested, download } = makeDownloadGuard();
     const begin = (tabId: number, guid: string, url: string, suggestedFilename: string) => mgr.recordCdpDownloadWillBegin({ tabId, guid, url, suggestedFilename });
     await mgr.armDownloadGuard(10, "tab-ten", 30_000);
     clock.advance(50);
@@ -71,7 +71,7 @@ describe("G2-EXT-4 P1: Bounded 5 s FIFO download correlation", () => {
     // Entry older than 5,000 ms expires and does NOT correlate
     begin(10, "g-expired", "https://app.example/stale.csv", "stale.csv");
     clock.advance(5_001);
-    listeners.created?.({ id: 103, url: "https://app.example/stale.csv", filename: "stale.csv" });
+    begun(103, "https://app.example/stale.csv", "stale.csv");
     expect(mgr.getCorrelatedTabForDownload(103)).toBeUndefined();
   });
 });
@@ -109,38 +109,7 @@ describe("G2-EXT-4 P1: Non-blocking MV3 SW restart recovery on hung renderers", 
 
 describe("G2-EXT-4 P1: App-mode window popup fallback (single de-duplicated window)", () => {
   it("uses sidePanel in normal windows and falls back to a single de-duplicated popup in app-mode windows", async () => {
-    const windows = new Map<number, chrome.windows.Window>([
-      [1, { id: 1, focused: true, incognito: false, state: "normal", type: "normal" }],
-      [2, { id: 2, focused: true, incognito: false, state: "normal", type: "app" }],
-    ]);
-    let nextWinId = 100;
-    const openSidePanel = vi.fn(async () => {});
-    const createWindow = vi.fn(async (props: chrome.windows.CreateData) => {
-      const id = nextWinId++;
-      const win: chrome.windows.Window = {
-        id,
-        focused: props.focused === true,
-        incognito: false,
-        state: "normal",
-        type: "popup",
-      };
-      windows.set(id, win);
-      return win;
-    });
-    const updateWindow = vi.fn(async (windowId: number) => {
-      const existing = windows.get(windowId);
-      if (!existing) throw new Error("No window");
-      return existing;
-    });
-
-    const api: PanelFallbackChromeApi = {
-      getWindow: async (id) => windows.get(id) ?? null,
-      createWindow,
-      updateWindow,
-      openSidePanel,
-      getPopupUrl: () => `chrome-extension://${OWN_EXT_ID}/dist/popup.html`,
-    };
-
+    const { windows, api, createWindow, updateWindow, openSidePanel } = makePanelApi();
     const manager = new AppModePopupFallbackManager(api);
 
     // Normal window -> uses sidePanel

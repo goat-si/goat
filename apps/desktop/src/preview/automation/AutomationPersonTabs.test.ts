@@ -125,6 +125,10 @@ test("S9-S12: agent never closes person tab, secret fence survives release, pre-
   const lease = await port.cdp(ref);
   assert.ok("send" in lease);
   await lease.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 5, y: 5, button: "left", clickCount: 1 }, id(5));
+  let isOn = (_answer: object): void => {};
+  h.setOnSend((method) => (method === "Runtime.enable" ? new Promise((resolve) => { isOn = resolve; }) : undefined));
+  const reader = port.logs(ref, 0);
+  await flush();
   const beforeRelease = h.sent.length;
   await release(port, id(5));
   await flush();
@@ -133,6 +137,10 @@ test("S9-S12: agent never closes person tab, secret fence survives release, pre-
   assert.equal(h.ports.isAgentTab(runtime), false);
   assert.equal(h.ports.posterSecretGuard(runtime).fenced, true);
   assert.ok(h.sent.slice(beforeRelease).some(([, , params]) => params["type"] === "mouseReleased"));
+  // Its console goes off for good, also when a reader still waits for it.
+  isOn({});
+  await reader;
+  assert.deepEqual(h.sent.slice(beforeRelease).map(([, method]) => method).filter((method) => /^Runtime\.(?:en|dis)able$/u.test(method)), ["Runtime.disable"]);
   assert.deepEqual(popups.map((e) => e.closed), [false, true, false]);
   assert.equal(await closeDisallowedAgentTabs([port], { generation: 2, agentAccess: true, blockedBrowserHosts: ["shop.example"] } as never), 0);
 });

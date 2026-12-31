@@ -7,14 +7,7 @@ use std::sync::Arc;
 #[tokio::test]
 async fn evaluate_reports_values_cut_at_the_depth_cap() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            "<html><body>deep</body></html>".to_owned(),
-        )
-    }))
-    .await;
+    let server = Server::start(html("<html><body>deep</body></html>")).await;
     let tab = open(&port, &server.url("/")).await;
     let deep =
         "(() => { let v = 'leaf'; for (let i = 0; i < 30; i++) v = { next: v }; return v; })()";
@@ -146,6 +139,10 @@ async fn evaluate_failures_are_named_on_a_real_page() {
     evaluate("asked = 0; Error.prepareStackTrace = () => { asked += 1; return 'none'; }; 1").await;
     evaluate("const y = ;").await;
     let asked = evaluate("asked").await;
+    assert_eq!(asked["value"]["result"], json!(1), "{asked}");
+    evaluate("asked = 0; Object.defineProperty(Error, 'prepareStackTrace', { configurable: true, get() { asked += 1; } }); 1").await;
+    evaluate("const y = ;").await;
+    let asked = evaluate("asked; delete Error.prepareStackTrace; asked").await;
     assert_eq!(asked["value"]["result"], json!(1), "{asked}");
     // A library that puts back what was there before leaves the name behind, and the frames are shown again.
     evaluate("Error.prepareStackTrace = undefined").await;

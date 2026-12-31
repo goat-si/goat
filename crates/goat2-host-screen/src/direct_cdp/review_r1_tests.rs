@@ -9,13 +9,7 @@ use std::sync::Arc;
 #[tokio::test]
 async fn short_password_and_secure_text_are_redacted_in_evaluate_and_observe() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            r#"<html><body><input type="password" value="ab"><input style="-webkit-text-security:disc" value="x"><p>PIN ab x about</p></body></html>"#.to_owned(),
-        )
-    }))
+    let server = Server::start(html(r#"<html><body><input type="password" value="ab"><input style="-webkit-text-security:disc" value="x"><p>PIN ab x about</p></body></html>"#))
     .await;
     let tab = open(&port, &server.url("/")).await;
     let (_, value) = ok_parts(
@@ -35,13 +29,7 @@ async fn short_password_and_secure_text_are_redacted_in_evaluate_and_observe() {
 #[tokio::test]
 async fn evaluate_redacts_offscreen_password_values() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            r#"<html><body><input id="pw" type="password" value="Hx7offscreenPw9" style="position:absolute;top:-5000px"></body></html>"#.to_owned(),
-        )
-    }))
+    let server = Server::start(html(r#"<html><body><input id="pw" type="password" value="Hx7offscreenPw9" style="position:absolute;top:-5000px"></body></html>"#))
     .await;
     let tab = open(&port, &server.url("/")).await;
     let (_, value) = ok_parts(send(&port, json!({"op": "evaluate", "tabRef": tab, "expression": "document.getElementById('pw').value"})).await);
@@ -101,13 +89,7 @@ async fn dialog_observations_never_show_cookie_values() {
 #[tokio::test]
 async fn screenshots_freeze_page_scripts_and_restore_them() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            r#"<html><body><p id="f">frame:0</p><button id="b" style="width:200px;height:50px" onclick="document.getElementById('f').textContent='handler ran'">Go</button><script>let n = 0; const tick = () => { n++; document.getElementById('f').textContent = 'frame:' + n; requestAnimationFrame(tick); }; requestAnimationFrame(tick);</script></body></html>"#.to_owned(),
-        )
-    }))
+    let server = Server::start(html(r#"<html><body><p id="f">frame:0</p><button id="b" style="width:200px;height:50px" onclick="document.getElementById('f').textContent='handler ran'">Go</button><script>let n = 0; const tick = () => { n++; document.getElementById('f').textContent = 'frame:' + n; requestAnimationFrame(tick); }; requestAnimationFrame(tick);</script></body></html>"#))
     .await;
     let tab = open(&port, &server.url("/")).await;
     // A page that mutates on every frame still captures: its scripts are off during the capture.
