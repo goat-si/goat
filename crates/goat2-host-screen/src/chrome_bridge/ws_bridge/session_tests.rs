@@ -84,7 +84,7 @@ impl Browser {
             let place = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
             let deadline = tokio::time::Instant::now() + super::super::OPEN_TIMEOUT;
             bridge
-                .serve(EXTENSION, deadline, place, to_browser, from_browser)
+                .serve(EXTENSION, None, deadline, place, to_browser, from_browser)
                 .await;
         });
         Self {
@@ -211,6 +211,8 @@ async fn a_paired_browser_reaches_the_broker_again_without_a_code() {
     let (mut broker, hello) = host.broker_hello().await;
     assert_eq!(hello["instanceId"], INSTANCE);
 
+    let route = session.recv.decrypt_record(&browser.next().await).unwrap();
+    assert_eq!(route, b"\x02null", "no remote use");
     let large = vec![b'x'; 200_000];
     write_frame_async(&mut broker, &large, MAX_HOST_FRAME_BYTES)
         .await

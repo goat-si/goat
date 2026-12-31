@@ -2,6 +2,7 @@
 //!
 //! The carrier has a loopback port of its own that serves nothing else, so the guard of the host's main port keeps
 //! refusing extension origins. The port is open only while the carrier is on, and closes with the router that owns it.
+//! With a second switch, a paired browser can also come over Pen ([relay]).
 
 use std::future::ready;
 use std::path::PathBuf;
@@ -39,6 +40,8 @@ use crate::http_common::{
 use crate::http_guard::HttpGuard;
 use crate::peer_http_proxy::extract_remote_machine;
 
+mod relay;
+
 /// Fixed, so that the extension finds the host without being told. Below every system's ephemeral range.
 const PORT: u16 = 17_831;
 const DEV_PORT: u16 = 17_832;
@@ -52,6 +55,7 @@ const BIND_RETRY: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 struct Carrier {
     host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
     ui_token: String,
     http_guard: HttpGuard,
     bridge: Result<Arc<WsBridge>, &'static str>,
@@ -62,13 +66,15 @@ struct Carrier {
 #[derive(Default)]
 struct Listener {
     task: Option<JoinHandle<()>>,
+    /// The same browsers over Pen.
+    relay: Option<JoinHandle<()>>,
     /// Why the port could not be opened yet.
     error: Arc<Mutex<Option<String>>>,
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
+        for task in [self.task.take(), self.relay.take()].into_iter().flatten() {
             task.abort();
         }
     }
@@ -89,6 +95,8 @@ impl HttpSurfaceGuard for Carrier {
 enum Action {
     Enable,
     Disable,
+    EnableRemote,
+    DisableRemote,
     Pair,
     Remove { id: String },
 }
@@ -120,6 +128,7 @@ fn router_on(
     });
     let carrier = Carrier {
         host,
+        data_dir,
         ui_token,
         http_guard,
         bridge,
@@ -146,6 +155,7 @@ impl Carrier {
         if listener.task.is_some() {
             return;
         }
+        let relay = tokio::spawn(relay::run(bridge.clone(), self.data_dir.clone()));
         let (bridge, port) = (bridge.clone(), self.port);
         let mut bound = bind_exclusive(port);
         let error = Arc::new(Mutex::new(bound.as_ref().err().cloned()));
@@ -163,6 +173,7 @@ impl Carrier {
         });
         *listener = Listener {
             task: Some(task),
+            relay: Some(relay),
             error,
         };
     }
@@ -179,12 +190,14 @@ impl Carrier {
             .into_iter()
             .map(|b| json!({ "id": b.id, "extensionId": b.extension_id, "pairedAtMs": b.paired_at_ms }))
             .collect();
+        let (remote, unreachable) = bridge.remote();
         json!({
             "enabled": bridge.enabled(),
             "listening": listener.task.is_some() && error.is_none(),
             "port": self.port,
             "error": error,
             "browsers": browsers,
+            "remote": { "enabled": remote, "error": unreachable.filter(|_| remote) },
         })
     }
 
@@ -275,6 +288,8 @@ async fn change(
             let write = move || {
                 let saved = match change {
                     Action::Remove { id } => bridge.remove(&id).map(drop),
+                    Action::EnableRemote => bridge.set_remote(true).map(drop),
+                    Action::DisableRemote => bridge.set_remote(false).map(drop),
                     other => bridge.set_enabled(matches!(other, Action::Enable)),
                 };
                 // Here, so that the port follows even when the caller went away during the write.
@@ -366,7 +381,9 @@ async fn connect(bridge: Arc<WsBridge>, stream: TcpStream, waiting: OwnedSemapho
                 _ => None,
             })
         });
-    bridge.serve(&extension_id, deadline, waiting, tx, rx).await;
+    bridge
+        .serve(&extension_id, None, deadline, waiting, tx, rx)
+        .await;
 }
 
 /// Lets in one kind of request: a browser extension that asks for this protocol. Browsers set `Origin` themselves, so no

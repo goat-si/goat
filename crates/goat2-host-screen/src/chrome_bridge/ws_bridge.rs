@@ -9,6 +9,7 @@
 //!   characters of `instanceId`.
 //! - Turning off and removing act on open sessions first and are the last to write the settings file.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -76,9 +77,12 @@ pub struct PairedBrowser {
     pub paired_at_ms: u64,
 }
 
+/// What a person set, as [WsBridge::watch] shows it.
 #[derive(Debug, Clone, Default)]
-struct State {
+pub struct State {
     enabled: bool,
+    /// Paired browsers may also come over Pen. Ends with `enabled`, so turning on never opens both.
+    remote: bool,
     /// Counts removals and turn-offs. A grant that began before one of them is refused.
     epoch: u64,
     /// Counts turn-offs, each of which ends every session.
@@ -96,8 +100,19 @@ impl PairedBrowser {
 }
 
 impl State {
-    fn admits(&self, run: u64, browser: &PairedBrowser) -> bool {
-        self.enabled && self.run == run && self.browsers.iter().any(|b| b.is(browser))
+    /// The list id and Noise key of each browser that may come over Pen now.
+    pub fn listed(&self) -> Vec<(String, String)> {
+        let browsers = self.browsers.iter().filter(|_| self.remote);
+        browsers
+            .map(|b| (b.id.clone(), b.noise_pub.clone()))
+            .collect()
+    }
+
+    fn admits(&self, run: u64, browser: &PairedBrowser, relayed: bool) -> bool {
+        self.enabled
+            && (self.remote || !relayed)
+            && self.run == run
+            && self.browsers.iter().any(|b| b.is(browser))
     }
 }
 
@@ -105,6 +120,8 @@ impl State {
 #[serde(rename_all = "camelCase")]
 struct Saved {
     enabled: bool,
+    #[serde(default)]
+    remote: bool,
     host_key: String,
     browsers: Vec<PairedBrowser>,
 }
@@ -114,10 +131,13 @@ pub struct WsBridge {
     host_key: BridgeSecret,
     identity: PenIdentity,
     state: watch::Sender<State>,
+    /// What a browser needs to come back over Pen, as the JSON it is sent, or why it cannot.
+    route: watch::Sender<Result<String, String>>,
     /// Held for every write of the settings file.
     saving: Mutex<()>,
     code: Mutex<Option<(Zeroizing<String>, Instant)>>,
-    failures: Mutex<(Instant, u32)>,
+    /// For each browser that came over Pen, and None for this machine.
+    failures: Mutex<HashMap<Option<String>, (Instant, u32)>>,
     sessions: Semaphore,
 }
 
@@ -150,6 +170,7 @@ impl WsBridge {
             PenIdentity::from_phone_noise_key(*host_key.as_bytes()).map_err(io::Error::other)?;
         let state = saved.map_or_else(State::default, |saved| State {
             enabled: saved.enabled,
+            remote: saved.remote && saved.enabled,
             epoch: 0,
             run: 0,
             browsers: saved.browsers,
@@ -159,9 +180,10 @@ impl WsBridge {
             host_key,
             identity,
             state: watch::Sender::new(state),
+            route: watch::Sender::new(Err(String::new())),
             saving: Mutex::new(()),
             code: Mutex::new(None),
-            failures: Mutex::new((Instant::now(), 0)),
+            failures: Mutex::default(),
             sessions: Semaphore::new(MAX_SESSIONS),
         })
     }
@@ -174,6 +196,35 @@ impl WsBridge {
         self.state.borrow().browsers.clone()
     }
 
+    pub fn watch(&self) -> watch::Receiver<State> {
+        self.state.subscribe()
+    }
+
+    pub fn set_route(&self, route: Result<String, String>) {
+        self.route
+            .send_if_modified(|now| std::mem::replace(now, route.clone()) != route);
+    }
+
+    /// Whether browsers may come over Pen, and why they cannot now.
+    pub fn remote(&self) -> (bool, Option<String>) {
+        (
+            self.state.borrow().remote,
+            self.route.borrow().clone().err(),
+        )
+    }
+
+    /// False while the carrier is off.
+    pub fn set_remote(&self, remote: bool) -> io::Result<bool> {
+        if !remote {
+            return self.restrict(|state| state.remote = false).map(|()| true);
+        }
+        let since = self.state.borrow().epoch;
+        self.extend(since, |state| {
+            state.remote = state.enabled;
+            state.enabled
+        })
+    }
+
     pub fn set_enabled(&self, enabled: bool) -> io::Result<()> {
         if enabled {
             let since = self.state.borrow().epoch;
@@ -183,6 +234,7 @@ impl WsBridge {
         }
         let saved = self.restrict(|state| {
             state.enabled = false;
+            state.remote = false;
             state.run += 1;
         });
         // After the state changed: a code made meanwhile saw the carrier on.
@@ -271,6 +323,7 @@ impl WsBridge {
         ensure_secure_run_dir(&self.data_dir.join("chrome-bridge")).map_err(io::Error::other)?;
         let saved = Saved {
             enabled: state.enabled,
+            remote: state.remote,
             host_key: self.host_key.to_base64url(),
             browsers: state.browsers.clone(),
         };

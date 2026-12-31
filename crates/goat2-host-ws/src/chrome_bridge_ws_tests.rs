@@ -39,13 +39,13 @@ impl WsHost for StubHost {
 }
 
 /// The settings route on a data folder of its own, with a carrier port that was free a moment ago.
-struct Served {
+pub(super) struct Served {
     url: String,
     port: u16,
     task: JoinHandle<()>,
 }
 
-async fn serve(data_dir: &std::path::Path, port: Option<u16>) -> Served {
+pub(super) async fn serve(data_dir: &std::path::Path, port: Option<u16>) -> Served {
     let free = || {
         std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -74,7 +74,12 @@ async fn serve(data_dir: &std::path::Path, port: Option<u16>) -> Served {
 }
 
 impl Served {
-    async fn ask(&self, query: &str, token: &str, action: Option<Value>) -> (u16, Value) {
+    pub(super) async fn ask(
+        &self,
+        query: &str,
+        token: &str,
+        action: Option<Value>,
+    ) -> (u16, Value) {
         let client = reqwest::Client::new();
         let url = format!("{}{query}", self.url);
         let request = match action {
@@ -85,7 +90,7 @@ impl Served {
         (answer.status().as_u16(), answer.json().await.unwrap())
     }
 
-    async fn act(&self, action: &str) -> Value {
+    pub(super) async fn act(&self, action: &str) -> Value {
         let (status, body) = self
             .ask("", "token", Some(json!({ "action": action })))
             .await;

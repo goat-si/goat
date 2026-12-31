@@ -32,14 +32,18 @@ use crate::chrome_bridge::{
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_FAILURES_PER_MINUTE: u32 = 30;
 const PAIR: u8 = 0x10;
+/// Flag of a record that holds [WsBridge::set_route]'s JSON, or null. Frames have 0 and 1.
+const ROUTE: u8 = 2;
 const STREAM: &str = "chrome";
 const PROFILE_PREFIX: usize = 8;
 
 impl WsBridge {
-    /// Serves one connection of `extension_id` until it ends. `waiting` is its place among unproved connections.
+    /// Serves one connection of `extension_id` until it ends. `waiting` is its place among unproved connections. One that
+    /// came over Pen names the browser Pen `admitted`: it has to prove that browser's key, and cannot pair.
     pub async fn serve<S, R>(
         self: &Arc<Self>,
         extension_id: &str,
+        admitted: Option<&str>,
         deadline: tokio::time::Instant,
         waiting: OwnedSemaphorePermit,
         mut tx: S,
@@ -49,7 +53,7 @@ impl WsBridge {
         R: Stream<Item = Vec<u8>> + Unpin + Send,
     {
         let why = self
-            .run(extension_id, deadline, waiting, &mut tx, &mut rx)
+            .run(extension_id, admitted, deadline, waiting, &mut tx, &mut rx)
             .await;
         tracing::info!(reason = ?why, "chrome websocket carrier connection ended");
         let _ = tokio::time::timeout(Duration::from_secs(5), tx.send(Outgoing::Close(why))).await;
@@ -58,6 +62,7 @@ impl WsBridge {
     async fn run<S, R>(
         self: &Arc<Self>,
         extension_id: &str,
+        admitted: Option<&str>,
         deadline: tokio::time::Instant,
         waiting: OwnedSemaphorePermit,
         tx: &mut S,
@@ -67,16 +72,18 @@ impl WsBridge {
         S: Sink<Outgoing> + Unpin + Send,
         R: Stream<Item = Vec<u8>> + Unpin + Send,
     {
-        if self.too_many_failures(false) {
+        if self.too_many_failures(admitted, false) {
             return Closed::Busy;
         }
         let mut state = self.state.subscribe();
         let (epoch, run) = match &*state.borrow_and_update() {
-            state if state.enabled => (state.epoch, state.run),
+            state if state.enabled && (state.remote || admitted.is_none()) => {
+                (state.epoch, state.run)
+            }
             _ => return Closed::Removed,
         };
         let opening = async {
-            let (session, pairing) = self.handshake(extension_id, tx, rx).await?;
+            let (session, pairing) = self.handshake(extension_id, admitted, tx, rx).await?;
             let mut incoming = Incoming {
                 rx,
                 cipher: session.recv,
@@ -94,7 +101,7 @@ impl WsBridge {
         let (browser, hello, incoming, cipher) = match opened {
             Ok(opened) => opened,
             Err(why) => {
-                self.too_many_failures(true);
+                self.too_many_failures(admitted, true);
                 return why;
             }
         };
@@ -104,24 +111,26 @@ impl WsBridge {
         drop(waiting);
         tokio::select! {
             biased;
-            _ = state.wait_for(|state| !state.admits(run, &browser)) => Closed::Removed,
+            _ = state.wait_for(|state| !state.admits(run, &browser, admitted.is_some())) => Closed::Removed,
             why = self.relay(extension_id, hello, incoming, cipher, tx) => why,
         }
     }
 
-    fn too_many_failures(&self, failed: bool) -> bool {
+    /// Counted for each browser over Pen, so that none can lock out another or this machine.
+    fn too_many_failures(&self, admitted: Option<&str>, failed: bool) -> bool {
         let mut failures = lock(&self.failures);
-        if failures.0.elapsed() >= Duration::from_secs(60) {
-            *failures = (Instant::now(), 0);
-        }
-        failures.1 += u32::from(failed);
-        failures.1 >= MAX_FAILURES_PER_MINUTE
+        failures.retain(|_, (since, _)| since.elapsed() < Duration::from_secs(60));
+        let from = admitted.map(str::to_owned);
+        let (_, count) = failures.entry(from).or_insert((Instant::now(), 0));
+        *count += u32::from(failed);
+        *count >= MAX_FAILURES_PER_MINUTE
     }
 
     /// The Noise session, and whether it came from a pairing code.
     async fn handshake<S, R>(
         &self,
         extension_id: &str,
+        admitted: Option<&str>,
         tx: &mut S,
         rx: &mut R,
     ) -> Result<(NoiseSession, bool), Closed>
@@ -131,7 +140,7 @@ impl WsBridge {
     {
         let mut first = small_message(rx).await?;
         let mut psk = None;
-        if first.first() == Some(&PAIR) {
+        if first.first() == Some(&PAIR) && admitted.is_none() {
             let (share, key) = self.answer_pairing(extension_id, &first[1..])?;
             psk = Some(key);
             send(tx, [&[PAIR], share.as_slice()].concat()).await?;
@@ -162,6 +171,9 @@ impl WsBridge {
             return Err(Closed::Protocol);
         }
         let id = base32_id(&responder.remote_static);
+        if admitted.is_some_and(|admitted| admitted != id) {
+            return Err(Closed::NotPaired);
+        }
         let paired = |b: &PairedBrowser| b.id == id && b.extension_id == extension_id;
         if psk.is_none() && !self.state.borrow().browsers.iter().any(paired) {
             return Err(Closed::NotPaired);
@@ -267,7 +279,14 @@ impl WsBridge {
         let Ok(broker) = connect_and_auth_ipc(&self.data_dir, &origin).await else {
             return Closed::BridgeDown;
         };
-        let (mut from_broker, mut to_broker) = tokio::io::split(broker);
+        let (from_broker, mut to_broker) = tokio::io::split(broker);
+        // A stream keeps a frame that is half read when the route changes.
+        let frames = futures_util::stream::unfold(from_broker, |mut broker| async {
+            let frame = read_frame_async(&mut broker, MAX_HOST_FRAME_BYTES).await;
+            frame.ok().map(|frame| (frame, broker))
+        });
+        let mut route = self.route.subscribe();
+        route.mark_changed();
         let up = async {
             let mut frame = hello;
             loop {
@@ -285,11 +304,29 @@ impl WsBridge {
             }
         };
         let down = async {
-            while let Ok(frame) = read_frame_async(&mut from_broker, MAX_HOST_FRAME_BYTES).await {
-                let mut parts = frame.chunks(MAX_PLAINTEXT - 1).peekable();
-                while let Some(part) = parts.next() {
-                    let last = u8::from(parts.peek().is_none());
-                    let Ok(record) = cipher.encrypt_record(&[&[last], part].concat()) else {
+            tokio::pin!(frames);
+            loop {
+                let records: Vec<Vec<u8>> = tokio::select! {
+                    biased;
+                    Ok(()) = route.changed() => {
+                        let route = route.borrow_and_update().clone();
+                        let route = route.unwrap_or_else(|_| "null".into());
+                        vec![[&[ROUTE], route.as_bytes()].concat()]
+                    }
+                    frame = frames.next() => {
+                        let Some(frame) = frame else {
+                            return Closed::Ended;
+                        };
+                        let mut parts = frame.chunks(MAX_PLAINTEXT - 1).peekable();
+                        std::iter::from_fn(|| {
+                            let part = parts.next()?;
+                            Some([&[u8::from(parts.peek().is_none())], part].concat())
+                        })
+                        .collect()
+                    }
+                };
+                for record in records {
+                    let Ok(record) = cipher.encrypt_record(&record) else {
                         return Closed::Protocol;
                     };
                     if let Err(why) = send(tx, record).await {
@@ -297,7 +334,6 @@ impl WsBridge {
                     }
                 }
             }
-            Closed::Ended
         };
         tokio::select! {
             why = up => why,

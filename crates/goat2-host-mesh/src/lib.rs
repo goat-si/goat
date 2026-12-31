@@ -32,6 +32,7 @@ pub(crate) mod pen_service {
 
 pub mod account_join;
 pub mod caller_authority;
+pub mod chrome_relay;
 pub mod code_join;
 pub mod control_plane;
 pub mod device_replacement;
