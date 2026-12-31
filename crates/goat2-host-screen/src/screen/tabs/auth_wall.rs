@@ -208,12 +208,25 @@ fn reaches_the_page(method: TabMethod) -> bool {
 /// Calls after which the page may have moved without the desktop saying where (its replies carry no URL).
 pub(super) fn may_navigate(method: TabMethod) -> bool {
     use TabMethod::*;
-    match method {
-        Navigate | Back | Forward | Reload | Click | RightClick => true,
-        TypeText | Paste | PressKey | SetValue | Drag | Select | Upload => true,
-        Dialog | Evaluate | WaitForFunction => true,
-        _ => false,
-    }
+    matches!(
+        method,
+        Navigate
+            | Back
+            | Forward
+            | Reload
+            | Click
+            | RightClick
+            | TypeText
+            | Paste
+            | PressKey
+            | SetValue
+            | Drag
+            | Select
+            | Upload
+            | Dialog
+            | Evaluate
+            | WaitForFunction
+    )
 }
 
 /// Whether this call must know the tab's current page before it goes out: it could act on the page, or the tab was
