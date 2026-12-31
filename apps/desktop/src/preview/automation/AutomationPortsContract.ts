@@ -99,7 +99,7 @@ export interface AutomationTabSource {
   scrollClearOfSticky?(runtimeTabId: string, backendNodeId: number, frameId?: string): Promise<boolean | "devtools_open" | "unavailable" | null>;
   fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code", frameId?: string): Promise<"ok" | FillRefusal>;
   fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string, frameId?: string): Promise<DomFillOutcome | FillRefusal>;
-  fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string, frameId?: string): Promise<DomFillOutcome | FillRefusal>;
+  fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string, frameId?: string, mayType?: (gateway?: string) => Promise<boolean>): Promise<DomFillOutcome | FillRefusal>;
   listPopups?(openerTabId?: string): ReadonlyArray<ManagedPopupTabRecord>;
   guestPartition?(runtimeTabId: string): string | null;
   hasPartition?(partition: string): boolean;

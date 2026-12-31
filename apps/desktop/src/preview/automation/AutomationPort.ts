@@ -59,7 +59,7 @@ export type AutomationRefusalReason =
   | "lease_lost"
   | "not_owner"
   | "method_not_allowed"
-  | "origin_mismatch" | "top_origin_mismatch"
+  | "origin_mismatch" | "top_origin_mismatch" | "card_form_unclear"
   | "field_mismatch"
   | "redaction_refused"
   | "redaction_history_lost"

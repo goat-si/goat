@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./testing/headlessChrome.test.harness.ts";
 import { createAutomationDomHelpers } from "./AutomationDomHelpers.ts";
-import type { FrameTreeNode } from "./ObservationDraftBuilder.ts";
+import { installAgentBrowserPolicy, resetAgentBrowserPolicyFloor } from "./browserPolicy.ts";
+import type { DomSnapshot, FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createOopifRouter } from "./OopifRouting.ts";
 
 const TAB = "tab-1";
@@ -92,6 +93,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     sendMain: (method, params) => page.sendCommand(method, params),
     onMessage: (listener) => page.on("message", listener),
     offMessage: (listener) => page.off("message", listener),
+    withFrames: (work) => router.withFrames(tabId, page, (send) => send(), work),
   }));
 
   const evaluate = async (expression: string, frameId?: string): Promise<unknown> => {
@@ -103,7 +105,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     const described = (await router.sendForFrame(TAB, page, "DOM.describeNode", { objectId: found.result.objectId }, frameId)) as { node: { backendNodeId: number } };
     return described.node.backendNodeId;
   };
-  const open = async (path: string): Promise<void> => {
+  const open = async (path: string, site = origin): Promise<void> => {
     router.clearTab(TAB);
     const loaded = new Promise<void>((resolve) => {
       const listener = (_event: unknown, method: string, _params: unknown, sessionId?: string): void => {
@@ -113,7 +115,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
       };
       page.on("message", listener);
     });
-    await page.sendCommand("Page.navigate", { url: `${origin}${path}` });
+    await page.sendCommand("Page.navigate", { url: `${site}${path}` });
     await loaded;
   };
   /** Records the iframe through the stitcher observe() uses, and answers its frame id. */
@@ -246,25 +248,76 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     assert.equal(await evaluate("changes.p"), "pw-3");
   });
 
-  it("never puts a payment card into a gift, loyalty, rewards, discount, coupon, promo or voucher field", async () => {
-    const card = { number: "4111111111111111", expMonth: "7", expYear: "2031", cvc: "839" };
-    const fill = async (fields: string, target?: string, only: Partial<typeof card> = card): Promise<unknown> => {
-      await evaluate(`document.body.innerHTML = ${JSON.stringify(fields)}; 1`);
-      const filled = await helpers.fillCardFields(TAB, target === undefined ? undefined : await nodeId(target), only, origin);
-      assert.ok(filled !== null && typeof filled === "object", String(filled));
-      return [filled.filledFields.join(), ...((await evaluate("[...document.querySelectorAll('input')].map((el) => el.value)")) as string[])];
+  it("sends a payment gateway's frame only the parts it shows, and only on the card's own page", async () => {
+    const [shop, number] = ["https://www.shop.test", "4111111111111111"];
+    const card = { number, expMonth: "7", expYear: "2031", cvc: "839", name: "Jun Kim" };
+    const frame = (at: string) => `<iframe src="https://${at}" style="width:400px;height:90px"></iframe>`;
+    const both = frame("js.stripe.com/number") + frame("js.stripe.com/rest");
+    const gateway = `<script>document.write(location.pathname === "/number" ? '<input autocomplete="cc-number">' : '<input autocomplete="cc-exp"><input autocomplete="cc-csc"><input autocomplete="cc-number" style="display:none">')</script>`;
+    const claimed: string[] = [];
+    let [body, asks] = ["", Infinity];
+    const served = (_event: unknown, method: string, params: unknown, sessionId?: string): void => {
+      if (method !== "Fetch.requestPaused") return;
+      const { requestId, request } = params as { requestId: string; request: { url: string } };
+      const { hostname, pathname } = new URL(request.url);
+      const html = hostname === "promo.test" ? `<script>location.replace("https://js.stripe.com/number")</script>` : hostname.startsWith("ads.") || pathname === "/inner" ? both : hostname === "www.shop.test" ? body : gateway;
+      void page.sendCommand("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "text/html" }], body: Buffer.from(html).toString("base64") }, sessionId);
     };
-    await open("/dir");
-    const checkout = '<form><input id="gift" name="giftCardNumber"><input name="giftCardSecurityCode"><input name="promoCode"><input id="own" name="cardNumber"><input placeholder="MM / YY"><input name="cvv"></form>';
-    const paid = ["number,expMonth,expYear,cvc", "", "", "", card.number, "07/31", card.cvc];
-    assert.deepEqual([await fill(checkout), await fill(checkout, "own"), await fill(checkout, "gift")], [paid, paid, paid]);
-    // The field a person names wins over another one the page marks as the card number.
-    assert.deepEqual(await fill('<form><input id="own" name="cardNumber"><input autocomplete="cc-number"></form>', "own"), ["number", card.number, ""]);
-    for (const field of ['name="giftCardNumber"', 'autocomplete="cc-number" aria-label="Gift card number"', 'name="loyaltyCardNumber"', 'id="myRewardsCardNumber"', 'name="discountCardNumber"', 'name="cardnumber" placeholder="Coupon code"', 'name="promoCardNumber"', 'name="card_number" aria-label="Voucher"', 'name="gift"', 'id="loyaltyId"'])
-      for (const target of [undefined, "document.querySelector('input')"]) assert.deepEqual(await fill("<input " + field + ">", target, { number: card.number }), ["", ""], field);
-    for (const field of ['name="giftCardCvv"', 'autocomplete="cc-csc" placeholder="Voucher PIN"']) assert.deepEqual(await fill("<input " + field + ">", "document.querySelector('input')", { cvc: card.cvc }), ["", ""], field);
-    for (const field of ['aria-label="Credit or gift card number"', 'id="gift-card-order-card-number"', 'autocomplete="section-gift billing cc-number"'])
-      assert.deepEqual(await fill("<input " + field + ">", undefined, { number: card.number }), ["number", card.number], field);
+    /** Fills the card, and answers the outcome with what every field of the page and of the gateways holds then. */
+    const fill = async (html: string, parts: Partial<typeof card> = card, target?: string): Promise<unknown> => {
+      body = html;
+      await open("/", shop);
+      const filled = await helpers.fillCardFields(TAB, target ? await nodeId(target) : undefined, parts, shop, undefined, async (each = "page") => (claimed.push(each), (asks -= 1) >= 0));
+      const held = "[...document.querySelectorAll('input')].map((el) => el.value).filter(Boolean)";
+      const values = [await evaluate(held)];
+      await router.withFrames(TAB, page, (send) => send(), async (openFrame) => {
+        const { documents, strings } = (await page.sendCommand("DOMSnapshot.captureSnapshot", { computedStyles: [] })) as DomSnapshot;
+        for (const { nodes } of documents) for (const [at, name] of (nodes.nodeName ?? []).entries()) {
+          if (strings[name] !== "IFRAME" || nodes.contentDocumentIndex?.index.includes(at)) continue;
+          const { node } = (await page.sendCommand("DOM.describeNode", { backendNodeId: nodes.backendNodeId?.[at] })) as { node: { frameId: string } };
+          const seen = (await (await openFrame(node.frameId)).send("Runtime.evaluate", { expression: held, returnByValue: true })) as { result: { value: unknown } };
+          values.push(seen.result.value);
+        }
+      });
+      return [filled !== null && typeof filled === "object" ? [filled.delivery, filled.filledFields.join()] : filled, values.flat().sort()];
+    };
+    page.on("message", served);
+    await page.sendCommand("Fetch.enable");
+    try {
+      const own = '<input name="email"><input style="display:none" autocomplete="cc-name"><input autocomplete="cc-name">';
+      const field = '<input autocomplete="cc-number">';
+      const [other, gift] = [frame("eu.squareup.com/number"), frame("js.stripe.com/number?type=giftcard")];
+      const hidden = `<div style="opacity:0">${other}</div>`;
+      const all = [["complete", "number,expMonth,expYear,cvc,name"], ["07/31", number, "839", "Jun Kim"]];
+      for (const html of [own + both, own + hidden + both, own + gift + both, own + `<div class="payment-method--giftcard">${other}</div>` + both, own + '<iframe src="/inner" style="width:500px;height:300px"></iframe>', own + "<div><template shadowrootmode=closed>" + both + "</template></div>"])
+        assert.deepEqual(await fill(html), all, html);
+      // Another gateway's frame gets nothing, whatever it asks for.
+      assert.deepEqual(await fill(own + frame("js.stripe.com/number") + frame("eu.squareup.com/rest")), [["partial", "number,name"], [number, "Jun Kim"]]);
+      assert.deepEqual([...new Set(claimed)], ["https://js.stripe.com", "page"]);
+      // What stops a fill while the frames are read keeps the card off the page and out of the frames.
+      const stopAfter = async (allowed: number, html: string) => ((asks = allowed), await fill(html).finally(() => (asks = Infinity)));
+      for (const [allowed, html] of [[0, own + both], [1, both], [0, field], [0, field + hidden]] as const) assert.deepEqual(await stopAfter(allowed, html), ["stopped", []], html);
+      // Between two fields, what is typed already is told.
+      for (const [allowed, names, held] of [[2, "name", ["Jun Kim"]], [3, "number,name", [number, "Jun Kim"]]] as const) assert.deepEqual(await stopAfter(allowed, own + both), [["partial", names], held]);
+      // A field the agent names gets a part only when it asks for it. A sandboxed gateway and many frames change nothing.
+      for (const html of ["", both]) assert.deepEqual(await fill('<input id="mine" name="gift">' + html, { number }, "mine"), html ? [["complete", "number"], [number]] : [["none", ""], []]);
+      assert.deepEqual(await fill('<input name="cardNumber" id="mine">' + field + "<iframe></iframe>".repeat(65) + other.replace("<iframe", "<iframe sandbox"), { number }, "mine"), [["complete", "number"], [number]]);
+      assert.deepEqual(await fill(both, { number, cvc: card.cvc }), [["complete", "number,cvc"], [number, "839"]]);
+      assert.deepEqual(await fill(`<form>${field}</form>` + hidden, { number }), [["complete", "number"], [number]]);
+      const late = other.replace("<iframe", '<p style="height:9000px"></p><iframe loading="lazy"');
+      for (const html of [own + frame("js.stripe.com/rest"), both + other, field + both, both + late, own + gift, own + hidden, "<form><input autofocus></form><form>" + field + "</form>" + hidden])
+        assert.deepEqual(await fill(html), ["card_form_unclear", []], html);
+      for (const html of [frame("ads.shop.test"), frame("promo.test"), frame("js.stripe.com:8443/number") + frame("promo.test")]) assert.deepEqual(await fill(html), ["top_origin_mismatch", []], html);
+      assert.deepEqual(await fill(frame("ads.test")), [["none", ""], []]);
+      // A host the person blocked is no gateway.
+      installAgentBrowserPolicy({ generation: 1, agentAccess: true, blockedBrowserHosts: ["stripe.com"], captureRedaction: "all" });
+      assert.deepEqual(await fill(both), [["none", ""], []]);
+    } finally {
+      resetAgentBrowserPolicyFloor();
+      installAgentBrowserPolicy({ generation: 1, agentAccess: true, blockedBrowserHosts: [], captureRedaction: "all" });
+      page.off("message", served);
+      await page.sendCommand("Fetch.disable");
+    }
   });
 
   it("types only the username while the page keeps its password field out of sight", async () => {

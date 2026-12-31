@@ -110,7 +110,7 @@ describe("fill_fields.js: payment card number and security code", () => {
     { autocomplete: "cc-csc", name: "giftCardPin" },
     { autocomplete: "cc-csc", placeholder: "Voucher PIN" },
   ])("never puts the card number or the security code into %j", (attributes) => {
-    expect(fillForm([attributes])).toEqual({ values: [""], filledFields: [] });
+    for (const named of [false, true]) expect(fillForm([attributes], CARD, named)).toEqual({ values: [""], filledFields: [] });
   });
 
   it.each<Attributes>([
@@ -123,6 +123,7 @@ describe("fill_fields.js: payment card number and security code", () => {
     ...each("id", "creditOrGiftCardNumber", "gift-card-or-credit-card-number"),
     { name: "giftCardNumber", "aria-label": "Credit or gift card number" },
     { autocomplete: "cc-number", "aria-label": "Credit or gift card" },
+    { id: "gift-order-1842-card-number", name: "giftCardNumber", "aria-label": "Credit or gift card number" },
     // Fields that ask for a payment card alone.
     { autocomplete: "cc-number" },
     ...each("name", "cardnumber", "cardNumber"),
@@ -156,6 +157,10 @@ describe("fill_fields.js: payment card number and security code", () => {
       { name: "cvv" },
     ]);
     expect(store.values).toEqual(["", CARD.number, "", CARD.cvc]);
+    // The field a person names wins over another one the page marks as the card number.
+    expect(fillForm([{ name: "cardNumber" }, { autocomplete: "cc-number" }], CARD, true).values).toEqual([CARD.number, ""]);
+    // The number alone goes into no field that does not ask for it, also when that field is named.
+    expect(fillForm([{ name: "gift" }], { kind: "card", origin: ORIGIN, number: CARD.number }, true).values).toEqual([""]);
   });
 
   it("stays fast on attributes made to be slow", () => {

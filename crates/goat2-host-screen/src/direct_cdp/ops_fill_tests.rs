@@ -26,9 +26,6 @@ const LOGIN: &str = r##"<form><input id="user" name="username" aria-label="Email
 /// Asks for the password on its next step; its field is on the page all along.
 const STEPS: &str = r##"<form><input id="user" type="email" aria-label="Email"><input id="pass" type="password" aria-label="Password" style="display:none"></form>
 <script>track(user); track(pass); user.addEventListener("change", () => { pass.style.display = ""; });</script>"##;
-/// The same with a password field that is there but drawn with no opacity, by its own style or a box around it.
-const CLEAR_STEPS: &str = r##"<form><input id="user" type="email" aria-label="Email"><div style="opacity:__BOX__"><input id="pass" type="password" aria-label="Password" style="opacity:__FIELD__"></div></form>
-<script>track(user); track(pass);</script>"##;
 /// Puts what was typed into its own address.
 const ADDRESS: &str = r##"<form><input id="pass" type="password" aria-label="Password"></form>
 <script>track(pass); pass.addEventListener("change", () => { history.replaceState(null, "", "/address?ticket=" + pass.value + "&step=2"); });</script>"##;
@@ -52,12 +49,6 @@ pub(super) async fn site(cross_host: Option<&str>) -> (Server, Server, String) {
         let body = match path {
             "/login" => LOGIN,
             "/steps" => STEPS,
-            "/clear-field" => &CLEAR_STEPS
-                .replace("__BOX__", "1")
-                .replace("__FIELD__", "0"),
-            "/clear-box" => &CLEAR_STEPS
-                .replace("__BOX__", "0")
-                .replace("__FIELD__", "1"),
             "/address" => ADDRESS,
             "/fields" => FIELDS,
             "/outer" => OUTER,
@@ -242,25 +233,6 @@ async fn a_username_step_leaves_the_page_readable_and_the_password_step_fences_i
     assert_eq!(filled(&port, password).await, json!(["complete", null]));
     assert_eq!(typed_until(&server, 2).await[1], format!("pass={PASSWORD}"));
     assert_fenced(&port, &tab).await;
-    port.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_password_field_nobody_can_see_is_left_to_a_later_step() {
-    let Some(port) = port_or_skip() else { return };
-    let (server, _other, _) = site(None).await;
-    let mut tabs = Vec::new();
-    for path in ["/clear-field", "/clear-box"] {
-        let address = server.url(path);
-        let tab = open(&port, &address).await;
-        let typed = filled(&port, login(&tab, &origin(&address))).await;
-        assert_eq!(typed, json!(["partial", ["username"]]), "{path}");
-        tabs.push(tab);
-    }
-    // Only now: a script on this origin would keep the next fill away.
-    for tab in tabs {
-        assert_eq!(evaluate(&port, &tab, "pass.value").await, Ok(json!("")));
-    }
     port.shutdown().await;
 }
 

@@ -16,9 +16,6 @@ const MIXED: &str = r##"<form id="gift-card-order">
 <input name="giftCardNumber" autocomplete="cc-number"><input id="gift-card-security-code">
 <input aria-label="Loyalty card number"><input placeholder="Voucher code" name="card_number">
 <input name="cardNumber"><input name="expiry" placeholder="MM / YY"><input name="securityCode"><input name="cardholder"></form>"##;
-/// One field for either kind of card, in an order whose own id says gift.
-const EITHER: &str = r##"<form><input id="gift-order-1842-card-number" name="giftCardNumber" aria-label="Credit or gift card number">
-<input autocomplete="cc-exp"><input id="gift-card-order-cvv"></form>"##;
 /// Only a gift card is asked for.
 const GIFT: &str = r##"<form><input id="eGiftCardNumber" autocomplete="cc-number"><input name="giftCardCvv" autocomplete="cc-csc"></form>"##;
 
@@ -47,7 +44,6 @@ async fn a_payment_card_never_goes_into_gift_loyalty_or_voucher_fields() {
     let server = Server::start(Arc::new(|path: &str| {
         let form = match path {
             "/mixed" => MIXED,
-            "/either" => EITHER,
             "/gift" => GIFT,
             _ => "",
         };
@@ -73,11 +69,6 @@ async fn a_payment_card_never_goes_into_gift_loyalty_or_voucher_fields() {
     assert_eq!(mixed["delivery"], "complete", "{mixed}");
     let all = format!("||||{NUMBER}|07%2F31|839|Jun%20Kim");
     assert_eq!(typed_until(&server, 1).await, [all], "{mixed}");
-    let (either, _) = fill("/either").await;
-    let parts = json!(["number", "expMonth", "expYear", "cvc"]);
-    assert_eq!(either["filledFields"], parts);
-    let some = format!("{NUMBER}|07%2F31|839");
-    assert_eq!(typed_until(&server, 2).await[1], some);
     port.shutdown().await;
 }
 

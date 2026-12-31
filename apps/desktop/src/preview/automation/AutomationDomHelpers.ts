@@ -23,7 +23,8 @@ export interface LiveSession {
   readonly isDestroyed: () => boolean;
   readonly isDevToolsOpened: () => boolean;
   readonly send: DebuggerSend;
-  readonly chooserSessionId?: () => string | undefined;
+  /** withFrames opens frames no observation shows, a payment gateway's, while work runs. */
+  readonly chooserSessionId?: () => string | undefined; readonly withFrames?: import("./AutomationCardGateways.ts").WithFrames;
   readonly sendMain?: DebuggerSend;
   /** Never refused, also when the agent just lost the tab: undoes what the helper itself pressed or switched on, nothing else. */
   readonly letGo?: { readonly send: DebuggerSend; readonly sendMain: DebuggerSend };

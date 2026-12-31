@@ -1,5 +1,6 @@
 import { redactAxTreePasswords } from "@goat2/browser-core";
 import { isSensitiveField } from "@goat2/secret-redaction";
+import { withOpenFrames } from "./AutomationCardGateways.ts";
 import { autoAttachCoordinatorFor, type AttachedFrameTarget, type AutoAttachLease } from "../AutoAttachCoordinator.ts";
 import {
   collectSafeOopifObservations,
@@ -593,6 +594,20 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     }
   };
 
+  /** The sessions of private frames stay open while work runs, and are dropped after it. */
+  const keepingPrivateFrames = async <T>(tabId: string, work: () => Promise<T>): Promise<T> => {
+    stitching.set(tabId, (stitching.get(tabId) ?? 0) + 1);
+    try {
+      return await work();
+    } finally {
+      const left = (stitching.get(tabId) ?? 1) - 1;
+      stitching.delete(tabId);
+      if (left > 0) stitching.set(tabId, left);
+      // Also a frame that went to a sign-in or payment page after an observe listed it.
+      else for (const target of leaseByTab.get(tabId)?.lease.targets() ?? []) if (isPrivateFrame(target.url)) detachSession(tabId, target.sessionId);
+    }
+  };
+
   const createOopifStitcher = (
     tabId: string,
     debuggerOf: FlattenedDebugger,
@@ -899,21 +914,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
       }
       return { draft: stitched, sensitiveValues: collectedSensitiveValues, cookies: collectedCookies };
     };
-    return async (baseDraft) => {
-      stitching.set(tabId, (stitching.get(tabId) ?? 0) + 1);
-      try {
-        return await stitch(baseDraft);
-      } finally {
-        const left = (stitching.get(tabId) ?? 1) - 1;
-        if (left > 0) stitching.set(tabId, left);
-        else {
-          stitching.delete(tabId);
-          // A frame that went to a sign-in or payment page after this observe listed it.
-          const lease = leaseByTab.get(tabId)?.lease;
-          for (const target of lease?.targets() ?? []) if (isPrivateFrame(target.url)) lease?.dropSession(target.sessionId);
-        }
-      }
-    };
+    return (baseDraft) => keepingPrivateFrames(tabId, () => stitch(baseDraft));
   };
 
   const frameOffset = async (
@@ -933,6 +934,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     setInProcessFrames,
     setTabRoutes,
     frameOffset,
+    withFrames: <T>(tabId: string, debuggerOf: FlattenedDebugger, allowed: Parameters<typeof withOpenFrames>[1], work: Parameters<typeof withOpenFrames<T>>[3]) => keepingPrivateFrames(tabId, () => withOpenFrames(debuggerOf, allowed, () => leaseFor(tabId, debuggerOf).enable(), work)),
     sessionForFrame(tabId: string, frameId: string) {
       const route = routesByTab.get(tabId)?.get(frameId);
       const host = route?.isInProcessAlias ? route.parentFrameId : frameId;

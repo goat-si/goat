@@ -2,22 +2,32 @@
 // no navigation or page script comes between the two.
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { runCardFill } from "./AutomationCardGateways.ts";
 import type { DomFillOutcome, LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
 import { FILL_FIELDS_SCRIPT, isolatedWorld, readTopFrameId, resolveInWorld } from "./AutomationPortShared.ts";
 
-const FILL_WORLD_NAME = "goat2-fill-fields";
+export const FILL_WORLD_NAME = "goat2-fill-fields";
 const FRAME_PROOF_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/fill_frame_proof.js", import.meta.url), "utf8").trim();
 const PROVEN_FILL_SCRIPT = `function (args, target) { return ${FRAME_PROOF_SCRIPT}(args) || ${FILL_FIELDS_SCRIPT.trim()}(args, target); }`;
 
 // target_gone means nothing was typed. With unknown_after_effect the page may have received the fill.
-export type FillRefusal = "field_mismatch" | "origin_mismatch" | "top_origin_mismatch" | "target_gone" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
+export type FillRefusal = "field_mismatch" | "origin_mismatch" | "top_origin_mismatch" | "card_form_unclear" | "stopped" | "target_gone" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
 
-interface FillInput {
+export interface FillInput {
   readonly tabId: string;
   readonly backendNodeId: number | undefined;
   readonly frameId: string | undefined;
+  /** Asked right before the call that types. */
+  readonly mayType?: (() => Promise<boolean>) | undefined;
   /** What fill_fields.js takes. A value that is not given is left out. */
-  readonly args: { readonly kind: "secret" | "one_time_code" | "login" | "card"; readonly origin: string } & Readonly<Record<string, string | undefined>>;
+  readonly args: { readonly kind: "secret" | "one_time_code" | "login" | "card"; readonly origin: string } & Readonly<Record<string, string | boolean | undefined>>;
+}
+
+export interface FillTarget {
+  readonly session: LiveSession;
+  readonly frameId: string;
+  /** Whether the documents around the frame may surround it. Left out for the page itself. */
+  readonly admits?: (around: readonly unknown[]) => boolean | Promise<boolean>;
 }
 
 /** The registrable domain of an https origin, or null. Different customers of a shared host are different sites. */
@@ -40,25 +50,28 @@ async function surroundedByOwnSite(origin: string, around: readonly unknown[]): 
   return around.every((ancestor) => typeof ancestor === "string" && URL.canParse(ancestor) && site !== null && secureSite(ancestor, isPublicSuffix) === site);
 }
 
+export type RunFill = (input: FillInput, known?: FillTarget) => Promise<DomFillOutcome | FillRefusal>;
+
 export function createCredentialFillHelpers(sessionFor: SessionLookup) {
   const targetOf = async (
     tabId: string,
     backendNodeId: number | undefined,
     frameId: string | undefined,
-  ): Promise<{ readonly session: LiveSession; readonly frameId: string; readonly framed: boolean } | FillRefusal> => {
+    origin: string,
+  ): Promise<FillTarget | FillRefusal> => {
     const top = await sessionFor(tabId);
     if (top === null || typeof top === "string") return top;
     const topFrameId = await readTopFrameId((method, params) => top.send(method, params)).catch(() => null);
     // Observed main-frame refs carry the top frame's id.
-    if (frameId === undefined || frameId === topFrameId) return topFrameId === null ? "origin_mismatch" : { session: top, frameId: topFrameId, framed: false };
+    if (frameId === undefined || frameId === topFrameId) return topFrameId === null ? "origin_mismatch" : { session: top, frameId: topFrameId };
     // A frame alone names no field, and the focused element is looked up in the top document only.
     if (backendNodeId === undefined) return "field_mismatch";
     const session = await sessionFor(tabId, frameId);
-    return session === null || typeof session === "string" ? session : { session, frameId, framed: true };
+    return session === null || typeof session === "string" ? session : { session, frameId, admits: (around) => surroundedByOwnSite(origin, around) };
   };
 
-  const runFill = async (input: FillInput): Promise<DomFillOutcome | FillRefusal> => {
-    const target = await targetOf(input.tabId, input.backendNodeId, input.frameId);
+  const runFill: RunFill = async (input, known) => {
+    const target = known ?? (await targetOf(input.tabId, input.backendNodeId, input.frameId, input.args.origin));
     if (target === null || typeof target === "string") return target;
     const { session } = target;
     const send = (method: string, params: Record<string, unknown>) => session.send(method, params);
@@ -76,7 +89,7 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
         if (objectId === null) return "origin_mismatch";
       }
       let ancestors: readonly unknown[] | undefined;
-      if (target.framed) {
+      if (target.admits) {
         // Nothing secret is sent for this.
         const proof = (await send("Runtime.callFunctionOn", {
           executionContextId,
@@ -86,8 +99,9 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
         })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: { readonly ancestors?: readonly unknown[] } | null } } | null;
         if (!proof || proof.exceptionDetails !== undefined) return "top_origin_mismatch";
         ancestors = proof.result?.value?.ancestors ?? [];
-        if (!(await surroundedByOwnSite(input.args.origin, ancestors))) return "top_origin_mismatch";
+        if (!(await target.admits(ancestors))) return "top_origin_mismatch";
       }
+      if (input.mayType && !(await input.mayType())) return "stopped";
       started = true;
       const reply = (await send("Runtime.callFunctionOn", {
         executionContextId,
@@ -136,9 +150,10 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
       card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string },
       origin: string,
       frameId?: string,
+      mayType?: (gateway?: string) => Promise<boolean>,
     ): Promise<DomFillOutcome | FillRefusal> {
       const { number, expMonth: expiryMonth, expYear: expiryYear, cvc, name } = card;
-      return runFill({ tabId, backendNodeId, frameId, args: { kind: "card", origin, number, expiryMonth, expiryYear, cvc, name } });
+      return runCardFill({ sessionFor, runFill, mayType }, { tabId, backendNodeId, frameId, args: { kind: "card", origin } }, { number, expiryMonth, expiryYear, cvc, name });
     },
   };
 }

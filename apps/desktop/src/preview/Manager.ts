@@ -347,7 +347,7 @@ export const createPreviewManager = (
     return {
       isDestroyed: () => found.wc.isDestroyed(), isDevToolsOpened: () => found.wc.isDevToolsOpened(),
       send: (method, params) => whileHeld(() => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId)),
-      chooserSessionId: () => frameId && oopifRouter.sessionForFrame(tabId, frameId),
+      chooserSessionId: () => frameId && oopifRouter.sessionForFrame(tabId, frameId), withFrames: (work) => oopifRouter.withFrames(tabId, flattened, whileHeld, work),
       sendMain: (method, params) => whileHeld(() => found.session.debugger.sendCommand(method, params)),
       letGo: {
         send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
