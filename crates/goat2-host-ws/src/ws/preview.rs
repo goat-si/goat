@@ -99,12 +99,18 @@ pub(super) fn subscribe_preview_frames(
             let live = tx.live.clone();
             let handle = tokio::spawn(async move {
                 while let Some((event, gate_gen, carry_private)) = rx.next_stamped().await {
+                    let is_picture =
+                        matches!(event, goat2_contracts::PreviewFrameEvent::Frame { .. });
                     let frame = HostFrame::PreviewFrame {
                         sub_id: sub_id.clone(),
                         thread_id: thread_id.clone(),
                         event,
                     };
-                    if slot.put(frame, gate_gen, carry_private) {
+                    let was_taken = slot.put(frame, gate_gen, carry_private);
+                    if is_picture {
+                        rx.picture_offered(!was_taken);
+                    }
+                    if was_taken {
                         enqueue(
                             &tx,
                             Outgoing {

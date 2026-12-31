@@ -77,8 +77,9 @@ impl BrowserLiveFramesHub {
                     continue;
                 }
                 Some(picture) => match self.deliver_cast(&key, &picture, gate) {
-                    Some(next) => {
+                    Some((next, is_crowded)) => {
                         first_by = None;
+                        feed.set_crowded(is_crowded);
                         next
                     }
                     None => return true,
@@ -96,13 +97,20 @@ impl BrowserLiveFramesHub {
     }
 
     /// Hands the picture to each viewer that has not had it and may have one now. Returns when the next one
-    /// may, None when nobody is left.
-    fn deliver_cast(&self, key: &CaptureKey, picture: &CastPicture, gate: u64) -> Option<Instant> {
+    /// may and whether no line keeps up, None when nobody is left.
+    fn deliver_cast(
+        &self,
+        key: &CaptureKey,
+        picture: &CastPicture,
+        gate: u64,
+    ) -> Option<(Instant, bool)> {
         let now = Instant::now();
         let mut event = None;
         let mut next = None;
+        let mut is_crowded = true;
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         for entry in viewers.values_mut().filter(|entry| entry.key(now) == *key) {
+            is_crowded &= entry.line.is_crowded;
             let due = entry.next_due_at.unwrap_or(now);
             let is_new = entry.cast_shown != Some((picture.id, gate));
             if is_new && due <= now {
@@ -123,7 +131,7 @@ impl BrowserLiveFramesHub {
             };
             next = Some(next.map_or(wait, |next: Instant| next.min(wait)));
         }
-        next
+        next.map(|next| (next, is_crowded))
     }
 
     fn cast_event(&self, picture: &CastPicture) -> PreviewFrameEvent {

@@ -272,6 +272,47 @@ struct ViewerEntry {
     cast_shown: Option<(u64, u64)>,
     /// It polls until then.
     cast_after: Option<Instant>,
+    line: Line,
+}
+
+/// Whether the pictures of a viewer reach it in time (after OnTheirWay of ovis-sh/ovis, see docs/PROVENANCE.md).
+/// It counts once for each picture that was sent, however many had to give way meanwhile, so a line that always
+/// loses some adds up and a single stall does not.
+#[derive(Default)]
+struct Line {
+    is_crowded: bool,
+    /// A picture gave way to a newer one since the last that was sent.
+    is_late: bool,
+    against: u32,
+}
+
+impl Line {
+    const LATE: u32 = 3;
+    const IN_TIME: u32 = 12;
+
+    /// Takes whether a new picture replaced one that was not sent yet. True when that changes the line.
+    fn offered(&mut self, replaced: bool) -> bool {
+        if replaced {
+            self.is_late = true;
+            return false;
+        }
+        let was_late = std::mem::take(&mut self.is_late);
+        self.against = if was_late == self.is_crowded {
+            0
+        } else {
+            self.against + 1
+        };
+        let enough = if self.is_crowded {
+            Self::IN_TIME
+        } else {
+            Self::LATE
+        };
+        let changes = self.against >= enough;
+        if changes {
+            (self.is_crowded, self.against) = (was_late, 0);
+        }
+        changes
+    }
 }
 
 struct OwnerWatcherGuard(Option<tokio::task::JoinHandle<()>>);
@@ -465,6 +506,7 @@ impl BrowserLiveFramesHub {
                     last_unavailable: None,
                     cast_shown: None,
                     cast_after: None,
+                    line: Line::default(),
                 },
             );
         }
@@ -600,6 +642,17 @@ impl BrowserLiveFramesRx {
 
     pub async fn next_stamped(&mut self) -> Option<(PreviewFrameEvent, u64, bool)> {
         self.queue.next_stamped().await
+    }
+
+    /// Tells whether the picture just offered to the writer replaced one that was still waiting to be sent.
+    pub fn picture_offered(&self, replaced: bool) {
+        let mut viewers = self.hub.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = viewers.get_mut(&self.viewer_id);
+        let changes = entry.is_some_and(|entry| entry.line.offered(replaced));
+        drop(viewers);
+        if changes {
+            self.hub.viewers_changed.send_replace(());
+        }
     }
 }
 

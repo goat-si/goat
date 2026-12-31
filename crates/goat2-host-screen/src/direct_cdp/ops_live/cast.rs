@@ -31,6 +31,9 @@ const STRAYS_LAST: Duration = Duration::from_secs(1);
 pub(crate) const DISPLAY_LEAD: Duration = Duration::from_millis(50);
 const CALL_BUDGET: Duration = Duration::from_secs(1);
 const JPEG_QUALITY: u8 = 65;
+/// Of a moving page while the line of everybody who looks is too slow.
+const LOW_JPEG_QUALITY: u8 = 40;
+const QUALITY_STAYS: Duration = Duration::from_secs(2);
 const WEBP_QUALITY: u8 = 80;
 /// Of a resting page that is made smaller for its viewer.
 const REST_JPEG_QUALITY: u8 = 85;
@@ -63,9 +66,18 @@ pub struct CastFeed {
     pub(crate) asks: mpsc::UnboundedSender<u64>,
     pub(crate) looks: Arc<AtomicU64>,
     pub(crate) pictures: watch::Receiver<Option<Arc<CastPicture>>>,
+    /// Held while the line of this feed keeps up. The cast lowers its quality once no feed holds it.
+    pub(crate) keeps_up: Option<Arc<()>>,
+    pub(crate) line: Weak<()>,
 }
 
 impl CastFeed {
+    pub(crate) fn set_crowded(&mut self, crowded: bool) {
+        if crowded == self.keeps_up.is_some() {
+            self.keeps_up = self.line.upgrade().filter(|_| !crowded);
+        }
+    }
+
     /// Asks for the page as it is from now on. Only pictures with at least the answered number are.
     pub(crate) fn look_again(&self) -> u64 {
         let look = self.looks.fetch_add(1, Ordering::AcqRel) + 1;
@@ -90,6 +102,7 @@ pub(crate) struct CastSlot {
     asks: mpsc::WeakUnboundedSender<u64>,
     looks: Arc<AtomicU64>,
     pictures: watch::Receiver<Option<Arc<CastPicture>>>,
+    line: Weak<()>,
     width: u32,
 }
 
@@ -107,6 +120,8 @@ impl CastSlot {
             asks,
             looks: self.looks.clone(),
             pictures: self.pictures.clone(),
+            keeps_up: self.line.upgrade(),
+            line: self.line.clone(),
         }
     }
 }
@@ -127,11 +142,13 @@ pub(crate) fn open(browser: &Arc<Browser>, tab: &ScreenTabRef, width: u32) -> Op
         let (events_tx, events) = mpsc::unbounded_channel();
         let (asks_tx, asks) = mpsc::unbounded_channel();
         let (shown, pictures) = watch::channel(None);
+        let line = Arc::new(());
         let slot = CastSlot {
             events: events_tx,
             asks: asks_tx.downgrade(),
             looks: Arc::default(),
             pictures,
+            line: Arc::downgrade(&line),
             width,
         };
         let task = CastTask {
@@ -142,6 +159,9 @@ pub(crate) fn open(browser: &Arc<Browser>, tab: &ScreenTabRef, width: u32) -> Op
             events,
             asks,
             shown,
+            line,
+            is_low: false,
+            quality_until: Instant::now(),
             width,
             look: 0,
             drawn_since: 0,
@@ -170,6 +190,7 @@ struct TabNow {
     held_until: u64,
     /// The page answers no capture while a dialog is open.
     has_dialog: bool,
+    is_loading: bool,
     op_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -205,6 +226,7 @@ impl TabNow {
             held: tab.live.active,
             held_until: tab.live.held_until,
             has_dialog: tab.dialog.is_some(),
+            is_loading: tab.nav_phase == "loading",
             op_lock: tab.op_lock.clone(),
         })
     }
@@ -218,9 +240,14 @@ struct CastTask {
     events: mpsc::UnboundedReceiver<Option<Value>>,
     asks: mpsc::UnboundedReceiver<u64>,
     shown: watch::Sender<Option<Arc<CastPicture>>>,
+    /// See [CastFeed::keeps_up].
+    line: Arc<()>,
+    is_low: bool,
+    /// The quality stays as it is until then.
+    quality_until: Instant,
     width: u32,
     look: u64,
-    /// Only frames from then on (microseconds) are shown: the last start, then the last frame.
+    /// Only frames from then on (microseconds) are shown: the last new look, then the last frame.
     drawn_since: u64,
     /// Frames to acknowledge, and when.
     acks: VecDeque<(Instant, i64)>,
@@ -310,11 +337,43 @@ impl CastTask {
         // No frame of the screencast that ended is timed this late, and every one of the next is.
         self.drawn_since = now_micros() + DISPLAY_LEAD.as_micros() as u64;
         tokio::time::sleep(DISPLAY_LEAD + DISPLAY_LEAD / 5).await;
+        self.start().await
+    }
+
+    async fn start(&mut self) -> bool {
+        let quality = if self.is_low {
+            LOW_JPEG_QUALITY
+        } else {
+            JPEG_QUALITY
+        };
         let start = json!({
-            "format": "jpeg", "quality": JPEG_QUALITY, "maxWidth": self.width, "maxHeight": MAX_HEIGHT,
+            "format": "jpeg", "quality": quality, "maxWidth": self.width, "maxHeight": MAX_HEIGHT,
         });
         self.settle_at = Some(Instant::now() + REST);
         self.call("Page.startScreencast", start).await.is_some()
+    }
+
+    /// Follows the line of whoever looks. Chrome keeps the quality of a screencast until it is started again. The
+    /// frames before and after that answer the same look, so nothing waits here.
+    async fn suit_line(&mut self, tab: &TabNow) -> bool {
+        let is_crowded = Arc::strong_count(&self.line) == 1;
+        let now = Instant::now();
+        if is_crowded == self.is_low || now < self.quality_until || tab.is_loading || tab.has_dialog
+        {
+            return true;
+        }
+        self.is_low = is_crowded;
+        self.quality_until = now + QUALITY_STAYS;
+        self.acks.clear();
+        // Nobody knows whether a screencast that did not stop still runs: its viewers poll then.
+        if self.call("Page.stopScreencast", json!({})).await.is_none() {
+            return false;
+        }
+        if self.start().await {
+            return true;
+        }
+        self.is_low = !self.is_low;
+        self.start().await
     }
 
     fn acknowledge(&mut self) {
@@ -373,7 +432,7 @@ impl CastTask {
         self.settle_at = Some(now + self.patience);
         self.last.clone_from(&data);
         self.show(data, ImageFormat::Jpeg, &tab, drawn_at).await;
-        true
+        self.suit_line(&tab).await
     }
 
     /// Takes the resting page as it is, sharper than a moving picture and with what Chrome dropped of it.

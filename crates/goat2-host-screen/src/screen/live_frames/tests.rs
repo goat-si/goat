@@ -138,22 +138,26 @@ fn is_jpeg(event: &PreviewFrameEvent) -> bool {
 
 type Shown = tokio::sync::watch::Sender<Option<Arc<CastPicture>>>;
 
-/// A tab with a cast, the looks its viewers ask for, and where its pictures come from.
+/// A tab with a cast, the looks its viewers ask for, where its pictures come from, and what a feed holds while its
+/// line keeps up.
 fn cast_port() -> (
     Arc<FakeBrowserPort>,
     tokio::sync::mpsc::UnboundedReceiver<u64>,
     Shown,
+    Arc<()>,
 ) {
     let port = FakeBrowserPort::new(Some(sample_tab()), |_| frame(valid_jpeg_b64(), 640, 400));
     let (asks, asked) = tokio::sync::mpsc::unbounded_channel();
     let (shown, pictures) = tokio::sync::watch::channel(None);
-    let looks = Arc::default();
+    let line = Arc::new(());
     *port.cast.lock().unwrap() = Some(CastFeed {
         asks,
-        looks,
+        looks: Arc::default(),
         pictures,
+        keeps_up: Some(line.clone()),
+        line: Arc::downgrade(&line),
     });
-    (port, asked, shown)
+    (port, asked, shown, line)
 }
 
 fn cast_ask(max_width: u32) -> BrowserViewerAsk {
@@ -385,7 +389,7 @@ async fn slow_tab_does_not_head_of_line_block_healthy_tab() {
 
 #[tokio::test]
 async fn a_cast_passes_a_gate_only_with_pictures_drawn_after_it_and_a_held_tab_is_polled() {
-    let (port, mut asks, shown) = cast_port();
+    let (port, mut asks, shown, line) = cast_port();
     let show = |id: u64, look: u64, held: bool| {
         shown.send_replace(Some(Arc::new(CastPicture {
             id,
@@ -420,11 +424,25 @@ async fn a_cast_passes_a_gate_only_with_pictures_drawn_after_it_and_a_held_tab_i
     // Somebody who joins a page at rest has its picture at once.
     let mut joined = hub.subscribe(watch("t-1", ask));
     assert!(is_picture(&next(&mut joined).await.0, 3));
+    // One slow line of two changes nothing for the other.
+    let slow = |rx: &BrowserLiveFramesRx| {
+        (0..6).for_each(|n| rx.picture_offered(n % 2 == 0));
+    };
+    slow(&rx);
     // The answer of a poll that was still under way does not stay over the cast.
     let failed = PreviewFrameNoPicture::CaptureFailed;
     hub.deliver_unavailable(&[rx.viewer_id], failed, false, Instant::now());
     assert_eq!(next(&mut rx).await.0, unavailable(failed));
     assert!(is_picture(&next(&mut rx).await.0, 3));
+    assert_eq!(Arc::strong_count(&line), 2);
+    slow(&joined);
+    let lowered = async {
+        while Arc::strong_count(&line) > 1 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let lowered = tokio::time::timeout(Duration::from_secs(5), lowered).await;
+    lowered.expect("no line keeps up");
 
     // Drawn while the person was giving the tab back: the page is looked at once more, and nobody polls.
     show(4, second, true);
@@ -448,7 +466,7 @@ async fn a_cast_passes_a_gate_only_with_pictures_drawn_after_it_and_a_held_tab_i
 
 #[tokio::test(start_paused = true)]
 async fn a_cast_without_a_picture_is_polled_though_the_gate_keeps_moving() {
-    let (port, _asked, _shown) = cast_port();
+    let (port, _asked, _shown, _line) = cast_port();
     let hub = BrowserLiveFramesHub::new(port.clone());
     let mut rx = hub.subscribe(watch("t-1", cast_ask(960)));
     for _ in 0..20 {
@@ -457,4 +475,26 @@ async fn a_cast_without_a_picture_is_polled_though_the_gate_keeps_moving() {
     }
     assert!(port.calls.load(Ordering::Acquire) > 0, "never polled again");
     assert!(is_jpeg(&next(&mut rx).await.0));
+}
+
+#[test]
+fn a_line_is_crowded_after_three_late_pictures_in_a_row_and_clear_after_twelve_in_time() {
+    let mut line = Line::default();
+    for (offers, times, is_crowded) in [
+        // A stall replaces many and counts once.
+        (&[true][..], 9, false),
+        (&[false], 2, false),
+        // Half of the pictures give way.
+        (&[true, false], 2, false),
+        (&[true, false], 1, true),
+        (&[false], 11, true),
+        (&[true, false], 1, true),
+        (&[false], 11, true),
+        (&[false], 1, false),
+    ] {
+        for replaced in offers.repeat(times) {
+            line.offered(replaced);
+        }
+        assert_eq!(line.is_crowded, is_crowded, "{times} times {offers:?}");
+    }
 }

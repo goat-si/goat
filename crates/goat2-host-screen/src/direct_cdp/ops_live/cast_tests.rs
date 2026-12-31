@@ -56,8 +56,8 @@ async fn a_webp_within_the_limits_is_kept_and_a_larger_one_becomes_a_smaller_jpe
     }
 }
 
-/// Counts the starts of the screencast.
-struct Chrome(watch::Sender<usize>);
+/// Keeps the quality of each start of the screencast. The first start at a low one fails.
+struct Chrome(watch::Sender<Vec<u64>>);
 
 #[async_trait::async_trait]
 impl CdpTransport for Chrome {
@@ -65,11 +65,15 @@ impl CdpTransport for Chrome {
         &self,
         _: &CdpTarget,
         method: &str,
-        _: Value,
+        params: Value,
         _: Instant,
     ) -> Result<Value, CdpError> {
         if method == "Page.startScreencast" {
-            self.0.send_modify(|starts| *starts += 1);
+            self.0
+                .send_modify(|starts| starts.push(params["quality"].as_u64().unwrap()));
+            if *self.0.borrow() == [65, 65, 65, 65, 40] {
+                return Err(CdpError::Closed);
+            }
         }
         Ok(match method {
             "Page.captureScreenshot" => json!({"data": picture(ImageFormat::WebP, (1440, 900), 0)}),
@@ -104,7 +108,7 @@ async fn next(feed: &mut CastFeed) -> Option<Arc<CastPicture>> {
 
 #[tokio::test]
 async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
-    let (starts, started) = watch::channel(0);
+    let (starts, started) = watch::channel(Vec::new());
     let chrome = Arc::new(Chrome(starts));
     let (_events, events) = tokio::sync::mpsc::unbounded_channel();
     let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(chrome.clone()));
@@ -137,9 +141,15 @@ async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
             .insert("page".to_owned(), SessionRole::Tab(id.clone()));
         state.tabs.insert(id.clone(), tab);
     }
+    let qualities = started.clone();
     let started = |times: usize| {
         let mut started = started.clone();
-        async move { started.wait_for(|starts| *starts >= times).await.map(drop) }
+        async move {
+            let starts = started.wait_for(|starts| starts.len() >= times);
+            tokio::time::timeout(Duration::from_secs(10), starts)
+                .await
+                .map(drop)
+        }
     };
     let page = (1440, 900);
     let mut feed = cast::open(&browser, &tab_ref, 1440).expect("a cast");
@@ -189,9 +199,24 @@ async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
     send_frame(&browser, (3, cast::now_micros()), (1200, 800), 9);
     assert!(!feed.changed().await, "the cast ended");
 
-    // Another session took the tab over: what runs on the old one is over too.
+    // Nobody's line keeps up: the quality is lowered, and stays for two seconds after each try. A start that fails
+    // brings the old quality back.
     let mut feed = cast::open(&browser, &tab_ref, 1440).expect("a cast again");
     feed.look_again();
+    started(4).await.unwrap();
+    let (began, mut seeds) = (Instant::now(), 30..);
+    for (is_crowded, starts, least) in [(true, 6, 0), (true, 7, 2), (false, 8, 4)] {
+        feed.set_crowded(is_crowded);
+        while qualities.borrow().len() < starts && began.elapsed() < Duration::from_secs(20) {
+            let now = cast::now_micros();
+            send_frame(&browser, (4, now), page, seeds.next().unwrap());
+            next(&mut feed).await.expect("a picture");
+        }
+        assert!(began.elapsed() >= Duration::from_secs(least));
+    }
+    assert_eq!(*qualities.borrow(), [65, 65, 65, 65, 40, 65, 40, 65]);
+
+    // Another session took the tab over: what runs on the old one is over too.
     browser.with_tab(&id, |tab| tab.session_id = "other".to_owned());
     assert!(!feed.changed().await, "the cast ended");
 }

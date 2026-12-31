@@ -500,6 +500,8 @@ fn spawn_frame_producer(
                     if last_gate.replace(gate_gen) != Some(gate_gen) {
                         cadence.reset();
                     }
+                    let is_picture = matches!(event, PreviewFrameEvent::Frame { .. });
+                    let dropped = queue.dropped_frames();
                     forward_preview_event(
                         &queue,
                         &mut cadence,
@@ -511,6 +513,9 @@ fn spawn_frame_producer(
                         gate_gen,
                         carry_private,
                     );
+                    if is_picture {
+                        rx.picture_offered(queue.dropped_frames() != dropped);
+                    }
                 }
             });
             (Some(signal), Some(handle))
