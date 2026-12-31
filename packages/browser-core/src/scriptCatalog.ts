@@ -24,6 +24,7 @@ export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   set_value_by_id: ["set_value_by_id.js"],
   site_probe: ["site_probe.js"],
   tab_fetch: ["tab_fetch.js"],
+  upload_parts: ["upload_parts.js"],
 };
 
 export interface CataloguedScript {

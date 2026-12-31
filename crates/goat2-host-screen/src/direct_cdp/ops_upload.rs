@@ -6,14 +6,22 @@
 //! here against those roots (defense in depth: authorized root, no `..`, no symlink below the root,
 //! a regular file opened without following links) and copied into private staging that lives as
 //! long as the tab, so the browser never opens a path the page or a workspace process could swap.
+//!
+//! Chrome refuses local paths to an extension without file access. The files then go to the input in
+//! parts, through the isolated world (upload_parts.js).
 
 use super::browser::Browser;
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::scripts::FILE_INPUT_BY_ID_FN;
-use super::tab::TabHandle;
+use super::tab::{
+    Controller, OpError, TabEntry, TabHandle, TabLifecycleState, WORLD_NAME, call_while,
+};
 use super::transport::{CdpError, CdpTarget};
 use crate::screen::upload_guard::{StagedUpload, StagedUploadDir, stage_upload_file_path};
+use base64::Engine as _;
 use serde_json::{Map, Value, json};
+use std::fs::{File, Metadata};
+use std::io::Read as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -24,6 +32,14 @@ const DISARM_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 /// Upload calls whose staging is kept per tab; the oldest call's files go past this
 /// (uploadSecurity.ts MAX_STAGED_DIRS_PER_TAB counts calls).
 pub(crate) const MAX_STAGED_DIRS_PER_TAB: usize = 64;
+
+/// Checks the input and holds one part of the files. The last part attaches them all.
+pub(super) const UPLOAD_PARTS_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/upload_parts.js");
+/// File bytes in one part. In base64 one stays below the size at which the Chrome bridge splits a message.
+pub(super) const PART_BYTES: usize = 255 * 1024;
+/// Most file bytes of one upload in parts: the page holds all of them in memory.
+const MAX_PARTS_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The staging folders of a tab's upload calls, removed when the tab closes.
 pub(crate) type TabUploads = std::collections::VecDeque<Vec<StagedUploadDir>>;
@@ -99,26 +115,305 @@ impl Drop for FileChooserDisarmGuard {
     }
 }
 
-async fn stage(files: Vec<String>, roots: Vec<PathBuf>) -> Option<Vec<StagedUpload>> {
-    tokio::task::spawn_blocking(move || {
-        files
-            .iter()
-            .map(|file| stage_upload_file_path(file, &roots).ok())
-            .collect::<Option<Vec<_>>>()
-    })
-    .await
-    .ok()
-    .flatten()
+/// A staged copy. A file is held open from the moment it was staged, so its parts are read from that very file.
+pub(super) struct Staged {
+    file: Option<(File, Metadata)>,
+    upload: StagedUpload,
 }
 
-fn keep_staged(handle: &TabHandle, staged: Vec<StagedUpload>) {
+pub(super) async fn stage(files: Vec<String>, roots: Vec<PathBuf>) -> Option<Vec<Staged>> {
+    let stage_one = move |file: &String| {
+        let upload = stage_upload_file_path(file, &roots).ok()?;
+        let file = if upload.is_directory {
+            None
+        } else {
+            let file = File::open(&upload.path).ok()?;
+            let metadata = file.metadata().ok()?;
+            Some((file, metadata))
+        };
+        Some(Staged { file, upload })
+    };
+    tokio::task::spawn_blocking(move || files.iter().map(stage_one).collect())
+        .await
+        .ok()
+        .flatten()
+}
+
+fn keep_staged(handle: &TabHandle, staged: Vec<Staged>) {
     handle.with_tab(|t| {
         t.uploads
-            .push_back(staged.into_iter().map(|upload| upload.dir).collect());
+            .push_back(staged.into_iter().map(|one| one.upload.dir).collect());
         while t.uploads.len() > MAX_STAGED_DIRS_PER_TAB {
             t.uploads.pop_front();
         }
     });
+}
+
+/// Puts the staged files on a file input. `input` names it by objectId in the isolated world, or by backendNodeId in
+/// `frame` (None: the handle's own). `is_current` tells whether that id still belongs to the document it came from.
+async fn deliver(
+    handle: &TabHandle,
+    input: Value,
+    frame: Option<&str>,
+    staged: Vec<Staged>,
+    is_current: impl Fn() -> bool,
+) -> Value {
+    let paths = staged.iter().map(|one| one.upload.path.to_string_lossy());
+    let mut params = input.clone();
+    params["files"] = paths.collect();
+    let set = handle
+        .cdp_raw("DOM.setFileInputFiles", params, handle.deadline)
+        .await;
+    match set {
+        Ok(_) => {
+            // The browser reads the copies when the page asks for the files: keep them while the tab lives.
+            keep_staged(handle, staged);
+            dispatched_ok(&handle.request_id, None)
+        }
+        Err(err) if is_file_access_not_enabled(&err) => {
+            deliver_in_parts(handle, input, frame, staged, is_current).await
+        }
+        // The files may be attached.
+        Err(_) => lost_channel(),
+    }
+}
+
+/// Reads the staged files, by name. None when one is not what was staged.
+fn read_staged(staged: Vec<Staged>) -> Option<Vec<(String, Vec<u8>)>> {
+    let read = |one: Staged| {
+        let (file, was) = one.file?;
+        let mut bytes = Vec::new();
+        (&file).take(was.len() + 1).read_to_end(&mut bytes).ok()?;
+        let now = file.metadata().ok()?;
+        let is_same = bytes.len() as u64 == was.len()
+            && now.len() == was.len()
+            && now.modified().ok() == was.modified().ok();
+        let name = one.upload.path.file_name()?.to_string_lossy().into_owned();
+        is_same.then_some((name, bytes))
+    };
+    staged.into_iter().map(read).collect()
+}
+
+/// The upload after Chrome refused the paths, which attached nothing. A refusal here attached nothing either.
+pub(super) async fn deliver_in_parts(
+    handle: &TabHandle,
+    input: Value,
+    frame: Option<&str>,
+    staged: Vec<Staged>,
+    is_current: impl Fn() -> bool,
+) -> Value {
+    // A page script cannot give files their place in a folder.
+    let sizes = staged.iter().map(|one| Some(one.file.as_ref()?.1.len()));
+    let total: Option<u64> = sizes.sum();
+    if total.is_none_or(|total| total > MAX_PARTS_BYTES) {
+        return refused("file_access_not_enabled");
+    }
+    let read = tokio::task::spawn_blocking(move || read_staged(staged)).await;
+    let Some(files) = read.ok().flatten() else {
+        return refused("params_not_allowed");
+    };
+    let node = input["backendNodeId"].as_u64();
+    let object = match (input["objectId"].as_str(), node) {
+        (Some(object), _) => object.to_owned(),
+        (None, Some(node)) => match resolve_in_world(handle, node, frame).await {
+            Ok(Some(object)) => object,
+            _ => return refused("field_mismatch"),
+        },
+        _ => return refused("field_mismatch"),
+    };
+    let outcome = if is_current() {
+        send_parts(handle, &object, &files).await
+    } else {
+        refused("field_mismatch")
+    };
+    if node.is_some() {
+        let object = json!({"objectId": object});
+        let _ = handle.cdp("Runtime.releaseObject", object).await;
+    }
+    outcome
+}
+
+/// The node as an object of the isolated world of its frame.
+async fn resolve_in_world(
+    handle: &TabHandle,
+    node: u64,
+    frame: Option<&str>,
+) -> Result<Option<String>, OpError> {
+    let context = match frame {
+        None => json!(handle.world().await?),
+        Some(frame) => {
+            let world =
+                json!({"frameId": frame, "worldName": WORLD_NAME, "grantUniveralAccess": false});
+            handle.cdp("Page.createIsolatedWorld", world).await?["executionContextId"].take()
+        }
+    };
+    let node = json!({"backendNodeId": node, "executionContextId": context});
+    let resolved = handle.cdp("DOM.resolveNode", node).await?;
+    Ok(resolved["object"]["objectId"].as_str().map(str::to_owned))
+}
+
+async fn send_parts(handle: &TabHandle, object: &str, files: &[(String, Vec<u8>)]) -> Value {
+    let upload_id = uuid::Uuid::new_v4().simple().to_string();
+    let total: usize = files
+        .iter()
+        .map(|(_, bytes)| bytes.len().div_ceil(PART_BYTES).max(1))
+        .sum();
+    let mut seq = 0;
+    for (name, bytes) in files {
+        let mut chunks: Vec<&[u8]> = bytes.chunks(PART_BYTES).collect();
+        if chunks.is_empty() {
+            chunks.push(&[]);
+        }
+        for (index, chunk) in chunks.into_iter().enumerate() {
+            let mut part = json!({
+                "uploadId": upload_id,
+                "seq": seq,
+                "total": total,
+                "chunkBase64": base64::engine::general_purpose::STANDARD.encode(chunk),
+            });
+            if index == 0 {
+                part["fileName"] = json!(name);
+                part["mimeType"] = json!(mime_for_name(name));
+            }
+            seq += 1;
+            if let Err(outcome) = send_part(handle, object, part, seq == total).await {
+                return outcome;
+            }
+        }
+    }
+    dispatched_ok(&handle.request_id, None)
+}
+
+/// Why the agent may not send the tab another part.
+fn blocked_by(tab: Option<&TabEntry>) -> Option<&'static str> {
+    let Some(tab) = tab else {
+        return Some("tab_closed");
+    };
+    match tab.lifecycle_state {
+        TabLifecycleState::Closed => Some("tab_closed"),
+        TabLifecycleState::DevtoolsOpen => Some("devtools_open"),
+        TabLifecycleState::UserInControl { .. } => Some("user_in_control"),
+        _ if tab.live.active || tab.controller == Controller::Human => Some("user_in_control"),
+        _ => tab.dialog.as_ref().map(|_| "unavailable"),
+    }
+}
+
+/// Answers once something blocks the agent's next part.
+async fn blocked(handle: &TabHandle) -> &'static str {
+    loop {
+        let Some(changed) = handle.with_tab(|t| t.changed.clone()) else {
+            return "tab_closed";
+        };
+        let notified = changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Some(reason) = handle
+            .with_tab(|t| blocked_by(Some(t)))
+            .unwrap_or(Some("tab_closed"))
+        {
+            return reason;
+        }
+        notified.await;
+    }
+}
+
+/// Sends one part, unless a person took the tab or a dialog is open. Err is the outcome of the upload.
+async fn send_part(
+    handle: &TabHandle,
+    object: &str,
+    part: Value,
+    is_last: bool,
+) -> Result<(), Value> {
+    let target = handle.target();
+    let params = json!({
+        "objectId": object,
+        "functionDeclaration": UPLOAD_PARTS_FN,
+        "arguments": [{"value": part}],
+        "returnByValue": true,
+    });
+    let browser = &handle.browser;
+    let call = browser
+        .transport
+        .call(&target, "Runtime.callFunctionOn", params, handle.deadline);
+    let mut reason = None;
+    let mut sent = false;
+    let call = call_while(browser, call, |state| {
+        // Once the last part is out the files may be attached: only its answer tells.
+        if !(is_last && sent) {
+            reason = blocked_by(state.tabs.get(&handle.tab_id));
+        }
+        sent = true;
+        reason.is_none()
+    });
+    let answer = tokio::select! {
+        answer = call => answer.ok_or("unavailable"),
+        reason = blocked(handle), if !is_last => Err(reason),
+    };
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(stopped) => return Err(refused(reason.unwrap_or(stopped))),
+    };
+    match answer {
+        Ok(answer) => match answer["result"]["value"].as_str() {
+            Some("held") if !is_last => Ok(()),
+            Some("attached") if is_last => Ok(()),
+            Some("field_mismatch" | "out_of_order") => Err(refused("field_mismatch")),
+            _ if is_last => Err(lost_channel()),
+            _ => Err(refused("field_mismatch")),
+        },
+        // The extension checks the page before it sends anything. File access gets an upload past a password field
+        // somewhere on the page, so Chrome's own refusal of the paths stands. Nothing gets one past a payment page.
+        Err(CdpError::Protocol { message, .. }) if message.starts_with("sensitive_surface:") => {
+            Err(refused(if message.contains("secret fields") {
+                "file_access_not_enabled"
+            } else {
+                "unavailable"
+            }))
+        }
+        Err(_) if is_last => Err(lost_channel()),
+        Err(err) => {
+            let blocked = handle.with_tab(|t| blocked_by(Some(t))).flatten();
+            Err(refused(blocked.unwrap_or(match err {
+                CdpError::Timeout => "expired",
+                // The extension knows of a takeover before it tells the host.
+                CdpError::Protocol { message, .. } if message.starts_with("user_in_control:") => {
+                    "user_in_control"
+                }
+                _ => "unavailable",
+            })))
+        }
+    }
+}
+
+/// The type the page sees on a file sent in parts. Chrome names it itself for a file it reads from a path.
+fn mime_for_name(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    match extension.unwrap_or("").to_ascii_lowercase().as_str() {
+        "txt" | "log" => "text/plain",
+        "csv" => "text/csv",
+        "htm" | "html" => "text/html",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "xml" => "text/xml",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "doc" => "application/msword",
+        "xls" => "application/vnd.ms-excel",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "heic" => "image/heic",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/x-m4a",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        _ => goat2_engine_api::tool_media::image_mime_for_name(name).unwrap_or(""),
+    }
 }
 
 /// The <iframe> element around a trigger, null for one of the document itself, "gone" for a removed one.
@@ -170,14 +465,9 @@ async fn trigger_frame(handle: &TabHandle, node: u64, own: String) -> Option<Str
 async fn upload_via_file_chooser(
     handle: &TabHandle,
     trigger: u64,
-    staged: Vec<StagedUpload>,
-    file_count: usize,
+    staged: Vec<Staged>,
     directory: bool,
 ) -> Value {
-    let paths: Vec<String> = staged
-        .iter()
-        .map(|s| s.path.to_string_lossy().into_owned())
-        .collect();
     let Some((changed, main_frame_id, tab_url)) = handle.with_tab(|t| {
         t.pending_file_chooser = None;
         (t.changed.clone(), t.main_frame_id.clone(), t.url.clone())
@@ -254,7 +544,7 @@ async fn upload_via_file_chooser(
         if node == 0 || document_of(&handle.browser, &expected_frame) != document {
             return Err(lost_channel());
         }
-        if file_count > 1 && mode != "selectMultiple" {
+        if staged.len() > 1 && mode != "selectMultiple" {
             return Err(lost_channel());
         }
         // The event does not say whether the input takes a directory.
@@ -264,18 +554,15 @@ async fn upload_via_file_chooser(
         {
             return Err(lost_channel());
         }
-        let delivered = handle
-            .cdp_raw(
-                "DOM.setFileInputFiles",
-                json!({"backendNodeId": node, "files": paths}),
-                handle.deadline,
-            )
-            .await;
-        if let Err(err) = delivered {
-            return Err(delivery_failure(&err));
+        let input = json!({"backendNodeId": node});
+        let is_current = || document_of(&handle.browser, &expected_frame) == document;
+        let delivered = deliver(handle, input, Some(&expected_frame), staged, is_current).await;
+        // The click went out, so only Chrome's refusal still says that nothing was attached.
+        let is_named = delivered["reason"] == "file_access_not_enabled";
+        if delivered["kind"] == "refused" && !is_named {
+            return Err(lost_channel());
         }
-        keep_staged(handle, staged);
-        Ok(dispatched_ok(&handle.request_id, None))
+        Ok(delivered)
     }
     .await;
 
@@ -331,7 +618,7 @@ pub(crate) async fn run(
         return refused("params_not_allowed");
     };
     // One directory goes to a webkitdirectory input alone.
-    let directory = staged.iter().any(|upload| upload.is_directory);
+    let directory = staged.iter().any(|one| one.upload.is_directory);
     if directory && file_count != 1 {
         return refused("params_not_allowed");
     }
@@ -351,9 +638,10 @@ pub(crate) async fn run(
         return refused("expired");
     }
     if let Some(raw_bid) = node.checked_sub(super::pierce::CLOSED_SHADOW_ID_OFFSET) {
-        let admitted = raw_bid > 0
-            && handle.with_tab(|t| t.pierced_closed_nodes.contains(&raw_bid)) == Some(true);
-        if !admitted {
+        // A new document empties the set.
+        let is_admitted =
+            || handle.with_tab(|t| t.pierced_closed_nodes.contains(&raw_bid)) == Some(true);
+        if raw_bid == 0 || !is_admitted() {
             return refused("field_mismatch");
         }
         let Ok(meta) = super::pierce::describe_closed_shadow_node(handle, raw_bid).await else {
@@ -373,24 +661,10 @@ pub(crate) async fn run(
             if meta.webkitdirectory != directory || (file_count > 1 && !meta.multiple) {
                 return refused("params_not_allowed");
             }
-            let paths: Vec<String> = staged
-                .iter()
-                .map(|s| s.path.to_string_lossy().into_owned())
-                .collect();
-            let delivered = handle
-                .cdp_raw(
-                    "DOM.setFileInputFiles",
-                    json!({"backendNodeId": raw_bid, "files": paths}),
-                    handle.deadline,
-                )
-                .await;
-            if let Err(err) = delivered {
-                return delivery_failure(&err);
-            }
-            keep_staged(handle, staged);
-            return dispatched_ok(&handle.request_id, None);
+            let input = json!({"backendNodeId": raw_bid});
+            return deliver(handle, input, None, staged, is_admitted).await;
         }
-        return upload_via_file_chooser(handle, node, staged, file_count, directory).await;
+        return upload_via_file_chooser(handle, node, staged, directory).await;
     }
     let Ok(context) = handle.world().await else {
         return refused("field_mismatch");
@@ -417,42 +691,17 @@ pub(crate) async fn run(
         (Some("node"), Some(object_id)) => object_id.to_owned(),
         _ => match result["value"].as_str() {
             Some("not_file_input") => {
-                return upload_via_file_chooser(handle, node, staged, file_count, directory).await;
+                return upload_via_file_chooser(handle, node, staged, directory).await;
             }
             Some("params_not_allowed") => return refused("params_not_allowed"),
             _ => return refused("field_mismatch"),
         },
     };
-    let paths: Vec<String> = staged
-        .iter()
-        .map(|s| s.path.to_string_lossy().into_owned())
-        .collect();
-    let set = handle
-        .cdp_raw(
-            "DOM.setFileInputFiles",
-            json!({"files": paths, "objectId": object_id}),
-            handle.deadline,
-        )
-        .await;
-    let _ = handle
-        .cdp("Runtime.releaseObject", json!({"objectId": object_id}))
-        .await;
-    if let Err(err) = set {
-        return delivery_failure(&err);
-    }
-    // The browser reads the copies when the page asks for the files: keep them while the tab lives.
-    keep_staged(handle, staged);
-    dispatched_ok(&handle.request_id, None)
-}
-
-/// The outcome of a DOM.setFileInputFiles that failed: Chrome's file access refusal attached nothing and
-/// names what the person must turn on; after any other failure the files may be attached.
-fn delivery_failure(err: &CdpError) -> Value {
-    if is_file_access_not_enabled(err) {
-        refused("file_access_not_enabled")
-    } else {
-        lost_channel()
-    }
+    let input = json!({"objectId": object_id});
+    // The object lives and dies with its document.
+    let outcome = deliver(handle, input.clone(), None, staged, || true).await;
+    let _ = handle.cdp("Runtime.releaseObject", input).await;
+    outcome
 }
 
 /// Returns true when Chrome CDP refused `DOM.setFileInputFiles` because "Allow access to file URLs"
@@ -460,8 +709,9 @@ fn delivery_failure(err: &CdpError) -> Value {
 pub(crate) fn is_file_access_not_enabled(err: &CdpError) -> bool {
     match err {
         CdpError::Protocol { code, message } => {
-            (*code == -32000 && message.to_ascii_lowercase().contains("not allowed"))
-                || message.contains("file_access_not_enabled")
+            *code == -32000
+                && (message.eq_ignore_ascii_case("not allowed")
+                    || message.starts_with("file_access_not_enabled:"))
         }
         _ => false,
     }
