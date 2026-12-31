@@ -252,9 +252,7 @@ private struct SettingsSkillDetailSheet: View {
             .background(palette.screen.color)
             .navigationTitle(skill.displayName ?? skill.name)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(GoatL10n.sourceText("Done", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), action: onDismiss)
-                }
+                GoatSheetCloseItem(action: onDismiss)
             }
         }
     }

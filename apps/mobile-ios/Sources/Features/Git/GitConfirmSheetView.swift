@@ -50,9 +50,9 @@ public struct GitConfirmSheetView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            GitSheetHeader(
+            GoatSheetHeader(
                 title: GitL10n.confirmAction(locale: effectiveLocale),
-                closeAccessibilityLabel: GitL10n.closeConfirmation(locale: effectiveLocale),
+                closeLabel: GitL10n.closeConfirmation(locale: effectiveLocale),
                 onClose: closeSheet
             )
 

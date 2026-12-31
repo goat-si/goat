@@ -80,7 +80,10 @@ public struct FleetSwitcherSheetView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            FleetSwitcherTopBar(counts: counts, onClose: close)
+            GoatSheetHeader(
+                title: GoatL10n.string(.machinesTitle, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                subtitle: "\(counts.online)/\(counts.total)", onClose: close
+            )
             FleetSwitcherHeaderSection(
                 hubPrompt: hubPrompt,
                 counts: counts,
@@ -150,66 +153,6 @@ public struct FleetSwitcherSheetView: View {
     private func pair() {
         close()
         onPairMachine()
-    }
-}
-
-/// Left-aligned RN sheet header ("Machines 1/1") with circular close button and hairline divider
-/// (`FleetSwitcherSheet.tsx:322-344`).
-struct FleetSwitcherTopBar: View {
-    @Environment(\.locale) private var locale
-    @Environment(\.goatPalette) private var palette
-    let counts: FleetCounts
-    let onClose: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 8) {
-                FleetSwitcherTitle(counts: counts)
-                Spacer(minLength: 8)
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.icon.color)
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                        .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(palette.border.color.opacity(0.6), lineWidth: GoatTokens.Layout.hairlineWidth)
-                        )
-                        .contentShape(Circle())
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(locale.sourceText("Close"))
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 18)
-            .padding(.bottom, 12)
-
-            Rectangle()
-                .fill(palette.border.color)
-                .frame(height: GoatTokens.Layout.hairlineWidth)
-        }
-    }
-}
-
-struct FleetSwitcherTitle: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
-    let counts: FleetCounts
-
-    var body: some View {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(GoatL10n.string(.machinesTitle, locale: effectiveLocale))
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(palette.foreground.color)
-            Text("\(counts.online)/\(counts.total)")
-                .font(.system(size: 13))
-                .monospacedDigit()
-                .foregroundStyle(palette.foregroundMuted.color)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 }
 
