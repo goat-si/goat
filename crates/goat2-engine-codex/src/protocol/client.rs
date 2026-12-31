@@ -450,14 +450,14 @@ impl TurnError {
 /// `server`).
 pub const GOAT_MCP_SERVER: &str = "goat";
 
-/// The second name GOAT's MCP server goes by in Codex: GOAT 2's core meta-tools only, kept out of
+/// The second name GOAT's MCP server goes by in Codex: the [GOAT_DIRECT_TOOLS] only, kept out of
 /// Codex code mode and deferred tool loading so the model can call them directly (adapted from
 /// GOAT v1 `CodexThreadRuntimeParams.ts:90-101` @ 916b5ccc1b2, `goat-direct`).
 pub const GOAT_DIRECT_MCP_SERVER: &str = "goat-direct";
 
-/// Serve goat_describe and goat_call only on [GOAT_DIRECT_MCP_SERVER] to keep them outside Code Mode
-/// and deferred loading. [GOAT_MCP_SERVER] still serves goat_screen_run.
-pub const GOAT_DIRECT_TOOLS: [&str; 2] = ["goat_describe", "goat_call"];
+/// Served only on [GOAT_DIRECT_MCP_SERVER], so the model sees them without a tool search and calls
+/// them without a Code Mode cell around them.
+pub const GOAT_DIRECT_TOOLS: [&str; 3] = ["goat_describe", "goat_call", "goat_screen_run"];
 
 /// Codex waits this long for a GOAT MCP call: longer than GOAT's hour-long wait tools (v1
 /// `CODEX_GOAT_MCP_TOOL_TIMEOUT_SEC`, CodexThreadRuntimeParams.ts:28).
@@ -471,7 +471,7 @@ pub const MCP_OPTIONAL_STARTUP_GRACE_MS: u64 = 10_000;
 pub const SHELL_ENV_GOAT_THREAD_ID_KEY: &str = "shell_environment_policy.set.GOAT_THREAD_ID";
 
 /// Build the dotted config overrides that give Codex the GOAT MCP server, twice: `goat` with
-/// [GOAT_DIRECT_TOOLS] disabled (serving non-core listed tools such as `goat_screen_run`), and
+/// [GOAT_DIRECT_TOOLS] disabled (serving the other listed tools such as `goat_run`), and
 /// `goat-direct` with only [GOAT_DIRECT_TOOLS], outside code mode and deferred loading.
 pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
     let mut headers = BTreeMap::new();

@@ -539,12 +539,7 @@ impl Inner {
                         .or_else(|| decision_reason.clone())
                         .unwrap_or_else(|| items::summarize_tool_request(&tool_name, &input))
                 };
-                // Never offer session-wide "Accept for session" on `mcp__goat__goat_call` or
-                // any `goat_run` spelling: one session rule for a GOAT dispatcher would
-                // permanently bypass `can_use_tool` for all destructive/write GOAT MCP paths in
-                // the session.
-                let suppress_always_allow = tool_name == items::GOAT_CALL_TOOL
-                    || items::is_goat_run_mcp_call(&tool_name, &input)
+                let suppress_always_allow = is_approved_per_call(&tool_name, &input)
                     || request
                         .get("suppress_always_allow_rule")
                         .and_then(Value::as_bool)

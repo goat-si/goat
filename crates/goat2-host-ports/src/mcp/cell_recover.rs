@@ -129,6 +129,19 @@ fn extract_output_cell_id(output: Option<&Value>) -> Option<String> {
     walk(output?, 0)
 }
 
+/// True when a finished tool call has no cell of its own to recover: it was refused before one
+/// started, or it failed and names none (for example `invalid_params`).
+fn never_became_a_cell(
+    status: &TurnItemStatus,
+    output: Option<&Value>,
+    output_meta: Option<&CompactToolOutput>,
+    cell_id: Option<&str>,
+) -> bool {
+    let failed = matches!(status, TurnItemStatus::Failed)
+        || output_meta.and_then(|m| m.is_error) == Some(true);
+    (failed && cell_id.is_none()) || output_is_pre_cell_refusal(output)
+}
+
 /// True when a `goat_run` / `goat_screen_run` tool call was refused before spawning a cell
 /// (for example `code_pending_limit`, `code_mode_disabled`, `journal_missing`), so it must NEVER
 /// consume another cell's completed snapshot from the recovery queue.
@@ -311,7 +324,7 @@ impl CellRecovery {
     /// row, matching by `cellId` when available and never stealing another cell's snapshot for
     /// pre-cell refusals (such as `code_pending_limit`).
     pub fn recover_code_run(&self, thread: &ThreadId, run: &RunId, item: &mut TurnItem) {
-        let (is_code, cell_id, is_refusal, failed_without_cell) = match &item.body {
+        let (is_code, cell_id, no_cell) = match &item.body {
             TurnItemBody::DynamicTool {
                 tool_name,
                 input,
@@ -321,15 +334,17 @@ impl CellRecovery {
             } => {
                 let is_code = is_code_run_tool_call(tool_name.as_deref(), input);
                 let cell_id = extract_output_cell_id(output.as_ref());
-                let is_refusal = output_is_pre_cell_refusal(output.as_ref());
-                let is_err = matches!(item.status, TurnItemStatus::Failed)
-                    || output_meta.as_ref().and_then(|m| m.is_error) == Some(true);
-                let failed_without_cell = is_err && cell_id.is_none();
-                (is_code, cell_id, is_refusal, failed_without_cell)
+                let no_cell = never_became_a_cell(
+                    &item.status,
+                    output.as_ref(),
+                    output_meta.as_deref(),
+                    cell_id.as_deref(),
+                );
+                (is_code, cell_id, no_cell)
             }
-            _ => (false, None, false, false),
+            _ => (false, None, false),
         };
-        if !is_code || is_refusal || failed_without_cell {
+        if !is_code || no_cell {
             return;
         }
         let Some(snapshot) = self.take_completed_code(thread, run, cell_id.as_deref()) else {
@@ -378,7 +393,7 @@ impl CellRecovery {
     /// [TurnItem::redact_screen_tool] so `title`, `tool_summary`, and `output_meta.screen_run`
     /// remain cleanly populated and guaranteed redaction-safe.
     pub fn recover_screen_run(&self, thread: &ThreadId, run: &RunId, item: &mut TurnItem) {
-        let (is_screen, cell_id, is_refusal) = match &item.body {
+        let (is_screen, cell_id, no_cell) = match &item.body {
             TurnItemBody::DynamicTool {
                 tool_name,
                 input,
@@ -395,12 +410,17 @@ impl CellRecovery {
                     .and_then(|m| m.screen_run.as_ref())
                     .and_then(|sr| sr.cell_id.clone())
                     .or_else(|| extract_output_cell_id(output.as_ref()));
-                let is_refusal = output_is_pre_cell_refusal(output.as_ref());
-                (is_screen, cell_id, is_refusal)
+                let no_cell = never_became_a_cell(
+                    &item.status,
+                    output.as_ref(),
+                    output_meta.as_deref(),
+                    cell_id.as_deref(),
+                );
+                (is_screen, cell_id, no_cell)
             }
             _ => (false, None, false),
         };
-        if !is_screen || is_refusal {
+        if !is_screen || no_cell {
             return;
         }
         let Some(recovered) = self.take_completed_screen(thread, run, cell_id.as_deref()) else {
@@ -760,12 +780,11 @@ mod tests {
 
         let mut row_a = code_row(Some("Code mode"), TurnItemStatus::Completed);
         if let TurnItemBody::DynamicTool { output, .. } = &mut row_a.body {
-            *output = Some(json!({"cellId": "cell_a", "status": "completed"}));
+            *output = Some(json!({"truncated": true, "value": {"cellId": "cell_a"}}));
         }
         recovery.recover_code_run(&thread, &run, &mut row_a);
         assert_eq!(row_a.title.as_deref(), Some("Cell A"));
 
-        // Screen recovery preserves the engine's own validated title over a queued fallback.
         recovery.record_completed_screen(
             &thread,
             &run,
@@ -776,6 +795,12 @@ mod tests {
                 ..Default::default()
             },
         );
+        // A failed screen call that never became a cell takes nothing from the queue.
+        let mut invalid = screen_row(Some("Screen tool"));
+        invalid.status = TurnItemStatus::Failed;
+        recovery.recover_screen_run(&thread, &run, &mut invalid);
+        assert_eq!(invalid.title.as_deref(), Some("Screen tool"));
+        // Screen recovery preserves the engine's own validated title over a queued fallback.
         let mut screen = screen_row(Some("Engine title"));
         if let TurnItemBody::DynamicTool { output_meta, .. } = &mut screen.body {
             *output_meta = Some(Box::new(CompactToolOutput {
@@ -789,6 +814,11 @@ mod tests {
         }
         recovery.recover_screen_run(&thread, &run, &mut screen);
         assert_eq!(screen.title.as_deref(), Some("Engine title"));
+        let TurnItemBody::DynamicTool { output_meta, .. } = &screen.body else {
+            panic!("screen row");
+        };
+        let recovered = output_meta.as_ref().unwrap().screen_run.as_ref().unwrap();
+        assert_eq!(recovered.action_count, Some(2u64.into()));
     }
 
     #[test]
