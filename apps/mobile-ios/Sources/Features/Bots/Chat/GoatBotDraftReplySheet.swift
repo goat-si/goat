@@ -6,6 +6,9 @@ struct GoatBotDraftReplySheet: View {
     @Environment(\.locale) private var locale
     let viewModel: GoatBotFullViewModel
     let reply: GoatBotDraftReply
+    @State private var asksToDiscard = false
+
+    private var hasChanges: Bool { reply.text != reply.draft.text }
 
     private var copy: GoatBotParityCopy { GoatBotParityCopy(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) }
 
@@ -71,11 +74,11 @@ struct GoatBotDraftReplySheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(copy.close) { viewModel.closeDraftReply() }.disabled(reply.isSending)
+                    Button(copy.close) { if hasChanges { asksToDiscard = true } else { viewModel.closeDraftReply() } }.disabled(reply.isSending)
                 }
             }
         }
-        .interactiveDismissDisabled(reply.isSending)
+        .goatKeepsUnsavedText(hasChanges || reply.isSending, asksToDiscard: $asksToDiscard) { viewModel.closeDraftReply() }
     }
 
     private var actions: some View {

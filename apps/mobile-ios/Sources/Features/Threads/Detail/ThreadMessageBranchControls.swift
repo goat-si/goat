@@ -236,6 +236,9 @@ struct ThreadBranchEditSheetView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var environmentLocale
     @FocusState private var isEditing: Bool
+    @State private var asksToDiscard = false
+
+    private var hasChanges: Bool { viewModel.branchState.rewindEditedText != viewModel.branchState.rewindOriginalText }
 
     var body: some View {
         @Bindable var state = viewModel.branchState
@@ -283,7 +286,7 @@ struct ThreadBranchEditSheetView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(GoatL10n.string(.actionCancel, locale: locale)) { viewModel.cancelRewindEdit() }
+                    Button(GoatL10n.string(.actionCancel, locale: locale)) { if hasChanges { asksToDiscard = true } else { viewModel.cancelRewindEdit() } }
                         .disabled(state.isBranchMutating)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -295,7 +298,7 @@ struct ThreadBranchEditSheetView: View {
             }
         }
         .tint(palette.foreground.color)
-        .interactiveDismissDisabled(state.isBranchMutating)
+        .goatKeepsUnsavedText(hasChanges || state.isBranchMutating, asksToDiscard: $asksToDiscard) { viewModel.cancelRewindEdit() }
         .modifier(SecretTextWarning(
             scope: viewModel.rewindSecretScope, text: { state.rewindEditedText },
             onHide: { state.rewindEditedText = ComposerSecretScanner.replacingSecrets(in: state.rewindEditedText) { $0.suggestedName } },

@@ -49,7 +49,8 @@ extension ThreadDetailViewModel {
     func beginRewindEdit(targetRunID: String, message: ThreadMessageItem) {
         beginRewindEdit(targetRunID: targetRunID, originalText: message.quotedText.body)
         guard branchState.pendingRewindRunID == targetRunID else { return }
-        branchState.rewindEditedText = ThreadUserMessageText.draft(message.quotedText.body)
+        branchState.rewindOriginalText = ThreadUserMessageText.draft(message.quotedText.body)
+        branchState.rewindEditedText = branchState.rewindOriginalText
         branchState.rewindQuoted = message.quotedText
         branchState.rewindInputID = message.hostMessageID
     }

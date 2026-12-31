@@ -8,6 +8,7 @@ struct GoatBotMemberEditorSheet: View {
     let viewModel: GoatBotFullViewModel
     let editor: GoatBotMemberEditor
     @State private var generator: BotAvatarGeneratorModel?
+    @State private var asksToDiscard = false
     #if os(iOS)
     @State private var isChoosingPhoto = false
     #endif
@@ -34,6 +35,8 @@ struct GoatBotMemberEditorSheet: View {
             set: { value in viewModel.editMember { $0.color = SettingsBotColorOption.picked(value, saved: saved) } }
         )
     }
+
+    private var hasChanges: Bool { editor.profile != editor.source.profile }
 
     var body: some View {
         NavigationStack {
@@ -82,7 +85,7 @@ struct GoatBotMemberEditorSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(copy.cancel) { viewModel.closeMemberEditor() }.disabled(editor.isSaving)
+                    Button(copy.cancel) { if hasChanges { asksToDiscard = true } else { viewModel.closeMemberEditor() } }.disabled(editor.isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(editor.isSaving ? copy.saving : copy.save) { Task { await viewModel.saveMember() } }
@@ -90,7 +93,7 @@ struct GoatBotMemberEditorSheet: View {
                 }
             }
         }
-        .interactiveDismissDisabled(editor.isSaving)
+        .goatKeepsUnsavedText(hasChanges || editor.isSaving, asksToDiscard: $asksToDiscard) { viewModel.closeMemberEditor() }
         .sheet(item: $generator) { generator in
             BotAvatarGeneratorSheet(model: generator).environment(\.goatPalette, palette)
         }

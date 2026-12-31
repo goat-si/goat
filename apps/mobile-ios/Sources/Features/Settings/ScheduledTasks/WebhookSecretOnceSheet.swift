@@ -70,6 +70,8 @@ public struct WebhookSecretOnceSheet: View {
                 }
             }
         }
+        // The secret is never shown again, so only Done closes the sheet.
+        .interactiveDismissDisabled()
         .onDisappear { onClose() }
     }
 }

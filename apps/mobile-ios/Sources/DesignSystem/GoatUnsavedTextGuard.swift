@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension String {
+    var isBlank: Bool { allSatisfy(\.isWhitespace) }
+}
+
 extension View {
     /// For a sheet with text that is not saved: a swipe does not close it, and its Cancel or Close button sets `asksToDiscard` first.
     func goatKeepsUnsavedText(_ hasUnsavedText: Bool, asksToDiscard: Binding<Bool>, onDiscard: @escaping () -> Void) -> some View {
