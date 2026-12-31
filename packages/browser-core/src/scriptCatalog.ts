@@ -1,7 +1,7 @@
 // The page scripts by id, for a host that names a script and an extension that runs its own copy of it.
 // No Node or bundler API here: whoever builds the catalog reads and hashes the files.
 
-/** Files of each script under page-scripts/. observe and replace_field have their helper files in one scope around them. */
+/** Files of each script under page-scripts/. observe, paste_virtual and replace_field have their helper files in one scope around them. */
 export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   center_by_id: ["center_by_id.js"],
   clear_session_storage: ["clear_session_storage.js"],
@@ -14,9 +14,10 @@ export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   observe: ["parts/observe_fields.js", "parts/observe_names.js", "parts/observe_read.js", "observe.js"],
   page_wait: ["page_wait.js"],
   page_witness: ["page_witness.js"],
+  paste_virtual: ["parts/observe_fields.js", "parts/observe_names.js", "parts/secret_field.js", "parts/field_target.js", "paste_virtual.js"],
   print_text: ["print_text.js"],
   query_selector: ["query_selector.js"],
-  replace_field: ["parts/observe_fields.js", "parts/observe_names.js", "parts/secret_field.js", "replace_field.js"],
+  replace_field: ["parts/observe_fields.js", "parts/observe_names.js", "parts/secret_field.js", "parts/field_target.js", "replace_field.js"],
   select_option_by_id: ["select_option_by_id.js"],
   select_text_by_id: ["select_text_by_id.js"],
   sensitive_history: ["sensitive_history.js"],
@@ -35,7 +36,7 @@ export interface CataloguedScript {
 }
 export type ScriptCatalog = Readonly<Record<string, CataloguedScript>>;
 
-/** Must equal OBSERVE_FN and REPLACE_FIELD_FN in crates/goat2-host-screen/src/direct_cdp/scripts.rs byte for byte. */
+/** Must equal OBSERVE_FN, PASTE_VIRTUAL_FN and REPLACE_FIELD_FN in crates/goat2-host-screen/src/direct_cdp/scripts.rs byte for byte. */
 function assemble(texts: readonly string[]): string {
   const walk = texts.at(-1) ?? "";
   if (texts.length === 1) return walk;

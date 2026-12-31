@@ -28,7 +28,7 @@ import {
 import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./ScreenTabLeapfrog.ts";
 import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
 import { noteFieldWrite, refuseIfHumanEdited, type FieldNode } from "./ScreenTabHumanEdits.ts";
-import { serveReplaceOp, serveSelectOp } from "./ScreenTabSharedOps.ts";
+import { serveSelectOp, serveTextOp, type WithInput } from "./ScreenTabSharedOps.ts";
 import { resolveVerifyNode, serveWaitForOp } from "./ScreenTabWait.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
@@ -71,7 +71,7 @@ export { serveOpenWithProfileOp } from "./ScreenTabLeapfrog.ts";
 
 export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "open", "close", "navigate", "history", "reload", "claim", "keep",
-  "click", "hover", "type_text", "press_key", "scroll",
+  "click", "hover", "type_text", "paste", "press_key", "scroll",
   "set_value",
   "drag",
   "select_text",
@@ -269,6 +269,9 @@ async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentT
   return (await focusLost(port, tabRef, pt, node, needsField)) ?? clicked;
 }
 
+const leasedInput = (port: AutomationPort, tabRef: AgentTabRef, id: string, steps: StepState): WithInput => (work) => withLease(port, tabRef, (lease) =>
+  work({ click: (to, node) => focusTarget(port, lease, tabRef, to, id, steps, node), send: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps) }));
+
 async function clickAt(
   lease: CdpLease,
   point: { readonly x: number; readonly y: number },
@@ -452,14 +455,11 @@ export async function serveExtendedTabOp(input: {
       return attachVerification(outcome, classifyBrowserActionOutcome("hover", before, after));
     }
     case "type_text": {
+      if (request["replace"]) return serveTextOp("replace", { port, id, tabRef, request }, leasedInput(port, tabRef, id, newSteps()));
       const text = request["text"];
       if (typeof text !== "string") return refused("params_not_allowed");
-      if (request["replace"]) return serveReplaceOp({ port, id, tabRef, request }, text, (work) => withLease(port, tabRef, (lease) => {
-        const steps = newSteps();
-        return work({ click: (to, node) => focusTarget(port, lease, tabRef, to, id, steps, node), send: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps) });
-      }));
       const rawTarget = request["target"];
-      const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
+      const target = parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
       const editTarget = target?.kind === "ref" ? target.elementRef : undefined;
       const edited = await refuseIfHumanEdited(port, tabRef, editTarget, id); if (edited) return edited;
@@ -770,8 +770,8 @@ export async function serveExtendedTabOp(input: {
         }),
       );
     }
-    case "select":
-      return serveSelectOp({ port, id, tabRef, request, deadline, snapshotOf: (node, before) => ({ ...verifyTargetOpts(node, deadline, now), ...(before ? afterWitness(before) : {}) }) });
+    case "paste": return serveTextOp("paste", { port, id, tabRef, request }, leasedInput(port, tabRef, id, newSteps()));
+    case "select": return serveSelectOp({ port, id, tabRef, request, deadline, snapshotOf: (node, before) => ({ ...verifyTargetOpts(node, deadline, now), ...(before ? afterWitness(before) : {}) }) });
     case "upload": {
       const target = parseTarget(request["target"]);
       const files = request["files"];

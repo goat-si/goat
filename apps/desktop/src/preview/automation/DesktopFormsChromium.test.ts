@@ -12,7 +12,6 @@ import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./testing/head
 import { createAutomationDomHelpers } from "./AutomationDomHelpers.ts";
 import type { FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createOopifRouter } from "./OopifRouting.ts";
-import { buildVirtualClipboardPasteExpression } from "./virtualClipboardPaste.ts";
 
 const TAB = "tab-1";
 const TRACKED = `
@@ -186,7 +185,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
   it("replaces the text of a field and says when the page did not take it", async () => {
     await open("/forms");
     await evaluate(`document.body.insertAdjacentHTML("beforeend", '<input id="plain" value="old"><input id="back" value="old" oninput="this.value = \\'old\\'"><input id="caps" value="old" oninput="this.value = this.value.toUpperCase()"><input id="turns" value="old">')`);
-    const step = async (id: string, phase: "looks" | "marks" | "took") => helpers.replaceStep(TAB, await nodeId(id), { key: id, phase, text: "new" });
+    const step = async (id: string, phase: "looks" | "marks" | "took") => helpers.fieldStep(TAB, await nodeId(id), { op: "replace", key: id, phase, text: "new" });
     for (const [id, took, holds] of [["plain", "ok", "new"], ["back", "not_replaced", "old"], ["caps", "differs", "NEW"]] as const) {
       assert.equal(await step(id, "looks"), "ok", id);
       assert.equal(await step(id, "marks"), "focus_mismatch", "nothing is selected before the field has the focus");
@@ -202,18 +201,23 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     assert.equal(await step("mask", "looks"), "redaction_refused");
   });
 
-  it("pastes into fields without a text selection and leaves a field that rejects the text unchanged", async () => {
+  it("pastes into the focused field, and says when the field rejects the text or takes none", async () => {
     await open("/forms");
     const paste = async (id: string, text: string) => {
       await evaluate(`${id}.focus()`);
-      return (await evaluate(buildVirtualClipboardPasteExpression(text))) as { insertedFallback: boolean };
+      const step = (phase: "looks" | "paste" | "took") => helpers.fieldStep(TAB, undefined, { op: "paste", key: id, phase, text });
+      const looks = await step("looks");
+      if (looks !== "ok") return looks;
+      assert.equal(await step("paste"), "insert\n" + text);
+      await page.sendCommand("Input.insertText", { text });
+      return step("took");
     };
-    assert.equal((await paste("mail", "goat.test")).insertedFallback, true);
-    assert.equal(await evaluate("changes.mail"), "a@goat.test");
-    assert.equal((await paste("num", "abc")).insertedFallback, false);
+    assert.equal(await paste("mail", "goat.test"), "ok");
+    assert.match(String(await evaluate("changes.mail")), /goat\.test/);
+    assert.equal(await paste("num", "abc"), "not_pasted");
     assert.equal(await evaluate("num.value"), "7");
-    assert.equal((await paste("box", "abc")).insertedFallback, false);
-    assert.equal(await evaluate("box.value"), "on");
+    assert.equal(await paste("box", "abc"), "field_mismatch");
+    assert.equal(await paste("mask", "abc"), "redaction_refused");
   });
 
   it("refuses to compare Korean-labelled and masked fields, and gives them no hash", async () => {

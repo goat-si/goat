@@ -29,8 +29,21 @@ options silently took the first. A desktop from before this work ignores `replac
   the text answers ok with `matches: false`.
 - Code editors, and editors that hold a field or another editor, are refused.
 
+## Part 3: paste, and the capability
+
+- `paste_virtual.js` hands the page a paste event that carries the text. The system clipboard is never read or written.
+- A page that puts the text in, or cancels the event and changes its content, has taken the paste. Any other gets one plain insert, under the same
+  checks as a replace. A page that cancels the event and changes nothing answers unknown.
+- The helpers that find and judge a field are one file for replace and paste, `parts/field_target.js`.
+- The old Desktop paste path had no caller outside its tests and is gone.
+- The desktop now lists `browser_field_writes`, so `replace`, select by index and paste reach it.
+- An input op answers `dialog_open` at once while a dialog is open. It used to wait for its whole deadline and answer `expired`.
+- Follow-up: when the Chrome extension refuses the first step of a replace or paste, the agent hears `unavailable` and not the
+  extension's own reason. `OpError` in `crates/goat2-host-screen/src/direct_cdp/tab.rs` does not carry it. Nothing is sent then.
+
 ## What changes for an agent
 
+- `tab_paste` pastes text at the caret, or into a target it clicks first. With `html: true` the text is HTML.
 - `type_text` takes `replace: true` with an element or a selector, and then says whether the field holds the new text.
 - `select` focuses the list first.
 - A list the page puts back answers unknown, and the tab wants an observation before the next change. This includes a menu

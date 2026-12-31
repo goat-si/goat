@@ -88,6 +88,97 @@ impl Click<'_> {
     }
 }
 
+/// What a step of a field script said. A dialog the page opens ends a step without an answer, and no step follows it.
+async fn field_step(on: &TabHandle, at: Option<Element>, script: &str, args: Value) -> String {
+    let call = async {
+        match at {
+            Some(element) => element.call(on, script, args).await,
+            None => on.call_world(script, &[args]).await,
+        }
+    };
+    match race_with_dialog(on, call).await {
+        Ok(Some(Value::String(said))) => said,
+        _ => String::new(),
+    }
+}
+
+/// Pastes text at the caret: the page gets a paste event first, and only what it leaves alone is inserted as text.
+async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Effect) -> Value {
+    let raw = request.get("target");
+    let target = raw.and_then(|raw| parse_target(Some(raw)));
+    let html = request.get("html").map_or(Some(false), Value::as_bool);
+    let known = target.is_some() == raw.is_some()
+        && !matches!(
+            target,
+            Some(Target::Point(..) | Target::ScreenshotPoint(..))
+        );
+    let text = actions::text_param(request).filter(|text| !text.is_empty());
+    let (Some(text), Some(html), true) = (text, html, known) else {
+        return refused("params_not_allowed");
+    };
+    let (on, id, element) = match &target {
+        None => (handle.clone(), None, None),
+        Some(target) => match actions::admitted_element(handle, target).await {
+            Ok((on, id, element)) => (on, Some(id), Some(element)),
+            Err(o) => return o,
+        },
+    };
+    let step = async |phase: &str| {
+        let args = json!({
+            "key": &handle.request_id, "phase": phase, "text": text, "html": html, "focused": id.is_none(),
+        });
+        field_step(&on, element, super::scripts::PASTE_VIRTUAL_FN, args).await
+    };
+    match step("looks").await.as_str() {
+        "ok" => {}
+        why @ ("field_mismatch" | "redaction_refused") => return refused(why),
+        _ => return refused("unavailable"),
+    }
+    if let Some(id) = id
+        && let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), effect).await
+    {
+        return o;
+    }
+    if expired(&on) {
+        return effect.fail("expired");
+    }
+    let said = step("paste").await;
+    match said.as_str() {
+        "handled" => {}
+        // Without a target nothing was clicked.
+        "focus_mismatch" if id.is_none() => return refused("field_mismatch"),
+        "focus_mismatch" => return refused("focus_mismatch"),
+        "redaction_refused" => return json!({"kind": "unknown", "reason": "redaction_refused"}),
+        _ => {
+            let Some(plain) = said.strip_prefix("insert\n").filter(|_| !expired(&on)) else {
+                return lost_channel();
+            };
+            let insert = dispatch(&on, "Input.insertText", json!({"text": one_newline(plain)}));
+            if !matches!(race_with_dialog(&on, insert).await, Ok(Some(_))) {
+                return lost_channel();
+            }
+        }
+    }
+    took(handle, &step("took").await)
+}
+
+/// The outcome of what a field holds after a write. A page may format or cut what it is given.
+fn took(handle: &TabHandle, said: &str) -> Value {
+    match said {
+        "ok" => dispatched_ok(&handle.request_id, None),
+        "differs" => dispatched_ok(&handle.request_id, Some(json!({"matches": false}))),
+        _ => lost_channel(),
+    }
+}
+
+/// Text as the insert takes it: composed, with one kind of line break.
+fn one_newline(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .nfc()
+        .collect()
+}
+
 /// Replaces the text of a field with one insert, and says ok only when the field then holds something new. Until the
 /// click nothing is sent. After it, text goes out only while the same field has the focus and is no secret.
 async fn replace_field(
@@ -101,22 +192,13 @@ async fn replace_field(
     else {
         return refused("params_not_allowed");
     };
-    let (on, id) = match resolve_element(handle, &target).await {
+    let (on, id, element) = match actions::admitted_element(handle, &target).await {
         Ok(found) => found,
         Err(o) => return o,
     };
-    let element = match Element::admitted(&on, id) {
-        Ok(element) => element,
-        Err(o) => return o,
-    };
-    // A dialog the page opens ends a step without an answer, and no step follows it.
     let step = async |phase: &str| {
         let args = json!({"key": &handle.request_id, "phase": phase, "text": text});
-        let call = element.call(&on, super::scripts::REPLACE_FIELD_FN, args);
-        match race_with_dialog(&on, call).await {
-            Ok(Some(Value::String(said))) => said,
-            _ => String::new(),
-        }
+        field_step(&on, Some(element), super::scripts::REPLACE_FIELD_FN, args).await
     };
     match step("looks").await.as_str() {
         "ok" => {}
@@ -133,8 +215,7 @@ async fn replace_field(
         "redaction_refused" => return json!({"kind": "unknown", "reason": "redaction_refused"}),
         _ => return lost_channel(),
     }
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let text: String = text.nfc().collect();
+    let text = one_newline(text);
     let sent = async {
         // Some editors cancel an insert of nothing.
         if text.is_empty() {
@@ -146,12 +227,7 @@ async fn replace_field(
     if !matches!(race_with_dialog(&on, sent).await, Ok(Some(_))) {
         return lost_channel();
     }
-    match step("took").await.as_str() {
-        "ok" => dispatched_ok(&handle.request_id, None),
-        // The page formats or cuts what it is given.
-        "differs" => dispatched_ok(&handle.request_id, Some(json!({"matches": false}))),
-        _ => lost_channel(),
-    }
+    took(handle, &step("took").await)
 }
 
 /// Resolves and clicks a trigger target for `Page.fileChooserOpened` interception.
@@ -177,11 +253,16 @@ pub(crate) async fn run(
     request: &Map<String, Value>,
     _upload_roots: &[std::path::PathBuf],
 ) -> Value {
+    // An open dialog holds every input back until it is answered.
+    if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
+        return refused("dialog_open");
+    }
     let mut effect = Effect::default();
     match op {
         "click" => actions::run_click(handle, request, &mut effect).await,
         "hover" => actions::run_hover(handle, request, &mut effect).await,
         "type_text" => actions::run_type_text(handle, request, &mut effect).await,
+        "paste" => paste(handle, request, &mut effect).await,
         "press_key" => actions::run_press_key(handle, request).await,
         "scroll" => actions::run_scroll(handle, request, &mut effect).await,
         "set_value" => actions::run_set_value(handle, request, &mut effect).await,

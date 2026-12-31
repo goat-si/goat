@@ -53,7 +53,7 @@ test("reconnected desktop lists open agent tabs once per connection then adverti
     const listed = socket.sent.slice(2);
     assert.deepEqual(
       listed.map((f) => (f["type"] === "screen_tab_event" ? [f["threadKey"], (f["tabRef"] as Frame)["tabId"]] : f["capabilities"])),
-      [["env:a", "tab-1"], ["env:b", "tab-2"], ["blocked_browser_hosts", "browser_capture_redaction", "tab_list", "tabs_listed"]],
+      [["env:a", "tab-1"], ["env:b", "tab-2"], ["blocked_browser_hosts", "browser_capture_redaction", "browser_field_writes", "tab_list", "tabs_listed"]],
       round,
     );
     h.accept(socket);

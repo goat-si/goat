@@ -24,7 +24,7 @@ fn is_not_yet_actionable(outcome: &Value) -> bool {
         )
 }
 
-fn text_param(request: &Map<String, Value>) -> Option<String> {
+pub(super) fn text_param(request: &Map<String, Value>) -> Option<String> {
     let text = request.get("text")?.as_str()?;
     (text.encode_utf16().count() <= MAX_TEXT_UNITS).then(|| text.to_owned())
 }
@@ -377,17 +377,23 @@ pub(super) async fn run_set_value(
     }
 }
 
-/// The element of a target, and the handle its scripts run on.
-async fn admitted_element(
+/// The element of a target with its id, and the handle its scripts run on. A dialog that opens meanwhile holds the page,
+/// and nothing was sent then.
+pub(super) async fn admitted_element(
     handle: &TabHandle,
     target: &Target,
-) -> Result<(TabHandle, Element), Value> {
-    let (on, id) = resolve_element(handle, target).await?;
+) -> Result<(TabHandle, u64, Element), Value> {
+    let finding = async { Ok(resolve_element(handle, target).await) };
+    let (on, id) = match race_with_dialog(handle, finding).await {
+        Ok(Some(found)) => found?,
+        Ok(None) => return Err(refused("dialog_open")),
+        Err(_) => return Err(refused("tab_closed")),
+    };
     if expired(&on) {
         return Err(refused("expired"));
     }
     let element = Element::admitted(&on, id)?;
-    Ok((on, element))
+    Ok((on, id, element))
 }
 
 /// The documents behind a handle: the page's, and that of the child frame it is scoped to.
@@ -425,7 +431,7 @@ pub(super) async fn run_select(handle: &TabHandle, request: &Map<String, Value>)
     if named == index.is_some() || index.is_some_and(|i| !i.is_u64()) {
         return refused("params_not_allowed");
     }
-    let (on, element) = match admitted_element(handle, &target).await {
+    let (on, _, element) = match admitted_element(handle, &target).await {
         Ok(found) => found,
         Err(o) => return o,
     };
@@ -511,7 +517,7 @@ pub(super) async fn run_select_text(handle: &TabHandle, request: &Map<String, Va
         "suffix": suffix,
         "selection": selection,
     });
-    let (on, element) = match admitted_element(handle, &target).await {
+    let (on, _, element) = match admitted_element(handle, &target).await {
         Ok(found) => found,
         Err(o) => return o,
     };

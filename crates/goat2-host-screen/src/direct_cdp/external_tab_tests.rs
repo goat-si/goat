@@ -890,6 +890,8 @@ async fn a_script_effect_is_declared_for_the_hosts_own_scripts_only() {
         (super::ops_input::HOLDS_FOCUS_FN, Effect::Read),
         (scripts::SET_VALUE_BY_ID_FN, Effect::Act),
         (scripts::SELECT_OPTION_BY_ID_FN, Effect::Act),
+        (scripts::REPLACE_FIELD_FN, Effect::Act),
+        (scripts::PASTE_VIRTUAL_FN, Effect::Act),
         (scripts::SELECT_TEXT_BY_ID_FN, Effect::Act),
         (&edited, Effect::Act),
         ("(function () { return document.title; })", Effect::Act),

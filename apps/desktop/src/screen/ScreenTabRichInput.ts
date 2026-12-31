@@ -1,12 +1,5 @@
 // Real Enter and Tab events are opt-in because they can submit a form or move focus.
 import type { AutomationReceipt } from "../preview/automation/AutomationPort.ts";
-export {
-  buildVirtualClipboardPasteExpression,
-  dispatchVirtualClipboardPaste,
-  type OopifClipboardSender,
-  type VirtualClipboardPasteInput,
-  type VirtualClipboardPasteResult,
-} from "../preview/automation/virtualClipboardPaste.ts";
 
 export type RichTextStep =
   | { readonly kind: "text"; readonly text: string }

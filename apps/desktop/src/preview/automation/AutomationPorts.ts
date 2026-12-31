@@ -29,7 +29,6 @@ import { EffectRefusedError, fenceWithRoutes, maskAgentUrl } from "./AutomationR
 import { pageFavicon } from "./AutomationTabFavicon.ts";
 import { createAgentActivityTracker, finalizeAgentTabOpen } from "./AutomationTabReadiness.ts";
 import { importLocalStorageInIsolatedWorld, type LocalStorageImportInput } from "./localStorageImport.ts";
-import { dispatchVirtualClipboardPaste, type VirtualClipboardPasteInput } from "./virtualClipboardPaste.ts";
 
 export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AgentTabRendererReadyResult, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
@@ -853,11 +852,6 @@ export function createAutomationPorts(deps: {
       async importLocalStorage(ref: AgentTabRef, input: LocalStorageImportInput) {
         const cdp = await pageWriteSession(ref, "localStorage import");
         return "kind" in cdp ? cdp : importLocalStorageInIsolatedWorld({ send: (m, p) => cdp.send(m, p ?? {}) }, input);
-      },
-      async pasteVirtualClipboard(ref: AgentTabRef, input: VirtualClipboardPasteInput) {
-        const cdp = await pageWriteSession(ref, "virtual clipboard paste");
-        if ("kind" in cdp) return cdp;
-        return dispatchVirtualClipboardPaste({ sendForFrame: async (m, p, f) => m === "Input.insertText" && f === undefined && (await deps.tabs.dispatchDirectInput?.(ref.tabId, m, p ?? {})) ? {} : cdp.send(m, p ?? {}, f) }, input);
       },
       receipt(requestId) { return threadLedger().get(requestId); },
       async pendingDialog(ref) { const checked = live(ref); if ("kind" in checked) return checked; const raw = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null; return raw ? maskPendingDialogForThread(sessions, threadKey, raw) : null; },

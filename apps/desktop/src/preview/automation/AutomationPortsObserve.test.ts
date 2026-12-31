@@ -11,7 +11,7 @@ test("localStorage import and virtual paste run no script before unknown-effect 
   const { ref, runtime } = await openTab(h, port);
   const writes = [
     () => port.importLocalStorage?.(ref, { expectedOrigin: "https://example.test", entries: [{ key: "k", value: "v" }] }),
-    () => port.pasteVirtualClipboard?.(ref, { text: "hello" }),
+    () => port.fieldStep?.(ref, undefined, { op: "paste", key: "k", phase: "looks", text: "hello" }),
   ];
   const expectRefused = async (reason: string) => {
     const before = h.sent.filter(([, m]) => m === "Runtime.evaluate").length;

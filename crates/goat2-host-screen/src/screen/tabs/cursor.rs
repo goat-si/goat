@@ -28,6 +28,7 @@ pub(super) fn tab_call_action(method: TabMethod) -> Option<AgentCursorAction> {
         | TabMethod::Reload => Some(AgentCursorAction::Navigating),
         TabMethod::Click | TabMethod::RightClick => Some(AgentCursorAction::Clicking),
         TabMethod::TypeText
+        | TabMethod::Paste
         | TabMethod::PressKey
         | TabMethod::SetValue
         | TabMethod::Select
@@ -407,7 +408,11 @@ pub(super) fn emit_tab_action_cursor(
                     ));
                 }
             }
-            ScreenTabRequest::TypeText { target, .. } => {
+            ScreenTabRequest::TypeText { target, .. }
+            | ScreenTabRequest::Paste(goat2_contracts::screen_relay::ScreenTabPaste {
+                target,
+                ..
+            }) => {
                 let bounds = resolve_target_cursor_bounds(target.as_ref(), stored.as_deref());
                 if let Some(pt) =
                     resolve_target_cursor_point(target.as_ref(), stored.as_deref(), true)

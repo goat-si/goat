@@ -64,22 +64,25 @@ interface LeasedInput {
   readonly send: (method: string, params: Record<string, unknown>, requestId: string) => Promise<{ readonly receipt: AutomationReceipt } | ScreenTabOutcome>;
 }
 
-/** Replaces the text of a field with one insert. Text goes out only while the clicked field has the focus and is no secret. */
-export async function serveReplaceOp(
-  { port, id, tabRef, request }: Omit<FieldWriteInput, "deadline" | "snapshotOf">,
-  raw: string,
-  withInput: (work: (input: LeasedInput) => Promise<ScreenTabOutcome>) => Promise<ScreenTabOutcome>,
-): Promise<ScreenTabOutcome> {
+export type WithInput = (work: (input: LeasedInput) => Promise<ScreenTabOutcome>) => Promise<ScreenTabOutcome>;
+
+/**
+ * Replaces the text of a field, or pastes at the caret. Text goes out only while the clicked field has the focus and is no
+ * secret. A paste goes to the page as an event first, and only what the page leaves alone is inserted.
+ */
+export async function serveTextOp(op: "replace" | "paste", { port, id, tabRef, request }: Omit<FieldWriteInput, "deadline" | "snapshotOf">, withInput: WithInput): Promise<ScreenTabOutcome> {
   const target = parseTarget(request["target"]);
-  if (!target || target.kind === "point") return refused("params_not_allowed");
+  const { text: raw, html = false } = request;
+  const focused = op === "paste" && request["target"] === undefined;
+  if (typeof raw !== "string" || typeof html !== "boolean" || (op === "paste" && raw === "") || (!target && !focused) || target?.kind === "point") return refused("params_not_allowed");
   const text = normalizeInputText(raw).replace(/\r\n?/g, "\n");
-  const node = await resolveTargetNode(port, tabRef, target);
-  if ("kind" in node) return node;
+  const node = target ? await resolveTargetNode(port, tabRef, target) : undefined;
+  if (node && "kind" in node) return node;
   const edited = await refuseIfHumanEdited(port, tabRef, node, id);
   if (edited) return edited;
   let barred = "unavailable";
-  const step = async (phase: "looks" | "marks" | "took"): Promise<string | null> => {
-    const answer = await port.replaceStep?.(tabRef, node.backendNodeId, { key: id, phase, text, ...(node.frameId !== undefined ? { frameId: node.frameId } : {}) });
+  const step = async (phase: "looks" | "marks" | "paste" | "took"): Promise<string | null> => {
+    const answer = await port.fieldStep?.(tabRef, node?.backendNodeId, { op, key: id, phase, text, html, ...(node?.frameId !== undefined ? { frameId: node.frameId } : {}) });
     if (answer === undefined || !isRefusal(answer)) return answer?.said ?? null;
     barred = answer.reason;
     return null;
@@ -88,20 +91,25 @@ export async function serveReplaceOp(
   if (looks !== "ok") return refused(looks === "field_mismatch" || looks === "redaction_refused" ? looks : barred);
   let holds: string | null = null;
   const outcome = await withInput(async ({ click, send }) => {
-    const clicked = await click(target, node);
-    if (clicked.kind !== "ok") return clicked;
-    const marks = await step("marks");
-    if (marks === "focus_mismatch") return refused(marks);
-    if (marks !== "ok") return marks === "redaction_refused" ? { kind: "unknown", reason: marks } : LOST;
-    // Some editors cancel an insert of nothing.
-    const sent = text === ""
-      ? await tapEditingKey((params, requestId) => send("Input.dispatchKeyEvent", params, requestId), { key: "Backspace", command: "deleteBackward", id, releaseId: stepRequestId(id, "bu") })
-      : await send("Input.insertText", { text }, id);
-    if ("kind" in sent) return sent;
+    let done: ScreenTabOutcome = target && node ? await click(target, node) : { kind: "ok" };
+    if (done.kind !== "ok") return done;
+    const ready = await step(op === "paste" ? "paste" : "marks");
+    // Without a target nothing was clicked.
+    if (ready === "focus_mismatch") return refused(target ? ready : "field_mismatch");
+    if (ready === "redaction_refused") return { kind: "unknown", reason: ready };
+    const insert = op === "replace" && ready === "ok" ? text : ready?.startsWith("insert\n") ? ready.slice("insert\n".length) : null;
+    if (insert === null && ready !== "handled") return LOST;
+    if (insert !== null) {
+      // Some editors cancel an insert of nothing.
+      const sent = insert === ""
+        ? await tapEditingKey((params, requestId) => send("Input.dispatchKeyEvent", params, requestId), { key: "Backspace", command: "deleteBackward", id, releaseId: stepRequestId(id, "bu") })
+        : await send("Input.insertText", { text: insert }, id);
+      if ("kind" in sent) return sent;
+      done = receiptToOutcome(sent.receipt);
+    }
     const took = await step("took");
     if (took !== "ok" && took !== "differs") return LOST;
-    const done = receiptToOutcome(sent.receipt);
-    if (took === "ok") holds = text;
+    if (took === "ok" && op === "replace") holds = text;
     return took === "ok" || done.kind !== "ok" ? done : { ...done, value: { matches: false } };
   });
   return noteFieldWrite(port, tabRef, node, holds, outcome);

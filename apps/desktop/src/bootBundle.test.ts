@@ -29,6 +29,10 @@ describe("desktop boot bundle", async () => {
     }
   });
 
+  it("carries the page scripts itself: the app ships no copy to read from disk", () => {
+    for (const item of output.output) if (item.type === "chunk") assert.doesNotMatch(item.code, /page-scripts\//u, item.fileName);
+  });
+
   it("imports @goat2/secret-redaction as a package and never inlines it", () => {
     // dist/node_modules/@goat2/secret-redaction is the copy the app ships (scripts/emit-secret-redaction.ts).
     const chunks = output.output.filter((item) => item.type === "chunk");
