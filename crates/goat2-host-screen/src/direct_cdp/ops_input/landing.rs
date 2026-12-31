@@ -48,12 +48,15 @@ pub(super) struct HitTest<'a> {
     /// The agent named this very element by its ref, so it must still say what it said. A selector may name one whose
     /// words change while the click waits, as from "Saving" to "Save".
     pub(super) by_ref: bool,
+    /// When the caller's own timeout ends, before which the target has to stand still.
+    pub(super) until: Option<Instant>,
 }
 
 const LEFT: HitTest<'static> = HitTest {
     button: "left",
     file_input: false,
     by_ref: false,
+    until: None,
 };
 
 impl HitTest<'_> {
@@ -378,8 +381,10 @@ async fn closed_verdict(
     }
 }
 
-/// How long a target may keep moving before its input is given up.
+/// How long a target may keep moving before its input is given up, over the whole landing.
 const SETTLE_LIMIT: Duration = Duration::from_secs(3);
+/// What it gets when that time is used up: enough to see that it stands still.
+const SETTLE_LOOK: Duration = Duration::from_millis(150);
 /// What the page may take on top of that to answer.
 const SETTLE_GRACE: Duration = Duration::from_secs(1);
 
@@ -400,24 +405,46 @@ struct Aim<'a> {
     hit: Option<HitTest<'a>>,
     loader: Option<String>,
     had_effect: bool,
+    settle_until: Instant,
 }
 
 impl<'a> Aim<'a> {
     fn new(on: &'a TabHandle, element: Element, hit: Option<HitTest<'a>>, effect: &Effect) -> Self {
+        let now = Instant::now();
+        let half = now + on.deadline.saturating_duration_since(now) / 2;
+        let limit = half.min(now + SETTLE_LIMIT);
         Self {
             on,
             element,
             hit,
             loader: on.with_tab(|t| t.loader_id.clone()).flatten(),
             had_effect: effect.started,
+            settle_until: hit
+                .and_then(|hit| hit.until)
+                .map_or(limit, |t| t.min(limit)),
         }
+    }
+
+    fn left_document(&self) -> bool {
+        let loader = self.on.with_tab(|t| t.loader_id.clone()).flatten();
+        self.loader.is_some() && loader.is_some() && self.loader != loader
+    }
+
+    /// Refuses the input. This landing sent nothing but a scroll, so only what came before it makes the outcome unknown.
+    fn refuse(&self, reason: &str, effect: &mut Effect) -> Value {
+        effect.started = self.had_effect;
+        effect.fail(if self.left_document() {
+            "stale_reference"
+        } else {
+            reason
+        })
     }
 
     /// Waits until the target stands still and refuses one that is no longer what it was. True when it moved
     /// meanwhile, so that its point has to be read again.
     async fn settle(&self, stage: Stage, effect: &mut Effect) -> Result<bool, Value> {
-        let left = self.on.deadline.saturating_duration_since(Instant::now());
-        let wait = SETTLE_LIMIT.min(left / 2);
+        let left = self.settle_until.saturating_duration_since(Instant::now());
+        let wait = left.max(SETTLE_LOOK);
         let args = json!({
             "request": self.on.request_id, "pinned": self.hit.is_some_and(|hit| hit.by_ref),
             "last": stage != Stage::First, "check": stage == Stage::Check, "waitMs": wait.as_millis() as u64,
@@ -428,23 +455,22 @@ impl<'a> Aim<'a> {
         );
         let answer = match tokio::time::timeout(wait + SETTLE_GRACE, asked).await {
             Ok(Ok(Some(answer))) => answer,
-            // A dialog holds the page, and the caller hears of it.
-            Ok(Ok(None)) => return Ok(false),
+            // A dialog holds the page back, and with it every call that would follow.
+            Ok(Ok(None)) => return Err(self.refuse("dialog_open", effect)),
             // The calls that follow meet the same failure and settle it.
             _ if stage == Stage::First => return Ok(false),
             // The browser's own node calls reached it, though page scripts cannot.
             Ok(Err(OpError::Failed)) if matches!(self.element, Element::Closed(_)) => {
                 return Ok(false);
             }
-            _ => return Err(effect.fail("unavailable")),
+            _ => return Err(self.refuse("unavailable", effect)),
         };
         match answer.as_str() {
             Some("still") => Ok(false),
             Some("settled") => Ok(true),
             Some("moving") if self.hit.is_none() => Ok(true),
-            Some("changed") => Err(effect.fail("stale_reference")),
-            None if stage == Stage::First => Err(refused("field_mismatch")),
-            _ => Err(effect.fail("field_mismatch")),
+            Some("changed") => Err(self.refuse("stale_reference", effect)),
+            _ => Err(self.refuse("field_mismatch", effect)),
         }
     }
 
@@ -538,11 +564,8 @@ async fn land(
         (x, y) = aim.point_now(effect).await?;
         aim.settle(Stage::Check, effect).await?;
     }
-    let loader = on.with_tab(|t| t.loader_id.clone()).flatten();
-    if aim.loader.is_some() && loader.is_some() && aim.loader != loader {
-        // Whatever this landing scrolled is gone with the document.
-        effect.started = aim.had_effect;
-        return Err(effect.fail("stale_reference"));
+    if aim.left_document() {
+        return Err(aim.refuse("stale_reference", effect));
     }
     Ok(Landing {
         on: on.clone(),

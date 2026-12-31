@@ -108,6 +108,7 @@ pub(super) async fn run_click(
     };
     let hit = HitTest {
         by_ref: matches!(target, Target::Ref(_)),
+        until: timeout_ms.map(|_| wait_until),
         ..click.hit()
     };
     let landing = loop {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::direct_cdp::events::handle_transport_event;
 use crate::direct_cdp::ops_keys::{key_def, modifier_mask};
+use crate::direct_cdp::port::DirectCdpTabPort as Port;
 use crate::direct_cdp::security_fetch_webauthn_tests::{insert_tab, make_test_browser};
 use crate::direct_cdp::test_support::*;
 use crate::direct_cdp::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
@@ -116,26 +117,18 @@ onmouseup = () => { if (down) { down = false; drag.textContent = 'dragged:' + mo
 onscroll = () => { pressed.textContent = 'scrolled:' + Math.round(scrollY); };
 </script></body></html>"#;
 
-async fn page_text(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) -> String {
+async fn page_text(port: &Port, tab: &Value) -> String {
     let (_, page) = ok_parts(send(port, json!({"op": "read_page", "tabRef": tab})).await);
     page.unwrap().to_string()
 }
 
-async fn open_page(
-    port: &crate::direct_cdp::port::DirectCdpTabPort,
-    body: &'static str,
-) -> (Server, Value) {
+async fn open_page(port: &Port, body: &'static str) -> (Server, Value) {
     let server = Server::start(html(body)).await;
     let tab = open(port, &server.url("/")).await;
     (server, tab)
 }
 
-async fn assert_refusal(
-    port: &crate::direct_cdp::port::DirectCdpTabPort,
-    tab: &Value,
-    op: Value,
-    expected: &str,
-) {
+async fn assert_refusal(port: &Port, tab: &Value, op: Value, expected: &str) {
     let outcome = run_op(port, tab, op.clone()).await;
     assert_eq!(refusal(outcome), expected, "{op}");
 }
@@ -379,10 +372,8 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
     let read = json!({"op": "read_page", "format": "markdown", "scope": "#panel"});
     let markdown = ok(read).await["text"].as_str().unwrap().to_owned();
     assert!(markdown.contains("## Panel Heading"), "{markdown}");
-    assert!(
-        markdown.contains("[Docs Link](https://example.org/docs)"),
-        "{markdown}"
-    );
+    let link = "[Docs Link](https://example.org/docs)";
+    assert!(markdown.contains(link), "{markdown}");
     assert!(!markdown.contains("Outside paragraph"), "{markdown}");
     let first =
         ok(json!({"op": "read_page", "format": "text", "scope": "#panel", "maxChars": 20})).await;
@@ -415,13 +406,7 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
     // 5. Monotonic dialog.seq across chained confirm -> prompt.
     ok(click_on("#btn-dialog")).await;
     let mut last = 0u64;
-    for (kind, answer) in [
-        ("confirm", json!({"op": "dialog", "accept": true})),
-        (
-            "prompt",
-            json!({"op": "dialog", "accept": true, "promptText": "ok"}),
-        ),
-    ] {
+    for kind in ["confirm", "prompt"] {
         let mut seq = 0u64;
         for _ in 0..40 {
             let dialog = ok(json!({"op": "observe"})).await["dialog"].clone();
@@ -434,7 +419,7 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
         }
         assert!(seq > last, "{kind} dialog seq: {seq} > {last}");
         last = seq;
-        ok(answer).await;
+        ok(json!({"op": "dialog", "accept": true, "promptText": "ok"})).await;
     }
     assert!(page_text(&port, &tab).await.contains("dlg:true:ok"));
 
@@ -485,21 +470,13 @@ async fn framed(
     (vec![page, other], address)
 }
 
-async fn run_op(
-    port: &crate::direct_cdp::port::DirectCdpTabPort,
-    tab: &Value,
-    mut op: Value,
-) -> ScreenTabOutcome {
+async fn run_op(port: &Port, tab: &Value, mut op: Value) -> ScreenTabOutcome {
     op["tabRef"] = tab.clone();
     send(port, op).await
 }
 
 /// The first observed element whose name or text holds the label, as a ref target.
-async fn ref_to(
-    port: &crate::direct_cdp::port::DirectCdpTabPort,
-    tab: &Value,
-    label: &str,
-) -> Value {
+async fn ref_to(port: &Port, tab: &Value, label: &str) -> Value {
     let found = tokio::sync::Mutex::new(Value::Null);
     let shown = eventually(|| async {
         let seen = ok_parts(run_op(port, tab, json!({"op": "observe"})).await)
@@ -531,7 +508,6 @@ const LAYERS: &str = r#"<!doctype html><body style="margin:0;height:4000px">
 <a id="flat" style="position:absolute;left:600px;top:450px;width:100px;height:0"></a><div style="position:absolute;left:590px;top:420px;width:150px;height:60px;background:#ccc" onclick="log.textContent+=' flat'"></div>
 <p id="log" style="position:absolute;left:20px;top:500px">log:</p>
 <script>
-const log = document.getElementById('log');
 const root = document.getElementById('host').attachShadow({mode: 'open'});
 root.innerHTML = '<div style="position:relative;width:300px;height:60px"><button id="free" style="position:absolute;left:0;top:0;width:80px;height:30px">Shadow free</button><button id="hid" style="position:absolute;left:120px;top:0;width:80px;height:30px">Shadow hid</button><i style="position:absolute;left:110px;top:0;width:120px;height:50px;background:#aaa"></i></div>';
 root.getElementById('free').onclick = () => log.textContent += ' free';
@@ -588,8 +564,7 @@ async fn a_target_under_a_pinned_bar_is_scrolled_out_and_one_under_a_modal_is_no
     assert!(read_until(&port, &tab, "log: bar").await);
     let modal = "window.scrollTo(0, 2500); document.getElementById('bar').style.height = '100%'";
     ok_parts(run_op(&port, &tab, script(modal)).await);
-    let refused = refusal(run_op(&port, &tab, click_on("#under-bar")).await);
-    assert_eq!(refused, "scrolled_occluded");
+    assert_refusal(&port, &tab, click_on("#under-bar"), "scrolled_occluded").await;
     port.shutdown().await;
 }
 
@@ -629,7 +604,7 @@ async fn a_left_click_passes_through_a_label_or_an_editor_and_a_right_one_does_n
 
 /// Runs each op and compares its outcome: ok, "differs" when the field holds something else, or the reason.
 async fn assert_outcomes(
-    port: &crate::direct_cdp::port::DirectCdpTabPort,
+    port: &Port,
     tab: &Value,
     cases: impl IntoIterator<Item = (Value, &'static str)>,
 ) {
@@ -1310,11 +1285,11 @@ impl CdpTransport for DragBrowser {
     async fn close(&self) {}
 }
 
-/// Drags from one point to another in a page with that source; answers the outcome and what was sent.
 fn point(x: i32) -> Value {
     json!({"kind": "point", "point": {"x": x, "y": 10}})
 }
 
+/// Drags from a target to a point in a page with that source; answers the outcome and what was sent.
 async fn drag_in(from: Value, source: Value, intercepts: bool) -> (Value, Vec<String>) {
     let transport = Arc::new(DragBrowser {
         source,
@@ -1358,10 +1333,8 @@ async fn an_input_never_reaches_the_next_document() {
     let (outcome, sent) =
         drag_in(target, json!({"x": 10, "y": 10, "state": "visible"}), true).await;
     assert_eq!(outcome["reason"], "stale_reference", "{outcome} {sent:?}");
-    assert!(
-        !sent.iter().any(|what| what.starts_with("mouse")),
-        "{sent:?}"
-    );
+    let pressed = sent.iter().any(|what| what.starts_with("mouse"));
+    assert!(!pressed, "{sent:?}");
 }
 
 /// A drag that fails on its way to the drop is cancelled, and interception goes off after it.
@@ -1410,46 +1383,60 @@ async fn a_checked_retry_does_not_press_a_replacement_control() {
     assert!(text.contains("replaced"), "{text}");
 }
 
-/// Narrow buttons in a drawer that slides in, one that never stops, one that pulses, and one whose scroll into view
-/// moves it while a layer arrives.
+/// Buttons that move in every way: into place, for ever, in place, slowly, for a moment, and after a scroll.
 const MOVING: &str = r#"<!doctype html><body style="margin:0;height:4000px"><style>
 @keyframes slide { from { transform: translateX(-8000px) } }
 @keyframes jump { to { transform: translateX(900px) } }
 @keyframes pulse { to { transform: scale(1.4) } }
-button { position: absolute } #drawer.open { animation: slide 1s linear } #drawer button { width: 10px; padding: 0 }
-#jumps { top: 100px; animation: jump 150ms linear infinite alternate }
-#pulses { top: 200px; left: 300px; animation: pulse 300ms infinite alternate }
-#late, #cover { position: absolute; top: 3000px; left: 400px; width: 200px; height: 60px; background: #ccc }</style>
-<div id="drawer"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button>
-<form><input name="parentElement" hidden><button type="button" id="late">Late</button></form><div id="cover" hidden></div><p id="out" style="position:fixed;bottom:0">log:</p><script>
+@keyframes toast { 0%, 100% { transform: translateX(-3000px) } 10%, 90% { transform: none } }
+button { position: absolute; left: 300px } #drawer.open { animation: slide 1s linear } #drawer button { width: 10px; padding: 0 }
+#jumps { top: 100px; left: 0; animation: jump 150ms linear infinite alternate }
+#pulses { top: 200px; animation: pulse 300ms infinite alternate } #zooms { top: 300px; animation: pulse 20s }
+.open ~ #toasts { top: 400px; animation: toast 6s } #shifts { top: 1500px }
+#late, #cover { position: absolute; top: 3000px; left: 400px; width: 20px; height: 60px; padding: 0; background: #ccc }</style>
+<div id="drawer"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="zooms">Zooms</button>
+<button id="toasts">Undo</button><button id="shifts">Shifts</button><form><input name="parentElement" hidden>
+<input name="getRootNode" hidden><button type="button" id="late">Late</button></form><div id="cover" hidden></div>
+<p id="out" style="position:fixed;bottom:0">log:</p><script>
 for (let i = 0; i < 60; i++) drawer.innerHTML += '<button id="d' + i + '" style="left:' + i * 10 + 'px">.</button>';
 onclick = (e) => { out.textContent += ' ' + (e.target.id || 'page'); };
-onscroll = () => { onscroll = null;
+const arrive = () => { onscroll = null;
   late.animate([{ transform: 'translateX(-300px)' }, {}], 500);
   cover.animate([], 200).onfinish = () => { cover.hidden = false; }; };
+onscroll = () => { onscroll = arrive; requestAnimationFrame(() => { shifts.style.top = '1560px'; }); };
 </script></body>"#;
 
 #[tokio::test]
 async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, MOVING).await;
-    let open = json!({"op": "evaluate", "expression": "drawer.className = 'open'"});
-    ok_parts(run_op(&port, &tab, open).await);
+    let run = |js: &str| run_op(&port, &tab, json!({"op": "evaluate", "expression": js}));
+    ok_parts(run("drawer.className = 'open'").await);
     ok_parts(run_op(&port, &tab, click_on("#d30")).await);
-    ok_parts(run_op(&port, &tab, click_on("#pulses")).await);
-    assert_refusal(&port, &tab, click_on("#jumps"), "field_mismatch").await;
+    let started = Instant::now();
+    for still_enough in ["#toasts", "#pulses", "#zooms", "#shifts"] {
+        ok_parts(run_op(&port, &tab, click_on(still_enough)).await);
+    }
+    let took = started.elapsed();
+    assert!(took.as_millis() < 2500, "{took:?}");
     assert_refusal(&port, &tab, click_on("#late"), "scrolled_occluded").await;
+    ok_parts(run("scrollTo(0, 0)").await);
+    assert_refusal(&port, &tab, click_on("#jumps"), "field_mismatch").await;
     let text = page_text(&port, &tab).await;
-    assert!(text.contains("log: d30 pulses\""), "{text}");
+    let log = "log: d30 toasts pulses zooms shifts\"";
+    assert!(text.contains(log), "{text}");
+    ok_parts(run("void (out.animate([], 700).onfinish = () => alert('Hi'))").await);
+    assert_refusal(&port, &tab, click_on("#jumps"), "dialog_open").await;
     port.shutdown().await;
 }
 
-/// Rows under a layer that leaves after a moment. The page behind ?next has none.
-const COVERED_ROWS: &str = r#"<!doctype html><body><div><b>Ann</b> <button id="ann">Drop</button></div>
-<div><b>Bob</b> <button>Drop</button></div><p id="out">log:</p>
-<div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
+/// Rows, the first under a layer that is part of it. The page behind ?next has no layer.
+const COVERED_ROWS: &str = r#"<!doctype html><body><div><b>Ann</b> <button id="ann">Drop</button>
+<div id="cover" style="position:fixed;inset:0;background:#ccc">Loading</div></div>
+<div id="bob"><b>Bob</b> <button>Drop</button></div><p id="out">log:</p><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.previousElementSibling.textContent; };
-const then = (change) => { cover.animate([], 300).onfinish = change; };
+const then = (change) => { out.animate([], 700).onfinish = change; };
+const reuse = () => { document.querySelector('b').textContent = 'Eve'; };
 </script></body>"#;
 
 /// A click with a timeout waits for a layer to leave. One by ref then goes to what the ref meant when it began, while
@@ -1457,22 +1444,33 @@ const then = (change) => { cover.animate([], 300).onfinish = change; };
 #[tokio::test]
 async fn a_waiting_click_by_ref_never_reaches_another_row_or_document() {
     let Some(port) = port_or_skip() else { return };
-    let recycled = "document.querySelector('b').textContent = 'Eve'; cover.remove()";
-    let renamed = "ann.textContent = 'Drop now'; cover.remove()";
+    let renamed = "then(() => { ann.textContent = 'Drop now'; cover.remove() })";
+    let slides =
+        "cover.remove(); then(reuse); document.body.animate([{ translate: '-9000px' }, {}], 1500)";
     for (change, by_ref, expected) in [
         ("0", false, "occluded"),
-        ("cover.remove()", true, "ok"),
-        (recycled, true, "stale_reference"),
+        ("then(() => cover.replaceWith('In stock'))", true, "ok"),
+        ("then(() => { bob.remove(); cover.remove() })", true, "ok"),
+        (
+            "then(() => { reuse(); cover.remove() })",
+            true,
+            "stale_reference",
+        ),
+        (slides, true, "stale_reference"),
         (renamed, true, "stale_reference"),
         (renamed, false, "ok"),
-        ("location.search = 'next'", true, "stale_reference"),
+        (
+            "then(() => { location.search = 'next' })",
+            true,
+            "stale_reference",
+        ),
     ] {
         let (_server, tab) = open_page(&port, COVERED_ROWS).await;
         let target = match by_ref {
             true => ref_to(&port, &tab, "Drop").await,
             false => selector("#ann"),
         };
-        let later = json!({"op": "evaluate", "expression": format!("then(() => {{ {change} }})")});
+        let later = json!({"op": "evaluate", "expression": format!("void ({{ go() {{ {change} }} }}).go()")});
         ok_parts(run_op(&port, &tab, later).await);
         let wait = if change == "0" { 600 } else { 5000 };
         let click = json!({"op": "click", "target": target, "timeoutMs": wait});

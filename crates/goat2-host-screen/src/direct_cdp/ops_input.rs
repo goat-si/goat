@@ -64,6 +64,7 @@ impl Click<'_> {
             button: self.button,
             file_input: self.opens_chooser,
             by_ref: false,
+            until: None,
         }
     }
 
