@@ -9,6 +9,7 @@
 
 pub mod agent_approvals;
 pub mod api;
+pub mod apps;
 pub mod artifact_host;
 pub mod board;
 pub mod bot;

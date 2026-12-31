@@ -1,5 +1,6 @@
 package si.goat.mobile.features.adaptive
 
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -263,3 +264,10 @@ fun rememberAdaptiveWorkspaceController(): AdaptiveWorkspaceController =
  */
 fun Modifier.goatChatColumn(): Modifier =
     fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = CHAT_COLUMN_MAX_WIDTH.dp).fillMaxWidth()
+
+/**
+ * Find has the composer's place while it is open. The composer stays in the composition, so its draft, its files and a recording survive, but
+ * it takes no room and is not drawn, touched or read aloud.
+ */
+internal fun Modifier.composerSlotHidden(hidden: Boolean): Modifier =
+    if (!hidden) this else layout { measurable, constraints -> measurable.measure(constraints).let { layout(it.width, 0) {} } }

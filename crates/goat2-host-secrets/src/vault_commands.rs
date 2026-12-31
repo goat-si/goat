@@ -139,6 +139,20 @@ pub async fn vault_command(place: VaultPlace, frame: ClientFrame) -> Reply {
                 let locked = v.is_locked();
                 value = vault(VaultReply::LockState { locked });
             }
+            ClientFrame::CreateVaultItem { item, .. } => {
+                value.secret = Some(Box::new(v.create_typed(item)?));
+            }
+            ClientFrame::ChangeVaultPassword { id, password, .. } => {
+                value.secret = Some(Box::new(v.change_password(&id, password)?));
+            }
+            ClientFrame::SaveVaultLogin { login, replace, .. } => {
+                let outcome = v.save_login(login, replace)?;
+                value = vault(VaultReply::LoginSaved { outcome });
+            }
+            ClientFrame::CheckVaultLogin { login, .. } => {
+                let state = v.check_login(&login)?;
+                value = vault(VaultReply::LoginState { state });
+            }
             _ => return Err(VaultError::Refused),
         }
         Ok(value)

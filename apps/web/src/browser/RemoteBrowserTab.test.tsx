@@ -249,14 +249,23 @@ describe("remote thread Browser tabs", () => {
       surface: "browser",
       tabId: "tab-9",
     });
+    expect(fake.previewSubs[0]?.input.frameCap).not.toHaveProperty("maxFps");
     const view = container.querySelector("[data-goat2-remote-browser-tab]");
     expect(view?.getAttribute("data-remote-browser-state")).toBe("connecting");
     expect(view?.textContent).toContain("Mac Studio");
     expect(container.querySelector("[data-browser-engine-remote-dot]")).not.toBeNull();
 
-    await act(async () => {
-      fake.previewSubs[0]?.cb({ type: "frame", seq: 1, width: 960, height: 600, mime: "image/jpeg", data: JPEG } as never);
-    });
+    const image = new Image();
+    vi.stubGlobal("Image", function () { return image; });
+    try {
+      await act(async () => fake.previewSubs[0]?.cb({
+        type: "frame", seq: 1, width: 960, height: 600, mime: "image/jpeg", data: JPEG,
+      }));
+      expect(container.querySelector("[data-remote-browser-stage]")).toBeNull();
+      await act(async () => { image.dispatchEvent(new Event("load")); });
+    } finally {
+      vi.unstubAllGlobals();
+    }
     expect(view?.getAttribute("data-remote-browser-state")).toBe("live");
     expect(container.querySelector("img[data-remote-browser-frame]")?.getAttribute("src")).toBe("data:image/jpeg;base64," + JPEG);
 

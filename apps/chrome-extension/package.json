@@ -16,7 +16,9 @@
   },
   "dependencies": {
     "@goat2/browser-core": "workspace:*",
-    "@goat2/secret-redaction": "workspace:*"
+    "@goat2/pen-protocol": "workspace:*",
+    "@goat2/secret-redaction": "workspace:*",
+    "@noble/curves": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",

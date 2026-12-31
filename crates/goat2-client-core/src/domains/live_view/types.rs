@@ -47,6 +47,10 @@ pub enum PrivacyCurtainReason {
     AppNotApproved,
     PermissionMissing,
     AccessOff,
+    /// The page asks the person to sign in.
+    AuthWall,
+    /// The page asks the person to prove that they are human.
+    Captcha,
     Unknown,
 }
 

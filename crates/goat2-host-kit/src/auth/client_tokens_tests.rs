@@ -227,10 +227,12 @@ fn restart_persistence_across_new_store_instances() {
     }
     write_tokens_file_atomic(store2.tokens_path(), &serde_json::from_str(&saved).unwrap()).unwrap();
     // A kind of a newer GOAT signs in nowhere, can be revoked, and is still there after another token was made.
-    let newer = saved.replace("aside-connection", "made-later");
-    std::fs::write(store2.tokens_path(), newer).unwrap();
-    assert!(store2.verify(&aside.token).is_none());
-    assert_eq!(store2.list().unwrap()[0].mode, ClientTokenMode::Unknown);
+    for newer in [r#"{"name":1}"#, "\"made-later\""] {
+        let newer = saved.replace("\"aside-connection\"", newer);
+        fs::write(store2.tokens_path(), newer).unwrap();
+        assert!(store2.verify(&aside.token).is_none() && store2.verify(&active.token).is_some());
+        assert_eq!(store2.list().unwrap()[0].mode, ClientTokenMode::Unknown);
+    }
     assert!(store2.revoke(&active.summary.id).unwrap());
     assert!(
         std::fs::read_to_string(store2.tokens_path())

@@ -39,7 +39,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         /// Cached remote Pool Hub bot profiles indexed by `(hubNodeID -> botID -> JSON)` when relaying via a secondary.
         var remoteHubBotsByNodeID: [String: [String: String]] = [:]
         /// Uploaded wire attachment JSON cached per `clientKey` so retries reuse identical attachment IDs.
-        var uploadedBotAttachmentsByClientKey: [String: String] = [:]
+        var uploadedBotAttachmentsByClientKey: [LiveGoatCoreClient.BotUploadKey: String] = [:]
         var goatBotHomeClaim: GoatBotHomeClaim?
         var settingsReadIssuePresent = false
         var goatBotAlerts: SettingsBotAlertChoice = .needsYou
@@ -402,14 +402,14 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         }
     }
 
-    func cachedUploadedBotAttachments(environmentID: String, clientKey: String) -> [[String: Any]]? {
+    func cachedUploadedBotAttachments(environmentID: String, clientKey: LiveGoatCoreClient.BotUploadKey) -> [[String: Any]]? {
         guard let raw = lock.withLock({ byEnv[environmentID]?.uploadedBotAttachmentsByClientKey[clientKey] }) else {
             return nil
         }
         return LiveGoatCoreClientProjections.parseJSONArray(raw)
     }
 
-    func saveUploadedBotAttachments(environmentID: String, clientKey: String, attachments: [[String: Any]]) {
+    func saveUploadedBotAttachments(environmentID: String, clientKey: LiveGoatCoreClient.BotUploadKey, attachments: [[String: Any]]) {
         guard JSONSerialization.isValidJSONObject(attachments),
               let data = try? JSONSerialization.data(withJSONObject: attachments, options: [.sortedKeys]),
               let encoded = String(data: data, encoding: .utf8) else {
@@ -425,7 +425,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         }
     }
 
-    func clearUploadedBotAttachments(environmentID: String, clientKey: String) {
+    func clearUploadedBotAttachments(environmentID: String, clientKey: LiveGoatCoreClient.BotUploadKey) {
         lock.withLock {
             _ = byEnv[environmentID]?.uploadedBotAttachmentsByClientKey.removeValue(forKey: clientKey)
         }

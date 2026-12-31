@@ -377,7 +377,7 @@ export interface V1ComposerEditorHandle {
   readonly replaceTriggerWithChip: (trigger: V1ComposerTriggerMatch, chip: V1ComposerChipInsertion) => void;
   readonly replaceTriggerWithText: (trigger: V1ComposerTriggerMatch, text: string, options?: { readonly appendSpace?: boolean; readonly keepTriggerOpen?: boolean }) => void;
   readonly clearTrigger: (trigger: V1ComposerTriggerMatch) => void;
-  readonly openAddSecret?: () => void;
+  readonly openAddSecret?: () => void; readonly holdForSecrets?: (options?: { readonly alternateModifier?: boolean }, resend?: () => void) => boolean;
 }
 
 export declare function addComposerFolders(input: { readonly folders: ReadonlyArray<File>; readonly editor: V1ComposerEditorHandle | null | undefined; readonly remote?: boolean | undefined }): void;
@@ -520,7 +520,7 @@ export declare function useV1ThreadComposerState(input: {
   readonly threadId: string | null;
   readonly draftKey?: string | null;
   readonly chatKey?: string | null;
-  readonly timelinePrompts?: ReadonlyArray<string>;
+  readonly timelinePrompts?: ReadonlyArray<string>; readonly lines?: ReadonlyArray<{ readonly type: string; readonly seq: number }> | undefined;
   readonly editorRef: { readonly current: V1ComposerEditorHandle | null };
   readonly suspended?: boolean;
   readonly botTargets?: boolean | undefined;

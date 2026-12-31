@@ -375,6 +375,7 @@ pub fn gate_policy_spec(
                 ),
             })
         }
+        super::goat_apps::MANAGE => super::goat_apps::gate_spec(target),
         _ if crate::mcp::pen_pairing::is_write_path(path) => {
             let (digest, what) = target
                 .and_then(|t| t.split_once('|'))

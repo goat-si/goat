@@ -1,11 +1,12 @@
 import { CLOSED_THREADS_KEPT } from '@goat2/client'
 import type { HostClient } from "../host/client.ts";
 import type { HostSnapshot } from "@goat2/client";
-import type { TurnItem } from '../host/wire.ts'
-import type { AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
+import { liveWorkDriver } from '@goat2/client/ending-work'
+import type { ThreadView } from '../host/store.ts'
+import { nativeRecordKey, type AgentProjection, type NativeAgentRecord, type RecoveredNativeSnapshot } from './model.ts'
+import { readLocalNodeId, watchFleetSnapshot } from '../state/fleetSnapshot.ts'
 import { projectAgents } from './project.ts'
 
-type ViewExtension = { running?: Readonly<Record<string, TurnItem>>; resetCount?: number }
 export interface RecoveryGeneration { epoch: string; generation: number }
 
 interface ClientStores {
@@ -39,19 +40,71 @@ function evictIdle(bucket: ClientStores) {
   }
 }
 
-function nativeSnapshot(epoch: string, view: HostSnapshot['state']['threads'][string] | undefined): RecoveredNativeSnapshot {
+export interface NativeHistoryRange {
+  first: number
+  before: number
+  required: Map<number, string>
+}
+
+// A full summary has neither the workflow body nor intermediate item ids. Recover only
+// the span of missing native events, including gaps inside a folded transcript.
+function nativeRange(view: ThreadView, includeDropped: boolean): NativeHistoryRange | null {
+  const end = Math.max(view.cursor?.seq ?? 0, view.lines.at(-1)?.seq ?? 0) + 1
+  const start = view.lines[0]?.seq ?? end
+  const required = new Map<number, string>()
+  const contiguous = end - start === view.lines.length
+  if (includeDropped && (view.nativeAgentsFrom !== 1 || view.nativeAgentsTruncated)) return { before: contiguous ? start : end, first: 1, required }
+  if (!view.nativeAgents?.length || (contiguous && start === 1)) return null
+  const positions = contiguous ? null : new Map(view.lines.map((line, i) => [line.seq, i]))
+  let first = end, before = 0
+  for (const { driver, subagentId, firstSeq, lastSeq } of view.nativeAgents) {
+    if (lastSeq >= end) continue
+    const index = positions?.get(firstSeq)
+    if (positions ? index !== undefined && positions.get(lastSeq) === index + lastSeq - firstSeq : firstSeq >= start) continue
+    first = Math.min(first, firstSeq)
+    before = Math.max(before, lastSeq + 1)
+    const key = nativeRecordKey(liveWorkDriver({ driver }), subagentId)
+    required.set(firstSeq, key)
+    required.set(lastSeq, key)
+  }
+  return before > first ? { first, before, required } : null
+}
+
+export function nativeHistoryRange(view: ThreadView) {
+  return nativeRange(view, true)
+}
+
+function hasNewMissingItems(view: ThreadView, before: ThreadView | undefined, recovered: RecoveredNativeSnapshot | null) {
+  if (!view.nativeAgents?.length || (!before && !recovered)) return false
+  if (view.nativeAgents === before?.nativeAgents && view.lines[0]?.seq === before?.lines[0]?.seq &&
+    view.lines.length >= (before?.lines.length ?? 0) && view.cursor?.seq === before?.cursor?.seq) return false
+  const missing = nativeRange(view, false)?.required
+  if (!missing?.size) return false
+  const previous = before && nativeRange(before, false)?.required
+  for (const [seq, key] of missing) if (previous?.get(seq) === key) missing.delete(seq)
+  if (!missing.size) return false
+  for (const record of recovered?.entries.values() ?? []) {
+    for (const seq of [record.firstSeq, record.lastSeq]) {
+      if (missing.get(seq) === record.nativeKey) missing.delete(seq)
+    }
+  }
+  return missing.size > 0
+}
+
+function nativeSnapshot(epoch: string, view: ThreadView | undefined): RecoveredNativeSnapshot {
   const entries = new Map<string, NativeAgentRecord>()
   for (const agent of view?.nativeAgents ?? []) {
-    const driver = typeof agent.driver === 'string' ? agent.driver : JSON.stringify(agent.driver)
-    const nativeKey = JSON.stringify([driver, agent.subagentId])
+    const driver = liveWorkDriver(agent)
+    const nativeKey = nativeRecordKey(driver, agent.subagentId)
     entries.set(nativeKey, { epoch, nativeKey, itemId: agent.itemId ?? '',
-      firstItemId: agent.firstItemId ?? undefined, ordinal: agent.itemOrdinal ?? null,
+      ...(typeof agent.driver === 'object' ? { registryDriver: agent.driver } : {}),
+      firstItemId: agent.firstItemId ?? undefined, itemAliases: [], ordinal: agent.itemOrdinal ?? null,
       runId: agent.runId, driver, subagentId: agent.subagentId, childThreadId: agent.childThreadId ?? null,
       status: agent.status, title: agent.title ?? null, task: agent.task ?? null, provider: null, model: agent.model ?? null,
       firstSeq: agent.firstSeq, lastSeq: agent.lastSeq, firstAt: Date.parse(agent.firstAt), lastAt: Date.parse(agent.lastAt) })
   }
   const truncatedCount = view?.nativeAgentsTruncated ?? 0
-  return { epoch, entries, complete: view?.nativeAgentsFrom === 1 && truncatedCount === 0, truncatedCount }
+  return { epoch, entries, complete: !!view && !nativeHistoryRange(view), truncatedCount }
 }
 
 export function getAgentProjectionStore(client: HostClient, threadId: string): AgentProjectionStore {
@@ -103,7 +156,11 @@ export function projectionEqual(a: AgentProjection, b: AgentProjection): boolean
 function flatEqual(a: object, b: object): boolean {
   const ka = Object.keys(a)
   if (ka.length !== Object.keys(b).length) return false
-  return ka.every((k) => Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+  return ka.every((k) => {
+    const left = (a as Record<string, unknown>)[k], right = (b as Record<string, unknown>)[k]
+    return Object.is(left, right) || (k === 'itemAliases' && Array.isArray(left) && Array.isArray(right) &&
+      left.length === right.length && left.every((id, i) => id === right[i]))
+  })
 }
 
 export class AgentProjectionStore {
@@ -116,11 +173,13 @@ export class AgentProjectionStore {
   private lastNativeAgentsTruncated = 0
   private generation = 0
   private revision = 0
-  private published: AgentProjection
+  private published = EMPTY_PROJECTION
   private lastPublished = -Infinity
   private timer: ReturnType<typeof setTimeout> | null = null
   private unsubscribe: (() => void) | null = null
   private listeners = new Set<() => void>()
+  private graphListeners = new Set<() => void>()
+  private graphCards: HostSnapshot['state']['cards'] | null = null
 
   private client: HostClient
   private threadId: string
@@ -134,7 +193,7 @@ export class AgentProjectionStore {
     const initial = client.getSnapshot()
     const view = initial.state.threads[threadId]
     this.epoch = view?.cursor?.epoch ?? null
-    this.resetCount = (view as ViewExtension | undefined)?.resetCount ?? 0
+    this.resetCount = view?.resetCount ?? 0
     this.hadView = !!view
     this.lastNativeAgentsFrom = view?.nativeAgentsFrom
     this.lastNativeAgentsTruncated = view?.nativeAgentsTruncated ?? 0
@@ -175,8 +234,8 @@ export class AgentProjectionStore {
         recoveredNative = { ...recoveredNative, entries }
       }
     }
-    const items = (view as ViewExtension | undefined)?.running
-    const result = projectAgents({ state: snapshot.state, parentThreadId: this.threadId, recoveredNative, snapshotNative, ...(items && epoch ? { running: { epoch, items } } : {}) })
+    const items = view?.running
+    const result = projectAgents({ state: snapshot.state, previous: this.published.entries, localNodeId: readLocalNodeId(this.client), parentThreadId: this.threadId, recoveredNative, snapshotNative, ...(items && epoch ? { running: { epoch, items } } : {}) })
     return { ...result, stale: result.stale || snapshot.connection !== 'open' || snapshot.fromCache, sourceRevision: this.revision }
   }
 
@@ -187,26 +246,28 @@ export class AgentProjectionStore {
     const before = previous?.state.threads[this.threadId]
     const view = next.state.threads[this.threadId]
     const epoch = view?.cursor?.epoch ?? null
-    const resetCount = (view as ViewExtension | undefined)?.resetCount ?? 0
+    const resetCount = view?.resetCount ?? 0
     const reset = epoch !== this.epoch || resetCount !== this.resetCount
     // A newer snapshot can evict agents that were still covered by the prior recovery.
     // An unchanged or more complete snapshot does not invalidate the recovered history.
     const coverageLost = this.hadView && !!view && (
       (view.nativeAgentsTruncated ?? 0) > this.lastNativeAgentsTruncated ||
       (view.nativeAgentsFrom !== undefined && view.nativeAgentsFrom > (this.lastNativeAgentsFrom ?? 1)) ||
-      (this.lastNativeAgentsFrom !== undefined && view.nativeAgentsFrom === undefined)
+      (this.lastNativeAgentsFrom !== undefined && view.nativeAgentsFrom === undefined) ||
+      hasNewMissingItems(view, before, this.recovered)
     )
     this.hadView = !!view
     this.lastNativeAgentsFrom = view?.nativeAgentsFrom
     this.lastNativeAgentsTruncated = view?.nativeAgentsTruncated ?? 0
     const invalidate = reset || coverageLost
+    if (reset) this.published = EMPTY_PROJECTION
     if (invalidate) { this.epoch = epoch; this.resetCount = resetCount; this.recovered = null; this.generation++ }
     if (!previous || invalidate || previous.state.cards !== next.state.cards || previous.state.cardsCaughtUp !== next.state.cardsCaughtUp ||
       previous.connection !== next.connection || previous.fromCache !== next.fromCache || before?.lines !== view?.lines ||
       before?.nativeAgents !== view?.nativeAgents || before?.nativeAgentsFrom !== view?.nativeAgentsFrom || before?.nativeAgentsTruncated !== view?.nativeAgentsTruncated ||
-      (before as ViewExtension | undefined)?.running !== (view as ViewExtension | undefined)?.running || before?.liveWork !== view?.liveWork || before?.endingWork !== view?.endingWork ||
+      before?.running !== view?.running || before?.liveWork !== view?.liveWork || before?.endingWork !== view?.endingWork ||
       before?.cursor?.seq !== view?.cursor?.seq || before?.caughtUp !== view?.caughtUp || before?.hasOlder !== view?.hasOlder) {
-      if (invalidate && this.listeners.size) this.publish()
+      if (invalidate && this.listeners.size) this.publish(reset)
       else this.schedule()
     }
   }
@@ -214,13 +275,17 @@ export class AgentProjectionStore {
   private publish(force = false) {
     if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
     this.lastPublished = Date.now()
-    const next = this.project(this.latest ?? this.client.getSnapshot())
-    // PERF-P0-05: a card change elsewhere re-projects this thread's agents; an equal projection keeps the published
-    // object and wakes nobody, so the open thread does not re-render for it.
-    if (!force && projectionEqual(this.published, next)) return
-    this.revision++
-    this.published = { ...next, sourceRevision: this.revision }
-    for (const listener of this.listeners) listener()
+    const snapshot = this.latest ?? this.client.getSnapshot()
+    const next = this.project(snapshot)
+    const cardsChanged = this.graphCards !== null && this.graphCards !== snapshot.state.cards
+    if (this.graphListeners.size) this.graphCards = snapshot.state.cards
+    // PERF-P0-05: a card change outside the projection must not redraw the thread.
+    if (force || !projectionEqual(this.published, next)) {
+      this.published = { ...next, sourceRevision: ++this.revision }
+      for (const listener of this.listeners) listener()
+    } else if (cardsChanged) {
+      for (const listener of this.graphListeners) listener()
+    }
   }
 
   private schedule() {
@@ -232,6 +297,19 @@ export class AgentProjectionStore {
 
   getSnapshot = () => this.published
 
+  // Launched threads can change without changing the direct agents. Publish both on the same clock.
+  getGraphCards = () => this.graphCards ?? this.client.getSnapshot().state.cards
+  subscribeGraphCards = (listener: () => void) => {
+    const release = this.subscribe(listener)
+    this.graphCards ??= this.client.getSnapshot().state.cards
+    this.graphListeners.add(listener)
+    return () => {
+      this.graphListeners.delete(listener)
+      if (!this.graphListeners.size) this.graphCards = null
+      release()
+    }
+  }
+
   subscribe = (listener: () => void) => {
     const wasIdle = !this.listeners.size
     if (wasIdle) this.updateLatest()
@@ -239,7 +317,15 @@ export class AgentProjectionStore {
     if (wasIdle) {
       this.onActive?.()
       this.latest = this.client.getSnapshot()
-      this.unsubscribe = this.client.subscribe(this.updateLatest)
+      const releaseClient = this.client.subscribe(this.updateLatest)
+      let localNodeId = readLocalNodeId(this.client)
+      const releaseFleet = watchFleetSnapshot(this.client)(() => {
+        const next = readLocalNodeId(this.client)
+        if (next === localNodeId) return
+        localNodeId = next
+        this.schedule()
+      })
+      this.unsubscribe = () => { releaseClient(); releaseFleet() }
       this.publish(true)
     }
     let subscribed = true

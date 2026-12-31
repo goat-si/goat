@@ -88,7 +88,7 @@ export class FakeRoutines {
     if (frame.type === "create_scheduled_task") {
       this.made += 1;
       const task = fakeRoutine("made-" + this.made, frame.title ?? frame.prompt, frame.prompt, {
-        schedule: frame.schedule, boundThreadId: frame.boundThreadId ?? null, lastRunStatus: "never", lastRunAt: null, runCount: 0,
+        schedule: frame.schedule, notificationPolicy: frame.notificationPolicy ?? "all_runs", boundThreadId: frame.boundThreadId ?? null, lastRunStatus: "never", lastRunAt: null, runCount: 0,
       });
       computer.tasks.unshift(task);
       answer({ scheduledTask: task });
@@ -104,7 +104,9 @@ export class FakeRoutines {
       Object.assign(task, { lastRunStatus: "running" });
       answer({ scheduledTaskRun: { task, threadId: null } });
     } else {
-      if (frame.type === "update_scheduled_task" && frame.enabled !== undefined) task.enabled = frame.enabled;
+      for (const key of ["enabled", "title", "prompt", "schedule", "boundThreadId", "notificationPolicy", "gateScript", "gateTimeoutMs"] as const) {
+        if (frame[key] !== undefined) Object.assign(task, { [key]: frame[key] });
+      }
       answer({ scheduledTask: task });
     }
     return true;

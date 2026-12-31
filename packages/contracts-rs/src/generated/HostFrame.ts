@@ -362,6 +362,10 @@ executionMachineDefaults?: boolean,
  */
 remoteSecrets?: boolean,
 /**
+ * This host answers create_vault_item, change_vault_password, save_vault_login and check_vault_login.
+ */
+vaultItems?: boolean,
+/**
  * This host also routes `fleet_routing` with `machine` to the named Pen peer (Fleet > Routing's
  * Remote MCP Connect for another machine). Clients send it only when this is true.
  */

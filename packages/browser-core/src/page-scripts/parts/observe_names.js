@@ -42,6 +42,31 @@
   function squash(text) {
     return String(text || "").replace(/\s+/g, " ").trim();
   }
+  // Whether a page draws the text of this style as dots.
+  function isDotted(style) {
+    var security = String(style.getPropertyValue("-webkit-text-security") || "").trim().toLowerCase();
+    return security !== "" && security !== "none";
+  }
+  // The words of a text node as they show. A text in a slot looks as the slot does.
+  function shownWords(node) {
+    var words = node.nodeValue || "";
+    var around = flatParent(node);
+    var drawn = around && nodeTypeOf(around) === 1 ? around : around && around.host;
+    return drawn ? drawnWords(words, drawn, tagOf(drawn) === "DETAILS" ? "::details-content" : null) : words;
+  }
+  function drawnWords(words, el, part) {
+    return words.trim() && isDotted(frame.win.getComputedStyle(el, part || null)) ? "••••••••" : words;
+  }
+  // A name joins its texts without a space, and a secret of a few letters is only known where it stands alone. The host
+  // looks at each short text between two marks and takes the marks out (keep_short_texts_apart in redact_observe.rs).
+  var MARK = "\uFDD0";
+  function marked(words) {
+    var short = words.trim();
+    return short && short.length < 4 ? words.replace(short, function () { return MARK + short + MARK; }) : words;
+  }
+  function unmarked(text) {
+    return text.split(MARK).join("");
+  }
   function rawText(node) {
     return squash(node.textContent);
   }
@@ -66,7 +91,7 @@
     function add(node, shown, depth) {
       for (var child = firstChildOf(node); child && room > 0; child = nextSiblingOf(child)) {
         if (nodeTypeOf(child) === 3) {
-          var piece = shown ? child.nodeValue || "" : "";
+          var piece = shown ? marked(shownWords(child)) : "";
           pieces.push(piece);
           room -= piece.length;
           continue;
@@ -89,7 +114,7 @@
     for (var i = 0; i < children.length; i += 1) {
       var child = children[i];
       if (child && nodeTypeOf(child) === 3) {
-        var trimmed = (child.nodeValue || "").replace(/\s+/g, " ").trim();
+        var trimmed = shownWords(child).replace(/\s+/g, " ").trim();
         if (trimmed) parts.push(trimmed);
       }
     }
@@ -153,7 +178,7 @@
   // The name of an element that is no field.
   function nameOf(el, tag, role) {
     var name = labelledByText(el, labelText) || (attributeOf(el, "aria-label") || "").trim();
-    if (!name && tag === "IMG") name = (attributeOf(el, "alt") || "").trim();
+    if (!name && tag === "IMG") name = drawnWords(attributeOf(el, "alt") || "", el).trim();
     if (!name && (role === "button" || role === "link" || role === "heading")) {
       name = visibleText(el) || (shadowRootOf(el) ? visibleText(shadowRootOf(el)) : "");
     }

@@ -24,7 +24,7 @@ struct Windows {
 }
 
 /// One delivery's place in its webhook's budget. Dropped without [Self::keep], it is given back.
-pub(super) struct RateSlot<'a> {
+pub struct RateSlot<'a> {
     limits: &'a WebhookRateLimits,
     webhook_id: &'a str,
     at_ms: u64,
@@ -32,7 +32,7 @@ pub(super) struct RateSlot<'a> {
 }
 
 impl RateSlot<'_> {
-    pub(super) fn keep(mut self) {
+    pub fn keep(mut self) {
         self.kept = true;
     }
 }
@@ -57,7 +57,7 @@ impl WebhookRateLimits {
     }
 
     /// Take a place in a registered webhook's budget, or the seconds until one is free.
-    pub(super) fn reserve<'a>(
+    pub fn reserve<'a>(
         &'a self,
         webhook_id: &'a str,
         limit: usize,
@@ -92,7 +92,7 @@ impl WebhookRateLimits {
     }
 
     /// Record a failure of ip, or return the seconds it has to wait once it had limit of them in the window.
-    pub(super) fn record_unauth_failure(&self, ip: &str, limit: usize, now_ms: u64) -> Option<u32> {
+    pub fn record_unauth_failure(&self, ip: &str, limit: usize, now_ms: u64) -> Option<u32> {
         if limit == 0 {
             return None;
         }

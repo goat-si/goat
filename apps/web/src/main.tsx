@@ -16,6 +16,7 @@ import { preloadWorkspaceRoute, preloadWorkspaceRoutes } from "./app/workspaceRo
 import { preloadStartContent } from "./app/startContent.ts";
 import { DeferredLoadFailedNotice } from "./DeferredLoadFailed.tsx";
 import { getHostedAuthSnapshot } from "./hosted/hostedAuth.ts";
+import { preloadStartApps } from "./goat-apps/deferredApps.ts";
 import { preloadStartTerminals } from "./terminal/deferredThreadTerminals.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { OwnerPendingNotice } from "./host/OwnerPending.tsx";
@@ -102,7 +103,7 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   // the visible route, content and restored terminals to avoid a placeholder on the first frame.
   // Bound the wait so slow chunks show placeholders and failures reach the route boundary.
   const hostedOrigin = isHostedBrowserOrigin() && !scene;
-  const loads = [preloadWorkspaceRoute(ui.get()), preloadStartTerminals(ui.get()), preloadStartContent(host.client, ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null];
+  const loads = [preloadWorkspaceRoute(ui.get()), preloadStartTerminals(ui.get()), preloadStartApps(ui.get()), preloadStartContent(host.client, ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null];
   if (hostedOrigin) for (const load of loads) load?.catch(() => undefined);
   afterLoads(hostedOrigin ? [language] : [language, ...loads], () => render(host, ui));
 }

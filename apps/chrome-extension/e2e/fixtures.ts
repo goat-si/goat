@@ -343,6 +343,17 @@ export async function startFixtureServers(): Promise<FixtureServers> {
       return;
     }
 
+    if (pathname === "/browser-messages") {
+      // What the browser writes about a page: two messages with an address that holds a token, and one that quotes a field.
+      sendHtml(
+        res,
+        `<!doctype html><meta charset="utf-8"><title>loading</title><meta http-equiv="Content-Security-Policy" content="img-src 'none'">
+<input id="amount" type="number"><img src="/x.png?token=s3cr3t">
+<script>onpageshow = (event) => { if (event.persisted) document.title = "restored"; }; amount.value = "s3cr3t"; fetch("http://localhost:${portB}/none?token=s3cr3t").catch(() => { document.title = "done"; });</script>`,
+      );
+      return;
+    }
+
     if (pathname === "/dialogs") {
       sendHtml(
         res,

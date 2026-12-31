@@ -194,6 +194,22 @@ final class Build22ThreadDetailWiringTests: XCTestCase {
         XCTAssertEqual(environments, ["env-2", "env-2"])
     }
 
+    func testAnUntouchedEditOfWordsThatStartWithAQuoteHasNoChanges() async throws {
+        try requireSharedCore()
+        let host = try await makeHost()
+        servePages(host, log: RPCLog(), lines: { Self.branched }) { _, _ in (true, "{}", nil) }
+        let vm = ThreadDetailViewModel(threadID: "env-1::thr-1", machineID: "env-1", client: host.client)
+        await vm.load()
+        await vm.refreshBranchProjection()
+        await answerHostStatus(host, branching: true, for: vm)
+        let words = "> See the log.\n\nWhy?"
+        var message = ThreadMessageItem(id: "q", role: .user, authorLabel: "", body: words, timestampLabel: "", isStreaming: false)
+        message.quote = GoatQuotedMessage(excerpt: "Fixed.")
+        vm.beginRewindEdit(targetRunID: "run_4", message: message)
+        XCTAssertEqual(vm.branchState.rewindEditedText, words)
+        XCTAssertEqual(vm.branchState.rewindOriginalText, words, "closing it does not ask to discard changes")
+    }
+
     func testRefusedEditStaysInItsSheetWithTheError() async throws {
         let host = try await makeHost()
         let log = RPCLog()

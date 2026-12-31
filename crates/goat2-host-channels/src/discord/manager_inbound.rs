@@ -9,6 +9,7 @@ use goat2_contracts::{
     DISCORD_UNLINKED_THREAD_PREFIX, InputSource, RuntimeMode,
 };
 
+use super::bot_mentions::Reservation;
 use super::config_store::{
     DISCORD_LINK_CODE_TTL_MS, DiscordDedupKeyKind, DiscordOutboxEnqueueOutcome,
     DiscordOutboxEnqueueRequest, RedeemLinkOutcome,
@@ -237,6 +238,54 @@ impl DiscordChannelManager {
         bot_catalog: Option<&DiscordBotCatalog>,
         now_ms: u64,
     ) -> Result<DiscordIngestOutcome, DiscordManagerError> {
+        self.admit_checked(event, bot_catalog, now_ms, None)
+    }
+
+    pub(crate) fn admit_delivery(
+        &self,
+        event: DiscordInboundEvent,
+        now: u64,
+        mention: Option<&super::gateway::BotMention>,
+        earlier: Option<&str>,
+    ) -> Result<(DiscordIngestOutcome, Option<Reservation<'_>>), DiscordManagerError> {
+        let outcome = self.admit_checked(event, None, now, mention)?;
+        let DiscordIngestOutcome::Accepted(input) = &outcome else {
+            return Ok((outcome, None));
+        };
+        let InputSource::Discord {
+            channel_id,
+            user_id,
+            ..
+        } = &input.input_source
+        else {
+            return Err(DiscordManagerError::InvalidInput(
+                "missing Discord origin".into(),
+            ));
+        };
+        if mention.is_some() && earlier.is_some() && earlier != input.existing_thread_id.as_deref()
+        {
+            return Ok((DiscordIngestOutcome::OwnMessage, None));
+        }
+        match Reservation::reserve(
+            &self.bot_mentions,
+            &input.connection_id,
+            channel_id,
+            mention.map(|_| user_id.as_str()),
+            earlier.is_some(),
+            now,
+        ) {
+            Ok(turn) => Ok((outcome, turn)),
+            Err(()) => Ok((DiscordIngestOutcome::OwnMessage, None)),
+        }
+    }
+
+    fn admit_checked(
+        &self,
+        event: DiscordInboundEvent,
+        bot_catalog: Option<&DiscordBotCatalog>,
+        now_ms: u64,
+        mention: Option<&super::gateway::BotMention>,
+    ) -> Result<DiscordIngestOutcome, DiscordManagerError> {
         let record = self.require_connection(&event.connection_id)?;
 
         // 1. Strict monotonic lease fence check first.
@@ -249,8 +298,25 @@ impl DiscordChannelManager {
             return Ok(DiscordIngestOutcome::RejectedStaleLease { error });
         }
 
-        // 2. Drop bot / self-echo messages immediately.
-        if event.author_is_bot
+        if let Some(proof) = mention {
+            let msg = proof.message();
+            if record.mode != ChannelConnectionMode::Byob
+                || record.bot_user_id.as_deref() != Some(proof.receiver())
+                || !event.author_is_bot
+                || event.is_direct_message
+                || event.has_attachments
+                || event.interaction_id.is_some()
+                || event.discord_thread_id.is_some()
+                || event.message_id.as_ref() != Some(&msg.message_id)
+                || event.guild_id != msg.guild_id
+                || event.channel_id != msg.channel_id
+                || event.user_id != msg.author_id
+                || event.text != msg.content
+            {
+                return Ok(DiscordIngestOutcome::OwnMessage);
+            }
+        }
+        if (event.author_is_bot && mention.is_none())
             || record
                 .bot_user_id
                 .as_deref()
@@ -354,15 +420,19 @@ impl DiscordChannelManager {
 
         // 5. Identity authorization (`Linked` default; `Workspace` never admits unlinked DMs because
         //    DMs carry no guild membership proof).
-        let link = self
-            .store()
-            .lookup_user_link(&event.connection_id, user_id)?;
+        let link = if mention.is_some() {
+            None
+        } else {
+            self.store()
+                .lookup_user_link(&event.connection_id, user_id)?
+        };
         let requested_mode = event
             .requested_runtime_mode
             .clone()
             .unwrap_or(RuntimeMode::FullAccess);
         let (goat_account_id, linked, linked_display_name, effective_runtime_mode) =
             match (record.auth_mode, link) {
+                _ if mention.is_some() => (None, false, None, RuntimeMode::ApprovalRequired),
                 (_, Some(linked_user)) => (
                     Some(linked_user.account_id),
                     true,
@@ -393,12 +463,15 @@ impl DiscordChannelManager {
         }
 
         // 7. Pinned-conversation / deleted-bot / `bot_bindings` routing + `/goat` & `/new` parsing.
-        let conversation_key = build_conversation_key(
+        let mut conversation_key = build_conversation_key(
             event.guild_id.as_deref(),
             channel_id,
             event.discord_thread_id.as_deref(),
             event.is_direct_message,
         );
+        if mention.is_some() {
+            conversation_key.push_str(&format!(":automation:{user_id}"));
+        }
         let (normalized_text, start_new_conversation) = match parse_discord_prompt_command(
             &event.text,
         ) {
@@ -473,7 +546,9 @@ impl DiscordChannelManager {
             bound
         };
 
-        let prefix = if linked {
+        let prefix = if mention.is_some() {
+            super::AUTOMATION_THREAD_PREFIX
+        } else if linked {
             DISCORD_CONVERSATION_THREAD_PREFIX
         } else {
             DISCORD_UNLINKED_THREAD_PREFIX
@@ -484,7 +559,7 @@ impl DiscordChannelManager {
             .unwrap_or_else(
                 || match event.interaction_id.as_ref().or(event.message_id.as_ref()) {
                     // No stored conversation leads a redelivered /new back to the thread it opened.
-                    Some(id) if start_new_conversation => {
+                    Some(id) if start_new_conversation || mention.is_some() => {
                         let parts = [event.connection_id.as_str(), conversation_key.as_str(), id];
                         format!("{prefix}{}", short_hash(&parts))
                     }

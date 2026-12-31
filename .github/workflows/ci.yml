@@ -805,7 +805,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          import json, os, pathlib, re, subprocess
+          import datetime, json, os, pathlib, re, subprocess
 
           def api(path):
               return json.loads(subprocess.check_output(["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"]))
@@ -816,6 +816,29 @@ jobs:
                   raise SystemExit(f"Incomplete {key} evidence")
               return page[key]
 
+          def moment(text):
+              return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+
+          def base_changed_at(number):
+              owner, name = os.environ["GITHUB_REPOSITORY"].split("/")
+              query = """query($owner: String!, $name: String!, $number: Int!) {
+                repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+                  timelineItems(last: 1, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT,
+                                                     BASE_REF_FORCE_PUSHED_EVENT, BASE_REF_DELETED_EVENT]) {
+                    filteredCount
+                    nodes { ... on BaseRefChangedEvent { createdAt } ... on AutomaticBaseChangeSucceededEvent { createdAt }
+                            ... on BaseRefForcePushedEvent { createdAt } ... on BaseRefDeletedEvent { createdAt } }
+                  } } } }"""
+              reply = json.loads(subprocess.check_output(["gh", "api", "graphql", "-f", f"query={query}",
+                                                          "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"]))
+              try:
+                  history = reply["data"]["repository"]["pullRequest"]["timelineItems"]
+                  if history["filteredCount"] == 0 and history["nodes"] == []:
+                      return datetime.datetime.min
+                  return moment(history["nodes"][0]["createdAt"])
+              except (KeyError, IndexError, TypeError, ValueError):
+                  raise SystemExit(f"Unreadable base history for PR #{number}")
+
           pr = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
           blocks = re.findall(r"^ {0,3}```train-manifest[ \t]*\n(.*?)^ {0,3}```[ \t]*$", (pr["body"] or "").replace("\r\n", "\n"), re.M | re.S)
           if len(blocks) != 1:
@@ -824,6 +847,7 @@ jobs:
           if not isinstance(entries, list) or not entries:
               raise SystemExit("Expected a non-empty train manifest array")
           seen = {pr["number"]}
+          heads = {}
           for entry in entries:
               number, sha = entry["pr"], entry["sha"]
               if (set(entry) != {"pr", "sha"} or type(number) is not int or number <= 0 or number in seen
@@ -833,24 +857,41 @@ jobs:
               source = api(f"pulls/{number}")
               if source["number"] != number or source["state"] != "open" or source["draft"] or source["head"]["sha"] != sha:
                   raise SystemExit(f"PR #{number} is not ready at its pinned head")
-              if source["base"]["ref"] != pr["base"]["ref"] or (
-                  source["base"]["sha"] != pr["base"]["sha"]
-                  and api(f"compare/{source['base']['sha']}...{pr['base']['sha']}").get("status") not in ("identical", "ahead")
-              ):
-                  raise SystemExit(f"PR #{number} does not target the train base")
+              if any(label["name"] == "ci:train" for label in source["labels"]):
+                  raise SystemExit(f"PR #{number} is itself a train")
+              base, head = source["base"], source["head"]
+              own = (head["repo"] or {}).get("full_name") == os.environ["GITHUB_REPOSITORY"]
+              if base["ref"] == pr["base"]["ref"]:
+                  if base["sha"] != pr["base"]["sha"] and (
+                      api(f"compare/{base['sha']}...{pr['base']['sha']}").get("status") not in ("identical", "ahead")
+                  ):
+                      raise SystemExit(f"PR #{number} does not target the train base")
+              elif not own or base["ref"] not in heads:
+                  raise SystemExit(f"PR #{number} targets neither the train base nor the branch of an earlier same-repository member")
+              elif api(f"compare/{heads[base['ref']]}...{sha}").get("status") != "ahead":
+                  raise SystemExit(f"PR #{number} does not contain the pinned head of its parent")
+              if own and head["ref"] in (pr["base"]["ref"], *heads):
+                  raise SystemExit(f"Branch {head['ref']} of PR #{number} is already used by the train base or another member")
+              if own:
+                  heads[head["ref"]] = sha
               runs = complete(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=100", "workflow_runs")
               def matches(run):
                   if run["event"] != "pull_request" or run["head_sha"] != sha:
                       return False
                   if run["pull_requests"]:
-                      return any(p["number"] == number and p["base"]["ref"] == pr["base"]["ref"] for p in run["pull_requests"])
+                      return any(p["number"] == number and p["base"]["ref"] == base["ref"] for p in run["pull_requests"])
                   # Fork runs can omit pull_requests. CI's run-name ends with github.ref_name.
-                  return (source["head"]["repo"]["fork"] and run["display_title"].endswith(f" {number}/merge")
-                          and run["head_repository"]["id"] == source["head"]["repo"]["id"]
+                  return (head["repo"] and head["repo"]["fork"] and run["display_title"].endswith(f" {number}/merge")
+                          and run["head_repository"]["id"] == head["repo"]["id"]
                           and run["head_branch"] == source["head"]["ref"])
               latest = max(filter(matches, runs), key=lambda r: r["id"], default=None)
               if not latest or latest["conclusion"] != "success":
                   raise SystemExit(f"No successful latest CI run for PR #{number} at {sha}")
+              if latest["display_title"].startswith("CI train "):
+                  raise SystemExit(f"PR #{number} is itself a train")
+              # A run reports the PR's current base, even when it ran before a retarget or a force push of that base.
+              if moment(latest["created_at"]) <= base_changed_at(number):
+                  raise SystemExit(f"The latest CI run for PR #{number} predates its last base change")
               jobs = complete(f"actions/runs/{latest['id']}/jobs?filter=latest&per_page=100", "jobs")
               for name in ("PR Fast Gate", "Repo Ratchets & Bloat Gate"):
                   gates = [j for j in jobs if j["name"] == name]

@@ -118,7 +118,7 @@ function restore(view: ClosedView, hasWorkspace: boolean): boolean {
       panels.openPullRequest(ref, surface);
       return true;
     case "agents":
-      panels.openAgents(ref, surface.selectedAgentKey, surface.threadId);
+      panels.openAgents(ref, surface.selectedAgentKey, surface.threadId, surface.history);
       return true;
     case "diff":
       panels.openDiff(ref, surface.threadId);
@@ -128,6 +128,9 @@ function restore(view: ClosedView, hasWorkspace: boolean): boolean {
       return true;
     case "artifact":
       panels.openArtifact(ref, { artifactId: surface.artifactId, machine: surface.machine, title: surface.title, version: surface.version ?? null });
+      return true;
+    case "goat-app":
+      panels.openGoatApp(ref, { appId: surface.appId, title: surface.title, slot: surface.slot });
       return true;
     default:
       panels.open(ref, surface.kind);

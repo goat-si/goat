@@ -278,10 +278,8 @@ async fn a_vault_that_does_not_open_in_time_does_not_hold_up_the_card() {
     let allowed: ThreadMayUseVault = Arc::new(|_| true);
     let closed = SavedItems::with_vault(Arc::new(|| Err(VaultError::Unavailable)), allowed.clone());
     let locked = Offer::skipped(VaultSkipReason::VaultLocked);
-    assert_eq!(
-        offer(&closed, SecretRequestKind::Secret, SITE).await,
-        locked
-    );
+    let got = offer(&closed, SecretRequestKind::Secret, SITE).await;
+    assert_eq!(got, locked);
 
     let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = Arc::clone(&opened);

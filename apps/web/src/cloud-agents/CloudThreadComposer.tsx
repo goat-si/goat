@@ -17,6 +17,7 @@ import { asksProvider } from "./cloudLifecycle.ts";
 import { cloudModelName } from "./cloudModelName.ts";
 import { limitCents } from "./cloudSpawn.ts";
 import { promptBlock } from "./startCloudAgent.ts";
+import { sendUnlessHeld } from "../composer/composerSendCheck.ts";
 import type { OpenCloudThread } from "./useCloudThread.ts";
 import "../i18n/groups/cloudAgents.ts";
 
@@ -55,6 +56,11 @@ function RaiseLimit({ thread, failure }: { readonly thread: OpenCloudThread; rea
   );
 }
 
+async function sendMessage({ message, busy, wakes, act }: OpenCloudThread, text: string, onSent: (text: string) => void) {
+  if (message === null || busy !== null || text.trim() === "" || promptBlock(text) !== null) return;
+  if (await act({ kind: "send", text, ...(wakes ? { allowWake: true } : {}) })) onSent(text);
+}
+
 export function CloudThreadComposer({ thread, stopping, onStopping, onStartNew }: {
   readonly thread: OpenCloudThread;
   /** The person is asked whether to end the session. */
@@ -71,9 +77,8 @@ export function CloudThreadComposer({ thread, stopping, onStopping, onStartNew }
   const canStop = steps.includes("stop");
   const wrong = text.trim() === "" ? null : promptBlock(text);
   const ready = message !== null && text.trim() !== "" && wrong === null && busy === null;
-  const send = async () => {
-    if (ready && (await thread.act({ kind: "send", text, ...(wakes ? { allowWake: true } : {}) }))) setText(unlessChanged(text));
-  };
+  // From the editor: a key in it may just have been replaced.
+  const send = () => { if (ready) sendUnlessHeld(editor, undefined, () => void sendMessage(thread, editor.current?.getValue() ?? text, (said) => setText(unlessChanged(said)))); };
   const open = page ? <Button size="xs" variant="ghost" onClick={() => void openExternalUrl(page)}>{t("cloudAgents.session.page", { provider: provider.label })}</Button> : null;
   const startNew = <Button size="xs" variant="outline" data-cloud-start-new="" onClick={onStartNew}>{t("cloudAgents.composer.startNew")}</Button>;
   const check = thread.checks ? <Button size="xs" variant="ghost" disabled={busy !== null} onClick={thread.check}>{t("cloudAgents.session.check")}</Button> : null;
@@ -119,7 +124,7 @@ export function CloudThreadComposer({ thread, stopping, onStopping, onStartNew }
           isRunning={working}
           enableInlineChips={false}
           onChange={(next) => setText(next === "" ? undefined : next)}
-          onSubmit={() => void send()}
+          onSubmit={send}
         />
       }
       voice={{ scopeKey: thread.key, disabled: busy !== null || (message === null && !(working && can?.send !== false)), onTranscript: (said) => editor.current?.insertTextAtCursor(said) }}
@@ -131,9 +136,9 @@ export function CloudThreadComposer({ thread, stopping, onStopping, onStartNew }
         </HintTooltip>
       }
       send={
-        wakes ? <Button size="xs" className="h-[26px] rounded-(--radius-control) px-3 text-[13px] sm:h-[26px] sm:text-[13px]" data-cloud-step="wakeAndSend" disabled={!ready} onClick={() => void send()}>{sendLabel}</Button>
+        wakes ? <Button size="xs" className="h-[26px] rounded-(--radius-control) px-3 text-[13px] sm:h-[26px] sm:text-[13px]" data-cloud-step="wakeAndSend" disabled={!ready} onClick={send}>{sendLabel}</Button>
         : working && canStop && text.trim() === "" ? <ComposerPrimaryActionButton mode="stop" stop={{ isStopping: busy === "stop", requestStop: () => onStopping(true) }} />
-        : <span data-cloud-step="send" className="inline-flex"><ComposerPrimaryActionButton mode="send" canSend={ready} nativeDisabled={!ready} sendAriaLabel={sendLabel} onSend={() => void send()} /></span>
+        : <span data-cloud-step="send" className="inline-flex"><ComposerPrimaryActionButton mode="send" canSend={ready} nativeDisabled={!ready} sendAriaLabel={sendLabel} onSend={send} /></span>
       }
     />
   );

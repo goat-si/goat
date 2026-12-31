@@ -40,6 +40,17 @@ describe("held descendants (launch_pages/3)", () => {
     expect(client.projectPages.launchPage("root")?.remaining).toBe(29);
   });
 
+  it("allows a visible history reader to request just one subagent page", async () => {
+    const { client, sent, deliver } = started();
+    const read = client.projectPages.nextChildren("root", undefined, true);
+    const sub = cards(sent).at(-1)!;
+    expect(sub.projectPage).toMatchObject({ kind: "children", parentThreadId: "root", before: "s-0", subagents: true });
+    deliver({ type: "card_page", subId: sub.subId, pages: [{ ...subagents, remaining: 2, before: "s-1" }] });
+    expect(await read).toBe(true);
+    expect(client.projectPages.subagentPage("root")?.remaining).toBe(2);
+    expect(cards(sent).at(-1)).toBe(sub);
+  });
+
   it("starts over after a read that is never answered, and stops holding back after the second", async () => {
     const { client, sent, timers, deliver } = started();
     const lose = async () => {

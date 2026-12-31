@@ -32,6 +32,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.core.auth.CloudAuthHttpTransport
 import si.goat.mobile.core.auth.CloudHttpResponse
@@ -40,6 +42,7 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.DEVICE_ROUTE_MISSING
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.push.LivePushGateway
 import si.goat.mobile.features.devtools.LiveTerminalStreamClient
@@ -69,6 +72,8 @@ import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTab
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
 import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
 import si.goat.mobile.features.richcontent.markdown.LINK_TAG
@@ -161,11 +166,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertNotNull("CutoverGatedGoatCoreClient must implement LiveTerminalStreamClient", gated as? LiveTerminalStreamClient)
 
         bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"card_changed","card":{"id":"t-1","title":"Build","canOpenTerminal":true,"status":"idle"}}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"card_changed","card":{"id":"t-1","title":"Build","canOpenTerminal":true,"status":"idle"}}""")
         advanceUntilIdle()
 
         val result = (gated as ThreadsTerminalClient).loadThreadsTerminals()
@@ -277,30 +278,18 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertEquals(36, vm.uiState.value.activeSession?.dimensions?.rows)
 
         // 3) terminal_resized frame from host
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"terminal_resized","subId":"sub-t","terminalId":"term-1","cols":132,"rows":40,"leads":true}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"terminal_resized","subId":"sub-t","terminalId":"term-1","cols":132,"rows":40,"leads":true}""")
         runCurrent()
         assertEquals(132, vm.uiState.value.activeSession?.dimensions?.cols)
         assertEquals(40, vm.uiState.value.activeSession?.dimensions?.rows)
 
         // 4) terminal_status frame
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"terminal_status","subId":"sub-t","terminalId":"term-1","status":"reconnecting","live":false}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"terminal_status","subId":"sub-t","terminalId":"term-1","status":"reconnecting","live":false}""")
         runCurrent()
         assertEquals(TerminalStatus.RECONNECTING, vm.uiState.value.activeSession?.status)
 
         // 5) terminal_exited frame
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"terminal_exited","subId":"sub-t","terminalId":"term-1","reason":"exited","exitCode":0}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"terminal_exited","subId":"sub-t","terminalId":"term-1","reason":"exited","exitCode":0}""")
         runCurrent()
         assertEquals(TerminalStatus.EXITED, vm.uiState.value.activeSession?.status)
         assertEquals(0, vm.uiState.value.activeSession?.exitCode)
@@ -311,7 +300,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
     @Test
     fun liveRemoteBrowserPreviewReceivesIncomingPreviewFramesAndControlUpdates() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val bridge = FakeNativeClientBridge()
+        val bridge = FakeNativeClientBridge().apply { numbersSubscriptions = true }
         val live = LiveGoatCoreClient(
             penChannel = PenChannel.RELEASE,
             bridge = bridge,
@@ -337,37 +326,15 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertFalse("subscribe_preview_frames params must NOT contain reserved key 'subId'", subParams.has("subId"))
             assertEquals("t-1", subParams.getString("threadId"))
             assertEquals("browser", subParams.getString("surface"))
-            val assignedSubId = "sub-${sub.scopeId}"
+            val assignedSubId = "sub-${bridge.sentSubscriptions.indexOf(sub) + 1}"
             val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02)
             val jpegB64 = Base64.getEncoder().encodeToString(jpegBytes)
-            bridge.emitInboundFrame(
-                "env-1",
-                "sock-1",
-                JSONObject()
-                    .put("type", "preview_frame")
-                    .put("subId", assignedSubId)
-                    .put("threadId", "t-1")
-                    .put(
-                        "event",
-                        JSONObject()
-                            .put("type", "frame")
-                            .put("seq", 7)
-                            .put("width", 320)
-                            .put("height", 240)
-                            .put("viewportWidth", 1280)
-                            .put("viewportHeight", 960)
-                            .put("mime", "image/jpeg")
-                            .put("data", jpegB64)
-                            .put(
-                                "cursor",
-                                JSONObject()
-                                    .put("windowId", 1)
-                                    .put("point", JSONObject().put("fx", 0.5).put("fy", 0.25))
-                                    .put("phase", "acting"),
-                            ),
-                    )
-                    .toString(),
-            )
+            fun preview(socket: String, subId: String, event: JSONObject) =
+                bridge.emitInboundFrame("env-1", socket, JSONObject().put("type", "preview_frame").put("subId", subId).put("threadId", "t-1").put("event", event).toString())
+            fun picture(seq: Int) = JSONObject().put("type", "frame").put("seq", seq).put("width", 320).put("height", 240)
+                .put("viewportWidth", 1280).put("viewportHeight", 960).put("mime", "image/jpeg").put("data", jpegB64)
+                .put("cursor", JSONObject().put("windowId", 1).put("point", JSONObject().put("fx", 0.5).put("fy", 0.25)).put("phase", "acting"))
+            preview("sock-1", assignedSubId, picture(7))
             val image = vm.uiState.value.frame
             assertNotNull("preview_frame must populate RemoteBrowserViewModel.frame", image)
             assertEquals(7L, image?.seq)
@@ -379,53 +346,59 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertEquals(0.25, image.cursor!!.fy, 0.0001)
             assertEquals("acting", image.cursor!!.phase)
 
+            // Another machine goes away. A page at rest is not sent again, so its picture has to stay.
+            bridge.emitInboundFrame("env-2", "sock-2", """{"type":"phone_hello","environmentId":"env-2","label":"Mini"}""")
+            runCurrent()
+            assertTrue(live.workspace.value.hosts.any { it.id == "env-2" && it.isOnline })
+            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-2", socketId = "sock-2", connected = false, closeCode = 1006, revision = 9L))
+            runCurrent()
+            assertFalse(live.workspace.value.hosts.any { it.id == "env-2" && it.isOnline })
+            assertEquals(7L, vm.uiState.value.frame?.seq)
+
             // live_view_control_changed updates controller state
-            bridge.emitInboundFrame(
-                "env-1",
-                "sock-1",
-                JSONObject()
-                    .put("type", "live_view_control_changed")
-                    .put(
-                        "control",
-                        JSONObject()
-                            .put("threadId", "t-1")
-                            .put("controller", "you")
-                            .put("canOperate", true)
-                            .put("generation", 4),
-                    )
-                    .toString(),
-            )
+            val control = JSONObject().put("threadId", "t-1").put("controller", "you").put("canOperate", true).put("generation", 4)
+            bridge.emitInboundFrame("env-1", "sock-1", JSONObject().put("type", "live_view_control_changed").put("control", control).toString())
             assertEquals(RemoteBrowserController.YOU, vm.uiState.value.control.controller)
             assertEquals(4L, vm.uiState.value.control.generation)
 
             // unavailable event clears frame and records reason
-            bridge.emitInboundFrame(
-                "env-1",
-                "sock-1",
-                JSONObject()
-                    .put("type", "preview_frame")
-                    .put("subId", assignedSubId)
-                    .put("threadId", "t-1")
-                    .put("event", JSONObject().put("type", "unavailable").put("reason", "privacy_curtain"))
-                    .toString(),
-            )
+            preview("sock-1", assignedSubId, JSONObject().put("type", "unavailable").put("reason", "privacy_curtain"))
             assertNull(vm.uiState.value.frame)
             assertEquals("privacy_curtain", vm.uiState.value.streamUnavailableReason)
+
+            // A second connection takes the place of the first without a break. The view goes on with one stream over the new one.
+            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-1", socketId = "sock-4", connected = true, revision = 10L))
+            runCurrent()
+            assertTrue(bridge.closedSocketIds.any { it.first == "sock-1" } && live.workspace.value.hosts.any { it.id == "env-1" && it.isOnline })
+            val taken = bridge.sentSubscriptions.withIndex().filter { it.value.topic == "subscribe_preview_frames" }
+            assertEquals(listOf("sock-1", "sock-4"), taken.map { it.value.socketId })
+            assertEquals(listOf("sub-${taken.last().index + 1}"), taken.map { "sub-${it.index + 1}" } - bridge.unsubscribedIds.toSet())
+            preview("sock-4", "sub-${taken.last().index + 1}", picture(8))
+            assertEquals(8L, vm.uiState.value.frame?.seq)
+
+            // Its own machine goes away and comes back on a new connection.
+            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-1", socketId = "sock-4", connected = false, closeCode = 1006, revision = 11L))
+            runCurrent()
+            assertEquals("disconnected", vm.uiState.value.streamUnavailableReason)
+            bridge.emitInboundFrame("env-1", "sock-3", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+            runCurrent()
+
+            // Another one takes over while the stream of a newly picked tab is asked for.
+            vm.onTabs(listOf("tab-1", "tab-2").map { RemoteBrowserTab(it, RemoteBrowserTabOwner.AGENT) }, ownersReady = true)
+            runCurrent()
+            bridge.onSubscribe = {
+                bridge.onSubscribe = null
+                LiveGoatCoreClientRuntimeSocketLifecycle.attachCurrent(live.runtime, "env-1", "sock-5", 0L) // At once, not queued.
+            }
+            vm.selectTab("tab-2")
+            runCurrent()
         } finally {
             handle.close()
         }
-        assertTrue(
-            "Closing preview handle must unregister from Rust HostRpcClientHandle via unsubscribeStream",
-            bridge.unsubscribedIds.contains("sub-preview:browser:env-1::t-1"),
-        )
-        assertTrue(
-            "Closing preview handle must unsubscribe using the Rust-assigned subId",
-            bridge.sentRawTextFrames.any { (_, raw) ->
-                val obj = JSONObject(raw)
-                obj.optString("type") == "unsubscribe" &&
-                    obj.optString("subId") == "sub-preview:browser:env-1::t-1"
-            },
-        )
+        val streams = bridge.sentSubscriptions.withIndex().filter { it.value.topic == "subscribe_preview_frames" }
+        assertEquals(listOf("sock-3", "sock-5"), streams.takeLast(2).map { it.value.socketId })
+        assertEquals("a stream still runs", emptyList<String>(), streams.map { "sub-${it.index + 1}" } - bridge.unsubscribedIds.toSet())
+        assertTrue(bridge.sentRawTextFrames.any { (socket, raw) -> socket == "sock-5" && JSONObject(raw).optString("type") == "unsubscribe" })
     }
 
     @Test
@@ -1010,11 +983,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             "sock-1",
             """{"type":"phone_hello","environmentId":"env-1","label":"Mac","phoneId":"phone-42","push":{"baseUrl":"https://push.trygoat.ai","accountId":"acct-push-1"}}""",
         )
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"card_changed","card":{"id":"t-1","title":"Deploy","unread":true,"openAsks":1,"status":"needs_you"}}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"card_changed","card":{"id":"t-1","title":"Deploy","unread":true,"openAsks":1,"status":"needs_you"}}""")
         runCurrent()
 
         // Observing a thread publishes activeThreadIds; leaving clears it via ClientPresenceClient
@@ -1049,30 +1018,18 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         )
 
         live.didEnterBackground()
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"phone_alert","eventId":"ev-push-1","threadId":"t-1","kind":"bot_reply","preview":"Hi","viaPush":true}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_alert","eventId":"ev-push-1","threadId":"t-1","kind":"bot_reply","preview":"Hi","viaPush":true}""")
         assertTrue("viaPush=true alert must be suppressed while FCM push is registered", manager.activeNotifications.isEmpty())
 
         // Unregister FCM token via PenPairingService.unregisterPushDevice: local WS alert resumes
         assertEquals(CoreActionResult.Accepted, live.unregisterFcmPushToken())
         assertFalse(live.pushRegistrationState.value.registered)
         assertTrue(registeredCalls.isEmpty())
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"phone_alert","eventId":"ev-push-2","threadId":"t-1","kind":"bot_reply","preview":"Fallback","viaPush":true}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_alert","eventId":"ev-push-2","threadId":"t-1","kind":"bot_reply","preview":"Fallback","viaPush":true}""")
         assertEquals(1, manager.activeNotifications.size)
 
         // notification_dismissed updates badgeCount (needsYouCount) and clears unread/needsAttention
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"notification_dismissed","sequence":4,"threadId":"t-1","reason":"thread_read","threadOpenAsks":0,"badgeCount":0}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"notification_dismissed","sequence":4,"threadId":"t-1","reason":"thread_read","threadOpenAsks":0,"badgeCount":0}""")
         assertEquals(0, live.workspace.value.needsYouCount)
         assertEquals(0, live.workspace.value.threads.single { it.id == "env-1::t-1" }.unreadCount)
     }

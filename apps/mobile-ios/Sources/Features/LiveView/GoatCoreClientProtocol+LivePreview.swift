@@ -21,7 +21,8 @@ public protocol GoatCoreLivePreviewCalling: Sendable {
         environmentID: String?,
         surface: RemoteBrowserSurface,
         threadID: String,
-        tabID: String?
+        tabID: String?,
+        maxFps: Int?
     ) -> AsyncStream<RemoteBrowserFrameEvent>
     func liveViewControlUpdates(
         environmentID: String?,
@@ -136,7 +137,15 @@ public final class LiveRemoteBrowserService: EnvironmentScopingRemoteBrowserServ
             environmentID: environmentID,
             surface: surface,
             threadID: threadId,
-            tabID: tabId
+            tabID: tabId,
+            maxFps: nil
+        )
+    }
+
+    /// Above 10 pictures a second a host may follow the page's own screencast, which can bring WebP.
+    public func fullViewFrames(surface: RemoteBrowserSurface, threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserFrameEvent> {
+        client.liveViewSubscribePreviewFrames(
+            environmentID: environmentID, surface: surface, threadID: threadId, tabID: tabId, maxFps: surface == .browser ? 60 : nil
         )
     }
 
@@ -367,9 +376,10 @@ extension CutoverGatedGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLive
         environmentID: String?,
         surface: RemoteBrowserSurface,
         threadID: String,
-        tabID: String?
+        tabID: String?,
+        maxFps: Int?
     ) -> AsyncStream<RemoteBrowserFrameEvent> {
-        AsyncStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+        AsyncStream(bufferingPolicy: .bufferingNewest(maxFps == nil ? 8 : 1)) { continuation in
             let task = Task { [weak self] in
                 guard let self,
                       let caller = try? await self.requireLivePreviewUnderlying(operation: "subscribing to live preview frames") else {
@@ -381,7 +391,8 @@ extension CutoverGatedGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLive
                     environmentID: environmentID,
                     surface: surface,
                     threadID: threadID,
-                    tabID: tabID
+                    tabID: tabID,
+                    maxFps: maxFps
                 ) {
                     if Task.isCancelled { break }
                     continuation.yield(event)
@@ -609,9 +620,10 @@ extension DeferredLiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLive
         environmentID: String?,
         surface: RemoteBrowserSurface,
         threadID: String,
-        tabID: String?
+        tabID: String?,
+        maxFps: Int?
     ) -> AsyncStream<RemoteBrowserFrameEvent> {
-        AsyncStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+        AsyncStream(bufferingPolicy: .bufferingNewest(maxFps == nil ? 8 : 1)) { continuation in
             let task = Task { [weak self] in
                 guard let self,
                       let caller = try? self.requireResolvedLivePreview(operation: "liveViewSubscribePreviewFrames") else {
@@ -623,7 +635,8 @@ extension DeferredLiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLive
                     environmentID: environmentID,
                     surface: surface,
                     threadID: threadID,
-                    tabID: tabID
+                    tabID: tabID,
+                    maxFps: maxFps
                 ) {
                     if Task.isCancelled { break }
                     continuation.yield(event)

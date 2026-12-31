@@ -1,8 +1,8 @@
 //! BYOB Discord Gateway worker for the unified channel runtime: the gateway, inbound and outbox tasks,
 //! direct interaction notices, and inbound Discord message handling.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::{AppEventProvider, ChannelConnectionStatus, ChannelPlatform};
@@ -11,7 +11,9 @@ use tokio::sync::{mpsc, watch};
 use crate::app_event_sink::AppEventEnvelope;
 use crate::attachments::ChannelAttachmentRef;
 use crate::discord::config_store::{DiscordConversation, DiscordOutboxEnqueueRequest};
-use crate::discord::gateway::{DISCORD_DEFAULT_INTENTS, GatewayLoopEvent, run_gateway_loop};
+use crate::discord::gateway::{
+    BotMention, DISCORD_DEFAULT_INTENTS, GatewayLoopEvent, run_gateway_loop,
+};
 use crate::discord::rest::DiscordRestError;
 use crate::discord::{DiscordAuthDenyReason, DiscordInboundEvent, DiscordIngestOutcome};
 use zeroize::Zeroizing;
@@ -122,7 +124,14 @@ pub(super) fn spawn_discord_byob_worker(
         loop {
             let ev = tokio::select! { biased; _ = rx_in.changed() => if *rx_in.borrow() { break; } else { continue; }, m = events_rx.recv() => match m { Some(e) => e, None => break } };
             match ev {
-                GatewayLoopEvent::InboundMessage(msg) => {
+                GatewayLoopEvent::InboundMessage(_) | GatewayLoopEvent::BotMention(_) => {
+                    let (msg, origin) = match ev {
+                        GatewayLoopEvent::InboundMessage(msg) => (msg, DiscordOrigin::Gateway),
+                        GatewayLoopEvent::BotMention(mention) => {
+                            (mention.message().clone(), DiscordOrigin::Bot(mention))
+                        }
+                        _ => unreachable!(),
+                    };
                     let atts: Vec<ChannelAttachmentRef> = msg
                         .attachments
                         .into_iter()
@@ -142,10 +151,11 @@ pub(super) fn spawn_discord_byob_worker(
                         msg.thread_id.as_deref(),
                         msg.guild_id.is_none(),
                     );
-                    if let Ok(Some(conv)) = d_in
-                        .discord
-                        .store()
-                        .get_conversation_by_key(&c_in, &conv_key)
+                    if !msg.author_is_bot
+                        && let Ok(Some(conv)) = d_in
+                            .discord
+                            .store()
+                            .get_conversation_by_key(&c_in, &conv_key)
                     {
                         d_in.discord_interactions
                             .evict_edited_for_thread(&conv.thread_id);
@@ -190,10 +200,29 @@ pub(super) fn spawn_discord_byob_worker(
                         has_attachments,
                         requested_runtime_mode: None,
                     };
-                    if process_discord_inbound(&d_in, &sink, lease_seq, inbound, atts, None, false)
+                    let result = if inbound.author_is_bot {
+                        // A connection refresh can cancel this worker after the actor took the
+                        // input. Keep its reservation and receipt together until the host settles it.
+                        let (deps, sink) = (d_in.clone(), sink.clone());
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        if !d_in.live.spawn(async move {
+                            let outcome = process_discord_inbound(
+                                &deps, &sink, lease_seq, inbound, atts, None, origin,
+                            )
+                            .await;
+                            let _ = tx.send(outcome);
+                        }) {
+                            break;
+                        }
+                        rx.await
+                            .unwrap_or_else(|_| Err("Discord delivery stopped".into()))
+                    } else {
+                        process_discord_inbound(
+                            &d_in, &sink, lease_seq, inbound, atts, None, origin,
+                        )
                         .await
-                        .is_err()
-                    {
+                    };
+                    if result.is_err() {
                         tracing::warn!("Discord gateway message delivery was not confirmed");
                     }
                 }
@@ -287,7 +316,7 @@ pub(super) fn spawn_discord_byob_worker(
                         inbound,
                         atts,
                         pending_inter,
-                        false,
+                        DiscordOrigin::Gateway,
                     )
                     .await;
                 }
@@ -388,6 +417,12 @@ pub(super) async fn send_direct_discord_interaction_notice(
     }
 }
 
+pub(super) enum DiscordOrigin {
+    Managed,
+    Gateway,
+    Bot(Box<BotMention>),
+}
+
 pub(super) async fn process_discord_inbound(
     deps: &RuntimeDeps,
     sink: &Arc<dyn UnifiedChannelInboundSink>,
@@ -395,9 +430,15 @@ pub(super) async fn process_discord_inbound(
     event: DiscordInboundEvent,
     attachments: Vec<ChannelAttachmentRef>,
     pending_interaction: Option<PendingDiscordInteraction>,
-    managed: bool,
+    origin: DiscordOrigin,
 ) -> Result<(), String> {
-    if unified_discord_turns::is_stop_press(&event) {
+    let managed = matches!(origin, DiscordOrigin::Managed);
+    let mention = match &origin {
+        DiscordOrigin::Bot(proof) => Some(proof.as_ref()),
+        _ => None,
+    };
+    let automation = mention.is_some();
+    if !automation && unified_discord_turns::is_stop_press(&event) {
         let press = pending_interaction.as_ref();
         return unified_discord_turns::handle_discord_stop(deps, sink, event, press).await;
     }
@@ -416,14 +457,15 @@ pub(super) async fn process_discord_inbound(
         .clone()
         .or_else(|| event.interaction_id.clone())
         .unwrap_or_else(short_id);
-    let outcome = deps
+    let request_id = format!("discord:{cid}:{msg_key}");
+    let earlier = deps.unconfirmed.thread(&request_id);
+    let (outcome, turn) = deps
         .discord
-        .admit_event(event, None, now)
+        .admit_delivery(event, now, mention, earlier.as_ref().map(|id| id.as_str()))
         .map_err(|e| e.to_string())?;
     match outcome {
         DiscordIngestOutcome::Accepted(acc) => {
-            let request_id = format!("discord:{cid}:{msg_key}");
-            let earlier = deps.unconfirmed.thread(&request_id);
+            let turn = Mutex::new(turn);
             let existing_thread_id = earlier
                 .as_ref()
                 .map(ToString::to_string)
@@ -463,7 +505,25 @@ pub(super) async fn process_discord_inbound(
             let redelivered = prev_conv
                 .as_ref()
                 .is_some_and(|c| c.thread_id == target_tid);
-            let pre_inserted = if earlier.is_some() || redelivered {
+            let pre_inserted = if automation {
+                let (pin, inserted) = deps
+                    .discord
+                    .store()
+                    .reserve_conversation(&pre_conv)
+                    .map_err(|e| e.to_string())?;
+                if !pin
+                    .thread_id
+                    .starts_with(crate::discord::AUTOMATION_THREAD_PREFIX)
+                    || pin.thread_id != target_tid
+                    || pin.guild_id != guild_id
+                    || pin.channel_id != channel_id
+                    || pin.discord_thread_id.is_some()
+                    || pin.pinned_bot_id != acc.target_bot_id
+                {
+                    return Err("Discord automation origin changed".into());
+                }
+                inserted
+            } else if earlier.is_some() || redelivered {
                 false
             } else if acc.start_new_conversation {
                 deps.discord.store().upsert_conversation(&pre_conv).is_ok()
@@ -494,6 +554,13 @@ pub(super) async fn process_discord_inbound(
             };
             let accepted_here = AtomicBool::new(false);
             let on_accepted = |accepted: AcceptedInbound<'_>| {
+                // Only a fresh local receipt can consume a turn or rearm the channel.
+                if let Some(turn) = turn.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    && !accepted.repeated
+                    && earlier.is_none()
+                {
+                    turn.commit();
+                }
                 accepted_here.store(true, Ordering::SeqCst);
                 deps.unconfirmed.accepted(&request_id, accepted.thread);
                 if earlier.is_none()
@@ -524,8 +591,10 @@ pub(super) async fn process_discord_inbound(
                     },
                 );
             };
-            // A run on another machine has no live events here.
             let delivered = match deps.route(&msg).await {
+                Ok(Some(_)) if automation => {
+                    Err("Discord automation requires the local bot".into())
+                }
                 Ok(Some(tid)) => Ok(tid),
                 Ok(None) => sink.deliver_inbound(msg, &on_accepted).await,
                 Err(err) => Err(err),
@@ -542,10 +611,10 @@ pub(super) async fn process_discord_inbound(
                             .remove_thread_token(&target_tid, tok);
                     }
                     if pre_inserted {
-                        let _ = deps
-                            .discord
+                        deps.discord
                             .store()
-                            .delete_conversation_by_thread(&target_tid);
+                            .delete_conversation_by_thread(&target_tid)
+                            .map_err(|e| e.to_string())?;
                         if let Some(prev) = prev_conv {
                             let _ = deps.discord.store().upsert_conversation(&prev);
                         }
@@ -589,6 +658,17 @@ pub(super) async fn process_discord_inbound(
                     return Err(err);
                 }
             };
+            if automation {
+                if tid.as_str() != target_tid {
+                    return Err("Discord automation thread changed".into());
+                }
+                deps.unconfirmed.accepted(&request_id, &tid);
+                deps.discord
+                    .commit_admitted(&acc.dedup_keys, now_ms())
+                    .map_err(|e| e.to_string())?;
+                deps.unconfirmed.confirmed(&request_id);
+                return Ok(());
+            }
             deps.unconfirmed.confirmed(&request_id);
             let app_event = AppEventEnvelope {
                 provider: AppEventProvider::Discord,

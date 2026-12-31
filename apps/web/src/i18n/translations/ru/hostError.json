@@ -22,7 +22,8 @@
   "hostError.unexpectedResponse": "Хост вернул неожиданный ответ {operation}.",
   "hostError.updateDelete": "Обновите хост GOAT 2, к которому подключено приложение, прежде чем удалять или архивировать треды на {machine}.",
   "hostError.updateRemote": "На хосте старая версия GOAT 2; обновите её для удалённых файлов, терминала и Git на {machine}.",
-  "hostError.workspaceBlocked": "В этом чате есть данные Google Workspace ({apps}), и {name} не может их получать. Выберите для этого чата другой аккаунт ИИ.",
+  "hostError.workspaceBlocked": "В этом чате есть данные Google Workspace ({apps}), и {name} не может их получать.",
   "hostError.workspaceConsent": "В этом чате есть данные Google Workspace ({apps}), и для передачи в {name} нужно ваше разрешение.",
+  "hostError.workspaceProtected": "GOAT не отправил данные Google Workspace этому аккаунту ИИ.",
   "hostError.wrongFrame": "Хост ответил неверным кадром."
 }

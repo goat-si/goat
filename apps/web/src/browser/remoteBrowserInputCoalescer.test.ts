@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { LiveViewInputEvent } from "@goat2/contracts-rs";
 
 import {
-  negotiateRemoteBrowserFrameCap,
+  negotiateRemoteBrowserFrameCap as negotiate,
   HD_LIVE_BROWSER_MAX_WIDTH,
   HD_LIVE_BROWSER_MID_WIDTH,
   LEGACY_LIVE_BROWSER_MAX_WIDTH,
@@ -157,40 +157,31 @@ describe("remoteBrowserInputCoalescer", () => {
 
 describe("negotiateRemoteBrowserFrameCap", () => {
   it("preserves backward-compatible 960px/125ms at 1x DPR and scales HD cleanly at 1.5x/2x within budgets", () => {
-    expect(negotiateRemoteBrowserFrameCap()).toEqual({
-      maxWidth: LEGACY_LIVE_BROWSER_MAX_WIDTH,
-      frameIntervalMs: 125,
-      maxBytes: 256 * 1024,
-      dpr: 1,
+    const budget = { maxBytes: 256 * 1024, frameIntervalMs: 125 };
+    const local = { displayDpr: 2, isRemote: false };
+    const remote = { displayDpr: 2, isRemote: true };
+    for (const [dpr, maxWidth, frameIntervalMs] of [[1, 960, 125], [1.5, 1440, 125], [2, 1920, 167]] as const) {
+      const legacy = { ...budget, maxWidth, dpr, frameIntervalMs };
+      expect(negotiate({ dpr })).toEqual(legacy);
+      expect(negotiate(undefined, { displayDpr: dpr, isRemote: true })).toEqual(legacy);
+      expect(negotiate(undefined, { displayDpr: dpr, isRemote: false })).toEqual({ ...legacy, maxFps: 45 });
+    }
+    expect(negotiate()).toEqual({ ...budget, dpr: 1, maxWidth: LEGACY_LIVE_BROWSER_MAX_WIDTH });
+    const small = { maxBytes: 96 * 1024 };
+    expect(negotiate({ ...small, dpr: 2 })).toEqual({
+      ...budget, ...small, dpr: 2, maxWidth: LEGACY_LIVE_BROWSER_MAX_WIDTH,
     });
-    expect(negotiateRemoteBrowserFrameCap({ dpr: 1.5 })).toEqual({
-      maxWidth: HD_LIVE_BROWSER_MID_WIDTH,
-      frameIntervalMs: 125,
-      maxBytes: 256 * 1024,
-      dpr: 1.5,
-    });
-    expect(negotiateRemoteBrowserFrameCap({ dpr: 2 })).toEqual({
-      maxWidth: HD_LIVE_BROWSER_MAX_WIDTH,
-      frameIntervalMs: 167,
-      maxBytes: 256 * 1024,
-      dpr: 2,
-    });
-    // Byte budget (<128 KiB) clamps HD back to 960px.
-    expect(negotiateRemoteBrowserFrameCap({ dpr: 2, maxBytes: 96 * 1024 })).toEqual({
-      maxWidth: LEGACY_LIVE_BROWSER_MAX_WIDTH,
-      frameIntervalMs: 125,
-      maxBytes: 96 * 1024,
-      dpr: 2,
-    });
-    // FPS budget (10 fps -> 960px; 8 fps -> 1440px; 4 fps -> 1920px @ 250ms).
-    expect(negotiateRemoteBrowserFrameCap({ dpr: 2, maxFps: 10 }).maxWidth).toBe(LEGACY_LIVE_BROWSER_MAX_WIDTH);
-    expect(negotiateRemoteBrowserFrameCap({ dpr: 2, maxFps: 8 })).toMatchObject({
-      maxWidth: HD_LIVE_BROWSER_MID_WIDTH,
-      frameIntervalMs: 125,
-    });
-    expect(negotiateRemoteBrowserFrameCap({ dpr: 2, maxFps: 4 })).toMatchObject({
-      maxWidth: HD_LIVE_BROWSER_MAX_WIDTH,
-      frameIntervalMs: 250,
-    });
+    expect(negotiate(small, local)).toEqual(negotiate({ ...small, dpr: 2 }));
+    expect(negotiate({ maxFps: 24 }, local)).toMatchObject({ maxFps: 24, maxWidth: HD_LIVE_BROWSER_MAX_WIDTH });
+    expect(negotiate({ maxFps: 4 }, local)).toMatchObject({ maxFps: 4, frameIntervalMs: 250 });
+    for (const [maxFps, maxWidth, frameIntervalMs] of [
+      [45, LEGACY_LIVE_BROWSER_MAX_WIDTH, 125],
+      [10, LEGACY_LIVE_BROWSER_MAX_WIDTH, 125],
+      [8, HD_LIVE_BROWSER_MID_WIDTH, 125],
+      [4, HD_LIVE_BROWSER_MAX_WIDTH, 250],
+    ] as const) {
+      expect(negotiate({ maxFps }, remote)).toEqual({ ...budget, dpr: 2, maxWidth, frameIntervalMs });
+      expect(negotiate({ dpr: 2, maxFps })).toMatchObject({ maxWidth, frameIntervalMs });
+    }
   });
 });

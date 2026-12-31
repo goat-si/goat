@@ -4,7 +4,9 @@
 //! call. It only says which turn calls. What the caller may do depends on its own token.
 
 use std::borrow::Cow;
-use std::sync::{PoisonError, RwLock};
+use std::collections::{BTreeSet, VecDeque};
+use std::hash::{BuildHasher as _, RandomState};
+use std::sync::{LazyLock, PoisonError, RwLock};
 
 use serde_json::Value;
 
@@ -25,18 +27,55 @@ pub fn is_goat_turn(text: &str) -> bool {
     })
 }
 
-/// The digits of the ids of the turns that run on this host.
-static RUNNING: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// The turns of this host, as hashes of the digits of their ids. Nothing here gives an id back.
+struct Known {
+    all: BTreeSet<u64>,
+    /// Those of ended turns, oldest first.
+    ended: VecDeque<u64>,
+}
 
-/// The id of a turn that runs until this is dropped. Meanwhile its digits are found in any spelling.
+/// Ended turns whose digits are still found, so that a key made from them stays the same key in the next turn.
+const MAX_ENDED: usize = 1024;
+
+static KNOWN: RwLock<Known> = RwLock::new(Known {
+    all: BTreeSet::new(),
+    ended: VecDeque::new(),
+});
+
+/// With a key of this start.
+fn hash(digits: &str) -> u64 {
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    KEY.hash_one(digits)
+}
+
+impl Known {
+    /// Where the digits of an id start in [letters].
+    fn places(&self, letters: &str) -> Vec<usize> {
+        let (mut places, mut hex) = (Vec::new(), 0);
+        if self.all.is_empty() {
+            return places;
+        }
+        for (at, byte) in letters.bytes().enumerate() {
+            hex = if byte.is_ascii_hexdigit() { hex + 1 } else { 0 };
+            let start = (at + 1).saturating_sub(GOAT_TURN_DIGITS);
+            if hex >= GOAT_TURN_DIGITS && self.all.contains(&hash(&letters[start..=at])) {
+                places.push(start);
+                hex = 0;
+            }
+        }
+        places
+    }
+}
+
+/// The id of a turn that runs until this is dropped. Its digits are found in any spelling.
 #[derive(Debug)]
 pub struct RunningGoatTurn(String);
 
 impl RunningGoatTurn {
     pub fn begin() -> Self {
         let id = new_goat_turn();
-        let mut running = RUNNING.write().unwrap_or_else(PoisonError::into_inner);
-        running.push(id[GOAT_TURN_PREFIX.len()..].to_owned());
+        let mut known = KNOWN.write().unwrap_or_else(PoisonError::into_inner);
+        known.all.insert(hash(&id[GOAT_TURN_PREFIX.len()..]));
         Self(id)
     }
 
@@ -47,8 +86,15 @@ impl RunningGoatTurn {
 
 impl Drop for RunningGoatTurn {
     fn drop(&mut self) {
-        let mut running = RUNNING.write().unwrap_or_else(PoisonError::into_inner);
-        running.retain(|digits| !self.0.ends_with(digits));
+        let mut known = KNOWN.write().unwrap_or_else(PoisonError::into_inner);
+        known
+            .ended
+            .push_back(hash(&self.0[GOAT_TURN_PREFIX.len()..]));
+        if known.ended.len() > MAX_ENDED
+            && let Some(oldest) = known.ended.pop_front()
+        {
+            known.all.remove(&oldest);
+        }
     }
 }
 
@@ -72,7 +118,7 @@ pub fn without_goat_turns(text: &str) -> Cow<'_, str> {
 
 fn replace_in_text<'a>(text: &'a str, stand_in: &dyn Fn(&str) -> String) -> Cow<'a, str> {
     let clean = replace_whole(text, stand_in);
-    match replace_running(&clean, stand_in) {
+    match replace_known(&clean, stand_in) {
         Some(clean) => Cow::Owned(clean),
         None => clean,
     }
@@ -86,26 +132,27 @@ fn letters(text: &[u8]) -> String {
         .collect()
 }
 
-/// Replaces the digits of running turns, however they are written.
-fn replace_running(text: &str, stand_in: &dyn Fn(&str) -> String) -> Option<String> {
-    let running = RUNNING.read().unwrap_or_else(PoisonError::into_inner);
-    if running.is_empty() || text.len() < GOAT_TURN_DIGITS {
+/// Replaces the digits of turns of this host, however they are written.
+fn replace_known(text: &str, stand_in: &dyn Fn(&str) -> String) -> Option<String> {
+    if text.len() < GOAT_TURN_DIGITS {
         return None;
     }
     let letters = letters(text.as_bytes());
-    let mut found: Vec<(usize, &str)> = (running.iter())
-        .flat_map(|digits| letters.match_indices(digits.as_str()))
-        .collect();
+    // stand_in may wait or log, which can come back here. So the lock ends with this line.
+    let found = KNOWN
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .places(&letters);
     if found.is_empty() {
         return None;
     }
-    found.sort_unstable();
     let bytes = text.bytes().enumerate();
     let places: Vec<usize> = bytes
         .filter_map(|(at, byte)| byte.is_ascii_alphanumeric().then_some(at))
         .collect();
     let (mut clean, mut kept) = (String::new(), 0);
-    for (start, digits) in found {
+    for start in found {
+        let digits = &letters[start..start + GOAT_TURN_DIGITS];
         let prefix = "goatturn";
         let begun = letters[..start].ends_with(prefix);
         let from = places[if begun { start - prefix.len() } else { start }];
@@ -179,7 +226,7 @@ pub fn replace_goat_turns(value: &mut Value, stand_in: &dyn Fn(&str) -> String) 
 pub struct GoatTurnScan {
     /// The end of what was read, where an id may have begun.
     end: Vec<u8>,
-    /// The same for the digits of a running turn.
+    /// The same for the digits of a turn of this host.
     letters: String,
     found: bool,
 }
@@ -191,9 +238,8 @@ impl GoatTurnScan {
         }
         self.end.extend_from_slice(piece);
         self.letters += &letters(piece);
-        let running = RUNNING.read().unwrap_or_else(PoisonError::into_inner);
-        self.found = find_goat_turn(&self.end).is_some()
-            || (running.iter()).any(|digits| self.letters.contains(digits));
+        let known = KNOWN.read().unwrap_or_else(PoisonError::into_inner);
+        self.found = find_goat_turn(&self.end).is_some() || !known.places(&self.letters).is_empty();
         let old = self.letters.len().saturating_sub(GOAT_TURN_DIGITS - 1);
         self.letters.drain(..old);
         let old = self.end.len().saturating_sub(GOAT_TURN_LEN - 1);
@@ -245,7 +291,7 @@ mod tests {
         for size in 1..text.len() {
             assert!(found(&text, size) && !found(&same, size), "{size}");
         }
-        // The digits of a running turn alone, in any spelling.
+        // The digits of a turn of this host alone, in any spelling, also after it ended.
         let turn = RunningGoatTurn::begin();
         let digits = &turn.id()[GOAT_TURN_PREFIX.len()..];
         let (one, two) = digits.split_at(9);
@@ -260,6 +306,11 @@ mod tests {
             assert!(found(text, 7));
         }
         drop(turn);
-        assert_eq!(without_goat_turns(&spelled[0]), spelled[0]);
+        // What stands in may look for ids itself while another turn begins, as a log line does.
+        let nested = replace_in_text(&spelled[0], &|id| {
+            std::thread::spawn(RunningGoatTurn::begin).join().unwrap();
+            without_goat_turns(id).into_owned()
+        });
+        assert_eq!(nested, "a [goatTurn].");
     }
 }

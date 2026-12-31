@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio covers composerSendCheck.ts, the bar and its actions through the real editor, under other file names
 // A key on its way into a message, through the real editor: it waits in the bar until the person decides.
 import { act, createRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,6 +9,10 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "@goat2/client";
 import { V1I18n } from "../i18n.tsx";
+import { CloudThreadComposer } from "../cloud-agents/CloudThreadComposer.tsx";
+import type { OpenCloudThread } from "../cloud-agents/useCloudThread.ts";
+import { UserMessageInlineEditor } from "../timeline/UserMessageInlineEditor.tsx";
+import { sendUnlessHeld } from "./composerSendCheck.ts";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { clearComposerDraft, composerDraftKeyForThread, flushComposerDraftPersistence, getComposerDraft, setComposerDraft } from "./composerDraftStore.ts";
 import { readDraftChips } from "./composerDraftChips.ts";
@@ -38,8 +43,8 @@ afterEach(() => {
 
 type Answer = { ok: boolean; value?: unknown; error?: { reason: string; message: string } };
 
-function mount(options: { readonly hold?: () => Answer; readonly create?: (name: string) => Answer; readonly identity?: string; readonly destination?: SecretDestination; readonly remoteSecrets?: boolean } = {}) {
-  const created: Array<{ name: unknown; value: unknown; machine?: unknown }> = [];
+function mount(options: { readonly hold?: () => Answer; readonly create?: (name: string) => Answer; readonly identity?: string; readonly destination?: SecretDestination; readonly remoteSecrets?: boolean; readonly sites?: boolean } = {}) {
+  const created: Array<{ name: unknown; value: unknown; machine?: unknown; domain?: unknown }> = [];
   const holdComposerSecret = vi.fn(async (_thread: string, _value: string, _id: string) => options.hold?.() ?? { ok: false, error: { reason: "not_available", message: "" } });
   const client = {
     getSnapshot: () => ({ connection: "open", state: { cards: {} } }),
@@ -49,13 +54,15 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
     watchHostCapability: (field: string, cb: (on: boolean) => void) => (cb(field === "remoteSecrets" && options.remoteSecrets === true), () => {}),
     holdComposerSecret,
     command: async (body: Record<string, unknown>) => {
-      created.push({ name: body.name, value: body.value, ...(body.machine ? { machine: body.machine } : {}) });
+      created.push({ name: body.name, value: body.value, ...(body.domain && options.sites ? { domain: body.domain } : {}), ...(body.machine ? { machine: body.machine } : {}) });
       const answer = options.create?.(String(body.name)) ?? { ok: true };
       return answer.ok ? { ok: true, value: { secret: { id: "v", name: body.name, scope: "global", source: "local_vault", createdAt: "2026-12-20T00:00:00.000Z" } } } : answer;
     },
   } as unknown as HostClient;
   const editor = createRef<ComposerEditorHandle>();
   const large: string[] = [];
+  const sent: string[] = [];
+  const send = () => sendUnlessHeld(editor, undefined, () => void sent.push(editor.current!.getValue()));
   let set: { disabled: (on: boolean) => void; rich: (on: boolean) => void; destination: (to: SecretDestination) => void };
   function Harness() {
     const [value, setValue] = useState("");
@@ -81,7 +88,7 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
             }}
             onLargePaste={(text) => large.push(text)}
             onRemoveLargePaste={() => {}}
-            onSubmit={() => {}}
+            onSubmit={send}
           />
         </HostProvider>
       </V1I18n>
@@ -103,16 +110,18 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
     });
     await act(async () => { await vi.dynamicImportSettled(); });
   };
-  return { client, container, created, editor, holdComposerSecret, large, set: set!, transfer, text: () => editor.current!.getValue() };
+  return { client, container, created, editor, holdComposerSecret, large, send, sent, set: set!, transfer, text: () => editor.current!.getValue() };
 }
 
 const action = (name: string) => document.querySelector<HTMLButtonElement>('[data-shield-action="' + name + '"]');
 async function choose(name: string) {
   await act(async () => {
+    action(name)!.focus();
     action(name)!.click();
     await vi.dynamicImportSettled();
   });
 }
+const nameFields = () => document.querySelectorAll<HTMLInputElement>('[data-composer-secret-shield] input:not([name^="site:"])');
 const stored = () => Object.values({ ...window.localStorage }).join("\n");
 
 describe("a pasted key", () => {
@@ -147,7 +156,7 @@ describe("a pasted key", () => {
     const view = mount({ create: (name) => (taken && name === "DEPLOY" ? { ok: false, error: { reason: "already_exists", message: "taken" } } : { ok: true }) });
     await view.transfer("paste", "use " + OTHER_KEY + " and " + KEY);
     await choose("save");
-    const names = document.querySelectorAll<HTMLInputElement>("[data-composer-secret-shield] input");
+    const names = nameFields();
     expect(document.activeElement).toBe(names[0]);
     names[0]!.value = "FIRST";
     names[1]!.value = "DEPLOY";
@@ -211,7 +220,7 @@ describe("a pasted key", () => {
     const view = mount({ identity: "thread:new:draft", destination: { nodeId: "node_mini", name: "Mac mini" }, remoteSecrets: true, create: (name) => (taken && name === "SECOND" ? { ok: false, error: { reason: "already_exists", message: "" } } : { ok: true }) });
     await view.transfer("paste", KEY + " " + OTHER_KEY);
     await choose("save");
-    const names = document.querySelectorAll<HTMLInputElement>("[data-composer-secret-shield] input");
+    const names = nameFields();
     names[0]!.value = "FIRST";
     names[1]!.value = "SECOND";
     await choose("save");
@@ -329,6 +338,164 @@ describe("a pasted key", () => {
       secretRequestDrafts.clear(request);
     });
   });
+});
+
+it("is saved with the site that it belongs to, and a text that is no site is refused", async () => {
+  const view = mount({ sites: true });
+  await view.transfer("paste", KEY + " " + OTHER_KEY);
+  await choose("save");
+  const [first, second] = document.querySelectorAll<HTMLInputElement>('[name^="site:"]');
+  expect([first!.value, second!.value]).toEqual(["api.github.com", "api.openai.com"]);
+  first!.value = "http://plain.example.com";
+  await choose("save");
+  expect(view.created).toEqual([]);
+  first!.value = "https://git.example.com:8443/api";
+  await choose("save");
+  expect(view.created.map((saved) => saved.domain)).toEqual(["https://git.example.com:8443", "api.openai.com"]);
+});
+
+describe("a message with a typed key", () => {
+  const type = (view: ReturnType<typeof mount>, text: string) => act(() => view.editor.current!.insertText(text));
+  const send = (view: ReturnType<typeof mount>) => act(async () => { view.send(); await vi.dynamicImportSettled(); });
+
+  it("waits before it is sent, and goes out once with the key replaced where it stands", async () => {
+    const view = mount();
+    act(() => view.set.rich(true));
+    act(() => view.editor.current!.setValue("**first** line\n\nuse " + KEY + " twice " + KEY + " ok"));
+    await send(view);
+    await send(view);
+    expect(view.sent).toEqual([]);
+    expect(document.querySelectorAll("[data-composer-secret-shield]")).toHaveLength(1);
+    await choose("redact");
+    expect(view.sent).toEqual(["**first** line\n\nuse [REDACTED:github-token] twice [REDACTED:github-token] ok"]);
+  });
+
+  it("carries the reference and its chip after a save", async () => {
+    const view = mount();
+    type(view, "use " + KEY + " now");
+    await send(view);
+    await choose("save");
+    nameFields()[0]!.value = "DEPLOY";
+    await choose("save");
+    expect(view.sent).toEqual(["use vault:DEPLOY now"]);
+    expect(view.container.querySelector('[data-composer-chip="secret"]')).not.toBeNull();
+  });
+
+  it("goes where it was sent last, and never as another text than the one that was asked about", async () => {
+    const view = mount();
+    type(view, "use " + KEY);
+    await send(view);
+    const toMain = vi.fn();
+    act(() => { view.editor.current!.holdForSecrets!(undefined, toMain); });
+    await choose("as-is");
+    expect([view.sent, toMain.mock.calls.length]).toEqual([[], 1]);
+    act(() => view.editor.current!.setValue("use " + OTHER_KEY));
+    await send(view);
+    act(() => view.editor.current!.setValue("another draft"));
+    expect(action("as-is")).toBeNull();
+  });
+
+  it("is sent as it is only on request, and that key is not asked about again here", async () => {
+    const view = mount();
+    type(view, "use " + KEY);
+    await send(view);
+    await choose("as-is");
+    await send(view);
+    expect(view.sent).toEqual(["use " + KEY, "use " + KEY]);
+    type(view, " and " + OTHER_KEY);
+    await send(view);
+    expect(view.sent).toHaveLength(2);
+    expect(action("as-is")).not.toBeNull();
+  });
+
+  it("stops waiting when the person writes on or cancels, and ordinary text is sent at once", async () => {
+    const view = mount();
+    type(view, "use " + KEY);
+    await send(view);
+    type(view, " more");
+    expect(action("save")).toBeNull();
+    await send(view);
+    await choose("cancel");
+    expect(document.activeElement).toBe(view.container.querySelector(".ProseMirror"));
+    expect([view.sent, view.text()]).toEqual([[], "use " + KEY + " more"]);
+    act(() => view.editor.current!.setValue("a task-list"));
+    await send(view);
+    expect(view.sent).toEqual(["a task-list"]);
+  });
+});
+
+it("waits in an open cloud session too", async () => {
+  const acted: unknown[] = [];
+  const thread = {
+    key: "cloud:s1", session: { id: "s1", url: null, lifecycle: "idle", providerId: "devinCloud" }, provider: { label: "Devin", driver: "devin" }, machine: null, can: { send: true },
+    busy: null, steps: [], message: {}, wakes: false, failure: null, checks: false, check: () => {}, act: async (step: unknown) => { acted.push(step); return true; },
+  } as unknown as OpenCloudThread;
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  cleanup = () => act(() => root.unmount());
+  act(() => root.render(<V1I18n><CloudThreadComposer thread={thread} stopping={false} onStopping={() => {}} onStartNew={() => {}} /></V1I18n>));
+  const prose = container.querySelector<HTMLElement & { editor: { commands: { insertContent: (text: string) => void } } }>(".ProseMirror")!;
+  act(() => prose.editor.commands.insertContent("use " + KEY));
+  await act(async () => { container.querySelector<HTMLButtonElement>('[data-cloud-step="send"] button')!.click(); await vi.dynamicImportSettled(); });
+  expect(acted).toEqual([]);
+  await choose("redact");
+  expect(acted).toEqual([{ kind: "send", text: "use [REDACTED:github-token]" }]);
+});
+
+/** A host whose answer to a save comes when the test wants it. */
+function slowSave() {
+  const created: unknown[] = [];
+  let release = () => {};
+  const { client } = mount();
+  cleanup?.();
+  const command = (body: Record<string, unknown>) => new Promise((resolve) => {
+    created.push(body.name);
+    release = () => resolve({ ok: true, value: { secret: { id: "v", name: body.name, scope: "global", source: "local_vault", createdAt: "2026-12-20T00:00:00.000Z" } } });
+  });
+  return { client: { ...client, command } as unknown as HostClient, created, release: () => release() };
+}
+
+it("waits when an earlier message is edited and sent again", async () => {
+  const sent: string[] = [];
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  cleanup = () => act(() => root.unmount());
+  const { client, created, release } = slowSave();
+  const request = { threadId: THREAD, targetRunId: "r1", messageId: "m1", messageText: "Old text", checkpointTurn: null };
+  const render = (isWorking: boolean) => act(() => root.render(<V1I18n><HostProvider value={{ client, now: () => new Date(0), desktop: false, build: null }} offline={null}><UserMessageInlineEditor request={request} isWorking={isWorking} busy={false} checkpointPending={null} onCancel={() => {}} onConfirm={async ({ newText }) => { sent.push(newText); }} onRestoreFilesOnly={async () => {}} /></HostProvider></V1I18n>));
+  render(false);
+  const box = container.querySelector("textarea")!;
+  const write = (text: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const resend = () => act(async () => { container.querySelector<HTMLButtonElement>("[data-user-message-resend]")!.click(); await vi.dynamicImportSettled(); });
+  write("use " + KEY);
+  await resend();
+  expect([sent, action("redact") !== null]).toEqual([[], true]);
+  write("use " + KEY + " now");
+  expect(action("redact")).toBeNull();
+  await resend();
+  await choose("cancel");
+  expect([sent, box.value, document.activeElement === box]).toEqual([[], "use " + KEY + " now", true]);
+  await resend();
+  await choose("redact");
+  expect([sent, box.value]).toEqual([["use [REDACTED:github-token] now"], "use [REDACTED:github-token] now"]);
+  write("use " + KEY);
+  await resend();
+  await choose("save");
+  await choose("save");
+  // A run starts before the save has an answer. The text waits until it can go out, and nothing is saved twice.
+  render(true);
+  await act(async () => release());
+  expect([sent.length, box.value]).toEqual([1, "use " + KEY]);
+  render(false);
+  await choose("save");
+  expect([sent.at(-1), box.value, created.length]).toEqual(["use vault:GITHUB_TOKEN_MNOP", "use vault:GITHUB_TOKEN_MNOP", 1]);
+  write("use " + KEY);
+  await resend();
+  await choose("as-is");
+  expect(sent.at(-1)).toBe("use " + KEY);
 });
 
 it("asks where a key from the Add secret dialog goes, and never shows it", async () => {

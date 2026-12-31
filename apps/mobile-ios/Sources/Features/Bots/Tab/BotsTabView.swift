@@ -42,9 +42,10 @@ public struct BotsTabView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            header
             if searchable, isSearchOpen {
-                WorkspaceSearchField(BotL10n.searchBots(effectiveLocale), text: $searchText, autoFocus: true, onExit: closeSearch)
+                WorkspaceSearchHeader(BotL10n.searchBots(effectiveLocale), text: $searchText, onClose: closeSearch)
+            } else {
+                header
             }
             content
                 .scrollIndicators(.hidden)
@@ -129,7 +130,6 @@ public struct BotsTabView: View {
             trailingVisible: !workspace.isDemoMode
                 && BotsNewBotGate.plusVisible(newBotContext, addEnvironmentAvailable: routes.addEnvironmentAvailable()),
             extraActions: headerActions,
-            allowExtraActionFolding: !isSearchOpen,
             centerAlignment: .leading,
             onAccountTap: { workspace.presentAccountMenu() },
             onTrailingTap: openNewBot
@@ -165,9 +165,8 @@ public struct BotsTabView: View {
         var actions: [WorkspaceTabHeaderAction] = []
         if searchable {
             actions.append(WorkspaceTabHeaderAction(
-                id: "search", glyph: .symbol(isSearchOpen ? "xmark" : "magnifyingglass"),
-                accessibilityLabel: isSearchOpen ? GoatL10n.string(.actionCancel, locale: effectiveLocale) : BotL10n.searchBots(effectiveLocale),
-                action: toggleSearch
+                id: "search", glyph: .symbol("magnifyingglass"), accessibilityLabel: BotL10n.searchBots(effectiveLocale),
+                action: { withAnimation(.snappy(duration: 0.2)) { isSearchOpen = true } }
             ))
         }
         // The demo has no sample apps to connect.
@@ -180,10 +179,6 @@ public struct BotsTabView: View {
             ))
         }
         return actions
-    }
-
-    private func toggleSearch() {
-        if isSearchOpen { closeSearch() } else { withAnimation(.snappy(duration: 0.2)) { isSearchOpen = true } }
     }
 
     /// The dot is about the computer Connect Apps would open: the picked one, else the first connected one.

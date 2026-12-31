@@ -173,20 +173,26 @@ async fn the_id_is_not_in_keys_or_approval_cards() {
     }
     // A key made from the id is one key in this turn and another one in the next.
     let to = rig.start("codex", "to").await;
-    let send = async |id: &str| {
-        let send =
-            json!({ "threadId": to, "text": "the same", "clientRequestId": format!("{id}-1") });
+    let send = async |id: &str, key: &str| {
+        let send = json!({ "threadId": to, "text": "the same", "clientRequestId": key });
         let sent = rig.ok_in(&token, id, "thread.send", send).await;
         sent["value"]["inputId"].as_str().expect("sent").to_owned()
     };
-    let sent = send(&id).await;
-    assert_eq!(send(&id).await, sent);
+    let digits = id.trim_start_matches("goat-turn-");
+    let (key, bare) = (format!("{id}-1"), format!("{digits}-2"));
+    let (sent, sent_bare) = (send(&id, &key).await, send(&id, &bare).await);
+    assert_eq!(send(&id, &key).await, sent);
     rig.finish(&thread).await;
     rig.say(&thread, "next", InputMode::Followup).await;
     rig.runs(&thread).await;
     // Another id, the same thread, key and arguments: the same call.
     let next = rig.goat_turn(&thread);
-    assert_ne!(send(&next).await, sent);
+    assert_ne!(send(&next, &format!("{next}-1")).await, sent);
+    // The same key again in the next turn, with the prefix and without it.
+    assert_eq!(
+        (send(&next, &key).await, send(&next, &bare).await),
+        (sent, sent_bare)
+    );
     let again = rig.call_in(&token, &next, "task.create", task).await;
     assert_eq!(
         again["value"]["childThreadId"], first["value"]["childThreadId"],

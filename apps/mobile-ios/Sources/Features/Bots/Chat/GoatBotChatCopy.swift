@@ -101,6 +101,30 @@ public enum GoatBotChatCopy {
                      ru: "Откроется, когда из этого чата снова можно будет отправлять сообщения.",
                      zh: "此聊天恢复发送消息后即可打开。")
     }
+    static var preparingAttachment: String {
+        BotL10n.text(GoatL10n.activeLocale,
+                     en: "Preparing attachment…",
+                     de: "Anhang wird vorbereitet…",
+                     es: "Preparando archivo adjunto…",
+                     fr: "Préparation de la pièce jointe…",
+                     ja: "添付ファイルを準備中…",
+                     ko: "첨부 파일 준비 중…",
+                     ptBR: "Preparando anexo…",
+                     ru: "Подготовка вложения…",
+                     zh: "正在准备附件…")
+    }
+    static var attachmentRelayUnavailable: String {
+        BotL10n.text(GoatL10n.activeLocale,
+                     en: "The bot’s computer isn’t ready to receive files. Try again or connect to it directly.",
+                     de: "Der Computer des Bots kann gerade keine Dateien empfangen. Versuche es erneut oder verbinde dich direkt mit ihm.",
+                     es: "El equipo del bot aún no puede recibir archivos. Inténtalo de nuevo o conéctate directamente a ese equipo.",
+                     fr: "L’ordinateur du bot ne peut pas recevoir de fichiers pour le moment. Réessayez ou connectez-vous directement à cet ordinateur.",
+                     ja: "ボットのコンピュータは現在ファイルを受け取れません。もう一度試すか、そのコンピュータに直接接続してください。",
+                     ko: "봇이 있는 컴퓨터에서 지금 파일을 받을 수 없어요. 다시 시도하거나 그 컴퓨터에 직접 연결해 주세요.",
+                     ptBR: "O computador do bot ainda não pode receber arquivos. Tente novamente ou conecte-se diretamente a ele.",
+                     ru: "Компьютер бота пока не может принимать файлы. Повторите попытку или подключитесь к нему напрямую.",
+                     zh: "机器人所在的电脑暂时无法接收文件。请重试或直接连接该电脑。")
+    }
     public static var photoLibrary: String {
         BotL10n.text(GoatL10n.activeLocale, en: "Photo Library", de: "Fotomediathek", es: "Fototeca", fr: "Photothèque",
                      ja: "写真ライブラリ", ko: "사진 보관함", ptBR: "Fototeca", ru: "Медиатека", zh: "照片图库")

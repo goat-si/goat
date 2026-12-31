@@ -1,8 +1,12 @@
 package si.goat.mobile.features.liveview.remotebrowser
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
+import si.goat.mobile.features.liveview.devicepreview.isGoatEntryOnTop
+import si.goat.mobile.navigation.LocalGoatEntryKey
+import si.goat.mobile.navigation.LocalGoatNavigator
 
 /**
  * A host connection that carries a thread's browser: control, input, address and Stop calls through [client], and
@@ -30,9 +34,8 @@ fun RemoteBrowserDestination(
 ) {
     // RN BrowserPreviewRouteScreen.tsx:180-185: desktop live view carries no browser tab target.
     val initialTabId = if (surface == RemoteBrowserSurface.BROWSER) tabId?.ifEmpty { null } else null
-    val viewModel: RemoteBrowserViewModel = viewModel(
-        key = "remote-browser:$threadId:${surface.name}:${initialTabId.orEmpty()}",
-    ) {
+    val page = "$threadId:${surface.name}:${initialTabId.orEmpty()}"
+    val viewModel: RemoteBrowserViewModel = viewModel(key = "remote-browser:$page") {
         RemoteBrowserViewModel(
             client = source.client,
             initialControl = RemoteBrowserControlState(
@@ -48,5 +51,17 @@ fun RemoteBrowserDestination(
         val feed = source.connect(threadId, viewModel)
         onStopOrDispose { feed.close() }
     }
-    RemoteBrowserScreen(viewModel = viewModel, onBack = onBack)
+    val step = viewModel(key = "handoff:$page") {
+        RemoteBrowserHandoffHolder(if (surface == RemoteBrowserSurface.BROWSER) RemoteBrowserHandoffs.take(threadId, initialTabId) else null)
+    }
+    LaunchedEffect(step) { step.start() }
+    val entryKey = LocalGoatEntryKey.current
+    val navigator = if (entryKey != null) LocalGoatNavigator.current else null
+    RemoteBrowserScreen(
+        viewModel = viewModel,
+        handoff = step.handoff,
+        onStepDone = { step.finish(viewModel) },
+        // The step can end while the person already leaves. The thread under this view stays then.
+        onBack = { if (navigator == null || isGoatEntryOnTop(navigator.stack, entryKey)) onBack() },
+    )
 }

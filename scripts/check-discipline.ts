@@ -226,7 +226,7 @@ function reporter(path, lines, findings) {
 const relevant = (path, old) => PROD_CODE.test(path) || COMMAND.test(path) || old === 'scripts/ratchets.json';
 
 export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDirFiles = () => [],
-    readBaseFile = () => '', readHeadFile = () => '', inspectAdded = false }) {
+    readBaseFile = () => '', readHeadFile = () => '', inspectAdded = false, verifiedTrain = false }) {
   const findings = [], notes = [];
   const additions = Map.groupBy(addedLines, a => a.path), deletions = Map.groupBy(deletedLines, d => d.path);
   const areas = new Map();
@@ -273,7 +273,8 @@ export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDi
     areas.set(key, area);
   }
   const excess = [...areas.values()].filter(a => a.test > a.prod);
-  if (netTest > 0 && excess.reduce((n, a) => n + a.test, 0) > 100) {
+  // Each member of a verified train already passed this sum against its own base.
+  if (!verifiedTrain && netTest > 0 && excess.reduce((n, a) => n + a.test, 0) > 100) {
     for (const a of excess) findings.push({path: a.path, line: 1, id: 'test-bloat-ratio', detail: `added ${a.test} test vs ${a.prod} related production lines`});
   }
   if (netProd > 500) notes.push({id: 'pr-oversized-diff', detail: `net +${netProd} production lines. Consider a split by responsibility above 500 lines. This does not fail the check`});
@@ -325,7 +326,7 @@ function git(...args) {
 }
 
 function verifyTrain(base, head) {
-  if (process.env.DISCIPLINE_TRAIN !== '1') return;
+  if (process.env.DISCIPLINE_TRAIN !== '1') return false;
   const entries = JSON.parse(readFileSync(process.env.DISCIPLINE_MANIFEST, 'utf8'));
   if (!validTrain(entries)) throw Error('invalid verified train manifest');
   let tip = base;
@@ -335,6 +336,7 @@ function verifyTrain(base, head) {
       'commit-tree', tree, '-p', tip, '-p', sha, '-m', 'Verify train tree').trim();
   }
   if (git('rev-parse', tip + '^{tree}') !== git('rev-parse', head + '^{tree}')) throw Error('train tree differs from manifest');
+  return true;
 }
 
 function main() {
@@ -342,7 +344,7 @@ function main() {
   const base = arg || process.env.DISCIPLINE_BASE ||
     (process.env.GITHUB_EVENT_NAME === 'pull_request' ? 'HEAD^1' : git('merge-base', 'origin/goat2', head).trim());
   const range = [base, head];
-  verifyTrain(base, head);
+  const verifiedTrain = verifyTrain(base, head);
   const raw = git('-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', '--no-ext-diff', '--no-textconv', '-U3', ...range, '--');
   const directories = new Map();
   for (const path of git('ls-tree', '-rz', '--name-only', base).split('\0').filter(isAuthoredTestFile)) {
@@ -357,7 +359,7 @@ function main() {
     if (isAuthoredCodeFile(f.path) && (counts.get(f.path)?.length ?? 0) !== f.added) throw Error('incomplete diff for ' + f.path);
   }
   const budget = inspectDiffBudget({
-    files, addedLines: added, deletedLines: parseDiff(raw, true), inspectAdded: true,
+    files, addedLines: added, deletedLines: parseDiff(raw, true), inspectAdded: true, verifiedTrain,
     baseDirFiles: dir => directories.get(dir) ?? [],
     readBaseFile: path => git('show', base + ':' + path),
     readHeadFile: path => git('show', head + ':' + path),

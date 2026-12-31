@@ -300,6 +300,9 @@ private struct ForgeIssueCreateSheet: View {
     @State private var candidateQuery = ""
     @State private var selectedLabels: Set<String> = []
     @State private var selectedAssignees: Set<String> = []
+    @State private var asksToDiscard = false
+
+    private var hasUnsavedText: Bool { !(title + bodyText).isBlank || !selectedLabels.isEmpty || !selectedAssignees.isEmpty }
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -377,7 +380,7 @@ private struct ForgeIssueCreateSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { dismiss() }
+                    Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { if hasUnsavedText { asksToDiscard = true } else { dismiss() } }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(ForgeIssuesL10n.createAction(locale: effectiveLocale)) {
@@ -398,6 +401,7 @@ private struct ForgeIssueCreateSheet: View {
                 await viewModel.prepareCreate()
             }
         }
+        .goatKeepsUnsavedText(hasUnsavedText, asksToDiscard: $asksToDiscard) { dismiss() }
     }
 }
 

@@ -54,6 +54,7 @@ internal data class HostStatusRecord(
     val poolMain: PoolMainBotRecord? = null,
     /** Whether the computer reads `quotedMessage`. Null until its own status says so. */
     val quotedReply: Boolean? = null,
+    val sourceSocketId: String? = null,
 )
 
 /**
@@ -284,7 +285,7 @@ internal class LiveGoatCoreClientFleetState(
         return true
     }
 
-    fun handleHostStatusFrame(environmentId: String, root: JSONObject): Boolean {
+    fun handleHostStatusFrame(environmentId: String, root: JSONObject, socketId: String? = null): Boolean {
         val contractsVersion = root.optInt("contractsVersion", 0)
         val pressureLevel = root.optJSONObject("pressure")?.optNonNullString("level")
             ?.ifBlank { root.optNonNullString("pressure") }.orEmpty().ifBlank { "nominal" }
@@ -297,6 +298,7 @@ internal class LiveGoatCoreClientFleetState(
         synchronized(lock) {
             hostStatusByEnv[environmentId] = HostStatusRecord(
                 environmentId = environmentId,
+                sourceSocketId = socketId,
                 contractsVersion = contractsVersion,
                 pressureLevel = pressureLevel,
                 diskLevel = diskLevel,

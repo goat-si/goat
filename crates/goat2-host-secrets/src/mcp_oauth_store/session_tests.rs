@@ -36,10 +36,8 @@ fn a_refresh_replaces_only_the_session_it_came_from() {
     store.save(&signed_in_again("linear")).unwrap();
     let late = store.save_refreshed(&from.session(), &next).unwrap();
     assert_eq!(late, RefreshSaved::Superseded);
-    assert_eq!(
-        store.load("linear").unwrap(),
-        Some(signed_in_again("linear"))
-    );
+    let got = store.load("linear").unwrap();
+    assert_eq!(got, Some(signed_in_again("linear")));
 
     // The person signed out: the refresh must not sign in again.
     store.remove("linear").unwrap();
@@ -119,10 +117,8 @@ fn connector_secrets_and_revocations_wait_for_the_stores_lock() {
     assert!(store.has_sealed_connector_secret("kept-key").unwrap());
     assert!(!store.has_sealed_connector_secret("new-key").unwrap());
     let left = store.list_pending_revocations().unwrap();
-    assert_eq!(
-        left.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-        ["kept"]
-    );
+    let got = left.iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
+    assert_eq!(got, ["kept"]);
     assert!(store.remove_pending_revocation("kept").unwrap());
     assert_eq!(store.remove_sealed_connector_secrets_of("kept").unwrap(), 1);
 }

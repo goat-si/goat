@@ -97,9 +97,10 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
         owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
     }
 
-    /** A status bar of [height] pixels over every window. */
-    fun showStatusBar(height: Int) {
-        val insets = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, height, 0, 0)).build()
+    /** A status bar of [height] pixels over every window, or a keyboard of [keyboard] pixels. */
+    fun showStatusBar(height: Int, keyboard: Int = 0) {
+        val insets = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, height, 0, 0))
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, keyboard)).build()
         owners().forEach { ViewCompat.dispatchApplyWindowInsets(it.view, insets) }
         settle()
     }
@@ -201,6 +202,8 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
     }
 
     private fun tagged(tag: String) = nodes().filter { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+
+    fun isOff(label: String) = generateSequence(find(label)!!) { it.parent }.any { SemanticsProperties.Disabled in it.config }
 
     fun hasTag(tag: String) = tagged(tag).isNotEmpty()
 

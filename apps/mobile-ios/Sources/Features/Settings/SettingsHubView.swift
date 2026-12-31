@@ -73,19 +73,23 @@ public struct SettingsHubView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 SettingsScopeMenu(model: model)
                 Button {
-                    isSearchPresented.toggle()
-                    if !isSearchPresented { searchQuery = "" }
+                    isSearchPresented = true
                 } label: {
-                    Image(systemName: isSearchPresented ? "xmark" : "magnifyingglass")
+                    Image(systemName: "magnifyingglass")
                 }
                 .tint(palette.icon.color)
-                .accessibilityLabel(isSearchPresented ? closeSearchLabel(locale: effectiveLocale) : searchSettingsLabel(locale: effectiveLocale))
+                .accessibilityLabel(searchSettingsLabel(locale: effectiveLocale))
             }
         }
+        #if os(iOS)
+        .toolbar(isSearchPresented ? .hidden : .automatic, for: .navigationBar)
+        #endif
         .safeAreaInset(edge: .top, spacing: 0) {
             if isSearchPresented {
-                WorkspaceSearchField(searchSettingsLabel(locale: effectiveLocale), text: $searchQuery, autoFocus: true) { isSearchPresented = false }
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                WorkspaceSearchHeader(searchSettingsLabel(locale: effectiveLocale), text: $searchQuery) {
+                    searchQuery = ""
+                    isSearchPresented = false
+                }
             }
         }
         .onChange(of: observesHostChanges, initial: true) { _, active in
@@ -108,10 +112,6 @@ public struct SettingsHubView: View {
 
     private func searchSettingsLabel(locale: Locale) -> String {
         GoatL10n.sourceText("Search settings", locale: locale)
-    }
-
-    private func closeSearchLabel(locale: Locale) -> String {
-        GoatL10n.sourceText("Close search", locale: locale)
     }
 
     private var title: some View {

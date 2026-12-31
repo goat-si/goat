@@ -7,12 +7,8 @@ import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
 import { shortcutLabelForCommand } from "../keybindings";
 import { isMacPlatform } from "../lib/utils";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
-import {
-  areContextRecordsEqual,
-  extractContextRecordsFromMarkdown,
-  mergeContextRecords,
-  pruneStaleTabContextRecords,
-} from "./composerContextRecords.ts";
+import { areContextRecordsEqual, pruneStaleTabContextRecords } from "./composerContextRecords.ts";
+import { contextRecordsForSend } from "./contextRecordsForSend.ts";
 import {
   composerDraftKeyForThread,
   getComposerDraft,
@@ -25,6 +21,7 @@ import {
   type ComposerBotTarget,
 } from "./composerDraftStore.ts";
 import {
+  forgetScrubbedPrompts, lastScrub,
   getRecordedPrompts,
   mergePromptHistoryEntries,
   recordSentPrompt,
@@ -47,8 +44,9 @@ import {
   usePromptStashStore,
   type PromptStashEntry,
 } from "./promptStashStore.ts";
-import { noteSentSecrets } from "./composerSecretUi.ts";
+import { recordUnlessSecret } from "./composerSecretUi.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
+import { clearAppChips, setActiveAppDraft, useHasAppChips, withAppChips } from "../goat-apps/deferredApps.ts";
 
 export interface ThreadComposerState {
   readonly draftKey: string;
@@ -110,6 +108,8 @@ export function useThreadComposerState(input: {
   readonly chatKey?: string | null;
   /** Optional timeline user prompts (oldest -> newest) merged with recorded sent history. */
   readonly timelinePrompts?: ReadonlyArray<string>;
+  /** The thread's log lines, for the last secret that the host took out of them. */
+  readonly lines?: Parameters<typeof lastScrub>[0];
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
   /** When true (e.g. editing a queued message or answering a dock question), disable history & stash replacement. */
   readonly suspended?: boolean;
@@ -145,6 +145,7 @@ export function useThreadComposerState(input: {
   const historyScopeKey = explicitDraftKey ?? threadId;
   const chatKey = input.chatKey ?? historyScopeKey;
   const persisted = useComposerDraft(draftKey);
+  const hasAppChips = useHasAppChips(draftKey);
   const { text: draft, largePastes, contextRecords } = persisted;
 
   const draftRef = useRef(draft);
@@ -160,6 +161,7 @@ export function useThreadComposerState(input: {
   const deferReleasesRef = useRef(deferReleases);
   // ratchet-allow react-effect-hooks -- useLatestRef's commit-time write for refs the handlers below also write ahead of a render
   useInsertionEffect(() => {
+    setActiveAppDraft(draftKey);
     draftRef.current = draft;
     pastesRef.current = largePastes;
     contextRecordsRef.current = contextRecords;
@@ -295,29 +297,21 @@ export function useThreadComposerState(input: {
     uploadedPasteChipIds?: ReadonlySet<string>,
   ) => {
     const base = textOverride ?? draftRef.current;
-    return expandCapabilityChipsForSend(
+    return withAppChips(draftKey, expandCapabilityChipsForSend(
       expandComposerPayload(base, pastesRef.current, uploadedPasteChipIds),
-    );
+    ));
   };
 
   const snapshotForSend = () => {
-    const liveText =
-      !suspendedRef.current && editorRef.current
-        ? editorRef.current.getValue()
-        : draftRef.current;
-    const liveRecords =
-      !suspendedRef.current && editorRef.current
-        ? editorRef.current.getContextRecords()
-        : [];
+    const editor = suspendedRef.current ? null : editorRef.current;
+    const liveText = editor ? editor.getValue() : draftRef.current;
+    const liveRecords = editor ? editor.getContextRecords() : [];
     const savedRecords =
       getComposerDraft(draftKey).contextRecords ?? contextRecordsRef.current;
-    const prunedSaved = pruneStaleTabContextRecords(liveText, savedRecords);
-    const fallbackRecords = extractContextRecordsFromMarkdown(liveText, prunedSaved);
-    const mergedRecords = mergeContextRecords(liveRecords, fallbackRecords);
     return {
       text: liveText,
       largePastes: pastesRef.current,
-      contextRecords: mergedRecords,
+      contextRecords: contextRecordsForSend(liveText, liveRecords, savedRecords),
       // From the store, as the text is: a pick made just before Enter counts.
       botTarget: botTargets ? getComposerDraft(draftKey).botTarget ?? null : null,
       quotedMessage: getComposerDraft(draftKey).quotedMessage ?? null,
@@ -331,12 +325,12 @@ export function useThreadComposerState(input: {
     pasteUploadChipIds === undefined ? null : [...new Set(pasteUploadChipIds)].sort().join("\n");
   const reconcileKey =
     stagedChipKey === null ? null : largePastes.map((chip) => chip.id).join("\n") + "\u0000" + stagedChipKey;
-  const ownsPasteUploads = onPasteUpload !== undefined;
+  const ownsPasteUploads = onPasteUpload !== undefined, scrubbedAt = lastScrub(input.lines);
   // Uploads live in memory, so restored chips and edits from other windows can lack one.
   // Uploads are idempotent by chip ID. Release orphaned uploads once the send settles
   // so they cannot ride along with the next message.
   useEffect(() => {
-    mountedRef.current = true;
+    mountedRef.current = true; forgetScrubbedPrompts(historyScopeKey, scrubbedAt, owner, chatKey);
     if (ownsPasteUploads && stagedChipKey === null) {
       if (pasteUploadsAvailable) {
         for (const chip of pastesRef.current) onPasteUploadRef.current?.(chip);
@@ -354,7 +348,7 @@ export function useThreadComposerState(input: {
     return () => {
       mountedRef.current = false;
     };
-  }, [draftKey, pasteUploadsAvailable, ownsPasteUploads, reconcileKey, stagedChipKey, pasteUploadsHeld]);
+  }, [draftKey, historyScopeKey, chatKey, scrubbedAt, owner, pasteUploadsAvailable, ownsPasteUploads, reconcileKey, stagedChipKey, pasteUploadsHeld]);
 
   const restoreAfterFailedSend = (snapshot: {
     readonly text: string;
@@ -420,12 +414,11 @@ export function useThreadComposerState(input: {
     if (nextText === "") {
       clearLiveEditorIfMatching();
     }
+    clearAppChips(draftKey);
   };
 
   const recordSent = (prompt: string, createdThreadKey?: string, keepInHistory = true) => {
-    if (keepInHistory) recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt), owner);
-    // Only the warning is lost when its code cannot load. The message itself was already sent.
-    void noteSentSecrets(createdThreadKey ?? historyScopeKey, prompt).catch(() => undefined);
+    recordUnlessSecret(createdThreadKey ?? historyScopeKey, prompt, (key) => { if (keepInHistory) recordSentPrompt(key, collapseCapabilityContextForDraft(prompt), owner); });
   };
 
   const navigateHistory = (direction: "backward" | "forward"): boolean => {
@@ -522,7 +515,7 @@ export function useThreadComposerState(input: {
 
   if (stashEntries.length === 0 && stashMenuOpen) setStashMenuOpen(false);
 
-  const hasContent = draft.trim().length > 0 || largePastes.length > 0;
+  const hasContent = draft.trim().length > 0 || largePastes.length > 0 || hasAppChips;
 
   return {
     draftKey,

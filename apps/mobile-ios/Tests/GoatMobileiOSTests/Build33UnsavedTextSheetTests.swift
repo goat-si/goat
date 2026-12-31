@@ -184,9 +184,12 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
         let draft = Draft()
         let (hosted, field) = try await remoteField(draft)
         defer { hosted.close() }
+        // Hostless XCTest has no UIApplication to dispatch sendActions.
+        let target = try XCTUnwrap(field.delegate as? NSObject)
+        let action = try XCTUnwrap(field.actions(forTarget: target, forControlEvent: .editingChanged)?.first)
         func key(_ text: String) {
             field.text = text
-            field.sendActions(for: .editingChanged)
+            target.perform(NSSelectorFromString(action), with: field)
         }
         key("ni")
         XCTAssertEqual(draft.text, "ni")

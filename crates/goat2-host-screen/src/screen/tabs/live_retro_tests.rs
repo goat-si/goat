@@ -72,19 +72,9 @@ fn a_refusal_after_a_scroll_or_a_focusing_click_reports_what_went_out() {
 fn direct_ctx(hints: &crate::screen::ScreenBindingHints) -> TabCallCtx<'_> {
     TabCallCtx {
         binding_hints: hints,
-        upload_roots: &[],
-        thread: "t",
-        run_id: "run",
         turn_id: "turn-retro",
         cell_id: "cell-retro",
-        call_id: 1,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 65_536,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
+        ..super::tests::direct_ctx(65_536)
     }
 }
 

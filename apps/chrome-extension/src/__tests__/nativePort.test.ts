@@ -417,6 +417,13 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     await clock.advanceAsync(0);
     expect(mgr.getLastError().code).toBe("challenge_expired");
 
+    // A host that stops answering after its challenge is left
+    await mgr.reconnectNow();
+    ports.at(-1)!.emitMessage(challengeFrame(clock));
+    await ports.at(-1)!.waitForSentCount(2);
+    await clock.advanceAsync(15_000);
+    expect(disconnects.at(-1)).toBe("handshake_timeout");
+
     // 3. Disconnect mid-auth.ok does NOT leave authenticated=true
     await mgr.reconnectNow();
     const p3 = ports.at(-1)!;

@@ -63,6 +63,7 @@ import ns_fleetUpdates from "./zh/fleetUpdates.json";
 import ns_forge from "./zh/forge.json";
 import ns_fork from "./zh/fork.json";
 import ns_genui from "./zh/genui.json";
+import ns_goatApps from "./zh/goatApps.json";
 import ns_goatSteps from "./zh/goatSteps.json";
 import ns_handoff from "./zh/handoff.json";
 import ns_help from "./zh/help.json";
@@ -116,6 +117,7 @@ import ns_pullRequestPanel from "./zh/pullRequestPanel.json";
 import ns_pulls from "./zh/pulls.json";
 import ns_rail from "./zh/rail.json";
 import ns_rail_hostPressureAgents from "./zh/rail.hostPressureAgents.json";
+import ns_rail_more from "./zh/rail.more.json";
 import ns_relay from "./zh/relay.json";
 import ns_remote from "./zh/remote.json";
 import ns_remoteVault from "./zh/remoteVault.json";
@@ -263,6 +265,7 @@ const catalog = {
   ...ns_forge,
   ...ns_fork,
   ...ns_genui,
+  ...ns_goatApps,
   ...ns_goatSteps,
   ...ns_handoff,
   ...ns_help,
@@ -316,6 +319,7 @@ const catalog = {
   ...ns_pulls,
   ...ns_rail,
   ...ns_rail_hostPressureAgents,
+  ...ns_rail_more,
   ...ns_relay,
   ...ns_remote,
   ...ns_remoteVault,

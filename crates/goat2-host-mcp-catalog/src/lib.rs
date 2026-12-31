@@ -14,7 +14,7 @@ pub mod shapes;
 
 pub use catalog::SOURCES;
 pub use registry::{
-    entry, is_resource, listed, listed_contract_schema, not_a_resource, registry,
+    APP_TOOL, entry, is_resource, listed, listed_contract_schema, not_a_resource, registry,
     unknown_name_search, unknown_path_message, version,
 };
 pub use sanitizer::{
@@ -103,7 +103,7 @@ interface TargetBase { kind: "app" | "tab"; identity: string; environment: strin
   observe(o?: { diff?: boolean; screenshot?: boolean | ShotOptions; interactiveOnly?: boolean; compact?: boolean; fullPage?: boolean; scope?: string; selector?: string; baseObservationId?: string }): Promise<Observation>; // diff: true after first; { diff: false } for full; fullPage/scope/selector/baseObservationId tabs only
   screenshot(o?: ShotOptions): Promise<ReadTime & Shot>; // tabs: numbers then need new observe()
   click(t: Target, o?: { button?: "right"; count?: number; send?: boolean; timeoutMs?: number; checked?: boolean; action?: "press" | "show_menu" | "pick" | "confirm" | "cancel" | "open" | "show_alternate_ui" | "show_default_ui" | string; modifiers?: ("cmd" | "shift" | "alt" | "ctrl")[]; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // tabs: count 1-3, timeoutMs (5s), checked; apps: action, verify relists windows up to 3x (100ms). Never pass foreground/delivery_mode to click (use bringToFront()).
-  type(text: string, t?: Target, o?: { send?: boolean; replace?: boolean; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // text FIRST, target SECOND (opposite of phone.type(target, text)); apps: replace
+  type(text: string, t?: Target, o?: { send?: boolean; replace?: boolean; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // text FIRST, target SECOND (opposite of phone.type(target, text)); replace: whole field, tabs need t; result { matches: false, fieldNote } = field holds other text
   press(key: string, t?: Target, o?: { send?: boolean; verify?: boolean; holdMs?: number; delivery_mode?: "foreground" | "background"; deliveryMode?: "foreground" | "background"; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; // "Enter", "cmd+a" (macOS)/"ctrl+a" (Win/Linux); apps: holdMs 0..30000, delivery_mode: "foreground" ONLY on app.press() (never with send: true)
   scroll(t: Target | null, direction: "up" | "down" | "left" | "right", amount?: number): Promise<Done | RefusedResult>;
   setValue(t: Target, value: string, o?: { throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>;
@@ -123,6 +123,7 @@ interface Tab extends TargetBase {
   fillLogin(secretRef: string, t?: Target): Promise<object>; fillCard(secretRef: string, t?: Target): Promise<object>;
   fillOneTimeCode(secretRef: string, t?: Target): Promise<object>;
   fillSecret(t: Target | { selector: string }, secretRef: string): Promise<object>; // observed elements/names first, else CSS
+  paste(text: string, t?: Target, o?: { html?: boolean; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // own text, never the clipboard; clicks t first, adds at the caret
   upload(t: Target, files: string[]): Promise<object>;
   dialog(action: "accept" | "dismiss", promptText?: string): Promise<object>;
   evaluate(expression: string): Promise<unknown>;
@@ -213,12 +214,12 @@ interface Phone { kind: "phone"; identity: string; deviceId?: string; environmen
 pub const SCREEN_TARGET_API_CORE: &str = r#"// screen-target/36. Await calls (max 4 open); return JSON
 type ElementHandle={elementHandle:string};
 type Target=ElementHandle|number|string|{window:[number,number]}|[number,number]|{role?:string;name:string}|{id:string};
-type Done={ok:true;verdict:"confirmed"|"unverifiable"|"suspected_noop";note?:string;warnings?:string[]};
+type Done={ok:true;verdict:"confirmed"|"unverifiable"|"suspected_noop";note?;warnings?};
 type RefusedResult={ok:false;verdict:"refused";recoverable:true;effectStarted:boolean;nothingSent:boolean;code:string;refusalCode:string;recoveryAction:"retry"|"use_different_tool";reason:string;nextStep:string;nextCall?;playbook?;retryAfterMs?;warnings?;result?};
 type Shot={imageRef:string;pixelWidth:number;pixelHeight:number};
 // Tier 2/unknown: RefusedResult ({throwOnRefusal:true} throws);Tier 1:ScreenError
 interface TargetBase{kind:"app"|"tab";identity;capabilities;note?;observe(o?);screenshot(o?):Promise<Shot>;click(t,o?);hover(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c);fillSecret(t,r);fillLogin(r,t?,p?)}
-interface Tab extends TargetBase{status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);read():Promise<object>;fetch(u,o?);fillCard(r,t?);fillOneTimeCode(r,t?);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
+interface Tab extends TargetBase{status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);paste(s,t?,o?);read():Promise<object>;fetch(u,o?);fillCard(r,t?);fillOneTimeCode(r,t?);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
 interface App extends TargetBase{menu(path:string[],o?);batch(s,o?);launch();bringToFront();endForeground();selectText(t,s,o?);selectOption(t,s,o?);findText(s,o?);windowId?;launched}
 interface Phone{kind:"phone";deviceId?;describe();observe(o?);tap(t,o?);type(t,text);swipe(a,b,o?);scrollUntilVisible(o);pinch(c,s,o?);rotate(c,a,o?);press(b);pressKey(k);listApps(o?);openApp(a);openUrl(u,o?);clipboard(o);syslog(o);record(o);dnd(o?);voiceover(o?);files(o);assert(c);batch(s,o?);fillSecret(h,m?,t?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop(o?)}
 declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover():Promise<{}>;contactSheet(s);state:object;values:object;debug:boolean;cursor:{state();setEnabled(b)}};
@@ -234,6 +235,7 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // Tab.observe({ diff?, screenshot?, interactiveOnly?, compact? (= interactiveOnly + fullPage: false), fullPage?, scope?, selector? (= scope), baseObservationId? }): +/~/- diffs after first; { diff: false } for full.
 // Condition: { text } (visible, not title) | { url } (substring or * glob) | { load: "load" | "domContentLoaded" | "networkIdle" } | { target } | { role, name? } | { download: true | { filename?, url? } } (post-action, 120s max); target/role also take enabled?, value?, checked?, selected?, state?: "attached" | "detached" | "visible" | "hidden".
 // After goto/back/forward/reload the tab acts on the new page. Never click a file input: upload(target, files) (button/label triggers caught via Page.fileChooserOpened). <select>: tab.select(target, value | string[] | { value?, label?, values? }); custom dropdown: click, observe(), click option.
+// tab.type(text, target, { replace: true }) replaces a field's text; tab.paste(text, target?, { html? }) hands the page a paste, clipboard untouched. matches: false: the field holds other text.
 // Dialogs never block: observe() returns { dialog: { seq, type, message }, recentAlerts? }; answer via tab.dialog("accept" | "dismiss", promptText?), never by re-clicking.
 // Tab.evaluate(expr): read-only; JS errors are evaluation_failed (not unknown_outcome); document.cookie / cookieStore refused unrun (redaction_refused, nothingSent: true).
 // Tab.drag(from, to, { steps? }): elements or points ([x, y] screenshot or { x, y } CSS), or { from, to, path?, steps? }.

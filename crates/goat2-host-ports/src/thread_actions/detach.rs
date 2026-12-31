@@ -1,9 +1,13 @@
 //! #7242: cutting a thread off the thread that started it. Unlike a display move
 //! ([super::display_parent]) this ends ownership: completion wakes, the parent's say over the
 //! thread, and the parent's deletion guard.
+use std::collections::HashSet;
+
 use super::{Reason, Refusal, ThreadCard, ThreadChanged, ThreadId, refuse};
 use crate::core::cross_thread::runtime_mode_exceeds;
-use goat2_contracts::{ChildReported, ChildResultStatus, RuntimeMode, ThreadCursor, ThreadKind};
+use goat2_contracts::{
+    ChildReported, ChildResultStatus, OriginClient, RuntimeMode, ThreadCursor, ThreadKind,
+};
 
 pub const CARRIES_LIMITS: &str = "This thread stays linked: the thread that started it belongs to a bot or runs with limited access, and those limits apply through the link.";
 
@@ -70,6 +74,28 @@ pub fn link_owner(card: &ThreadCard) -> Option<ThreadId> {
         let launch = card.launched_by.as_ref()?;
         Some(ThreadId::new(launch.thread_id.as_str()))
     })
+}
+
+/// The client outside GOAT that started `thread`, or a thread it comes from. What its agent may do depends on it, so
+/// a thread that loses its link takes it along.
+pub fn outside_origin(
+    thread: &ThreadId,
+    card: impl Fn(&ThreadId) -> Option<ThreadCard>,
+) -> Option<OriginClient> {
+    let (mut pending, mut seen) = (vec![thread.clone()], HashSet::new());
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(card) = card(&id) else {
+            continue;
+        };
+        if card.origin_client.is_some() {
+            return card.origin_client;
+        }
+        pending.extend(linked(&card).map(ThreadId::new));
+    }
+    None
 }
 
 /// The threads a card names as its parent, launcher, fork source and side chat owner. Content moves

@@ -186,8 +186,8 @@ public struct WorkspaceShellView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.screen.color.ignoresSafeArea())
-            .modifier(WorkspaceDockBar {
-                WorkspaceMuseDock(viewModel: viewModel)
+            .modifier(WorkspaceDockBar { keyboardUp in
+                WorkspaceMuseDock(viewModel: viewModel, keyboardUp: keyboardUp)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
             })
@@ -199,14 +199,17 @@ public struct WorkspaceShellView: View {
 /// Mounts the floating dock at the bottom and isolates iPhone keyboard visibility notifications strictly
 /// to this modifier so keyboard show/hide inside a thread or bot chat never re-evaluates `WorkspaceShellView`
 /// or any retained tab root (1:1 parity with RN `WorkspaceRootScreen.keyboard-perf.test.tsx`).
-/// The 4 `.onReceive` subscriptions live on a persistent zero-size `.background { Color.clear ... }` attached
+/// The `.onReceive` subscriptions live on a persistent zero-size `.background { Color.clear ... }` attached
 /// to the always-mounted `content` so hiding the dock when the keyboard opens NEVER tears down the listeners.
-/// RN returns no dock while the keyboard is up (`WorkspaceMuseDock.tsx:143`). Lists scroll beneath the dock
+/// The dock leaves while the keyboard is up for a field of the tab (`WorkspaceMuseDock.tsx:143`) and stays for its own. Lists scroll beneath the dock
 /// with no opaque bar behind it; on iOS 26 the dock is a safe-area bar, so scroll views fade their content
 /// with a soft edge before it reaches the glass.
 private struct WorkspaceDockBar<Dock: View>: ViewModifier {
     @State private var keyboard = WorkspaceKeyboardState()
-    @ViewBuilder let dock: () -> Dock
+    @ViewBuilder let dock: (_ keyboardUp: Bool) -> Dock
+    private let draft = WorkspaceDockDraft.shared
+
+    init(@ViewBuilder dock: @escaping (_ keyboardUp: Bool) -> Dock) { self.dock = dock }
 
     func body(content: Content) -> some View {
         let observed = content.background {
@@ -217,6 +220,10 @@ private struct WorkspaceDockBar<Dock: View>: ViewModifier {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
                     keyboard.handleShow(.didShow, note)
+                }
+                // The field of the dock goes down with the keyboard, so the dock does not leave for a moment.
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                    if draft.isFocused { keyboard.handle(.didHide) }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
                     keyboard.handle(.didHide)
@@ -231,8 +238,8 @@ private struct WorkspaceDockBar<Dock: View>: ViewModifier {
             observed
                 .scrollEdgeEffectStyle(.soft, for: .bottom)
                 .safeAreaBar(edge: .bottom, spacing: 0) {
-                    if !keyboard.isVisible {
-                        dock()
+                    if !keyboard.isVisible || draft.isFocused {
+                        dock(keyboard.isVisible)
                     }
                 }
         } else {
@@ -245,8 +252,8 @@ private struct WorkspaceDockBar<Dock: View>: ViewModifier {
 
     private func fallback<V: View>(_ content: V) -> some View {
         content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if !keyboard.isVisible {
-                dock()
+            if !keyboard.isVisible || draft.isFocused {
+                dock(keyboard.isVisible)
             }
         }
     }

@@ -1,5 +1,13 @@
 package si.goat.mobile.designsystem.components
 
+import si.goat.mobile.designsystem.l10n.threadCopy
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -76,7 +84,10 @@ data class GoatDockItem(
  * button in iOS `WorkspaceMuseDock` (`WorkspaceMuseDock.swift:17-42`).
  */
 @Immutable
-data class GoatDockComposer(val placeholder: String, val onClick: () -> Unit)
+data class GoatDockComposer(val placeholder: String, val field: GoatDockField? = null, val onClick: () -> Unit)
+
+/** The composer row takes words in place. Its plus is [GoatDockComposer.onClick]. */
+data class GoatDockField(val text: String, val onChange: (String) -> Unit, val onFocus: (Boolean) -> Unit, val onSend: () -> Unit)
 
 /**
  * Floating bottom capsule dock with an optional quick-composer trigger row over a sliding-pill
@@ -135,44 +146,52 @@ fun GoatCapsuleDock(
 @Composable
 private fun GoatDockComposerRow(composer: GoatDockComposer) {
     val colors = GoatTheme.colors
-    val rowAlpha = if (colors.isDark) {
-        GoatGlass.ComposerRowAlphaDark
-    } else {
-        GoatGlass.ComposerRowAlphaLight
-    }
-
+    val field = composer.field
+    val shape = RoundedCornerShape(GoatLayout.MinTouchTarget / 2)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
-            .clip(CircleShape)
-            .background(colors.screen.copy(alpha = rowAlpha), CircleShape)
-            .border(GoatLayout.BorderWidth, colors.border, CircleShape)
-            .semantics { contentDescription = composer.placeholder }
-            .clickable(role = Role.Button, onClick = composer.onClick)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .clip(shape)
+            .background(colors.screen.copy(alpha = if (colors.isDark) GoatGlass.ComposerRowAlphaDark else GoatGlass.ComposerRowAlphaLight), shape)
+            .border(GoatLayout.BorderWidth, colors.border, shape)
+            .then(
+                if (field != null) Modifier else Modifier
+                    .semantics { contentDescription = composer.placeholder }
+                    .clickable(role = Role.Button, onClick = composer.onClick),
+            ),
+        verticalAlignment = Alignment.Bottom,
     ) {
+        val plusLabel = threadCopy()("Add to message")
         Box(
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(GoatLayout.MinTouchTarget).then(
+                if (field == null) Modifier else Modifier.clip(CircleShape).semantics { contentDescription = plusLabel }.clickable(role = Role.Button, onClick = composer.onClick),
+            ),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = null,
-                tint = colors.icon,
-                modifier = Modifier.size(GoatLayout.HeaderIconSize),
-            )
+            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.icon, modifier = Modifier.size(GoatLayout.HeaderIconSize))
         }
-        Text(
-            text = composer.placeholder,
-            style = GoatType.DockComposer,
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        val placeholder: @Composable () -> Unit = {
+            Text(composer.placeholder, style = GoatType.DockComposer, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        val textArea = Modifier.weight(1f).heightIn(min = GoatLayout.MinTouchTarget).wrapContentHeight().padding(vertical = 12.dp).padding(end = 12.dp)
+        if (field == null) {
+            Box(textArea) { placeholder() }
+        } else {
+            BasicTextField(
+                value = field.text,
+                onValueChange = field.onChange,
+                maxLines = 4,
+                textStyle = GoatType.DockComposer.copy(color = colors.foreground),
+                cursorBrush = SolidColor(colors.focus),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                modifier = textArea.onFocusChanged { field.onFocus(it.isFocused) }.semantics { contentDescription = composer.placeholder },
+                decorationBox = { inner -> Box { if (field.text.isEmpty()) placeholder(); inner() } },
+            )
+            if (field.text.isNotBlank()) {
+                GoatComposerSendButton(true, isRunning = false, onSend = field.onSend, onStop = {}, sendContentDescription = threadCopy()("Send message"), sendChoice = null)
+            }
+        }
     }
 }
 

@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-// End-to-end UI tests for interactive Remote & Hosted Browser Live View:
-// - Opening URLs from `windowGone` (closed) and `browser:new` (tabId: null) states
-// - Identical interactive flow for BOTH remote threads (`machine !== null`) and hosted web (`machine === null`)
-// - Back / Forward / Reload / Shift+Click hard reload / New Tab
-// - Explicit Take Control / Release banner + object-contain coordinate mapping + drag + wheel + keyboard + paste
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +7,7 @@ import type { MachineRef, LiveViewControlState, LiveViewInputEvent, PreviewFrame
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+HTMLImageElement.prototype.decode = async () => {};
 
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class {
@@ -55,7 +51,7 @@ type PreviewSub = {
   closed: boolean;
 };
 
-function createFakeClient() {
+function createFakeClient(takeover?: Promise<void>) {
   const state = buildState();
   const snapshot = { state, connection: "open", fromCache: false, outbox: [], demo: null };
   const previewSubs: PreviewSub[] = [];
@@ -120,6 +116,7 @@ function createFakeClient() {
     }),
     liveViewTakeControl: vi.fn(async (input: Record<string, unknown>) => {
       takeCalls.push(input);
+      if (takeover) await takeover;
       return controlReply(input, {
         tabId: typeof input.tabId === "string" ? input.tabId : "tab-opened-1",
         controller: "you",
@@ -153,7 +150,6 @@ function createFakeClient() {
 let cleanup: (() => Promise<void>) | undefined;
 afterEach(async () => {
   await cleanup?.();
-  cleanup = undefined;
   useRightPanelStore.setState({ byThreadKey: {}, closeRevisionByThreadKey: {} });
   useRemoteBrowserTabLabels.setState({ byTab: {} });
   useRemoteBrowserTabUrls.setState({ byTab: {} });
@@ -175,23 +171,19 @@ async function mountTab(threadRef: typeof REMOTE_REF, tabId: string | null, fake
   };
   await renderTab(tabId);
   cleanup = async () => {
+    cleanup = undefined;
     await act(async () => root.unmount());
     container.remove();
   };
-  return { fake, container, renderTab };
+  const click = (button: string) =>
+    act(async () => container.querySelector<HTMLButtonElement>(`[data-remote-browser-${button}]`)!.click());
+  return { fake, container, renderTab, click };
 }
 
-function emitFrame(sub: PreviewSub | undefined, seq: number) {
+function emitFrame(sub: PreviewSub | undefined, seq: number, width = 960) {
   return act(async () => {
     sub?.cb({
-      type: "frame",
-      seq,
-      width: 960,
-      height: 540,
-      viewportWidth: 1440,
-      viewportHeight: 810,
-      mime: "image/jpeg",
-      data: JPEG,
+      type: "frame", seq, width, height: 540, viewportWidth: 1440, viewportHeight: 810, mime: "image/jpeg", data: JPEG,
     });
   });
 }
@@ -239,7 +231,7 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
   });
 
   it("works identically for hosted web (machine === null) from browser:new and supports Take Control + letterboxed input + toolbar nav", async () => {
-    const { fake, container, renderTab } = await mountTab(HOST_REF, null);
+    const { fake, container, renderTab, click } = await mountTab(HOST_REF, null);
 
     // Request uses browser-grade stream options (960px, 125ms) and no machine.
     expect(fake.previewSubs[0]?.input).toMatchObject({
@@ -257,7 +249,13 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     expect(fake.navigateCalls[0]).not.toHaveProperty("machine");
 
     // Re-render mounted on the newly opened tabId and emit a live frame (960x540 = 16:9, viewport 1440x810).
+    const oldTab = Promise.withResolvers<void>();
+    HTMLImageElement.prototype.decode = () => oldTab.promise;
+    await emitFrame(fake.previewSubs[0], 1);
     await renderTab("tab-opened-1");
+    await act(async () => oldTab.resolve());
+    expect(container.querySelector("[data-remote-browser-stage]")).toBeNull();
+    HTMLImageElement.prototype.decode = async () => {};
     const liveSub = fake.previewSubs[fake.previewSubs.length - 1];
     await emitFrame(liveSub, 1);
 
@@ -266,11 +264,8 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     expect(mountedAddress?.value).toBe("https://github.com/");
 
     // Click Take Control -> banner appears.
-    const takeBtn = container.querySelector<HTMLButtonElement>("[data-remote-browser-take-control]");
-    expect(takeBtn).not.toBeNull();
-    await act(async () => {
-      takeBtn?.click();
-    });
+    expect(container.querySelector("[data-remote-browser-take-control]")).not.toBeNull();
+    await click("take-control");
     expect(fake.takeCalls).toHaveLength(1);
     expect(container.querySelector("[data-remote-browser-control-banner]")).not.toBeNull();
 
@@ -331,19 +326,37 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     ]);
 
     // Release control -> banner disappears.
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-remote-browser-release-control]")?.click();
-    });
+    await click("release-control");
     expect(fake.releaseCalls).toHaveLength(1);
     expect(container.querySelector("[data-remote-browser-control-banner]")).toBeNull();
   });
 
-  it("supports New Tab button sending openNewTab: true", async () => {
-    const { fake, container } = await mountTab(REMOTE_REF, "tab-1");
+  it.each(["resize", "private", "captureFailed", "switch", "unmount"])("guards Back during takeover on %s", async (change) => {
+    const takeover = Promise.withResolvers<void>();
+    const { fake, container, renderTab, click } = await mountTab(REMOTE_REF, "tab-1", createFakeClient(takeover.promise));
+    await emitFrame(fake.previewSubs[0], 1);
+    await click("back");
+    expect(fake.takeCalls).toHaveLength(1);
+    expect(fake.inputCalls).toEqual([]);
+    if (change === "private" || change === "captureFailed") {
+      await act(async () => fake.previewSubs[0]!.cb({ type: "unavailable", reason: change }));
+    }
+    if (change === "switch") await renderTab("tab-2");
+    if (change === "unmount") await cleanup?.();
+    else {
+      await emitFrame(fake.previewSubs.at(-1), 2, 540);
+      expect(container.querySelector<HTMLImageElement>("[data-remote-browser-frame]")?.width).toBe(540);
+    }
+    await act(async () => takeover.resolve());
+    expect(fake.inputCalls).toEqual(change === "resize" ? [{
+      threadId: "t-r", machine: MACHINE, surface: "browser", tabId: "tab-1", event: { type: "history", direction: "back" },
+    }] : []);
+  });
 
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-remote-browser-new-tab]")?.click();
-    });
+  it("supports New Tab button sending openNewTab: true", async () => {
+    const { fake, container, click } = await mountTab(REMOTE_REF, "tab-1");
+
+    await click("new-tab");
     const addressInput = container.querySelector<HTMLInputElement>("[data-remote-browser-address-input]")!;
     await submitAddress(addressInput, "https://docs.rs");
 
@@ -379,14 +392,12 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
       return { ok: true, value: { liveViewInput: {} } };
     };
 
-    const { container, renderTab } = await mountTab(REMOTE_REF, null, fake);
+    const { container, renderTab, click } = await mountTab(REMOTE_REF, null, fake);
     await emitFrame(fake.previewSubs[0], 1);
 
     // Take control while mounted as browser:new (tabId === null), then navigate -> server returns
     // tab-existing-1 with controller:"you" while right-panel replaces browser:new -> browser:tab-existing-1.
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-remote-browser-take-control]")?.click();
-    });
+    await click("take-control");
     expect(container.querySelector("[data-remote-browser-control-banner]")).not.toBeNull();
 
     const addressInput = container.querySelector<HTMLInputElement>("[data-remote-browser-address-input]")!;
@@ -399,9 +410,7 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     expect(container.querySelector("[data-remote-browser-take-control]")).not.toBeNull();
 
     // Re-acquire control -> Korean IME compositionend on hidden textarea forwards text input!
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-remote-browser-take-control]")?.click();
-    });
+    await click("take-control");
     expect(container.querySelector("[data-remote-browser-control-banner]")).not.toBeNull();
     const ime = container.querySelector<HTMLTextAreaElement>("[data-remote-browser-ime]");
     expect(ime).not.toBeNull();
@@ -414,9 +423,7 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     // If a subsequent input returns { ok: false, error: { reason: "not_in_control" } }, the stale
     // Controlling banner clears immediately and recovers to Take Control.
     failInputNotInControl = true;
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-remote-browser-reload]")?.click();
-    });
+    await click("reload");
     expect(container.querySelector("[data-remote-browser-control-banner]")).toBeNull();
     expect(container.querySelector("[data-remote-browser-take-control]")).not.toBeNull();
   });

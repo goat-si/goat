@@ -122,7 +122,7 @@ impl Clients {
             RoamStep::Stuck => false,
             RoamStep::Claimed(victim) => {
                 self.core.log(
-                    "phone slots: closing an older session of a listed phone for its new session",
+                    "phone slots: closing an older session of a listed client for its new session",
                 );
                 victim.session.cut().cut(close_code::REPLACED);
                 victim.closed().await;
@@ -196,7 +196,7 @@ impl Clients {
         fin.done().await;
     }
 
-    fn log_delivery(&self, e: &crate::services::DeliveryError) {
+    fn log_delivery(&self, service: &str, e: &crate::services::DeliveryError) {
         let now = self.core.now_ms();
         let mut logged = self.logged.lock().unwrap_or_else(|e| e.into_inner());
         if logged
@@ -208,7 +208,7 @@ impl Clients {
         logged.insert(e.cause, now);
         drop(logged);
         self.core.log(&format!(
-            "service goat2: delivery failed ({e}); is the program that registered it still running?"
+            "service {service}: delivery failed ({e}); is the program that registered it still running?"
         ));
     }
 
@@ -218,6 +218,8 @@ impl Clients {
             live.close(close_code::CAPS);
             return;
         };
+        // Read now: a registration that ends during the delivery has no name any more.
+        let service = self.regs.service(&live.reg).unwrap_or_default();
         let commit = {
             let (me, l) = (Arc::clone(self), Arc::clone(live));
             Box::new(move || me.commit_client(&l))
@@ -237,7 +239,7 @@ impl Clients {
         let mut d = match delivered {
             Ok(d) => d,
             Err(e) => {
-                self.log_delivery(&e);
+                self.log_delivery(&service, &e);
                 live.close(close_code::OFFLINE);
                 return;
             }

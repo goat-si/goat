@@ -26,6 +26,8 @@ public final class GoatBotFullViewModel {
     public internal(set) var chats: [GoatBotChat] = []
     public internal(set) var chatID: String?
     public internal(set) var loadPhase: LoadPhase = .idle
+    /// How often the person or a link chose a chat here, so a message typed for the first one does not follow.
+    @ObservationIgnored private(set) var chatPicks = 0
     public internal(set) var rows: [GoatBotChatRow] = []
     public internal(set) var feedItems: [GoatBotFeedItem] = []
     /// Full chat list items including the `"New"` unread divider item (RN `GoatBotChatItem`).
@@ -238,6 +240,8 @@ public final class GoatBotFullViewModel {
     @ObservationIgnored let taskBox = GoatBotViewModelTaskBox()
     /// Bumped on every bot or chat switch; async work started under an older value never writes.
     var generation = 0
+    /// Computer and bot of every new chat that is being opened. Two computers can list the same bot ID.
+    @ObservationIgnored var openingChats: Set<[String?]> = []
     /// Bumped on every subscribe, so events from a replaced stream are dropped.
     var streamEpoch = 0
     var resyncCount = 0
@@ -496,6 +500,7 @@ public final class GoatBotFullViewModel {
     /// RN MobileBotChatSwitcher tab select.
     public func selectChat(_ id: String) {
         guard id != chatID, chats.contains(where: { $0.id == id }) else { return }
+        chatPicks += 1
         switchChat(to: id, clearRows: true)
     }
 
@@ -575,36 +580,5 @@ public final class GoatBotFullViewModel {
         loadPhase = .loading
         let captured = generation
         loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
-    }
-}
-
-/// A reply that was written here can come back from the computer under another ID.
-extension GoatBotFullViewModel {
-    /// The new IDs of the replies that `next` has under another one.
-    static func savedReplies(from previous: [GoatBotChatRow], to next: [GoatBotChatRow]) -> [String: String] {
-        let ids = Set(next.map(\.id)), old = Set(previous.map(\.id))
-        let gone = previous.suffix(8).filter { $0.kind == .bot && !$0.text.isEmpty && !ids.contains($0.id) }
-        guard !gone.isEmpty else { return [:] }
-        var arrived = next.filter { $0.kind == .bot && !$0.isStreaming && !old.contains($0.id) }
-        var saved: [String: String] = [:]
-        for row in gone {
-            let words = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            // The last pieces of a reply that is still written can come only with its saved form.
-            guard let index = arrived.firstIndex(where: {
-                let text = $0.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                return row.isStreaming ? text.hasPrefix(words) : text == words
-            }) else { continue }
-            saved[row.id] = arrived.remove(at: index).id
-        }
-        return saved
-    }
-
-    /// What the reader opened stays open under the new ID.
-    func noteSavedReplies(from previous: [GoatBotChatRow], to next: [GoatBotChatRow]) {
-        savedReplyIDs = Self.savedReplies(from: previous, to: next)
-        for (old, new) in savedReplyIDs where openedDetailIDs.contains(old) {
-            openedDetailIDs.insert(new)
-            openedDetailIDs.remove(old)
-        }
     }
 }

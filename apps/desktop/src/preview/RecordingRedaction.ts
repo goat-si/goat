@@ -12,6 +12,8 @@ import {
   matchesFilledSecret,
   type RedactionDebuggee,
 } from "./CaptureRedaction.ts";
+import { recordingOverlay } from "./recordingOverlay.ts";
+import { captureRedactionHover } from "./captureRedactionHover.ts";
 import { captureRedactionGenerated } from "./captureRedactionGenerated.ts";
 import { mayHideFilled, showFrame, showLive, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { markSplitSecretNodes } from "./captureRedactionDecide.ts";
@@ -71,11 +73,7 @@ export const decideLive = (
         if (redactText(joined) !== joined || matchesFilledSecret(joined, options?.filledSecrets)) return false;
       }
       if (text.groupTexts && text.groupTexts.length >= 2) {
-        const run: CollectedText[] = text.groupTexts.map((seg, idx) => ({
-          index: idx,
-          text: seg.text,
-          ...(seg.leadingSep ? { leadingSep: seg.leadingSep } : {}),
-        }));
+        const run: CollectedText[] = text.groupTexts.map((segment, index) => ({ ...segment, index }));
         const masked = new Set<number>();
         markSplitSecretNodes(run, options?.filledSecrets, masked);
         for (let idx = 0; idx < text.groupTexts.length; idx += 1) {
@@ -158,20 +156,15 @@ export const prepareRecordingRedaction = async (input: {
   const key = `goat2CaptureRedaction${token}`;
   const bindingName = `goat2RecordingShadow${token}`;
   const json = JSON.stringify;
-  const isolatedSource = `(${captureRedactionPage.toString()})(${json(showAttribute)}, ${json(maskAttribute)}, ${json(key)}, true, undefined, undefined, ${captureRedactionGenerated.toString()})`;
+  const live = `{overlay: ${recordingOverlay}, hover: ${captureRedactionHover}, signalPrivate: () => globalThis[${json(bindingName)}]?.("private")}`;
+  const isolatedSource = `(${captureRedactionPage.toString()})(${json(showAttribute)}, ${json(maskAttribute)}, ${json(key)}, ${live}, undefined, undefined, ${captureRedactionGenerated.toString()})`;
   const refuse = (reason: PreviewCaptureRedactionError["reason"], cause?: unknown) =>
     new PreviewCaptureRedactionError({ tabId, webContentsId, reason }, { cause });
   const commandTimeoutMs = input.timeouts?.commandMs ?? CAPTURE_REDACTION_COMMAND_TIMEOUT_MS;
   const documentTimeoutMs = input.timeouts?.documentMs ?? CAPTURE_REDACTION_DOCUMENT_TIMEOUT_MS;
   const currentFilledSecretsOption = (): { readonly filledSecrets: ReadonlyArray<string> } | undefined => {
-    const dynamicSecrets = input.getFilledSecrets?.();
-    const staticSecrets = input.filledSecrets;
-    if (dynamicSecrets && dynamicSecrets.length > 0 && staticSecrets && staticSecrets.length > 0) {
-      return { filledSecrets: [...staticSecrets, ...dynamicSecrets] };
-    }
-    if (dynamicSecrets && dynamicSecrets.length > 0) return { filledSecrets: dynamicSecrets };
-    if (staticSecrets && staticSecrets.length > 0) return { filledSecrets: staticSecrets };
-    return undefined;
+    const filledSecrets = [...(input.filledSecrets ?? []), ...(input.getFilledSecrets?.() ?? [])];
+    return filledSecrets.length ? { filledSecrets } : undefined;
   };
   const filledSecretsSignature = (secrets: ReadonlyArray<string> | undefined): string =>
     secrets && secrets.length > 0 ? [...new Set(secrets)].sort().join("\u0000") : "";
@@ -221,12 +214,7 @@ export const prepareRecordingRedaction = async (input: {
   let ticksSinceScan = 0;
   const resetScanCadence = () => { scanInterval = SCAN_EVERY_TICKS; ticksSinceScan = 0; };
   let mainSource: string | undefined;
-  let resolveSources!: () => void;
-  let rejectSources!: (cause: unknown) => void;
-  const sourcesReady = new Promise<void>((resolve, reject) => {
-    resolveSources = resolve;
-    rejectSources = reject;
-  });
+  const { promise: sourcesReady, resolve: resolveSources, reject: rejectSources } = Promise.withResolvers<void>();
   sourcesReady.catch(() => undefined);
   const releaseHold = holdDebuggee(debuggee);
   let lease: AutoAttachLease | undefined;
@@ -569,6 +557,8 @@ export const prepareRecordingRedaction = async (input: {
       frameId?: string;
       reason?: string;
       name?: string;
+      payload?: string;
+      executionContextId?: number;
     };
     switch (method) {
       case "Target.attachedToTarget": {
@@ -624,11 +614,13 @@ export const prepareRecordingRedaction = async (input: {
       case "DOM.shadowRootPushed":
       case "DOM.childNodeInserted":
       case "DOM.documentUpdated":
-        scanRequested.add(sessionId);
-        queue(() => scanRequestedSessions());
-        return;
       case "Runtime.bindingCalled":
-        if (value.name !== bindingName) return;
+        if (method === "Runtime.bindingCalled" && value.name !== bindingName) return;
+        if (value.payload === "private") {
+          const frame = [...frames.values()].find(f => f.sessionId === sessionId && f.contextId === value.executionContextId);
+          if (frame) mark(`verify:${frame.frameId}`);
+          return;
+        }
         scanRequested.add(sessionId);
         queue(() => scanRequestedSessions());
         return;

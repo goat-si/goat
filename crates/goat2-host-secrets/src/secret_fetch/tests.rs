@@ -169,11 +169,8 @@ fn binding_requires_exact_host_and_https_443_or_exact_origin() {
             ..Default::default()
         };
         let checked = validate_binding(&Url::parse(url).unwrap(), &binding, "GET");
-        assert_eq!(
-            checked.is_ok(),
-            allowed,
-            "{url} for {domain:?} and {hosts:?}"
-        );
+        let got = checked.is_ok();
+        assert_eq!(got, allowed, "{url} for {domain:?} and {hosts:?}");
     }
 }
 
@@ -188,10 +185,8 @@ fn method_and_path_constraints_are_enforced() {
     };
     let url = Url::parse("https://api.example/v1/items").unwrap();
     assert!(validate_binding(&url, &binding, "POST").is_ok());
-    assert_eq!(
-        validate_binding(&url, &binding, "GET"),
-        Err(SecretFetchError::MethodNotAllowed)
-    );
+    let got = validate_binding(&url, &binding, "GET");
+    assert_eq!(got, Err(SecretFetchError::MethodNotAllowed));
     assert!(
         validate_binding(
             &Url::parse("https://api.example/v10").unwrap(),
@@ -217,10 +212,8 @@ fn header_rules_drop_and_refuse_the_right_names() {
         "Proxy-Authorization",
     ] {
         let headers = BTreeMap::from([(name.into(), "{{secret}}".into())]);
-        assert_eq!(
-            validate_header_templates(&headers),
-            Err(SecretFetchError::HeaderRefused)
-        );
+        let got = validate_header_templates(&headers);
+        assert_eq!(got, Err(SecretFetchError::HeaderRefused));
     }
 }
 
@@ -272,10 +265,8 @@ fn errors_and_debug_are_value_free() {
     let text = format!("{request:?} {:?}", SecretFetchError::RequestFailed);
     assert!(!text.contains(value));
     assert_eq!(SecretFetchError::PrivateAddress.code(), "private_address");
-    assert_eq!(
-        SecretFetchError::PrivateAddress.to_string(),
-        "The resolved address is not public."
-    );
+    let got = SecretFetchError::PrivateAddress.to_string();
+    assert_eq!(got, "The resolved address is not public.");
 }
 
 #[tokio::test]
@@ -394,14 +385,10 @@ async fn pinned_address_tls_name_and_response_surfaces_are_scrubbed() {
         .await
         .unwrap();
     assert_eq!(response.body, "[REDACTED]");
-    assert_eq!(
-        response.headers.get("x-leak"),
-        Some(&String::from("[REDACTED]"))
-    );
-    assert_eq!(
-        response.final_url,
-        format!("https://api.example:{}/v1", address.port())
-    );
+    let got = response.headers.get("x-leak");
+    assert_eq!(got, Some(&String::from("[REDACTED]")));
+    let got = response.final_url;
+    assert_eq!(got, format!("https://api.example:{}/v1", address.port()));
     assert_eq!(server.await.unwrap(), Some(String::from("api.example")));
 }
 
@@ -742,10 +729,8 @@ async fn a_long_username_is_refused_before_the_vault_is_read() {
     let mut request = request("https://api.example/v1");
     request.username = Some("A".repeat(257));
     let vault = vault("api.example", "marker-secret");
-    assert_eq!(
-        fetch_secret(&vault, request).await.unwrap_err(),
-        SecretFetchError::HeaderRefused
-    );
+    let got = fetch_secret(&vault, request).await.unwrap_err();
+    assert_eq!(got, SecretFetchError::HeaderRefused);
 }
 
 #[test]
@@ -758,11 +743,8 @@ fn a_path_prefix_may_end_in_a_slash_and_the_root_allows_every_path() {
         ("/v10/items", "/v1/", false),
         ("/v10", "/v1", false),
     ] {
-        assert_eq!(
-            validate_path_prefix(path, prefix).is_ok(),
-            allowed,
-            "{path} {prefix}"
-        );
+        let got = validate_path_prefix(path, prefix).is_ok();
+        assert_eq!(got, allowed, "{path} {prefix}");
     }
 }
 
@@ -776,9 +758,7 @@ async fn a_repeated_response_header_keeps_every_value() {
     let response = fetch_with_policy(&vault, &resolver, request, |_| true, trust(root))
         .await
         .unwrap();
-    assert_eq!(
-        response.headers.get("link").map(String::as_str),
-        Some("<a>, <[REDACTED]>")
-    );
+    let got = response.headers.get("link").map(String::as_str);
+    assert_eq!(got, Some("<a>, <[REDACTED]>"));
     let _ = server.await;
 }

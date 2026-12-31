@@ -481,6 +481,7 @@ fn a_purge_takes_the_folders_a_host_makes_on_first_use() {
             "settings/.client.json.7.a1.tmp",
             "settings/theme-backgrounds/a.png",
         ],
+        &["apps/apps.sqlite-wal", "apps/kv/a", "apps/run/a"],
     ] {
         let data = with(files);
         let blockers = plan(&request, &NoExtra).blockers;
@@ -493,11 +494,9 @@ fn a_purge_takes_the_folders_a_host_makes_on_first_use() {
     // A person's own files under the same or a similar name stay, whatever GOAT keeps beside them.
     for (files, named) in [
         (&["keys/mcp-lazy.key", "keys/id_ed25519"][..], "(keys)"),
-        (
-            &["settings/client.json", "settings/mine.toml"],
-            "(settings)",
-        ),
+        (&["settings/client.json", "settings/mine"], "(settings)"),
         (&["keys"], "(keys)"),
+        (&["apps/apps.sqlite", "apps/mine/a"], "(apps)"),
         (&["secret-files-mine/x"], "(secret-files-mine)"),
     ] {
         let data = with(files);

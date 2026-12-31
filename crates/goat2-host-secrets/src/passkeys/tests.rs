@@ -775,10 +775,8 @@ mod unix_socket_bridge_tests {
             PASSKEY_BRIDGE_TOKEN_ENV => Some("tok-123".to_owned()),
             _ => None,
         });
-        assert_eq!(
-            env_set.socket_path(),
-            Some(Path::new("/tmp/example-passkey.sock"))
-        );
+        let got = env_set.socket_path();
+        assert_eq!(got, Some(Path::new("/tmp/example-passkey.sock")));
     }
 
     #[tokio::test]

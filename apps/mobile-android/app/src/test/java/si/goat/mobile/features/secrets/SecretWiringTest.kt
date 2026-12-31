@@ -462,6 +462,15 @@ class SecretWiringTest {
     }
 
     @Test
+    fun aOnePasswordChipIsSentAsItsReference() {
+        val store = PendingComposerSecretsStore.shared
+        store.add("env::op", "API_KEY", key)
+        store.add("env::op", "DB_PASSWORD", "op://Work/db/password", providerId = "work")
+        assertEquals("Deploy [secret:API_KEY] op://Work/db/password", ComposerSecretMessage.forThread("env" to "op").outgoing("Deploy"))
+        store.clearThread("env::op")
+    }
+
+    @Test
     fun commandsAreSentWordForWord() {
         PendingComposerSecretsStore.shared.add("env::cmd", "API_KEY", key)
         val message = ComposerSecretMessage.forThread("env" to "cmd")

@@ -1,9 +1,14 @@
 package si.goat.mobile.features.settings.scheduledtasks
 
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.ModalBottomSheetProperties
 import android.content.Context
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -171,9 +176,12 @@ internal fun WebhookSecretOnceSheet(secret: String, onClose: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     GoatModalSheet(
         onDismissRequest = onClose,
+        // The secret is never shown again, so only Done closes the sheet.
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden }),
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
         title = stringResource(R.string.scheduled_tasks_webhook_signing_secret_title),
     ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(
                 stringResource(R.string.scheduled_tasks_webhook_secret_once_warning),
                 style = MaterialTheme.typography.bodyMedium,

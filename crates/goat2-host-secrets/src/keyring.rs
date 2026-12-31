@@ -575,6 +575,7 @@ pub(crate) struct VaultKeys {
     quiet_staging: Mutex<HashMap<String, String>>,
     /// A person locked the Vault ([crate::vault::ManagedSecretsVault::lock]).
     pub(crate) person_lock: crate::vault::PersonLock,
+    pub(crate) login_checks: crate::vault::LoginChecks,
     backoff: backoff::Backoff,
 }
 
@@ -587,6 +588,7 @@ impl VaultKeys {
             generations: Mutex::default(),
             quiet_staging: Mutex::default(),
             person_lock: Default::default(),
+            login_checks: Default::default(),
             backoff: Default::default(),
         }
     }

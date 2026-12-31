@@ -103,7 +103,7 @@ archived app (tag `archive-rn-mobile-legacy-20261223`).
 - **Mobile Navigation Unification:** Single fixed native header (`Stack.Screen` / `AppBar`, iOS native + Android pinned) across every route, zero scrolling-away back buttons inside scroll views, `>= 44×44pt` (iOS) / `48×48dp` (Android) hit targets, and preserved native swipe-back plus unsaved/fullscreen exit guards.
 - **iPad & Pre-iOS 26 (`<= 25`) Compatibility (Wave 4A):** Never rely on iOS 26 Liquid Glass, `UISplitViewController` columns, or floating `UITabBar` without an opaque Recessed Precision pre-26 fallback. On JS-split iPad (`!NativeWorkspaceModeContext`), center the opaque floating capsule tab bar across the right pane (never half-width `left: 0, width: listPaneWidth`) and hide it over pushed detail screens; keep `contentInsetAdjustmentBehavior="automatic"` in `ThreadNavigationSidebar` below stacked Search; bind opaque `--color-sheet-solid` headers on pre-26 sheets (`titleFontWeight="600"`); share `workspace.bottomClearance` across `Bots`/`Inbox`/`Library`/`Settings`; and enforce zero Swift `"sparkles"` and zero `.systemBlue` defaults across all iOS versions.
 - **iOS V5 Sibling-Header Top-Inset Contract (Wave 4C):** Because iOS V5 (`createV5StackNavigator.ios.tsx`) renders `<V5StackHeader>` and `<NativeColumnContent>` as siblings even on `SOLID_HEADER_OPTIONS` (`headerTransparent: false`), every native-header screen body must have **one top-inset owner on iOS** (and `0` extra padding on Android or embedded hosts like `Library`/`HostMemory`/`Inbox`): single-scroll screens use `ScreenScrollView`/`NativeScrollView` + `contentInsetAdjustmentBehavior="automatic"` (never combining `automatic` with manual `headerHeight` `paddingTop`); fixed-top/composite/banner/error/denied/fallback screens wrap once in `NativeHeaderTopInset` (zeroing downstream top contexts) with inner scroll/web/source views set to `never`/`topInsetHandled`/`headerInsetTop={0}`; `Thread`/`GoatBot`/`Home` gate top clearance on actual iOS header overlap, never on `NATIVE_LIQUID_GLASS_SUPPORTED`. Locked across all 103 routes by `apps/mobile/src/navigation/nativeHeaderTopInset.test.ts`.
-### Mobile interaction craft (`MOB-CRAFT-01..09`, `DESIGN.md` §10.2.1)
+### Mobile interaction craft (`MOB-CRAFT-01..10`, `DESIGN.md` §10.2.1)
 
 Check every iOS and Android screen a change touches, and keep both platforms the same.
 
@@ -118,10 +118,11 @@ Check every iOS and Android screen a change touches, and keep both platforms the
 | **MOB-CRAFT-07** | Two Trailing Actions at Most | A header shows at most two trailing controls, the `...` menu included. Everything else goes into that menu. This is GOAT's own rule and stricter than either platform's guidance. |
 | **MOB-CRAFT-08** | Ask Once | A consent question names the real recipient and appears once for each computer and provider. Late names and loading states never ask again. A recipient that is really new always asks, and an agreement about an unknown provider never covers a named one. |
 | **MOB-CRAFT-09** | New Chat Is the Chat | A new chat and an open one share the header, the composer and the canvas. The first send moves nothing. |
+| **MOB-CRAFT-10** | Act Once | A double tap does what one tap does. An action that sends, creates or costs something ignores a repeat while the first one runs, and a page that is already on top is not opened again. Doing it again on purpose stays possible. |
 
 - Every production change in the native apps shows the changed screen in Light and Dark from its head (see [pull requests](pull-requests.md) and [test-goat-mobile](../../test-goat-mobile/SKILL.md)).
 
 ## Done means
 
-Rendered in Light and Dark and checked against `INV-01..INV-10`, the `PHIL-01..PHIL-07` review questions and, on mobile, `MOB-CRAFT-01..09`; `pnpm -r typecheck`, `pnpm check:ratchets`, and
+Rendered in Light and Dark and checked against `INV-01..INV-10`, the `PHIL-01..PHIL-07` review questions and, on mobile, `MOB-CRAFT-01..10`; `pnpm -r typecheck`, `pnpm check:ratchets`, and
 `pnpm check:i18n` green; before/after screenshots on the PR.

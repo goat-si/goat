@@ -1,10 +1,10 @@
-import { useContext, useEffect, useId, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useState, type CSSProperties } from "react";
+import type { SecretMetadataPatch } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
-import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
+import { INK, MUTED, text } from "../providers/ui.tsx";
 import {
   CARD_STYLE,
-  INPUT_STYLE,
   PAGE_SHELL,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
@@ -14,16 +14,15 @@ import {
 import { getSecretsCopy } from "./secrets/copy.ts";
 import { createHostSecretsStore } from "./secrets/hostAdapter.ts";
 import { OnePasswordAccounts } from "./secrets/OnePasswordAccounts.tsx";
+import { SecretsLoadFailure, SecretsLoadingSkeleton, type LoadState } from "./secrets/SecretsPageStates.tsx";
+import { SecretsVault } from "./secrets/SecretsVault.tsx";
 import { SecretCreatePanel } from "./secrets/SecretCreatePanel.tsx";
-import { SecretRowCard } from "./secrets/SecretRowCard.tsx";
-import { useVaultFenceIsOn, VaultFenceCard } from "./secrets/VaultFenceCard.tsx";
+import { VaultFenceCard } from "./secrets/VaultFenceCard.tsx";
 import { SETTINGS_SECRETS_PATH } from "./SettingsMode.tsx";
 import { PasskeysStatusRow } from "./PasskeysStatusRow.tsx";
 import { ForgetSecretValueOnFailure } from "./secrets/forgetOnFailure.ts";
 import "./secrets/secrets.css";
 import {
-  countSecretsByScope,
-  filterSecrets,
   MASKED_SECRET_DISPLAY,
   SECRET_SCOPES,
   validateSecretName,
@@ -31,7 +30,6 @@ import {
   type RotateSecretInput,
   type SecretEntry,
   type SecretScope,
-  type SecretScopeFilter,
   type SecretsListResult,
   type SecretsMutationResult,
   type SecretSourceKind,
@@ -48,7 +46,6 @@ export {
   type RotateSecretInput,
   type SecretEntry,
   type SecretScope,
-  type SecretScopeFilter,
   type SecretsListResult,
   type SecretsMutationResult,
   type SecretSourceKind,
@@ -65,65 +62,10 @@ const WIDE_PAGE_COLUMN: CSSProperties = {
   gap: 18,
 };
 
-const SCOPE_FILTERS: readonly SecretScopeFilter[] = ["all", ...SECRET_SCOPES];
-
-type LoadState =
-  | { readonly kind: "loading" }
-  | { readonly kind: "ready"; readonly secrets: readonly SecretEntry[] }
-  | { readonly kind: "disconnected"; readonly message?: string }
-  | { readonly kind: "unavailable"; readonly message?: string }
-  | { readonly kind: "error"; readonly message?: string };
-
 export interface SecretsSettingsMainProps {
   readonly store?: SecretsStorePort;
   /** The machine whose vault this is, when it is another one. */
   readonly machineId?: string | undefined;
-}
-
-function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
-  return (
-    <div role="status" aria-live="polite" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-      <span style={text(12, MUTED)}>{label}</span>
-      {[0, 1, 2].map((index) => (
-        <div
-          key={index}
-          aria-hidden="true"
-          style={{
-            ...CARD_STYLE,
-            gap: 10,
-            opacity: 0.65,
-          }}
-        >
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-            <div
-              style={{
-                width: "34%",
-                height: 16,
-                borderRadius: "var(--radius-mark)",
-                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-              }}
-            />
-            <div
-              style={{
-                width: 140,
-                height: 22,
-                borderRadius: "var(--radius-mark)",
-                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-              }}
-            />
-          </div>
-          <div
-            style={{
-              width: "58%",
-              height: 12,
-              borderRadius: "var(--radius-mark)",
-              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-            }}
-          />
-        </div>
-      ))}
-    </div>
-  );
 }
 
 export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainProps = {}) {
@@ -132,14 +74,10 @@ export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainPro
   const locale = useWebLocale();
   const webT = useWebT();
   const copy = getSecretsCopy(locale);
-  const isFenced = useVaultFenceIsOn() && !remoteVault;
   const hostClient = useOptionalHostClient();
-  const searchId = useId();
 
   const [loadState, setLoadState] = useState<LoadState>({ kind: "loading" });
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [scopeFilter, setScopeFilter] = useState<SecretScopeFilter>("all");
-  const [searchQuery, setSearchQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -172,10 +110,6 @@ export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainPro
       active = false;
     };
   }, [store, hostClient, reloadNonce]);
-
-  const handleRetry = () => {
-    setReloadNonce((n) => n + 1);
-  };
 
   const handleCreateSecret = async (
     input: CreateSecretInput,
@@ -239,14 +173,23 @@ export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainPro
     return result;
   };
 
-  const secrets = loadState.kind === "ready" ? loadState.secrets : [];
-  const counts = countSecretsByScope(secrets);
-  const filteredSecrets = filterSecrets(secrets, scopeFilter, searchQuery);
-  const vaultCount = secrets.filter((entry) => entry.source === "local_vault").length;
-  const uniqueDomains = new Set(
-    secrets.map((entry) => entry.domain?.trim().toLowerCase()).filter((item): item is string => Boolean(item)),
-  ).size;
+  const handleUpdateSecret = async (id: string, patch: SecretMetadataPatch): Promise<SecretsMutationResult<SecretEntry>> => {
+    const result = await activeStore.updateSecret(id, patch);
+    if (!result.ok) return result;
+    const { entry } = result;
+    if (entry) {
+      setLoadState((prev) => (prev.kind === "ready" ? { kind: "ready", secrets: prev.secrets.map((item) => (item.id === id ? entry : item)) } : prev));
+      setStatusNotice(webT("settings.secrets.statusUpdated", { name: entry.name }));
+    } else {
+      setReloadNonce((n) => n + 1);
+    }
+    return result;
+  };
 
+  const openCreate = () => {
+    setStatusNotice(null);
+    setCreateOpen(true);
+  };
   const canAdd = loadState.kind === "ready";
 
   return (
@@ -270,50 +213,14 @@ export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainPro
           {canAdd ? (
             <button
               type="button"
-              onClick={() => {
-                setStatusNotice(null);
-                setCreateOpen((prev) => !prev);
-              }}
-              style={createOpen ? SECONDARY_BUTTON : PRIMARY_BUTTON}
-              data-secret-btn={createOpen ? "secondary" : "primary"}
+              onClick={openCreate}
+              style={PRIMARY_BUTTON}
+              data-secret-btn="primary"
             >
-              {createOpen ? copy.closeFormButton : copy.addSecretButton}
+              {copy.addSecretButton}
             </button>
           ) : null}
         </header>
-
-        <section
-          aria-label={copy.safetyTitle}
-          style={{
-            ...CARD_STYLE,
-            gap: 10,
-            padding: "14px 18px",
-          }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <span style={text(13, INK, 600)}>{copy.safetyTitle}</span>
-            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.safetyBody}</p>
-          </div>
-          {/* Agents reach a saved value only through secret.fetch, which the host sends itself. */}
-          <div
-            data-secrets-agent-access="through-goat"
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "flex-start",
-              gap: 6,
-              borderTop: "1px solid var(--border-subtle, var(--goat2-line, #F0F0F0))",
-              paddingTop: 10,
-            }}
-          >
-            <StatusPill dot tone="muted" label={copy.agentAccessTitle} />
-            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{isFenced ? webT("settings.vaultFence.secretUse") : copy.agentAccessBody}</p>
-          </div>
-        </section>
-
-        {remoteVault ? null : <VaultFenceCard />}
-        {remoteVault ? null : <PasskeysStatusRow />}
-        <OnePasswordAccounts />
 
         {statusNotice ? (
           <div
@@ -353,167 +260,52 @@ export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainPro
         ) : loadState.kind === "disconnected" ||
           loadState.kind === "unavailable" ||
           loadState.kind === "error" ? (
-          <section
-            role="alert"
+          <SecretsLoadFailure state={loadState} copy={copy} onRetry={() => setReloadNonce((n) => n + 1)} />
+        ) : (
+          <SecretsVault
+            secrets={loadState.secrets}
+            copy={copy}
+            locale={locale}
+            onAdd={openCreate}
+            onRotate={handleRotateSecret}
+            onRevoke={handleRevokeSecret}
+            onUpdate={remoteVault ? undefined : handleUpdateSecret}
+          />
+        )}
+
+        <section
+          aria-label={copy.safetyTitle}
+          style={{
+            ...CARD_STYLE,
+            gap: 10,
+            padding: "14px 18px",
+          }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <span style={text(13, INK, 600)}>{copy.safetyTitle}</span>
+            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{remoteVault ? null : webT("settings.secrets.safetyEncrypted") + " "}{copy.safetyBody}</p>
+            {remoteVault ? <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{webT("settings.secrets.remoteEditNote")}</p> : null}
+          </div>
+          {/* Agents reach a saved value only through secret.fetch, which the host sends itself. */}
+          <div
+            data-secrets-agent-access="through-goat"
             style={{
-              ...CARD_STYLE,
-              ...(loadState.kind === "error" ? { border: "1px solid var(--goat2-danger-border, #F2C9C9)" } : {}),
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "flex-start",
+              gap: 6,
+              borderTop: "1px solid var(--border-subtle, var(--goat2-line, #F0F0F0))",
+              paddingTop: 10,
             }}
           >
-            <div style={text(14, INK, 600)}>
-              {loadState.kind === "disconnected"
-                ? copy.disconnectedTitle
-                : loadState.kind === "unavailable"
-                  ? copy.unavailableTitle
-                  : copy.errorTitle}
-            </div>
-            <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>
-              {loadState.message ??
-                (loadState.kind === "disconnected"
-                  ? copy.disconnectedBody
-                  : loadState.kind === "unavailable"
-                    ? copy.unavailableBody
-                    : copy.errorBody)}
-            </p>
-            <div>
-              <button
-                type="button"
-                data-secret-btn="secondary"
-                onClick={handleRetry}
-                style={SECONDARY_BUTTON}
-              >
-                {copy.retryButton}
-              </button>
-            </div>
-          </section>
-        ) : (
-          <>
-            {secrets.length > 0 ? (
-              <div
-                id="vault-credentials"
-                tabIndex={-1}
-                aria-label={copy.summaryTotalLabel}
-                style={{
-                  ...text(12, MUTED, 500),
-                  fontVariantNumeric: "tabular-nums",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                }}
-              >
-                <span>
-                  {webT("settings.secrets.inlineSummary", {
-                    total: secrets.length,
-                    local: vaultCount,
-                    domains: uniqueDomains,
-                  })}
-                </span>
-              </div>
-            ) : null}
+            <StatusPill dot tone="muted" label={copy.agentAccessTitle} />
+            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.agentAccessBody}</p>
+          </div>
+        </section>
 
-            {secrets.length > 0 ? (
-              <section
-                aria-label={copy.scopeFilterLabel}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  flexWrap: "wrap",
-                }}
-              >
-                <div
-                  role="tablist"
-                  aria-label={copy.scopeFilterLabel}
-                  className="goat2-segmented" style={{ flexWrap: "wrap" }}
-                >
-                  {SCOPE_FILTERS.map((scopeItem) => {
-                    const active = scopeFilter === scopeItem;
-                    return (
-                      <button
-                        key={scopeItem}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setScopeFilter(scopeItem)}
-                        className="goat2-segment"
-                      >
-                        <span>{copy.scopes[scopeItem]}</span>
-                        <span style={text(12, active ? MUTED : FAINT)}>{counts[scopeItem]}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div style={{ flex: "1 1 220px", maxWidth: 320, minWidth: 0 }}>
-                  <label htmlFor={searchId} style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)" }}>
-                    {copy.searchLabel}
-                  </label>
-                  <input
-                    id={searchId}
-                    type="search"
-                    value={searchQuery}
-                    placeholder={copy.searchPlaceholder}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    style={{ ...INPUT_STYLE, width: "100%" }}
-                  />
-                </div>
-              </section>
-            ) : null}
-
-            {secrets.length === 0 ? (
-              <section style={{ ...CARD_STYLE, padding: "24px 20px" }}>
-                <div style={text(15, INK, 600)}>{copy.emptyTitle}</div>
-                <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.emptyBody}</p>
-                {!createOpen ? (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setCreateOpen(true)}
-                      style={PRIMARY_BUTTON}
-                    >
-                      {copy.addSecretButton}
-                    </button>
-                  </div>
-                ) : null}
-              </section>
-            ) : filteredSecrets.length === 0 ? (
-              <section style={CARD_STYLE}>
-                <div style={text(14, INK, 600)}>{copy.filteredEmptyTitle}</div>
-                <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>
-                  {copy.filteredEmptyBody}
-                </p>
-                <div>
-                  <button
-                    type="button"
-                    data-secret-btn="secondary"
-                    onClick={() => {
-                      setScopeFilter("all");
-                      setSearchQuery("");
-                    }}
-                    style={SECONDARY_BUTTON}
-                  >
-                    {copy.clearFiltersButton}
-                  </button>
-                </div>
-              </section>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                {filteredSecrets.map((entry) => (
-                  <SecretRowCard
-                    key={entry.id}
-                    entry={entry}
-                    locale={locale}
-                    copy={copy}
-                    onRotate={handleRotateSecret}
-                    onRevoke={handleRevokeSecret}
-                  />
-                ))}
-              </div>
-            )}
-          </>
-        )}
+        {remoteVault ? null : <VaultFenceCard />}
+        {remoteVault ? null : <PasskeysStatusRow />}
+        <OnePasswordAccounts />
       </div>
     </main>
   );

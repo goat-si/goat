@@ -6,6 +6,7 @@ import { useWebT } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { RotateCcwIcon } from "../components/solar";
+import { useTextSecretCheck } from "../composer/useTextSecretCheck.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { keptPlace, unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { previewCheckpointRestore, type CheckpointPreview } from "../state/checkpointPlanRestore.ts";
@@ -38,7 +39,6 @@ export function UserMessageInlineEditor({
   const tr = useWebT();
   const client = useOptionalHostClient();
   const previewSeqRef = useRef(0);
-  const focusedRef = useRef(false);
   // The Edit button that opened the editor gets focus back on Cancel or Escape.
   const [returnFocus] = useState(() => (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null));
   // Another thread, another page or a row scrolled far away ends this editor: Edit on the same message goes on with its text.
@@ -104,6 +104,8 @@ export function UserMessageInlineEditor({
     });
   };
 
+  const { bar, box, write, send: sendChecked } = useTextSecretCheck({ text, setText, canSend: () => canSend, send, destination: request.threadId, focusEnd: true });
+
   const restoreOnly = () => {
     if (!canRestoreOnly) return;
     void onRestoreFilesOnly(plan?.planHash).then(afterOutcome);
@@ -127,24 +129,20 @@ export function UserMessageInlineEditor({
         cancel();
       }}
     >
+      {bar}
       <textarea
-        ref={(element) => {
-          if (!element || focusedRef.current) return;
-          focusedRef.current = true;
-          element.focus();
-          element.setSelectionRange(element.value.length, element.value.length);
-        }}
+        ref={box}
         aria-label={tr("editFromHere.editorLabel")}
         placeholder={tr("rollback.branch.promptPlaceholder")}
         rows={2}
         disabled={busy}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => write(event.target.value)}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
           if (isImeComposingEvent(event.nativeEvent)) return;
           event.preventDefault();
-          send();
+          if (canSend) sendChecked();
         }}
         className="field-sizing-content max-h-72 min-h-12 w-full resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
       />
@@ -184,7 +182,7 @@ export function UserMessageInlineEditor({
           <Button type="button" size="xs" variant="ghost" className={actionClass} disabled={busy} data-user-message-cancel="" onClick={cancel}>
             {tr("rollback.dialog.cancel")}
           </Button>
-          <Button type="button" size="xs" variant="default" className={actionClass} disabled={!canSend} data-user-message-resend="" onClick={send}>
+          <Button type="button" size="xs" variant="default" className={actionClass} disabled={!canSend} data-user-message-resend="" onClick={() => sendChecked()}>
             {busy ? tr("rollback.branch.sending") : tr(withFiles ? "editFromHere.restoreAndResend" : "editFromHere.resend")}
           </Button>
         </div>

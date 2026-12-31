@@ -644,23 +644,9 @@ mod tests {
     async fn unlinked_discord_and_telegram_threads_get_no_personal_capabilities() {
         use super::{effective_thread_capabilities, is_external_boundary, spawn_ceiling};
         use crate::core::commands::{NewThread, create_thread_with_workspace_and_capabilities};
-        use crate::core::{Host, HostOptions};
-        use crate::engine::fake::{FakeEngine, FakeScript};
-        use crate::stall::StallRecorder;
-        use crate::store::LaneAStore;
         use goat2_contracts::{EngineConfig, ModelSelection, RuntimeMode, ThreadId, ThreadKind};
-        use std::sync::Arc;
 
-        let dir = tempfile::tempdir().unwrap();
-        let (store, _) = LaneAStore::open(dir.path()).unwrap();
-        let host = Host::open(
-            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-            Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
-        host.start(&[]).await.unwrap();
+        let (host, _dir) = crate::core::test_hosts::make_host().await;
 
         let make_nt = || NewThread {
             kind: ThreadKind::Bot,
@@ -687,6 +673,7 @@ mod tests {
 
         for raw_id in [
             "thr_discord_unlinked_1",
+            "thr_discord_unlinked_automation_22",
             "thr_telegram_unlinked_1",
             "thr_discord_conv_1",
             "thr_telegram_conv_1",
@@ -717,6 +704,16 @@ mod tests {
                 is_external_boundary(&host, &tid),
                 "{raw_id} must be treated as external boundary"
             );
+            let caller = crate::api::Caller {
+                thread_id: tid,
+                run_id: goat2_contracts::RunId::new("channel-run"),
+                process_generation: 1,
+                kind: ThreadKind::Bot,
+            };
+            let denied =
+                super::authorize_local_owner(&host, &caller, "Creating a project").unwrap_err();
+            assert_eq!(denied.code, crate::api::ErrorCode::PermissionDenied);
+            assert_eq!(denied.reason, "not_allowed");
         }
 
         host.shutdown().await;

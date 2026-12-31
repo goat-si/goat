@@ -1,5 +1,6 @@
 package si.goat.mobile.features.library.memory
 
+import si.goat.mobile.features.threads.list.WorkspaceSearchHeader
 import si.goat.mobile.designsystem.components.requestFocusWhenShown
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
@@ -54,10 +55,24 @@ import si.goat.mobile.designsystem.l10n.appCopy
 /** RN features/workspace/LibraryTabScreen.tsx:325-334. */
 @Composable
 fun LibraryTabHeaderTrailing(state: LibrarySearchState) {
-    val current by state.snapshot.collectAsStateWithLifecycle()
     IconButton(onClick = state::toggleSearch) {
-        Icon(if (current.searchOpen) Icons.Rounded.Close else Icons.Rounded.Search, contentDescription = libraryText("Filter library"))
+        Icon(Icons.Rounded.Search, contentDescription = libraryText("Filter library"))
     }
+}
+
+@Composable
+internal fun LibrarySearchHeader(state: LibrarySearchState) {
+    val current by state.snapshot.collectAsStateWithLifecycle()
+    val label = libraryText(current.segment.searchLabel)
+    WorkspaceSearchHeader(
+        query = current.query,
+        onQueryChange = { state.query = it },
+        onClear = { state.query = "" },
+        onCancelSearch = state::toggleSearch,
+        modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = label },
+        placeholder = libraryText(current.segment.placeholder),
+        clearLabel = libraryText("Clear search"),
+    )
 }
 
 /** RN features/workspace/LibraryTabScreen.tsx:232-248,335-448,547-627. */
@@ -75,7 +90,6 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
 ) {
     val current by search.snapshot.collectAsStateWithLifecycle()
-    val searchAccessibility = libraryText(current.segment.searchLabel)
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val library = coreClient as? GoatLibraryClient
     val capabilities by (library?.libraryPhoneCapabilities ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsStateWithLifecycle()
@@ -128,28 +142,7 @@ fun LibraryScreen(
             recentIds = fleetState.recentIds, allowAllOption = false, preserveOrder = true,
             onTogglePin = fleet::togglePin)
     }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    BackHandler(enabled = current.searchOpen) {
-        if (keyboardVisible) keyboard?.hide() else search.toggleSearch()
-    }
     Column(modifier = modifier.fillMaxSize()) {
-        if (current.searchOpen) {
-            var focused by remember { mutableStateOf(false) }
-            val focus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { focus.requestFocusWhenShown() }
-            OutlinedTextField(
-                value = current.query,
-                onValueChange = { search.query = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = searchAccessibility },
-                placeholder = { Text(libraryText(current.segment.placeholder)) },
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = {
-                    GoatSearchClearButton(current.query, focused, onClear = { search.query = "" }, clearLabel = libraryText("Clear search"), onExit = search::toggleSearch)
-                },
-            )
-        }
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             val titles = LibrarySegment.entries.map { libraryText(it.title) }
             val titleStyle = fittingLabelStyle(titles, MaterialTheme.typography.labelLarge, maxWidth / titles.size - SegmentTitleInset * 2)

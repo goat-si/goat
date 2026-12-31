@@ -629,7 +629,7 @@ async fn a_parent_archived_during_the_launch_leaves_the_thread_in_its_job() {
         }))],
     )
     .unwrap();
-    let placed = plan.place(&host, &card(&host, &loose));
+    let placed = plan.place(&host, &card(&host, &loose)).unwrap();
     assert!(placed.parent_refused.is_some());
     assert_eq!(
         placed.job.unwrap().job_id.as_str(),
@@ -711,7 +711,10 @@ async fn a_store_that_does_not_open_stops_only_a_launch_that_names_a_job() {
     let launched = agent.launch(&host, json!({"title": "T", "cwd": cwd})).await;
     assert!(launched.get("job").is_none(), "{launched}");
     let made = card(&host, &launched);
-    assert!(made.external_job_id.is_none() && made.origin_client.is_none());
+    assert!(made.external_job_id.is_none());
+    // What its agent may do depends on this mark, so it never needs the store.
+    let origin = made.origin_client.unwrap();
+    assert_eq!((origin.label.as_str(), origin.key.len()), ("A", 35));
     let before = cards(&host);
     let named = agent
         .try_launch(&host, json!({"title": "T", "cwd": cwd, "jobKey": "k"}))

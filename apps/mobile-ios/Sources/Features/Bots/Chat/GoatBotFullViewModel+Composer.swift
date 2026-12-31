@@ -198,7 +198,8 @@ extension GoatBotFullViewModel {
         guard queuedEdit == nil else {
             return chatCanCompose && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        return chatCanCompose && hasDraft && attachmentsBeingPrepared == 0
+        return chatCanCompose && hasDraft && attachmentsBeingPrepared == 0 &&
+            (attachments.isEmpty || !parity.live.attachmentRelayUnavailable)
     }
 
     /// RN showStopAction: no draft and a turn is running (GoatBotComposer.tsx:114).
@@ -444,7 +445,8 @@ extension GoatBotFullViewModel {
     public var canOpenNewChat: Bool { bot?.chatTabsSupported == true && bot?.isConnected == true }
 
     public func newChat() async {
-        guard canOpenNewChat, let bot else { return }
+        guard canOpenNewChat, let bot, openingChats.insert([bot.machineID, bot.id]).inserted else { return }
+        defer { openingChats.remove([bot.machineID, bot.id]) }
         let captured = generation
         do {
             let chat = try await service.openChat(botID: bot.id)

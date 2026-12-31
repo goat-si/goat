@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w4c_handoff_solve">在浏览器中处理</string>
+    <string name="w4c_handoff_done">完成，让智能体继续</string>
+    <string name="w4c_need_captcha">人机验证</string>
+    <string name="w4c_need_sign_in">登录</string>
+    <string name="w4c_need_two_factor">验证码</string>
+    <string name="w4c_need_payment">付款</string>
+</resources>

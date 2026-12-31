@@ -2,12 +2,13 @@
 //! port routes headless tab calls, live frames and policy pushes through it.
 
 use super::test_support::{Server, html};
+use crate::direct_cdp::test_support::browser_policy;
 use crate::screen::headless_browser::{
     FallbackTabPort, HeadlessBrowser, HeadlessBrowserConfig, HeadlessReadiness,
 };
 use crate::screen::relay::{TabPort, TabRelay, TabSend};
 use goat2_contracts::ThreadId;
-use goat2_contracts::screen_relay::{ScreenBrowserPolicy, ScreenTabOutcome, ScreenTabRequest};
+use goat2_contracts::screen_relay::{ScreenTabOutcome, ScreenTabRequest};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -86,12 +87,7 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
     ));
     // Policy pushed through the fallback port reaches the direct backend and closes the blocked tab.
     client
-        .set_browser_policy(ScreenBrowserPolicy {
-            generation: 5,
-            agent_access: true,
-            blocked_browser_hosts: vec!["127.0.0.1".to_owned()],
-            capture_redaction: None,
-        })
+        .set_browser_policy(browser_policy(5, &["127.0.0.1"]))
         .await;
     let status: ScreenTabRequest =
         serde_json::from_value(json!({"op": "status", "tabRef": tab})).unwrap();

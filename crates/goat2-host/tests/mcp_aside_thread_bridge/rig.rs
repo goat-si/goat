@@ -127,6 +127,7 @@ impl Rig {
         // Agents get another address than the programs outside GOAT, and Aside is one of those.
         host.set_agent_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
+        host.sandbox_probe().wait_settled().await; // Windows lists goat_run only after it.
         let app = goat2_host::mcp::router(Arc::new(McpSurface(host.clone())))
             .into_make_service_with_connect_info::<std::net::SocketAddr>();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

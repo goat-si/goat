@@ -18,7 +18,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.RosterSections
-import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
+import si.goat.mobile.features.threads.list.WorkspaceSearchHeader
 
 /** A roster this small is read faster than it is searched. */
 internal const val BOT_SEARCH_MIN_BOTS = 2
@@ -36,23 +36,19 @@ internal fun botSearchSections(tab: RosterSections, query: String): RosterSectio
 
 /** What the header's search button does, or null while the roster is too small to search. An open search can always be closed. */
 @Composable
-internal fun botsSearchToggle(coreClient: GoatCoreClient, state: BotsTabState): (() -> Unit)? {
+internal fun botsSearchAction(coreClient: GoatCoreClient, state: BotsTabState): (() -> Unit)? {
     val rosterClient = coreClient as? GoatBotRosterClient ?: return null
     val isLongEnough by remember(rosterClient) {
         rosterClient.botRoster.map { it.entries.size >= BOT_SEARCH_MIN_BOTS }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = rosterClient.botRoster.value.entries.size >= BOT_SEARCH_MIN_BOTS)
-    return when {
-        state.searchOpen -> state::cancelSearch
-        isLongEnough -> state::openSearch
-        else -> null
-    }
+    return if (isLongEnough) state::openSearch else null
 }
 
-/** The field under the header, the same one as in Threads. */
+/** The search in the place of the header, the same one as in Threads. */
 @Composable
-internal fun BotsInlineSearchRow(state: BotsTabState) {
+internal fun BotsSearchHeader(state: BotsTabState) {
     val label = stringResource(R.string.b25_bots_search)
-    ThreadsInlineSearchRow(
+    WorkspaceSearchHeader(
         query = state.query,
         onQueryChange = { state.query = it },
         onClear = { state.query = "" },

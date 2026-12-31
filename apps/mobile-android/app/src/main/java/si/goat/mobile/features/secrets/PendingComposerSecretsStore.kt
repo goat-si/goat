@@ -405,11 +405,13 @@ class PendingComposerSecretsStore internal constructor(
         return null
     }
 
-    /** The names the next message carries. */
-    fun unsentNames(threadKey: String): List<String> {
+    /** The keys the next message names. */
+    fun unsent(threadKey: String): List<PendingComposerSecretChip> {
         expire()
-        return threads[threadKey]?.chips?.value.orEmpty().filterNot { it.sent }.map { it.name }
+        return threads[threadKey]?.chips?.value.orEmpty().filterNot { it.sent }
     }
+
+    fun unsentNames(threadKey: String): List<String> = unsent(threadKey).map { it.name }
 
     fun markSent(threadKey: String, names: Collection<String>) =
         updateChips(threadKey) { if (it.name in names) it.copy(sent = true, secured = true) else it }
@@ -450,21 +452,24 @@ class PendingComposerSecretsStore internal constructor(
         expire()
         val found = ComposerSecretScanner.detect(text)
         if (found.isEmpty()) return ComposerPasteRoute.PlainText
-        val open = if (mayFillRequest && found.size == 1) openRequestFor(threadKey) else null
+        // After a failed scan the whole text counts as a key. It must not answer a request.
+        val isOneKey = found.singleOrNull()?.let { it.ruleId != ComposerSecretScanner.SCAN_FAILED } == true
+        val open = if (mayFillRequest && isOneKey) openRequestFor(threadKey) else null
         if (open != null) {
             open.fill(SecretRequestDraft.FIELD_SECRET, found.single().value)
             return ComposerPasteRoute.FilledRequest(open.key.requestId, withoutSecrets(text, found))
         }
         val secrets = thread(threadKey)
-        val names = found.map { secret ->
+        val names = found.mapNotNull { secret ->
             val known = secrets.values.entries.firstOrNull { (_, value) -> value.contentEquals(secret.value.toCharArray()) }?.key
             if (known != null) updateChips(threadKey) { if (it.id == known) it.copy(sent = false) else it }
             secrets.chips.value.firstOrNull { it.id == known }?.name ?: run {
                 val taken = secrets.chips.value.mapTo(HashSet()) { it.name }
-                // A name that is refused must not send the key back into the message.
+                // A name that is refused must not send the key back into the message. Without the shared core no name is accepted,
+                // and the key is dropped.
                 (add(threadKey, ComposerSecretScanner.uniqueName(secret.name, taken), secret.value, secured = false)
-                    ?: checkNotNull(add(threadKey, ComposerSecretScanner.uniqueName("API_KEY", taken), secret.value, secured = false)))
-                    .name
+                    ?: add(threadKey, ComposerSecretScanner.uniqueName("API_KEY", taken), secret.value, secured = false))
+                    ?.name
             }
         }
         return ComposerPasteRoute.HeldAsChips(withoutSecrets(text, found), names)

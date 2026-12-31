@@ -14,7 +14,7 @@ async function readNativeTurnItem(
   agent: AgentEntry,
   unavailableReason: string,
 ): Promise<{ readonly data: AgentDetailData; readonly stillActive: boolean }> {
-  // A workflow's agent has no item. A host that can read its transcript takes the engine's id for it.
+  // A snapshot-only member has no stored call. Its transcript is addressed by the engine's agent id.
   const member = agent.workflowKey !== undefined;
   const itemId = agent.itemId ?? (member ? agent.subagentId : null);
   if (!itemId) return { data: { kind: "unavailable", reason: unavailableReason }, stillActive: false };

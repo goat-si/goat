@@ -8,7 +8,15 @@
   var parentElementOf = native(Node.prototype, "parentElement");
   var childNodesOf = native(Node.prototype, "childNodes");
   var shadowRootOf = native(Element.prototype, "shadowRoot");
-  var assignedSlotOf = native(Element.prototype, "assignedSlot");
+  var slotOfElement = native(Element.prototype, "assignedSlot");
+  var slotOfText = native(Text.prototype, "assignedSlot");
+  function assignedSlotOf(node) {
+    var type = nodeTypeOf(node);
+    return type === 1 ? slotOfElement(node) : type === 3 ? slotOfText(node) : null;
+  }
+  function flatParent(node) {
+    return assignedSlotOf(node) || parentNodeOf(node) || node.host || null;
+  }
   var firstChildOf = native(Node.prototype, "firstChild");
   var nextSiblingOf = native(Node.prototype, "nextSibling");
   var nodeTypeOf = native(Node.prototype, "nodeType");
@@ -107,10 +115,50 @@
     if (tag !== "INPUT") return "contenteditable";
     return INPUT_KINDS.indexOf(type) >= 0 ? type : "other";
   }
+  function optionLabel(option) {
+    // An option can hold elements, and some of them can be dots.
+    for (var child = attributeOf(option, "label") ? null : firstChildOf(option); child; child = nextSiblingOf(child)) {
+      if (nodeTypeOf(child) === 1) return unmarked(visibleText(option));
+    }
+    return drawnWords(option.label || option.textContent || "", option).trim();
+  }
+  var MAX_OPTIONS = 50;
+  // An option as it is listed, by its place in el.options, which selecting by index counts in too, or null when hidden.
+  function listedOption(option, index) {
+    var group = parentElementOf(option);
+    var grouped = Boolean(group) && tagOf(group) === "OPTGROUP";
+    function shows(part) {
+      return isDisplayed(part, frame.win.getComputedStyle(part));
+    }
+    if (!shows(option) || (grouped && !shows(group))) return null;
+    var listed = { index: index, label: optionLabel(option) };
+    if (option.disabled || (grouped && group.disabled)) listed.disabled = true;
+    return listed;
+  }
+  // The first options a person can see. A chosen one further on takes the last place. The rest is only counted.
+  function listOptions(el, state) {
+    if (reading || tagOf(el) !== "SELECT") return;
+    var options = el.options;
+    var listed = [];
+    var at = 0;
+    for (; at < options.length && at < 1000 && listed.length < MAX_OPTIONS; at += 1) {
+      var option = listedOption(options[at], at);
+      if (option) listed.push(option);
+    }
+    var more = options.length - at;
+    var chosen = el.selectedIndex >= at ? listedOption(options[el.selectedIndex], el.selectedIndex) : null;
+    if (chosen) {
+      if (listed.length === MAX_OPTIONS) listed.pop();
+      else more -= 1;
+      listed.push(chosen);
+    }
+    state.options = listed;
+    if (more > 0) state.moreOptions = more;
+  }
   // What is chosen in a control that takes no typed text, or null.
   function chosenState(el, tag, type) {
     if (tag === "SELECT") {
-      var labels = Array.from(el.selectedOptions || [], function (o) { return (o.label || o.textContent || "").trim(); }).filter(Boolean);
+      var labels = Array.from(el.selectedOptions || [], optionLabel).filter(Boolean);
       return { filled: labels.length > 0, selected: labels };
     }
     if (tag !== "INPUT") return null;
@@ -118,9 +166,7 @@
     return type === "file" ? { filled: Boolean(el.files && el.files.length > 0) } : null;
   }
   function holdsSecret(el, style, type, value) {
-    var security = style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "";
-    security = String(security).trim().toLowerCase();
-    if (type === "password" || (security !== "" && security !== "none")) return true;
+    if (type === "password" || (style && isDotted(style))) return true;
     var autocomplete = tracker && typeof tracker.readAttr === "function" ? tracker.readAttr(el, "autocomplete") : attributeOf(el, "autocomplete");
     if (SENSITIVE_AUTOCOMPLETE.test(autocomplete || "")) return true;
     var hints = ["name", "id", "aria-label", "placeholder", "title"].map(function (key) { return attributeOf(el, key) || ""; });

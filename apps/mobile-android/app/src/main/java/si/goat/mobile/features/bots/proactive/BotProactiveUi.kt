@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots.proactive
 
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -23,13 +25,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -217,14 +217,16 @@ private fun ErrorLine(message: String) {
 @Composable
 private fun DraftReviewSheet(review: BotDraftReview, controller: BotProactiveController, text: BotText) {
     val colors = GoatTheme.colors
-    val dismissable by rememberUpdatedState(!review.sending)
+    val form = rememberGoatFormSheet(isDirty = review.text != review.draft?.draftText.orEmpty(), isBusy = review.sending, onClose = controller::closeReview)
     ModalBottomSheet(
         onDismissRequest = controller::closeReview,
         modifier = Modifier.clearFocusOnOutsideTouch(),
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { dismissable }),
+        sheetState = form.state,
+        properties = form.properties,
         containerColor = colors.screen,
         contentColor = colors.foreground,
     ) {
+        GoatFormSheetBack(form)
         Column(
             Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
@@ -237,7 +239,7 @@ private fun DraftReviewSheet(review: BotDraftReview, controller: BotProactiveCon
                     color = colors.foreground,
                     modifier = Modifier.weight(1f).semantics { heading() },
                 )
-                BotPill(text.of("Close", "닫기"), controller::closeReview, enabled = !review.sending)
+                BotPill(text.of("Close", "닫기"), form.close, enabled = !review.sending)
             }
             val channel = review.draft?.channelName?.takeIf { it.isNotBlank() } ?: review.challenge?.channelId ?: review.item.source
             Text(

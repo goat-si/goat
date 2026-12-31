@@ -534,7 +534,9 @@ async fn read_frame(
         return None;
     }
     withhold_fenced_subframes(&mut raw, blocked_hosts);
-    let secrets = frame_secrets(on).await?;
+    let mut secrets = frame_secrets(on).await?;
+    let dotted = Box::pin(super::pierce::closed_slot_secrets(on)).await?;
+    secrets.sensitive_values.extend(dotted);
     // The values must come from the document that was walked, not from one that replaced it since.
     scope_is_open(on, on.frame.as_ref()?).ok()?;
     Some(FrameRead { raw, secrets })
@@ -750,6 +752,9 @@ pub(crate) async fn merge_frames(
             if let Some(generation) = child["domGeneration"].as_u64() {
                 raw["frameGenerations"][&name] = json!(generation);
             }
+            let unseen = [&*raw, &child].map(|doc| doc["unseenChanges"].as_u64().unwrap_or(0));
+            raw["unseenChanges"] = json!(unseen[0] + unseen[1]);
+            raw["hasTicked"] = json!(raw["hasTicked"] == true || child["hasTicked"] == true);
             publish_ids(handle, &scope, &mut elements);
             let mut dropped = child["omittedCap"].as_u64().unwrap_or(0);
             let Some(all) = raw["elements"].as_array_mut() else {

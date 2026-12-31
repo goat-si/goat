@@ -360,14 +360,48 @@ async fn claude_code_mode_host(
     (host, claude)
 }
 
+/// The start-time probe runs off the request path. The timeout only guards against a hang.
+async fn probe_settles(host: &Host) {
+    let limit = std::time::Duration::from_secs(180);
+    (tokio::time::timeout(limit, host.sandbox_probe().wait_settled()).await).expect("settles");
+}
+
+/// A sandbox test that ends with this result once it is released, or when nobody can release it.
+fn sandbox_test(
+    release: tokio::sync::oneshot::Receiver<()>,
+    result: Result<(), String>,
+) -> crate::core::SandboxProbeRunner {
+    use crate::screen::win_sandbox::SandboxProbeOutcome;
+    let once = std::sync::Mutex::new(Some((release, result)));
+    Arc::new(move |state, _helper| {
+        let (release, result) = once.lock().unwrap().take().expect("one test per host");
+        Box::pin(async move {
+            let test = move || async move {
+                let _ = release.await;
+                result
+            };
+            let hour = std::time::Duration::from_secs(3600);
+            match state.probe_once(hour, test).await.outcome {
+                SandboxProbeOutcome::Ok => Ok(()),
+                SandboxProbeOutcome::Failed(reason) => Err(reason),
+            }
+        })
+    })
+}
+
 /// Starts a claudeAgent thread and returns the system prompt its session started with.
 async fn start_claude_code_mode_thread(
     host: &Host,
     claude: &crate::engine::fake::FakeEngine,
 ) -> String {
+    let sessions = claude.start_instructions().len();
+    open_claude_thread(host, "start-claude-cm").await;
+    next_prompt(claude, sessions).await
+}
+
+async fn open_claude_thread(host: &Host, request: &str) {
     use crate::api::WsHost;
     use goat2_contracts::{ClientFrame, ModelSelection};
-    use std::time::Duration;
 
     let _resp = host
         .command(ClientFrame::StartThread {
@@ -376,8 +410,8 @@ async fn start_claude_code_mode_thread(
             attachments: None,
             context_records: None,
             machine: None,
-            req_id: "start-claude-cm".into(),
-            client_request_id: "start-claude-cm".into(),
+            req_id: request.into(),
+            client_request_id: request.into(),
             kind: ThreadKind::User,
             title: Some("claude-cm".into()),
             bot_id: None,
@@ -397,11 +431,16 @@ async fn start_claude_code_mode_thread(
         })
         .await
         .unwrap();
+}
+
+/// The system prompt of the session that starts after so many others.
+async fn next_prompt(claude: &crate::engine::fake::FakeEngine, sessions: usize) -> String {
+    use std::time::Duration;
 
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Some(first) = claude.start_instructions().into_iter().next() {
-                return first
+            if let Some(next) = claude.start_instructions().into_iter().nth(sessions) {
+                return next
                     .and_then(|i| i.append_system_prompt)
                     .unwrap_or_default();
             }
@@ -416,7 +455,6 @@ async fn start_claude_code_mode_thread(
 #[tokio::test]
 async fn code_mode_skill_materializes_at_start_and_injects_pointer_for_claude_driver() {
     use std::collections::BTreeMap;
-    use std::time::Duration;
 
     // Windows lists code mode only after the AppContainer first-run probe passed, and the
     // probe spawns the real helper.
@@ -424,14 +462,7 @@ async fn code_mode_skill_materializes_at_start_and_injects_pointer_for_claude_dr
     crate::screen::test_support::ensure_helper();
     let dir = tempfile::tempdir().unwrap();
     let (host, claude) = claude_code_mode_host(dir.path(), None).await;
-    // The start-time probe runs off the request path; wait for its recorded outcome (the
-    // timeout only guards against a hang, the probe has its own deadline).
-    tokio::time::timeout(
-        Duration::from_secs(180),
-        host.sandbox_probe().wait_settled(),
-    )
-    .await
-    .expect("sandbox probe settles");
+    probe_settles(&host).await;
     assert_eq!(host.sandbox_probe().gate_reason(), None);
 
     let prompt = start_claude_code_mode_thread(&host, &claude).await;
@@ -444,14 +475,8 @@ async fn code_mode_skill_materializes_at_start_and_injects_pointer_for_claude_dr
         .expect("code-mode skill path materialized");
     assert!(cm_path.is_file());
     let env: BTreeMap<_, _> = skills[0].safe_env().into_iter().collect();
-    assert_eq!(
-        env.get("GOAT_CODE_MODE_SKILL").map(String::as_str),
-        Some("on")
-    );
-    assert_eq!(
-        env.get("GOAT_CODE_MODE_SKILL_PATH").map(String::as_str),
-        Some(cm_path.to_string_lossy().as_ref())
-    );
+    assert_eq!(env["GOAT_CODE_MODE_SKILL"], "on");
+    assert_eq!(env["GOAT_CODE_MODE_SKILL_PATH"], cm_path.to_string_lossy());
     assert!(prompt.contains("<code_mode>"), "{prompt}");
     let expected_cm_path = crate::skills::compress_path_for_prompt(cm_path);
     assert!(
@@ -467,18 +492,11 @@ async fn code_mode_skill_materializes_at_start_and_injects_pointer_for_claude_dr
 /// new session even though the provider, the probe and the sandbox would allow it.
 #[tokio::test]
 async fn a_disabled_code_mode_skill_keeps_code_mode_out_of_the_session_prompt() {
-    use std::time::Duration;
-
     #[cfg(windows)]
     crate::screen::test_support::ensure_helper();
     let dir = tempfile::tempdir().unwrap();
     let (host, claude) = claude_code_mode_host(dir.path(), None).await;
-    tokio::time::timeout(
-        Duration::from_secs(180),
-        host.sandbox_probe().wait_settled(),
-    )
-    .await
-    .expect("sandbox probe settles");
+    probe_settles(&host).await;
     assert_eq!(host.sandbox_probe().gate_reason(), None);
     host.settings_store()
         .update(|s| s.disabled_built_in_skills = vec!["code-mode".to_owned()])
@@ -496,59 +514,47 @@ async fn a_disabled_code_mode_skill_keeps_code_mode_out_of_the_session_prompt() 
 }
 
 /// A sandbox_probe.json left in the data dir (what an earlier build wrote, or a forgery) does
-/// not turn code mode on: the host deletes it, and until this start's probe passes the gate
-/// says pending and no code-mode skill is offered.
+/// not turn code mode on: the host deletes it, and the gate says pending until this start's probe
+/// passes. A session that starts before waits for it, and a Stop ends that wait.
 #[tokio::test]
-async fn a_forged_probe_file_does_not_enable_code_mode_before_the_probe_passes() {
+async fn a_session_waits_for_the_sandbox_probe_which_no_forged_file_replaces() {
+    use crate::screen::win_sandbox::{LEGACY_PROBE_CACHE_FILE, PROBE_PENDING_REASON};
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
-    let forged = dir
-        .path()
-        .join(crate::screen::win_sandbox::LEGACY_PROBE_CACHE_FILE);
-    std::fs::write(
-        &forged,
-        r#"{"version":1,"sandbox":"win-appcontainer-v1","helperSha256":"x","osBuild":"y"}"#,
-    )
-    .unwrap();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
-    let release_rx = std::sync::Mutex::new(Some(release_rx));
-    let runner: crate::core::SandboxProbeRunner = Arc::new(move |state, _helper| {
-        let release = release_rx.lock().unwrap().take();
-        Box::pin(async move {
-            let run = state
-                .probe_once(Duration::from_secs(3600), move || async move {
-                    if let Some(release) = release {
-                        let _ = release.await;
-                    }
-                    Ok(())
-                })
-                .await;
-            match run.outcome {
-                crate::screen::win_sandbox::SandboxProbeOutcome::Ok => Ok(()),
-                crate::screen::win_sandbox::SandboxProbeOutcome::Failed(reason) => Err(reason),
-            }
-        })
-    });
+    let forged = dir.path().join(LEGACY_PROBE_CACHE_FILE);
+    std::fs::write(&forged, r#"{"version":1,"sandbox":"win-appcontainer-v1"}"#).unwrap();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let runner = sandbox_test(released, Ok(()));
     let (host, claude) = claude_code_mode_host(dir.path(), Some(runner)).await;
-    assert!(
-        !forged.exists(),
-        "the old probe file is deleted at host open"
-    );
-    assert_eq!(
-        host.sandbox_probe().gate_reason().as_deref(),
-        Some(crate::screen::win_sandbox::PROBE_PENDING_REASON)
-    );
-    let prompt = start_claude_code_mode_thread(&host, &claude).await;
-    assert_eq!(claude.start_skills()[0].code_mode_skill_path, None);
-    assert!(!prompt.contains("<code_mode>"), "{prompt}");
+    assert!(!forged.exists(), "deleted at host open");
+    let waits = async |sessions| {
+        let started = next_prompt(&claude, sessions);
+        let started = tokio::time::timeout(Duration::from_millis(500), started).await;
+        assert!(started.is_err(), "started before the probe passed");
+        assert_eq!(
+            host.sandbox_probe().gate_reason().as_deref(),
+            Some(PROBE_PENDING_REASON)
+        );
+    };
+    open_claude_thread(&host, "stopped").await;
+    waits(0).await;
+    let cards = host.store().cards();
+    let stopped = cards.iter().find(|c| c.kind == ThreadKind::User).unwrap();
+    host.stop_thread(&stopped.id, true).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.admitted_starts() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a stop ends the wait");
 
-    // The probe passes: now the gate opens.
-    release_tx.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(30), host.sandbox_probe().wait_settled())
-        .await
-        .expect("sandbox probe settles");
-    assert_eq!(host.sandbox_probe().gate_reason(), None);
+    let sessions = claude.start_instructions().len();
+    open_claude_thread(&host, "waiting").await;
+    waits(sessions).await;
+    release.send(()).unwrap();
+    assert!((next_prompt(&claude, sessions).await).contains("<code_mode>"));
     host.shutdown().await;
 }
 
@@ -557,22 +563,11 @@ async fn failed_sandbox_probe_keeps_code_mode_off_and_surfaces_its_reason() {
     use std::time::Duration;
 
     const REASON: &str = "appcontainer_verify_failed: injected";
-    let runner: crate::core::SandboxProbeRunner = Arc::new(|state, _helper| {
-        Box::pin(async move {
-            let run = state
-                .probe_once(Duration::from_secs(60), || async { Err(REASON.to_owned()) })
-                .await;
-            match run.outcome {
-                crate::screen::win_sandbox::SandboxProbeOutcome::Ok => Ok(()),
-                crate::screen::win_sandbox::SandboxProbeOutcome::Failed(reason) => Err(reason),
-            }
-        })
-    });
+    let (_, released) = tokio::sync::oneshot::channel::<()>();
+    let runner = sandbox_test(released, Err(REASON.to_owned()));
     let dir = tempfile::tempdir().unwrap();
     let (host, claude) = claude_code_mode_host(dir.path(), Some(runner)).await;
-    tokio::time::timeout(Duration::from_secs(30), host.sandbox_probe().wait_settled())
-        .await
-        .expect("sandbox probe settles");
+    probe_settles(&host).await;
     assert_eq!(host.sandbox_probe().gate_reason().as_deref(), Some(REASON));
 
     // Code mode is not offered: no skill, no pointer, no code_mode guidance.

@@ -164,7 +164,7 @@ describe("references", () => {
     fill([...document.querySelectorAll("label")][1]?.textContent ?? "", "TOKEN");
     act(() => find("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await settle();
-    expect(inserted).toHaveBeenCalledWith("op://Dev/item/field ", [], false);
+    expect(inserted).toHaveBeenCalledWith({ text: "op://Dev/item/field ", chips: [], asPlainText: false });
   });
 });
 

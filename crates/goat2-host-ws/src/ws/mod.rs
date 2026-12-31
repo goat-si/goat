@@ -1,5 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
+mod app_events;
 mod board;
 mod codec;
 mod codex_hooks;

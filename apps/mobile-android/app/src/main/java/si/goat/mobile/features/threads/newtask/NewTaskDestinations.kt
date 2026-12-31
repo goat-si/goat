@@ -367,6 +367,7 @@ private fun AddProjectFlowScreen(
     var browseJob by remember { mutableStateOf<Job?>(null) }
     val publisher = rememberNewProjectPublisher()
     val publishState by publisher.state.collectAsStateWithLifecycle()
+    var adding by remember { mutableStateOf(false) }
     val creating = publishState.isRunning
     var publishWanted by rememberSaveable { mutableStateOf(false) }
     val publishAccount = rememberPublishAccount(coreClient as? LiveViewHostRpc, machineId, wanted = mode == AddProjectMode.NEW, publishing = publishWanted)
@@ -575,8 +576,8 @@ private fun AddProjectFlowScreen(
                     // Only a new project can do without a folder: the computer makes one from the title.
                     enabled = when {
                         publishes -> name.isNotBlank() && publishAccount.name != null && !creating
-                        mode == AddProjectMode.NEW -> pathOrUrl.isNotBlank() || name.isNotBlank()
-                        else -> pathOrUrl.isNotBlank()
+                        mode == AddProjectMode.NEW -> !adding && (pathOrUrl.isNotBlank() || name.isNotBlank())
+                        else -> !adding && pathOrUrl.isNotBlank()
                     },
                     onClick = {
                         val rpc = coreClient as? LiveViewHostRpc
@@ -588,22 +589,30 @@ private fun AddProjectFlowScreen(
                             publisher.create(rpc, machineId, name.trim(), publishAccount.name ?: return@Button)
                             return@Button
                         }
+                        if (adding) return@Button
+                        adding = true
                         scope.launch {
                             val trimmedPath = pathOrUrl.trim()
                             val trimmedName = name.trim()
                             val resolvedTitle = trimmedName.ifBlank { workspaceFolderName(trimmedPath).orEmpty() }
                             if (resolvedTitle.isEmpty()) {
                                 statusMessage = tr("Enter a project title or folder path.")
+                                adding = false
                                 return@launch
                             }
                             existingProjectAt(coreClient.newTaskCatalog.value, machineId, trimmedPath)?.let {
                                 showExisting(it)
+                                adding = false
                                 return@launch
                             }
                             val params = newProjectParams(resolvedTitle, trimmedPath, createFolder = mode == AddProjectMode.NEW)
                             when (val res = rpc.performLiveViewRpc(machineId, "create_project", params, "crq-${UUID.randomUUID()}")) {
+                                // The page is closing, so the button stays off.
                                 is CoreValueResult.Success -> navigator.goBack()
-                                is CoreValueResult.Failure -> statusMessage = res.message
+                                is CoreValueResult.Failure -> {
+                                    statusMessage = res.message
+                                    adding = false
+                                }
                             }
                         }
                     },

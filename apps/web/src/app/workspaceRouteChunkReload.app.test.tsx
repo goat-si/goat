@@ -12,6 +12,7 @@ import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { demoWorld } from "../host/demoWorld.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
+import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
 import { UiStore, type UiState } from "../ui-state/uiState.ts";
 
 const chunk = vi.hoisted(() => ({ botChat: true, threadMode: true }));
@@ -133,6 +134,14 @@ describe("a route chunk that keeps failing", () => {
     // discipline-allow: test-fixed-sleep observation window after the page settled; nothing the test waits for comes in it
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
     expect(reloads).toBe(1);
+  });
+
+  it("takes a direct link to Apps on the hosted web to another page, where nothing of apps is offered", { timeout: 30_000 }, async () => {
+    setHostedHttpSource(() => null);
+    try {
+      await loadUntilSettled({ mode: "apps", threadId: null }, showsFailure);
+      expect(page!.container.querySelector("[data-goat-apps-mode], [data-rail-apps]")).toBeNull();
+    } finally { setHostedHttpSource(null); }
   });
 
   it("recovers: with the chunk back, Reload renders the route and its guard clears", { timeout: 30_000 }, async () => {

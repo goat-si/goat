@@ -57,37 +57,37 @@ struct ForgeIssueEditSheet: View {
     private let viewModel: ForgeIssueDetailViewModel
     private let locale: Locale
     private let onSaved: () -> Void
-    private let originalLabels: Set<String>
-    private let originalAssignees: Set<String>
+    /// The issue the sheet opened with. The page behind can load a newer one, which these edits must not overwrite.
+    @State private var original: ForgeIssueDetail?
     @State private var title: String
     @State private var bodyText: String
     @State private var labels: Set<String>
     @State private var assignees: Set<String>
     @State private var query = ""
+    @State private var asksToDiscard = false
 
     init(viewModel: ForgeIssueDetailViewModel, locale: Locale, onSaved: @escaping () -> Void) {
         self.viewModel = viewModel
         self.locale = locale
         self.onSaved = onSaved
         let detail = viewModel.detail
-        originalLabels = Set(detail?.labels.map(\.name) ?? [])
-        originalAssignees = Set(detail?.assignees.map(\.login) ?? [])
+        _original = State(initialValue: detail)
         _title = State(initialValue: detail?.title ?? "")
         _bodyText = State(initialValue: detail?.body ?? "")
-        _labels = State(initialValue: originalLabels)
-        _assignees = State(initialValue: originalAssignees)
+        _labels = State(initialValue: Self.labels(of: detail))
+        _assignees = State(initialValue: Self.assignees(of: detail))
     }
 
-    private var isTruncated: Bool { viewModel.detail?.bodyTruncated == true }
-    private var titleChanged: Bool { title != viewModel.detail?.title ?? "" }
-    private var bodyChanged: Bool { !isTruncated && bodyText != viewModel.detail?.body ?? "" }
-    private var labelsChanged: Bool { labels != originalLabels }
-    private var assigneesChanged: Bool { assignees != originalAssignees }
-    private var canSave: Bool {
-        !viewModel.isSubmitting
-            && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (titleChanged || bodyChanged || labelsChanged || assigneesChanged)
-    }
+    private static func labels(of issue: ForgeIssueDetail?) -> Set<String> { Set(issue?.labels.map(\.name) ?? []) }
+    private static func assignees(of issue: ForgeIssueDetail?) -> Set<String> { Set(issue?.assignees.map(\.login) ?? []) }
+
+    private var isTruncated: Bool { original?.bodyTruncated == true }
+    private var titleChanged: Bool { title != original?.title ?? "" }
+    private var bodyChanged: Bool { !isTruncated && bodyText != original?.body ?? "" }
+    private var labelsChanged: Bool { labels != Self.labels(of: original) }
+    private var assigneesChanged: Bool { assignees != Self.assignees(of: original) }
+    private var hasChanges: Bool { titleChanged || bodyChanged || labelsChanged || assigneesChanged }
+    private var canSave: Bool { !viewModel.isSubmitting && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hasChanges }
 
     var body: some View {
         NavigationStack {
@@ -115,7 +115,7 @@ struct ForgeIssueEditSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(GoatL10n.string(.actionCancel, locale: locale)) { dismiss() }
+                    Button(GoatL10n.string(.actionCancel, locale: locale)) { if hasChanges { asksToDiscard = true } else { dismiss() } }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(GoatL10n.string(.actionSave, locale: locale)) { Task { await save() } }
@@ -123,6 +123,7 @@ struct ForgeIssueEditSheet: View {
                 }
             }
         }
+        .goatKeepsUnsavedText(hasChanges, asksToDiscard: $asksToDiscard) { dismiss() }
         .task { await viewModel.loadEditCandidates() }
     }
 

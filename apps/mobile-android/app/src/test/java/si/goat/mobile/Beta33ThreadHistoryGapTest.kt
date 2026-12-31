@@ -139,6 +139,28 @@ class Beta33ThreadHistoryGapTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
+    fun aProviderEchoKeepsTheUploaderAcrossPages() = open { bridge, client ->
+        val body = "<remote_reports>\nReport 1 from thread \"Build\" on \"Studio\" [\"review\"]: progress\n> Checks\n</remote_reports>"
+        fun message(id: String) = JSONObject().put("text", body).put("attachments", JSONArray().put(JSONObject().put("id", id).put("name", "$id.json")))
+        val sources = listOf("user", "child")
+        val echoes = sources.mapIndexed { i, id -> line(971 + i).put("item", message(id).put("type", "user_message").put("messageId", id).put("creationSource", "provider")) }
+        val newest = page(echoes + (973..1_000).map(::line))
+        bridge.answer(bridge.newestReads().single(), newest)
+        runCurrent()
+        val accepted = sources.mapIndexed { i, id -> message(id).put("seq", 969 + i).put("type", "input.accepted").put("inputId", id).put("from", JSONObject().put("kind", id)) }
+        bridge.answer(bridge.reads().last(), page((901..968).map(::line) + accepted))
+        runCurrent()
+        fun checkAuthors() {
+            val rows = sources.map { id -> client.now().items.single { it.id == id } }
+            assertEquals(listOf(ThreadMessageKind.USER, ThreadMessageKind.SYSTEM), rows.map { it.kind })
+            assertEquals(sources, rows.map { it.attachments.single().id })
+        }
+        checkAuthors()
+        refresh(bridge, newest)
+        checkAuthors()
+    }
+
+    @Test
     fun aSecondReplayDoesNotForgetTheFirstGap() = open { bridge, client ->
         loaded(bridge)
         fun replay(seqs: IntRange) {

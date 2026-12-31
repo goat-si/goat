@@ -39,6 +39,7 @@ fn a_theme_with_marks_passes_the_schema_an_agent_is_shown() {
 
 #[test]
 fn registry_schema_fields_match_structs() {
+    use goat2_host_ports::mcp::{goat_apps, provider_lifecycle, remote_vault};
     /// Property names and required keys match the contract's generated schema (the catalog schema adds
     /// hand-written bounds and descriptions, so the two are not equal as values).
     fn contract_fields(e: &Value, generated: Value) {
@@ -312,24 +313,12 @@ fn registry_schema_fields_match_structs() {
             "provider.set_default" => fields::<api::ProviderSetDefaultArgs>(e),
             "provider.use" => fields::<api::ProviderUseArgs>(e),
             "provider.check" => fields::<api::ProviderCheckArgs>(e),
-            "provider.add" => {
-                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs>(e)
-            }
-            "provider.remove" => {
-                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderRemoveArgs>(e)
-            }
-            "provider.install" => {
-                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderInstallArgs>(e)
-            }
-            "provider.login" => {
-                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderLoginArgs>(e)
-            }
-            "provider.auth_respond" => {
-                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderAuthRespondArgs>(e)
-            }
-            "provider.logout" => {
-                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs>(e)
-            }
+            "provider.add" => fields::<provider_lifecycle::ProviderAddArgs>(e),
+            "provider.remove" => fields::<provider_lifecycle::ProviderRemoveArgs>(e),
+            "provider.install" => fields::<provider_lifecycle::ProviderInstallArgs>(e),
+            "provider.login" => fields::<provider_lifecycle::ProviderLoginArgs>(e),
+            "provider.auth_respond" => fields::<provider_lifecycle::ProviderAuthRespondArgs>(e),
+            "provider.logout" => fields::<provider_lifecycle::ProviderLogoutArgs>(e),
             "pen.phone_pairings" => {
                 fields::<goat2_host_ports::mcp::pen_pairing::PenPhonePairingsArgs>(e)
             }
@@ -653,9 +642,7 @@ fn registry_schema_fields_match_structs() {
             "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
             "secret.fetch" => fields::<control_extended::SecretFetchArgs>(e),
-            "secret.locate_peer_vault" => {
-                fields::<goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs>(e)
-            }
+            "secret.locate_peer_vault" => fields::<remote_vault::LocatePeerVaultArgs>(e),
             "channel.list" => fields::<control_extended::ChannelListArgs>(e),
             "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
             "control.find" => fields::<goat2_host_ports::mcp::control_plane::ControlFindArgs>(e),
@@ -680,6 +667,9 @@ fn registry_schema_fields_match_structs() {
             "artifact.update" => fields::<artifacts::ArtifactUpdateArgs>(e),
             "artifact.read" => fields::<artifacts::ArtifactReadArgs>(e),
             "artifact.list" => fields::<artifacts::ArtifactListArgs>(e),
+            "goat_apps.discover" => fields::<goat_apps::DiscoverArgs>(e),
+            "goat_apps.list" => fields_of::<goat_apps::ListArgs>(e, json!({"appId": "canvas"})),
+            "goat_apps.manage" => fields::<goat_apps::ManageArgs>(e),
             "artifact.delete" => fields::<artifacts::ArtifactDeleteArgs>(e),
             "artifact.rename" => fields::<artifacts::ArtifactRenameArgs>(e),
             "artifact.promote" => fields::<artifacts::ArtifactPromoteArgs>(e),

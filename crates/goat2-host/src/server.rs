@@ -162,6 +162,7 @@ impl Running {
         }
         self.speech.shutdown().await;
         self.host.shutdown().await;
+        goat2_host_ports::apps::AppsHub::stop(&self.host.options().data_dir).await;
         futures_util::future::OptionFuture::from(self.cua.as_ref().map(|e| e.shutdown())).await;
         self.server.abort();
         self.ticker.abort();
@@ -676,6 +677,7 @@ async fn start_inner(
         },
     ));
 
+    let apps = goat2_host_mcp_dispatch::goat_apps::start(&host);
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
     let health = json!({
         "ok": true,
@@ -800,6 +802,11 @@ async fn start_inner(
         ))
         .merge(crate::assets::router(host.asset_service().clone()))
         .merge(host.artifact_render_router().layer(wire()))
+        .merge(goat2_host_ws::goat_apps_http::router(
+            apps,
+            ui_token.clone(),
+            http_guard.clone(),
+        ))
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()).layer(wire()))
         .merge(goat2_host_ws::stage_http::router(
             cua_engine.clone(),

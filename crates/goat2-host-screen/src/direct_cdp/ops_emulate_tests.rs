@@ -158,13 +158,11 @@ async fn pdf_prints_plain_pages_and_refuses_pages_with_secrets() {
     }))
     .await;
     let tab = open(&port, &server.url("/")).await;
-    let (_, printed) = ok_parts(
-        send(
-            &port,
-            json!({"op": "pdf", "tabRef": tab, "pdf": {"paper": "a4"}}),
-        )
-        .await,
-    );
+    let (_, printed) = answered(
+        &port,
+        json!({"op": "pdf", "tabRef": tab, "pdf": {"paper": "a4"}}),
+    )
+    .await;
     let printed = printed.unwrap();
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(printed["base64"].as_str().unwrap())

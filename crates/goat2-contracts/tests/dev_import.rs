@@ -138,6 +138,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_bots: false,
         remote_routines: false,
         remote_secrets: false,
+        vault_items: false,
         remote_fleet_routing: false,
         remote_usage_ledger: false,
         keybindings: false,

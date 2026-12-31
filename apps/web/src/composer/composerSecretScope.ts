@@ -1,5 +1,5 @@
 // Which composer a waiting key belongs to. The scope is the draft's key. The text ends with its editor.
-import { threadKeyParts } from "@goat2/client";
+import { threadKey, threadKeyParts } from "@goat2/client";
 import type { MachineRef } from "@goat2/contracts-rs";
 
 /**
@@ -22,6 +22,22 @@ export function secretScopeForRawDraftKey(rawDraftKey: string | null | undefined
 
 /** Who gets the message: a thread by its store key, or the machine that a new thread starts on. */
 export type SecretDestination = string | MachineRef | null | undefined;
+
+/** A thread of a list. Some lists name the machine in the id already. */
+export const destinationOfThread = (threadId: string, machine: MachineRef | null | undefined): string => (threadKeyParts(threadId) ? threadId : threadKey(threadId, machine));
+
+/**
+ * The store key of a board member, who can run on another machine than its board. Null when the cards do not tell where:
+ * another machine lists only some of its threads, and a thread that moved can have a card on two.
+ */
+export function keyOfMember(cards: Readonly<Record<string, { readonly id: string } | undefined>>, threadId: string, board: MachineRef | null | undefined): string | null {
+  const [key, ...others] = Object.keys(cards).filter((candidate) => cards[candidate]?.id === threadId);
+  if (key === undefined || others.length > 0) return null;
+  return board && key !== threadKey(threadId, board) ? null : key;
+}
+
+/** A machine that nobody knows. Nothing can be saved or held there. */
+export const unknownMachine = (name: string): MachineRef => ({ nodeId: "", name });
 
 /** The store key of the thread that gets the message, or null for a new thread. A queued message that is edited has one too. */
 export function threadKeyOfMessage(scopeKey: string, destination: SecretDestination): string | null {

@@ -51,8 +51,12 @@ export async function readComputerRoutines(client: HostClient, computer: Routine
 async function readBots(client: HostClient, computer: RoutineComputer): Promise<readonly RoutineBotOption[] | null> {
   if (computer.isLocal) return null;
   if (!computer.online) return [];
+  return readRemoteRoutineBots(client, computer.ref);
+}
+
+export async function readRemoteRoutineBots(client: HostClient, machine: RoutineComputer["ref"]): Promise<readonly RoutineBotOption[]> {
   // Without its bots a routine still shows; its owner then reads as another thread.
-  const result = await withinAnswerTime(client.command({ type: "list_bots", machine: computer.ref }).catch(() => null), () => null);
+  const result = await withinAnswerTime(client.command({ type: "list_bots", machine }).catch(() => null), () => null);
   const bots = result?.ok ? result.value?.bots ?? [] : [];
   return routineBotOptions(Object.fromEntries(bots.map((bot) => [bot.botId, bot])));
 }
@@ -74,7 +78,7 @@ export function createComputersRoutinesStore(client: HostClient, computers: read
     result.ok && result.routine ? { ...result, routine: tag(computer, result.routine) } : result;
   const owner = (id: string) => {
     const remote = computers.find((computer) => !computer.isLocal && id.startsWith(computer.nodeId + "/"));
-    const computer = remote ?? local;
+    const computer = remote ?? (id.includes("/") ? undefined : local);
     const store = computer && stores.get(computer.nodeId);
     return computer && store ? { computer, store, id: remote ? id.slice(remote.nodeId.length + 1) : id } : null;
   };
@@ -116,7 +120,8 @@ export function createComputersRoutinesStore(client: HostClient, computers: read
     },
     async updateRoutine(id, input) {
       const on = owner(id);
-      return on ? tagged(on.computer, await on.store.updateRoutine(on.id, input)) : gone();
+      if (!on?.computer.online) return gone();
+      return tagged(on.computer, await on.store.updateRoutine(on.id, input));
     },
     async setRoutineEnabled(id, enabled) {
       const on = owner(id);

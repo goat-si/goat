@@ -9,6 +9,7 @@ import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachine
 import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
 import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage.ts";
 import { demoForgePullRequests } from "./demoPullRequests.ts";
+import { withWorkerGraph } from "./demoWorkerGraph.ts";
 import { withManyThreads } from "./demoManyThreads.ts";
 import { applyDemoPresets } from "./demoPresets.ts";
 import { artifactLinksWorld } from "./demoArtifactLinks.ts";
@@ -21,6 +22,10 @@ import { withWorkflow } from "./demoWorkflow.ts";
 import { DEMO_NOW, demoWorld, withUnreadCompletion, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withBotReplyGroup, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
+function agentScene(params: URLSearchParams) {
+  return params.has("graph") ? withWorkerGraph(demoWorld()) : withNativeSubagents(demoWorld());
+}
+
 /** The fake host for `fakeScene` (a `?fake=` value), or the prototype demo when it is null. */
 export function createDemoHost(params: URLSearchParams, fakeScene: string | null): HostContextValue {
   const scene = fakeScene ?? "demo";
@@ -30,8 +35,7 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     : scene === "artifacts" || scene === "artifacts-gallery" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
     : scene === "v1-workflow" ? withWorkflow(demoWorld(), "running") : scene === "v1-workflow-finished" ? withWorkflow(demoWorld(), "finished")
     : scene === "v1-workflow-interrupted" ? withWorkflow(demoWorld(), "interrupted")
-    : scene === "agents-native" ? withNativeSubagents(demoWorld())
-    : scene === "codex-hooks" ? withCodexHooksNotice(demoWorld())
+    : scene === "agents-native" ? agentScene(params) : scene === "codex-hooks" ? withCodexHooksNotice(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
     : scene === "bot-reply-group" ? withBotReplyGroup(demoWorld())
     : scene === "bot-file-links" ? withBotFileLinks(demoWorld())

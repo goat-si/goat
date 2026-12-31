@@ -751,10 +751,8 @@ async fn a_plain_sign_in_fill_holds_its_ref_and_puts_it_back_only_when_nothing_w
         .service
         .use_secret(target(&secret_ref, &me, ORIGIN), |value| async move {
             assert_eq!(value.expose(), "test-password");
-            assert_eq!(
-                h_ref.consume_at(held, ORIGIN).await,
-                Err(Reason::RefUnavailable)
-            );
+            let got = h_ref.consume_at(held, ORIGIN).await;
+            assert_eq!(got, Err(Reason::RefUnavailable));
             let on_device = h_ref
                 .service
                 .consume_for_device_if(held, me_ref, device_value)
@@ -1257,10 +1255,8 @@ async fn a_login_item_is_bound_to_its_requesting_thread_and_origin() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_login_with_no_delivery_stays_available_and_concurrent_complete_fills_use_it_once() {
     let (h, secret_ref) = Harness::answered(login_options(), test_login()).await;
-    assert_eq!(
-        h.fill(Fill::Login, &secret_ref, LoginDelivery::None).await,
-        Ok(LoginDelivery::None)
-    );
+    let got = h.fill(Fill::Login, &secret_ref, LoginDelivery::None).await;
+    assert_eq!(got, Ok(LoginDelivery::None));
     let services = [h.service.clone(), h.service.clone()];
     assert_eq!(fill_together(services, &secret_ref).await, (1, 1));
 }
@@ -1485,11 +1481,8 @@ async fn code_survives_login_enforces_its_bindings_and_counts_only_delivered_fil
                 done(delivery)
             })
             .await;
-        assert_eq!(
-            used.map_err(|error| use_reason(Err::<(), _>(error))),
-            expected,
-            "{case}"
-        );
+        let got = used.map_err(|error| use_reason(Err::<(), _>(error)));
+        assert_eq!(got, expected, "{case}");
     }
 }
 
@@ -1840,11 +1833,8 @@ async fn a_sweep_during_a_held_fill_never_restores_the_used_value() {
     // No delivery: settlement would write the envelope read before the fill back.
     let fill = HeldFill::start(&h, Fill::Login, &secret_ref, LoginDelivery::None).await;
     h.advance(SECRET_REF_TTL_MS + 1);
-    assert_eq!(
-        h.service.sweep().0,
-        1,
-        "the expired in-flight ref was swept"
-    );
+    let got = h.service.sweep().0;
+    assert_eq!(got, 1, "the expired in-flight ref was swept");
     assert_eq!(fill.finish().await, Ok(LoginDelivery::None));
     assert!(h.saved_ref().is_none(), "not brought back");
     assert!(!h.store.values().iter().any(|v| v.contains("test-password")));
@@ -2027,11 +2017,8 @@ async fn a_failed_recording_never_deletes_the_value_a_concurrent_answer_saved() 
     for answer in answers {
         results.push(answer.await.unwrap());
     }
-    assert_eq!(
-        results.iter().filter(|r| r.is_ok()).count(),
-        1,
-        "{results:?}"
-    );
+    let got = results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(got, 1, "{results:?}");
     assert!(
         results
             .iter()
@@ -2129,10 +2116,8 @@ async fn an_answer_dropped_while_recording_leaves_no_value_and_a_retry_saves_its
     );
     gated.answer(save("retry-value")).await.unwrap();
     let secret_ref = gated.saved_ref().unwrap();
-    assert_eq!(
-        exposed(gated.service.consume(&secret_ref, SCOPE)),
-        Ok("retry-value".into())
-    );
+    let got = exposed(gated.service.consume(&secret_ref, SCOPE));
+    assert_eq!(got, Ok("retry-value".into()));
 }
 
 #[tokio::test]
@@ -2179,10 +2164,8 @@ async fn an_answer_being_recorded_has_no_ref_and_cannot_be_used_or_filed() {
         .find(|name| name != "secret-request-salt" && name.starts_with("secret-request-"));
     let id = name.unwrap().replace("secret-request-", "");
     let secret_ref = SecretRef::new(format!("secret-ref:{id}"));
-    assert_eq!(
-        reason(gated.service.consume(&secret_ref, SCOPE)),
-        Reason::RefUnavailable
-    );
+    let got = reason(gated.service.consume(&secret_ref, SCOPE));
+    assert_eq!(got, Reason::RefUnavailable);
     answering.abort();
     let _ = answering.await;
     assert!(
@@ -2238,8 +2221,9 @@ async fn an_answer_being_recorded_becomes_usable_and_can_be_filed_once_confirmed
     ledger.hold_after_record.store(true, Ordering::SeqCst);
     let answering = gated.start(save("file-value-1"));
     until(|| ledger.status() == SecretRequestStatus::Saved).await;
+    let got = reason(service.save_to_file(&thread(), &request_id()).await);
     assert_eq!(
-        reason(service.save_to_file(&thread(), &request_id()).await),
+        got,
         Reason::RefUnavailable,
         "not filed before it is confirmed"
     );
@@ -2366,10 +2350,8 @@ fn set_waits_for_a_handle_without_delete_sharing_to_close() {
     second.set("value", b"CANARY-new").unwrap();
     assert!(released.load(Ordering::SeqCst));
     releaser.join().unwrap();
-    assert_eq!(
-        first.get("value").unwrap().as_deref(),
-        Some(&b"CANARY-new"[..])
-    );
+    let got = first.get("value").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"CANARY-new"[..]));
     assert_eq!(first.names().unwrap(), ["value"]);
 }
 
@@ -2388,10 +2370,8 @@ fn set_gives_up_on_a_handle_that_stays_open_and_keeps_the_old_value() {
     assert!(started.elapsed() >= std::time::Duration::from_millis(1500));
     assert!(matches!(&error, StoreError::Persist(e) if e.raw_os_error() == Some(5)));
     drop(holder);
-    assert_eq!(
-        store.get("value").unwrap().as_deref(),
-        Some(&b"CANARY-old"[..])
-    );
+    let got = store.get("value").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"CANARY-old"[..]));
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
 }
 
@@ -2417,10 +2397,8 @@ fn opening_the_file_store_makes_existing_values_private_on_windows() {
     let store = FileSecretStore::open(&root).unwrap();
     assert!(is_private(&root).unwrap());
     assert!(is_private(&value).unwrap());
-    assert_eq!(
-        store.get("old").unwrap().as_deref(),
-        Some(&b"CANARY-old"[..])
-    );
+    let got = store.get("old").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"CANARY-old"[..]));
 }
 
 /// R-FP-5: `set_mode` (still called by the phone store) sets the owner-only ACL on Windows for an

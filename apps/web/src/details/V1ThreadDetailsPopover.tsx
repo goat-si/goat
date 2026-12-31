@@ -182,6 +182,13 @@ function StartedThreadTelemetry({ card, density }: { readonly card: ThreadCard; 
   return <StartedThreadTelemetryActive card={card} showMachineLoad={density === "full"} />;
 }
 
+function CompactAgentsLink({ threadId }: { threadId: string }) {
+  const t = useWebT();
+  const close = useCloseThreadDetails();
+  return <button type="button" className="min-h-8 w-full rounded-md px-2 text-start text-xs hover:bg-accent"
+    aria-label={t("lineage.openAgentsAria")} onClick={() => { useRightPanelStore.getState().openAgents(rightPanelThreadRef(threadId)); close(); }}>{t("agents.surfaceAria")}</button>;
+}
+
 function Details({ card, threadId, agents, density, stamp }: {
   readonly card: ThreadCard;
   readonly threadId: string;
@@ -299,7 +306,7 @@ function Details({ card, threadId, agents, density, stamp }: {
     {card.machine ? null : <><DeferredComputerUseAppsSection threadId={threadId} />
     <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission /></>}
     {/* PRD part3/sidebar.md: Workspace -> Version Control -> usage -> input history -> Agents -> Automations. */}
-    {density === "full" ? agents : null}
+    {density === "full" ? agents : <CompactAgentsLink threadId={threadId} />}
     {density === "full" ? <DeferredThreadAutomationsPanel environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} /> : null}
     {stamp ? <div className="mx-2 my-2 select-text overflow-x-auto text-xs text-muted-foreground" data-thread-build-info="">{stamp}</div> : null}
   </>;

@@ -682,6 +682,8 @@ struct Actor {
     start_admitted: bool,
     /// A cancelled start can still return a live process. Keep the hand-off fenced until reaped.
     pending_starts: usize,
+    /// Dropped when the start is withdrawn, which ends its wait for the sandbox test.
+    start_wait: Option<tokio::sync::oneshot::Sender<()>>,
     /// Read the durable TUI marker on the first admission and after every hand-off attempt.
     tui_check_needed: bool,
     /// Queued work waits for the terminal UI: one waiter is armed (see [Msg::TuiReleased]).

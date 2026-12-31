@@ -448,10 +448,8 @@ fn a_state_naming_a_key_outside_the_vault_is_refused() {
     let changed = format!("{}../../key{}", &good[..at], &good[at + 32..]);
     std::fs::write(&state, changed).unwrap();
     // Refused before any key is looked for: under some backends the id names a file.
-    assert_eq!(
-        folder.core().read_state().unwrap_err(),
-        VaultError::Unavailable
-    );
+    let got = folder.core().read_state().unwrap_err();
+    assert_eq!(got, VaultError::Unavailable);
     assert_eq!(folder.open().unwrap_err(), VaultError::Unavailable);
 }
 

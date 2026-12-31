@@ -21,6 +21,7 @@ mod media_studio;
 mod media_studio_types;
 mod memory;
 mod notes;
+mod secret_scan;
 mod settings_suite;
 pub mod usage_queue;
 mod wake;
@@ -72,6 +73,10 @@ pub use notes::{
     FfiNoteConflict, FfiNoteConflictOutcome, FfiNoteConflictResolution, FfiNoteDraft,
     FfiNoteFilter, FfiNoteItemKind, FfiNoteRecord, FfiNotesChange, FfiNotesChangeBatch,
     NotesStoreHandle,
+};
+pub use secret_scan::{
+    FfiComposerSecret, FfiSecretReference, FfiSecretReferenceKind, is_one_password_reference,
+    is_valid_composer_secret_name, read_secret_references, scan_composer_secrets,
 };
 pub use settings_suite::{
     FfiSettingsFrameEnvelope, FfiSettingsMachineRef, FfiSettingsSection,

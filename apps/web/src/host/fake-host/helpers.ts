@@ -103,6 +103,10 @@ export function redactFrame(frame: ClientFrame): ClientFrame {
     return { ...frame, server };
   }
   if (frame.type === "create_secret" || frame.type === "rotate_secret" || frame.type === "hold_composer_secret" || frame.type === "scrub_thread_secret") return { ...frame, value: "<redacted>" };
+  if (frame.type === "change_vault_password") return { ...frame, password: "<redacted>" };
+  if (frame.type === "save_vault_login" || frame.type === "check_vault_login") return { ...frame, login: { ...frame.login, username: "<redacted>", password: "<redacted>" } };
+  // A new Vault item keeps only its kind.
+  if (frame.type === "create_vault_item") return { ...frame, item: { ...frame.item, content: { type: frame.item.content.type } as typeof frame.item.content } };
   if (frame.type === "unlock_vault" && frame.passphrase !== undefined) return { ...frame, passphrase: "<redacted>" };
   if (frame.type === "bot_channel" && frame.request.op === "upsert_sidecar_slot" && frame.request.slot.bearerToken !== undefined) {
     return { ...frame, request: { ...frame.request, slot: { ...frame.request.slot, bearerToken: "<redacted>" } } };

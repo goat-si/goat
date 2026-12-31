@@ -24,20 +24,25 @@ with open("@LOG@", "a", encoding="utf-8") as log:
                 "subtype": "success", "request_id": frame["request_id"], "response": {}}}), flush=True)
 "#;
 
-struct Fake {
-    dir: tempfile::TempDir,
-    options: ClaudeEngineOptions,
+pub(super) struct Fake {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) options: ClaudeEngineOptions,
 }
 
 impl Fake {
     fn new(version: &str) -> Self {
+        Self::with_script(&FAKE.replace("@VERSION@", version))
+    }
+
+    /// A session whose CLI is `script`, `@LOG@` in it being this fake's log file.
+    pub(super) fn with_script(script: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         for folder in ["repo", "claude-home"] {
             std::fs::create_dir(dir.path().join(folder)).unwrap();
         }
         let binary = dir.path().join("claude");
         let log = dir.path().join("log.jsonl");
-        let script = (FAKE.replace("@VERSION@", version)).replace("@LOG@", &log.to_string_lossy());
+        let script = script.replace("@LOG@", &log.to_string_lossy());
         crate::test_script::write_script(&binary, &script);
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = binary;
@@ -51,7 +56,7 @@ impl Fake {
         Self { dir, options }
     }
 
-    fn spec(&self, subagents: Option<u32>) -> SessionSpec {
+    pub(super) fn spec(&self, subagents: Option<u32>) -> SessionSpec {
         let instance = ProviderInstanceId::from("claude-await");
         let mut spec = SessionSpec::new(
             ThreadId::from(format!("thr-await-{}", util::uuid())),

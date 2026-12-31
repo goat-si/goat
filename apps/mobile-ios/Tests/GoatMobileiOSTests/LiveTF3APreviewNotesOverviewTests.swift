@@ -166,7 +166,7 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         let fakeJpeg = Data([0xFF, 0xD8, 0xFF, 0xD9])
         let streamThreadID = threadID
         let frameTask = Task<RemoteBrowserFrameEvent?, Never> {
-            for await event in browser.frames(surface: .browser, threadId: streamThreadID, tabId: "tab-agent-1") {
+            for await event in browser.fullViewFrames(surface: .browser, threadId: streamThreadID, tabId: "tab-agent-1") {
                 return event
             }
             return nil
@@ -185,6 +185,7 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         XCTAssertEqual(subObj["tabId"] as? String, "tab-agent-1")
         XCTAssertEqual(subObj["maxWidth"] as? Int, 960)
         XCTAssertEqual(subObj["frameIntervalMs"] as? Int, 200)
+        XCTAssertEqual((subObj["frameCap"] as? [String: Any])?["maxFps"] as? Int, 60)
 
         stack.bridge.emitInboundFrame(
             environmentID: envID,
@@ -210,8 +211,7 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
             return XCTFail("Expected decoded preview frame, got \(String(describing: received))")
         }
         XCTAssertEqual(decoded.seq, 7)
-        XCTAssertEqual(decoded.width, 640)
-        XCTAssertEqual(decoded.height, 480)
+        XCTAssertEqual([decoded.width, decoded.height], [640, 480])
         XCTAssertEqual(decoded.viewportWidth, 1280)
         XCTAssertEqual(decoded.data, fakeJpeg)
 

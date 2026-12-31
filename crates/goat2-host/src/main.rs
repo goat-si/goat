@@ -66,7 +66,13 @@ fn main() {
 
     // `goat2-host --claude-orphan-reaper <root> <owner> <group>`: the host's Claude reaper (#5694), which waits for
     // its host to exit and then ends the processes of that host's Claude launches.
-    if let Some(code) = goat2_engine_claude::process::orphans::maybe_run_reaper_from_args() {
+    if let Some(code) = goat2_engine_claude::process::orphans::maybe_run_reaper_from_args(|| {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .init()
+    }) {
         std::process::exit(code);
     }
 

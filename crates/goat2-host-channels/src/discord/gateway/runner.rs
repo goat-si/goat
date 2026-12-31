@@ -142,6 +142,9 @@ pub async fn run_gateway_loop(
                                         .send(GatewayLoopEvent::Ready { session_id, bot_user_id })
                                         .await;
                                 }
+                                GatewayAction::BotMention(mention) => {
+                                    let _ = events_tx.send(GatewayLoopEvent::BotMention(mention)).await;
+                                }
                                 GatewayAction::InboundMessage(msg) => {
                                     let _ = events_tx.send(GatewayLoopEvent::InboundMessage(msg)).await;
                                 }

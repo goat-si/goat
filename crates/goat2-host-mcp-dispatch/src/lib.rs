@@ -33,6 +33,7 @@ pub mod scheduled_tasks {
 }
 
 pub mod core;
+pub mod goat_apps;
 pub mod live_actions;
 pub mod mcp;
 pub mod overload_alerts;

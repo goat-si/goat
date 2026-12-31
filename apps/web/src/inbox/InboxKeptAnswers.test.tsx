@@ -3,7 +3,7 @@
 // its card away, never its text.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
 import { blankCard } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -148,4 +148,25 @@ it("keeps the answers of two machines apart that ask in the same thread under th
   expect(inbox.field()!.value).toBe("For the studio");
   // The thread id of the list names the machine already. The place does so by itself for a card that has the plain id.
   expect(inboxAnswerPlace("t-one", { nodeId: "studio", name: "studio" }, "req")).not.toBe(inboxAnswerPlace("t-one", { nodeId: "laptop", name: "laptop" }, "req"));
+});
+
+it.each([["question", "Thread t-one"], ["decision", "Archive policy"]])("asks about a key in the own answer to a %s before it is sent", async (_kind, title) => {
+  source(true);
+  const inbox = mount();
+  inbox.show(true);
+  inbox.open(title);
+  const ask = async () => {
+    inbox.type("use ghp_abcdefghij1234567890klmnop");
+    await inbox.submit();
+    await act(() => vi.dynamicImportSettled());
+  };
+  const bar = () => document.querySelector("[data-composer-secret-shield]");
+  await ask();
+  expect([sent, bar() === null]).toEqual([[], false]);
+  // An option replaces the text, so nothing is left to ask about.
+  await inbox.press("1");
+  expect(bar()).toBeNull();
+  await ask();
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-shield-action="redact"]')!.click());
+  expect(sent.map((answer) => JSON.stringify(answer))).toEqual([expect.stringContaining('"use [REDACTED:github-token]"')]);
 });

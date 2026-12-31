@@ -22,6 +22,8 @@ enum RemoteBrowserPhoneCopy {
 struct RemoteBrowserControlDock: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: RemoteBrowserViewModel
+    /// On a short screen the controls scroll, and Stop stays above them.
+    var pinsStop = false
     var onOpenTabsSheet: () -> Void = {}
     var onRequestCloseTab: () -> Void = {}
     @Environment(\.locale) private var locale
@@ -37,6 +39,27 @@ struct RemoteBrowserControlDock: View {
     private let controlRadius: CGFloat = 10
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if pinsStop, viewModel.showsStop { stopButton.padding([.horizontal, .top], 12) }
+            ScrollView { controls }.scrollBounceBehavior(.basedOnSize)
+        }
+        .background(palette.card.color.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(palette.border.color)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+        }
+        .onChange(of: viewModel.hasControlLease) { _, inControl in
+            if !inControl {
+                addressFocused = false
+                textFocused = false
+                isEditingAddress = false
+                isEditingText = false
+            }
+        }
+    }
+
+    private var controls: some View {
         VStack(alignment: .leading, spacing: 8) {
             if viewModel.hasControlLease {
                 activeControlHeader
@@ -62,9 +85,9 @@ struct RemoteBrowserControlDock: View {
                 } else if !viewModel.opensNewTab {
                     RemoteBrowserViewModeDock(
                         viewModel: viewModel,
+                        showsStop: viewModel.showsStop && !pinsStop,
                         onOpenTabsSheet: onOpenTabsSheet,
-                        onRequestCloseTab: onRequestCloseTab,
-                        onEmergencyStop: { Task { await viewModel.emergencyStop() } }
+                        onRequestCloseTab: onRequestCloseTab
                     )
                 }
             }
@@ -77,20 +100,6 @@ struct RemoteBrowserControlDock: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.card.color.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(palette.border.color)
-                .frame(height: GoatTokens.Layout.hairlineWidth)
-        }
-        .onChange(of: viewModel.hasControlLease) { _, inControl in
-            if !inControl {
-                addressFocused = false
-                textFocused = false
-                isEditingAddress = false
-                isEditingText = false
-            }
-        }
     }
 
     private var notices: [String] {
@@ -138,16 +147,18 @@ struct RemoteBrowserControlDock: View {
             HStack(spacing: 12) {
                 if viewModel.surface == .browser { historyButtons }
                 Spacer(minLength: 0)
-                if viewModel.showsStop { stopButton }
+                if viewModel.showsStop, !pinsStop { stopButton }
             }
             VStack(alignment: .leading, spacing: 8) {
                 if viewModel.surface == .browser { historyButtons }
-                if viewModel.showsStop {
+                if viewModel.showsStop, !pinsStop {
                     HStack { Spacer(minLength: 0); stopButton }
                 }
             }
         }
     }
+
+    private var stopButton: some View { RemoteBrowserStopButton(viewModel: viewModel) }
 
     private var historyButtons: some View {
         HStack(spacing: 6) {
@@ -168,33 +179,6 @@ struct RemoteBrowserControlDock: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-    }
-
-    private var stopButton: some View {
-        let stopTitle = viewModel.surface.stopLabel(locale: language)
-        return Button {
-            Task { await viewModel.emergencyStop() }
-        } label: {
-            HStack(spacing: 6) {
-                if viewModel.isStopping {
-                    ProgressView().controlSize(.small).tint(.white)
-                } else {
-                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .semibold))
-                }
-                Text(viewModel.isStopping ? t(.stopping) : stopTitle)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(Color.white)
-            .padding(.horizontal, 14)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .background(palette.stopActionFill.color, in: RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(viewModel.isStopping)
-        .accessibilityLabel(stopTitle)
-        .fixedSize()
     }
 
     // MARK: Address

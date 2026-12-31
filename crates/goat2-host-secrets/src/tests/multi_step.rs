@@ -40,22 +40,16 @@ async fn fill(
 #[tokio::test]
 async fn a_username_only_fill_keeps_the_password_for_exactly_one_more_fill() {
     let (h, secret_ref) = saved_login(None).await;
-    assert_eq!(
-        fill(&h, &secret_ref, LoginDelivery::UsernameOnly).await,
-        Ok((USER.into(), PASSWORD.into()))
-    );
+    let got = fill(&h, &secret_ref, LoginDelivery::UsernameOnly).await;
+    assert_eq!(got, Ok((USER.into(), PASSWORD.into())));
     let kept = h.store.values();
     assert_eq!(kept.len(), 1);
     assert!(!kept[0].contains(USER), "the typed username is not kept");
-    assert_eq!(
-        fill(&h, &secret_ref, LoginDelivery::Complete).await,
-        Ok((String::new(), PASSWORD.into()))
-    );
+    let got = fill(&h, &secret_ref, LoginDelivery::Complete).await;
+    assert_eq!(got, Ok((String::new(), PASSWORD.into())));
     assert!(h.store.values().is_empty());
-    assert_eq!(
-        fill(&h, &secret_ref, LoginDelivery::Complete).await,
-        Err(Reason::RefUnavailable)
-    );
+    let got = fill(&h, &secret_ref, LoginDelivery::Complete).await;
+    assert_eq!(got, Err(Reason::RefUnavailable));
 }
 
 #[tokio::test]
@@ -94,10 +88,8 @@ async fn the_kept_password_expires_and_an_untyped_second_step_does_not_extend_it
     fill(&h, &secret_ref, LoginDelivery::None).await.unwrap();
     assert_eq!(h.service.sweep().0, 0);
     h.advance(1);
-    assert_eq!(
-        fill(&h, &secret_ref, LoginDelivery::Complete).await,
-        Err(Reason::RefExpired)
-    );
+    let got = fill(&h, &secret_ref, LoginDelivery::Complete).await;
+    assert_eq!(got, Err(Reason::RefExpired));
     assert!(h.store.values().is_empty());
 }
 
@@ -120,10 +112,8 @@ async fn a_username_only_fill_never_lets_a_login_outlive_its_own_ref() {
         .await
         .unwrap();
     h.advance(2);
-    assert_eq!(
-        fill(&h, &secret_ref, LoginDelivery::Complete).await,
-        Err(Reason::RefExpired)
-    );
+    let got = fill(&h, &secret_ref, LoginDelivery::Complete).await;
+    assert_eq!(got, Err(Reason::RefExpired));
 }
 
 #[tokio::test]
@@ -132,10 +122,8 @@ async fn an_authenticator_still_works_after_both_steps() {
     fill(&h, &secret_ref, LoginDelivery::UsernameOnly)
         .await
         .unwrap();
-    assert_eq!(
-        fill(&h, &secret_ref, LoginDelivery::Complete).await,
-        Ok((String::new(), PASSWORD.into()))
-    );
+    let got = fill(&h, &secret_ref, LoginDelivery::Complete).await;
+    assert_eq!(got, Ok((String::new(), PASSWORD.into())));
     assert!(!h.store.values().iter().any(|v| v.contains(PASSWORD)));
     let me = thread();
     assert_eq!(
@@ -222,8 +210,9 @@ async fn a_picked_login_or_card_fills_like_a_typed_one() {
         cvc,
     };
     let refused = cards.answer(answer_input(bad)).await;
+    let got = reason(refused);
     assert_eq!(
-        reason(refused),
+        got,
         Reason::InvalidCard,
         "the same rules as for a typed card"
     );

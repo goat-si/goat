@@ -1,6 +1,7 @@
 // How GOAT notices that a person takes over: the scripts that watch a page, the frames inside it, what happened while the
 // tab was released, and what outlives an update of the extension.
 
+import { judgePage } from "./cdpAllowlist.ts";
 import { ISOLATED_WORLD_NAME, OWN_BAR } from "./controlBar.ts";
 import type { DebuggerManager } from "./debugger.ts";
 import type { AttachedTabRuntime, DebuggerChromeApi } from "./debuggerPolicy.ts";
@@ -196,9 +197,17 @@ export class FrameWatch {
   private readonly popups = new Set<number>();
   private readonly idle = new Set<number>();
   private readonly turns = new Set<number>();
+  private readonly opened = new Map<number, number>();
 
   constructor(deps: FrameWatchDeps) {
     this.deps = deps;
+  }
+
+  /** Whether the agent takes a tab it opened for the first time, and nobody looked at it before. Asked once. */
+  isUntouched(tabId: number, tab: chrome.tabs.Tab | null): boolean {
+    const openedAt = this.opened.get(tabId);
+    this.opened.delete(tabId);
+    return openedAt !== undefined && tab?.active === false && tab.lastAccessed !== undefined && tab.lastAccessed <= openedAt;
   }
 
   setPopup(tabId: number, isPopup: boolean): void {
@@ -208,6 +217,11 @@ export class FrameWatch {
 
   isPopup(tabId: number): boolean {
     return this.popups.has(tabId);
+  }
+
+  /** The agent opened the tab in the background. */
+  openedByAgent(tabId: number): void {
+    this.opened.set(tabId, this.deps.clock.wallNow());
   }
 
   /** The agent sends input that causes these events. null: any. */
@@ -270,6 +284,7 @@ export class FrameWatch {
     for (const tabId of tabIds) {
       this.idle.delete(tabId);
       this.turns.delete(tabId);
+      this.opened.delete(tabId);
     }
   }
 
@@ -308,7 +323,7 @@ export async function evaluateInFrame(api: DebuggerChromeApi, tabId: number, fra
   return api.sendCommand(target, "Runtime.evaluate", { contextId, expression, awaitPromise, returnByValue: true });
 }
 
-type WatchContext = Pick<SessionHelperContext, "api" | "attachedTabs" | "humanYield">;
+type WatchContext = Pick<SessionHelperContext, "clock" | "api" | "attachedTabs" | "humanYield">;
 
 const sessionsOf = (ctx: WatchContext, tabId: number): readonly (string | undefined)[] => [undefined, ...(ctx.attachedTabs.get(tabId)?.childSessions.keys() ?? [])];
 
@@ -331,6 +346,12 @@ export async function watchAttachedTab(ctx: WatchContext, tabId: number): Promis
   const { api, humanYield } = ctx;
   const { frames } = humanYield;
   const tab = await api.getTab(tabId).catch(() => null);
+  const runtime = ctx.attachedTabs.get(tabId);
+  // A page that was open before tells its address only when it navigates.
+  if (tab?.url && runtime?.mainLoaderId === null) judgePage(runtime, tab.url, ctx.clock.wallNow());
+  if (frames.isUntouched(tabId, tab) && runtime?.sensitivePage === null) runtime.messagesSince = 0;
+  // What the browser itself says about the page, which cannot notice this. Chrome repeats what it kept.
+  await api.sendCommand({ tabId }, "Log.enable").catch(() => {});
   const win = tab ? await api.getWindow(tab.windowId).catch(() => null) : null;
   frames.setPopup(tabId, win?.type === "popup");
   if (frames.isReleasedIdle(tabId)) {

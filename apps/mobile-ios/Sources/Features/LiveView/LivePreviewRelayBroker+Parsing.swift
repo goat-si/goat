@@ -13,6 +13,8 @@ extension LivePreviewRelayBroker {
         case "app_not_approved": return .appNotApproved
         case "permission_missing": return .permissionMissing
         case "live_access_off": return .accessOff
+        case "auth_wall": return .authWall
+        case "captcha": return .captcha
         default: return .unknown
         }
     }

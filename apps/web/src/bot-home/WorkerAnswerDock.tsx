@@ -1,6 +1,7 @@
 // The answer section of Work Peek (#7221): a "Needs you" task is answered in the bot's side panel with the thread's own
 // request dock (requests/useDock.tsx: questions, decisions, approvals, sign-in, secrets, handoffs, resend holds and
 // Computer Use), on this machine or on the worker's. Without a request it can answer, it names the thread as the place.
+import { sendUnlessHeld } from "../composer/composerSendCheck.ts";
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { BackgroundThreadContext } from "../components/chat/backgroundThread.ts";
@@ -116,7 +117,7 @@ export function WorkerAnswerDock({ card, threadId, thread, loading, onOpen }: {
                   disabled={dock.inputDisabled}
                   enableInlineChips={false}
                   onChange={dock.onInput}
-                  onSubmit={() => void dock.beforeSend(editorRef.current?.getValue() ?? draft)}
+                  onSubmit={() => sendUnlessHeld(editorRef, undefined, () => void dock.beforeSend(editorRef.current?.getValue() ?? draft))}
                 />
               }
               picker={null}
