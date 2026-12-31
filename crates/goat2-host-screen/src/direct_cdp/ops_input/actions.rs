@@ -1,3 +1,4 @@
+use super::super::ops::race_with_dialog;
 use super::super::ops_keys::key_def;
 use super::super::outcome::{dispatched_ok, lost_channel, refused};
 use super::super::scripts;
@@ -374,30 +375,26 @@ pub(super) async fn run_set_value(
     }
 }
 
-async fn call_admitted_element_op(
+/// The element of a target, and the handle its scripts run on.
+async fn admitted_element(
     handle: &TabHandle,
     target: &Target,
-    script: &str,
-    args: Value,
-) -> Value {
-    let (on, id) = match resolve_element(handle, target).await {
-        Ok(found) => found,
-        Err(o) => return o,
-    };
-    let handle = &on;
-    if expired(handle) {
-        return refused("expired");
+) -> Result<(TabHandle, Element), Value> {
+    let (on, id) = resolve_element(handle, target).await?;
+    if expired(&on) {
+        return Err(refused("expired"));
     }
-    let element = match Element::admitted(handle, id) {
-        Ok(element) => element,
-        Err(o) => return o,
-    };
-    match element.call(handle, script, args).await {
-        Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
-        Ok(Value::String(s)) if s == "field_mismatch" => refused("field_mismatch"),
-        Ok(_) => refused("params_not_allowed"),
-        Err(_) => lost_channel(),
-    }
+    let element = Element::admitted(&on, id)?;
+    Ok((on, element))
+}
+
+/// The documents behind a handle: the page's, and that of the child frame it is scoped to.
+fn documents_of(on: &TabHandle) -> (Option<u64>, Option<String>) {
+    let page = on.with_tab(|t| t.doc_generation);
+    let state = on.browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    let frame = on.frame.as_ref().map(|scope| &scope.frame_id);
+    let loader = frame.and_then(|id| state.frames.loader.get(id));
+    (page, loader.map(|(_, id)| id.clone()))
 }
 
 pub(super) async fn run_select(handle: &TabHandle, request: &Map<String, Value>) -> Value {
@@ -416,20 +413,66 @@ pub(super) async fn run_select(handle: &TabHandle, request: &Map<String, Value>)
             })
             .map(Some),
     };
+    let index = request.get("index");
     let valid = |v: Option<&Value>| v.is_none_or(Value::is_string);
     let (Some(target), Some(values)) = (target.filter(|_| valid(value) && valid(label)), values)
     else {
         return refused("params_not_allowed");
     };
-    if value.is_none() && label.is_none() && values.is_none() {
+    let named = value.is_some() || label.is_some() || values.is_some();
+    if named == index.is_some() || index.is_some_and(|i| !i.is_u64()) {
         return refused("params_not_allowed");
     }
+    let (on, element) = match admitted_element(handle, &target).await {
+        Ok(found) => found,
+        Err(o) => return o,
+    };
     let args = json!({
-        "value": value.cloned().unwrap_or(Value::Null),
-        "label": label.cloned().unwrap_or(Value::Null),
-        "values": values.map(Value::from).unwrap_or(Value::Null),
+        "key": &handle.request_id,
+        "value": value,
+        "label": label,
+        "values": values,
+        "index": index,
     });
-    call_admitted_element_op(handle, &target, scripts::SELECT_OPTION_BY_ID_FN, args).await
+    // A dialog the page opens ends a step without an answer, and no step follows it.
+    let step = async |phase: &str| {
+        let mut args = args.clone();
+        args["phase"] = json!(phase);
+        let call = element.call(&on, scripts::SELECT_OPTION_BY_ID_FN, args);
+        match race_with_dialog(&on, call).await {
+            Ok(Some(Value::String(said))) => said,
+            _ => String::new(),
+        }
+    };
+    let documents = documents_of(&on);
+    let session = on.with_tab(|t| t.session_id.clone());
+    let found = step("focus").await;
+    if documents_of(&on) != documents {
+        return lost_channel();
+    }
+    match found.as_str() {
+        "ok" => {}
+        "field_mismatch" | "ambiguous_option" => return refused(&found),
+        "not_found" | "not_multiple" => return refused("params_not_allowed"),
+        _ => return lost_channel(),
+    }
+    // The page has seen the focus: from here on nothing may be reported as not sent.
+    if expired(&on) || step("choose").await != "ok" {
+        return lost_channel();
+    }
+    let said = step("kept").await;
+    let moved = documents_of(&on) != documents;
+    // A tab that is gone, or crashed and was loaded again, says nothing about the choice.
+    let (now, dialog) = on
+        .with_tab(|t| (Some(t.session_id.clone()), t.dialog.is_some()))
+        .unwrap_or_default();
+    // "gone": the list or its page went away with the choice, as a menu that navigates does.
+    let left = said == "gone" || (said.is_empty() && !dialog && moved);
+    if now == session && (left || said == "ok") {
+        dispatched_ok(&handle.request_id, None)
+    } else {
+        lost_channel()
+    }
 }
 
 pub(super) async fn run_select_text(handle: &TabHandle, request: &Map<String, Value>) -> Value {
@@ -466,5 +509,14 @@ pub(super) async fn run_select_text(handle: &TabHandle, request: &Map<String, Va
         "suffix": suffix,
         "selection": selection,
     });
-    call_admitted_element_op(handle, &target, scripts::SELECT_TEXT_BY_ID_FN, args).await
+    let (on, element) = match admitted_element(handle, &target).await {
+        Ok(found) => found,
+        Err(o) => return o,
+    };
+    match element.call(&on, scripts::SELECT_TEXT_BY_ID_FN, args).await {
+        Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
+        Ok(Value::String(s)) if s == "field_mismatch" => refused("field_mismatch"),
+        Ok(_) => refused("params_not_allowed"),
+        Err(_) => lost_channel(),
+    }
 }

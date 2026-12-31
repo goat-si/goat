@@ -704,6 +704,7 @@ async fn only_a_desktop_that_reads_the_capture_setting_is_sent_it() {
                 tab_list: false,
                 tabs_listed: false,
                 capture_redaction: reads,
+                field_writes: reads,
             },
         );
         policy.generation = 2;
@@ -719,6 +720,33 @@ async fn only_a_desktop_that_reads_the_capture_setting_is_sent_it() {
             vec![reads.then_some(Off); 3],
             "attach, change, request"
         );
+        // Nor does one that would add to the text, or does not know the op, get to see a field write.
+        for (mut op, new) in [
+            (
+                json!({"op": "type_text", "text": "a", "replace": true}),
+                true,
+            ),
+            (json!({"op": "select", "index": 1}), true),
+            (json!({"op": "paste", "text": "a"}), true),
+            (json!({"op": "type_text", "text": "a"}), false),
+            (json!({"op": "select", "value": "a"}), false),
+        ] {
+            op["tabRef"] = json!(tab("env:t", "tab", 1));
+            op["target"] = json!({"kind": "selector", "selector": "#a"});
+            let request: ScreenTabRequest = serde_json::from_value(op.clone()).unwrap();
+            let before = held.lock().unwrap().len();
+            let soon = Instant::now() + Duration::from_millis(50);
+            let answer = relay.send(&ThreadId::new("t"), request, soon).await;
+            let refused = matches!(
+                answer,
+                TabSend::Answered(ScreenTabOutcome::Refused {
+                    reason: ScreenTabRefusalReason::UnsupportedOp,
+                    ..
+                })
+            );
+            assert_eq!(refused, new && !reads, "{op}");
+            assert_eq!(held.lock().unwrap().len() == before, refused, "{op}");
+        }
     }
 }
 
@@ -1323,68 +1351,33 @@ fn attaching_and_detaching_wake_the_host_status_feed() {
 
 #[tokio::test]
 async fn closed_or_stale_tab_is_refused_pre_send_for_click_and_screenshot() {
-    use goat2_contracts::screen_relay::{ScreenRelaySelector, ScreenTabTarget};
     let relay = relay();
     let desktop = FakeDesktop::attach(&relay, |_| Some(ok()));
     let key = ScreenRelayThreadKey::new("env:t").unwrap();
-    // Record generation 2 (open) then closed on tab-1, and generation 3 on tab-2.
-    assert!(relay.event(
-        desktop.seq,
-        &key,
-        &tab("env:t", "tab-1", 2),
-        &ScreenTabEventKind::State,
-        Some(&ScreenTabReset::Closed),
-    ));
-    assert!(relay.event(
-        desktop.seq,
-        &key,
-        &tab("env:t", "tab-2", 3),
-        &ScreenTabEventKind::State,
-        Some(&ScreenTabReset::GuestReplaced),
-    ));
-    let click = ScreenTabRequest::Click {
-        tab_ref: tab("env:t", "tab-1", 2),
-        target: ScreenTabTarget::Selector {
-            selector: ScreenRelaySelector::new("button").unwrap(),
-        },
-        button: None,
-        count: None,
-        modifiers: None,
-        checked: None,
-        timeout_ms: None,
-    };
-    let shot = ScreenTabRequest::Screenshot {
-        full_page: None,
-        native_pixels: None,
-        tab_ref: tab("env:t", "tab-2", 2),
-        region: None,
-        format: None,
-        quality: None,
-        target: None,
-        restore: None,
-    };
-    let r1 = relay.send(&ThreadId::new("t"), click, soon()).await;
-    assert!(
-        matches!(
-            r1,
-            TabSend::Answered(ScreenTabOutcome::Refused {
-                reason: ScreenTabRefusalReason::TabClosed,
-                ..
-            })
+    let button = json!({"target": {"kind": "selector", "selector": "button"}});
+    // A click on a closed tab, and a screenshot of a generation that was replaced.
+    let closed = tab("env:t", "tab-1", 2);
+    let replaced = (tab("env:t", "tab-2", 3), tab("env:t", "tab-2", 2));
+    let click = FakeDesktop::on_tab("click", &closed, button);
+    let shot = FakeDesktop::on_tab("screenshot", &replaced.1, json!({}));
+    for (seen, reset, request, expected) in [
+        (closed, ScreenTabReset::Closed, click, "tab_closed"),
+        (
+            replaced.0,
+            ScreenTabReset::GuestReplaced,
+            shot,
+            "stale_generation",
         ),
-        "{r1:?}"
-    );
-    let r2 = relay.send(&ThreadId::new("t"), shot, soon()).await;
-    assert!(
-        matches!(
-            r2,
-            TabSend::Answered(ScreenTabOutcome::Refused {
-                reason: ScreenTabRefusalReason::StaleGeneration,
-                ..
-            })
-        ),
-        "{r2:?}"
-    );
+    ] {
+        let state = ScreenTabEventKind::State;
+        assert!(relay.event(desktop.seq, &key, &seen, &state, Some(&reset)));
+        match relay.send(&ThreadId::new("t"), request, soon()).await {
+            TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => {
+                assert_eq!(json!(reason), expected)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
     assert!(
         desktop.requests().is_empty(),
         "neither closed nor stale request may leave the host"

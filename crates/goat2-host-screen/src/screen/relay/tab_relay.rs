@@ -76,7 +76,7 @@ impl TabRelay {
         let Some(current) = state.current.as_ref() else {
             return true;
         };
-        if !current.blocked_hosts {
+        if !current.caps.blocked_hosts {
             return !policy.is_restrictive();
         }
         if !self.queue_policy(current, policy) {
@@ -115,7 +115,7 @@ impl TabRelay {
     pub fn enforces_policy(&self) -> bool {
         let restrictive = self.browser_policy().is_restrictive();
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        !restrictive || state.current.as_ref().is_none_or(|a| a.blocked_hosts)
+        !restrictive || state.current.as_ref().is_none_or(|a| a.caps.blocked_hosts)
     }
 
     /// The thread a relay thread key ("<environmentId>:<threadId>") names on this host.
@@ -133,7 +133,7 @@ impl TabRelay {
         current: &Attachment,
         mut policy: goat2_contracts::screen_relay::ScreenBrowserPolicy,
     ) -> bool {
-        if !current.capture_redaction {
+        if !current.caps.capture_redaction {
             policy.capture_redaction = None;
         }
         let gate = WriteGate {
@@ -211,7 +211,7 @@ impl TabRelay {
                 .unwrap()
                 .current
                 .as_ref()
-                .is_some_and(|a| a.guide)
+                .is_some_and(|a| a.caps.guide)
     }
 
     /// The credential, for host.json only.
@@ -290,6 +290,7 @@ impl TabRelay {
                 tab_list: false,
                 tabs_listed: false,
                 capture_redaction: false,
+                field_writes: false,
             },
         )
     }
@@ -302,16 +303,8 @@ impl TabRelay {
         sink: RelaySink,
         caps: DesktopCaps,
     ) -> u64 {
-        let DesktopCaps {
-            guide,
-            blocked_hosts,
-            tabs_available,
-            tab_list,
-            capture_redaction,
-            ..
-        } = caps;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        self.begin_list(&mut state, &epoch, tab_list);
+        self.begin_list(&mut state, &epoch, caps.tab_list);
         if state.current.is_some() {
             self.unknown_owners(&mut state);
         }
@@ -325,14 +318,11 @@ impl TabRelay {
             next_request: 0,
             sink,
             pending: HashMap::new(),
-            guide,
-            blocked_hosts,
-            capture_redaction,
-            tabs_available,
+            caps,
             open_guides: VecDeque::new(),
         }));
         // Track 6A-2: a capable desktop gets the current policy before any request (its floor reset with this attach).
-        if blocked_hosts
+        if caps.blocked_hosts
             && let Some(current) = state.current.as_ref()
             && !self.queue_policy(current, self.browser_policy())
         {
@@ -365,13 +355,15 @@ impl TabRelay {
         else {
             return false;
         };
-        let became_policy_capable = !current.blocked_hosts && blocked_hosts;
-        let changed = current.guide != guide
-            || current.blocked_hosts != blocked_hosts
-            || current.tabs_available != tabs_available;
-        current.guide = guide;
-        current.blocked_hosts = blocked_hosts;
-        current.tabs_available = tabs_available;
+        let became_policy_capable = !current.caps.blocked_hosts && blocked_hosts;
+        let updated = DesktopCaps {
+            guide,
+            blocked_hosts,
+            tabs_available,
+            ..current.caps
+        };
+        let changed = current.caps != updated;
+        current.caps = updated;
         if became_policy_capable
             && let Some(live) = state.current.as_ref()
             && !self.queue_policy(live, self.browser_policy())
@@ -416,7 +408,7 @@ impl TabRelay {
             .unwrap_or_else(|e| e.into_inner())
             .current
             .as_ref()
-            .is_some_and(|a| a.tabs_available)
+            .is_some_and(|a| a.caps.tabs_available)
     }
 
     /// This relay's owner sequence lifetime, stable across desktop reattachments.
@@ -626,7 +618,7 @@ impl TabRelay {
                     state
                         .current
                         .as_ref()
-                        .is_some_and(|c| !c.guide)
+                        .is_some_and(|c| !c.caps.guide)
                         .then_some(())
                 },
                 |id, seq| {

@@ -113,5 +113,7 @@ pub(crate) fn is_effecting(op: &str) -> bool {
             | "fill_card"
             | "import_state"
             | "browser.import_state"
+            | "paste"
+            | "collect"
     )
 }

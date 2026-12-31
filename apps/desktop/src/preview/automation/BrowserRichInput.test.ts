@@ -151,26 +151,54 @@ test("B6 AutomationActions ledger: setSpecializedInputValue reserves/replays led
   assert.equal(latch.mock.callCount(), 0);
 });
 
-test("B6 AutomationDomHelpers: disabled trigger/file-input refused; disabled select/option/optgroup refused", async () => {
-  const option = (value: string, label: string, disabled = false, groupDisabled = false) => ({
-    value, label, textContent: label, disabled, selected: value === "a",
-    closest: () => groupDisabled ? { disabled: true } : null,
-  });
-  const select = {
-    tagName: "SELECT", value: "a", disabled: true, multiple: false, dispatchEvent: () => true,
-    options: [option("a", "Alpha"), option("b", "Beta", true), option("c", "Gamma", false, true), option("d", "Delta")],
-  };
-  const { session, node, calls } = domSession("BUTTON", ["aria-disabled", "true"], select);
-  const helpers = createAutomationDomHelpers(async () => session);
-  assert.equal(await helpers.uploadFiles("tab-1", 10, ["/tmp/a.txt"]), "field_mismatch");
+test("B6 AutomationDomHelpers: disabled trigger/file-input refused", async () => {
+  const { session, calls } = domSession("BUTTON", ["aria-disabled", "true"], {});
+  assert.equal(await createAutomationDomHelpers(async () => session).uploadFiles("tab-1", 10, ["/tmp/a.txt"]), "field_mismatch");
   assert.equal(calls.includes("Page.setInterceptFileChooserDialog"), false);
+});
 
-  node.nodeName = "SELECT";
-  for (const [value, expected] of [["a", "field_mismatch"], ["b", "field_mismatch"], ["c", "field_mismatch"], ["d", "ok"]] as const) {
-    select.disabled = value === "a";
-    node.attributes = select.disabled ? ["disabled", ""] : [];
-    assert.equal(await helpers.selectOption("tab-1", 20, { value }), expected, value);
+test("select says nothing was sent only before the focus, and a list that left with its page kept the choice", async () => {
+  const gone = new Error("Execution context was destroyed."), taken = new Error("A person controls this tab");
+  for (const [answers, expected, admitted] of [
+    [["field_mismatch"], "field_mismatch"], [["ambiguous_option"], "ambiguous_option"], [["not_found"], "params_not_allowed"],
+    [["ok"], "unknown_after_effect", false], [[gone], "unknown_after_effect"], [["ok", "gone"], "unknown_after_effect"], [["ok", gone], "unknown_after_effect"],
+    [["ok", "ok", "reverted"], "unknown_after_effect"], [["ok", "ok", taken], "unknown_after_effect"], [["ok", "ok", "ok"], "ok"], [["ok", "ok", gone], "ok"],
+  ] as ReadonlyArray<readonly [ReadonlyArray<string | Error>, string, boolean?]>) {
+    const left = [...answers];
+    const send = async (method: string) => {
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "top" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+      if (method === "DOM.resolveNode") return { object: { objectId: "obj-1" } };
+      const said = method === "Runtime.callFunctionOn" ? left.shift() : undefined;
+      if (said instanceof Error) throw said;
+      return { result: { value: said } };
+    };
+    const helpers = createAutomationDomHelpers(async () => ({ isDestroyed: () => false, isDevToolsOpened: () => false, send }));
+    assert.equal(await helpers.selectOption("tab-1", 20, { index: 1, admit: () => admitted !== false }), expected, answers.join());
+    assert.equal(left.length, 0);
   }
+});
+
+test("a dialog the page opens on focus ends the select once, and its late answer chooses nothing", async () => {
+  const epoch = newAutomationEpoch(), ref: AgentTabRef = { threadId: "env:t1", tabId: "tab-1", generation: 1 };
+  const latch = mock.fn(), cancel = mock.fn(), ledger = createReceiptLedger(epoch, 64).forThread("env:t1");
+  let open = (): void => {}, answered = (): void => {}, admitted: boolean | undefined;
+  const { selectOption } = createAutomationActions({
+    threadKey: ref.threadId, now: () => 1000, live: () => ({}), ledger: () => ledger, fence: {}, collabGuards: { checkMutationAllowed: () => null, latchUnknownEffect: latch },
+    tabs: {
+      waitForDialogOpen: () => ({ promise: new Promise<void>((resolve) => { open = resolve; }), cancel }),
+      selectOption: async (_tab: string, _node: number, opts: { admit: () => boolean }) => {
+        assert.equal(opts.admit(), true);
+        open();
+        await new Promise<void>((resolve) => { answered = resolve; });
+        admitted = opts.admit();
+        return "ok";
+      },
+    },
+  } as unknown as Parameters<typeof createAutomationActions>[0]);
+  assert.equal((await selectOption(`${epoch}.c:1`, ref, 10, { index: 0 })).kind, "unknown");
+  await new Promise((resolve) => { answered(); setImmediate(resolve); });
+  assert.deepEqual([admitted, latch.mock.callCount(), cancel.mock.callCount(), ledger.get(`${epoch}.c:1`).kind], [false, 1, 1, "unknown"]);
 });
 
 test("specialized input rejects disabled controls and passes plain fields back to the caller", async () => {

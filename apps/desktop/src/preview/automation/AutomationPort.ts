@@ -74,7 +74,7 @@ export type AutomationRefusalReason =
   | "unavailable"
   | "unclaimed_tab" | "user_owned_tab" | "restricted_url" | "stale_tab_mention"
   | "occluded" | "scrolled_occluded" | "scrolled_not_in_viewport"
-  | "no_open_dialog"
+  | "no_open_dialog" | "ambiguous_option"
   | "user_edited_field"
   | "disconnected"
   | "evaluation_failed"
@@ -284,7 +284,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     requestId: string,
     ref: AgentTabRef,
     backendNodeId: number,
-    options: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly frameId?: string; readonly deadlineAt?: number },
+    options: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly index?: number; readonly frameId?: string; readonly deadlineAt?: number },
   ): Promise<AutomationReceipt>;
   selectText(
     requestId: string,

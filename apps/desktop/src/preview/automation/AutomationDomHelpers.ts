@@ -1,5 +1,6 @@
 // Use Manager.sessionFor so DevTools ownership and live-guest checks apply to DOM helpers too.
 import { createHmac, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
 import { createCredentialFillHelpers } from "./AutomationCredentialFill.ts";
 import { tabFetchExpression } from "./AutomationTabFetchScript.ts";
@@ -15,6 +16,12 @@ import {
   type FileUploadStatus,
 } from "./FileChooserAndInputs.ts";
 import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
+import { isolatedWorld, readFrameTree, resolveInWorld, type FrameTree } from "./AutomationPortShared.ts";
+
+const SELECT_OPTION_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/select_option_by_id.js", import.meta.url), "utf8");
+const FIELD_WORLD_NAME = "goat2-field-writes";
+/** The document a call ran in is gone: the page went elsewhere. */
+const DOCUMENT_GONE = /context was destroyed|cannot find context|context with .*id not found|target navigated/i;
 
 export type DebuggerSend = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
@@ -141,10 +148,63 @@ async function resolveNodeOrActiveObject(
   return evaluated.result?.objectId ?? null;
 }
 
+/** The node as an object of an isolated world of its own document: that of the frame, or of any frame the session holds. */
+async function resolveInOwnWorld(found: LiveSession, backendNodeId: number, frameId: string | undefined): Promise<{ readonly world: number; readonly objectId: string } | null> {
+  const send = (method: string, params: Record<string, unknown>) => found.send(method, params);
+  const idsOf = (tree: FrameTree | undefined): ReadonlyArray<string> =>
+    tree === undefined ? [] : [...(typeof tree.frame?.id === "string" ? [tree.frame.id] : []), ...(tree.childFrames ?? []).flatMap(idsOf)];
+  for (const id of frameId === undefined ? idsOf(await readFrameTree(send)) : [frameId]) {
+    const world = await isolatedWorld(send, id, FIELD_WORLD_NAME).catch(() => null);
+    // A node of another document cannot be resolved in this world.
+    const objectId = world === null ? null : await resolveInWorld(send, backendNodeId, world).catch(() => null);
+    if (world !== null && objectId !== null) return { world, objectId };
+  }
+  return null;
+}
+
 const RELEASE_OBJECT = async (found: LiveSession, objectId: string | null): Promise<void> => {
   if (!objectId) return;
   await found.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
 };
+
+/** `admit` says whether the call may still act once the page saw the focus. */
+interface OptionChoice { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly index?: number; readonly frameId?: string; readonly admit?: () => boolean }
+type OptionStatus = "ok" | "field_mismatch" | "ambiguous_option" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
+
+/** Focuses the list, chooses, and reads the choice back. */
+async function chooseOption(found: LiveSession, backendNodeId: number, opts: OptionChoice): Promise<OptionStatus> {
+  const args = { key: randomBytes(8).toString("hex"), value: opts.value ?? null, label: opts.label ?? null, values: opts.values ?? null, index: opts.index ?? null };
+  let node: { readonly world: number; readonly objectId: string } | null = null;
+  let reached: "nothing" | "focus" | "choice" = "nothing";
+  try {
+    node = await resolveInOwnWorld(found, backendNodeId, opts.frameId);
+    if (node === null) return mapSessionError(found);
+    const { world, objectId } = node;
+    const step = async (phase: "focus" | "choose" | "kept"): Promise<unknown> => {
+      const reply = (await found.send("Runtime.callFunctionOn", {
+        executionContextId: world, functionDeclaration: SELECT_OPTION_SCRIPT, arguments: [{ value: { ...args, phase } }, { objectId }],
+        returnByValue: true, awaitPromise: true, userGesture: true,
+      })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;
+      return reply?.exceptionDetails === undefined ? reply?.result?.value : undefined;
+    };
+    reached = "focus";
+    const focused = await step("focus");
+    if (focused === "field_mismatch" || focused === "ambiguous_option") return focused;
+    if (focused === "not_found" || focused === "not_multiple") return "params_not_allowed";
+    // The page has seen the focus: from here on nothing may be reported as not sent.
+    if (focused !== "ok" || opts.admit?.() === false || (await step("choose")) !== "ok") return "unknown_after_effect";
+    reached = "choice";
+    const kept = await step("kept");
+    return kept === "ok" || kept === "gone" ? "ok" : "unknown_after_effect";
+  } catch (error) {
+    if (reached === "nothing") return mapSessionError(found);
+    // A menu that navigates takes the list away with the choice.
+    const left = reached === "choice" && !found.isDestroyed() && DOCUMENT_GONE.test(error instanceof Error ? error.message : String(error));
+    return left ? "ok" : "unknown_after_effect";
+  } finally {
+    await RELEASE_OBJECT(found, node?.objectId ?? null);
+  }
+}
 
 export interface DomFetchOk {
   readonly kind: "ok";
@@ -230,91 +290,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       try { return await setSpecializedInputViaCdp(found, backendNodeId, value); } catch { return mapSessionError(found); }
     },
 
-    async selectOption(
-      tabId: string,
-      backendNodeId: number,
-      opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly frameId?: string },
-    ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null> {
+    async selectOption(tabId: string, backendNodeId: number, opts: OptionChoice): Promise<OptionStatus> {
       const found = await sessionFor(tabId, opts.frameId);
-      if (found === null || typeof found === "string") return found;
-      let objectId: string | null = null;
-      try {
-        const described = (await found.send("DOM.describeNode", { backendNodeId })) as { node?: DescribedNode };
-        if (described.node?.nodeName?.toUpperCase() !== "SELECT") return "field_mismatch";
-        const resolved = (await found.send("DOM.resolveNode", { backendNodeId })) as { object?: { objectId?: string } };
-        objectId = resolved.object?.objectId ?? null;
-        if (!objectId) return "unavailable";
-        const fn = `function(targetValue, targetLabel, targetValues) {${OWNER_REALM_VALUE_SOURCE}
-          if (!this || this.tagName !== "SELECT") return "mismatch";
-          if (this.disabled) return "mismatch";
-          const isOptDisabled = (opt) => Boolean(opt.disabled || (typeof opt.closest === "function" && opt.closest("optgroup")?.disabled));
-          const options = Array.from(this.options || []);
-          const matchesWanted = (opt, wanted) => {
-            if (opt.value === wanted) return true;
-            const lbl = (opt.label || opt.textContent || "").trim();
-            return lbl === wanted;
-          };
-          // The option is marked after the value: two options may share one value, and the value picks the first.
-          const choose = (opt) => {
-            const previous = goatWriteValue(this, opt.value);
-            opt.selected = true;
-            goatNotifyValue(this, previous);
-          };
-          if (Array.isArray(targetValues)) {
-            if (targetValues.length === 0) return "not_found";
-            if (targetValues.length > 1 && !this.multiple) return "not_multiple";
-            const matched = [];
-            for (const wanted of targetValues) {
-              const foundOpt = options.find((opt) => matchesWanted(opt, wanted));
-              if (!foundOpt) return "not_found";
-              if (isOptDisabled(foundOpt)) return "mismatch";
-              matched.push(foundOpt);
-            }
-            if (this.multiple) {
-              const previous = this.value;
-              const matchedSet = new Set(matched);
-              for (const opt of options) opt.selected = matchedSet.has(opt);
-              goatNotifyValue(this, previous);
-            } else {
-              choose(matched[0]);
-            }
-            return "ok";
-          }
-          const match = options.find((opt) => {
-            if (targetValue !== null && opt.value === targetValue) return true;
-            if (targetLabel !== null) {
-              const label = (opt.label || opt.textContent || "").trim();
-              if (label === targetLabel) return true;
-            }
-            return false;
-          });
-          if (!match) return "not_found";
-          if (isOptDisabled(match)) return "mismatch";
-          choose(match);
-          return "ok";
-        }`;
-        const response = (await found.send("Runtime.callFunctionOn", {
-          objectId,
-          functionDeclaration: fn,
-          arguments: [
-            { value: opts.value ?? null },
-            { value: opts.label ?? null },
-            { value: opts.values ? [...opts.values] : null },
-          ],
-          returnByValue: true,
-        })) as { exceptionDetails?: unknown; result?: { value?: unknown } };
-        // The script can throw after the option was set (a page hook on the control).
-        if (response.exceptionDetails !== undefined) return "unknown_after_effect";
-        const outcome = response.result?.value;
-        if (outcome === "ok") return "ok";
-        if (outcome === "mismatch") return "field_mismatch";
-        if (outcome === "not_found" || outcome === "not_multiple") return "params_not_allowed";
-        return "unavailable";
-      } catch {
-        return mapSessionError(found);
-      } finally {
-        await RELEASE_OBJECT(found, objectId);
-      }
+      return found === null || typeof found === "string" ? found : chooseOption(found, backendNodeId, opts);
     },
 
     async selectTextInNode(

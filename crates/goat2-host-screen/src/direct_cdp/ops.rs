@@ -68,6 +68,8 @@ fn is_grant_watched_read_op(op: &str) -> bool {
             | "live_frame"
             | "export_state"
             | "browser.export_state"
+            | "extract"
+            | "collect"
     )
 }
 
@@ -125,6 +127,7 @@ pub(crate) async fn dispatch(
             | "drag"
             | "select"
             | "select_text"
+            | "paste"
     ) && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
     {
         return refusal;

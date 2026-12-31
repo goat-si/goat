@@ -169,6 +169,8 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     assert.equal(await helpers.setSpecializedInputValue(TAB, await nodeId("num"), "12"), "not_specialized", "a readable number is typed");
     assert.equal(await helpers.selectOption(TAB, await nodeId("dup"), { label: "Second" }), "ok");
     assert.equal(await evaluate("dup.selectedIndex"), 1);
+    assert.equal(await helpers.selectOption(TAB, await nodeId("dup"), { index: 0 }), "ok");
+    assert.equal(await evaluate("dup.selectedIndex"), 0);
   });
 
   it("pastes into fields without a text selection and leaves a field that rejects the text unchanged", async () => {
