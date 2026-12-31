@@ -552,6 +552,7 @@ describe("saving a new value", () => {
     await typeAndSubmit();
     await submit();
     expect([sfind("vault-skip")?.dataset.secretVaultSkip, sfind("save-toggle") !== null, answers(locking)]).toEqual(["vault_locked", true, []]);
+    window.localStorage.clear();
     await mount(makeHost({ secrets: true, vaultItems: true }), { kind: "card", siteOrigin: ORIGIN, vaultChoices: [{ id: "s1", name: "Work" }] });
     await click('[data-secret-vault-choice="s1"]');
     expect(sfind("save-toggle")).toBeNull();
