@@ -356,7 +356,8 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertEqual(data["mode"], "scoped")
         self.assertEqual(data["touched"], ["goat2-pen-discovery", "goat2-pen-net", "goat2-pen-proto", "goat2-pen-store"])
         # The check set adds reverse dependencies: since gate X-1 the phone transport depends on goat2-pen-proto, and
-        # goat2-host-mesh does for sealed secret answers (secret_seal), so both and everything above them are checked too.
+        # goat2-host-mesh does for sealed secret answers (secret_seal), and goat2-host-screen does for the Chrome
+        # WebSocket carrier (chrome_bridge/ws_bridge.rs), so all three and everything above them are checked too.
         phone = json.loads(
             self.run_cached("--changed-stdin", stdin_text="crates/goat2-mobile-transport/src/lib.rs\n").stdout
         )
@@ -365,9 +366,13 @@ class CiSelectRustCratesTests(unittest.TestCase):
             self.run_cached("--changed-stdin", stdin_text="crates/goat2-host-mesh/src/lib.rs\n").stdout
         )
         self.assertIn("goat2-host", mesh["crates"])
+        screen = json.loads(
+            self.run_cached("--changed-stdin", stdin_text="crates/goat2-host-screen/src/lib.rs\n").stdout
+        )
         self.assertEqual(
             set(data["crates"]),
-            self.PEN_RUST_CRATES | self.PEN_TEST_CRATES | set(phone["crates"]) | set(mesh["crates"]),
+            self.PEN_RUST_CRATES | self.PEN_TEST_CRATES | set(phone["crates"]) | set(mesh["crates"])
+            | set(screen["crates"]),
         )
 
     def test_the_node_crate_selects_itself_and_the_cli_only(self) -> None:

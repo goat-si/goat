@@ -2,7 +2,7 @@
 //! mutual HMAC-SHA256 authentication, multi-profile broker, thin stdio shim, and 3-OS installer.
 //!
 //! Security boundaries (fail-closed):
-//! - Zero listening TCP ports: Chrome launches `goat2-host --chrome-native-host` over stdio, and
+//! - No TCP port unless a person turns on `ws_bridge`: Chrome launches `goat2-host --chrome-native-host` over stdio, and
 //!   the shim connects to the running `goat2-host` over a `0700`/`0600` Unix domain socket with
 //!   `peer_cred()` UID verification (macOS/Linux) or a user-SID SDDL Named Pipe with
 //!   `PIPE_REJECT_REMOTE_CLIENTS` and `EqualSid` verification (Windows).
@@ -20,6 +20,7 @@ pub mod installer;
 pub mod ipc;
 pub mod shim;
 pub mod uninstall;
+pub mod ws_bridge;
 
 #[cfg(test)]
 pub(crate) mod tests;
