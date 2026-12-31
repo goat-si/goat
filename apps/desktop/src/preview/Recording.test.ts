@@ -52,10 +52,10 @@ describe("PreviewManager recordings security & cleanup", () => {
     const guest = await kit.register("tab_a", 41);
     const cleanupSawCapture: boolean[] = [];
     const send = guest.cdp.debuggee.sendCommand;
-    guest.wc.debugger.sendCommand = mock.fn(async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
-      if (method === "Runtime.evaluate" && String(params?.["expression"]).includes(".cleanup("))
-        cleanupSawCapture.push(kit.manager.screencast.activeTabs().includes("tab_a"));
-      return send(method, params, sessionId);
+    guest.wc.debugger.sendCommand = mock.fn((...args: Parameters<typeof send>) => {
+      const index = guest.cdp.helperCalls.length, result = send(...args);
+      if (guest.cdp.helperCalls[index]?.method === "cleanup") cleanupSawCapture.push(kit.manager.screencast.activeTabs().includes("tab_a"));
+      return result;
     }) as never;
 
     await kit.manager.startRecording("tab_a");

@@ -1,7 +1,7 @@
 // Interactive live browser stage extracted from RemoteBrowserLiveView.tsx:
 // handles rAF-coalesced wheel & non-drag pointer-move forwarding, drag-stuck recovery on
 // pointercancel / window blur / buttons === 0, and object-contain coordinate mapping.
-import type { LiveViewInputEvent, PreviewFrameEvent } from "@goat2/contracts-rs";
+import type { LiveViewInputEvent, LiveViewControlState } from "@goat2/contracts-rs";
 import {
   type ClipboardEvent as ReactClipboardEvent,
   type CompositionEvent as ReactCompositionEvent,
@@ -16,6 +16,7 @@ import {
 import { useWebT } from "../i18n/index";
 import { useLatestRef } from "../lib/useLatest";
 import { BrowserLiveMirrorCursor } from "../preview-sessions/BrowserLiveMirrorCursor";
+import type { PresentedFrame } from "./browserFramePainter";
 import { RemoteBrowserImeSink } from "./RemoteBrowserImeSink";
 import {
   buildLiveKeyInputEvent,
@@ -23,7 +24,6 @@ import {
   endLiveImeComposition,
   LIVE_POINTER_MOVE_INTERVAL_MS,
   liveModifiersBitmask,
-  mapClientPointToLiveViewport,
   MAX_LIVE_CLICK_COUNT,
   mouseButtonFromPointer,
   sanitizeLiveInputText,
@@ -34,18 +34,13 @@ import {
 } from "./remoteBrowserInput";
 import type { ActiveLiveDrag, LiveViewInputCoalescer } from "./remoteBrowserInputCoalescer";
 
-type LiveFrame = Extract<PreviewFrameEvent, { type: "frame" }>;
-
 interface RemoteBrowserStageProps {
-  readonly frame: LiveFrame;
+  readonly frame: PresentedFrame;
+  readonly control: LiveViewControlState | null;
   readonly inControl: boolean;
   readonly machineName: string;
   readonly controlStoreThreadId: string;
   readonly tabId: string | null;
-  readonly frameWidth: number;
-  readonly frameHeight: number;
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
   readonly imeGuard: LiveImeGuard;
   readonly inputCoalescer: LiveViewInputCoalescer;
   readonly stageRef: RefObject<HTMLDivElement | null>;
@@ -67,14 +62,11 @@ interface RemoteBrowserStageProps {
 
 export function RemoteBrowserStage({
   frame,
+  control,
   inControl,
   machineName,
   controlStoreThreadId,
   tabId,
-  frameWidth,
-  frameHeight,
-  viewportWidth,
-  viewportHeight,
   imeGuard,
   inputCoalescer,
   stageRef,
@@ -89,23 +81,8 @@ export function RemoteBrowserStage({
   onSafeReleasePointerCapture,
 }: RemoteBrowserStageProps) {
   const t = useWebT();
-  const imgRef = useRef<HTMLImageElement | null>(null);
+  const alt = t("browser.remote.frameAlt", { machine: machineName });
   const lastMoveAtRef = useRef(0);
-
-  const mapPointer = (clientX: number, clientY: number, clampToImage: boolean) => {
-    const boxEl = imgRef.current ?? stageRef.current;
-    if (!boxEl) return null;
-    return mapClientPointToLiveViewport(
-      boxEl.getBoundingClientRect(),
-      clientX,
-      clientY,
-      frameWidth,
-      frameHeight,
-      viewportWidth,
-      viewportHeight,
-      { clampToImage },
-    );
-  };
 
   const handlePointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (!inControl) {
@@ -113,10 +90,10 @@ export function RemoteBrowserStage({
       return;
     }
     if (draggingRef.current && (ev.buttons & 7) === 0) {
-      const recoveryPoint = mapPointer(ev.clientX, ev.clientY, true);
+      const recoveryPoint = frame.point(ev.clientX, ev.clientY, true);
       onClearOrRecoverDrag(ev.currentTarget, true, recoveryPoint, liveModifiersBitmask(ev));
     }
-    const point = mapPointer(ev.clientX, ev.clientY, false);
+    const point = frame.point(ev.clientX, ev.clientY, false);
     if (!point) return;
     ev.preventDefault();
     onFocusInteractiveSink();
@@ -152,7 +129,7 @@ export function RemoteBrowserStage({
 
   const handlePointerEnter = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (draggingRef.current && (ev.buttons & 7) === 0) {
-      const point = mapPointer(ev.clientX, ev.clientY, true);
+      const point = frame.point(ev.clientX, ev.clientY, true);
       onClearOrRecoverDrag(ev.currentTarget, inControl, point, liveModifiersBitmask(ev));
     }
   };
@@ -160,12 +137,12 @@ export function RemoteBrowserStage({
   const handlePointerMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
     const buttons = ev.buttons & 7;
     if (draggingRef.current && buttons === 0) {
-      const recoveryPoint = mapPointer(ev.clientX, ev.clientY, true);
+      const recoveryPoint = frame.point(ev.clientX, ev.clientY, true);
       onClearOrRecoverDrag(ev.currentTarget, inControl, recoveryPoint, liveModifiersBitmask(ev));
     }
     if (!inControl) return;
     const isDragging = draggingRef.current;
-    const point = mapPointer(ev.clientX, ev.clientY, isDragging);
+    const point = frame.point(ev.clientX, ev.clientY, isDragging);
     if (!point) return;
     const modifiers = liveModifiersBitmask(ev);
     const moveEvent = {
@@ -196,12 +173,16 @@ export function RemoteBrowserStage({
 
   const handlePointerUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
     const wasDragging = draggingRef.current;
+    if (wasDragging && !frame.ready()) {
+      onClearOrRecoverDrag(ev.currentTarget, inControl);
+      return;
+    }
     const prevPointerId = activeDragRef.current?.pointerId ?? (typeof ev.pointerId === "number" ? ev.pointerId : null);
     draggingRef.current = false;
     activeDragRef.current = null;
     onSafeReleasePointerCapture(ev.currentTarget, prevPointerId);
     if (!inControl) return;
-    const point = mapPointer(ev.clientX, ev.clientY, wasDragging);
+    const point = frame.point(ev.clientX, ev.clientY, wasDragging);
     if (!point) return;
     onSendImmediateInput({
       type: "mouse",
@@ -216,7 +197,7 @@ export function RemoteBrowserStage({
   };
 
   const handlePointerCancel = (ev: ReactPointerEvent<HTMLDivElement>) => {
-    const point = mapPointer(ev.clientX, ev.clientY, true);
+    const point = frame.point(ev.clientX, ev.clientY, true);
     onClearOrRecoverDrag(ev.currentTarget, inControl, point, liveModifiersBitmask(ev));
   };
 
@@ -263,11 +244,8 @@ export function RemoteBrowserStage({
 
   // Stable React 19 ref callback initialized once via useState (0 useEffect, 0 useCallback, React Compiler safe).
   const stageDepsRef = useLatestRef({
+    frame,
     inControl,
-    frameWidth,
-    frameHeight,
-    viewportWidth,
-    viewportHeight,
     inputCoalescer,
     onDispatchRawInput,
     onClearOrRecoverDrag,
@@ -278,17 +256,7 @@ export function RemoteBrowserStage({
     const onWheel = (wheelEvent: WheelEvent) => {
       const deps = stageDepsRef.current;
       if (!deps.inControl) return;
-      const boxEl = imgRef.current ?? node;
-      const point = mapClientPointToLiveViewport(
-        boxEl.getBoundingClientRect(),
-        wheelEvent.clientX,
-        wheelEvent.clientY,
-        deps.frameWidth,
-        deps.frameHeight,
-        deps.viewportWidth,
-        deps.viewportHeight,
-        { clampToImage: false },
-      );
+      const point = deps.frame.point(wheelEvent.clientX, wheelEvent.clientY, false);
       if (!point) return;
       wheelEvent.preventDefault();
       wheelEvent.stopPropagation();
@@ -348,26 +316,17 @@ export function RemoteBrowserStage({
         inputRef={imeInputRef}
         imeGuard={imeGuard}
         inControl={inControl}
-        ariaLabel={t("browser.remote.frameAlt", { machine: machineName })}
+        ariaLabel={alt}
         onInput={onSendImmediateInput}
       />
-      <img
-        ref={imgRef}
-        data-remote-browser-frame=""
-        src={"data:" + frame.mime + ";base64," + frame.data}
-        width={frame.width}
-        height={frame.height}
-        alt={t("browser.remote.frameAlt", { machine: machineName })}
-        draggable={false}
-        className="h-full w-full select-none object-contain"
-      />
+      <div className="contents" ref={(node) => frame.mount(node, alt, control)} />
       <BrowserLiveMirrorCursor
         threadId={controlStoreThreadId}
         tabId={tabId}
         humanInput={inControl}
         fit="contain"
-        frameWidth={frameWidth}
-        frameHeight={frameHeight}
+        frameWidth={frame.width}
+        frameHeight={frame.height}
       />
     </div>
   );
