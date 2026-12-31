@@ -31,6 +31,7 @@
 // { hostUrl, port, dataDir, pairUrl, pid, environmentId, pairQr, pairing, threads, links, device, pen }. Progress goes to
 // stderr. SIGINT / SIGTERM tear down: host stopped (SIGTERM, then SIGKILL after its grace), its Pen node gone,
 // adb reverses removed, a simulator this run booted shut down, the scratch run removed unless --keep.
+import "../packages/shared/src/testing/gitEnv.setup.ts";
 import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -45,8 +46,7 @@ import type { BoardWsActionResult } from "../packages/contracts-rs/src/generated
 import { readyPoolOwner, type HostStatus } from "../packages/goat2-client/src/hostStatus.ts";
 import { MOBILE_APP_IDENTITY } from "../packages/goat2-client/src/shared/mobileAppIdentity.ts";
 import {
-  LIVE_TURN_PROMPT,
-  mockScreenshotPng,
+  LIVE_TURN_PROMPT, mockScreenshotPng,
   replayScript,
   SEED_BOT_PROMPT, SEED_GALLERY,
   SEED_PROJECT_TITLE,
