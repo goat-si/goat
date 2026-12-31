@@ -7,10 +7,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,12 +40,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -58,11 +53,10 @@ import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatSheetGrabber
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.rememberGoatFormSheet
-import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.designsystem.theme.icon
 import si.goat.mobile.designsystem.theme.sheet
 import si.goat.mobile.features.devtools.DiffLineItem
@@ -146,34 +140,7 @@ fun ReviewAddCommentSheetBody(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (showGrabber) GoatSheetGrabber()
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = GoatLayout.MinTouchTarget),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(GoatLayout.MinTouchTarget)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onDismiss)
-                    .semantics { contentDescription = closeLabel },
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.groupedCard),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = null, tint = colors.icon, modifier = Modifier.size(18.dp))
-                }
-            }
-            Text(
-                text = addCommentLabel,
-                style = GoatType.HeaderTitle,
-                color = colors.foreground,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
-            Spacer(modifier = Modifier.size(GoatLayout.MinTouchTarget))
-        }
+        GoatSheetHeader(addCommentLabel, onClose = onDismiss, closeContentDescription = closeLabel, parentPadding = 20.dp)
 
         if (target == null && !allowGeneralComment) {
             Surface(

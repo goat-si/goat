@@ -21,7 +21,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.DisabledByDefault
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -43,15 +42,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatConfirmDialog
-import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -143,24 +140,7 @@ internal fun RemoteBrowserTabsSheetContent(
             .navigationBarsPadding()
             .testTag("remote-browser-tabs-sheet"),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.w11f_remote_tabs),
-                fontSize = 17.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.foreground,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
-            GoatHeaderCircleButton(
-                icon = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = stringResource(R.string.secondary_ux_collapse_view),
-                onClick = onDismiss,
-            )
-        }
+        GoatSheetHeader(stringResource(R.string.w11f_remote_tabs), Modifier.padding(bottom = 8.dp), onClose = onDismiss, parentPadding = 16.dp)
 
         if (state.tabs.isEmpty()) {
             Text(

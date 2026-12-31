@@ -1,8 +1,6 @@
 package si.goat.mobile.features.prs.ui
 
 import si.goat.mobile.designsystem.l10n.CopyTranslator
-import androidx.compose.ui.res.stringResource
-import si.goat.mobile.R
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -164,41 +162,6 @@ fun PullRequestCardHeader(
         trailing = { Row(verticalAlignment = Alignment.CenterVertically, content = actions) },
         center = { PullRequestHeaderTitle(title, subtitle, Alignment.CenterHorizontally) },
     )
-}
-
-/**
- * Sheet header (lane A4's [GoatSheetHeader]): title, trailing controls and the close circle, with the optional
- * [subtitle] as a quiet line under the title. [closeIsBack] labels the close circle "Back" for sheets that RN
- * closes with a back control.
- */
-@Composable
-fun PullRequestSheetHeader(
-    title: String,
-    onClose: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-    subtitle: String? = null,
-    closeIsBack: Boolean = false,
-    actions: @Composable RowScope.() -> Unit = {},
-) {
-    val tr = appCopy()
-    Column(modifier.fillMaxWidth()) {
-        GoatSheetHeader(
-            title = tr.phrase(title),
-            onClose = onClose,
-            closeContentDescription = stringResource(if (closeIsBack) R.string.action_back else R.string.action_close),
-            trailing = { Row(verticalAlignment = Alignment.CenterVertically, content = actions) },
-        )
-        if (subtitle != null) {
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = GoatTheme.colors.foregroundMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-            )
-        }
-    }
 }
 
 @Composable
