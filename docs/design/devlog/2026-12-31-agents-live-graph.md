@@ -33,6 +33,11 @@ The approved panel opens with the current thread and active workers. A searchabl
 - Resolve membership by driver and parent task before folding repeated IDs. A known run must match. A child with no run may join only a unique workflow. An inferred parent can supply the grouping and start time but never a Stop target. The sidebar, projection and timeline now agree. Client and web regressions failed before the change, including an ambiguous parent with no run. The focused suites subsequently passed 36 client and 292 web tests.
 - The build report at `a50f3a2dfd2` measured +3,067 gzip bytes for split bots and +2,543 for threads against `82004fa0459`. The panel was already deferred. Keep the synchronous child state for banners, load the relationship tree with expanded Details or Agents, and load the workflow card on its first timeline row. The seven workflow end-to-end checks passed, including Stop, resume, an agent detail, and narrow widths. The dev server also logged ResizeObserver warnings.
 
+### Batch 20 remote parent
+
+- The remote parent assertion at `apps/web/src/threads/threadStateParity.test.tsx:555` failed on both `76446c712170d86ab9d7b403c2e36ba676c0f411` and `d2bc210b7a076f3f6579bfc54a5060307b8caf4c`. The test mounted the lazy export from `surfaces.threads.ts:29` without the Suspense boundary used in `ThreadMode.tsx:702` and queried the initial render.
+- Mirror the production boundary and let React commit the imported section before querying the buttons. The original assertions still require an enabled remote parent, opening its machine-scoped key and displaying its child. All six tests in `pnpm --filter @goat2/web test src/threads/threadStateParity.test.tsx` passed locally after the test change. Keep the first-frame split and verify both heads and the failing train composition.
+
 ### Review of pending work and provider identity
 
 - Independent review of `dde27f272537c43fc1551f7caa61e7fa28bbf4e0` found that a pending child could inherit a historical run, a request could mark two rows sharing a task id and a plain ACP completion could lose the selected registry key. Three assertions in the existing workflow and projection suites reproduced all three. A further test caught a duplicate during subsequent history recovery.
