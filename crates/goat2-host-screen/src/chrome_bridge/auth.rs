@@ -662,14 +662,22 @@ pub fn bridge_token_path(data_dir: &Path) -> PathBuf {
 
 /// Generate a fresh per-host-start 256-bit secret and write it atomically with `0600` permissions.
 pub fn write_fresh_bridge_secret(data_dir: &Path) -> Result<BridgeSecret, AuthError> {
+    let secret = BridgeSecret::generate();
+    write_bridge_secret(data_dir, &secret)?;
+    Ok(secret)
+}
+
+/// Write the token of a running host. A symlink in its place is removed, never followed.
+pub(super) fn write_bridge_secret(data_dir: &Path, secret: &BridgeSecret) -> Result<(), AuthError> {
     let run_dir = data_dir.join("run");
     ensure_secure_run_dir(&run_dir).map_err(|_| {
         AuthError::InsecurePermissions("run directory failed security verification")
     })?;
-    let secret = BridgeSecret::generate();
     let target = bridge_token_path(data_dir);
-    write_secret_file_atomic(&run_dir, &target, &secret.to_base64url())?;
-    Ok(secret)
+    if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        std::fs::remove_file(&target)?;
+    }
+    write_secret_file_atomic(&run_dir, &target, &secret.to_base64url())
 }
 
 /// Read the active per-host-start bridge secret, verifying directory and file permissions first.
@@ -848,14 +856,21 @@ fn write_secret_file_atomic(dir: &Path, target: &Path, contents: &str) -> Result
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = opts.open(&tmp)?;
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()?;
+    file.write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all())
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
     drop(file);
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).inspect_err(
+            |_| {
+                let _ = std::fs::remove_file(&tmp);
+            },
+        )?;
     }
 
     std::fs::rename(&tmp, target).inspect_err(|_| {

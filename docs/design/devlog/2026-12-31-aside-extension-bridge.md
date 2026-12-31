@@ -31,14 +31,33 @@ Baseline `c848569e7c` (2026-12-31).
   person with one Chrome profile.
 - No store or development extension ID is built in. The store has not assigned one
   (`docs/chrome-extension/CWS_REVIEW_PACKET.md`). `--extension-id` stays the input (coordinator).
-- `GOAT2_BROWSER_ENGINE=auto` stays the only opt-in for automatic routing (coordinator).
+- `GOAT2_BROWSER_ENGINE=auto` stays the only opt-in for automatic routing (coordinator). It needs the
+  Chrome consent for Aside too, its CLI included. Without consent, or when no single connected
+  profile fits, the tab opens in the next engine and at last in GOAT browser.
+- Automatic order: Aside, Chrome, Ego, GOAT browser. A connected Chrome comes before Aside while only
+  Aside's CLI could serve it.
+- The token file is checked every 15 seconds and restored when it is missing, a symlink or unreadable.
+  A valid token of another host is left alone. A deleted `run` folder also loses the socket and still
+  needs a restart.
+- On Windows the new wrapper is copied beside the old one before the old one is renamed to
+  `.old-<number>`. A failed swap moves it back. Uninstall removes what is left, and keeps the file that
+  proves ownership while a program is still running, so a later uninstall can finish.
+- An extension open checks the tab limit first. Before, the extension opened the tab and the host then
+  refused it, so automatic routing opened the same page again elsewhere. A failure after the request
+  was sent, a timeout included, now answers "unknown" and is never tried in another engine.
+- When the browser refuses to create the tab, for example with every window closed, the extension says
+  that nothing was opened and automatic routing goes on to the next engine.
+- Consent is checked again after the readiness check, right before the open is sent, for a named engine
+  too.
+- A CLI engine's open that was killed for its deadline or its output answers "unknown". Before, it
+  answered "unavailable", and automatic routing could open the page again in GOAT browser.
 - Starting the person's own Chrome is not part of this work (coordinator).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/browser-w5a-1-aside-mv3-installer` | W5-A | Registration, detection, `engine: "aside"` | in progress |
-| `feat/browser-w5a-2-bridge-selfheal` | W5-A | Token repair, Windows replacement, routing | not started |
+| `feat/browser-w5a-1-aside-mv3-installer` | W5-A | Registration, detection, `engine: "aside"` | #8058, `3cc5356338` (2026-12-31) |
+| `feat/browser-w5a-2-bridge-selfheal` | W5-A | Token repair, Windows replacement, routing | stacked on #8058 |
 
 ## Verification Proofs
 First pull request (2026-12-31):
@@ -53,8 +72,25 @@ First pull request (2026-12-31):
 - Extension: typecheck, 150 tests and `lint:bundle` passed.
 - NOT RUN: a real Windows or Linux browser.
 
+Second pull request (2026-12-31):
+
+- `cargo test --locked -p goat2-host-screen --lib -- chrome_bridge engines tabs`: 357 passed, and the
+  same 2 `shot_browser_tests` failed.
+- Without the tab limit check the new routing test fails: a ninth tab is opened.
+- Two independent reviews of `03db824efe`: GO-WITH-FIXES. The one P1 (the tab limit) and all P2
+  findings are fixed.
+- A review of `3cfdbe18be`: no P0 or P1. Its findings on timeouts, refused tabs, late consent and a
+  leftover temporary token file are fixed.
+- Extension: typecheck, 154 tests and `lint:bundle` passed. The new test fails without the change.
+- `goat2-host-ws` chrome_bridge: 4 passed.
+- A review of `9b1c6f6bf1`: one P1 (the killed CLI open), found by reading and not reproduced with a real
+  CLI. It and both P2 findings are fixed. Without the second consent check the new test fails.
+- NOT RUN: a real browser with every window closed.
+- NOT RUN: replacing a wrapper that is running on a real Windows machine.
+
 ## Open Gaps
+- A profile that disconnects after it was chosen and before the open is sent answers "unknown", so the
+  open stops there instead of moving to the next engine. Nothing is opened twice.
+- A crash during a Windows install can leave a `.new-<number>` copy that only uninstall removes.
 - The built-in extension ID, once the store assigns it.
-- With `GOAT2_BROWSER_ENGINE=auto` or `aside`, an open that names no engine still reaches the Aside CLI
-  without a consent check, as at the baseline. The second pull request closes this.
 - The `claimTab` type in `packages/contracts/src/screenTargetApi.ts` does not list "aside" yet.

@@ -10,6 +10,13 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 impl Browser {
+    /// Whether `thread_key` may take one more tab, asked before the extension opens it.
+    pub(crate) fn has_room_for_tab(&self, thread_key: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (of_thread, total) = state.tab_counts(thread_key);
+        of_thread < self.tab_limits.0 && total < self.tab_limits.1
+    }
+
     /// Registers an external Chrome MV3 tab (opened via `open_tab` or claimed in-place via
     /// `claim_user_tab`) into this `Browser`'s shared `direct_cdp` tab table.
     ///

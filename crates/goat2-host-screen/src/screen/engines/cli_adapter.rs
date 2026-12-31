@@ -683,16 +683,12 @@ impl WrappedCliBrowserEngine {
             self.forget_ready();
         }
         match failure {
-            // Nothing ran, or the process was killed for its deadline or its output.
-            Failure::Invalid
-            | Failure::NotStarted
-            | Failure::NotInstalled
-            | Failure::Timeout
-            | Failure::Overflow => refused(ScreenTabRefusalReason::Unavailable),
-            Failure::Exit | Failure::Malformed | Failure::Io if effecting => lost(),
-            Failure::Exit | Failure::Malformed | Failure::Io => {
+            Failure::Invalid | Failure::NotStarted | Failure::NotInstalled => {
                 refused(ScreenTabRefusalReason::Unavailable)
             }
+            // The command ran, so its effect may have landed even when it was killed for its deadline or output.
+            _ if effecting => lost(),
+            _ => refused(ScreenTabRefusalReason::Unavailable),
         }
     }
 

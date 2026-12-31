@@ -1,4 +1,6 @@
+use super::super::chrome::family::{format_profile_labels, is_aside};
 use super::super::routing;
+use crate::chrome_bridge::broker::ConnectedProfileInfo;
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::{
     ScreenTabOutcome, ScreenTabReceiptKind, ScreenTabRefusalReason,
@@ -8,7 +10,7 @@ use goat2_contracts::{BrowserEngine, EngineAttempt, EngineDiagnosisState};
 pub(super) fn requested_plan(engine: &BrowserEngine, local_dev_page: bool) -> routing::EnginePlan {
     routing::EnginePlan {
         order: vec![engine.clone()],
-        why: routing::PlanWhy::Requested { local_dev_page },
+        why: routing::PlanWhy::Named { local_dev_page },
     }
 }
 
@@ -78,6 +80,23 @@ pub(super) fn missing_engine(engine: &BrowserEngine) -> ScreenTabRefusalReason {
     } else {
         ScreenTabRefusalReason::Unavailable
     }
+}
+
+/// Why no single connected profile fits, with the ones to choose from.
+pub(super) fn unpinned_reason(
+    reason: &ScreenTabRefusalReason,
+    aside: bool,
+    connected: &[ConnectedProfileInfo],
+) -> String {
+    if *reason != ScreenTabRefusalReason::ProfileSelectionRequired {
+        return "extension not connected".to_owned();
+    }
+    let labels = format_profile_labels(connected.iter().filter(|p| !aside || is_aside(p)));
+    let reason = format!("profile selection required: connected profiles are {labels}");
+    reason
+        .chars()
+        .take(goat2_contracts::SCREEN_ENGINE_MAX_REASON_CHARS)
+        .collect()
 }
 
 pub(super) fn consent_refusal() -> ScreenTabRefusalReason {

@@ -7,7 +7,7 @@
 //! - Linux: user-scope `$XDG_CONFIG_HOME/.../NativeMessagingHosts/` across 9 Chromium browsers,
 //!   plus Flatpak/Snap sandbox detection and guidance in `doctor`.
 //! - Windows: stable wrapper copy at `%LOCALAPPDATA%\GOAT\chrome-bridge\goat2-chrome-native-host.exe`
-//!   (tolerating locked running copies) + Win32 `HKCU` Registry registration across 4 browsers via
+//!   (a running copy is renamed first) + Win32 `HKCU` Registry registration across 4 browsers via
 //!   `windows-sys` (`reg.exe` shell calls = 0).
 //! - Never edits Chrome `Preferences` or `Local State` (respects extension removal tombstones).
 
@@ -342,9 +342,17 @@ fn uninstall_inner(
                 wrapper_path.display()
             ));
         }
+        for leftover in replaced_wrappers(&wrapper_path, &["old", "new"]) {
+            if let Err(err) = std::fs::remove_file(&leftover) {
+                warnings.push(format!("could not remove {}: {err}", leftover.display()));
+            }
+        }
         if let Some(parent) = wrapper_path.parent() {
             let sidecar = parent.join(super::shim::WRAPPER_DATA_DIR_SIDECAR);
-            if sidecar.exists() {
+            // It proves whose the programs are, so it stays while one of them does.
+            let programs_left = wrapper_path.exists()
+                || !replaced_wrappers(&wrapper_path, &["old", "new"]).is_empty();
+            if sidecar.exists() && !programs_left {
                 let _ = std::fs::remove_file(sidecar);
             }
         }
@@ -585,11 +593,11 @@ fn install_wrapper(
             // Copy host executable to a stable path under %LOCALAPPDATA%\GOAT\chrome-bridge\
             // so auto-updater version directory changes never break Chrome's manifest path.
             if env.host_binary != wrapper_path {
-                match std::fs::copy(&env.host_binary, wrapper_path) {
-                    Ok(_) => {}
+                match replace_windows_wrapper(&env.host_binary, wrapper_path) {
+                    Ok(()) => {}
                     Err(err) if wrapper_path.exists() => {
                         warnings.push(format!(
-                            "kept existing locked Windows wrapper at {} ({err})",
+                            "kept the existing Windows wrapper at {} ({err})",
                             wrapper_path.display()
                         ));
                     }
@@ -610,6 +618,67 @@ fn install_wrapper(
         }
     }
     Ok(())
+}
+
+/// Puts `source` in place of a wrapper a browser may be running: Windows lets a running program be renamed, not
+/// overwritten or deleted. The new copy is complete before the old one moves, and a failed swap moves it back.
+fn replace_windows_wrapper(source: &Path, wrapper: &Path) -> std::io::Result<()> {
+    // A number of its own per install, so that two at once never share a file.
+    let install = uuid::Uuid::new_v4().as_u128();
+    let beside = |kind: &str| {
+        let mut name = wrapper.as_os_str().to_owned();
+        name.push(format!(".{kind}-{install}"));
+        PathBuf::from(name)
+    };
+    let (new, old) = (beside("new"), beside("old"));
+    let swapped = std::fs::copy(source, &new).and_then(|_| {
+        let replaces = wrapper.exists();
+        if replaces {
+            std::fs::rename(wrapper, &old)?;
+        }
+        std::fs::rename(&new, wrapper).inspect_err(|_| {
+            if replaces {
+                let _ = std::fs::rename(&old, wrapper);
+            }
+        })
+    });
+    if swapped.is_err() {
+        // `old` may be the only wrapper left, so only the new copy goes.
+        let _ = std::fs::remove_file(&new);
+        return swapped;
+    }
+    for old in replaced_wrappers(wrapper, &["old"]) {
+        // One that still runs stays until a later install.
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
+}
+
+/// The files [replace_windows_wrapper] left beside `wrapper`, named exactly `<wrapper>.<kind>-<digits>`.
+pub(super) fn replaced_wrappers(wrapper: &Path, kinds: &[&str]) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (
+        wrapper.parent(),
+        wrapper.file_name().and_then(|n| n.to_str()),
+    ) else {
+        return Vec::new();
+    };
+    let leftover = |file: &str| {
+        let Some((kind, stamp)) = file
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|rest| rest.split_once('-'))
+        else {
+            return false;
+        };
+        kinds.contains(&kind) && !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit())
+    };
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(leftover))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 fn shell_single_quote(input: &str) -> String {
