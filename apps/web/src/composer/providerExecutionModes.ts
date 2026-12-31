@@ -10,7 +10,7 @@ const ALL_MODES: ReadonlyArray<RuntimeMode> = [
 
 const KNOWN_MODES: ReadonlySet<string> = new Set<string>(ALL_MODES);
 
-function isKnownRuntimeMode(value: string): value is RuntimeMode {
+export function isKnownRuntimeMode(value: string): value is RuntimeMode {
   return KNOWN_MODES.has(value);
 }
 
