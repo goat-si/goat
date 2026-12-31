@@ -543,6 +543,7 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
         format!("<b>Bearer</b><br>\n<b>opaque</b><i>{key} </i><br><i>TokenValue12345678</i>, "),
     ];
     let (lines, far) = (lines.concat().repeat(2), " ".repeat(100));
+    let plans: String = (200..600).map(|n| format!("word{n} ")).collect();
     let body = format!(
         "<input type=password value=zebrafish><nav>{filler}<pre id=long>{filler}-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----</pre><p>zebra</p></nav><main><p>fish</p>
 <p>ze<a href=/a>bra</a>fish</p><p>Card 4111 1111<a href=/b> 1111 1111</a> due</p><p>Card 4111 1111<br>1111 1111 due</p>
@@ -559,12 +560,12 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
 <pre>git clone https://deploy:<span>hunter2pass</span>@git.example.com/r.git</pre><p>https://app.example/cb#access_token=<b>2YotnFZFEjr1</b></p>
 <div style='white-space:pre-wrap'>GET / HTTP/1.1\nCookie: sid=abc123def</div><p>Send <code>Cookie:\n<span>sid=abc123def</span></code> (<b>Cookie</b>:\nsid=abc123<wbr>def)</p><p>Auth<b>Bearer\nopaque</b><i>TokenValue12345</i></p>
 <p><b>Token</b><i>eyJhbGciOiJSUzI1NiJ9</i>.<i id=jwt></i>.<i>c2lnbmF0dXJlMTIzNDU2</i></p><pre>cd https://example.com\nmake\ntoken=hunter2222\n./run</pre><p>data:<b>sk-ABCDEFGHIJ</b><i>KLMNOP1234</i></p><p>Auth<b>Bearer <i id=one></i><i id=two></i></b></p><p>Key<code>A3-ABCDEF<i>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</i></code><a href=/c>Copy</a></p><p>token = <b>0001234567890</b></p><p><b>Bearer</b> opaqueTok<br>\nenValue12345678</p><p><b>Bearer</b> <i>opaque</i> <br><i>TokenValue12345678</i></p><p><b>Bearer</b> opaqueTok <br>enValue12345678</p><p>Bearer <br>opaque <br>TokenValue12345678</p>
-<p>Token<b>g2s1.{key}</b><i>.TokenValue12345678</i></p><p>Basic<br>dXNlcjpw<br>YXNzd29yZA</p><p>Basic<br>zebra<br>fish</p><p><b>\"</b><i>se</i><b>cret=\"Zk9qWx7r</b><i>Zk9qWx7r</i></p><p>Key A3-ABCDEF<b>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</b><a href=/c>Copy</a></p><p>1<b id=dot></b><i>.A1b2A1b2A1b2</i></p><p>Bearer<br>{far}op<br>{far}aq<br>{far}ue<br>TokenValue12345678</p>
+<p>Token<b>g2s1.{key}</b><i>.TokenValue12345678</i></p><p>Basic<br>dXNlcjpw<br>YXNzd29yZA</p><p>Basic<br>zebra<br>fish</p><p>Plans:<!-- -->Basic Standard<br>Premium {plans}sk-proj-QRSTUVWXYZABCDEF5678 {plans}sk-proj-ABCDEFGH<br>IJKLMNOP1234</p><p><b>\"</b><i>se</i><b>cret=\"Zk9qWx7r</b><i>Zk9qWx7r</i></p><p>Key A3-ABCDEF<b>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</b><a href=/c>Copy</a></p><p>1<b id=dot></b><i>.A1b2A1b2A1b2</i></p><p>Bearer<br>{far}op<br>{far}aq<br>{far}ue<br>TokenValue12345678</p>
 <p><i style='display:inline-block;margin-right:9px'>Bearer</i>AbCdEfGh1234AbCd<br>QrStUvWx5678QrSt</p><p><i style='display:inline-block'>Bearer</i><i style='display:inline-block'>opaque</i><i style='display:inline-block'>TokenValue12345678</i></p>
 <p>{lines}<b>Bearer</b><br>\n<span style='display:inline-block'>opaque</span><span style='display:inline-block'>TokenValue12345678</span></p><p>https://h.io/<b>sk-ABCDEFGH</b><i>IJKLMNOP1234</i>/../x</p><p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>dot.textContent = 'password=' + 'A1b2'.repeat(125) + 'A1'; one.textContent = 'A1b2'.repeat(75); two.textContent = 'A1b2'.repeat(175); jwt.textContent = 'eyJ' + 'A1b2'.repeat(600); nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
     );
     let Some(page) = page(body).await else { return };
-    let request = json!({"op": "read_page", "maxChars": 4000});
+    let request = json!({"op": "read_page", "maxChars": 12_000});
     let read = page.op(request).await;
     let text = read["text"].as_str().unwrap();
     for gone in

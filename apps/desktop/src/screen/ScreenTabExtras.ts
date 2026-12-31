@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
-import type { Observation } from "../preview/automation/Observation.ts";
 import { zoomedViewport } from "../preview/screencastCrop.ts";
 import { formatInlinePdfFallback, isLikelyPdfUrl, isPdfContentType } from "./InlinePdfRead.ts";
 import { PDF_TEXT_LIMITS } from "./PdfText.ts";
 import { runCredentialFillWithDiagnostics } from "./ScreenTabAuthFill.ts";
+import { renderPage } from "./ScreenTabMarkdown.ts";
 
 const PDF_READ_MAX_CHARS = PDF_TEXT_LIMITS.maxTextChars;
 import {
@@ -90,32 +90,6 @@ export async function serveTablessOp(
   return null;
 }
 
-function renderObservedPage(obs: Observation, format: "markdown" | "text"): string {
-  const lines: string[] = [];
-  for (const el of obs.elements) {
-    if (el.omitted !== undefined) continue;
-    const piece = el.text?.trim() || (el.role !== "text" ? el.name?.trim() : "") || "";
-    if (format === "text") {
-      if (piece) lines.push(piece);
-      continue;
-    }
-    if (el.role === "heading" && piece) {
-      const level = typeof el.level === "number" && el.level >= 1 && el.level <= 6 ? el.level : 1;
-      lines.push(`${"#".repeat(level)} ${piece}`);
-    } else if (el.role === "link" && el.href) {
-      const label = piece || el.href;
-      lines.push(`[${label}](${el.href})`);
-    } else if (el.role === "listitem" && piece) {
-      lines.push(`- ${piece}`);
-    } else if (el.role === "code" && piece) {
-      lines.push(`\`${piece}\``);
-    } else if (piece) {
-      lines.push(piece);
-    }
-  }
-  return lines.join("\n");
-}
-
 function isUtf8Continuation(byte: number | undefined): boolean {
   return byte !== undefined && (byte & 0xc0) === 0x80;
 }
@@ -185,12 +159,13 @@ export async function serveReadPageOp(input: ExtraOpInput): Promise<ScreenTabOut
   const offsetNum = offset as number;
   // Leave headroom in observe()'s budget when reading from offset 0 with only maxChars; preserve full budget for pagination.
   const observeOpts = {
+    read: true,
     ...(offsetNum === 0 && cap !== undefined && byteCap === undefined ? { limits: { maxTextChars: cap + 16_384 } } : {}),
     ...(typeof scope === "string" ? { scope } : {}),
   };
-  const obs = await port.observe(tabRef, Object.keys(observeOpts).length > 0 ? observeOpts : undefined);
+  const obs = await port.observe(tabRef, observeOpts);
   if (isRefusal(obs)) return refused(obs.reason);
-  let fullText = renderObservedPage(obs, format);
+  let fullText = renderPage(obs.elements, format);
   let detectedContentType: string | undefined;
   let pdfTruncated = false;
 
@@ -251,6 +226,7 @@ export async function serveReadPageOp(input: ExtraOpInput): Promise<ScreenTabOut
     text,
     ...(detectedContentType !== undefined ? { contentType: detectedContentType } : {}),
     format,
+    ...(obs.part ? { part: obs.part } : {}),
     offset: startByte,
     ...(nextOffset !== undefined ? { nextOffset } : {}),
     totalBytes,

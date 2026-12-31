@@ -324,8 +324,7 @@ fn white_png(width: u32, height: u32) -> String {
 async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
     let clicked = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     let clicked_c = clicked.clone();
-    let inserted = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let inserted_c = inserted.clone();
+    let inserted = std::sync::atomic::AtomicBool::new(false);
     let (s, _desktop) = tab_session(move |req| match req {
         ScreenTabRequest::Observe { .. } => {
             let mut page = long_page(&|id| Some(row_name(id)), &[]);
@@ -334,11 +333,9 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
                 element["bounds"] = json!({"x": 20, "y": id * 40, "width": 200, "height": 30});
             }
             // From the second read on, a banner is first, so every element's place in the page moves by one.
-            if inserted_c.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                page["elements"].as_array_mut().unwrap().insert(
-                    0,
-                    json!({"frameId": "F0", "backendNodeId": 900, "role": "button", "name": "Banner"}),
-                );
+            if inserted.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let banner = json!({"frameId": "F0", "backendNodeId": 900, "role": "button", "name": "Banner"});
+                page["elements"].as_array_mut().unwrap().insert(0, banner);
             }
             page["scroll"] = json!({"x": 0, "y": 6000, "maxY": 11700});
             Some(ok(Some(page)))
@@ -375,10 +372,8 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
     let marks = v["marks"].as_array().unwrap();
     let numbers: Vec<u64> = marks.iter().map(|m| m["n"].as_u64().unwrap()).collect();
     assert_eq!(numbers, (151..=158).collect::<Vec<u64>>());
-    assert_eq!(
-        marks[0]["box"],
-        json!({"x": 20, "y": 0, "width": 200, "height": 30})
-    );
+    let first = json!({"x": 20, "y": 0, "width": 200, "height": 30});
+    assert_eq!(marks[0]["box"], first);
     assert_eq!(*clicked.lock().unwrap(), (150..=157).collect::<Vec<u64>>());
     let text = v["text"].as_str().unwrap();
     assert!(text.starts_with("scroll: y=6000/11700\n[151] "), "{text}");
@@ -386,14 +381,8 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
         assert!(text.contains(&format!("[{n}] ")), "{n}: {text}");
     }
     assert_eq!(v["after"][0], "diff", "{}", v["after"]);
-    assert!(
-        v["after"][2]
-            .as_str()
-            .unwrap()
-            .starts_with("no change since "),
-        "{}",
-        v["after"]
-    );
+    let after = v["after"][2].as_str().unwrap();
+    assert!(after.starts_with("no change since "), "{after}");
 }
 
 /// Rows for an annotated picture are chosen before it is drawn, so nothing that joins the reply later may cut one: every
@@ -402,13 +391,7 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
 fn rows_chosen_for_an_annotated_picture_are_never_cut_afterwards() {
     use super::super::{observation, observe_budget};
     let marked: std::collections::HashSet<usize> = (100..=180).collect();
-    for (max_bytes, some) in [
-        (1_000, false),
-        (6_000, false),
-        (16_000, true),
-        (24_000, true),
-        (65_536, true),
-    ] {
+    for max_bytes in [1_000, 6_000, 16_000, 24_000, 65_536] {
         let page = long_page(&|id| Some(format!("{} \"quoted\" 한글", row_name(id))), &[]);
         let meta = plain_meta();
         let target = json!({"id": "tab-1"});
@@ -416,28 +399,22 @@ fn rows_chosen_for_an_annotated_picture_are_never_cut_afterwards() {
         let mut obs = built.shown.take();
         obs["siteNote"] = json!("\u{1}".repeat(1_024));
         let numbers = observe_budget::rows_for_marks(&mut obs, &mut built, &marked, max_bytes);
-        assert_eq!(!numbers.is_empty(), some, "{max_bytes}");
+        assert_eq!(numbers.is_empty(), max_bytes <= 6_000, "{max_bytes}");
         assert!(numbers.is_subset(&marked));
         if numbers.is_empty() {
             continue;
         }
         let later = 2_048 + 96 * numbers.len();
-        assert!(
-            observe_budget::json_byte_len(&obs) + later <= max_bytes,
-            "{max_bytes}"
-        );
+        let size = observe_budget::json_byte_len(&obs);
+        assert!(size + later <= max_bytes, "{max_bytes}");
         let shown = |obs: &Value| -> std::collections::HashSet<usize> {
-            let entries = obs["elements"].as_array().unwrap();
-            entries
-                .iter()
-                .map(|entry| entry["index"].as_u64().unwrap() as usize)
-                .collect()
+            let entries = obs["elements"].as_array().unwrap().iter();
+            let numbers = entries.map(|entry| entry["index"].as_u64().unwrap() as usize);
+            numbers.collect()
         };
         assert_eq!(shown(&obs), numbers, "{max_bytes}");
-        assert_eq!(
-            obs["omittedNodes"],
-            json!(LONG_PAGE_ROWS - numbers.len() as u64)
-        );
+        let omitted = LONG_PAGE_ROWS - numbers.len() as u64;
+        assert_eq!(obs["omittedNodes"], json!(omitted));
         obs["image"] = json!("m".repeat(1_900));
         let text = obs["indexedText"].clone();
         observe_budget::fit_built_observation(&mut obs, &mut built, max_bytes);
@@ -446,14 +423,9 @@ fn rows_chosen_for_an_annotated_picture_are_never_cut_afterwards() {
         let lines: Vec<&str> = text.as_str().unwrap().lines().collect();
         assert_eq!(lines.len(), numbers.len());
         for (line, entry) in lines.iter().zip(obs["elements"].as_array().unwrap()) {
-            assert!(
-                line.starts_with(&format!("[{}] ", entry["index"])),
-                "{line}"
-            );
-            assert!(
-                line.contains(&format!("{:04}", entry["index"].as_u64().unwrap())),
-                "{line}"
-            );
+            let index = entry["index"].as_u64().unwrap();
+            assert!(line.starts_with(&format!("[{index}] ")), "{line}");
+            assert!(line.contains(&format!("{index:04}")), "{line}");
         }
     }
 }

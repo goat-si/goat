@@ -755,7 +755,7 @@ export function createAutomationPorts(deps: {
         const recheck = live(ref);
         if ("kind" in recheck) return recheck;
         const { draft: initialDraft, sensitiveValues: baseSensitiveValues } = buildObservationDraft({
-          ref, surfaceGeneration: recheck.tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField, ...(sources.viewport ? { viewport: sources.viewport } : {}),
+          ref, surfaceGeneration: recheck.tab.surfaceGeneration, title: sources.title, snapshot: sources.snapshot, ax: sources.ax, frameTree: sources.frameTree, isSensitiveField, ...(sources.viewport ? { viewport: sources.viewport } : {}), read: options?.read === true,
         });
         const stitched = typeof sources.stitchOopifs === "function" ? await sources.stitchOopifs(initialDraft) : null;
         let draft = stitched ? stitched.draft : initialDraft;
@@ -780,7 +780,7 @@ export function createAutomationPorts(deps: {
         const baseDraft = { ...draft, ...(dialog !== null ? { dialog } : {}), ...(recentAlerts && recentAlerts.length > 0 ? { recentAlerts } : {}) };
         const finalized = maskThenFilter(baseDraft, masking, limits, {
           ...(scopeNodeId !== undefined ? { scope: nodesUnder(sources.snapshot, scopeNodeId) } : {}),
-          interactiveOnly: options?.interactiveOnly, fullPage: options?.fullPage,
+          interactiveOnly: options?.interactiveOnly, fullPage: options?.fullPage, read: options?.read,
         });
         // The whole observation is masked and admitted first, so neither the delivery verdict nor which elements
         // come back depends on a query guess; the query then picks from the delivered values.
