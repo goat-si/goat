@@ -89,16 +89,22 @@ impl AsideError {
         }
     }
 
+    /// The error of a CLI that does not know what GOAT asks it.
+    pub(crate) fn outdated(line: &str) -> Option<Self> {
+        let line = line.trim_start().to_lowercase();
+        let old = ["error: unknown option", "error: unknown command"];
+        old.iter().any(|start| line.starts_with(start)).then(|| Self::CliOutdated {
+            message: "The Aside CLI does not know a command that GOAT needs. Update the CLI in Aside under Settings > Developers, then check again.".to_owned(),
+        })
+    }
+
     /// Classify raw CLI or API error text into a structured `AsideError`.
     pub fn classify(raw: &str) -> Self {
         let cleaned = sanitize_error_text(raw);
         let lower = cleaned.to_lowercase().replace('\u{2019}', "'");
         // First: an old CLI prints its whole help after this.
-        if lower.starts_with("error: unknown option") || lower.starts_with("error: unknown command")
-        {
-            return Self::CliOutdated {
-                message: "The Aside CLI does not know a command that GOAT needs. Update the CLI in Aside under Settings > Developers, then check again.".to_owned(),
-            };
+        if let Some(outdated) = Self::outdated(&cleaned) {
+            return outdated;
         }
         // Before the sign-in: the closed browser's text also tells the person to sign in.
         if lower.contains("aside isn't running")

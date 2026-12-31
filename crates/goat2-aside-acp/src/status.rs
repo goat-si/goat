@@ -9,11 +9,13 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use crate::cli;
 use crate::cli_discovery::DiscoveredAccount;
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
+use crate::server::ServerContext;
 use crate::usage::AsideUsageSummary;
 
 const VERSION_TIMEOUT_SECS: u64 = 5;
@@ -25,6 +27,11 @@ const MAX_HEALTH_BYTES: usize = 64 * 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(19);
 /// Longest wait of [can_stop]. The bridge answers nobody before it, and the host's check waits 38 s.
 const STOP_CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// The turn ends after this question, which took about 0.1 s where it was measured.
+const CONTEXT_TIMEOUT: Duration = Duration::from_secs(1);
+/// After a question that took too long, the next turns end without it.
+const CONTEXT_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone)]
 pub(crate) struct Cli {
@@ -65,7 +72,7 @@ pub(crate) async fn cli(cfg: &AsideAcpConfig) -> Result<Cli, AsideError> {
     Ok(cli)
 }
 
-async fn current_cli(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
+pub(crate) async fn current_cli(cfg: &AsideAcpConfig) -> Result<(), AsideError> {
     let Cli { version, current } = cli(cfg).await?;
     if current {
         return Ok(());
@@ -129,6 +136,26 @@ pub(crate) async fn can_stop(cfg: &AsideAcpConfig) -> bool {
     };
     let checked = tokio::time::timeout(STOP_CHECK_TIMEOUT, check).await;
     checked.unwrap_or(false)
+}
+
+/// The size of a session's context after a turn. Opens no closed app, and a slow answer is given up.
+pub(crate) async fn context_usage(ctx: &ServerContext, session_id: &str) -> Option<Value> {
+    let cfg = &ctx.config;
+    let pause = || ctx.context_pause.lock().expect("context pause");
+    if pause().is_some_and(|until| Instant::now() < until) {
+        return None;
+    }
+    let ask = async {
+        if !cfg.on_this_machine() {
+            return None;
+        }
+        current_cli(cfg).await.ok()?;
+        app_open(cfg).await.ok()?;
+        cli::context_usage(cfg, session_id).await
+    };
+    let asked = tokio::time::timeout(CONTEXT_TIMEOUT, ask).await;
+    *pause() = asked.is_err().then(|| Instant::now() + CONTEXT_PAUSE);
+    asked.ok().flatten()
 }
 
 /// The plan of the account that turns use, or why it is not known.

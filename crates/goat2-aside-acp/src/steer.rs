@@ -89,6 +89,11 @@ impl TurnPrompts {
         });
     }
 
+    /// The turn is over. It closes only under the lock of ServerContext::active_turns, or with its task.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+
     /// Queues a steer. False when the turn is over.
     pub(crate) fn push(&self, id: Option<Value>, params: Arc<Value>) -> bool {
         let mut prompts = self.lock();

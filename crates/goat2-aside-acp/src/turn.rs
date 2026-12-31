@@ -46,16 +46,7 @@ impl Drop for TurnGuard {
         let ctx = Arc::clone(&self.ctx);
         let sid = self.session_id.clone();
         let prompts = Arc::clone(&self.prompts);
-        tokio::spawn(async move {
-            let mut active = ctx.active_turns.lock().await;
-            // The session's next turn may run already.
-            if active
-                .get(&sid)
-                .is_some_and(|turn| Arc::ptr_eq(&turn.prompts, &prompts))
-            {
-                active.remove(&sid);
-            }
-        });
+        tokio::spawn(async move { ctx.forget_turn(&sid, &prompts).await });
     }
 }
 
@@ -77,7 +68,7 @@ pub(crate) async fn handle_session_prompt(
     let mut params = params;
     let result = loop {
         let result = run_prompt(&ctx, &session_id, params, &prompts, cancel_rx.clone()).await;
-        let mut active = ctx.active_turns.lock().await;
+        let active = ctx.active_turns.lock().await;
         let cancelled = *cancel_rx.borrow();
         let completed = result.as_ref().is_ok_and(|stop| stop == END_TURN);
         if completed
@@ -87,12 +78,35 @@ pub(crate) async fn handle_session_prompt(
             params = next;
             continue;
         }
-        // Before the result goes out: the client's next prompt is a turn of its own.
-        active.remove(&session_id);
+        // From here on, the client's next prompt is a turn of its own.
         prompts.close(cancelled);
+        drop(active);
+        if completed && !cancelled {
+            let mut ended = cancel_rx.clone();
+            // The client counts the size with this turn, so the answer waits for it, but not after a
+            // stop or a new prompt.
+            tokio::select! {
+                biased;
+                () = raised(&mut ended) => {}
+                () = send_context_usage(&ctx, &session_id) => {}
+            }
+        }
+        ctx.forget_turn(&session_id, &prompts).await;
         break result;
     };
     prompts.finish(result).await;
+}
+
+/// Tells the client how full the context of a local session is, when the CLI says so.
+async fn send_context_usage(ctx: &ServerContext, session_id: &str) {
+    let live = ctx.sessions.lock().await.get(session_id).cloned();
+    if let Some(live) = live
+        && live.transport == TransportMode::CliFallback
+        && let Some(aside_session) = live.aside_session_id
+        && let Some(usage) = crate::status::context_usage(ctx, &aside_session).await
+    {
+        ctx.send_session_update(session_id, usage);
+    }
 }
 
 /// Runs one prompt in Aside and returns its stop reason.

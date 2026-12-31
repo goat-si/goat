@@ -28,11 +28,15 @@ use crate::cli_stderr::{StderrEvents, open_stderr};
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::prompt::CliPrompt;
+use crate::remote_usage::usage_update;
 use crate::steer::{CANCELLED, END_TURN, SteerIntake, raised};
 use crate::usage::AsideUsageSummary;
 
 /// Longest wait for `aside usage`: its billing reply can take 15 s.
 const USAGE_TIMEOUT_SECS: u64 = 19;
+
+/// An old CLI prints its whole help after its error.
+const MAX_UNKNOWN_BYTES: usize = 4096;
 
 /// Longest wait for `aside skills list`.
 const SKILLS_TIMEOUT_SECS: u64 = 5;
@@ -62,6 +66,8 @@ pub enum CliStreamEvent {
         output: String,
     },
     ErrorLine(String),
+    /// Text on stderr that belongs to no part of the turn, such as why the CLI did not start one.
+    UnknownLine(String),
 }
 
 /// Completed outcome of one `aside` CLI turn.
@@ -201,6 +207,18 @@ pub(crate) async fn probe_usage(
         .map_err(|_| AsideError::internal("aside usage did not answer with JSON"))?;
     AsideUsageSummary::from_cli(&reply)
         .map_err(|error| AsideError::classify(&cfg.without_token(&error.to_string())))
+}
+
+/// The size of a session's context as an ACP update, when this CLI and session name one.
+pub(crate) async fn context_usage(cfg: &AsideAcpConfig, session_id: &str) -> Option<Value> {
+    let mut args = vec!["session".to_owned(), "inspect".to_owned()];
+    push_common_scope_flags(cfg, &mut args);
+    args.extend(["--json".to_owned(), session_id.to_owned()]);
+    let reply = run_query(cfg, &args, 10).await.ok()?;
+    let reply: Value = serde_json::from_str(reply.trim()).ok()?;
+    let context = reply.pointer("/session/contextWindow")?;
+    let tokens = |key| context.get(key).and_then(Value::as_u64).filter(|n| *n > 0);
+    Some(usage_update(tokens("usedTokens")?, tokens("totalTokens")))
 }
 
 /// Stop an in-flight Aside session via `aside session stop <id>`.
@@ -461,7 +479,9 @@ pub async fn run_streaming_turn(
         resume_session_id.map(str::to_owned),
     );
 
+    let scrub = cfg.clone();
     let mut stderr_task = tokio::spawn(async move {
+        let mut unknown = String::new();
         while let Some(events) = stderr_events.next().await {
             for ev in events {
                 match &ev {
@@ -471,11 +491,18 @@ pub async fn run_streaming_turn(
                     CliStreamEvent::ErrorLine(msg) => {
                         stderr_errors_task.lock().await.push(msg.clone());
                     }
+                    CliStreamEvent::UnknownLine(line) if unknown.len() < MAX_UNKNOWN_BYTES => {
+                        // Secrets go first: a cut one would not be recognised.
+                        let line = scrub.without_token(line);
+                        let end = line.floor_char_boundary(MAX_UNKNOWN_BYTES - unknown.len());
+                        unknown.extend([&line[..end], "\n"]);
+                    }
                     _ => {}
                 }
                 let _ = tx_stderr.send(ev);
             }
         }
+        unknown
     });
 
     let tx_stdout = events_tx.clone();
@@ -572,12 +599,13 @@ pub async fn run_streaming_turn(
     tokio::task::spawn_blocking(move || stderr_end.finish());
 
     // Always drain stderr BEFORE reading `observed_session_id` so buffered session IDs are captured.
-    if tokio::time::timeout(LAST_OUTPUT_LIMIT, &mut stderr_task)
-        .await
-        .is_err()
-    {
-        stderr_task.abort();
-    }
+    let unknown = match tokio::time::timeout(LAST_OUTPUT_LIMIT, &mut stderr_task).await {
+        Ok(unknown) => unknown.unwrap_or_default(),
+        Err(_) => {
+            stderr_task.abort();
+            String::new()
+        }
+    };
     let assistant_text = stdout_task.await.unwrap_or_default();
     let session_id = observed_session_id.lock().await.clone();
 
@@ -608,12 +636,23 @@ pub async fn run_streaming_turn(
 
     if !status.success() {
         let errs = stderr_errors.lock().await;
-        let message = if !errs.is_empty() {
-            errs.join("\n")
+        let silent = errs.is_empty() && unknown.trim().is_empty();
+        let error = if silent {
+            AsideError::internal(format!("aside CLI exited with status {status}"))
+        } else if errs.is_empty() {
+            // Any text can stand here, so only the errors of an old CLI are recognised in it.
+            let old = unknown.lines().find_map(AsideError::outdated);
+            old.unwrap_or_else(|| AsideError::internal(unknown))
         } else {
-            format!("aside CLI exited with status {status}")
+            AsideError::classify(&cfg.without_token(&errs.join("\n")))
         };
-        return Err(AsideError::classify(&cfg.without_token(&message)));
+        if (silent || matches!(error, AsideError::CliOutdated { .. }))
+            && let Err(outdated @ AsideError::CliOutdated { .. }) =
+                crate::status::current_cli(cfg).await
+        {
+            return Err(outdated);
+        }
+        return Err(error);
     }
 
     Ok(CliTurnResult {
@@ -744,7 +783,9 @@ fn utf8_valid_prefix_len(bytes: &[u8]) -> usize {
 /// Convert a CLI stream event into an ACP `session/update` payload.
 pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
     match event {
-        CliStreamEvent::SessionId(_) | CliStreamEvent::ErrorLine(_) => None,
+        CliStreamEvent::SessionId(_)
+        | CliStreamEvent::ErrorLine(_)
+        | CliStreamEvent::UnknownLine(_) => None,
         CliStreamEvent::TextDelta(text) => Some(json!({
             "sessionUpdate": "agent_message_chunk",
             "content": { "type": "text", "text": text }

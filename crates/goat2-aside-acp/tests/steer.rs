@@ -6,7 +6,6 @@ mod goat_turn;
 mod remote;
 mod support;
 
-use std::path::Path;
 use std::sync::atomic::Ordering;
 #[cfg(unix)]
 use std::time::Duration;
@@ -22,10 +21,12 @@ fn all(answers: &[(u64, &str)]) -> Vec<(u64, String)> {
     answers.iter().map(own).collect()
 }
 
-async fn remote_turn(dir: &Path) -> (Remote, TestClient, String, u64, Value) {
+/// A turn that runs, with the folder it lives in.
+async fn remote_turn() -> (Remote, TestClient, String, u64, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
     let mut remote = Remote::start().await;
     let config = config(
-        dir,
+        dir.path(),
         "nonexistent-aside-cli".into(),
         Some(remote.url.clone()),
     );
@@ -38,13 +39,44 @@ async fn remote_turn(dir: &Path) -> (Remote, TestClient, String, u64, Value) {
     remote.draft("one ");
     // The turn runs once its text arrives.
     while client.read_msg().await["params"]["update"]["sessionUpdate"] != "agent_message_chunk" {}
-    (remote, client, session, first, submit)
+    (remote, client, session, first, dir)
+}
+
+/// Sends a steer that Aside takes.
+async fn taken(remote: &mut Remote, client: &mut TestClient, session: &str, text: &str) -> u64 {
+    let steer = prompt(client, session, text).await;
+    let submit = remote.submitted().await;
+    assert_eq!(submit["message"]["content"][0]["text"], text);
+    remote.ack(&submit);
+    steer
+}
+
+/// Waits for these answers, which come in this order, and returns the text before the last.
+async fn answered(client: &mut TestClient, expected: &[(u64, &str)]) -> String {
+    let ids: Vec<u64> = expected.iter().map(|(id, _)| *id).collect();
+    let (answered, text) = answers(client, &ids).await;
+    assert_eq!(answered, all(expected));
+    text
+}
+
+async fn cancel(client: &mut TestClient, session: &str) {
+    let params = json!({ "sessionId": session });
+    client.send_request("session/cancel", params).await;
+}
+
+fn finish(remote: &Remote) {
+    remote.now("idle");
+    remote.turn_end("completed");
+}
+
+async fn end(client: TestClient, remote: Remote) {
+    client.shutdown().await;
+    remote.server.abort();
 }
 
 #[tokio::test]
 async fn a_remote_steer_goes_into_the_open_socket_and_the_turn_goes_on_under_it() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
+    let (mut remote, mut client, session, first, _dir) = remote_turn().await;
     let steer = prompt(&mut client, &session, "say two").await;
     let submit = remote.submitted().await;
     assert_eq!(submit["mode"], "steer");
@@ -52,26 +84,21 @@ async fn a_remote_steer_goes_into_the_open_socket_and_the_turn_goes_on_under_it(
     assert_eq!(submit["message"]["role"], "user");
     assert_eq!(submit["message"]["content"][0]["text"], "say two");
     remote.ack(&submit);
-    let (answered, _) = answers(&mut client, &[first]).await;
-    assert_eq!(answered, all(&[(first, "end_turn")]));
+    answered(&mut client, &[(first, "end_turn")]).await;
     remote.draft("two");
-    remote.now("idle");
-    remote.turn_end("completed");
-    let (answered, text) = answers(&mut client, &[steer]).await;
-    assert_eq!(answered, all(&[(steer, "end_turn")]));
+    finish(&remote);
+    let text = answered(&mut client, &[(steer, "end_turn")]).await;
     assert_eq!(text, "two");
     assert_eq!(remote.sockets.load(Ordering::SeqCst), 1);
     assert_eq!(remote.called("sessions.interrupt"), 0);
-    client.shutdown().await;
-    remote.server.abort();
+    end(client, remote).await;
 }
 
 /// A steer interrupts the current step. The end of that step is not the end of the turn.
 #[tokio::test]
 async fn the_end_of_the_interrupted_step_does_not_end_the_steered_turn() {
     for (status, ack_first) in [("stopped", true), ("completed", true), ("stopped", false)] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
+        let (mut remote, mut client, session, first, _dir) = remote_turn().await;
         let steer = prompt(&mut client, &session, "say two").await;
         let submit = remote.submitted().await;
         if ack_first {
@@ -87,13 +114,10 @@ async fn the_end_of_the_interrupted_step_does_not_end_the_steered_turn() {
             "role": "assistant", "content": [{ "type": "text", "text": "two" }]
         } } }),
         );
-        remote.now("idle");
-        remote.turn_end("completed");
-        let (answered, text) = answers(&mut client, &[first, steer]).await;
-        assert_eq!(answered, all(&[(first, "end_turn"), (steer, "end_turn")]));
+        finish(&remote);
+        let text = answered(&mut client, &[(first, "end_turn"), (steer, "end_turn")]).await;
         assert_eq!(text, "two", "{status}, ack first: {ack_first}");
-        client.shutdown().await;
-        remote.server.abort();
+        end(client, remote).await;
     }
 }
 
@@ -101,11 +125,8 @@ async fn the_end_of_the_interrupted_step_does_not_end_the_steered_turn() {
 #[tokio::test]
 async fn two_quick_steers_and_the_ends_of_what_they_interrupt_do_not_end_the_turn() {
     for end_between in [true, false] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
-        let second = prompt(&mut client, &session, "say two").await;
-        let submit = remote.submitted().await;
-        remote.ack(&submit);
+        let (mut remote, mut client, session, first, _dir) = remote_turn().await;
+        let second = taken(&mut remote, &mut client, &session, "say two").await;
         if end_between {
             remote.turn_end("stopped");
         }
@@ -117,129 +138,97 @@ async fn two_quick_steers_and_the_ends_of_what_they_interrupt_do_not_end_the_tur
             remote.turn_end("stopped");
         }
         remote.turn_end("stopped");
-        let (answered, _) = answers(&mut client, &[first, second]).await;
-        assert_eq!(answered, all(&[(first, "end_turn"), (second, "end_turn")]));
+        answered(&mut client, &[(first, "end_turn"), (second, "end_turn")]).await;
         // Aside works on in silence for longer than it is first asked about.
         remote.receives("sessions.get", 1).await;
         remote.draft("three");
-        remote.now("idle");
-        remote.turn_end("completed");
-        let (answered, text) = answers(&mut client, &[third]).await;
-        assert_eq!(answered, all(&[(third, "end_turn")]));
+        finish(&remote);
+        let text = answered(&mut client, &[(third, "end_turn")]).await;
         assert_eq!(text, "three", "end between: {end_between}");
         assert_eq!(remote.called("sessions.interrupt"), 0);
-        client.shutdown().await;
-        remote.server.abort();
+        end(client, remote).await;
     }
 }
 
 /// The connection drops before Aside says whether it took the steer.
 #[tokio::test]
 async fn a_socket_lost_before_the_acknowledgement_fails_the_turn_once() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
+    let (mut remote, mut client, session, first, _dir) = remote_turn().await;
     let steer = prompt(&mut client, &session, "say two").await;
     assert_eq!(remote.submitted().await["mode"], "steer");
     remote.frame(Value::Null);
-    let (answered, _) = answers(&mut client, &[first, steer]).await;
-    assert_eq!(answered, all(&[(steer, "-32603"), (first, "-32603")]));
+    answered(&mut client, &[(steer, "-32603"), (first, "-32603")]).await;
     assert_eq!(remote.called("sessions.interrupt"), 1);
-    client.shutdown().await;
-    remote.server.abort();
+    end(client, remote).await;
 }
 
 /// The answer is complete when the connection drops, which Aside confirms by being idle.
 #[tokio::test]
 async fn a_socket_lost_after_the_last_end_does_not_fail_a_steered_turn() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
-    let steer = prompt(&mut client, &session, "say two").await;
-    let submit = remote.submitted().await;
-    remote.ack(&submit);
+    let (mut remote, mut client, session, first, _dir) = remote_turn().await;
+    let steer = taken(&mut remote, &mut client, &session, "say two").await;
     remote.draft("two");
-    remote.now("idle");
-    remote.turn_end("completed");
+    finish(&remote);
     remote.frame(Value::Null);
-    let (answered, text) = answers(&mut client, &[first, steer]).await;
-    assert_eq!(answered, all(&[(first, "end_turn"), (steer, "end_turn")]));
+    let text = answered(&mut client, &[(first, "end_turn"), (steer, "end_turn")]).await;
     assert_eq!(text, "two");
     assert_eq!(remote.called("sessions.interrupt"), 0);
-    client.shutdown().await;
-    remote.server.abort();
+    end(client, remote).await;
 }
 
 /// Output after the last end does not keep the turn open.
 #[tokio::test]
 async fn a_steered_turn_ends_without_an_end_of_its_own() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
-    let steer = prompt(&mut client, &session, "say two").await;
-    let submit = remote.submitted().await;
-    remote.ack(&submit);
+    let (mut remote, mut client, session, first, _dir) = remote_turn().await;
+    let steer = taken(&mut remote, &mut client, &session, "say two").await;
     remote.turn_end("stopped");
     remote.draft("two");
     remote.now("idle");
-    let (answered, text) = answers(&mut client, &[first, steer]).await;
-    assert_eq!(answered, all(&[(first, "end_turn"), (steer, "end_turn")]));
+    let text = answered(&mut client, &[(first, "end_turn"), (steer, "end_turn")]).await;
     assert_eq!(text, "two");
-    client.shutdown().await;
-    remote.server.abort();
+    end(client, remote).await;
 }
 
 /// Aside does not say whether it still works: the session is interrupted, never taken for idle.
 #[tokio::test]
 async fn a_steered_turn_without_a_status_fails_and_interrupts_the_session() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
-    let steer = prompt(&mut client, &session, "say two").await;
-    let submit = remote.submitted().await;
-    remote.ack(&submit);
+    let (mut remote, mut client, session, first, _dir) = remote_turn().await;
+    let steer = taken(&mut remote, &mut client, &session, "say two").await;
     remote.now(UNKNOWN);
     remote.turn_end("stopped");
-    let (answered, _) = answers(&mut client, &[first, steer]).await;
-    assert_eq!(answered, all(&[(first, "end_turn"), (steer, "-32603")]));
+    answered(&mut client, &[(first, "end_turn"), (steer, "-32603")]).await;
     assert_eq!(remote.called("sessions.get"), 3);
     assert_eq!(remote.called("sessions.interrupt"), 1);
-    client.shutdown().await;
-    remote.server.abort();
+    end(client, remote).await;
 }
 
 /// Nothing follows the end after a steer: Aside says that it is idle, and the turn ends.
 #[tokio::test]
 async fn a_steered_turn_ends_when_aside_is_idle_after_an_end_without_an_answer() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
-    let steer = prompt(&mut client, &session, "say two").await;
-    let submit = remote.submitted().await;
-    remote.ack(&submit);
+    let (mut remote, mut client, session, first, _dir) = remote_turn().await;
+    let steer = taken(&mut remote, &mut client, &session, "say two").await;
     remote.now("idle");
     remote.turn_end("stopped");
-    let (answered, _) = answers(&mut client, &[first, steer]).await;
-    assert_eq!(answered, all(&[(first, "end_turn"), (steer, "cancelled")]));
-    client.shutdown().await;
-    remote.server.abort();
+    answered(&mut client, &[(first, "end_turn"), (steer, "cancelled")]).await;
+    end(client, remote).await;
 }
 
 #[tokio::test]
 async fn a_steer_aside_refuses_gets_the_error_and_the_turn_goes_on() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
+    let (mut remote, mut client, session, first, _dir) = remote_turn().await;
     let steer = prompt(&mut client, &session, "say two").await;
     let submit = remote.submitted().await;
     remote.frame(json!({ "t": "ack", "requestId": submit["requestId"], "error": "not now" }));
     // The end follows at once: the error still goes out first.
     remote.turn_end("completed");
-    let (answered, _) = answers(&mut client, &[first, steer]).await;
-    assert_eq!(answered, all(&[(steer, "-32603"), (first, "end_turn")]));
-    client.shutdown().await;
-    remote.server.abort();
+    answered(&mut client, &[(steer, "-32603"), (first, "end_turn")]).await;
+    end(client, remote).await;
 }
 
 /// Aside never says whether it took the steer. The session is interrupted before the message runs again.
 #[tokio::test]
 async fn an_unacknowledged_steer_runs_as_the_next_prompt_after_an_interrupt() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
+    let (mut remote, mut client, session, first, _dir) = remote_turn().await;
     let steer = prompt(&mut client, &session, "say two").await;
     assert_eq!(remote.submitted().await["mode"], "steer");
     remote.turn_end("completed");
@@ -249,18 +238,15 @@ async fn an_unacknowledged_steer_runs_as_the_next_prompt_after_an_interrupt() {
     assert_eq!(remote.called("sessions.interrupt"), 1);
     remote.draft("two");
     remote.turn_end("completed");
-    let (answered, text) = answers(&mut client, &[first, steer]).await;
-    assert_eq!(answered, all(&[(first, "end_turn"), (steer, "end_turn")]));
+    let text = answered(&mut client, &[(first, "end_turn"), (steer, "end_turn")]).await;
     assert_eq!(text, "two");
-    client.shutdown().await;
-    remote.server.abort();
+    end(client, remote).await;
 }
 
 #[tokio::test]
 async fn a_cancel_answers_the_turn_and_a_steer_on_its_way() {
     for ended in [false, true] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
+        let (mut remote, mut client, session, first, _dir) = remote_turn().await;
         let steer = prompt(&mut client, &session, "say two").await;
         assert_eq!(remote.submitted().await["mode"], "steer");
         if ended {
@@ -269,25 +255,19 @@ async fn a_cancel_answers_the_turn_and_a_steer_on_its_way() {
             // The end is right behind this text.
             while client.read_msg().await["params"]["update"]["content"]["text"] != "done" {}
         }
-        client
-            .send_request("session/cancel", json!({ "sessionId": session }))
-            .await;
-        let (answered, _) = answers(&mut client, &[first, steer]).await;
-        assert_eq!(answered, all(&[(steer, "cancelled"), (first, "cancelled")]));
+        cancel(&mut client, &session).await;
+        answered(&mut client, &[(steer, "cancelled"), (first, "cancelled")]).await;
         assert_eq!(remote.called("sessions.interrupt"), 1);
-        client.shutdown().await;
-        remote.server.abort();
+        end(client, remote).await;
     }
 }
 
 /// A command alone changes the session and is no message for Aside.
 #[tokio::test]
 async fn proactive_during_a_turn_is_a_command() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut remote, mut client, session, first, _) = remote_turn(dir.path()).await;
+    let (mut remote, mut client, session, first, _dir) = remote_turn().await;
     let command = prompt(&mut client, &session, "/proactive on").await;
-    let (answered, text) = answers(&mut client, &[first]).await;
-    assert_eq!(answered, all(&[(first, "end_turn")]));
+    let text = answered(&mut client, &[(first, "end_turn")]).await;
     assert!(text.contains("is on"), "{text}");
     assert_eq!(remote.called("sessions.update"), 1);
     let task = prompt(&mut client, &session, "/proactive say two").await;
@@ -296,12 +276,9 @@ async fn proactive_during_a_turn_is_a_command() {
     assert_eq!(submit["message"]["content"][0]["text"], "say two");
     remote.ack(&submit);
     remote.draft("two");
-    remote.now("idle");
-    remote.turn_end("completed");
-    let (answered, _) = answers(&mut client, &[command, task]).await;
-    assert_eq!(answered, all(&[(command, "end_turn"), (task, "end_turn")]));
-    client.shutdown().await;
-    remote.server.abort();
+    finish(&remote);
+    answered(&mut client, &[(command, "end_turn"), (task, "end_turn")]).await;
+    end(client, remote).await;
 }
 
 #[cfg(unix)]
@@ -322,12 +299,14 @@ mod cli {
             let script = format!(
                 r#"#!/bin/sh
 cd "{dir}"
+if [ -e asks ]; then case "$*" in --version) exec echo 2.26.1 ;; "usage --help") exec echo "Usage: aside usage" ;; esac; fi
 echo "$*" >> log
 steered() {{ echo '{{"session":{{"id":"ses_1","status":"running"}},"outcome":"steered"}}'; }}
 case "$1 $2" in
   "session steer") {steer} ;;
   "session resume") echo "continuing existing session: ses_1" >&2; printf "resumed" ;;
   "session stop") echo '{{"outcome":"stopped"}}' ;;
+  "session inspect") exec sleep 30 ;;
   exec*)
     while [ ! -e open ]; do sleep 0.01; done
     echo "created new session: ses_1" >&2
@@ -351,6 +330,14 @@ esac
             let mut config = config(self.dir.path(), self.dir.path().join("fake-aside"), None);
             config.host = host.map(str::to_owned);
             TestClient::start(config)
+        }
+
+        /// A client whose first turn began.
+        async fn turn(&self, host: Option<&str>) -> (TestClient, String, u64) {
+            let mut client = self.client(host);
+            let session = open_session(&mut client).await;
+            let first = prompt(&mut client, &session, "count").await;
+            (client, session, first)
         }
 
         fn touch(&self, name: &str) {
@@ -385,16 +372,12 @@ esac
     async fn a_steer_reaches_the_attached_cli_which_prints_its_answer() {
         let cli = FakeCli::new("steered");
         cli.touch("open");
-        let mut client = cli.client(Some("local"));
-        let session = open_session(&mut client).await;
-        let first = prompt(&mut client, &session, "count").await;
+        let (mut client, session, first) = cli.turn(Some("local")).await;
         // Dashes in front are text, not options.
         let steer = prompt(&mut client, &session, "--say BANANA").await;
-        let (answered, _) = answers(&mut client, &[first]).await;
-        assert_eq!(answered, all(&[(first, "end_turn")]));
+        answered(&mut client, &[(first, "end_turn")]).await;
         cli.touch("print");
-        let (answered, text) = answers(&mut client, &[steer]).await;
-        assert_eq!(answered, all(&[(steer, "end_turn")]));
+        let text = answered(&mut client, &[(steer, "end_turn")]).await;
         assert_eq!(text, "BANANA");
         let log = cli.log();
         assert_eq!(log.len(), 3, "{log:?}");
@@ -412,15 +395,11 @@ esac
     async fn a_steer_the_cli_refuses_gets_the_error_and_the_turn_goes_on() {
         let cli = FakeCli::new("echo 'steer rejects non-local hosts' >&2; exit 1");
         cli.touch("open");
-        let mut client = cli.client(Some("other-mac"));
-        let session = open_session(&mut client).await;
-        let first = prompt(&mut client, &session, "count").await;
+        let (mut client, session, first) = cli.turn(Some("other-mac")).await;
         let steer = prompt(&mut client, &session, "say BANANA").await;
-        let (answered, _) = answers(&mut client, &[steer]).await;
-        assert_eq!(answered, all(&[(steer, "-32603")]));
+        answered(&mut client, &[(steer, "-32603")]).await;
         cli.touch("print");
-        let (answered, text) = answers(&mut client, &[first]).await;
-        assert_eq!(answered, all(&[(first, "end_turn")]));
+        let text = answered(&mut client, &[(first, "end_turn")]).await;
         assert_eq!(text, "BANANA");
         client.shutdown().await;
     }
@@ -430,15 +409,11 @@ esac
     async fn a_run_that_fails_after_a_steer_is_stopped() {
         let cli = FakeCli::new("steered");
         cli.touch("open");
-        let mut client = cli.client(None);
-        let session = open_session(&mut client).await;
-        let first = prompt(&mut client, &session, "count").await;
+        let (mut client, session, first) = cli.turn(None).await;
         let steer = prompt(&mut client, &session, "say BANANA").await;
-        let (answered, _) = answers(&mut client, &[first]).await;
-        assert_eq!(answered, all(&[(first, "end_turn")]));
+        answered(&mut client, &[(first, "end_turn")]).await;
         cli.touch("fail");
-        let (answered, _) = answers(&mut client, &[steer]).await;
-        assert_eq!(answered, all(&[(steer, "-32603")]));
+        answered(&mut client, &[(steer, "-32603")]).await;
         assert_eq!(cli.log().last().expect("log"), "session stop --json ses_1");
         client.shutdown().await;
     }
@@ -450,12 +425,9 @@ esac
         for steer in ["touch quit; steered", "touch quit; sleep 5; steered"] {
             let cli = FakeCli::new(steer);
             cli.touch("open");
-            let mut client = cli.client(None);
-            let session = open_session(&mut client).await;
-            let first = prompt(&mut client, &session, "count").await;
+            let (mut client, session, first) = cli.turn(None).await;
             let steer = prompt(&mut client, &session, "say BANANA").await;
-            let (answered, text) = answers(&mut client, &[first, steer]).await;
-            assert_eq!(answered, all(&[(first, "end_turn"), (steer, "end_turn")]));
+            let text = answered(&mut client, &[(first, "end_turn"), (steer, "end_turn")]).await;
             assert_eq!(text, "resumed");
             assert_eq!(
                 cli.log()[1..],
@@ -472,21 +444,17 @@ esac
     #[tokio::test]
     async fn a_steer_is_taken_back_before_the_session_is_open() {
         let cli = FakeCli::new("steered");
-        let mut client = cli.client(None);
-        let session = open_session(&mut client).await;
-        let first = prompt(&mut client, &session, "count").await;
+        let (mut client, session, first) = cli.turn(None).await;
         let steer = prompt(&mut client, &session, "say BANANA").await;
         cli.logged(1, "exec").await;
         let request = json!({ "requestId": steer });
         client
             .send_raw(json!({ "jsonrpc": "2.0", "method": "$/cancel_request", "params": request }))
             .await;
-        let (answered, _) = answers(&mut client, &[steer]).await;
-        assert_eq!(answered, all(&[(steer, "-32800")]));
+        answered(&mut client, &[(steer, "-32800")]).await;
         cli.touch("print");
         cli.touch("open");
-        let (answered, text) = answers(&mut client, &[first]).await;
-        assert_eq!(answered, all(&[(first, "end_turn")]));
+        let text = answered(&mut client, &[(first, "end_turn")]).await;
         assert_eq!(text, "BANANA");
         assert_eq!(cli.log().len(), 1, "{:?}", cli.log());
         client.shutdown().await;
@@ -496,9 +464,7 @@ esac
     #[tokio::test]
     async fn a_steer_that_was_never_sent_is_answered_before_the_turn() {
         let cli = FakeCli::new("steered");
-        let mut client = cli.client(None);
-        let session = open_session(&mut client).await;
-        let first = prompt(&mut client, &session, "count").await;
+        let (mut client, session, first) = cli.turn(None).await;
         let steer = prompt(&mut client, &session, "/proactive say BANANA").await;
         cli.touch("print");
         cli.touch("open");
@@ -515,21 +481,44 @@ esac
             "while [ ! -e release ]; do sleep 0.01; done; echo 'session steer LATE' >> log; steered",
         );
         cli.touch("open");
-        let mut client = cli.client(None);
-        let session = open_session(&mut client).await;
-        let first = prompt(&mut client, &session, "count").await;
+        let (mut client, session, first) = cli.turn(None).await;
         let steer = prompt(&mut client, &session, "say BANANA").await;
         cli.logged(1, "session steer").await;
-        client
-            .send_request("session/cancel", json!({ "sessionId": session }))
-            .await;
-        let (answered, _) = answers(&mut client, &[first, steer]).await;
-        assert_eq!(answered, all(&[(steer, "cancelled"), (first, "cancelled")]));
+        cancel(&mut client, &session).await;
+        answered(&mut client, &[(steer, "cancelled"), (first, "cancelled")]).await;
         cli.touch("release");
         // discipline-allow: test-fixed-sleep a steer that still ran would log within its 10 ms poll
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(cli.log().last().expect("log"), "session stop --json ses_1");
         client.shutdown().await;
+    }
+
+    /// The answer is complete while GOAT still asks for the size of the context. A question that is given
+    /// up for its time would keep the next turn from asking.
+    #[tokio::test]
+    async fn a_message_or_a_stop_ends_the_question_after_an_answer() {
+        for stop in [false, true] {
+            let cli = FakeCli::new("steered");
+            (["asks", "open", "print"].iter()).for_each(|name| cli.touch(name));
+            let (mut client, session, first) = cli.turn(None).await;
+            cli.logged(1, "session inspect").await;
+            let mut open = vec![first];
+            if stop {
+                cancel(&mut client, &session).await;
+                answered(&mut client, &[(first, "end_turn")]).await;
+                open.clear();
+            }
+            open.push(prompt(&mut client, &session, "say BANANA").await);
+            cli.logged(2, "session inspect").await;
+            let (answered, text) = answers(&mut client, &open).await;
+            assert!(answered.iter().all(|(_, answer)| answer == "end_turn"));
+            assert!(text.ends_with("resumed"), "{text}");
+            let third = prompt(&mut client, &session, "again").await;
+            answers(&mut client, &[third]).await;
+            let log = cli.log();
+            assert!(log.last().expect("log").ends_with("again"), "{log:?}");
+            client.shutdown().await;
+        }
     }
 
     /// Turns of two sessions run beside each other, and neither takes the other for one left behind.
@@ -580,7 +569,6 @@ esac
         assert!(deleted.get("error").is_none(), "{deleted}");
         assert_eq!(remote.called("sessions.archive"), 1);
         assert!(cli.log().is_empty(), "{:?}", cli.log());
-        client.shutdown().await;
-        remote.server.abort();
+        end(client, remote).await;
     }
 }
