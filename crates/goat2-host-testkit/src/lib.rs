@@ -126,17 +126,18 @@ pub fn with_only_home<'a>(
     cmd: &'a mut std::process::Command,
     home: &std::path::Path,
 ) -> &'a mut std::process::Command {
-    let names = [OWN_HOME, "HOME", "XDG_RUNTIME_DIR"];
-    cmd.env_clear().envs(names.map(|name| (name, home)))
+    cmd.env_clear()
+        .envs([OWN_HOME, "HOME"].map(|name| (name, home)))
 }
 
 /// Gives this process, and every program it starts, an empty home folder of its own, and removes inherited names of a
-/// person's folders (XDG_*, GOAT2_DATA_DIR, GOAT2_HOME) and of their session bus. The folder goes when the process
-/// ends, unless it is killed. A program that a test started finds GOAT2_TESTKIT_HOME and keeps the home it was given.
-/// Whoever wants a test to run in a home they prepared names it there. If the folder cannot be made, no test runs.
+/// person's folders (XDG_*, GOAT2_DATA_DIR, GOAT2_HOME). The folder goes when the process ends, unless it is killed. A
+/// program that a test started finds GOAT2_TESTKIT_HOME and keeps the home it was given. Whoever wants a test to run in
+/// a home they prepared names it there. If the folder cannot be made, no test runs.
 ///
-/// On Linux the folder is the runtime folder too. Without one, the host looks for the account's own, and the systemd
-/// it finds there names the account's real home whatever HOME says.
+/// On Linux the folder is the runtime folder in any case, and nobody's session bus is passed on. Without a private
+/// runtime folder the host looks for the account's own, and the systemd it finds there names the account's real home
+/// whatever HOME says.
 ///
 /// Why: tests held the update and install locks of whoever ran them, left lock files among their systemd units, and on
 /// Linux a launcher switch in a temp folder asked that person's running hosts to end their fenced agent sessions
@@ -146,8 +147,9 @@ pub fn with_only_home<'a>(
 pub fn isolate_home() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let of_a_test = std::env::var_os(OWN_HOME).map(std::path::PathBuf::from);
-        if of_a_test.is_some_and(|home| home.is_dir()) {
+        let given = std::env::var_os(OWN_HOME).map(std::path::PathBuf::from);
+        let is_given = given.is_some_and(|home| home.is_dir());
+        if is_given && !cfg!(target_os = "linux") {
             return;
         }
         let before = std::env::var_os(HOME);
@@ -157,21 +159,24 @@ pub fn isolate_home() {
         let folder = std::fs::canonicalize(folder).unwrap();
         // SAFETY: as in isolate_git_config, the first call runs before main, while the process has one thread.
         unsafe {
-            for name in [
-                "USERPROFILE",
-                "XDG_CONFIG_HOME",
-                "XDG_DATA_HOME",
-                "XDG_STATE_HOME",
-                "XDG_CACHE_HOME",
-                "XDG_RUNTIME_DIR",
-                "DBUS_SESSION_BUS_ADDRESS",
-                "GOAT2_DATA_DIR",
-                "GOAT2_HOME",
-            ] {
-                std::env::remove_var(name);
+            if !is_given {
+                for name in [
+                    "USERPROFILE",
+                    "XDG_CONFIG_HOME",
+                    "XDG_DATA_HOME",
+                    "XDG_STATE_HOME",
+                    "XDG_CACHE_HOME",
+                    "GOAT2_DATA_DIR",
+                    "GOAT2_HOME",
+                ] {
+                    std::env::remove_var(name);
+                }
+                for name in [OWN_HOME, "HOME", HOME] {
+                    std::env::set_var(name, &folder);
+                }
             }
-            for name in [OWN_HOME, "HOME", HOME] {
-                std::env::set_var(name, &folder);
+            for name in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+                std::env::remove_var(name);
             }
             if cfg!(target_os = "linux") {
                 std::env::set_var("XDG_RUNTIME_DIR", &folder);

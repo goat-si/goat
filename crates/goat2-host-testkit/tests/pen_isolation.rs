@@ -69,6 +69,12 @@ fn a_test_program_never_has_the_home_of_the_person_who_runs_it() {
     if std::env::var_os(HOME_PROBE).is_some() {
         let found = NAMES.map(|name| std::env::var(name).unwrap_or_default());
         std::fs::write(Path::new(&found[0]).join("left-by-a-test"), "x").unwrap();
+        // The host takes a private runtime folder only. Any other leads it to the account's own systemd.
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(&found[1]).unwrap()) & 0o777,
+            0o700
+        );
         println!("found={}|", found.join("|"));
         // As a program with a failed test ends.
         std::process::exit(0);
@@ -91,17 +97,20 @@ fn a_test_program_never_has_the_home_of_the_person_who_runs_it() {
     let theirs = person.path().display().to_string();
     assert!(!seen.contains(&theirs), "{seen:?}");
     assert!(!Path::new(&seen[0]).exists(), "{} stayed", seen[0]);
-    // An unset runtime folder would lead to the account's own systemd.
-    assert!(!cfg!(target_os = "linux") || seen[1] == seen[0], "{seen:?}");
 
     // A test decides for the programs it starts, also for one that gets nothing but a home.
     let chosen = private_tempdir();
     let mut inherits = Command::new(test_self_exe());
     let mut bare = Command::new(test_self_exe());
-    for child in [
-        inherits.env("HOME", chosen.path()),
-        with_only_home(&mut bare, chosen.path()),
-    ] {
-        assert_eq!(Path::new(&found(child)[0]), chosen.path());
+    inherits
+        .envs(NAMES[1..3].iter().map(|name| (name, person.path())))
+        .env("HOME", chosen.path());
+    for child in [&mut inherits, with_only_home(&mut bare, chosen.path())] {
+        let seen = found(child);
+        assert_eq!(Path::new(&seen[0]), chosen.path());
+        assert!(
+            !cfg!(target_os = "linux") || !seen.contains(&theirs),
+            "{seen:?}"
+        );
     }
 }
