@@ -25,7 +25,7 @@ export function NewThreadHero() {
           <NewThreadFace />
           {draft.namedWorkspace ? (
             <DraftHeroProjectHeading projectName={draft.namedWorkspace.name}>
-              <span className="min-w-0 break-words">{draft.namedWorkspace.name}</span>
+              <span className="min-w-0 break-words px-1">{draft.namedWorkspace.name}</span>
             </DraftHeroProjectHeading>
           ) : <DraftHeroHeadline
             draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}

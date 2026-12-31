@@ -68,6 +68,14 @@ async function createTeamWorkspace(page: Page) {
 test("two independent chats reuse a named workspace and keep their folders after edits and removal", async ({ page }) => {
   await openDraft(page);
   await createTeamWorkspace(page);
+  const heading = page.locator("[data-new-thread-hero] h1");
+  const nameEnd = await heading.getByText("Client and service", { exact: true }).evaluate((name) => {
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    return range.getBoundingClientRect().right;
+  });
+  const question = await heading.getByText("?", { exact: true }).boundingBox();
+  expect(question?.x).toBeGreaterThanOrEqual(nameEnd);
   await send(page, "Work across client and service");
   await newChat(page);
   await expect(picker(page)).toContainText("Client and service");
