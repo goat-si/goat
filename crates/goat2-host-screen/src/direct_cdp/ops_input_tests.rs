@@ -536,115 +536,49 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
       </script>
     </body>"#;
     let (_server, tab) = open_page(&port, html).await;
+    let run = |op: Value| run_op(&port, &tab, op);
+    let answer = async |op: Value| ok_parts(run(op).await).1.unwrap();
+    let has = |seen: &Value, key: &str, wanted: &str| {
+        let mut elements = seen["elements"].as_array().unwrap().iter();
+        elements.any(|e| e[key] == wanted)
+    };
 
     // 1. observe({ interactiveOnly, fullPage: false, scope }) + unmatched scope refusal.
-    let (_, obs_interactive) = ok_parts(
-        send(
-            &port,
-            json!({"op": "observe", "tabRef": tab, "interactiveOnly": true}),
-        )
-        .await,
-    );
-    let interactive_els = obs_interactive.unwrap()["elements"]
-        .as_array()
-        .unwrap()
-        .clone();
+    let interactive = answer(json!({"op": "observe", "interactiveOnly": true})).await;
+    assert!(has(&interactive, "name", "InBtn"), "{interactive}");
+    for role in ["text", "heading"] {
+        assert!(!has(&interactive, "role", role), "{interactive}");
+    }
+    let viewport = answer(json!({"op": "observe", "fullPage": false})).await;
+    assert!(!has(&viewport, "name", "FarBelow"), "{viewport}");
+    let scoped = answer(json!({"op": "observe", "scope": "#panel"})).await;
     assert!(
-        interactive_els
-            .iter()
-            .all(|e| e["role"].as_str() != Some("text") && e["role"].as_str() != Some("heading")),
-        "interactiveOnly must exclude non-interactive text/heading: {interactive_els:?}"
+        has(&scoped, "name", "InBtn") && !has(&scoped, "name", "OutBtn"),
+        "{scoped}"
     );
-    assert!(
-        interactive_els
-            .iter()
-            .any(|e| e["name"].as_str() == Some("InBtn"))
-    );
-
-    let (_, obs_viewport) = ok_parts(
-        send(
-            &port,
-            json!({"op": "observe", "tabRef": tab, "fullPage": false}),
-        )
-        .await,
-    );
-    let viewport_els = obs_viewport.unwrap()["elements"]
-        .as_array()
-        .unwrap()
-        .clone();
-    assert!(
-        !viewport_els
-            .iter()
-            .any(|e| e["name"].as_str() == Some("FarBelow")),
-        "fullPage:false must omit offscreen FarBelow: {viewport_els:?}"
-    );
-
-    let (_, obs_scoped) = ok_parts(
-        send(
-            &port,
-            json!({"op": "observe", "tabRef": tab, "scope": "#panel"}),
-        )
-        .await,
-    );
-    let scoped_els = obs_scoped.unwrap()["elements"].as_array().unwrap().clone();
-    assert!(
-        scoped_els
-            .iter()
-            .any(|e| e["name"].as_str() == Some("InBtn")),
-        "scope #panel must include InBtn: {scoped_els:?}"
-    );
-    assert!(
-        !scoped_els
-            .iter()
-            .any(|e| e["name"].as_str() == Some("OutBtn")),
-        "scope #panel must exclude OutBtn: {scoped_els:?}"
-    );
-    assert_refusal(
-        &port,
-        json!({"op": "observe", "tabRef": tab, "scope": "#no-such-panel"}),
-        "field_mismatch",
-    )
-    .await;
+    let missing = json!({"op": "observe", "scope": "#no-such-panel"});
+    assert_eq!(refusal(run(missing).await), "field_mismatch");
 
     // 2. read_page({ format: "markdown" | "text", offset, maxChars, scope }) + invalid format refusal.
-    let (_, md_val) = ok_parts(
-        send(
-            &port,
-            json!({"op": "read_page", "tabRef": tab, "format": "markdown", "scope": "#panel"}),
-        )
-        .await,
-    );
-    let md_text = md_val.unwrap()["text"].as_str().unwrap().to_owned();
-    assert!(md_text.contains("## Panel Heading"), "{md_text}");
+    let read = json!({"op": "read_page", "format": "markdown", "scope": "#panel"});
+    let markdown = answer(read).await["text"].as_str().unwrap().to_owned();
+    assert!(markdown.contains("## Panel Heading"), "{markdown}");
     assert!(
-        md_text.contains("[Docs Link](https://example.org/docs)"),
-        "{md_text}"
+        markdown.contains("[Docs Link](https://example.org/docs)"),
+        "{markdown}"
     );
-    assert!(!md_text.contains("Outside paragraph"), "{md_text}");
+    assert!(!markdown.contains("Outside paragraph"), "{markdown}");
 
-    let (_, txt_val) = ok_parts(
-        send(
-            &port,
-            json!({"op": "read_page", "tabRef": tab, "format": "text", "scope": "#panel", "maxChars": 20}),
-        )
-        .await,
-    );
-    let txt_page = txt_val.unwrap();
-    assert_eq!(txt_page["format"], "text");
-    assert_eq!(txt_page["hasMore"], true);
-    assert_eq!(txt_page["nextOffset"], 20);
-    assert!(!txt_page["text"].as_str().unwrap().contains("## "));
-
-    let (_, page2_val) = ok_parts(
-        send(
-            &port,
-            json!({"op": "read_page", "tabRef": tab, "format": "text", "scope": "#panel", "offset": 20, "maxChars": 30}),
-        )
-        .await,
-    );
-    let page2 = page2_val.unwrap();
-    assert_eq!(page2["offset"], 20);
-    assert!(!page2["text"].as_str().unwrap().is_empty());
+    let read = json!({"op": "read_page", "format": "text", "scope": "#panel", "maxChars": 20});
+    let page = answer(read).await;
+    assert_eq!(page["format"], "text");
+    assert_eq!(page["hasMore"], true);
+    assert_eq!(page["nextOffset"], 20);
+    assert!(!page["text"].as_str().unwrap().contains("## "));
+    let read = json!({"op": "read_page", "format": "text", "scope": "#panel", "offset": 20, "maxChars": 30});
+    let page = answer(read).await;
+    assert_eq!(page["offset"], 20);
+    assert!(!page["text"].as_str().unwrap().is_empty());
 
     assert!(
         serde_json::from_value::<goat2_contracts::screen_relay::ScreenTabRequest>(
@@ -655,103 +589,45 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
     );
 
     // 3. click({ timeoutMs }) waits for delayed button and clicks it.
-    let delayed = send(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": selector("#btn-delayed"), "timeoutMs": 3000}),
-    )
-    .await;
-    assert!(
-        matches!(delayed, ScreenTabOutcome::Ok { .. }),
-        "{delayed:?}"
-    );
+    let delayed = json!({"op": "click", "target": selector("#btn-delayed"), "timeoutMs": 3000});
+    ok_parts(run(delayed).await);
     assert!(page_text(&port, &tab).await.contains("delayed:clicked"));
 
     // 4. click({ checked }) toggles when different, skips when already matching, refuses non-checkable / disabled.
-    let chk_on = send(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": selector("#chk"), "checked": true}),
-    )
-    .await;
-    assert!(matches!(chk_on, ScreenTabOutcome::Ok { .. }), "{chk_on:?}");
-    assert!(page_text(&port, &tab).await.contains("chk:true:clicks:1"));
-
-    // Second click({ checked: true }) skips clicking so click count stays 1!
-    let chk_noop = send(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": selector("#chk"), "checked": true}),
-    )
-    .await;
-    assert!(
-        matches!(chk_noop, ScreenTabOutcome::Ok { .. }),
-        "{chk_noop:?}"
-    );
-    assert!(page_text(&port, &tab).await.contains("chk:true:clicks:1"));
-
-    // Refuses non-checkable button and disabled checkbox when state differs.
-    assert_refusal(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": selector("#btn-in"), "checked": true}),
-        "field_mismatch",
-    )
-    .await;
-    assert_refusal(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": selector("#chk-dis"), "checked": true}),
-        "field_mismatch",
-    )
-    .await;
+    let check = |id: &str| json!({"op": "click", "target": selector(id), "checked": true});
+    for _ in 0..2 {
+        ok_parts(run(check("#chk")).await);
+        assert!(page_text(&port, &tab).await.contains("chk:true:clicks:1"));
+    }
+    for id in ["#btn-in", "#chk-dis"] {
+        assert_eq!(refusal(run(check(id)).await), "field_mismatch", "{id}");
+    }
 
     // 5. Monotonic dialog.seq across chained confirm -> prompt.
-    let trigger = send(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": selector("#btn-dialog")}),
-    )
-    .await;
-    assert!(
-        matches!(trigger, ScreenTabOutcome::Ok { .. }),
-        "{trigger:?}"
-    );
-    let mut seq1 = 0u64;
-    for _ in 0..40 {
-        let (_, obs) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
-        if let Some(d) = obs.as_ref().and_then(|v| v.get("dialog")) {
-            assert_eq!(d["type"], "confirm");
-            seq1 = d["seq"].as_u64().unwrap_or(0);
-            break;
-        }
-        // discipline-allow: test-fixed-sleep bounded poll interval awaiting modal dialog event
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    ok_parts(run(click_on("#btn-dialog")).await);
+    let mut last = 0;
+    for (kind, reply) in [
+        ("confirm", json!({"op": "dialog", "accept": true})),
+        (
+            "prompt",
+            json!({"op": "dialog", "accept": true, "promptText": "ok"}),
+        ),
+    ] {
+        let seq = std::sync::atomic::AtomicU64::new(0);
+        let shown = eventually(|| async {
+            let seen = answer(json!({"op": "observe"})).await;
+            seq.store(
+                seen["dialog"]["seq"].as_u64().unwrap_or(0),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            seen["dialog"]["type"] == kind
+        });
+        assert!(shown.await, "no {kind}");
+        let seq = seq.into_inner();
+        assert!(seq > last, "expected monotonic dialog seq: {seq} > {last}");
+        last = seq;
+        ok_parts(run(reply).await);
     }
-    assert!(seq1 >= 1, "expected dialog seq >= 1");
-    let ans1 = send(
-        &port,
-        json!({"op": "dialog", "tabRef": tab, "accept": true}),
-    )
-    .await;
-    assert!(matches!(ans1, ScreenTabOutcome::Ok { .. }), "{ans1:?}");
-
-    let mut seq2 = 0u64;
-    for _ in 0..40 {
-        let (_, obs) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
-        if let Some(d) = obs.as_ref().and_then(|v| v.get("dialog"))
-            && d["type"] == "prompt"
-        {
-            seq2 = d["seq"].as_u64().unwrap_or(0);
-            break;
-        }
-        // discipline-allow: test-fixed-sleep bounded poll interval awaiting chained prompt dialog event
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    assert!(
-        seq2 > seq1,
-        "expected monotonic dialog seq: {seq2} > {seq1}"
-    );
-    let ans2 = send(
-        &port,
-        json!({"op": "dialog", "tabRef": tab, "accept": true, "promptText": "ok"}),
-    )
-    .await;
-    assert!(matches!(ans2, ScreenTabOutcome::Ok { .. }), "{ans2:?}");
     assert!(page_text(&port, &tab).await.contains("dlg:true:ok"));
 
     port.shutdown().await;
@@ -1576,4 +1452,95 @@ async fn a_checked_retry_does_not_press_a_replacement_control() {
     let text = page_text(&port, &tab).await;
     port.shutdown().await;
     assert!(text.contains("replaced"), "{text}");
+}
+
+/// Narrow buttons in a drawer that slides in, one that never stops, one that pulses, and one whose scroll into view
+/// moves it while a layer arrives.
+const MOVING: &str = r#"<!doctype html><body style="margin:0;height:4000px"><style>
+@keyframes slide { from { transform: translateX(-8000px) } }
+@keyframes jump { to { transform: translateX(900px) } }
+@keyframes pulse { to { transform: scale(1.4) } }
+button { position: absolute } #drawer.open { animation: slide 1s linear } #drawer button { width: 10px; padding: 0 }
+#jumps { top: 100px; animation: jump 150ms linear infinite alternate }
+#pulses { top: 200px; left: 300px; animation: pulse 300ms infinite alternate }
+#late, #cover { position: absolute; top: 3000px; left: 400px; width: 200px; height: 60px; background: #ccc }</style>
+<div id="drawer"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button>
+<button id="late">Late</button><div id="cover" hidden></div><p id="out" style="position:fixed;bottom:0">log:</p><script>
+for (let i = 0; i < 60; i++) drawer.innerHTML += '<button id="d' + i + '" style="left:' + i * 10 + 'px">.</button>';
+onclick = (e) => { out.textContent += ' ' + (e.target.id || 'page'); };
+onscroll = () => { onscroll = null;
+  late.animate([{ transform: 'translateX(-300px)' }, {}], 500);
+  cover.animate([], 200).onfinish = () => { cover.hidden = false; }; };
+</script></body>"#;
+
+#[tokio::test]
+async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
+    let Some(port) = port_or_skip() else { return };
+    let (_server, tab) = open_page(&port, MOVING).await;
+    let open = json!({"op": "evaluate", "expression": "drawer.className = 'open'"});
+    ok_parts(run_op(&port, &tab, open).await);
+    ok_parts(run_op(&port, &tab, click_on("#d30")).await);
+    ok_parts(run_op(&port, &tab, click_on("#pulses")).await);
+    for (id, reason) in [("#jumps", "field_mismatch"), ("#late", "scrolled_occluded")] {
+        let clicked = run_op(&port, &tab, click_on(id)).await;
+        assert!(
+            matches!(&clicked, ScreenTabOutcome::Refused { reason: r, .. } if json!(r) == reason),
+            "{id}: {clicked:?}"
+        );
+    }
+    let text = page_text(&port, &tab).await;
+    assert!(text.contains("log: d30 pulses\""), "{text}");
+    port.shutdown().await;
+}
+
+/// Rows under a layer that leaves after a moment. The page behind ?next has none.
+const COVERED_ROWS: &str = r#"<!doctype html><body><div><b>Ann</b> <button id="ann">Drop</button></div>
+<div><b>Bob</b> <button>Drop</button></div><p id="out">log:</p>
+<div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>
+if (location.search) cover.remove();
+onclick = (e) => { out.textContent += ' ' + e.target.previousElementSibling.textContent; };
+const then = (change) => { cover.animate([], 300).onfinish = change; };
+</script></body>"#;
+
+/// A click by ref that waits for a layer to leave goes to what the ref meant when it began. One by selector goes to
+/// what the selector finds by then.
+#[tokio::test]
+async fn a_waiting_click_by_ref_never_reaches_another_row_or_document() {
+    let Some(port) = port_or_skip() else { return };
+    let next = "location.search = 'next'";
+    let recycled = "document.querySelector('b').textContent = 'Eve'; cover.remove()";
+    for (change, by_ref, reached) in [
+        ("cover.remove()", true, Some("log: Ann")),
+        (recycled, true, None),
+        (next, true, None),
+        (next, false, Some("log: Ann")),
+    ] {
+        let (_server, tab) = open_page(&port, COVERED_ROWS).await;
+        let target = match by_ref {
+            true => ref_to(&port, &tab, "Drop").await,
+            false => selector("#ann"),
+        };
+        let expression = format!("then(() => {{ {change} }})");
+        ok_parts(
+            run_op(
+                &port,
+                &tab,
+                json!({"op": "evaluate", "expression": expression}),
+            )
+            .await,
+        );
+        let click = json!({"op": "click", "target": target, "timeoutMs": 5000});
+        let clicked = run_op(&port, &tab, click).await;
+        match reached {
+            Some(log) => {
+                ok_parts(clicked);
+                assert!(read_until(&port, &tab, log).await, "{change}");
+            }
+            None => {
+                assert_eq!(refusal(clicked), "stale_reference", "{change}");
+                assert!(read_until(&port, &tab, "log:\"").await, "{change}");
+            }
+        }
+    }
+    port.shutdown().await;
 }

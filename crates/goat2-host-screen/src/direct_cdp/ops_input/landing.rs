@@ -1,6 +1,8 @@
 //! Where an input lands: the point of a target, and for a click whether the target takes it there.
 
+use super::super::browser::State;
 use super::super::oopif::{self, OOPIF_ID_OFFSET};
+use super::super::ops::race_with_dialog;
 use super::super::outcome::{lost_channel, refused};
 use super::super::pierce::{self, CLOSED_SHADOW_ID_OFFSET};
 use super::super::scripts;
@@ -8,6 +10,7 @@ use super::super::tab::{FrameScope, OpError, TabHandle};
 use super::dispatch::RICH_EDITORS;
 use super::{Effect, Target, expired, resolve_clicked, resolve_element};
 use serde_json::{Value, json};
+use std::collections::hash_map::Entry;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -45,6 +48,11 @@ pub(super) struct HitTest<'a> {
     /// The click opens a file chooser: a file input laid over its styled button counts as the button.
     pub(super) file_input: bool,
 }
+
+const LEFT: HitTest<'static> = HitTest {
+    button: "left",
+    file_input: false,
+};
 
 impl HitTest<'_> {
     fn options(self, stay: bool) -> Value {
@@ -196,11 +204,9 @@ impl Landing {
         let Some(element) = self.element else {
             return true;
         };
-        let stay = HitTest {
-            button: "left",
-            file_input: false,
-        };
-        let Ok(now) = element.center(&self.on, stay.options(true)).await else {
+        let mut effect = Effect { started: true };
+        let aim = Aim::new(&self.on, element, None, false, &effect);
+        let Ok(now) = element.center(&self.on, LEFT.options(true)).await else {
             return false;
         };
         let (Some((x, y)), Some(state)) = (point_of(&now), now["state"].as_str()) else {
@@ -209,13 +215,14 @@ impl Landing {
         if state == "not_in_viewport" {
             return false;
         }
-        match oopif::session_point(&self.on, x, y).await {
-            Some((x, y)) => {
-                (self.x, self.y) = (x, y);
-                true
-            }
-            None => false,
+        let Ok(point) = aim.session_point(x, y, &effect).await else {
+            return false;
+        };
+        if aim.settle(Stage::Check, &mut effect).await.is_err() {
+            return false;
         }
+        (self.x, self.y) = point;
+        true
     }
 }
 
@@ -368,6 +375,233 @@ async fn closed_verdict(
     }
 }
 
+/// How long a target may keep moving before its input is given up.
+const SETTLE_LIMIT: Duration = Duration::from_secs(3);
+/// What the page may take on top of that to answer.
+const SETTLE_GRACE: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Before the hit test.
+    First,
+    /// After the scroll.
+    Last,
+    /// After the point was read again: compares and no longer waits.
+    Check,
+}
+
+/// One landing on an element, bound to the document it began in and, for a ref, to what the element says.
+struct Aim<'a> {
+    on: &'a TabHandle,
+    element: Element,
+    hit: Option<HitTest<'a>>,
+    /// The agent named this very element. A selector may find another one on each try.
+    is_ref: bool,
+    loader: Option<String>,
+    had_effect: bool,
+}
+
+impl<'a> Aim<'a> {
+    fn new(
+        on: &'a TabHandle,
+        element: Element,
+        hit: Option<HitTest<'a>>,
+        is_ref: bool,
+        effect: &Effect,
+    ) -> Self {
+        Self {
+            on,
+            element,
+            hit,
+            is_ref,
+            loader: on.with_tab(|t| t.loader_id.clone()).flatten(),
+            had_effect: effect.started,
+        }
+    }
+
+    fn with_token<T>(
+        &self,
+        change: impl FnOnce(Entry<'_, (Option<String>, u64), String>) -> T,
+    ) -> T {
+        let id = match self.element {
+            Element::Walker(id) => id,
+            Element::Closed(node) => CLOSED_SHADOW_ID_OFFSET + node,
+        };
+        let frame = self.on.frame.as_ref().map(|scope| scope.frame_id.clone());
+        let mut state = self
+            .on
+            .browser
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let State { tabs, frames, .. } = &mut *state;
+        let is_open = |id: &str| tabs.contains_key(id);
+        let aims = frames
+            .page
+            .aims(&self.on.tab_id, &self.on.request_id, is_open);
+        change(aims.tokens.entry((frame, id)))
+    }
+
+    /// The refusal for a target whose document is gone, and with it whatever this landing scrolled there.
+    fn replaced(&self, effect: &mut Effect) -> Value {
+        effect.started = self.had_effect;
+        effect.fail(if self.is_ref {
+            "stale_reference"
+        } else {
+            "field_mismatch"
+        })
+    }
+
+    /// Waits until the target stands still and refuses one that is no longer what it was. True when it moved
+    /// meanwhile, so that its point has to be read again.
+    async fn settle(&self, stage: Stage, effect: &mut Effect) -> Result<bool, Value> {
+        let token = self.with_token(|entry| match entry {
+            Entry::Occupied(known) if stage == Stage::First && !self.is_ref => {
+                known.remove();
+                None
+            }
+            Entry::Occupied(known) => Some(known.get().clone()),
+            Entry::Vacant(_) => None,
+        });
+        let left = self.on.deadline.saturating_duration_since(Instant::now());
+        let wait = SETTLE_LIMIT.min(left / 2);
+        let args = json!({
+            "request": self.on.request_id, "pinned": self.is_ref, "token": token,
+            "last": stage != Stage::First, "check": stage == Stage::Check, "waitMs": wait.as_millis() as u64,
+        });
+        let asked = race_with_dialog(
+            self.on,
+            self.element.call(self.on, scripts::SETTLE_TARGET_FN, args),
+        );
+        let answer = match tokio::time::timeout(wait + SETTLE_GRACE, asked).await {
+            Ok(Ok(Some(answer))) => answer,
+            // A dialog holds the page, and the caller hears of it.
+            Ok(Ok(None)) => return Ok(false),
+            // The calls that follow meet the same failure and settle it.
+            _ if stage == Stage::First => return Ok(false),
+            // The browser's own node calls reached it, though page scripts cannot.
+            Ok(Err(OpError::Failed)) if matches!(self.element, Element::Closed(_)) => {
+                return Ok(false);
+            }
+            _ => return Err(effect.fail("unavailable")),
+        };
+        if let Some(token) = answer["token"].as_str() {
+            self.with_token(|entry| entry.or_insert_with(|| token.to_owned()).len());
+        }
+        match answer["state"].as_str() {
+            Some("still") => Ok(false),
+            Some("settled") => Ok(true),
+            Some("moving") if self.hit.is_none() => Ok(true),
+            Some("replaced") => Err(self.replaced(effect)),
+            Some("changed") => Err(effect.fail("stale_reference")),
+            None if stage == Stage::First => Err(refused("field_mismatch")),
+            _ => Err(effect.fail("field_mismatch")),
+        }
+    }
+
+    /// Where the target is now, without scrolling to it again. An input that lands on it is refused when something
+    /// covers it by now.
+    async fn point_now(&self, effect: &Effect) -> Result<(f64, f64), Value> {
+        let hit = self.hit.unwrap_or(LEFT);
+        let now = self.element.center(self.on, hit.options(true)).await;
+        let now = now.map_err(|_| lost_channel())?;
+        match now["state"].as_str() {
+            Some(blocked @ ("occluded" | "not_in_viewport")) if self.hit.is_some() => {
+                return Err(refused(&format!("scrolled_{blocked}")));
+            }
+            _ => {}
+        }
+        let (x, y) = point_of(&now).ok_or_else(|| effect.fail("field_mismatch"))?;
+        self.session_point(x, y, effect).await
+    }
+
+    /// A point of the target's own viewport where its session takes input.
+    async fn session_point(&self, x: f64, y: f64, effect: &Effect) -> Result<(f64, f64), Value> {
+        if self.hit.is_some() && self.on.frame.is_some() {
+            covered_after_scroll(self.on, x, y).await?;
+        }
+        let point = oopif::session_point(self.on, x, y).await;
+        point.ok_or_else(|| effect.fail("field_mismatch"))
+    }
+
+    /// Scrolls the target into view and answers its point.
+    async fn scroll_to(&self, effect: &mut Effect) -> Result<(f64, f64), Value> {
+        let (on, element, hit) = (self.on, self.element, self.hit);
+        if let Element::Closed(node) = element {
+            if let Some(hit) = hit
+                && closed_verdict(on, element, hit).await == Some(("occluded", false))
+            {
+                return Err(refused("occluded"));
+            }
+            effect.started = true;
+            let point = match pierce::closed_shadow_node_center(on, node).await {
+                Ok(center) => center,
+                Err(OpError::Expired) => return Err(effect.fail("expired")),
+                Err(_) => return Err(refused("field_mismatch")),
+            };
+            if let Some(hit) = hit
+                && let Some((blocked, _)) = closed_verdict(on, element, hit).await
+            {
+                return Err(refused(&format!("scrolled_{blocked}")));
+            }
+            return Ok(point);
+        }
+        if let (Some(hit), Some(_)) = (hit, &on.frame) {
+            covered_in_place(on, element, hit).await?;
+            if expired(on) {
+                return Err(effect.fail("expired"));
+            }
+        }
+        let options = hit.map_or(Value::Null, |hit| hit.options(false));
+        let center = match element.center(on, options).await {
+            Ok(Value::Null) => return Err(refused("field_mismatch")),
+            Ok(center) => center,
+            Err(_) => {
+                effect.started = true;
+                return Err(lost_channel());
+            }
+        };
+        if let Some(blocked) = center["blocked"].as_str() {
+            effect.started |= blocked != "occluded";
+            return Err(refused(blocked));
+        }
+        effect.started = true;
+        let (x, y) = point_of(&center).ok_or_else(lost_channel)?;
+        self.session_point(x, y, effect).await
+    }
+}
+
+/// Lands on an element that was found in its document. Nothing is awaited between the last check and the answer.
+async fn land(
+    on: &TabHandle,
+    id: u64,
+    hit: Option<HitTest<'_>>,
+    is_ref: bool,
+    effect: &mut Effect,
+) -> Result<Landing, Value> {
+    let element = Element::admitted(on, id)?;
+    let aim = Aim::new(on, element, hit, is_ref, effect);
+    aim.settle(Stage::First, effect).await?;
+    if expired(on) {
+        return Err(effect.fail("expired"));
+    }
+    let (mut x, mut y) = aim.scroll_to(effect).await?;
+    if aim.settle(Stage::Last, effect).await? {
+        (x, y) = aim.point_now(effect).await?;
+        aim.settle(Stage::Check, effect).await?;
+    }
+    let loader = on.with_tab(|t| t.loader_id.clone()).flatten();
+    if aim.loader.is_some() && loader.is_some() && aim.loader != loader {
+        return Err(aim.replaced(effect));
+    }
+    Ok(Landing {
+        on: on.clone(),
+        x,
+        y,
+        element: Some(element),
+    })
+}
+
 /// [resolve_point] for an input that types: the click that focuses the target must land on it. Unlike a click it
 /// never reaches a sensitive field of a child frame.
 pub(super) async fn resolve_typed(
@@ -379,11 +613,14 @@ pub(super) async fn resolve_typed(
         return resolve_point(handle, target, None, effect).await;
     }
     let (on, id) = resolve_element(handle, target).await?;
-    let hit = HitTest {
-        button: "left",
-        file_input: false,
-    };
-    resolve_point(&on, &Target::Ref(id), Some(hit), effect).await
+    land(
+        &on,
+        id,
+        Some(LEFT),
+        matches!(target, Target::Ref(_)),
+        effect,
+    )
+    .await
 }
 
 /// The landing point of a target; scrolling an element into view starts the effect. With hit the target must
@@ -417,75 +654,12 @@ pub(super) async fn resolve_point(
         Some(_) => resolve_clicked(handle, target).await,
         None => resolve_element(handle, target).await,
     };
-    let (on, id) = match found {
-        Ok(found) => found,
-        Err(refusal) => {
-            return Err(if effect.started {
-                lost_channel()
-            } else {
-                refusal
-            });
+    let (on, id) = found.map_err(|refusal| {
+        if effect.started {
+            lost_channel()
+        } else {
+            refusal
         }
-    };
-    if expired(handle) {
-        return Err(effect.fail("expired"));
-    }
-    let element = Element::admitted(&on, id)?;
-    if let Element::Closed(node) = element {
-        if let Some(hit) = hit
-            && closed_verdict(&on, element, hit).await == Some(("occluded", false))
-        {
-            return Err(refused("occluded"));
-        }
-        effect.started = true;
-        let (x, y) = match pierce::closed_shadow_node_center(handle, node).await {
-            Ok(center) => center,
-            Err(OpError::Expired) => return Err(effect.fail("expired")),
-            Err(_) => return Err(refused("field_mismatch")),
-        };
-        if let Some(hit) = hit
-            && let Some((blocked, _)) = closed_verdict(&on, element, hit).await
-        {
-            return Err(refused(&format!("scrolled_{blocked}")));
-        }
-        return Ok(Landing {
-            element: Some(element),
-            ..here(x, y)
-        });
-    }
-    if let (Some(hit), Some(_)) = (hit, &on.frame) {
-        covered_in_place(&on, element, hit).await?;
-        if expired(handle) {
-            return Err(effect.fail("expired"));
-        }
-    }
-    let options = hit.map_or(Value::Null, |hit| hit.options(false));
-    let center = match element.center(&on, options).await {
-        Ok(Value::Null) => return Err(refused("field_mismatch")),
-        Ok(center) => center,
-        Err(_) => {
-            effect.started = true;
-            return Err(lost_channel());
-        }
-    };
-    if let Some(blocked) = center["blocked"].as_str() {
-        effect.started |= blocked != "occluded";
-        return Err(refused(blocked));
-    }
-    effect.started = true;
-    let Some((x, y)) = point_of(&center) else {
-        return Err(lost_channel());
-    };
-    if hit.is_some() && on.frame.is_some() {
-        covered_after_scroll(&on, x, y).await?;
-    }
-    match oopif::session_point(&on, x, y).await {
-        Some((x, y)) => Ok(Landing {
-            on,
-            x,
-            y,
-            element: Some(element),
-        }),
-        None => Err(effect.fail("field_mismatch")),
-    }
+    })?;
+    land(&on, id, hit, matches!(target, Target::Ref(_)), effect).await
 }

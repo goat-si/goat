@@ -16,6 +16,9 @@ pub(crate) const QUERY_SELECTOR_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/query_selector.js");
 pub(crate) const CENTER_BY_ID_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/center_by_id.js");
+/// Waits until an input's target stands still, and tells whether it is still the one its request began with.
+pub(crate) const SETTLE_TARGET_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/settle_target.js");
 pub(crate) const SELECT_OPTION_BY_ID_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/select_option_by_id.js");
 pub(crate) const SELECT_TEXT_BY_ID_FN: &str =

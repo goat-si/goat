@@ -42,6 +42,7 @@ fn javascript_functions_parse_when_node_available() {
         OBSERVE_FN,
         QUERY_SELECTOR_FN,
         CENTER_BY_ID_FN,
+        SETTLE_TARGET_FN,
         SELECT_OPTION_BY_ID_FN,
         SELECT_TEXT_BY_ID_FN,
         PAGE_WAIT_FN,
