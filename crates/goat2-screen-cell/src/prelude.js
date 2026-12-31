@@ -330,18 +330,20 @@ const __secretRef = (secretRef) => {
   if (typeof secretRef !== 'string' || secretRef.length === 0)
     throw new ScreenError('invalid_argument', 'A secret reference must be a nonempty string; nothing was sent.', true);
 };
+// The first call says that the action goes on, so a host that pauses after a write does not pause between the two.
+let __goesOn = {};
 const __afterInput = async (first, next) => {
-  const done = await first();
-  const firstId = __doneCallIds.get(done);
+  let sent;
+  try { __goesOn = { continues: true }; sent = first(); } finally { __goesOn = {}; }
+  const firstId = __doneCallIds.get(await sent);
   try { return await next(); }
   catch (raw) {
     const error = __error(raw);
     const ids = [firstId, __errorCallIds.get(error)].filter((id) => Number.isSafeInteger(id));
     const message = 'Earlier screen calls were dispatched (call IDs ' + ids.join(', ') + '); the operation may have landed. ' + error.message;
-    const detail = { dispatchedCallIds: ids, cause: { code: error.code, message: error.message } };
-    const nextStep = 'Observe the target before retrying.';
-    const partial = new ScreenError('unknown_outcome', message, false, { detail, nextStep });
-    __rememberPartial(partial, __safeStringify({ code: 'unknown_outcome', message, nothingSent: false, detail, nextStep }));
+    const more = { detail: { dispatchedCallIds: ids, cause: { code: error.code, message: error.message } }, nextStep: 'Observe the target before retrying.' };
+    const partial = new ScreenError('unknown_outcome', message, false, more);
+    __rememberPartial(partial, __safeStringify({ code: 'unknown_outcome', message, nothingSent: false, ...more }));
     throw partial;
   }
 };
@@ -1097,7 +1099,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       observationDirty = true;
       if (method !== 'click' && method !== 'right_click') retire();
     }
-    const reply = await __checked(method, { ...arg, targetRef: ref }, !tab && __batchable.has(method) && (__batchWithoutTarget.has(method) || arg.elementRef !== undefined || 'x' in arg));
+    const reply = await __checked(method, { ...arg, ...__goesOn, targetRef: ref }, !tab && __batchable.has(method) && (__batchWithoutTarget.has(method) || arg.elementRef !== undefined || 'x' in arg));
     const result = done(reply, arg, verify, throwOnRefusal);
     if (result && result.verdict === 'refused') {
       __remember({ call: name, verdict: 'refused', refusalCode: result.refusalCode, nothingSent: result.nothingSent });
@@ -1859,9 +1861,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
         ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
-      const run = () => tab && actualTarget !== undefined
-        ? __afterInput(() => common.click(actualTarget), sendPress)
-        : sendPress();
+      const run = () => tab && actualTarget !== undefined ? __afterInput(() => common.click(actualTarget), sendPress) : sendPress();
       if (actualTarget !== undefined && needsImplicitObserve(actualTarget)) {
         preflight({ ...parsedKey, ...actualOpts });
         return ensureObserved().then(run);

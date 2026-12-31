@@ -749,28 +749,6 @@ fn pagination_keeps_handles_from_same_observation() {
 }
 
 #[test]
-fn low_level_selector_and_focused_input_keep_wire_forms() {
-    let mut p = ChildProcess::new();
-    p.cell("low-valid", "const tab = await screen.tab(); await screen.click({targetRef:tab.targetRef, selector:'button'}); await screen.type_text({targetRef:tab.targetRef, text:'hello'}); await screen.press_key({targetRef:tab.targetRef, key:'Enter'}); await screen.scroll({targetRef:tab.targetRef, deltaY:120}); return true");
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("low-valid", &reference);
-    for (method, arg) in [
-        ("click", json!({"selector":"button"})),
-        ("type_text", json!({"text":"hello"})),
-        ("press_key", json!({"key":"Enter"})),
-        ("scroll", json!({"deltaY":120})),
-    ] {
-        let call = p.next_work();
-        assert_eq!(call["method"], method, "{call}");
-        let mut expected = arg;
-        expected["targetRef"] = reference.clone();
-        assert_eq!(call["args"], json!([expected]));
-        p.send(json!({"t":"reply","cellId":"low-valid","callId":call["callId"],"result":{"v":{}}}));
-    }
-    assert_eq!(p.next_work()["value"], true);
-}
-
-#[test]
 fn low_level_bindings_accept_real_targets_but_not_copies() {
     for (method, kind) in [("select_tab", "tab"), ("bind_app", "app")] {
         let mut p = ChildProcess::new();
@@ -956,18 +934,19 @@ fn declared_target_slots_refuse_bad_targets_without_frames() {
 }
 
 #[test]
-fn v1_tab_wait_and_click_calling_forms() {
+fn v1_tab_and_low_level_calling_forms_keep_their_wire_forms() {
     let mut p = ChildProcess::new();
     p.cell("v1-tab", r#"return await (async () => {
       const tab = await screen.tab();
       await tab.waitFor({role:'button',name:'Save'}, 1234);
       await tab.waitFor({role:'button',name:'Save'}, {timeoutMs:5678});
-      await tab.click('#submit', {count:2});
-      await tab.click({selector:'#submit'});
-      await tab.press('Enter', {send:true});
-      await tab.press('Enter', '#name', {send:true});
+      await tab.click('#submit', {count:2}); await tab.click({selector:'#submit'});
+      await tab.press('Enter', {send:true}); await tab.press('Enter', '#name', {send:true});
       await tab.waitFor({text:'Saved'},50);
       await tab.scroll({deltaY:120});
+      const {targetRef} = tab;
+      await screen.click({targetRef, selector:'button'}); await screen.type_text({targetRef, text:'hello'});
+      await screen.press_key({targetRef, key:'Enter'}); await screen.scroll({targetRef, deltaY:120});
       for (const attempt of [() => tab.click('#submit',{count:4}), () => tab.click({selector:'#submit',count:9})]) {
         try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || !e.nothingSent) return false; }
       }
@@ -975,7 +954,7 @@ fn v1_tab_wait_and_click_calling_forms() {
     })()"#);
     let reference = target_ref("tab", "one");
     p.reply_to_bind("v1-tab", &reference);
-    for (method, arg) in [
+    let calls = [
         (
             "wait_for",
             json!({"selector":"role=button[name=\"Save\" s]","timeoutMs":1234}),
@@ -987,18 +966,16 @@ fn v1_tab_wait_and_click_calling_forms() {
         ("click", json!({"selector":"#submit","count":2})),
         ("click", json!({"selector":"#submit"})),
         ("press_key", json!({"key":"Enter"})),
-        ("click", json!({"selector":"#name"})),
+        ("click", json!({"selector":"#name","continues":true})),
         ("press_key", json!({"key":"Enter"})),
         ("wait_for", json!({"text":"Saved","timeoutMs":50})),
         ("scroll", json!({"deltaY":120})),
-    ] {
-        let call = p.next_work();
-        assert_eq!(call["method"], method, "{call}");
-        let mut expected = arg;
-        expected["targetRef"] = reference.clone();
-        assert_eq!(call["args"], json!([expected]), "{call}");
-        p.send(json!({"t":"reply","cellId":"v1-tab","callId":call["callId"],"result":{"v":{"status":"met"}}}));
-    }
+        ("click", json!({"selector":"button"})),
+        ("type_text", json!({"text":"hello"})),
+        ("press_key", json!({"key":"Enter"})),
+        ("scroll", json!({"deltaY":120})),
+    ];
+    answer_exactly(&mut p, "v1-tab", &reference, calls);
     let result = p.next_work();
     assert_eq!(result["value"], true, "{result}");
 }
@@ -1045,14 +1022,11 @@ fn v1_app_observed_elements_window_points_and_keyboard() {
         r#"return await (async () => {
       const app = await screen.app();
       await app.observe();
-      await app.press('Enter',1);
-      await app.press('Enter','Apply',{send:true});
+      await app.press('Enter',1); await app.press('Enter','Apply',{send:true});
       await app.scroll(2,'down',4);
-      await app.click({window:[12,14]});
-      await app.drag(1,{window:[40,30]});
+      await app.click({window:[12,14]}); await app.drag(1,{window:[40,30]});
       await app.setValue(3,'https://example.com');
-      await app.type('draft');
-      await app.press('cmd+a');
+      await app.type('draft'); await app.press('cmd+a');
       return true;
     })()"#,
     );
@@ -1066,7 +1040,7 @@ fn v1_app_observed_elements_window_points_and_keyboard() {
       {"index":3,"name":"Address","role":"AXTextField","ref":element(3)}
     ]);
     p.send(json!({"t":"reply","cellId":"v1-app","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":elements}}}));
-    for (method, arg) in [
+    let calls = [
         ("press_key", json!({"key":"Enter","elementRef":element(1)})),
         (
             "press_key",
@@ -1090,14 +1064,8 @@ fn v1_app_observed_elements_window_points_and_keyboard() {
         ),
         ("type_text", json!({"text":"draft"})),
         ("press_key", json!({"key":"a","modifiers":["command"]})),
-    ] {
-        let call = p.next_work();
-        assert_eq!(call["method"], method, "{call}");
-        let mut expected = arg;
-        expected["targetRef"] = reference.clone();
-        assert_eq!(call["args"], json!([expected]), "{call}");
-        p.send(json!({"t":"reply","cellId":"v1-app","callId":call["callId"],"result":{"v":{}}}));
-    }
+    ];
+    answer_exactly(&mut p, "v1-app", &reference, calls);
     assert_eq!(p.next_work()["value"], true);
 }
 
@@ -1120,12 +1088,9 @@ fn v1_tab_legacy_point_and_screenshot_point_retirement() {
     })()"#);
     let reference = target_ref("tab", "one");
     p.reply_to_bind("v1-points", &reference);
-    let observation = p.next_work();
-    assert_eq!(observation["method"], "observe");
-    let image =
-        json!({"observationId":"obs","regionId":"region","pixelWidth":100,"pixelHeight":80});
-    p.send(json!({"t":"reply","cellId":"v1-points","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":image}}}));
-    for (method, arg) in [
+    let seen = json!([["observe", {}, {"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region","pixelWidth":100,"pixelHeight":80}}}]]).to_string();
+    play(&mut p, "v1-points", &seen);
+    let calls = [
         (
             "click",
             json!({"point":{"observationId":"obs","regionId":"region","x":20,"y":30}}),
@@ -1136,27 +1101,14 @@ fn v1_tab_legacy_point_and_screenshot_point_retirement() {
         ),
         (
             "click",
-            json!({"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":20,"y":30}}),
+            json!({"continues":true,"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":20,"y":30}}),
         ),
         ("press_key", json!({"key":"Enter"})),
-    ] {
-        let call = p.next_work();
-        assert_eq!(call["method"], method, "{call}");
-        let mut expected = arg;
-        expected["targetRef"] = reference.clone();
-        assert_eq!(call["args"], json!([expected]));
-        p.send(json!({"t":"reply","cellId":"v1-points","callId":call["callId"],"result":{"v":{}}}));
-    }
-    let observation = p.next_work();
-    assert_eq!(observation["method"], "observe", "{observation}");
-    p.send(json!({"t":"reply","cellId":"v1-points","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":image}}}));
-    let navigate = p.next_work();
-    assert_eq!(navigate["method"], "navigate_tab", "{navigate}");
-    assert_eq!(
-        navigate["args"],
-        json!([{"targetRef":reference,"url":"https://example.test/next"}])
-    );
-    p.send(json!({"t":"reply","cellId":"v1-points","callId":navigate["callId"],"result":{"v":{}}}));
+    ];
+    answer_exactly(&mut p, "v1-points", &reference, calls);
+    play(&mut p, "v1-points", &seen);
+    let next = json!({"url":"https://example.test/next"});
+    answer_exactly(&mut p, "v1-points", &reference, [("navigate_tab", next)]);
     assert_eq!(p.next_work()["value"], true);
 }
 
@@ -1177,23 +1129,14 @@ fn v1_handle_identity_copies_nesting_and_retirement() {
     })()"#);
     let reference = target_ref("app", "one");
     p.reply_to_bind("v1-handles", &reference);
-    let element = json!({"targetId":"one","observationId":"old","index":1});
-    let observe = p.next_work();
-    p.send(json!({"t":"reply","cellId":"v1-handles","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"old","elements":[{"index":1,"name":"Apply","role":"button","ref":element}]}}}));
-    let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
-    assert_eq!(
-        click["args"],
-        json!([{"targetRef":reference,"elementRef":element}])
-    );
-    p.send(json!({"t":"reply","cellId":"v1-handles","callId":click["callId"],"result":{"v":{}}}));
-    let observe = p.next_work();
-    assert_eq!(
-        observe["method"], "get_accessibility_tree",
-        "unexpected input: {observe}"
-    );
-    let fresh = json!({"targetId":"one","observationId":"new","index":1});
-    p.send(json!({"t":"reply","cellId":"v1-handles","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"new","elements":[{"index":1,"name":"Apply","role":"button","ref":fresh}]}}}));
+    let element = |id| json!({"targetId":"one","observationId":id,"index":1});
+    let seen = |id| {
+        json!([["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":id,"elements":[{"index":1,"name":"Apply","role":"button","ref":element(id)}]}}]]).to_string()
+    };
+    play(&mut p, "v1-handles", &seen("old"));
+    let click = ("click", json!({"elementRef":element("old")}));
+    answer_exactly(&mut p, "v1-handles", &reference, [click]);
+    play(&mut p, "v1-handles", &seen("new"));
     let result = p.next_work();
     assert_eq!(result["t"], "result", "unexpected input: {result}");
     assert_eq!(result["value"], true, "{result}");
@@ -2586,6 +2529,22 @@ fn answer(p: &mut ChildProcess, cell: &str, call: &Value, answer: Value) {
         .unwrap()
         .extend(answer.as_object().unwrap().clone());
     p.send(reply);
+}
+
+/// Answers calls whose arguments are exactly the given ones and the target.
+fn answer_exactly<const N: usize>(
+    p: &mut ChildProcess,
+    cell: &str,
+    target: &Value,
+    calls: [(&str, Value); N],
+) {
+    for (method, mut expected) in calls {
+        let call = p.next_work();
+        assert_eq!(call["method"], method, "{call}");
+        expected["targetRef"] = target.clone();
+        assert_eq!(call["args"], json!([expected]), "{call}");
+        answer(p, cell, &call, json!({"result":{"v":{"status":"met"}}}));
+    }
 }
 
 /// Plays a JSON list of [method, fields its first argument has, reply]. A reply with a code is a refusal.
