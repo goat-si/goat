@@ -157,10 +157,8 @@ fn folders_are_never_created_through_a_link() {
     assert!(base.join("a/b").is_dir());
     assert!(create_plain_dirs(&base, Path::new("link/b")).is_err());
     assert!(!outside.join("b").exists());
-    assert!(
-        !is_plain_tree(&base, &HashMap::new()).unwrap(),
-        "undeclared"
-    );
+    let undeclared = is_plain_tree(&base, &HashMap::new());
+    assert!(!undeclared.unwrap());
 }
 
 /// Puts an executable where a browser is expected.
@@ -220,10 +218,8 @@ async fn serve(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::Atom
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::AsyncReadExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!(
-        "http://{}/chrome-linux64.zip",
-        listener.local_addr().unwrap()
-    );
+    let address = listener.local_addr().unwrap();
+    let url = format!("http://{address}/chrome-linux64.zip");
     let hits = std::sync::Arc::new(AtomicUsize::new(0));
     let counted = hits.clone();
     tokio::spawn(async move {
@@ -265,8 +261,12 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new(sha256: Option<&str>) -> Self {
-        let zip = zip_of(&[("chrome-linux64/chrome", "#!/bin/sh\nexit 0\n")]);
+    /// A browser with this many files beside it.
+    async fn new(count: usize, sha256: Option<&str>) -> Self {
+        let names: Vec<_> = (0..count).map(|i| format!("chrome-linux64/{i}")).collect();
+        let mut entries = vec![("chrome-linux64/chrome", "#!/bin/sh\nexit 0\n")];
+        entries.extend(names.iter().map(|name| (name.as_str(), "x")));
+        let zip = zip_of(&entries);
         let digest = Sha256::digest(&zip);
         let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         let release = Release {
@@ -287,13 +287,8 @@ impl Fixture {
     }
 
     async fn ensure(&self, managed: Managed) -> InstallResult {
-        ensure_in(
-            vec![self.root.clone()],
-            self.release,
-            self.url.clone(),
-            managed,
-        )
-        .await
+        let (roots, url) = (vec![self.root.clone()], self.url.clone());
+        ensure_in(roots, self.release, url, managed).await
     }
 
     fn downloads(&self) -> usize {
@@ -315,7 +310,7 @@ impl Fixture {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ensure_downloads_once_for_concurrent_callers_then_reuses_the_cache() {
-    let fixture = Fixture::new(None).await;
+    let fixture = Fixture::new(0, None).await;
     let installed = fixture.release.executable(&fixture.root);
     let calls = (0..4).map(|_| fixture.ensure(Managed::Install));
     for result in futures_util::future::join_all(calls).await {
@@ -324,21 +319,13 @@ async fn ensure_downloads_once_for_concurrent_callers_then_reuses_the_cache() {
     assert!(runnable(&installed));
     assert_eq!(fixture.downloads(), 1, "one download for four callers");
     assert_eq!(fixture.ensure(Managed::Install).await.unwrap(), installed);
-    assert_eq!(
-        fixture.downloads(),
-        1,
-        "a cached browser is never fetched again"
-    );
-    assert_eq!(
-        fixture.versions(),
-        [VERSION],
-        "no staging folder left behind"
-    );
+    assert_eq!(fixture.downloads(), 1, "a cached browser is kept");
+    assert_eq!(fixture.versions(), [VERSION], "no staging folder");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ensure_fails_closed_on_a_digest_mismatch_and_leaves_no_files() {
-    let fixture = Fixture::new(Some(&"0".repeat(64))).await;
+    let fixture = Fixture::new(0, Some(&"0".repeat(64))).await;
     let error = fixture.ensure(Managed::Install).await.unwrap_err();
     assert!(error.contains("SHA-256"), "{error}");
     assert_eq!(fixture.downloads(), 1);
@@ -349,7 +336,7 @@ async fn ensure_fails_closed_on_a_digest_mismatch_and_leaves_no_files() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_install_waits_for_another_host_then_repairs_and_prunes() {
     for other_host_finishes in [false, true] {
-        let fixture = Fixture::new(None).await;
+        let fixture = Fixture::new(0, None).await;
         let folder = fixture.root.join("chrome-linux64");
         for version in ["100.0.0.1", "101.0.0.1", "999.0.0.1"] {
             place(folder.join(version).join("chrome"));
@@ -376,10 +363,35 @@ async fn an_install_waits_for_another_host_then_repairs_and_prunes() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_install_keeps_its_lock_until_its_files_are_gone() {
+    let fixture = Fixture::new(3000, None).await;
+    let folder = fixture.root.join("chrome-linux64");
+    let (root, release, url) = (fixture.root.clone(), fixture.release, fixture.url.clone());
+    let installing = tokio::spawn(async move { install(&root, release, &url).await });
+    let unpacks = || {
+        let mut found = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        found.any(|entry| entry.path().join("browser").exists())
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !unpacks() {
+        let waits = !installing.is_finished() && std::time::Instant::now() < until;
+        assert!(waits, "no unpacking was seen");
+        tokio::time::sleep(Duration::from_millis(1)).await; // discipline-allow: test-fixed-sleep poll inside a 20 s deadline
+    }
+    installing.abort();
+    let _ = installing.await;
+    let lock = lock_installs(&folder, Duration::from_secs(20)).await;
+    assert!(lock.is_ok());
+    assert_eq!(fixture.versions(), [VERSION], "no staging folder");
+    let files = std::fs::read_dir(folder.join(VERSION)).unwrap();
+    assert_eq!(files.count(), 3001);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn ensure_refuses_without_a_download_when_auto_install_is_off() {
-    let fixture = Fixture::new(None).await;
+    let fixture = Fixture::new(0, None).await;
     let turned_off = |name| Managed::from_values(move |key| (key == name).then(|| "0".into()));
     let cached_only = turned_off("GOAT2_BROWSER_AUTO_INSTALL");
     let error = fixture.ensure(cached_only).await.unwrap_err();
@@ -416,10 +428,16 @@ async fn a_shell_stays_until_it_is_removed_and_no_browser_goes_while_it_runs() {
     drop(running);
     assert!(remove(true).await.unwrap().is_empty());
     assert_eq!(chromium::cached_browsers(&root, platform), [chrome]);
-    let unfinished = root.join(platform.key).join(".download-left");
-    std::fs::create_dir(&unfinished).unwrap();
+    let download = root.join(platform.key).join(".download-left");
+    let old_shells = root.join(chromium::legacy_shell(platform).key);
+    let unfinished = [download, old_shells.join(".install-left")];
+    for folder in &unfinished {
+        std::fs::create_dir(folder).unwrap();
+        set_folder_modified(folder, std::time::UNIX_EPOCH);
+    }
     assert!(remove(false).await.unwrap().is_empty());
-    assert!(chromium::cached_browsers(&root, platform).is_empty() && !unfinished.exists());
+    assert!(chromium::cached_browsers(&root, platform).is_empty());
+    assert!(!unfinished.iter().any(|folder| folder.exists()));
 }
 
 /// The helper sees only the first root, so a browser in the data directory's root behind an empty override does
@@ -427,7 +445,7 @@ async fn a_shell_stays_until_it_is_removed_and_no_browser_goes_while_it_runs() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ensure_for_the_helper_installs_into_the_override_root_only() {
-    let fixture = Fixture::new(None).await;
+    let fixture = Fixture::new(0, None).await;
     let data = fixture.root.with_file_name("data");
     let roots = chromium::cache_roots(&data, Some(fixture.root.as_os_str()));
     place(fixture.release.executable(&roots[1]));

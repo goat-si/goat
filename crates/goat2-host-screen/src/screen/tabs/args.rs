@@ -46,7 +46,7 @@ pub(super) fn browser_disabled(policy: crate::screen::browser_policy::BrowserPol
 
 /// [unavailable], made specific when the tab port knows why no browser can serve the call.
 pub(super) fn unavailable_for(reason: Option<super::super::relay::TabUnavailableReason>) -> Value {
-    unavailable_with(reason, None)
+    unavailable_with(reason, None, downloads_are_on())
 }
 
 /// [unavailable_for] with the port's reason and, for a missing browser, where GOAT's own install stands.
@@ -58,12 +58,13 @@ pub(super) fn unavailable_from<P: super::super::relay::TabPort + ?Sized>(port: &
     )
     .then(|| port.browser_install_note())
     .flatten();
-    unavailable_with(reason, note)
+    unavailable_with(reason, note, downloads_are_on())
 }
 
 fn unavailable_with(
     reason: Option<super::super::relay::TabUnavailableReason>,
     note: Option<super::super::relay::BrowserInstallNote>,
+    downloads_on: bool,
 ) -> Value {
     use super::super::relay::{BrowserInstallNote, TabUnavailableReason};
     match reason {
@@ -80,7 +81,7 @@ fn unavailable_with(
                 "While the Vault fence is on, GOAT uses only a browser that agents cannot change, and it has none on this host; nothing was sent.",
                 "Ask the person to remove GOAT2_BROWSER_HELPER_EXECUTABLE and GOAT2_CHROME_HEADLESS_SHELL_DIR if they are set, so that GOAT downloads its own browser, or to open the GOAT desktop app.",
             ),
-            Some(BrowserInstallNote::Failed(error)) if !downloads_are_on() => refused(
+            Some(BrowserInstallNote::Failed(error)) if !downloads_on => refused(
                 "browser_not_installed",
                 &format!("{error} Nothing was sent."),
                 "A person turned this off on purpose. Ask them to install Google Chrome or Chromium on this machine, or to remove that setting.",
@@ -560,30 +561,23 @@ mod install_note_tests {
     #[test]
     fn browser_not_installed_names_the_running_or_failed_download() {
         let reason = Some(TabUnavailableReason::BrowserNotInstalled);
-        let installing = unavailable_with(reason, Some(BrowserInstallNote::Installing));
-        assert_eq!(installing["error"]["code"], "browser_not_installed");
-        assert_eq!(installing["error"]["retryable"], true);
-        assert!(
-            installing["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("downloading")
-        );
-        let failed = unavailable_with(
-            reason,
-            Some(BrowserInstallNote::Failed(
-                "GOAT could not install its headless browser: Browser download failed: offline."
-                    .into(),
-            )),
-        );
-        assert_eq!(failed["error"]["code"], "browser_not_installed");
-        assert!(
-            failed["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("Browser download failed: offline.")
-        );
-        assert_eq!(failed["error"]["effectStarted"], false);
-        assert_eq!(unavailable_with(reason, None), unavailable_for(reason));
+        for (failed, downloads_on, message, next_step) in [
+            (false, true, "downloading", "in a minute"),
+            (true, true, "failed: offline.", "fix the network"),
+            (true, false, "failed: offline.", "turned this off"),
+        ] {
+            let note = match failed {
+                true => BrowserInstallNote::Failed("Browser download failed: offline.".into()),
+                false => BrowserInstallNote::Installing,
+            };
+            let error = &unavailable_with(reason, Some(note), downloads_on)["error"];
+            assert_eq!(error["code"], "browser_not_installed");
+            assert_eq!(error["retryable"] == true, !failed);
+            assert_eq!(error["effectStarted"], false);
+            assert!(error["message"].as_str().unwrap().contains(message));
+            assert!(error["nextStep"].as_str().unwrap().contains(next_step));
+        }
+        let unknown = unavailable_with(reason, None, true);
+        assert_eq!(unknown, unavailable_for(reason));
     }
 }

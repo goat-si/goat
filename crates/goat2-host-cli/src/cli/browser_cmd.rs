@@ -57,13 +57,13 @@ pub fn run_in_host(args: &[String]) -> i32 {
             };
             tokio::select! {
                 result = work => return result,
-                _ = tokio::signal::ctrl_c() => {}
+                () = stopped() => {}
             }
             // The browser is gone with the work. A thread still deletes its profile folder.
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             Err("Stopped.".to_owned())
         });
-        // This process ends now. Dropping the runtime would delete files under an install task that still unpacks them.
+        // This process ends now. Dropping the runtime would wait for an install that still unpacks.
         std::mem::forget(runtime);
         result
     });
@@ -77,6 +77,22 @@ pub fn run_in_host(args: &[String]) -> i32 {
             EXIT_ERROR
         }
     }
+}
+
+/// Waits until somebody asks this command to stop.
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 async fn status(data_dir: &Path) -> Result<String, String> {

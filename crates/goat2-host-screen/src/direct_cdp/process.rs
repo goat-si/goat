@@ -358,7 +358,7 @@ impl BrowserProcess {
     }
 
     /// Starts the browser and opens its DevTools connection before `deadline`.
-    #[cfg(all(test, any(target_os = "linux", windows)))]
+    #[cfg(test)]
     pub(crate) async fn launch(
         spec: &LaunchSpec,
         deadline: Instant,

@@ -34,5 +34,14 @@ Base: `d72d3a7f713c6236bf3d16dfb49a0f3b35aece1a`.
   removes the old `chrome-headless-shell` only when that worked. On a host whose AppArmor profile names only the old
   binary, the old browser stays in use and the command prints the new profile.
 
+## Stopped installs
+
+- The unpacking owns the staging folder and the install lock. A host that stops waiting for an install can no longer
+  delete files under the unpacking or let another install start beside it, so an incomplete Chrome is never published.
+  The new test failed three times out of three before the change.
+- SIGTERM ends the browser that `goat2-host browser status` started, as Ctrl-C does. Before, a signal during the check left
+  the browser and its profile in four of four interrupted runs. Afterwards nothing was left in six of six.
+- `remove` also deletes unfinished installs of an earlier host (`.install-*`) that are older than an hour.
+
 NOT RUN: installs and launches on macOS, Windows and Linux arm64.
 NOT RUN: the Edge sign-in feature switch in a real Edge. Microsoft documents it for WebView2.
