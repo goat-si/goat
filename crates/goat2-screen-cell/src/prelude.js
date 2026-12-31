@@ -574,6 +574,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   },
   network: (options = {}) => __readNetwork(tab, call, options),
   waitForResponse: (options) => __waitForResponse(tab, call, options),
+  extract: (options) => __extractRows(tab, call, options),
   wsFrames: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'WebSocket inspection is only available on tabs.', true);
     return call('tab_ws_frames', __only('wsFrames options', options, ['url', 'direction', 'limit']));
@@ -1857,12 +1858,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
         ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
-      const run = sendPress;
       if (actualTarget !== undefined && needsImplicitObserve(actualTarget)) {
         preflight({ ...parsedKey, ...actualOpts });
-        return ensureObserved().then(run);
+        return ensureObserved().then(sendPress);
       }
-      return run();
+      return sendPress();
     },
     scroll: (target, direction, amount = 3) => {
       if (typeof direction !== 'string') {

@@ -327,58 +327,58 @@ fn implicit_observation_followed_by_input_failure_preserves_unsent_error_code() 
     assert_eq!(res2["value"]["nothingSent"], true, "{res2}");
 }
 
+/// Review P1 (G30 r1): the same failure bound to a top-level const (still uninitialized when the
+/// fill throws) keeps its unknown_outcome receipt while the cell's bindings are saved.
 #[test]
 fn uncaught_multistep_error_keeps_possible_effect_and_call_ids() {
-    let mut p = ChildProcess::new();
-    p.cell(
-        "uncaught-multi",
-        "const tab = await screen.tab(); return await tab.fillCard('secret','button')",
-    );
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("uncaught-multi", &reference);
-    let click = p.next_work();
-    p.send(
-        json!({"t":"reply","cellId":"uncaught-multi","callId":click["callId"],"result":{"v":{}}}),
-    );
-    let press = p.next_work();
-    p.send(json!({"t":"reply","cellId":"uncaught-multi","callId":press["callId"],"error":{"code":"refused","effectStarted":false}}));
-    let result = p.next_work();
-    assert_eq!(result["status"], "failed", "{result}");
-    assert_eq!(result["error"]["code"], "unknown_outcome", "{result}");
-    assert_eq!(result["error"]["nothingSent"], false, "{result}");
-    assert_eq!(
-        result["error"]["detail"]["dispatchedCallIds"],
-        json!([click["callId"], press["callId"]]),
-        "{result}"
-    );
+    for (cell, code) in [
+        ("multi", "return await tab.fillCard('secret','button')"),
+        (
+            "const",
+            "const r = await tab.fillCard('secret','button'); return r",
+        ),
+    ] {
+        let mut p = ChildProcess::new();
+        p.cell(cell, &format!("const tab = await screen.tab(); {code}"));
+        p.reply_to_bind(cell, &target_ref("tab", "one"));
+        let click = p.next_work();
+        answer(&mut p, cell, &click, json!({"result":{"v":{}}}));
+        let fill = p.next_work();
+        let refused = json!({"error":{"code":"refused","effectStarted":false}});
+        answer(&mut p, cell, &fill, refused);
+        let result = p.next_work();
+        assert_eq!(result["status"], "failed", "{result}");
+        assert_eq!(result["error"]["code"], "unknown_outcome", "{result}");
+        assert_eq!(result["error"]["nothingSent"], false, "{result}");
+        let ids = json!([click["callId"], fill["callId"]]);
+        assert_eq!(result["error"]["detail"]["dispatchedCallIds"], ids);
+    }
 }
 
-/// Review P1 (G30 r1): the same failure bound to a top-level const (still uninitialized when the
-/// press throws) keeps its unknown_outcome receipt while the cell's bindings are saved.
 #[test]
-fn uncaught_error_bound_to_an_uninitialized_const_keeps_its_receipt() {
+fn extract_keeps_only_what_the_masked_row_still_shows() {
     let mut p = ChildProcess::new();
-    p.cell(
-        "uncaught-const",
-        "const tab = await screen.tab(); const r = await tab.fillCard('secret','button'); return r",
+    let code = r##"const tab = await screen.tab();
+      const bad = [{}, {rows:' '}, {rows:'tr',maxRows:201}, {rows:'tr',fields:{'__proto__x':'td'}}, {rows:'tr',fields:{a:{get:'value'}}}, {rows:'tr',row:'x'}];
+      const refused = await Promise.all(bad.map((options) => tab.extract(options).catch((e) => e.nothingSent && e.code)));
+      const read = await tab.extract({ rows: 'tr', fields: { kind: 'td', key: 'td + td', link: { selector: 'a', get: 'href' }, none: 'i' } });
+      const cut = await tab.extract({ rows: 'tr' }).catch((e) => e.code);
+      return { refused, read, cut };"##;
+    p.cell("extract", code);
+    p.reply_to_bind("extract", &target_ref("tab", "one"));
+    play(
+        &mut p,
+        "extract",
+        r##"[
+      ["tab_evaluate", {}, {"v":{"result":["ok",true,"[redacted]",[
+        [["Bearer\nopaqueTokenValue12345678","Bearer [redacted]"],["Bearer","opaqueTokenValue12345678","https://a.example/x",null],"b c a a"],
+        [["Name Ada"],["Name",false,null,null],"b a a a"]]]}}],
+      ["tab_evaluate", {}, {"v":{"truncated":true,"result":["ok",false,0,[]]}}]
+    ]"##,
     );
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("uncaught-const", &reference);
-    let click = p.next_work();
-    p.send(
-        json!({"t":"reply","cellId":"uncaught-const","callId":click["callId"],"result":{"v":{}}}),
-    );
-    let press = p.next_work();
-    p.send(json!({"t":"reply","cellId":"uncaught-const","callId":press["callId"],"error":{"code":"refused","effectStarted":false}}));
-    let result = p.next_work();
-    assert_eq!(result["status"], "failed", "{result}");
-    assert_eq!(result["error"]["code"], "unknown_outcome", "{result}");
-    assert_eq!(result["error"]["nothingSent"], false, "{result}");
-    assert_eq!(
-        result["error"]["detail"]["dispatchedCallIds"],
-        json!([click["callId"], press["callId"]]),
-        "{result}"
-    );
+    let expected = json!({"refused": vec!["invalid_argument"; 6], "cut": "unknown_outcome", "read": {"total":null,"truncated":true,"withheld":2,"rows":[
+        {"kind":"Bearer","key":null,"link":"https://a.example/x","none":null},{"kind":"Name","key":null,"link":null,"none":null}]}});
+    assert_eq!(p.next_work()["value"], expected);
 }
 
 #[test]
@@ -634,7 +634,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type paste press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type paste extract press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
