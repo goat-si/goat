@@ -275,6 +275,37 @@
       push(textEntry);
     }
 
+    // Lists the frame of an <iframe>. inner is its document where this walk can go on.
+    function openFrame(el, style) {
+      var inner = null;
+      var fid = framePrefix + "frame-" + frameIndex;
+      frameIndex += 1;
+      var innerDoc = null;
+      var innerWin = null;
+      var innerUrl = "";
+      try {
+        innerDoc = el.contentDocument;
+        innerWin = innerDoc && innerDoc.defaultView;
+        innerUrl = innerWin ? innerWin.location.href : "";
+      } catch (e) {
+        innerDoc = null;
+      }
+      var frameEntry = { frameId: fid, parentFrameId: frame.id };
+      if (!innerDoc) {
+        frameEntry.omitted = "cross_origin";
+        // Lets the host find this entry again when it may read the frame through its own session.
+        frameEntry.ownerBackendNodeId = getOrAssignId(el);
+      } else if (frame.depth >= MAX_FRAME_DEPTH || charsLeft < 0) {
+        frameEntry.omitted = "unresolved";
+      } else {
+        frameEntry.url = (innerUrl || attributeOf(el, "src") || "about:blank").slice(0, MAX_ADDRESS);
+        charsLeft -= sentSize(frameEntry);
+        if (innerWin) inner = innerFrame(el, style, fid, innerDoc, innerWin);
+      }
+      frames.push(frameEntry);
+      return { entry: frameEntry, inner: inner };
+    }
+
     var UNREAD_TAGS = Object.assign({ TITLE: true, DESC: true }, TEXTLESS_TAGS);
     // The hand over a card shows over everything in it. Only the outermost element says so, with the words of a small one.
     function handOver(el, style, isInteractive) {
@@ -350,34 +381,8 @@
         return;
       }
       if (tag === "IFRAME" && hiddenSelf) return;
-      var inner = null;
-      if (tag === "IFRAME" && !skipInlineIframes) {
-        var fid = framePrefix + "frame-" + frameIndex;
-        frameIndex += 1;
-        var innerDoc = null;
-        var innerWin = null;
-        var innerUrl = "";
-        try {
-          innerDoc = current.contentDocument;
-          innerWin = innerDoc && innerDoc.defaultView;
-          innerUrl = innerWin ? innerWin.location.href : "";
-        } catch (e) {
-          innerDoc = null;
-        }
-        var frameEntry = { frameId: fid, parentFrameId: frame.id };
-        if (!innerDoc) {
-          frameEntry.omitted = "cross_origin";
-          // Lets the host find this entry again when it may read the frame through its own session.
-          frameEntry.ownerBackendNodeId = getOrAssignId(current);
-        } else if (frame.depth >= MAX_FRAME_DEPTH || charsLeft < 0) {
-          frameEntry.omitted = "unresolved";
-        } else {
-          frameEntry.url = (innerUrl || attributeOf(current, "src") || "about:blank").slice(0, MAX_ADDRESS);
-          charsLeft -= sentSize(frameEntry);
-          if (innerWin) inner = innerFrame(current, style, fid, innerDoc, innerWin);
-        }
-        frames.push(frameEntry);
-      }
+      var opened = tag === "IFRAME" && !skipInlineIframes ? openFrame(current, style) : null;
+      var inner = opened && opened.inner;
 
       var control = reading || inField ? null : hiddenControl(current);
       var role = computeRole(control || current);
@@ -439,7 +444,7 @@
           walk(inner.doc.body || inner.doc.documentElement, nextParentId, false, 0, false);
         } catch (e) {
           // The frame's document went away under the walk: report it as unread, never half read.
-          frameEntry.omitted = "unresolved";
+          opened.entry.omitted = "unresolved";
         } finally {
           frame = outer;
         }
