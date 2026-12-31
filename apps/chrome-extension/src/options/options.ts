@@ -2,8 +2,18 @@ import { getBrowserApi } from "../browserRuntime.ts";
 import { toErrorMessage, type BridgeUiSnapshot, type UiMessage } from "../protocol.ts";
 import { getEl, sendUiMessage } from "../ui/bridgeUi.ts";
 
+const REFRESH_MS = 1_500;
+
 function setFeedback(text: string): void {
   getEl("status-feedback").textContent = text;
+}
+
+function renderPairing({ wsPaired, wsFailure }: BridgeUiSnapshot): void {
+  getEl("paired-row").hidden = !wsPaired;
+  getEl("pair-form").hidden = wsPaired && wsFailure === null;
+  // An alert is read out again each time it is written.
+  const problem = getEl("pair-problem");
+  if (problem.textContent !== (wsFailure ?? "")) problem.textContent = wsFailure;
 }
 
 function render(snapshot: BridgeUiSnapshot): void {
@@ -14,9 +24,11 @@ function render(snapshot: BridgeUiSnapshot): void {
   getEl("downloads-row").hidden = snapshot.downloadsApiAvailable === false;
   getEl<HTMLInputElement>("toggle-notifications").checked = snapshot.notificationsPermissionGranted;
 
+  renderPairing(snapshot);
+
   const facts: ReadonlyArray<readonly [string, string]> = [
     ["Connection status", snapshot.status],
-    ["Native host", snapshot.nativeHostName],
+    ["Connects by", snapshot.wsPaired ? "Pairing" : snapshot.nativeHostName],
     ["Protocol version", String(snapshot.protocolVersion)],
     ["Extension version", snapshot.extensionVersion],
     ["Host version", snapshot.hostVersion ?? "Not connected"],
@@ -71,7 +83,48 @@ function initPermissionToggle(permission: "downloads" | "notifications", name: s
   });
 }
 
+function initPairing(): void {
+  const code = getEl<HTMLInputElement>("pair-code-input");
+  const pair = getEl<HTMLButtonElement>("pair-btn");
+  // GOAT takes this connection from Chromium's extensions only.
+  getEl("pair-card").hidden = location.protocol !== "chrome-extension:";
+  getEl("pair-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    pair.disabled = true;
+    getEl("pair-problem").textContent = "";
+    setFeedback("Pairing with GOAT...");
+    void send({ type: "goat.ui.ws_pair", code: code.value }).then((snapshot) => {
+      pair.disabled = false;
+      if (!snapshot?.wsPaired || snapshot.wsFailure !== null) {
+        setFeedback(snapshot ? "" : "The extension did not answer.");
+        code.focus();
+        return;
+      }
+      code.value = "";
+      setFeedback("Paired with GOAT.");
+      // Not the button beside it, which a second Enter would press.
+      getEl("paired-name").focus();
+      // The sign-in ends shortly after the pairing.
+      setTimeout(() => void send({ type: "goat.ui.get_status" }), REFRESH_MS);
+    });
+  });
+  // GOAT can end the pairing while this page is open.
+  setInterval(() => {
+    if (document.hidden || pair.disabled) return;
+    void sendUiMessage({ type: "goat.ui.get_status" }).then((snapshot) => {
+      if (snapshot && !pair.disabled) renderPairing(snapshot);
+    });
+  }, REFRESH_MS);
+  getEl("unpair-btn").addEventListener("click", () => {
+    void send({ type: "goat.ui.ws_forget" }).then((snapshot) => {
+      setFeedback(snapshot ? "The pairing is removed here. Remove this browser in GOAT too." : "Could not remove the pairing.");
+      if (snapshot) code.focus();
+    });
+  });
+}
+
 function initOptions(): void {
+  initPairing();
   initPermissionToggle("downloads", "Downloads guard");
   initPermissionToggle("notifications", "Notifications");
 
@@ -88,7 +141,7 @@ function initOptions(): void {
     );
   });
   getEl("diag-reconnect-btn").addEventListener("click", () => {
-    setFeedback("Reconnecting to local GOAT host...");
+    setFeedback("Reconnecting to GOAT...");
     void send({ type: "goat.ui.reconnect" }).then((snapshot) =>
       setFeedback(snapshot ? `Status: ${snapshot.status}` : "The extension did not answer."),
     );
