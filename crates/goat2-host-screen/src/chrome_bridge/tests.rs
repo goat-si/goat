@@ -39,22 +39,33 @@ const VALID_EXT_ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklm
 const VALID_INSTANCE_A: &str = "0123456789abcdef0123456789abcdef";
 const VALID_INSTANCE_B: &str = "fedcba9876543210fedcba9876543210";
 
-fn short_temp_dir() -> tempfile::TempDir {
-    // Keep Unix socket paths comfortably under macOS's 104-byte sun_path limit.
-    #[cfg(unix)]
-    {
-        tempfile::Builder::new()
-            .prefix("g2cb-")
-            .tempdir_in("/tmp")
-            .expect("create short tempdir")
-    }
-    #[cfg(not(unix))]
-    {
-        tempfile::Builder::new()
-            .prefix("g2cb-")
-            .tempdir()
-            .expect("create tempdir")
-    }
+/// Unix socket paths must stay under macOS's 104 bytes, so the folder is directly in /tmp there.
+pub(crate) fn short_temp_dir() -> tempfile::TempDir {
+    let root = if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    };
+    tempfile::Builder::new()
+        .prefix("g2cb-")
+        .tempdir_in(root)
+        .expect("create short tempdir")
+}
+
+pub(crate) async fn send_json(stream: &mut super::ipc::IpcStream, frame: &impl serde::Serialize) {
+    let bytes = serde_json::to_vec(frame).expect("serialize frame");
+    write_frame_async(stream, &bytes, MAX_CLIENT_FRAME_BYTES)
+        .await
+        .expect("write frame");
+}
+
+pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> T {
+    let bytes = read_frame_async(stream, MAX_HOST_FRAME_BYTES)
+        .await
+        .expect("read frame");
+    serde_json::from_slice(&bytes).expect("parse frame")
 }
 
 #[test]
@@ -435,12 +446,6 @@ fn windows_pipe_sddl_and_name_helpers_are_deterministic() {
     assert!(name_a.starts_with(r"\\.\pipe\goat2-chrome-bridge-"));
 }
 
-async fn send_json(stream: &mut super::ipc::IpcStream, frame: &impl serde::Serialize) {
-    let raw = serde_json::to_vec(frame).expect("frame json");
-    let sent = write_frame_async(stream, &raw, MAX_PRE_AUTH_FRAME_BYTES).await;
-    sent.expect("write frame");
-}
-
 async fn send_hello(
     data_dir: &std::path::Path,
     bridge_secret: &BridgeSecret,
@@ -467,14 +472,16 @@ async fn answer(stream: &mut super::ipc::IpcStream, request: &Value, mut body: V
     send_json(stream, &body).await;
 }
 
-async fn connect_fake_extension(
+pub(crate) async fn connect_fake_extension(
     data_dir: &std::path::Path,
+    browser_family: &str,
     instance_id: &str,
     profile_label: &str,
     existing_pair_key: Option<BridgeSecret>,
 ) -> (super::ipc::IpcStream, BridgeSecret, String) {
     let bridge_secret = read_bridge_secret(data_dir).expect("read bridge secret");
     let hello = HelloFrame {
+        browser_family: browser_family.to_owned(),
         instance_id: instance_id.to_owned(),
         profile_label: profile_label.to_owned(),
         capabilities: ["cdp_flat_session_125", "script_catalog"]
@@ -485,11 +492,7 @@ async fn connect_fake_extension(
     let client_nonce = &hello.client_nonce;
     let mut stream = send_hello(data_dir, &bridge_secret, &hello).await;
 
-    let challenge_raw = read_frame_async(&mut stream, MAX_PRE_AUTH_FRAME_BYTES)
-        .await
-        .expect("read challenge");
-    let challenge: super::auth::AuthChallengeFrame =
-        serde_json::from_slice(&challenge_raw).expect("parse challenge");
+    let challenge: super::auth::AuthChallengeFrame = read_json(&mut stream).await;
 
     let pair_secret = match (&challenge.bootstrap_pair_key, existing_pair_key) {
         (Some(b64), _) => BridgeSecret::from_base64url(b64).expect("decode bootstrap key"),
@@ -508,10 +511,7 @@ async fn connect_fake_extension(
     .expect("build response");
     send_json(&mut stream, &response).await;
 
-    let ok_raw = read_frame_async(&mut stream, MAX_PRE_AUTH_FRAME_BYTES)
-        .await
-        .expect("read auth.ok");
-    let ok: super::auth::AuthOkFrame = serde_json::from_slice(&ok_raw).expect("parse auth.ok");
+    let ok: super::auth::AuthOkFrame = read_json(&mut stream).await;
     assert!(verify_server_auth_ok(
         &pair_secret,
         VALID_EXT_ID,
@@ -537,7 +537,7 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
 
     // Connect Profile A (Personal).
     let (mut ext_a, pair_a, key_a) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Personal", None).await;
     let ev = tokio::time::timeout(Duration::from_secs(2), events.recv())
         .await
         .expect("connected event timeout")
@@ -550,7 +550,7 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
 
     // Connect Profile B (Work).
     let (_ext_b, _pair_b, key_b) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_B, "Work", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_B, "Work", None).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), events.recv())
         .await
         .expect("profile b event");
@@ -564,8 +564,14 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
     assert_eq!(by_label.expect("select by label").profile_key, key_b);
 
     // Supersede Profile A with a second SW connection using the persisted pair_a (no bootstrap key!).
-    let (mut ext_a2, _, key_a2) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", Some(pair_a)).await;
+    let (mut ext_a2, _, key_a2) = connect_fake_extension(
+        tmp.path(),
+        "chrome",
+        VALID_INSTANCE_A,
+        "Personal",
+        Some(pair_a),
+    )
+    .await;
     assert_eq!(key_a2, key_a);
 
     // Old connection receives replaced_by_newer_connection frame.
@@ -682,25 +688,28 @@ fn shim_arg_parser_validates_origin_and_windows_parent_flag() {
 fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     let tmp = short_temp_dir();
     let home = tmp.path().join("home");
-    let data = tmp.path().join("data");
+    let xdg = tmp.path().join("xdg");
     let fake_bin = tmp.path().join("goat2-host");
     std::fs::write(&fake_bin, b"#!/bin/sh\n").expect("fake bin");
 
-    // macOS: 10 browsers enumerated; install writes detected browsers + wrapper.
+    // macOS: 11 browsers enumerated; install writes detected browsers + wrapper.
     let chrome_dir = home.join("Library/Application Support/Google/Chrome");
     let arc_dir = home.join("Library/Application Support/Arc/User Data");
+    let aside_dir = home.join("Library/Application Support/Aside");
     std::fs::create_dir_all(&chrome_dir).expect("chrome dir");
     std::fs::create_dir_all(&arc_dir).expect("arc dir");
+    std::fs::create_dir_all(&aside_dir).expect("aside dir");
 
-    let mac_env = InstallEnv {
-        os: TargetOs::MacOs,
+    let env_for = |os: TargetOs| InstallEnv {
+        os,
         home_dir: home.clone(),
-        xdg_config_home: None,
-        local_app_data: None,
-        data_dir: data.clone(),
+        xdg_config_home: Some(xdg.clone()),
+        local_app_data: Some(tmp.path().join("localappdata")),
+        data_dir: tmp.path().join(format!("data_{os:?}")),
         host_binary: fake_bin.clone(),
     };
-    assert_eq!(mac_env.browser_targets(BridgeChannel::Stable).len(), 10);
+    let mac_env = env_for(TargetOs::MacOs);
+    assert_eq!(mac_env.browser_targets(BridgeChannel::Stable).len(), 11);
 
     let install_rep = install(
         &mac_env,
@@ -720,7 +729,7 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
         .filter(|b| b.installed)
         .map(|b| b.browser_id.as_str())
         .collect();
-    assert_eq!(installed_ids, vec!["chrome", "arc"]);
+    assert_eq!(installed_ids, vec!["chrome", "arc", "aside"]);
 
     // Status matches installed manifests and wrapper.
     let st = status(&mac_env, BridgeChannel::Stable);
@@ -741,18 +750,10 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     );
 
     // Linux: 9 browsers + Flatpak/Snap doctor hints.
-    let xdg = tmp.path().join("xdg");
     std::fs::create_dir_all(xdg.join("google-chrome")).expect("linux chrome");
     std::fs::create_dir_all(home.join(".var/app/com.google.Chrome")).expect("flatpak");
     std::fs::create_dir_all(home.join("snap/chromium")).expect("snap");
-    let linux_env = InstallEnv {
-        os: TargetOs::Linux,
-        home_dir: home.clone(),
-        xdg_config_home: Some(xdg),
-        local_app_data: None,
-        data_dir: tmp.path().join("data_linux"),
-        host_binary: fake_bin.clone(),
-    };
+    let linux_env = env_for(TargetOs::Linux);
     assert_eq!(linux_env.browser_targets(BridgeChannel::Stable).len(), 9);
     let linux_doc = doctor(&linux_env, BridgeChannel::Stable);
     assert!(
@@ -769,15 +770,7 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     );
 
     // Windows: 4 HKCU targets + stable LOCALAPPDATA path.
-    let win_env = InstallEnv {
-        os: TargetOs::Windows,
-        home_dir: home,
-        xdg_config_home: None,
-        local_app_data: Some(tmp.path().join("localappdata")),
-        data_dir: tmp.path().join("data_win"),
-        host_binary: fake_bin,
-    };
-    let win_targets = win_env.browser_targets(BridgeChannel::Stable);
+    let win_targets = env_for(TargetOs::Windows).browser_targets(BridgeChannel::Stable);
     assert_eq!(win_targets.len(), 4);
     assert!(win_targets.iter().all(|t| {
         t.windows_registry_key
@@ -857,28 +850,21 @@ async fn review_r1_regressions_unverified_bootstrap_not_persisted_and_token_remo
             ..extension_hello()
         };
         let mut s = send_hello(tmp.path(), &bridge_secret, &bad_hello).await;
-        let err_raw = read_frame_async(&mut s, MAX_PRE_AUTH_FRAME_BYTES)
-            .await
-            .expect("read auth.error");
-        let err_val: Value = serde_json::from_slice(&err_raw).expect("parse auth.error");
+        let err_val: Value = read_json(&mut s).await;
         assert_eq!(err_val["code"], "invalid_extension_id");
     }
 
     // Attempt 2: valid hello, receive bootstrap_pair_key, then disconnect BEFORE auth.response.
     {
         let mut s = send_hello(tmp.path(), &bridge_secret, &extension_hello()).await;
-        let challenge_raw = read_frame_async(&mut s, MAX_PRE_AUTH_FRAME_BYTES)
-            .await
-            .expect("read challenge");
-        let challenge: super::auth::AuthChallengeFrame =
-            serde_json::from_slice(&challenge_raw).expect("parse challenge");
+        let challenge: super::auth::AuthChallengeFrame = read_json(&mut s).await;
         assert!(challenge.bootstrap_pair_key.is_some());
         // Drop connection without replying; key must NOT be persisted.
     }
 
     // Attempt 3: retry must STILL receive a fresh bootstrap_pair_key and complete cleanly.
     let (_stream, _pair_key, profile_key) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Personal", None).await;
     assert!(profile_key.starts_with("chrome:"));
 
     // P1-4: broker shutdown must remove live chrome-bridge.token.
@@ -894,7 +880,7 @@ async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
     let broker = ChromeBridgeBroker::start(tmp.path(), "0.1.0").expect("start broker");
     let handle = broker.handle();
     let (stream, _, profile_key) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Personal", None).await;
     let (mut ext_read, mut ext_write) = tokio::io::split(stream);
 
     // Concurrently push 3 large chunked RPC calls from host while extension streams pings and
@@ -922,10 +908,7 @@ async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
         let mut reassembler = ChunkReassembler::new();
         let mut handled = 0usize;
         while handled < 3 {
-            let raw = read_frame_async(&mut ext_read, MAX_HOST_FRAME_BYTES)
-                .await
-                .expect("ext read frame");
-            let val: Value = serde_json::from_slice(&raw).expect("ext parse json");
+            let val: Value = read_json(&mut ext_read).await;
             let msg = if val["t"] == "chunk" {
                 let chunk: ChunkFrame = serde_json::from_value(val).expect("chunk");
                 match reassembler.feed(chunk, 1_000).expect("feed") {
@@ -1113,7 +1096,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     let handle = broker.handle();
 
     let (mut ext_stream, _pair_key, profile_key) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Work", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Work", None).await;
 
     // Grant two origins live on this profile session.
     handle

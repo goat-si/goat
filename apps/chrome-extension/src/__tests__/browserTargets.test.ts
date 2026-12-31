@@ -183,27 +183,23 @@ describe("browserTargets: 3-target manifest generation & contract validation", (
 });
 
 describe("browserRuntime & auth: cross-browser detection and safe boot without Chromium-only APIs", () => {
-  it("accurately classifies Chrome, Edge, Opera, Vivaldi, Firefox 128+, and Safari 17+ user agents", () => {
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      ),
-    ).toEqual({ browserFamily: "chrome", chromeVersion: "131.0.0.0" });
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
-      ),
-    ).toEqual({ browserFamily: "safari", chromeVersion: "17.6" });
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:128.0) Gecko/20100101 Firefox/128.0",
-      ),
-    ).toEqual({ browserFamily: "firefox", chromeVersion: "128.0" });
-    expect(
-      detectBrowserFamilyAndVersion(
-        "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
-      ),
-    ).toEqual({ browserFamily: "edge", chromeVersion: "131.0.0.0" });
+  it.each([
+    ["chrome", "131.0.0.0", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"],
+    ["safari", "17.6", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15"],
+    ["firefox", "128.0", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:128.0) Gecko/20100101 Firefox/128.0"],
+    ["edge", "131.0.0.0", "Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"],
+  ])("classifies the %s user agent", (browserFamily, chromeVersion, userAgent) => {
+    expect(detectBrowserFamilyAndVersion(userAgent)).toEqual({ browserFamily, chromeVersion });
+  });
+
+  it("tells Aside from Chrome by the extension namespaces only Aside has", () => {
+    const userAgent = "Mozilla/5.0 Chrome/160.0.0.0 Safari/537.36";
+    vi.stubGlobal("chrome", { ...bareBrowserApi("a".repeat(32)), asideAccount: {} });
+    try {
+      expect(detectBrowserFamilyAndVersion(userAgent)).toEqual({ browserFamily: "aside", chromeVersion: "160.0.0.0" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("validates extension IDs per browser family", () => {

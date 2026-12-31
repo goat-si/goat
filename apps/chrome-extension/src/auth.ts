@@ -12,6 +12,7 @@ import {
   type AuthResponseFrame,
   type HelloFrame,
 } from "./protocol.ts";
+import { isAsideBrowser } from "./browserRuntime.ts";
 import { FramingError, rejectDuplicateJsonObjectKeys, utf8ByteLength } from "./framing.ts";
 
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
@@ -313,7 +314,7 @@ export function detectBrowserFamilyAndVersion(userAgent: string): {
   if (/Vivaldi\//u.test(userAgent)) {
     return { browserFamily: "vivaldi", chromeVersion };
   }
-  return { browserFamily: "chrome", chromeVersion };
+  return { browserFamily: isAsideBrowser() ? "aside" : "chrome", chromeVersion };
 }
 
 export function buildHelloFrame(params: {

@@ -14,7 +14,7 @@ pub(super) fn requested_plan(engine: &BrowserEngine, local_dev_page: bool) -> ro
 
 /// True when a send provably changed nothing, so trying the next engine opens no second tab.
 ///
-/// Only an engine that could not serve at all (unavailable, disconnected, out of tabs) falls
+/// Only an engine that could not serve at all (unavailable, not connected, out of tabs) falls
 /// through. Any other refusal (a blocked page, a permission) is the answer for this open, and a
 /// refusal whose receipt says the request was dispatched (or is unknown) may have landed.
 pub(super) fn nothing_reached_a_page(sent: &TabSend) -> bool {
@@ -27,6 +27,8 @@ pub(super) fn nothing_reached_a_page(sent: &TabSend) -> bool {
                 reason,
                 ScreenTabRefusalReason::Unavailable
                     | ScreenTabRefusalReason::Disconnected
+                    | ScreenTabRefusalReason::ExtensionNotConnected
+                    | ScreenTabRefusalReason::ProfileSelectionRequired
                     | ScreenTabRefusalReason::TabLimit
             ) && receipt
                 .as_ref()
@@ -69,19 +71,21 @@ pub(super) fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     })
 }
 
-/// Only Chrome is reached through an extension; another engine this host does not run is just unavailable.
+/// Chrome and Aside can be connected through the extension; another engine this host does not run is unavailable.
 pub(super) fn missing_engine(engine: &BrowserEngine) -> ScreenTabRefusalReason {
-    if *engine == BrowserEngine::Chrome {
+    if matches!(engine, BrowserEngine::Chrome | BrowserEngine::Aside) {
         ScreenTabRefusalReason::ExtensionNotConnected
     } else {
         ScreenTabRefusalReason::Unavailable
     }
 }
 
+pub(super) fn consent_refusal() -> ScreenTabRefusalReason {
+    ScreenTabRefusalReason::Unknown("chrome_access_refused".into())
+}
+
 pub(super) fn chrome_refused() -> TabSend {
-    refused(ScreenTabRefusalReason::Unknown(
-        "chrome_access_refused".into(),
-    ))
+    refused(consent_refusal())
 }
 
 pub(super) fn diagnosis_to_refusal(state: &EngineDiagnosisState) -> ScreenTabRefusalReason {

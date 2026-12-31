@@ -22,7 +22,7 @@ pub mod shim;
 pub mod uninstall;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Stable Chrome Native Messaging host identifier.
 pub const NATIVE_HOST_NAME: &str = "com.goat.browser_bridge";

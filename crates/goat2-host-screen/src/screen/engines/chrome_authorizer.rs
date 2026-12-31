@@ -53,6 +53,16 @@ pub trait ChromeExecutionAuthorizer: Send + Sync {
 }
 
 #[cfg(test)]
+pub(crate) struct NoConsent;
+
+#[cfg(test)]
+impl ChromeExecutionAuthorizer for NoConsent {
+    fn context(&self, _: &ThreadId, _: Option<&str>, _: ChromeAction) -> Option<ChromeAuthContext> {
+        None
+    }
+}
+
+#[cfg(test)]
 pub(crate) struct TestChromeAuthorizer;
 
 #[cfg(test)]

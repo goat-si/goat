@@ -7,6 +7,7 @@
 //! open in another engine, and its choice then names every engine skipped and the engine the
 //! thread used before.
 
+use super::chrome::family::pinned_profile;
 use super::chrome_authorizer::{
     ChromeAction, ChromeAuthContext, ChromeExecutionAuthorizer, authorize_chrome_access,
 };
@@ -16,7 +17,8 @@ use crate::screen::headless_browser::FallbackTabPort;
 use crate::screen::relay::{TabPort, TabSend};
 use async_trait::async_trait;
 use goat2_contracts::screen_relay::{
-    ScreenBrowserPolicy, ScreenRelayThreadKey, ScreenTabOutcome, ScreenTabRequest,
+    ScreenBrowserPolicy, ScreenRelayShortText, ScreenRelayThreadKey, ScreenTabOutcome,
+    ScreenTabRefusalReason, ScreenTabRequest,
 };
 use goat2_contracts::{BrowserEngine, EngineChoice, EngineDiagnosis, HostSettings, ThreadId};
 use std::path::PathBuf;
@@ -26,7 +28,6 @@ use tokio::time::Instant;
 use {
     super::routing,
     crate::screen::headless_browser::listed_tabs,
-    goat2_contracts::screen_relay::ScreenTabRefusalReason,
     goat2_contracts::{EngineAttempt, EngineDiagnosisState},
     helpers::{is_ok, refused},
     serde_json::json,
@@ -148,6 +149,58 @@ impl RoutingTabPort {
         .then_some(ctx)
     }
 
+    /// Pins a call on the browser extension to one connected profile. `engine: "aside"` means a connected Aside when
+    /// there is one, served by the Chrome engine. Consent comes first, so a refusal never tells what is connected.
+    fn pin_profile(
+        &self,
+        thread: &ThreadId,
+        mut request: ScreenTabRequest,
+    ) -> Result<ScreenTabRequest, (BrowserEngine, ScreenTabRefusalReason)> {
+        let (engine, profile, tab_id, action) = match &mut request {
+            ScreenTabRequest::OpenInEngine {
+                engine, profile, ..
+            } => (engine, profile, None, ChromeAction::OpenTab),
+            ScreenTabRequest::ListEngineTabs { engine, profile } => {
+                (engine, profile, None, ChromeAction::ListTabs)
+            }
+            ScreenTabRequest::ClaimExternalTab {
+                engine,
+                profile,
+                tab_id,
+                ..
+            } => (engine, profile, Some(&*tab_id), ChromeAction::ClaimTab),
+            _ => return Ok(request),
+        };
+        let aside = *engine == BrowserEngine::Aside;
+        if !aside && *engine != BrowserEngine::Chrome {
+            return Ok(request);
+        }
+        let wanted = profile.as_ref().map(|p| p.as_str());
+        if self.chrome_context(thread, wanted, action).is_none() {
+            return Err((engine.clone(), helpers::consent_refusal()));
+        }
+        let Some(broker) = self
+            .external(&BrowserEngine::Chrome)
+            .and_then(|chrome| chrome.chrome_bridge_broker())
+        else {
+            return Ok(request);
+        };
+        let connected = broker.connected_profiles();
+        let pinned = pinned_profile(&connected, aside, tab_id.map(|id| id.as_str()), wanted)
+            .map_err(|reason| (engine.clone(), reason))?;
+        if let Some(key) = pinned {
+            *engine = BrowserEngine::Chrome;
+            let Some(key) = ScreenRelayShortText::new(key) else {
+                return Err((
+                    engine.clone(),
+                    ScreenTabRefusalReason::ProfileSelectionRequired,
+                ));
+            };
+            *profile = Some(key);
+        }
+        Ok(request)
+    }
+
     fn bind_chrome(&self, sent: &TabSend, ctx: Option<ChromeAuthContext>) {
         if let (
             Some(mut ctx),
@@ -156,20 +209,24 @@ impl RoutingTabPort {
             }),
         ) = (ctx, sent)
         {
-            if let Some(engine) = self.external(&BrowserEngine::Chrome) {
+            let key = (
+                tab.thread_id.as_str().to_owned(),
+                tab.tab_id.as_str().to_owned(),
+            );
+            let mut state = self.lock();
+            let Some(route) = state.tabs.get_mut(&key) else {
+                return;
+            };
+            if route.engine == BrowserEngine::Chrome
+                && let Some(engine) = self.external(&BrowserEngine::Chrome)
+            {
                 if let Some(profile) = engine.tab_profile(tab.tab_id.as_str()) {
                     ctx.profile = Some(profile);
                 } else if engine.chrome_bridge_broker().is_some() {
                     return;
                 }
             }
-            let key = (
-                tab.thread_id.as_str().to_owned(),
-                tab.tab_id.as_str().to_owned(),
-            );
-            if let Some(route) = self.lock().tabs.get_mut(&key) {
-                route.chrome_auth = Some(ctx);
-            }
+            route.chrome_auth = Some(ctx);
         }
     }
 

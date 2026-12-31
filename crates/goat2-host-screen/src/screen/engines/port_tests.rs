@@ -2,6 +2,7 @@
 //! rule, lazy readiness checks, recorded fallbacks and per-tab affinity.
 
 use super::*;
+use crate::screen::engines::chrome_authorizer::{NoConsent, TestChromeAuthorizer};
 use goat2_contracts::screen_relay::{
     ScreenRelayTabId, ScreenRelayUrl, ScreenRelayValue, ScreenTabRef,
 };
@@ -54,6 +55,17 @@ fn ok() -> TabSend {
 fn open(url: &str) -> ScreenTabRequest {
     ScreenTabRequest::Open {
         url: ScreenRelayUrl::new(url).unwrap(),
+    }
+}
+
+fn claim(engine: BrowserEngine, id: &str) -> ScreenTabRequest {
+    ScreenTabRequest::ClaimExternalTab {
+        engine,
+        profile: None,
+        tab_id: ScreenRelayTabId::new(id).unwrap(),
+        expected_origin: None,
+        expected_url: None,
+        mention_id: None,
     }
 }
 
@@ -142,6 +154,9 @@ impl ExternalTabEngine for FakeExternal {
             checked_at: "2026-12-09T00:00:00Z".into(),
         }
     }
+    fn tab_profile(&self, tab_id: &str) -> Option<String> {
+        Some(tab_id.split_once('@')?.1.to_owned())
+    }
     async fn send(
         &self,
         thread_key: &ScreenRelayThreadKey,
@@ -208,14 +223,7 @@ async fn explicit_chrome_operations_are_refused_without_an_authorizer() {
             engine: BrowserEngine::Chrome,
             profile: None,
         },
-        ScreenTabRequest::ClaimExternalTab {
-            engine: BrowserEngine::Chrome,
-            profile: None,
-            tab_id: ScreenRelayTabId::new("tab-1").unwrap(),
-            expected_origin: None,
-            expected_url: None,
-            mention_id: None,
-        },
+        claim(BrowserEngine::Chrome, "tab-1"),
     ];
     for request in requests {
         let result = port.send(&thread(), request, soon()).await;
@@ -269,14 +277,7 @@ async fn chrome_handle_is_reauthorized_after_run_changes() {
     let (port, _) = routing_port(EngineSelection::Default, vec![chrome.clone()]);
     let authorizer = Arc::new(Changing(AtomicUsize::new(1)));
     port.set_chrome_authorizer(authorizer.clone());
-    let open = ScreenTabRequest::ClaimExternalTab {
-        engine: BrowserEngine::Chrome,
-        profile: None,
-        tab_id: ScreenRelayTabId::new("chrome-1").unwrap(),
-        expected_origin: None,
-        expected_url: None,
-        mention_id: None,
-    };
+    let open = claim(BrowserEngine::Chrome, "chrome-1");
     assert!(is_ok(&port.send(&thread(), open, soon()).await));
     authorizer.0.store(2, Ordering::SeqCst);
     let result = port
@@ -712,6 +713,11 @@ async fn only_an_engine_that_could_not_serve_falls_through() {
         (refused(ScreenTabRefusalReason::MethodNotAllowed), false),
         (refused(ScreenTabRefusalReason::Disconnected), true),
         (refused(ScreenTabRefusalReason::TabLimit), true),
+        (refused(ScreenTabRefusalReason::ExtensionNotConnected), true),
+        (
+            refused(ScreenTabRefusalReason::ProfileSelectionRequired),
+            true,
+        ),
         (TabSend::NotSent, true),
         (TabSend::Unavailable, true),
     ];
@@ -800,21 +806,48 @@ async fn a_merged_listing_leaves_out_the_persons_other_tabs() {
     );
 }
 
+/// Each connected profile is asked for its own tabs, so a second profile does not empty the listing.
+#[tokio::test]
+async fn a_merged_listing_asks_every_profile_the_thread_has_tabs_in() {
+    let next = AtomicUsize::new(0);
+    let ego = FakeExternal::new(
+        BrowserEngine::Ego,
+        EngineDiagnosisState::Ready,
+        Box::new(move |request| match request {
+            ScreenTabRequest::Open { .. } => {
+                let id = ["1@work", "2@home"][next.fetch_add(1, Ordering::SeqCst)];
+                opened(&key(THREAD), id)
+            }
+            ScreenTabRequest::ListEngineTabs {
+                profile: Some(p), ..
+            } => listing(
+                json!([{"tabId": if p.as_str() == "work" { "1@work" } else { "2@home" }, "title": p.as_str()}]),
+            ),
+            _ => refused(ScreenTabRefusalReason::ProfileSelectionRequired),
+        }),
+    );
+    let (port, _) = routing_port(EngineSelection::Auto, vec![ego]);
+    for _ in 0..2 {
+        port.send(&thread(), open("https://example.com/"), soon())
+            .await;
+    }
+    let listed = port
+        .send(&thread(), ScreenTabRequest::ListTabs {}, soon())
+        .await;
+    let titles: Vec<_> = listed_tabs(&listed)
+        .iter()
+        .map(|t| t["title"].clone())
+        .collect();
+    assert_eq!(titles, ["home", "work"]);
+}
+
 /// GOAT browser serves its own claims; it is not reached through an extension. The choice names the backend.
 #[tokio::test]
 async fn a_builtin_claim_goes_to_goat_browser_and_reports_its_backend() {
     let (port, builtin) = routing_port(EngineSelection::Default, vec![]);
     let mark = port.choice_mark();
-    let claim = |engine| ScreenTabRequest::ClaimExternalTab {
-        engine,
-        profile: None,
-        tab_id: ScreenRelayTabId::new("mine").unwrap(),
-        expected_origin: None,
-        expected_url: None,
-        mention_id: None,
-    };
     let sent = port
-        .send(&thread(), claim(BrowserEngine::Builtin), soon())
+        .send(&thread(), claim(BrowserEngine::Builtin, "mine"), soon())
         .await;
     assert!(is_ok(&sent), "{sent:?}");
     assert_eq!(builtin.ops(), ["claim_external_tab"]);
@@ -824,17 +857,47 @@ async fn a_builtin_claim_goes_to_goat_browser_and_reports_its_backend() {
         choice.backend,
         Some(goat2_contracts::EngineBackend::Desktop)
     );
-    for (engine, reason) in [
-        (
-            BrowserEngine::Chrome,
-            ScreenTabRefusalReason::Unknown("chrome_access_refused".into()),
-        ),
-        (BrowserEngine::Aside, ScreenTabRefusalReason::Unavailable),
-    ] {
-        let sent = port.send(&thread(), claim(engine), soon()).await;
+    for engine in [BrowserEngine::Chrome, BrowserEngine::Aside] {
+        let sent = port.send(&thread(), claim(engine, "mine"), soon()).await;
         assert!(
-            matches!(&sent, TabSend::Answered(ScreenTabOutcome::Refused { reason: got, .. }) if *got == reason),
+            format!("{sent:?}").contains("chrome_access_refused"),
             "{sent:?}"
         );
     }
+}
+
+/// Without a connected Aside its CLI serves a named open, behind the same consent, and it has no named profiles.
+#[tokio::test]
+async fn a_named_aside_open_falls_back_to_its_cli() {
+    let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
+    let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
+    let named = |profile: Option<&str>| ScreenTabRequest::OpenInEngine {
+        url: ScreenRelayUrl::new("https://example.com/").unwrap(),
+        engine: BrowserEngine::Aside,
+        profile: profile.and_then(ScreenRelayShortText::new),
+    };
+    assert!(!is_ok(&port.send(&thread(), named(None), soon()).await));
+    port.set_chrome_authorizer(Arc::new(TestChromeAuthorizer));
+    assert!(!is_ok(
+        &port.send(&thread(), named(Some("Work")), soon()).await
+    ));
+    assert!(aside.ops().is_empty() && builtin.ops().is_empty());
+    let sent = port.send(&thread(), named(None), soon()).await;
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        tab_ref: Some(tab_ref),
+        ..
+    }) = sent
+    else {
+        panic!("not opened: {sent:?}");
+    };
+    let status = ScreenTabRequest::Status { tab_ref };
+    assert!(is_ok(&port.send(&thread(), status.clone(), soon()).await));
+    // A later run of the thread without consent cannot use the tab it finds open.
+    port.set_chrome_authorizer(Arc::new(NoConsent));
+    let refused = port.send(&thread(), status, soon()).await;
+    assert!(
+        format!("{refused:?}").contains("chrome_access_refused"),
+        "{refused:?}"
+    );
+    assert_eq!(aside.ops(), ["open", "status"]);
 }

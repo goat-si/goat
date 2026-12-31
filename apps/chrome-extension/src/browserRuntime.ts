@@ -31,6 +31,11 @@ export function getBrowserApi(): ChromeGlobalApi | null {
   return null;
 }
 
+/** Aside calls itself Chromium in its User-Agent and brand list. Only its own chrome.aside* namespaces tell it apart. */
+export function isAsideBrowser(api: ChromeGlobalApi | null = getBrowserApi()): boolean {
+  return api !== null && Object.keys(api).some((name) => /^aside[A-Z]/u.test(name));
+}
+
 function readManifestPermissionLists(api: ChromeGlobalApi): {
   readonly permissions: readonly string[] | null;
   readonly optionalPermissions: readonly string[] | null;

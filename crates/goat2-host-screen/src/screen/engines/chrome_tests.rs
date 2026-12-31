@@ -15,44 +15,21 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::{ChromeExtensionEngine, forward_delivery, parse_external_tab_id};
-use crate::chrome_bridge::auth::{
-    AuthChallengeFrame, AuthOkFrame, BridgeSecret, HelloFrame, ShimAuthPreamble,
-    build_client_auth_response, generate_nonce, read_bridge_secret, verify_server_auth_ok,
-};
-use crate::chrome_bridge::broker::{ChromeBridgeBroker, ChromeBridgeEvent, now_unix_ms};
+use super::family::pinned_profile;
+use super::{ChromeExtensionEngine, format_tab_id, forward_delivery, parse_external_tab_id};
+use crate::chrome_bridge::broker::{ChromeBridgeBroker, ChromeBridgeEvent};
 use crate::chrome_bridge::event_bus::BridgeDelivery;
 use crate::chrome_bridge::framing::{read_frame_async, write_frame_async};
-use crate::chrome_bridge::ipc::{IpcStream, connect_ipc};
-use crate::chrome_bridge::{
-    MAX_CLIENT_FRAME_BYTES, MAX_HOST_FRAME_BYTES, MAX_PRE_AUTH_FRAME_BYTES, PROTOCOL_VERSION,
-};
+use crate::chrome_bridge::tests::{connect_fake_extension, read_json, send_json, short_temp_dir};
+use crate::chrome_bridge::{MAX_CLIENT_FRAME_BYTES, MAX_HOST_FRAME_BYTES, PROTOCOL_VERSION};
 use crate::direct_cdp::transport::TransportEvent;
+use crate::screen::engines::chrome_authorizer::{NoConsent, TestChromeAuthorizer};
 use crate::screen::engines::port::{ExternalTabEngine, RoutingTabPort};
 use crate::screen::engines::routing::EngineSelection;
 use crate::screen::relay::{TabPort, TabSend};
 
-const EXT_ID: &str = "abcdefghijklmnopabcdefghijklmnop";
-const EXT_ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
 const INSTANCE_WORK: &str = "11111111111111111111111111111111";
 const INSTANCE_PERSONAL: &str = "22222222222222222222222222222222";
-
-fn short_temp_dir() -> tempfile::TempDir {
-    #[cfg(unix)]
-    {
-        tempfile::Builder::new()
-            .prefix("g2ce-")
-            .tempdir_in("/tmp")
-            .expect("create short tempdir")
-    }
-    #[cfg(not(unix))]
-    {
-        tempfile::Builder::new()
-            .prefix("g2ce-")
-            .tempdir()
-            .expect("create tempdir")
-    }
-}
 
 struct SpyBuiltinPort {
     calls: Mutex<Vec<String>>,
@@ -90,90 +67,6 @@ impl TabPort for SpyBuiltinPort {
     }
 }
 
-async fn connect_fake_extension(
-    data_dir: &std::path::Path,
-    instance_id: &str,
-    profile_label: &str,
-) -> (IpcStream, String) {
-    let bridge_secret = read_bridge_secret(data_dir).expect("read bridge secret");
-    let mut stream = connect_ipc(data_dir).await.expect("connect ipc");
-
-    let preamble = ShimAuthPreamble::build(&bridge_secret, EXT_ORIGIN).expect("shim preamble");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(&preamble).expect("ser preamble"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write preamble");
-
-    let client_nonce = generate_nonce();
-    let hello = HelloFrame {
-        v: PROTOCOL_VERSION,
-        t: "hello".to_owned(),
-        extension_id: EXT_ID.to_owned(),
-        extension_version: "0.1.0".to_owned(),
-        protocol_version: PROTOCOL_VERSION,
-        browser_family: "chrome".to_owned(),
-        chrome_version: "125.0.0.0".to_owned(),
-        instance_id: instance_id.to_owned(),
-        profile_label: profile_label.to_owned(),
-        client_nonce: client_nonce.clone(),
-        capabilities: vec!["cdp_flat_session_125".to_owned(), "tab_groups".to_owned()],
-    };
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(&hello).expect("ser hello"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write hello");
-
-    let challenge_raw = read_frame_async(&mut stream, MAX_PRE_AUTH_FRAME_BYTES)
-        .await
-        .expect("read challenge");
-    let challenge: AuthChallengeFrame =
-        serde_json::from_slice(&challenge_raw).expect("parse challenge");
-    let pair_secret = BridgeSecret::from_base64url(
-        challenge
-            .bootstrap_pair_key
-            .as_deref()
-            .expect("bootstrap key"),
-    )
-    .expect("decode key");
-
-    let response = build_client_auth_response(
-        &pair_secret,
-        EXT_ID,
-        instance_id,
-        &client_nonce,
-        &challenge,
-        now_unix_ms(),
-    )
-    .expect("build response");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(&response).expect("ser response"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write response");
-
-    let ok_raw = read_frame_async(&mut stream, MAX_PRE_AUTH_FRAME_BYTES)
-        .await
-        .expect("read auth.ok");
-    let ok: AuthOkFrame = serde_json::from_slice(&ok_raw).expect("parse auth.ok");
-    assert!(verify_server_auth_ok(
-        &pair_secret,
-        EXT_ID,
-        instance_id,
-        &client_nonce,
-        &challenge.server_nonce,
-        &ok
-    ));
-    (stream, ok.profile_key)
-}
-
 #[test]
 fn parse_external_tab_id_accepts_numeric_and_prefixed_ids() {
     assert_eq!(parse_external_tab_id("42"), Some(42));
@@ -201,12 +94,21 @@ async fn diagnose_reports_not_running_unconnected_ready_and_multiprofile_selecti
         EngineDiagnosisState::ExtensionNotConnected
     );
 
+    // A manifest that is missing is the same state as an extension that is not running.
+    let unregistered =
+        ChromeExtensionEngine::new("mac", Some(broker.handle()), Some(tmp.path().to_owned()));
+    assert_eq!(
+        unregistered.diagnose().await.state,
+        EngineDiagnosisState::ExtensionNotConnected
+    );
+
     // 1 profile connected -> Ready
-    let (_s1, _pk1) = connect_fake_extension(tmp.path(), INSTANCE_WORK, "Work").await;
+    let (_s1, ..) = connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
     assert_eq!(engine.diagnose().await.state, EngineDiagnosisState::Ready);
 
     // 2 profiles connected -> ProfileSelectionRequired without profile, Ready with "Work"
-    let (_s2, _pk2) = connect_fake_extension(tmp.path(), INSTANCE_PERSONAL, "Personal").await;
+    let (_s2, ..) =
+        connect_fake_extension(tmp.path(), "chrome", INSTANCE_PERSONAL, "Personal", None).await;
     let d_multi = engine.diagnose().await;
     assert_eq!(
         d_multi.state,
@@ -239,9 +141,7 @@ fn chrome_router(broker: &ChromeBridgeBroker) -> (RoutingTabPort, Arc<SpyBuiltin
         EngineSelection::Default,
         "mac",
     );
-    router.set_chrome_authorizer(Arc::new(
-        crate::screen::engines::chrome_authorizer::TestChromeAuthorizer,
-    ));
+    router.set_chrome_authorizer(Arc::new(TestChromeAuthorizer));
     (router, builtin)
 }
 
@@ -307,11 +207,80 @@ async fn explicit_chrome_engine_never_silently_falls_back_to_builtin() {
     broker.shutdown().await;
 }
 
+/// `engine: "aside"` reaches only a connected Aside, and a tab id only the profile it was minted for.
+#[tokio::test]
+async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
+    let (router, builtin) = chrome_router(&broker);
+    let (_chrome, _, chrome_key) =
+        connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
+    let stale = pinned_profile(&[], false, Some("chrome:chrome0a1b2c3d:7"), None);
+    assert_eq!(stale, Err(ScreenTabRefusalReason::ExtensionNotConnected));
+    let connected = || broker.handle().connected_profiles();
+    let work = Some("work");
+    assert_eq!(pinned_profile(&connected(), true, None, None), Ok(None));
+
+    let (mut aside, _, aside_key) =
+        connect_fake_extension(tmp.path(), "aside", INSTANCE_PERSONAL, "Personal", None).await;
+    let (chrome_tab, aside_tab) = (format_tab_id(&chrome_key, 7), format_tab_id(&aside_key, 7));
+    use ScreenTabRefusalReason::{ProfileSelectionRequired, StaleTabMention};
+    for (only_aside, tab, wanted, expected) in [
+        (true, None, None, Ok(&aside_key)),
+        (true, None, work, Err(ProfileSelectionRequired)),
+        (true, Some(&chrome_tab), None, Err(StaleTabMention)),
+        (false, Some(&chrome_tab), None, Ok(&chrome_key)),
+        (false, Some(&aside_tab), None, Ok(&aside_key)),
+        (false, Some(&aside_tab), work, Err(StaleTabMention)),
+        (false, None, None, Ok(&chrome_key)),
+        (false, None, Some("personal"), Ok(&aside_key)),
+        (
+            false,
+            Some(&"7".to_owned()),
+            None,
+            Err(ProfileSelectionRequired),
+        ),
+    ] {
+        assert_eq!(
+            pinned_profile(&connected(), only_aside, tab.map(String::as_str), wanted),
+            expected.map(|key| Some(key.clone())),
+            "{only_aside} {tab:?} {wanted:?}"
+        );
+    }
+
+    let open = ScreenTabRequest::OpenInEngine {
+        url: ScreenRelayUrl::new("https://example.test/").expect("url"),
+        engine: BrowserEngine::Aside,
+        profile: None,
+    };
+    let thread = ThreadId::new("thr-aside");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    tokio::select! {
+        sent = router.send(&thread, open.clone(), deadline) => panic!("answered without Aside: {sent:?}"),
+        frame = read_json::<Value>(&mut aside) => assert_eq!(frame["op"], "open_tab"),
+    }
+
+    // The router pins a claim to the profile in the id, though the same tab number exists in Chrome.
+    tokio::select! {
+        sent = router.send(&thread, claim(&aside_tab, None), deadline) => panic!("answered without Aside: {sent:?}"),
+        frame = read_json::<Value>(&mut aside) => assert_eq!(frame["op"], "claim_user_tab"),
+    }
+    router.set_chrome_authorizer(Arc::new(NoConsent));
+    let refused = router.send(&thread, open, deadline).await;
+    assert!(
+        format!("{refused:?}").contains("chrome_access_refused"),
+        "{refused:?}"
+    );
+    assert_eq!(builtin.call_count(), 0);
+    broker.shutdown().await;
+}
+
 #[tokio::test]
 async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
     let tmp = short_temp_dir();
     let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
-    let (mut stream, _pk) = connect_fake_extension(tmp.path(), INSTANCE_WORK, "Work").await;
+    let (mut stream, ..) =
+        connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
 
     let turn_ended_seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let turn_ended_flag = turn_ended_seen.clone();
@@ -438,13 +407,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
                                 "result": {}
                             }),
                         };
-                        write_frame_async(
-                            &mut stream,
-                            &serde_json::to_vec(&res).expect("ser res"),
-                            MAX_CLIENT_FRAME_BYTES,
-                        )
-                        .await
-                        .expect("write res");
+                        send_json(&mut stream, &res).await;
                     }
                 }
             }
@@ -606,7 +569,8 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
 async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_tabs() {
     let tmp = short_temp_dir();
     let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
-    let (mut stream, _pk) = connect_fake_extension(tmp.path(), INSTANCE_WORK, "Work").await;
+    let (mut stream, ..) =
+        connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
 
     let synced_hosts = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
     let detached_tabs = Arc::new(Mutex::new(Vec::<i64>::new()));
@@ -696,13 +660,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
                         }
                         _ => json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": req_id, "ok": true, "result": {} }),
                     };
-                    write_frame_async(
-                        &mut stream,
-                        &serde_json::to_vec(&res).expect("ser res"),
-                        MAX_CLIENT_FRAME_BYTES,
-                    )
-                    .await
-                    .expect("write res");
+                    send_json(&mut stream, &res).await;
                 }
             }
         }
@@ -945,9 +903,7 @@ async fn review_r1_p1_3_routing_tab_port_forwards_upload_roots_to_external_engin
         EngineSelection::Default,
         "mac",
     );
-    router.set_chrome_authorizer(Arc::new(
-        crate::screen::engines::chrome_authorizer::TestChromeAuthorizer,
-    ));
+    router.set_chrome_authorizer(Arc::new(TestChromeAuthorizer));
     let thread = ThreadId::new("thr-p1-3");
     let deadline = Instant::now() + Duration::from_secs(2);
     let opened = router
@@ -999,7 +955,8 @@ async fn review_r1_p1_3_routing_tab_port_forwards_upload_roots_to_external_engin
 async fn a_chrome_tab_one_thread_drives_is_refused_to_another_until_its_turn_ends() {
     let tmp = short_temp_dir();
     let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
-    let (mut stream, _) = connect_fake_extension(tmp.path(), INSTANCE_WORK, "Work").await;
+    let (mut stream, ..) =
+        connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
     let claims = Arc::new(Mutex::new(0u32));
     let counted = claims.clone();
     let extension = tokio::spawn(async move {
