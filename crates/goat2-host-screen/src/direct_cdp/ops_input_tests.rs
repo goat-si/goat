@@ -1167,10 +1167,8 @@ async fn closed_shadow_controls_take_select_select_text_and_checked() {
     let check = json!({"op": "click", "target": boxed, "checked": true});
     let (_, value) = ok_parts(run_op(&port, &tab, check.clone()).await);
     let value = value.unwrap();
-    assert_eq!(
-        (&value["pressed"], &value["checked"]),
-        (&json!(true), &json!(true))
-    );
+    assert_eq!(value["pressed"], true, "{value}");
+    assert_eq!(value["checked"], true, "{value}");
     let (_, again) = ok_parts(run_op(&port, &tab, check).await);
     assert_eq!(again.unwrap()["pressed"], json!(false));
     for wanted in ["picked:b", "box:true", "sel:6-10"] {
@@ -1205,21 +1203,16 @@ async fn a_checked_click_reads_its_state_back_and_retries_once() {
     ] {
         let (_, value) = ok_parts(run_op(&port, &tab, set(id, checked)).await);
         let value = value.unwrap_or_default();
-        assert_eq!(
-            (&value["pressed"], &value["checked"]),
-            (&json!(pressed), &json!(checked)),
-            "{id} {value}"
-        );
+        assert_eq!(value["pressed"], pressed, "{id} {value}");
+        assert_eq!(value["checked"], checked, "{id} {value}");
         assert!(value.get("suspected_noop").is_none(), "{id} {value}");
     }
     let (_, value) = ok_parts(run_op(&port, &tab, set("#never", true)).await);
     let mut value = value.unwrap();
     let states = ["pressed", "checked", "suspected_noop"].map(|key| value[key].take());
     assert_eq!(states, [json!(true), json!(false), json!(true)]);
-    assert!(
-        read_until(&port, &tab, "never:2").await,
-        "one retry, no more"
-    );
+    let once = read_until(&port, &tab, "never:2").await;
+    assert!(once, "one retry, no more");
     port.shutdown().await;
 }
 
