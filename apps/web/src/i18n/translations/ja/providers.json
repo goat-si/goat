@@ -74,7 +74,7 @@
   "providers.aside.goatTools.otherGoat": "Aside の GOAT ツールは、このコンピューターの別の GOAT（Nightly と併用の Stable など）のものです。",
   "providers.aside.goatTools.secret": "最後の行は、このコンピューターの Aside 用のキーです。パスワードと同じように扱ってください。Aside が 10 分以内に使わないと無効になります。",
   "providers.aside.goatTools.show": "Aside を表示",
-  "providers.aside.goatTools.steps": "Aside で {path} を開き、{add} を選びます。名前とアドレスをコピーし、{transport} と {headers} を選んで、最後の行を貼り付けます。最後に {done} を選びます。",
+  "providers.aside.goatTools.steps": "Aside で {path} を開き、{add} を選びます。名前を入力し、{transport} を選んでアドレスを入力します。次に {headers} を選び、最後の行を貼り付けて {done} を選びます。",
   "providers.aside.goatTools.wrongAddress": "Aside にある GOAT の項目のアドレスでは接続できません。Aside の MCP 設定で {address} に変更してください。",
   "providers.aside.host": "ホスト",
   "providers.aside.profile": "プロファイル",

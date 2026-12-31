@@ -74,7 +74,7 @@
   "providers.aside.goatTools.otherGoat": "Aside 中的 GOAT 工具属于此电脑上的另一个 GOAT，例如与 Nightly 并存的 Stable。",
   "providers.aside.goatTools.secret": "最后一行是此电脑上 Aside 的密钥，请像密码一样保管。如果 Aside 在 10 分钟内没有使用，它就会失效。",
   "providers.aside.goatTools.show": "显示 Aside",
-  "providers.aside.goatTools.steps": "在 Aside 中打开 {path}，选择 {add}。复制名称和地址，选择 {transport} 和 {headers}，并在那里粘贴最后一行。然后选择 {done}。",
+  "providers.aside.goatTools.steps": "在 Aside 中打开 {path}，选择 {add}。输入名称，选择 {transport} 并输入地址。然后选择 {headers}，粘贴最后一行，再选择 {done}。",
   "providers.aside.goatTools.wrongAddress": "Aside 中 GOAT 条目的地址无法使用。请在 Aside 的 MCP 设置中将其改为 {address}。",
   "providers.aside.host": "主机",
   "providers.aside.profile": "配置文件",

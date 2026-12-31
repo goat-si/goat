@@ -74,7 +74,7 @@
   "providers.aside.goatTools.otherGoat": "Инструменты GOAT в Aside относятся к другому GOAT на этом компьютере, например Stable рядом с Nightly.",
   "providers.aside.goatTools.secret": "Последняя строка — ключ для Aside на этом компьютере. Храните его как пароль. Если Aside не использует его за 10 минут, он перестанет действовать.",
   "providers.aside.goatTools.show": "Показать Aside",
-  "providers.aside.goatTools.steps": "В Aside откройте {path} и выберите {add}. Скопируйте имя и адрес, выберите {transport} и {headers} и вставьте туда последнюю строку. Затем выберите {done}.",
+  "providers.aside.goatTools.steps": "В Aside откройте {path} и выберите {add}. Введите имя, выберите {transport} и введите адрес. Затем выберите {headers}, вставьте последнюю строку и выберите {done}.",
   "providers.aside.goatTools.wrongAddress": "В записи GOAT в Aside указан адрес, который не может работать. Замените его на {address} в настройках MCP в Aside.",
   "providers.aside.host": "Хост",
   "providers.aside.profile": "Профиль",

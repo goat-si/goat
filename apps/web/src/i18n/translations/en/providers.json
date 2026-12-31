@@ -74,7 +74,7 @@
   "providers.aside.goatTools.otherGoat": "Aside's GOAT tools belong to another GOAT on this computer, such as Stable beside Nightly.",
   "providers.aside.goatTools.secret": "The last line is a key for Aside on this computer. Treat it like a password. It ends after 10 minutes if Aside does not use it.",
   "providers.aside.goatTools.show": "Show Aside",
-  "providers.aside.goatTools.steps": "In Aside, open {path} and select {add}. Copy the name and the address, choose {transport} and {headers}, and paste the last line there. Then select {done}.",
+  "providers.aside.goatTools.steps": "In Aside, open {path} and select {add}. Enter the name, choose {transport} and enter the address. Then choose {headers}, paste the last line and select {done}.",
   "providers.aside.goatTools.wrongAddress": "GOAT's entry in Aside has an address that cannot work. Change it to {address} in the MCP settings of Aside.",
   "providers.aside.host": "Host",
   "providers.aside.profile": "Profile",
