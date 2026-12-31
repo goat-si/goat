@@ -178,6 +178,8 @@ export class AgentProjectionStore {
   private timer: ReturnType<typeof setTimeout> | null = null
   private unsubscribe: (() => void) | null = null
   private listeners = new Set<() => void>()
+  private graphListeners = new Set<() => void>()
+  private graphCards: HostSnapshot['state']['cards'] | null = null
 
   private client: HostClient
   private threadId: string
@@ -273,13 +275,17 @@ export class AgentProjectionStore {
   private publish(force = false) {
     if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
     this.lastPublished = Date.now()
-    const next = this.project(this.latest ?? this.client.getSnapshot())
-    // PERF-P0-05: a card change elsewhere re-projects this thread's agents; an equal projection keeps the published
-    // object and wakes nobody, so the open thread does not re-render for it.
-    if (!force && projectionEqual(this.published, next)) return
-    this.revision++
-    this.published = { ...next, sourceRevision: this.revision }
-    for (const listener of this.listeners) listener()
+    const snapshot = this.latest ?? this.client.getSnapshot()
+    const next = this.project(snapshot)
+    const cardsChanged = this.graphCards !== null && this.graphCards !== snapshot.state.cards
+    if (this.graphListeners.size) this.graphCards = snapshot.state.cards
+    // PERF-P0-05: a card change outside the projection must not redraw the thread.
+    if (force || !projectionEqual(this.published, next)) {
+      this.published = { ...next, sourceRevision: ++this.revision }
+      for (const listener of this.listeners) listener()
+    } else if (cardsChanged) {
+      for (const listener of this.graphListeners) listener()
+    }
   }
 
   private schedule() {
@@ -290,6 +296,19 @@ export class AgentProjectionStore {
   }
 
   getSnapshot = () => this.published
+
+  // Launched threads can change without changing the direct agents. Publish both on the same clock.
+  getGraphCards = () => this.graphCards ?? this.client.getSnapshot().state.cards
+  subscribeGraphCards = (listener: () => void) => {
+    const release = this.subscribe(listener)
+    this.graphCards ??= this.client.getSnapshot().state.cards
+    this.graphListeners.add(listener)
+    return () => {
+      this.graphListeners.delete(listener)
+      if (!this.graphListeners.size) this.graphCards = null
+      release()
+    }
+  }
 
   subscribe = (listener: () => void) => {
     const wasIdle = !this.listeners.size

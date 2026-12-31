@@ -19,7 +19,7 @@ import { ComposerPrimaryActionButton } from '../composer/ComposerPrimaryActionBu
 import { useComposerLiveAction } from '../voice/useComposerLiveAction.ts'
 import { interactionModeAvailable } from '../threads/planMode.ts'
 import { AgentTranscript } from './AgentTranscript'
-import { AgentRowStatus } from './AgentListRow'
+import { AgentRowStatus, AgentStopIcon } from './AgentListRow'
 import { WorkflowAgentFacts } from './WorkflowAgentFacts.tsx'
 import {
   hasActiveComputerUseStrip,
@@ -59,14 +59,6 @@ function ExternalLinkIcon() {
   return (
     <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" className="shrink-0">
       <path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M6.5 3.5H4a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 4 13.5h7a1.5 1.5 0 0 0 1.5-1.5V9.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-
-function StopSquareIcon() {
-  return (
-    <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
-      <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
     </svg>
   )
 }
@@ -662,7 +654,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
         aria-label={tr('agents.stopAgent', { name })}
         className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
       >
-        <StopSquareIcon />
+        <AgentStopIcon />
         <span>{tr('sidebar.childMenu.stop')}</span>
       </button>
     ) : undefined

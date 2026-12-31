@@ -69,7 +69,7 @@ export type RightPanelSurface =
   /** threadId: the thread whose turns the tab shows, when a Side Chat opened it; absent is the panel's own thread. */
   | { id: "diff"; kind: "diff"; threadId?: string }
   /** threadId: the thread whose agents the tab lists, as for diff. */
-  | { id: "agents"; kind: "agents"; selectedAgentKey?: string; selectionRevision?: number; threadId?: string }
+  | { id: "agents"; kind: "agents"; history?: boolean; selectedAgentKey?: string; selectionRevision?: number; threadId?: string }
   /** The thread's board (Cycle 06), shown beside the chat; its content and needs-you count load with the lazy board chunk. */
   | { id: "board"; kind: "board" }
   | {
@@ -168,7 +168,7 @@ interface RightPanelStoreState {
   ) => void;
   /** Shows the Changes tab for the panel's thread, or for sourceThreadId (a Side Chat beside it). */
   openDiff: (ref: ScopedThreadRef, sourceThreadId?: string) => void;
-  openAgents: (ref: ScopedThreadRef, selectedAgentKey?: string, sourceThreadId?: string) => void;
+  openAgents: (ref: ScopedThreadRef, selectedAgentKey?: string, sourceThreadId?: string, history?: boolean) => void;
   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
@@ -316,16 +316,15 @@ const terminalSurface = (terminalId: string): RightPanelSurface => ({
 export type PullRequestSurface = Extract<RightPanelSurface, { kind: "pull-request" }>;
 export { pullRequestSurface, pullRequestSurfaceId } from "./rightPanelPullRequestSurface";
 
-const upsertSurface = (
-  current: ThreadRightPanelState,
-  surface: RightPanelSurface,
-  activate = true,
-): ThreadRightPanelState => ({
+function agentsSelection(previous: Extract<RightPanelSurface, { kind: "agents" }> | undefined, selectedAgentKey?: string, history?: boolean) {
+  if (!previous && !history && selectedAgentKey === undefined) return {};
+  return { ...(history && { history }), ...(selectedAgentKey !== undefined && { selectedAgentKey }), selectionRevision: (previous?.selectionRevision ?? 0) + 1 };
+}
+
+const upsertSurface = (current: ThreadRightPanelState, surface: RightPanelSurface, activate = true): ThreadRightPanelState => ({
   ...current,
   isOpen: true,
-  surfaces: current.surfaces.some((entry) => entry.id === surface.id)
-    ? current.surfaces
-    : [...current.surfaces, surface],
+  surfaces: current.surfaces.some((entry) => entry.id === surface.id) ? current.surfaces : [...current.surfaces, surface],
   activeSurfaceId: activate ? surface.id : current.activeSurfaceId,
 });
 
@@ -711,10 +710,10 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => showSingleton(current, "diff", sourceThreadId)),
         ),
-      openAgents: (ref, selectedAgentKey, sourceThreadId) =>
+      openAgents: (ref, selectedAgentKey, sourceThreadId, history) =>
         set((state) => userAction(state, scopedThreadKey(ref), (current) => {
           const previous = current.surfaces.find((surface) => surface.kind === "agents");
-          const surface: RightPanelSurface = { id: "agents", kind: "agents", ...(selectedAgentKey === undefined ? {} : { selectedAgentKey, selectionRevision: (previous?.selectionRevision ?? 0) + 1 }), ...(sourceThreadId === undefined ? {} : { threadId: sourceThreadId }) };
+          const surface: RightPanelSurface = { id: "agents", kind: "agents", ...agentsSelection(previous, selectedAgentKey, history), ...(sourceThreadId === undefined ? {} : { threadId: sourceThreadId }) };
           const next = upsertSurface(current, surface);
           return { ...next, surfaces: next.surfaces.map((entry) => entry.id === "agents" ? surface : entry) };
         })),

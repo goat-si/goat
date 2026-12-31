@@ -118,7 +118,7 @@ function restore(view: ClosedView, hasWorkspace: boolean): boolean {
       panels.openPullRequest(ref, surface);
       return true;
     case "agents":
-      panels.openAgents(ref, surface.selectedAgentKey, surface.threadId);
+      panels.openAgents(ref, surface.selectedAgentKey, surface.threadId, surface.history);
       return true;
     case "diff":
       panels.openDiff(ref, surface.threadId);
