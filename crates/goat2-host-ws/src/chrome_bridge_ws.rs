@@ -17,7 +17,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::get;
 use futures_util::{SinkExt as _, StreamExt as _};
 use goat2_host_kit::net::bind_exclusive;
-use goat2_host_screen::chrome_bridge::auth::validate_extension_id;
+use goat2_host_screen::chrome_bridge::auth::{profile_key, validate_extension_id};
 use goat2_host_screen::chrome_bridge::installer::BridgeChannel;
 use goat2_host_screen::chrome_bridge::ws_bridge::{
     CODE_TTL, MAX_MESSAGE_BYTES, OPEN_TIMEOUT, Outgoing, PROTOCOL, WsBridge,
@@ -224,7 +224,14 @@ impl Carrier {
         let browsers: Vec<Value> = bridge
             .browsers()
             .into_iter()
-            .map(|b| json!({ "id": b.id, "extensionId": b.extension_id, "pairedAtMs": b.paired_at_ms }))
+            .map(|b| {
+                json!({
+                    "id": b.id,
+                    "extensionId": b.extension_id,
+                    "profileKey": profile_key(&b.instance_id),
+                    "pairedAtMs": b.paired_at_ms,
+                })
+            })
             .collect();
         let (remote, unreachable) = bridge.remote();
         json!({
@@ -233,6 +240,7 @@ impl Carrier {
             "port": self.port,
             "error": error,
             "browsers": browsers,
+            "codeWaits": bridge.code_waits(),
             "remote": { "enabled": remote, "error": unreachable.filter(|_| remote) },
         })
     }
