@@ -19,6 +19,7 @@ fn member(
         is_owner,
         active: true,
         working: false,
+        queued: false,
         done: false,
         muted: false,
         held: false,
@@ -312,16 +313,20 @@ fn working_turn_between_alerts_preserves_cap_and_distinct_request_ids() {
         panic!("expected alert 1");
     };
 
+    // Past the interval the woken worker's turn has still not started: alert 2 is not spent on it.
+    snap.members[1].queued = true;
+    assert!(matches!(
+        tracker.evaluate(&snap, 1_350),
+        StallDecision::Pending { alerts_sent: 1, .. }
+    ));
+    snap.members[1].queued = false;
+
     // Worker runs a turn longer than dormant_after_ms (600ms > 500ms) while watchdog ticks.
     snap.members[1].working = true;
-    assert!(matches!(
-        tracker.evaluate(&snap, 1_400),
-        StallDecision::Healthy(_)
-    ));
-    assert!(matches!(
-        tracker.evaluate(&snap, 1_700),
-        StallDecision::Healthy(_)
-    ));
+    for now in [1_400, 1_700] {
+        let decision = tracker.evaluate(&snap, now);
+        assert!(matches!(decision, StallDecision::Healthy(_)));
+    }
 
     // Worker goes idle again without posting -> alert 2 fires with a DISTINCT request_id!
     snap.members[1].working = false;
@@ -352,6 +357,13 @@ fn working_turn_between_alerts_preserves_cap_and_distinct_request_ids() {
     };
     assert_ne!(w2.request_id, w3.request_id);
 
+    // Capped only after the turn that alert 3 queued.
+    snap.members[1].queued = true;
+    assert!(matches!(
+        tracker.evaluate(&snap, 2_300),
+        StallDecision::Pending { alerts_sent: 3, .. }
+    ));
+    snap.members[1].queued = false;
     assert!(matches!(
         tracker.evaluate(&snap, 2_300),
         StallDecision::Capped { alerts_sent: 3, .. }
