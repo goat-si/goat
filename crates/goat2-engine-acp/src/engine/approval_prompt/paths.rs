@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use crate::approval_identity::RecordedApprovalSnapshot;
 use crate::policy::{ChangedPaths, changed_paths_of_tool_call};
 
-const SINGLE_PATH_KEYS: &[&str] = &[
+pub(crate) const SINGLE_PATH_KEYS: &[&str] = &[
     "path",
     "Path",
     "filePath",

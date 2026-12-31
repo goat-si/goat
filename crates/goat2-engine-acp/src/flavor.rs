@@ -27,6 +27,7 @@ use serde_json::{Map, Value};
 
 use crate::capabilities::acp_base_capabilities;
 use crate::items::ToolState;
+use crate::mcp_report::McpReport;
 use crate::policy::{self, Disposition, RuntimePolicy};
 use crate::wire::{InitializeInfo, ModeState, SessionSetup};
 
@@ -242,6 +243,10 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// v1 `permissionDisposition`. `request` is the whole `session/request_permission` params.
     fn permission_disposition(&self, policy: &RuntimePolicy, request: &Value) -> Disposition {
         policy::permission_disposition(policy, request.get("toolCall").unwrap_or(&Value::Null))
+    }
+    /// Where this agent's program names the MCP server and tool of a call.
+    fn mcp_report(&self) -> McpReport {
+        McpReport::Fields
     }
     /// v1 `adapterFlavor.ts:266-268`: choices permitted when answering a request.
     fn answerable_permission_options(&self, options: Vec<Value>) -> Vec<Value> {

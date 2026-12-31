@@ -40,7 +40,8 @@ use crate::engine::approval_prompt::{
 };
 use crate::items::ToolState;
 use crate::mcp::SERVER_NAME;
-use crate::mcp_tool::{goat_call_target, mcp_call_with_extra_goat_tools};
+use crate::mcp_report::is_other_call;
+use crate::mcp_tool::{McpCall, goat_call_target, mcp_call_with_extra_goat_tools};
 use crate::policy::{ChangedPaths, changed_paths_of_tool_call, merge_changed_paths};
 use crate::wire::text_field;
 
@@ -127,15 +128,25 @@ impl ToolIdentity {
                 ))
     }
 
-    /// The line the approval shows: `Tool: goat.goat_call (screen.run); call c1`.
-    pub fn label(&self) -> String {
+    pub(crate) fn named(&self) -> (String, String, Option<String>) {
+        (self.server.clone(), self.tool.clone(), self.target.clone())
+    }
+
+    /// The line the approval shows: `Tool: goat.goat_call (screen.run); call c1`. `doubtful`
+    /// marks a GOAT tool that is not confirmed ([crate::mcp_report]).
+    pub fn label(&self, doubtful: bool) -> String {
         let target = self
             .target
             .as_deref()
             .map(|t| format!(" ({})", label_part(t)))
             .unwrap_or_default();
         format!(
-            "Tool: {}.{}{target}; call {}",
+            "{}: {}.{}{target}; call {}",
+            if doubtful {
+                "Unconfirmed tool name"
+            } else {
+                "Tool"
+            },
             label_part(&self.server),
             label_part(&self.tool),
             label_part(&self.call_id)
@@ -179,7 +190,10 @@ pub struct Claim {
 /// Two complete identities are the same tool when both are GOAT's screen tool (directly or
 /// through goat_call), when both are GOAT's Code Mode runner (`goat_run` / `code.run`), or when
 /// server, tool and target all match.
-fn same_tool(a: &(String, String, Option<String>), b: &(String, String, Option<String>)) -> bool {
+pub(crate) fn same_tool(
+    a: &(String, String, Option<String>),
+    b: &(String, String, Option<String>),
+) -> bool {
     let screen = |(server, tool, target): &(String, String, Option<String>)| {
         server == SERVER_NAME
             && (tool == "goat_screen_run"
@@ -315,6 +329,18 @@ fn cell_signal(
     })
 }
 
+/// The server and tool of `call`, and what a goat_call routes to.
+pub(crate) fn full_identity(call: &McpCall) -> (String, String, Option<String>) {
+    let route = (call.tool == "goat_call").then(|| goat_call_target(call));
+    let target = route.as_ref().and_then(|route| route["path"].as_str());
+    // The server routes goat_call to a tool by name too (goat_screen_run).
+    let target = target.map(|path| match path {
+        "goat_screen_run" => "screen.run".to_owned(),
+        path => path.to_owned(),
+    });
+    (call.server.clone(), call.tool.clone(), target)
+}
+
 /// What a (merged, normalized) tool state says about its identity.
 pub fn claim_of(state: &ToolState) -> Claim {
     claim_of_with_extra_goat_tools(state, &[])
@@ -332,18 +358,6 @@ pub(crate) fn claim_of_with_extra_goat_tools(
     };
     if let Some(call) = mcp_call_with_extra_goat_tools(state, extra_goat_tools) {
         let target_value = goat_call_target(&call);
-        let target = (call.tool == "goat_call")
-            .then(|| {
-                target_value
-                    .get("path")
-                    .and_then(Value::as_str)
-                    // The server routes goat_call to a tool by name too (goat_screen_run).
-                    .map(|path| match path {
-                        "goat_screen_run" => "screen.run".to_owned(),
-                        path => path.to_owned(),
-                    })
-            })
-            .flatten();
         let classified = if call.tool == "goat_call" {
             &target_value
         } else {
@@ -360,7 +374,7 @@ pub(crate) fn claim_of_with_extra_goat_tools(
             claim.screen |=
                 direct || goat2_contracts::is_cell_tool_call(Some(&call.tool_name()), classified);
         }
-        claim.full = Some((call.server, call.tool, target));
+        claim.full = Some(full_identity(&call));
         return claim;
     }
     let input = state.raw_input.as_ref().and_then(Value::as_object);
@@ -446,6 +460,7 @@ struct Recorded {
     unresolved: bool,
     alias_conflict: bool,
     conflict: bool,
+    other_call: bool,
 }
 
 /// Pre-normalization snapshot of a call's recorded updates for approval presentation.
@@ -476,17 +491,15 @@ pub struct RecordView {
     pub claim: Claim,
     /// The updates named two different tools.
     pub conflict: bool,
+    /// An update was another kind of call, or the updates changed the kind ([crate::mcp_report]).
+    pub other_call: bool,
 }
 
 impl RecordView {
     /// The record no longer agrees with an identity an approval showed: the updates changed tools,
     /// or name (fully or in part) another tool.
     pub fn contradicts(&self, identity: &ToolIdentity) -> bool {
-        let shown = (
-            identity.server.clone(),
-            identity.tool.clone(),
-            identity.target.clone(),
-        );
+        let shown = identity.named();
         self.conflict
             || self
                 .claim
@@ -568,6 +581,7 @@ impl CallRecords {
                     unresolved: false,
                     alias_conflict: false,
                     conflict: false,
+                    other_call: false,
                 });
                 self.calls.len() - 1
             }
@@ -620,6 +634,10 @@ impl CallRecords {
                 entry.content = Some(cnt.clone());
             }
         }
+        let mut sent = ToolState::default();
+        sent.merge(update);
+        entry.other_call |= is_other_call(&sent)
+            || (entry.state.kind.is_some() && sent.kind.is_some() && entry.state.kind != sent.kind);
         let mut relevant = Map::new();
         for key in ["title", "name", "kind", "rawInput", "_meta"] {
             if let Some(value) = update.get(key) {
@@ -659,6 +677,17 @@ impl CallRecords {
             entry.dropped_for_size = true;
             entry.state.raw_input = None;
         }
+    }
+
+    /// The call as its updates sent it, before any flavor normalization.
+    pub(crate) fn sent(&self, session: &str, call_id: &str) -> Option<ToolState> {
+        let mut calls = self.calls.iter();
+        let call = calls.find(|c| c.session == session && c.call_id == call_id)?;
+        Some(ToolState {
+            locations: call.locations.clone(),
+            content: call.content.clone(),
+            ..call.state.clone()
+        })
     }
 
     pub(crate) fn approval_snapshot(
@@ -756,6 +785,7 @@ impl CallRecords {
                     alias_conflict: c.alias_conflict,
                 },
                 conflict: c.conflict,
+                other_call: c.other_call,
             })
     }
 }

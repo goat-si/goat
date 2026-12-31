@@ -87,6 +87,10 @@ impl fmt::Debug for Aside {
 }
 
 impl AcpFlavor for Aside {
+    /// No field of Aside's names a GOAT tool for certain.
+    fn mcp_report(&self) -> crate::mcp_report::McpReport {
+        crate::mcp_report::McpReport::Unproven
+    }
     fn driver(&self) -> &str {
         "aside"
     }

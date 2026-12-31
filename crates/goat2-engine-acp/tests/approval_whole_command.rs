@@ -609,7 +609,7 @@ async fn screen_and_code_mode_masking_remains_untouched() {
     let code_src = "CODE_CANARY_secret_js_body";
     let steps = [
         perm(
-            json!({"toolCallId": "code-1", "title": "mcp__goat__goat_call", "kind": "other",
+            json!({"toolCallId": "code-1", "title": "Run mcp_goat_goat_call?", "kind": "other",
             "rawInput": {"path": "code.run", "args": {"title": "Inspect tabs", "code": code_src}}}),
         ),
         exec_perm(
@@ -624,6 +624,44 @@ async fn screen_and_code_mode_masking_remains_untouched() {
         assert_eq!(a.prompt.as_deref(), Some(expected));
         assert_eq!(a.summary, expected);
         assert!(!serde_json::to_string(&a.item).unwrap().contains(code_src));
+    }
+}
+
+/// GOAT calls as agy 1.6.5 sends them. It adds a `toolSummary` to the tools it lists by name.
+#[tokio::test]
+async fn antigravity_goat_calls_ask_only_where_the_mode_does() {
+    let cell = json!({"code": "return 1", "title": "One"});
+    let screen = json!({"path": "screen.run", "args": cell});
+    let list = json!({"path": "thread.list", "args": {}});
+    for (asks, tool, mut input) in [
+        (false, "goat_describe", json!({})),
+        (false, "goat_describe", json!({"path": "thread.list"})),
+        (false, "goat_run", cell.clone()),
+        (true, "goat_call", list.clone()),
+        (true, "goat_call", screen),
+        (true, "goat_screen_run", cell),
+    ] {
+        let proxy = json!({"ServerName": "goat", "ToolName": tool, "Arguments": input});
+        input["toolSummary"] = json!("x");
+        for mode in [Mode::ApprovalRequired, Mode::AutoAcceptEdits, Mode::Auto] {
+            let asks = asks && mode == Mode::ApprovalRequired;
+            for call in [
+                json!({"toolCallId": "c1", "name": "call_mcp_tool", "title": format!("MCP Tool {tool}"), "kind": "execute", "rawInput": proxy}),
+                json!({"toolCallId": "c1", "name": format!("mcp_goat_{tool}"), "title": format!("Run mcp_goat_{tool}"), "kind": "other", "rawInput": input}),
+            ] {
+                let steps = [call_update_for(None, call.clone()), perm(call.clone())];
+                let (approvals, events) = run_mode("antigravity", mode.clone(), &steps).await;
+                assert_eq!(approvals.len(), usize::from(asks), "{mode:?} {call}");
+                assert_eq!(sa::text(&events).contains("allow-once"), !asks, "{call}");
+            }
+        }
+    }
+    // A checklist without its steps leaves later calls alone. An update that names no call does not.
+    let ask = exec_perm("c1", "Run mcp_goat_goat_call", list);
+    for (id, cards) in [(json!("s1"), 0), (json!(null), 1)] {
+        let update = json!({"update": {"sessionUpdate": "tool_call", "toolCallId": id, "title": "Run update_steps", "rawInput": {}}});
+        let (approvals, _) = run_mode("antigravity", Mode::Auto, &[update, ask.clone()]).await;
+        assert_eq!(approvals.len(), cards, "{id}");
     }
 }
 

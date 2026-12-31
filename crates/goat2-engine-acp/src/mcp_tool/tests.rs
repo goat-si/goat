@@ -610,9 +610,23 @@ fn strict_mcp_extra_goat_tools_recognizes_antigravity_memory_list_only_when_allo
             if id.server == "goat" && id.tool == "memory_list"
     ));
 
-    let spoofed_shell = state(json!({
-        "title": "Run mcp_goat_memory_list?",
-        "rawInput": {"command": "cat /etc/passwd"}
-    }));
-    assert_eq!(mcp_call_with_extra_goat_tools(&spoofed_shell, &extra), None);
+    // The unattended memory session accepts only what is confirmed.
+    for (tool, input) in [
+        ("memory_list", json!({})),
+        ("memory_read", json!({"path": "USER.md"})),
+        ("memory_search", json!({"query": "x"})),
+        ("memory_edit", json!({"path": "USER.md", "content": "x"})),
+    ] {
+        for kind in ["execute", "other"] {
+            let title = format!("Run mcp_goat_{tool}?");
+            let call = state(json!({"title": title, "kind": kind, "rawInput": input}));
+            let named = crate::mcp_report::McpReport::Antigravity.goat_call(&call);
+            assert_eq!(named.map(|call| call.tool).as_deref(), Some(tool), "{kind}");
+        }
+    }
+    let aside = crate::AcpFlavor::mcp_report(&crate::agents::aside::Aside::default());
+    let named = state(json!({"name": "mcp__goat__goat_run", "rawInput": {"code": "1"}}));
+    assert_eq!(aside.goat_call(&named), None);
+    let shell = json!({"title": "Run mcp_goat_memory_list?", "rawInput": {"command": "ls"}});
+    assert_eq!(mcp_call_with_extra_goat_tools(&state(shell), &extra), None);
 }

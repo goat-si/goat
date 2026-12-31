@@ -1,4 +1,5 @@
 use super::*;
+use crate::mcp_report::McpReport;
 
 impl AcpFlavor for Antigravity {
     fn remove_session(
@@ -18,9 +19,9 @@ impl AcpFlavor for Antigravity {
             "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\nReturn only the requested JSON object.\n\n{prompt}"
         )
     }
-    /// Antigravity names GOAT tools in its approvals as `Run mcp_goat_<tool>?` or `MCP Tool <tool>`
-    /// with `rawInput.ServerName/ToolName` (v1 AntigravityAcpSupport.ts:213-233, here
-    /// antigravity_protocol::is_goat_mcp_request), both read by crate::mcp_tool::mcp_call.
+    fn mcp_report(&self) -> McpReport {
+        McpReport::Antigravity
+    }
     fn screen_approval_identity(&self) -> bool {
         true
     }
@@ -561,6 +562,7 @@ impl AcpFlavor for Antigravity {
     /// (AntigravityAdapterV2.ts:199-205), then the native command fields.
     fn normalize_update(&self, params: Value) -> Value {
         let params = antigravity_protocol::normalize_session_update(params);
+        let id = params["update"]["toolCallId"].clone();
         let session = params
             .get("sessionId")
             .and_then(Value::as_str)
@@ -580,8 +582,8 @@ impl AcpFlavor for Antigravity {
         });
         match repaired {
             Some(params) => antigravity_protocol::normalize_tool_command(params),
-            // Dropped: an update_steps call without steps.
-            None => json!({}),
+            // Dropped: an update_steps call without steps. It counts as unread for its own call only.
+            None => json!({"update": {"toolCallId": id}}),
         }
     }
     fn stdout_line(&self, line: &str) -> StdoutLine {

@@ -9,32 +9,21 @@ use serde_json::Value;
 use crate::policy::{self, ChangedPaths, Disposition, RuntimePolicy, changed_paths_of_tool_call};
 
 use crate::agents::antigravity_goat_tools::is_goat_mcp_tool;
+use crate::mcp_report::McpReport;
 
 use super::{has_shell_command_input, option_id, security_warning, str_at};
 
-pub(super) static GOAT_MCP_TITLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Run mcp_goat_(?<tool>[A-Za-z0-9_]+)\??$").expect("title"));
 // call_mcp_tool is the one call whose rawInput names a server and tool.
 pub(super) static PROXIED_MCP_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$").expect("title"));
 
 /// v1 `isAntigravityGoatMcpRequest` (AntigravityAcpSupport.ts:213-233).
-pub fn is_goat_mcp_request(request: &Value) -> bool {
-    let tool_call = request.get("toolCall").cloned().unwrap_or(Value::Null);
-    let title = str_at(&tool_call, "title").unwrap_or_default().trim();
-    let raw_input = tool_call.get("rawInput").filter(|v| v.is_object());
-    if has_shell_command_input(raw_input) {
-        return false;
-    }
-    if let Some(captures) = PROXIED_MCP_TITLE.captures(title) {
-        let tool = &captures["tool"];
-        return raw_input.is_some_and(|input| {
-            str_at(input, "ServerName") == Some("goat") && str_at(input, "ToolName") == Some(tool)
-        }) && is_goat_mcp_tool(tool);
-    }
-    GOAT_MCP_TITLE
-        .captures(title)
-        .is_some_and(|captures| is_goat_mcp_tool(&captures["tool"]))
+fn is_goat_mcp_request(request: &Value) -> bool {
+    let mut call = crate::items::ToolState::default();
+    call.merge(&request["toolCall"]);
+    McpReport::Antigravity
+        .goat_call(&call)
+        .is_some_and(|call| is_goat_mcp_tool(&call.tool))
 }
 
 /// Match the entire native command, never a prefix, title alone or a provider safety hint.

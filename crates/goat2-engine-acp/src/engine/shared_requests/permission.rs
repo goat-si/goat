@@ -2,6 +2,8 @@ use super::super::held_requests::{Filed, HeldRequest};
 use super::super::*;
 use super::answer::{record_refusal_locked, record_refusal_on};
 use crate::computer_use::{self, ComputerUseArbitration};
+use crate::items::ToolState;
+use crate::mcp_report::McpReport;
 
 /// [Shared::on_permission]'s first decision, made under the state lock with the tool's identity.
 enum IdentityStep {
@@ -77,7 +79,7 @@ impl Shared {
             .is_some_and(|own| *own == call_session);
         // Which tool this approval is for, and the strict MCP sandbox's answer, decided under one
         // lock: a refusal is recorded in the critical section that decided it (STEER-01).
-        let (step, recorded) = {
+        let (step, recorded, proven) = {
             let mut state = self.state();
             let extra_goat_tools = self.strict_mcp_only_tools.as_deref().unwrap_or(&[]);
             let call_id = text_field(&tool_call, "toolCallId");
@@ -103,16 +105,27 @@ impl Shared {
                 extra_goat_tools,
             );
             let recorded = record.is_some();
+            let mut request = ToolState {
+                tool_call_id: call_id.clone().unwrap_or_default(),
+                ..ToolState::default()
+            };
+            request.merge(&tool_call);
+            let id = call_id.as_deref().unwrap_or_default();
+            let updates = state.call_records.sent(&call_session, id);
+            let sent: Vec<ToolState> = updates.into_iter().chain([request]).collect();
+            let proven = matches!(&resolution, Resolution::Identified(identity)
+                if !record.as_ref().is_some_and(|record| record.other_call)
+                    && self.flavor.mcp_report().confirms(identity, &sent));
             let step = match resolution {
                 Resolution::Refused(reason) => {
                     IdentityStep::Refused(record_refusal_locked(&mut state, reason))
                 }
                 Resolution::Identified(identity) => {
-                    self.strict_mcp_step(&mut state, Some(identity), &options)
+                    self.strict_mcp_step(&mut state, Some(identity), proven, &options)
                 }
-                Resolution::Ordinary => self.strict_mcp_step(&mut state, None, &options),
+                Resolution::Ordinary => self.strict_mcp_step(&mut state, None, false, &options),
             };
-            (step, recorded)
+            (step, recorded, proven)
         };
         let identity = match step {
             IdentityStep::Refused(events) => {
@@ -125,8 +138,17 @@ impl Shared {
             }
             IdentityStep::Continue(identity) => identity,
         };
-        // An identified call is a tool of an MCP server: only the agent's own `computer` is arbitrated.
-        let computer = match identity {
+        // A GOAT tool that is not confirmed is left to the policy, and gets no accept that lasts.
+        let doubtful = !proven
+            && identity
+                .as_ref()
+                .is_some_and(|identity| identity.server == crate::mcp::SERVER_NAME);
+        let suppress_session = doubtful
+            || identity
+                .as_ref()
+                .is_some_and(approval_identity::ToolIdentity::is_non_cacheable_goat);
+        // A tool of an MCP server is not the agent's own `computer`, which is arbitrated.
+        let computer = match identity.as_ref().filter(|_| !doubtful) {
             None => computer_use::computer_call(&approval_prompt::local_tool_state(
                 &tool_call,
                 self.flavor.as_ref(),
@@ -182,6 +204,15 @@ impl Shared {
                     .has(session.as_deref().unwrap_or_default(), id)
             });
             let plan = state.in_plan_mode();
+            // The `path` of a confirmed GOAT call names no changed file. A screen call is tracked with its own.
+            let route = tool_call["rawInput"]["path"].as_str().filter(|_| proven);
+            let is_screen = proven && identity.as_ref().is_some_and(|id| id.is_screen());
+            let is_route =
+                |path: &String| Some(path.as_str()) == route || (is_screen && path == "screen.run");
+            let paths = paths.filter(|paths| {
+                !matches!(paths, crate::policy::ChangedPaths::Known(known)
+                    if known.iter().all(is_route))
+            });
             let policy_request =
                 auto_accept_policy_request(&params, kind.as_deref(), paths.as_ref(), unread);
             let in_plan_mode = plan
@@ -191,7 +222,7 @@ impl Shared {
                     goat2_contracts::RuntimeMode::Unknown(mode) if mode_key_is_plan(mode)
                 );
             // Evaluate policy first so explicit `Deny` rules are never bypassed. In known non-plan
-            // modes, verified `goat_run` (inner gated calls enforce policy on the host) and
+            // modes, a proven `goat_run` (inner gated calls enforce policy on the host) and
             // read-only `goat_describe` auto-allow unless denied; plan mode only auto-allows
             // `goat_describe` so `goat_run` cannot bypass plan-mode restrictions.
             let policy_disposition = self.flavor.permission_disposition(&policy, &policy_request);
@@ -221,9 +252,16 @@ impl Shared {
                 } else {
                     Disposition::Ask
                 }
+            } else if doubtful
+                && self.flavor.mcp_report() == McpReport::Antigravity
+                && policy.runtime_mode != goat2_contracts::RuntimeMode::FullAccess
+            {
+                // Not confirmed, so the person decides.
+                Disposition::Ask
             } else if let Some(id) = identity.as_ref() {
-                let allow_describe = id.is_describe() && !is_unknown_mode;
-                let allow_code_run = id.is_code_run() && !in_plan_mode && !is_unknown_mode;
+                let may_allow = proven && !is_unknown_mode;
+                let allow_describe = may_allow && id.is_describe();
+                let allow_code_run = may_allow && id.is_code_run() && !in_plan_mode;
                 if allow_describe || allow_code_run {
                     Disposition::Allow
                 } else if id.is_code_run() && in_plan_mode {
@@ -250,9 +288,7 @@ impl Shared {
                 // auto-allowed call cannot persist a grant covering future `screen.run` calls.
                 let block_session_fallback = policy.runtime_mode
                     != goat2_contracts::RuntimeMode::FullAccess
-                    && identity
-                        .as_ref()
-                        .is_some_and(approval_identity::ToolIdentity::is_non_cacheable_goat);
+                    && suppress_session;
                 if let Some(option_id) = self
                     .flavor
                     .permission_option_id(&options, PermissionChoice::Accept)
@@ -416,10 +452,7 @@ impl Shared {
             let active_tool = tool.as_ref().or(local_tool.as_ref());
             let kind = active_tool.and_then(|t| t.kind.clone());
             let cell_title = active_tool.and_then(|t| t.cell_title.as_deref());
-            let suppress_session = signal
-                || identity
-                    .as_ref()
-                    .is_some_and(approval_identity::ToolIdentity::is_non_cacheable_goat);
+            let suppress_session = signal || suppress_session;
             let mut approval_options = self.flavor.approval_options(&answerable_params);
             if suppress_session {
                 approval_options.retain(|opt| {
@@ -435,6 +468,7 @@ impl Shared {
                     code_run,
                     cell_title,
                     identity: identity.as_ref(),
+                    doubtful,
                     kind: kind.as_deref(),
                     tool_call: &tool_call,
                     recorded: recorded_snapshot.as_ref(),
@@ -596,13 +630,15 @@ impl Shared {
         &self,
         state: &mut State,
         identity: Option<approval_identity::ToolIdentity>,
+        proven: bool,
         options: &[Value],
     ) -> IdentityStep {
         let Some(allowed_tools) = &self.strict_mcp_only_tools else {
             return IdentityStep::Continue(identity);
         };
         let is_allowed = identity.as_ref().is_some_and(|id| {
-            id.server == crate::mcp::SERVER_NAME
+            proven
+                && id.server == crate::mcp::SERVER_NAME
                 && allowed_tools
                     .iter()
                     .any(|tool| !tool.is_empty() && tool == &id.tool)

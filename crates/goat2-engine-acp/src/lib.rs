@@ -14,6 +14,7 @@ pub mod flavor;
 pub mod items;
 pub mod mcp;
 pub mod mcp_over_acp;
+pub mod mcp_report;
 pub mod mcp_tool;
 pub mod normalize;
 pub mod policy;

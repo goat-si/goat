@@ -46,6 +46,7 @@ use crate::flavor::{
     SubagentSessionEvent, SubagentUpdate, model_write_with_custom,
 };
 use crate::items::ToolState;
+use crate::mcp_report::McpReport;
 use crate::wire::SessionSetup;
 use agents::AgentKind;
 use agents::copilot::CopilotRouting;
@@ -165,6 +166,12 @@ impl AcpFlavor for RegistryAgentFlavor {
     /// with cross-source verification so ambiguous or contradictory screen permissions are refused.
     fn screen_approval_identity(&self) -> bool {
         true
+    }
+    fn mcp_report(&self) -> McpReport {
+        match self.kind() {
+            AgentKind::AntigravityCli => McpReport::Antigravity,
+            _ => McpReport::Fields,
+        }
     }
     fn engine_driver(&self) -> EngineDriver {
         EngineDriver::AcpRegistry {

@@ -24,8 +24,8 @@ mod read_repair;
 pub use read_repair::{ReadRepair, UpdateStepsPlans, normalize_tool_command};
 mod permissions;
 use permissions::PROXIED_MCP_TITLE;
+pub use permissions::permission_disposition;
 pub(crate) use permissions::shell_approval_matches;
-pub use permissions::{is_goat_mcp_request, permission_disposition};
 mod background;
 pub use background::{
     background_command_task_id, background_task_completions, background_task_id,

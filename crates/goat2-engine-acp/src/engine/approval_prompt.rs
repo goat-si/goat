@@ -23,6 +23,7 @@ use goat2_contracts::{ApprovalOption, ProviderRequestKind};
 use serde_json::Value;
 
 use crate::approval_identity::{RecordedApprovalSnapshot, ToolIdentity};
+use crate::mcp_tool::fallback_program;
 use crate::tool_redaction::ToolRedaction;
 use crate::wire::text_field;
 
@@ -33,6 +34,7 @@ pub(crate) use command::{
 use command::{
     contains_truncation_marker, strip_session_and_always_options, with_canonical_omission_marker,
 };
+pub(crate) use paths::SINGLE_PATH_KEYS;
 use paths::{ExtractedPaths, collect_all_paths};
 
 fn is_generic_command_title(title: &str) -> bool {
@@ -129,6 +131,12 @@ fn push_redacted_target_paths(
     }
 }
 
+/// The files the call names. A doubtful GOAT call as the agent sent it.
+fn shown_paths(input: &ApprovalInput<'_>) -> ExtractedPaths {
+    let tracked = input.tracked_tool.filter(|_| !input.doubtful);
+    collect_all_paths(input.tool_call, input.recorded, tracked, input.unread)
+}
+
 fn redact_options(options: Vec<ApprovalOption>, redaction: &ToolRedaction) -> Vec<ApprovalOption> {
     options
         .into_iter()
@@ -146,6 +154,8 @@ pub(crate) struct ApprovalInput<'a> {
     pub code_run: bool,
     pub cell_title: Option<&'a str>,
     pub identity: Option<&'a ToolIdentity>,
+    /// `identity` names a GOAT tool without proof ([crate::mcp_report]): the card shows what runs.
+    pub doubtful: bool,
     pub kind: Option<&'a str>,
     /// Raw `toolCall` object from `session/request_permission`.
     pub tool_call: &'a Value,
@@ -303,12 +313,7 @@ fn build_command_approval(ctx: CommandApprovalCtx<'_>) -> ApprovalBuild {
     }
 
     // Also collect any file paths present alongside a contradictory-kind command (P1-3).
-    let extra_paths = collect_all_paths(
-        input.tool_call,
-        input.recorded,
-        input.tracked_tool,
-        input.unread,
-    );
+    let extra_paths = shown_paths(input);
 
     // Resolve command source in priority order: permission -> CallRecords -> tracked_tool,
     // failing closed on malformed or missing commands (P1-2).
@@ -430,12 +435,7 @@ fn build_file_approval(
     options: Vec<ApprovalOption>,
 ) -> ApprovalBuild {
     let redaction = input.redaction;
-    let extracted = collect_all_paths(
-        input.tool_call,
-        input.recorded,
-        input.tracked_tool,
-        input.unread,
-    );
+    let extracted = shown_paths(input);
     let fallback_title =
         raw_agent_title.or_else(|| input.tracked_tool.and_then(|t| t.title.as_deref()));
 
@@ -504,37 +504,16 @@ fn build_file_approval(
     ))
 }
 
-pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalBuild {
+pub(crate) fn build_approval_presentation(mut input: ApprovalInput<'_>) -> ApprovalBuild {
     let redaction = input.redaction;
-    let options = redact_options(input.options, redaction);
+    let options = redact_options(std::mem::take(&mut input.options), redaction);
     let identity_label = input
         .identity
-        .map(|id| redaction.scrub_output_text(&id.label()));
+        .map(|id| redaction.scrub_output_text(&id.label(input.doubtful)));
     // P1-2: recover prior recorded `kind` for subagent partial permission requests omitting `kind`.
     let effective_kind = input
         .kind
         .or_else(|| input.recorded.and_then(|r| r.kind.as_deref()));
-
-    // Category 0: Screen tool and Code Mode masking (UNTOUCHED behavior).
-    if input.screen {
-        return ApprovalBuild::Ready(ApprovalPresentation::simple(
-            request_kind_for(effective_kind),
-            "Screen tool".to_owned(),
-            identity_label,
-            options,
-        ));
-    }
-    if input.code_run {
-        let prompt = redaction
-            .scrub_safe_cell_title(input.cell_title)
-            .unwrap_or_else(|| "Code mode".to_owned());
-        return ApprovalBuild::Ready(ApprovalPresentation::simple(
-            request_kind_for(effective_kind),
-            prompt,
-            identity_label,
-            options,
-        ));
-    }
 
     let raw_permission_input = input.tool_call.get("rawInput");
     let recorded_raw_input = input.recorded.and_then(|r| r.raw_input.as_ref());
@@ -572,18 +551,63 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
         || recorded_latest_malformed
         || recorded_latest_digest.is_some();
 
-    let is_command_approval =
-        any_command_signal || (effective_kind == Some("execute") && input.identity.is_none());
+    // The programs of the bridge commands sent, when no other command was.
+    let sent = [raw_permission_input, recorded_raw_input];
+    let commands = sent
+        .into_iter()
+        .flatten()
+        .filter(|sent| has_any_command_key(sent));
+    let programs: Option<Vec<String>> = commands
+        .map(|sent| match extract_command_from_input(sent) {
+            CommandExtraction::Extracted(command) => fallback_program(&command).map(str::to_owned),
+            _ => None,
+        })
+        .collect();
+    let programs = programs.filter(|programs| programs.is_empty() != any_command_signal);
+
+    // Category 0: Screen tool and Code Mode masking, for a confirmed tool or a bridge command.
+    if input.screen && (!input.doubtful || programs.is_some()) {
+        let mut reason: Vec<String> = identity_label.into_iter().collect();
+        if input.doubtful {
+            for program in programs.unwrap_or_default() {
+                push_unique(
+                    &mut reason,
+                    redaction.scrub_output_text(&format!("Runs {program}")),
+                );
+            }
+            if effective_kind == Some("execute") && !any_command_signal {
+                push_unique(&mut reason, "Command unavailable".to_owned());
+            }
+            push_redacted_target_paths(&mut reason, &shown_paths(&input), redaction);
+        }
+        return ApprovalBuild::Ready(ApprovalPresentation::simple(
+            request_kind_for(effective_kind),
+            "Screen tool".to_owned(),
+            join_reason(reason),
+            options,
+        ));
+    }
+    let sent_title = raw_permission_input.and_then(goat2_contracts::extract_safe_cell_title);
+    let cell_title = input.cell_title.or(sent_title.as_deref());
+    let cell_title = redaction.scrub_safe_cell_title(cell_title.filter(|_| input.code_run));
+    if input.code_run && !input.doubtful {
+        return ApprovalBuild::Ready(ApprovalPresentation::simple(
+            request_kind_for(effective_kind),
+            cell_title.unwrap_or_else(|| "Code mode".to_owned()),
+            identity_label,
+            options,
+        ));
+    }
+    let raw_description = raw_description.or_else(|| cell_title.clone());
+
+    let is_command_approval = any_command_signal
+        || (effective_kind == Some("execute") && (input.identity.is_none() || input.doubtful));
 
     // Category 2: Command approval (runs before FileChange/MCP/Permission so contradictory kind
     // cannot hide an executable command).
     if is_command_approval {
-        let input_ref = ApprovalInput {
-            options: Vec::new(),
-            ..input
-        };
         return build_command_approval(CommandApprovalCtx {
-            input: &input_ref,
+            input: &input,
             perm_cmd,
             recorded_cmd,
             tracked_cmd,
@@ -608,12 +632,8 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
         Some("read") => Some((ProviderRequestKind::FileRead, "Read")),
         _ => None,
     } {
-        let input_ref = ApprovalInput {
-            options: Vec::new(),
-            ..input
-        };
         return build_file_approval(
-            &input_ref,
+            &input,
             request_kind,
             verb,
             identity_label,
@@ -627,7 +647,7 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
     let display_title = raw_agent_title
         .or_else(|| input.tracked_tool.and_then(|t| t.title.clone()))
         .unwrap_or_else(|| "Permission requested".to_owned());
-    let prompt = redaction.scrub_output_text(&display_title);
+    let prompt = cell_title.unwrap_or_else(|| redaction.scrub_output_text(&display_title));
     let mut reason_parts: Vec<String> = Vec::new();
     if let Some(id_label) = identity_label {
         push_unique(&mut reason_parts, id_label);
@@ -637,6 +657,9 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
         if scrubbed_d != prompt {
             push_unique(&mut reason_parts, scrubbed_d);
         }
+    }
+    if input.doubtful {
+        push_redacted_target_paths(&mut reason_parts, &shown_paths(&input), redaction);
     }
 
     ApprovalBuild::Ready(ApprovalPresentation::simple(

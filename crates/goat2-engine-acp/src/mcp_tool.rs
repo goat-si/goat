@@ -169,6 +169,14 @@ fn is_allowed_fallback_program(raw: &str) -> bool {
         || base.eq_ignore_ascii_case("goat2-acp-mcp-bridge.exe")
 }
 
+/// The program an `acp-mcp-call` command starts, without the arguments a screen call must not show.
+pub(crate) fn fallback_program(command: &str) -> Option<&str> {
+    parse_acp_mcp_fallback_call(command)?;
+    let direct = ACP_MCP_FALLBACK_DIRECT.captures(command.trim());
+    let program = direct.and_then(|captures| captures.name("prog"));
+    Some(program.map_or("$env:GOAT_ACP_MCP_CALL", |program| program.as_str()))
+}
+
 /// Returns `true` when `raw` contains any shell control, chaining, redirection, expansion, or
 /// globbing character across POSIX `sh`/`bash`/`zsh`, PowerShell, and `cmd.exe`.
 fn contains_unsafe_shell_chars(raw: &str) -> bool {
@@ -403,6 +411,21 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
     mcp_call_with_commands_and_extra(state, embedded_commands, &[])
 }
 
+/// GOAT's server runs a tool by its path or name (goat2_host_mcp_catalog::entry): name the
+/// tool it runs, so screen.run is GOAT's screen tool and surface.call its dispatcher.
+pub(crate) fn server_call(server: &str, tool: &str, arguments: Value) -> McpCall {
+    McpCall {
+        server: server.to_owned(),
+        tool: match (server == SERVER_NAME, tool) {
+            (true, "screen.run") => "goat_screen_run",
+            (true, "surface.call" | "goat_surface_call") => "goat_call",
+            _ => tool,
+        }
+        .to_owned(),
+        arguments,
+    }
+}
+
 fn mcp_call_with_commands_and_extra(
     state: &ToolState,
     embedded_commands: &[&str],
@@ -459,18 +482,7 @@ fn mcp_call_with_commands_and_extra(
             fallback_arguments()
         }
     };
-    // GOAT's server runs a tool by its path or name (goat2_host_mcp_catalog::entry): name the
-    // tool it runs, so screen.run is GOAT's screen tool and surface.call its dispatcher.
-    let call = |server: &str, tool: &str, arguments: Value| McpCall {
-        server: server.to_owned(),
-        tool: match (server == SERVER_NAME, tool) {
-            (true, "screen.run") => "goat_screen_run",
-            (true, "surface.call" | "goat_surface_call") => "goat_call",
-            _ => tool,
-        }
-        .to_owned(),
-        arguments,
-    };
+    let call = server_call;
     if meta.and_then(|m| m.get("is_mcp_tool_call")) == Some(&Value::Bool(true))
         && let (Some(server), Some(tool)) = (input("server"), input("tool"))
         && !(server.eq_ignore_ascii_case(SERVER_NAME) && has_shell_command)
@@ -662,7 +674,7 @@ pub fn goat_call_target(call: &McpCall) -> Value {
 
 /// The arguments of the GOAT tool a (possibly nested) goat_call finally runs: follows
 /// surface.call / goat_call through args, arguments or input, as the resolver does.
-fn innermost_args(arguments: &Value) -> Option<&Value> {
+pub(crate) fn innermost_args(arguments: &Value) -> Option<&Value> {
     let mut current = arguments;
     for _ in 0..=goat2_contracts::MAX_DISPATCH_DEPTH {
         let object = current.as_object()?;

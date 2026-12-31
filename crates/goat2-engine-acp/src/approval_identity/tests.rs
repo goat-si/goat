@@ -45,7 +45,7 @@ fn agreeing_sources_identify_the_screen_tool() {
         unreachable!()
     };
     assert!(identity.is_screen());
-    assert_eq!(identity.label(), "Tool: goat.goat_screen_run; call c1");
+    assert_eq!(identity.label(false), "Tool: goat.goat_screen_run; call c1");
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn a_goat_call_to_screen_run_matches_the_direct_screen_tool() {
         unreachable!()
     };
     assert_eq!(
-        identity.label(),
+        identity.label(false),
         "Tool: goat.goat_call (screen.run); call c1"
     );
 }
@@ -230,7 +230,7 @@ fn unresolved_dispatcher_routes_refuse() {
     };
     assert!(!identity.is_screen());
     assert_eq!(
-        identity.label(),
+        identity.label(false),
         "Tool: goat.goat_call (thread.read); call c1"
     );
 }
@@ -273,7 +273,7 @@ fn labels_strip_control_characters_and_bound_parts() {
         target: None,
         call_id: format!("c\n1{}", "x".repeat(500)),
     };
-    let label = identity.label();
+    let label = identity.label(false);
     assert!(!label.contains('\n'));
     assert!(label.len() < 200, "{label}");
 }

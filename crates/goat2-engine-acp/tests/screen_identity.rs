@@ -286,7 +286,7 @@ async fn fx_discovers_screen_run_names_verified_approvals_and_refuses_ambiguous(
         approvals,
         [(
             Some("Screen tool".to_owned()),
-            Some("Tool: goat.goat_screen_run; call fx-1".to_owned())
+            Some("Unconfirmed tool name: goat.goat_screen_run; call fx-1".to_owned())
         )]
     );
 

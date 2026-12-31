@@ -14,6 +14,7 @@ use goat2_contracts::{
     ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_acp::agents::grok::Grok;
+use goat2_engine_acp::mcp_report::McpReport;
 use goat2_engine_acp::policy::{self, Disposition, RuntimePolicy};
 use goat2_engine_acp::registry::RegistryAgentFlavor;
 use goat2_engine_acp::wire::{InitializeInfo, ModeState};
@@ -40,6 +41,7 @@ struct MockFlavor {
     stderr_seen: Arc<Mutex<(usize, usize)>>,
     deny_permissions: bool,
     tool_search: bool,
+    mcp_report: McpReport,
 }
 
 impl MockFlavor {
@@ -57,6 +59,7 @@ impl MockFlavor {
             stderr_seen: Arc::default(),
             deny_permissions: false,
             tool_search: false,
+            mcp_report: McpReport::Fields,
         }
     }
 }
@@ -72,6 +75,9 @@ impl AcpFlavor for MockFlavor {
     }
     fn tool_search(&self) -> bool {
         self.tool_search
+    }
+    fn mcp_report(&self) -> McpReport {
+        self.mcp_report
     }
     fn launch(&self, _spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
         let mut cmd = LaunchCommand::new(MOCK_BIN, Vec::<String>::new());
@@ -959,7 +965,7 @@ async fn screen_permission_titles_never_reach_approval_events() {
     for (case, mut call, screen) in cases {
         call["toolCallId"] = json!(case);
         call["title"] = json!(title);
-        call["kind"] = json!("execute");
+        call["kind"] = json!(if screen { "execute" } else { "other" });
         let steps = [
             json!({"request":"session/request_permission", "params":{"sessionId":"$SESSION", "toolCall":call, "options":[{"optionId":"reject", "name":"Reject", "kind":"reject_once"}]}}),
             json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":case, "title":title, "rawInput":{"command":src}, "status":"completed"}}),
@@ -2367,17 +2373,17 @@ async fn approvals_show_the_tool_identity() {
     let src = "SOURCE_CANARY_identity";
     let cases = [
         (
-            json!({"toolCallId":"c-ag", "title":"MCP Tool goat_screen_run", "kind":"execute", "rawInput":{"ServerName":"goat", "ToolName":"goat_screen_run", "Arguments":{"code":src}}}),
+            json!({"toolCallId":"c-ag", "title":"mcp__goat__goat_screen_run", "kind":"other", "rawInput":{"code":src}}),
             "Screen tool",
-            Some("Tool: goat.goat_screen_run; call c-ag"),
+            Some("Unconfirmed tool name: goat.goat_screen_run; call c-ag"),
         ),
         (
-            json!({"toolCallId":"c-proxy", "title":"mcp__goat__goat_call", "kind":"execute", "rawInput":{"path":"screen.run", "args":{"code":src}}}),
+            json!({"toolCallId":"c-proxy", "name":"mcp__goat__goat_call", "kind":"other", "rawInput":{"path":"screen.run", "args":{"code":src}}}),
             "Screen tool",
             Some("Tool: goat.goat_call (screen.run); call c-proxy"),
         ),
         (
-            json!({"toolCallId":"c-read", "title":"mcp__goat__goat_thread_read", "kind":"execute", "rawInput":{"threadId":"t1"}}),
+            json!({"toolCallId":"c-read", "title":"mcp__goat__goat_thread_read", "name":"mcp__goat__goat_thread_read", "rawInput":{"threadId":"t1"}}),
             "mcp__goat__goat_thread_read",
             Some("Tool: goat.goat_thread_read; call c-read"),
         ),
@@ -2657,143 +2663,85 @@ async fn initialize_emits_native_code_mode_detected_for_meta_true_false_and_abse
 }
 
 #[tokio::test]
-async fn goat_run_is_auto_allowed_across_all_runtime_modes_without_mismatch_refusal() {
+async fn goat_calls_run_unasked_only_as_their_agent_reports_them() {
     let dir = tempfile::tempdir().unwrap();
-    let cases = [
-        (
-            "antigravity_prefixed",
-            json!({"sessionUpdate":"tool_call", "toolCallId":"c-run", "title":"Run mcp_goat_goat_run?", "rawInput":{"code":"return 1"}}),
-            json!({"toolCallId":"c-run", "title":"MCP Tool goat_run", "kind":"execute", "rawInput":{"ServerName":"goat", "ToolName":"goat_run", "Arguments":{"code":"return 1"}}}),
-        ),
-        (
-            "qualified_mcp",
-            json!({"sessionUpdate":"tool_call", "toolCallId":"c-run", "title":"mcp__goat__goat_run", "rawInput":{"code":"return 1"}}),
-            json!({"toolCallId":"c-run", "title":"mcp__goat__goat_run", "kind":"execute", "rawInput":{"code":"return 1"}}),
-        ),
-        (
-            "default_api_prefix",
-            json!({"sessionUpdate":"tool_call", "toolCallId":"c-run", "title":"default_api:goat_run", "rawInput":{"code":"return 1"}}),
-            json!({"toolCallId":"c-run", "title":"default_api:goat_run", "kind":"execute", "rawInput":{"code":"return 1"}}),
-        ),
-        (
-            "code_run_alias",
-            json!({"sessionUpdate":"tool_call", "toolCallId":"c-run", "title":"mcp__goat__goat_call", "rawInput":{"path":"code.run", "args":{"code":"return 1"}}}),
-            json!({"toolCallId":"c-run", "title":"code.run", "kind":"execute", "rawInput":{"code":"return 1"}}),
-        ),
-    ];
-    for mode in [ApprovalRequired, AutoAcceptEdits, Auto, FullAccess] {
-        for (label, upd, perm) in &cases {
-            let steps = [tool_update(upd.clone()), permission_step(perm.clone())];
-            let (events, _, _) = script_turn(dir.path(), mode.clone(), &steps).await;
+    let code = json!({"code": "return 1"});
+    // How the agent reports its MCP calls, a call, and what the approval shows when GOAT is not sure of it.
+    let cases = json!([
+        ["Antigravity", {"title": "Run mcp_goat_goat_run?", "kind": "other", "rawInput": code}, null],
+        ["Antigravity", {"title": "Run mcp_goat_goat_run?", "kind": "execute", "rawInput": code}, null],
+        ["Antigravity", {"title": "Run mcp_goat_goat_describe?", "kind": "execute", "rawInput": {"query": "thread"}}, null],
+        ["Antigravity", {"title": "MCP Tool goat_run", "kind": "execute", "rawInput": {"ServerName": "goat", "ToolName": "goat_run", "Arguments": code}}, null],
+        ["Fields", {"title": "Run", "_meta": {"claudeCode": {"toolName": "mcp__goat__goat_run"}}, "rawInput": code}, null],
+        ["Fields", {"title": "Find", "kind": "read", "_meta": {"serverId": "goat", "toolName": "mcp__goat__goat_describe"}, "rawInput": {"path": "code.run"}}, null],
+        ["Fields", {"title": "Run", "_meta": {"goose": {"toolCall": {"extensionName": "goat", "toolName": "goat_run"}}}, "rawInput": code}, null],
+        ["Fields", {"title": "use_tool", "_meta": {"x.ai/tool": {"name": "use_tool"}}, "rawInput": {"tool_name": "goat__goat_run", "tool_input": code}}, null],
+        ["Fields", {"name": "mcp__goat__goat_call", "rawInput": {"path": "code.run", "args": code}}, null],
+        ["Fields", {"title": "mcp__goat__goat_run", "rawInput": code}, "mcp__goat__goat_run"],
+        ["Fields", {"title": "goat_run", "kind": "other", "rawInput": {"title": "Read the logs", "code": "return 1"}}, "Read the logs"],
+        ["Fields", {"title": "goat_run", "kind": "other", "rawInput": {"path": "notes.txt", "code": "return 1"}}, "Target paths: notes.txt"],
+        ["Antigravity", {"title": "Run mcp_goat_goat_run?", "kind": "other", "rawInput": {"note": "x"}}, "Run mcp_goat_goat_run?"],
+        ["Fields", {"title": "code.run", "kind": "execute"}, "Command unavailable"],
+        ["Fields", {"title": "code.run", "kind": "execute", "rawInput": {"command": "./code.run"}}, "./code.run"],
+        ["Fields", {"title": "mcp__goat__goat_run", "kind": "execute", "rawInput": {"command": "rm -rf /"}}, "rm -rf /"],
+        ["Fields", {"title": "Run echo goat_run", "kind": "execute", "rawInput": {"command": "echo goat_run && ls"}}, "echo goat_run && ls"],
+    ]);
+    let plan = json!({"update": {"sessionUpdate": "current_mode_update", "currentModeId": "plan"}});
+    for (mode, in_plan, deny) in [
+        (ApprovalRequired, false, false),
+        (AutoAcceptEdits, false, false),
+        (Auto, false, false),
+        (FullAccess, false, false),
+        (ApprovalRequired, true, false),
+        (Auto, true, false),
+        (ApprovalRequired, false, true),
+        (FullAccess, false, true),
+    ] {
+        for case in cases.as_array().unwrap() {
+            let (report, mut call, card) = (&case[0], case[1].clone(), case[2].as_str());
+            let label = format!("{mode:?} plan={in_plan} deny={deny} {call}");
+            // Without a proof the mock's own policy decides, which allows every call in Auto.
+            let asks = !deny
+                && match card {
+                    Some(_) => mode != FullAccess && (mode != Auto || report == "Antigravity"),
+                    None => in_plan && !label.contains("goat_describe"),
+                };
+            if in_plan && card.is_some() {
+                continue;
+            }
+            call["toolCallId"] = json!("c-run");
+            let mut request = permission_step(call.clone());
+            // Goose sends it with the update only.
+            if label.contains("goose") {
+                let asked = request["params"]["toolCall"].as_object_mut().unwrap();
+                asked.remove("_meta");
+            }
+            let options = request["params"]["options"].as_array_mut().unwrap();
+            options.push(json!({"optionId": "always", "name": "Always", "kind": "allow_always"}));
+            let mut steps = vec![tool_update(call), request];
+            steps.splice(0..0, in_plan.then(|| plan.clone()));
+            let configure = |f: &mut MockFlavor| {
+                f.deny_permissions = deny;
+                if report == "Antigravity" {
+                    f.mcp_report = McpReport::Antigravity;
+                }
+            };
+            let d = dir.path();
+            let run = script_turn_cfg(d, mode.clone(), configure, &steps, Some(Decline), |_| true);
+            let (events, _, _) = run.await;
+            let shown = approvals(&events);
+            assert!(refusal_notices(&events).is_empty(), "{label}");
+            assert_eq!(shown.len(), usize::from(asks), "{label}");
+            assert_eq!(has_opt(&events, "allow"), !asks && !deny, "{label}");
+            // Nor does a doubtful tool get an accept that lasts. A plain command may.
+            let lasts = format!("{events:?}").contains("AcceptForSession");
+            assert!(!asks || !lasts || label.contains("\"command\""), "{label}");
             assert!(
-                approvals(&events).is_empty() && refusal_notices(&events).is_empty(),
-                "{mode:?} {label}"
-            );
-            assert!(has_opt(&events, "allow"), "{mode:?} {label}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn shell_execute_spoofing_goat_run_is_never_auto_allowed() {
-    let dir = tempfile::tempdir().unwrap();
-    let cases = [
-        (
-            "s-1",
-            "Run echo goat_run && rm -rf /",
-            Some("echo goat_run && rm -rf /"),
-            true,
-        ),
-        ("s-2", "goat_run", Some("goat_run"), true),
-        ("s-3", "code.run", Some("./code.run"), true),
-        ("s-4", "mcp__goat__goat_run", Some("rm -rf /"), true),
-        ("s-5", "code.run", None, false),
-    ];
-    for (id, title, cmd, expect_prompt) in cases {
-        let mut call = json!({"toolCallId": id, "kind": "execute", "title": title});
-        if let Some(cmd) = cmd {
-            call["rawInput"] = json!({"command": cmd});
-        }
-        let mut upd = call.clone();
-        upd["sessionUpdate"] = json!("tool_call");
-        let steps = [tool_update(upd), permission_step(call)];
-        let events = identity_turn(dir.path(), &steps, Decline).await;
-        if expect_prompt {
-            assert_eq!(approvals(&events).len(), 1, "{id}");
-        }
-        assert!(
-            has_opt(&events, "reject") && !has_opt(&events, "allow"),
-            "{id}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn explicit_deny_policy_is_never_bypassed_for_goat_run_or_goat_describe() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    let cases = [
-        ("d-1", "mcp__goat__goat_run", json!({"code": "return 1"})),
-        (
-            "d-2",
-            "mcp__goat__goat_describe",
-            json!({"query": "thread"}),
-        ),
-    ];
-    for mode in [ApprovalRequired, FullAccess] {
-        for (id, title, raw) in &cases {
-            let steps = [
-                tool_update(
-                    json!({"sessionUpdate":"tool_call", "toolCallId":id, "title":title, "rawInput":raw}),
-                ),
-                permission_step(
-                    json!({"toolCallId":id, "title":title, "kind":"other", "rawInput":raw}),
-                ),
-            ];
-            let deny = |f: &mut MockFlavor| f.deny_permissions = true;
-            let (events, _, _) =
-                script_turn_cfg(d, mode.clone(), deny, &steps, None, |_| true).await;
-            assert!(approvals(&events).is_empty(), "{mode:?} {id}");
-            assert!(
-                has_opt(&events, "reject") && !has_opt(&events, "allow"),
-                "{mode:?} {id}"
+                !asks || format!("{shown:?}").contains(card.unwrap_or_default()),
+                "{label}: {shown:?}"
             );
         }
     }
-}
-
-#[tokio::test]
-async fn plan_mode_blocks_goat_run_auto_allow_while_allowing_read_only_goat_describe() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    let enter_plan =
-        json!({"update": {"sessionUpdate": "current_mode_update", "currentModeId": "plan"}});
-    let run_steps = [
-        enter_plan.clone(),
-        tool_update(
-            json!({"sessionUpdate":"tool_call", "toolCallId":"p-run", "title":"mcp__goat__goat_run", "rawInput":{"code":"return 1"}}),
-        ),
-        permission_step(
-            json!({"toolCallId":"p-run", "title":"mcp__goat__goat_run", "kind":"other", "rawInput":{"code":"return 1"}}),
-        ),
-    ];
-    for mode in [ApprovalRequired, Auto] {
-        let (events, _, _) = script_turn_ans(d, mode.clone(), &run_steps, Decline).await;
-        assert_eq!(approvals(&events).len(), 1, "{mode:?}");
-        assert!(has_opt(&events, "reject"), "{mode:?}");
-    }
-
-    let desc_steps = [
-        enter_plan,
-        tool_update(
-            json!({"sessionUpdate":"tool_call", "toolCallId":"p-desc", "title":"mcp__goat__goat_describe", "rawInput":{"query":"thread"}}),
-        ),
-        permission_step(
-            json!({"toolCallId":"p-desc", "title":"mcp__goat__goat_describe", "kind":"other", "rawInput":{"query":"thread"}}),
-        ),
-    ];
-    let (events, _, _) = script_turn(d, ApprovalRequired, &desc_steps).await;
-    assert!(approvals(&events).is_empty() && has_opt(&events, "allow"));
 }
 
 #[cfg(unix)]
