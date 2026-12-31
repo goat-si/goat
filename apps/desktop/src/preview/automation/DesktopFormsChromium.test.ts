@@ -66,6 +66,12 @@ const pages = (cross: string, sameSite: string, claimed: string): Record<string,
   "/covered": `<!doctype html><div><button id="pick" style="position:absolute;left:20px;top:20px;width:200px;height:60px">Upload</button>
     <input id="over" type="file" style="position:absolute;left:20px;top:20px;width:200px;height:60px;opacity:0"></div>
     <script>over.onchange = () => { window.picked = over.files[0].name; };</script>`,
+  "/drop": `<!doctype html><div id="zone" style="width:200px;height:100px">Drop files here</div>
+    <script>window.log = []; for (const type of ["dragover", "drop"]) document.addEventListener(type, (e) => { e.preventDefault(); if (type === "drop") log.push("dropped"); });
+      window.block = (on, capture) => { for (const type of ["dragover", "drop"]) on.addEventListener(type, (e) => e.preventDefault(), capture); };
+      window.take = () => {
+        zone.ondragover = (e) => { e.preventDefault(); log.push([...e.dataTransfer.files].map((x) => x.name + x.type + x.size).join()); };
+        zone.ondrop = async (e) => { for (const each of [...e.dataTransfer.files]) log.push(each.name + ":" + (await each.text())); }; };</script>`,
   "/dir": `<!doctype html><input id="dir" type="file" webkitdirectory><input id="plain" type="file">
     <script>dir.onchange = () => { window.picked = [...dir.files].map((x) => x.webkitRelativePath).sort().join(); };</script>`,
 });
@@ -76,6 +82,8 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
   /** The same site on another port: another origin that shares the page's process. */
   let neighbour: NodeHttp.Server;
   let origin = "";
+  let dir = "";
+  const write = async (name: string): Promise<string> => (await writeFile(join(dir, name), "x"), join(dir, name));
   let cross = "";
   const router = createOopifRouter();
   const helpers = createAutomationDomHelpers(async (tabId, frameId) => ({
@@ -134,6 +142,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
   let hostileGate: Promise<void> = Promise.resolve();
 
   before(async () => {
+    dir = await mkdtemp(join(tmpdir(), "goat2-forms-"));
     const answer: NodeHttp.RequestListener = (request, response) => {
       const respond = (): void => {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -154,6 +163,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
   });
   after(async () => {
     await page?.close();
+    await rm(dir, { recursive: true, force: true });
     for (const each of [server, neighbour]) await new Promise<void>((resolve) => each?.close(() => resolve()));
   });
 
@@ -358,52 +368,40 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
   });
 
   it("uploads through a button under a transparent file input, and not when a dialog covers both", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "goat2-forms-"));
-    try {
-      const file = join(dir, "photo.png");
-      await writeFile(file, "x");
+    const file = await write("photo.png");
+    await open("/covered");
+    assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
+    assert.equal(await evaluate("picked"), "photo.png");
+    // A label under its own file input opens the same chooser, by an upload or by a left click.
+    await open("/covered");
+    await evaluate("pick.outerHTML = pick.outerHTML.replaceAll('button', 'label').replace('id=', 'for=\"over\" id='); 1");
+    assert.equal(await helpers.probeClickTarget(TAB, await nodeId("pick")), "via_label");
+    assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
+    // Another control's input over the button is not the button's own: its upload must not get the file.
+    for (const move of ["document.body.append(over)", "const d = document.createElement('div'); d.setAttribute('role', 'dialog'); pick.parentElement.append(d); d.append(over)", "pick.after(over); over.insertAdjacentHTML('afterend', '<input type=file>')", "const form = document.createElement('form'); form.innerHTML = '<input name=contains>'; const [button, input] = [pick, over]; button.parentElement.replaceWith(form); form.append(button, input)"]) {
       await open("/covered");
-      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
-      assert.equal(await evaluate("picked"), "photo.png");
-      // A label under its own file input opens the same chooser, by an upload or by a left click.
-      await open("/covered");
-      await evaluate("pick.outerHTML = pick.outerHTML.replaceAll('button', 'label').replace('id=', 'for=\"over\" id='); 1");
-      assert.equal(await helpers.probeClickTarget(TAB, await nodeId("pick")), "via_label");
-      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
-      // Another control's input over the button is not the button's own: its upload must not get the file.
-      for (const move of ["document.body.append(over)", "const d = document.createElement('div'); d.setAttribute('role', 'dialog'); pick.parentElement.append(d); d.append(over)", "pick.after(over); over.insertAdjacentHTML('afterend', '<input type=file>')", "const form = document.createElement('form'); form.innerHTML = '<input name=contains>'; const [button, input] = [pick, over]; button.parentElement.replaceWith(form); form.append(button, input)"]) {
-        await open("/covered");
-        await evaluate(`(() => { ${move}; })()`);
-        assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "occluded", move);
-        assert.equal(await evaluate("window.picked"), undefined);
-      }
-      await open("/covered");
-      await evaluate(`document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0;z-index:9"></div>')`);
-      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "occluded");
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+      await evaluate(`(() => { ${move}; })()`);
+      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "occluded", move);
+      assert.equal(await evaluate("window.picked"), undefined);
     }
+    await open("/covered");
+    await evaluate(`document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0;z-index:9"></div>')`);
+    assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "occluded");
   });
 
   it("uploads through a button that lies under a sticky header, and through none a banner keeps covered", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "goat2-forms-"));
-    try {
-      const file = join(dir, "photo.png");
-      await writeFile(file, "x");
-      const bar = '<div id="bar" style="position:fixed;top:0;left:0;right:0;height:90px;z-index:9;background:#ccc"></div>';
-      await open("/covered");
-      await evaluate(`document.body.insertAdjacentHTML("beforeend", '${bar}<div style="height:3000px"></div>'); pick.parentElement.style.cssText = "position:absolute;top:1000px;left:0"; scrollTo(0, 1010)`);
-      assert.equal(await helpers.probeClickTarget(TAB, await nodeId("pick")), "occluded_by_sticky");
-      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
-      assert.equal(await evaluate("picked"), "photo.png");
-      // At the top of the page there is nowhere to scroll to.
-      await open("/covered");
-      await evaluate(`document.body.insertAdjacentHTML("beforeend", '${bar}')`);
-      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "scrolled_occluded");
-      assert.equal(await evaluate("window.picked"), undefined);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+    const file = await write("photo.png");
+    const bar = '<div id="bar" style="position:fixed;top:0;left:0;right:0;height:90px;z-index:9;background:#ccc"></div>';
+    await open("/covered");
+    await evaluate(`document.body.insertAdjacentHTML("beforeend", '${bar}<div style="height:3000px"></div>'); pick.parentElement.style.cssText = "position:absolute;top:1000px;left:0"; scrollTo(0, 1010)`);
+    assert.equal(await helpers.probeClickTarget(TAB, await nodeId("pick")), "occluded_by_sticky");
+    assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
+    assert.equal(await evaluate("picked"), "photo.png");
+    // At the top of the page there is nowhere to scroll to.
+    await open("/covered");
+    await evaluate(`document.body.insertAdjacentHTML("beforeend", '${bar}')`);
+    assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "scrolled_occluded");
+    assert.equal(await evaluate("window.picked"), undefined);
   });
 
   it("counts a sticky header of the parent page over an iframe as covering it", async () => {
@@ -460,38 +458,40 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
   });
 
   it("chooses a file through a button in an iframe, and refuses a covered button without clicking", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "goat2-forms-"));
-    try {
-      const file = join(dir, "report.txt");
-      await writeFile(file, "x");
-      const frameId = await openFrame();
-      const button = await nodeId("pick", frameId);
-      assert.equal(await helpers.uploadFiles(TAB, button, [file], frameId), "ok");
-      assert.equal(await evaluate("picked", frameId), "report.txt");
-      await evaluate("picked = ''; pick.addEventListener('mousedown', () => { window.pressed = true; }); 1", frameId);
-      await evaluate(`document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0"></div>')`);
-      assert.equal(await helpers.uploadFiles(TAB, button, [file], frameId), "occluded");
-      assert.deepEqual(await evaluate("[picked, window.pressed === true]", frameId), ["", false]);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+    const file = await write("report.txt");
+    const frameId = await openFrame();
+    const button = await nodeId("pick", frameId);
+    assert.equal(await helpers.uploadFiles(TAB, button, [file], frameId), "ok");
+    assert.equal(await evaluate("picked", frameId), "report.txt");
+    await evaluate("picked = ''; pick.addEventListener('mousedown', () => { window.pressed = true; }); 1", frameId);
+    await evaluate(`document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0"></div>')`);
+    assert.equal(await helpers.uploadFiles(TAB, button, [file], frameId), "occluded");
+    assert.deepEqual(await evaluate("[picked, window.pressed === true]", frameId), ["", false]);
+  });
+
+  it("drops the files on a drop zone that opens no chooser, and only there", async () => {
+    for (const [setup, answer, log] of [
+      ["1", "unknown_after_effect", []], // The page only keeps the browser from opening a file.
+      ["block(document.body)", "unknown_after_effect", []],
+      ["block(window, true)", "unknown_after_effect", []],
+      ["take(), zone.onclick = () => zone.replaceWith(zone.cloneNode(true))", "unknown_after_effect", []],
+      ["take()", "unknown_after_effect", ["image/png0", "dropped", "photo.png:x"]],
+      ["take(), zone.addEventListener('drop', (e) => e.preventDefault())", "ok", ["image/png0", "dropped", "photo.png:x"]],
+    ] as const) {
+      await open("/drop");
+      assert.deepEqual([await helpers.uploadFiles(TAB, await nodeId(`${setup}, zone`), [await write("photo.png")]), await evaluate("log")], [answer, log], setup);
     }
   });
 
   it("uploads one directory to a webkitdirectory input only", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "goat2-forms-"));
-    try {
-      const album = join(dir, "album");
-      await mkdir(join(album, "sub"), { recursive: true });
-      await writeFile(join(album, "a.txt"), "a");
-      await writeFile(join(album, "sub", "b.txt"), "b");
-      await open("/dir");
-      assert.equal(await helpers.uploadFiles(TAB, await nodeId("plain"), [album], undefined, undefined, true), "params_not_allowed");
-      assert.equal(await helpers.uploadFiles(TAB, await nodeId("dir"), [join(album, "a.txt")]), "params_not_allowed");
-      const changed = evaluate("new Promise((resolve) => dir.addEventListener('change', () => resolve(picked), { once: true }))");
-      assert.equal(await helpers.uploadFiles(TAB, await nodeId("dir"), [album], undefined, undefined, true), "ok");
-      assert.equal(await changed, "album/a.txt,album/sub/b.txt");
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+    const album = join(dir, "album");
+    await mkdir(join(album, "sub"), { recursive: true });
+    for (const name of ["a.txt", "sub/b.txt"]) await write(join("album", name));
+    await open("/dir");
+    assert.equal(await helpers.uploadFiles(TAB, await nodeId("plain"), [album], undefined, undefined, true), "params_not_allowed");
+    assert.equal(await helpers.uploadFiles(TAB, await nodeId("dir"), [join(album, "a.txt")]), "params_not_allowed");
+    const changed = evaluate("new Promise((resolve) => dir.addEventListener('change', () => resolve(picked), { once: true }))");
+    assert.equal(await helpers.uploadFiles(TAB, await nodeId("dir"), [album], undefined, undefined, true), "ok");
+    assert.equal(await changed, "album/a.txt,album/sub/b.txt");
   });
 });
