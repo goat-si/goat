@@ -14,7 +14,7 @@ function makeStubPort(overrides: Partial<AutomationPort>): AutomationPort {
     tabStatus: async () => ({ url: `${ORIGIN}/login`, title: "Sign in", phase: "loaded" }),
     fillSecret: async (id: string) => dispatched(id),
     fillLogin: async (id: string) => ({ receipt: dispatched(id), delivery: "complete", filledFields: ["username", "password"] }),
-    querySelector: async () => ({ backendNodeId: 42 }),
+    querySelector: async (_ref: AgentTabRef, selector: string) => ({ backendNodeId: selector.endsWith("nth=1") ? null : 42 }),
     actionProbe: async () => ({ url: `${ORIGIN}/login`, surfaceGeneration: 1 }),
     ...overrides,
   } as unknown as AutomationPort;

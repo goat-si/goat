@@ -3,11 +3,10 @@ import type { AgentTabRef, AutomationPort } from "../preview/automation/Automati
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
 import { quadCenter } from "./ScreenTabInput.ts";
+import { resolveSelector } from "./ScreenTabSelector.ts";
 import {
-  findByRoleSelector,
   findElementForTarget,
   isRefusal,
-  parseRoleSelector,
   refused,
   resolveTargetNode,
   type ScreenTabOutcome,
@@ -33,6 +32,13 @@ export async function resolveTargetNodeUntil(
   });
 }
 
+// A drag end that fits several elements is refused before the start is scrolled into view. The end itself is looked up after
+// that, because the page may draw other things into its elements while it scrolls.
+export async function refuseSeveral(port: AutomationPort, tabRef: AgentTabRef, target: ScreenTabTarget): Promise<ScreenTabOutcome | null> {
+  const found = target.kind === "selector" ? await resolveTargetNode(port, tabRef, target) : null;
+  return found && "kind" in found && found.kind === "refused" && found.reason === "target_ambiguous" ? found : null;
+}
+
 export async function resolveObservedElementForChecked(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -46,10 +52,8 @@ export async function resolveObservedElementForChecked(
     const obs = await port.observe(tabRef);
     if (isRefusal(obs)) return refused(obs.reason);
     if (target.kind !== "selector") return { element: findElementForTarget(port, tabRef, obs, target, null) };
-    const roleQuery = parseRoleSelector(target.selector);
-    if (roleQuery) return { element: findByRoleSelector(obs, roleQuery) };
-    const queried = await port.querySelector(tabRef, target.selector);
-    if (isRefusal(queried)) return refused(queried.reason);
+    const queried = await resolveSelector(port, tabRef, target.selector, obs);
+    if (typeof queried === "string") return refused(queried);
     return { element: findElementForTarget(port, tabRef, obs, target, queried.backendNodeId) };
   };
   return retryOnLadder({ attempt, retry: (found) => !("kind" in found) && found.element === null, until, now });

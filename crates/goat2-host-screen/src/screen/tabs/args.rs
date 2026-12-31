@@ -146,6 +146,9 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         "ambiguous_option" => {
             "Several options of the list have that label; nothing was sent. Name the one you want by its value."
         }
+        "target_ambiguous" => {
+            "Several elements match; narrow the selector, or add \" >> nth=0\" when the first one is meant."
+        }
         "tab_limit" => "Close a tab this thread no longer needs, then open the new one.",
         "unavailable" => {
             "The desktop browser window or surface is unavailable right now; nothing was sent. Retry shortly or ask the person to open the GOAT desktop app."
