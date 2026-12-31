@@ -81,34 +81,24 @@ fn invalid_frame_cap_fields_fail_closed() {
 
 #[test]
 fn encode_live_jpeg_with_cap_preserves_retina_pixels_without_upscaling_and_obeys_byte_budget() {
-    // 2x Retina source (2880x1800 for 1440x900 CSS viewport) encodes crisp 1920x1200 under HD cap.
-    let retina = image::RgbImage::from_pixel(2880, 1800, image::Rgb([255, 255, 255]));
-    let hd = encode_live_jpeg_with_cap(
-        &image::DynamicImage::ImageRgb8(retina),
-        1440,
-        1920,
-        75,
-        2.0,
-        LIVE_FRAME_MAX_BYTES,
-    )
-    .expect("retina hd encode");
-    assert_eq!((hd.width, hd.height), (1920, 1200));
-    assert!(hd.jpeg.len() <= LIVE_FRAME_MAX_BYTES);
+    let encode = |picture: image::RgbImage, quality: u8, max_bytes: usize| {
+        let picture = image::DynamicImage::ImageRgb8(picture);
+        let frame = encode_live_jpeg_with_cap(&picture, 1440, 1920, quality, 2.0, max_bytes);
+        let frame = frame.expect("encoded");
+        assert!(frame.jpeg.len() <= max_bytes);
+        (frame.width, frame.height)
+    };
+    let white = |width, height| image::RgbImage::from_pixel(width, height, image::Rgb([255; 3]));
+    // A 1440 CSS px page at 2x fills the HD width. At 1x it is never scaled up.
+    assert_eq!(
+        encode(white(2880, 1800), 75, LIVE_FRAME_MAX_BYTES),
+        (1920, 1200)
+    );
+    assert_eq!(
+        encode(white(1440, 900), 75, LIVE_FRAME_MAX_BYTES),
+        (1440, 900)
+    );
 
-    // 1x source (1440x900 for 1440x900 CSS viewport) never upscales past native 1440px even if dpr=2 requested.
-    let standard = image::RgbImage::from_pixel(1440, 900, image::Rgb([255, 255, 255]));
-    let no_upscale = encode_live_jpeg_with_cap(
-        &image::DynamicImage::ImageRgb8(standard),
-        1440,
-        1920,
-        75,
-        2.0,
-        LIVE_FRAME_MAX_BYTES,
-    )
-    .expect("standard no upscale");
-    assert_eq!((no_upscale.width, no_upscale.height), (1440, 900));
-
-    // Tight byte budget forces noisy HD capture down within max_bytes.
     let mut seed = 0x2545_f491_u32;
     let noise = image::RgbImage::from_fn(1920, 1080, |_, _| {
         seed ^= seed << 13;
@@ -116,17 +106,7 @@ fn encode_live_jpeg_with_cap_preserves_retina_pixels_without_upscaling_and_obeys
         seed ^= seed << 5;
         image::Rgb([seed as u8, (seed >> 8) as u8, (seed >> 16) as u8])
     });
-    let tight_budget = 96 * 1024;
-    let bounded = encode_live_jpeg_with_cap(
-        &image::DynamicImage::ImageRgb8(noise),
-        1440,
-        1920,
-        85,
-        2.0,
-        tight_budget,
-    )
-    .expect("noise bounded encode");
-    assert!(bounded.jpeg.len() <= tight_budget);
+    encode(noise, 85, 96 * 1024);
 }
 
 #[test]

@@ -56,7 +56,11 @@ impl BrowserLiveFramesHub {
                     if in_flight.insert(key.clone()) {
                         let hub = Arc::clone(&self);
                         in_flight_tasks.spawn(async move {
-                            hub.capture_target(target).await;
+                            if target.cast {
+                                hub.follow_cast(&target).await;
+                            } else {
+                                hub.capture_target(target).await;
+                            }
                             key
                         });
                     }
@@ -109,11 +113,7 @@ impl BrowserLiveFramesHub {
         let mut earliest_wake: Option<Instant> = None;
 
         for (&id, entry) in viewers.iter() {
-            let key = (
-                entry.watch.thread_id.as_str().to_owned(),
-                entry.watch.tab_id.clone(),
-                hd_width(entry.watch.ask.max_width),
-            );
+            let key = entry.key(now);
             if in_flight.contains(&key) {
                 continue;
             }
@@ -125,12 +125,14 @@ impl BrowserLiveFramesHub {
                 });
                 continue;
             }
+            let cast = key.3;
             let group = grouped.entry(key).or_insert_with(|| GroupedTarget {
                 thread_id: entry.watch.thread_id.clone(),
                 tab_id: entry.watch.tab_id.clone(),
                 max_width: entry.watch.ask.max_width,
                 max_bytes: entry.watch.ask.max_bytes,
                 dpr: entry.watch.ask.dpr,
+                cast,
                 viewer_ids: Vec::new(),
             });
             group.include(&entry.watch.ask);
@@ -314,6 +316,7 @@ impl BrowserLiveFramesHub {
             if let Some(entry) = viewers.get_mut(id) {
                 let interval = Duration::from_millis(u64::from(entry.watch.ask.frame_interval_ms));
                 entry.next_due_at = Some(at + interval);
+                entry.cast_shown = None;
                 if frame_bytes > entry.watch.ask.max_bytes {
                     let reason = PreviewFrameNoPicture::CaptureFailed;
                     let should_send = entry.last_unavailable != Some(reason);
@@ -336,12 +339,17 @@ impl BrowserLiveFramesHub {
         bump_generation: bool,
         at: Instant,
     ) {
-        let gate_gen = if bump_generation {
+        let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        // A refusal that only repeats itself closes no gate again: every bump makes all casts draw anew.
+        let is_news = viewer_ids
+            .iter()
+            .filter_map(|id| viewers.get(id))
+            .any(|entry| entry.last_unavailable != Some(reason));
+        let gate_gen = if bump_generation && is_news {
             self.signal.bump()
         } else {
             self.signal.generation()
         };
-        let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         for id in viewer_ids {
             if let Some(entry) = viewers.get_mut(id) {
                 let retry_delay = match reason {
@@ -355,6 +363,7 @@ impl BrowserLiveFramesHub {
                 let should_send = reason == PreviewFrameNoPicture::Private
                     || entry.last_unavailable != Some(reason);
                 entry.last_unavailable = Some(reason);
+                entry.cast_shown = None;
                 if should_send {
                     entry.queue.push_unavailable(reason, gate_gen);
                 }
@@ -369,29 +378,46 @@ pub(super) struct CapturePlan {
     next_wake: Option<Instant>,
 }
 
-/// What one capture serves: a thread, its tab, and the width its viewers negotiated when it is HD.
-pub(super) type CaptureKey = (String, Option<String>, Option<u32>);
+/// What one capture serves: a thread, its tab, the width its viewers negotiated when it is HD or they follow a cast,
+/// and whether they do.
+pub(super) type CaptureKey = (String, Option<String>, Option<u32>, bool);
 
-fn hd_width(max_width: u32) -> Option<u32> {
-    (max_width > LEGACY_BROWSER_MAX_WIDTH).then_some(max_width)
+impl ViewerEntry {
+    pub(super) fn key(&self, now: Instant) -> CaptureKey {
+        let ask = &self.watch.ask;
+        let cast = ask.cast_interval_ms.is_some() && self.cast_after.is_none_or(|at| at <= now);
+        (
+            self.watch.thread_id.as_str().to_owned(),
+            self.watch.tab_id.clone(),
+            own_width(ask.max_width, cast),
+            cast,
+        )
+    }
+}
+
+/// A cast keeps the width it was opened with, so its viewers never share it with another width.
+fn own_width(max_width: u32, cast: bool) -> Option<u32> {
+    (cast || max_width > LEGACY_BROWSER_MAX_WIDTH).then_some(max_width)
 }
 
 pub(super) struct GroupedTarget {
-    thread_id: ThreadId,
-    tab_id: Option<String>,
-    max_width: u32,
+    pub(super) thread_id: ThreadId,
+    pub(super) tab_id: Option<String>,
+    pub(super) max_width: u32,
     max_bytes: usize,
     /// None while no viewer in the group sent a frameCap.
     dpr: Option<PreviewFrameDpr>,
+    cast: bool,
     viewer_ids: Vec<u64>,
 }
 
 impl GroupedTarget {
-    fn key(&self) -> CaptureKey {
+    pub(super) fn key(&self) -> CaptureKey {
         (
             self.thread_id.as_str().to_owned(),
             self.tab_id.clone(),
-            hd_width(self.max_width),
+            own_width(self.max_width, self.cast),
+            self.cast,
         )
     }
 
@@ -414,38 +440,6 @@ impl GroupedTarget {
             ..PreviewFrameCap::default()
         })
     }
-}
-
-/// Validates a `live_frame` JSON payload strictly fail-closed using the default byte budget.
-/// Never reads or retains `url`, `title`, or any page text.
-#[cfg(test)]
-pub(super) fn validate_live_frame_value(
-    val: &serde_json::Value,
-    seq: u64,
-    age_ms: u64,
-    target_max_width: u32,
-) -> Option<PreviewFrameEvent> {
-    validate_live_frame_value_with_budget(
-        val,
-        seq,
-        age_ms,
-        target_max_width,
-        limits::PREVIEW_FRAME_MAX_BYTES,
-    )
-}
-
-/// Validates a `live_frame` JSON payload strictly fail-closed against a custom per-frame byte cap.
-#[cfg(test)]
-pub(super) fn validate_live_frame_value_with_budget(
-    val: &serde_json::Value,
-    seq: u64,
-    age_ms: u64,
-    target_max_width: u32,
-    target_max_bytes: usize,
-) -> Option<PreviewFrameEvent> {
-    let (event, decoded_len) =
-        validate_live_frame_value_with_len(val, seq, age_ms, target_max_width)?;
-    (decoded_len <= target_max_bytes.min(limits::PREVIEW_FRAME_MAX_BYTES)).then_some(event)
 }
 
 /// Validates a `live_frame` JSON payload at the hub ceiling (`PREVIEW_FRAME_MAX_BYTES`) and

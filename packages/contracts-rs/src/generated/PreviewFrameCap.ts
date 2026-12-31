@@ -24,6 +24,7 @@ dpr?: PreviewFrameDpr,
  */
 maxBytes?: number,
 /**
- * Most frames per second. A host may send fewer.
+ * Most frames per second. A host may send fewer. Above 10 a browser view may follow the page's own screencast, which
+ * can bring WebP.
  */
 maxFps?: number, };

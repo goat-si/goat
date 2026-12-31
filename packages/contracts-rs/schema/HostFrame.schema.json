@@ -25583,7 +25583,7 @@
           "type": "integer"
         },
         "maxFps": {
-          "description": "Most frames per second. A host may send fewer.",
+          "description": "Most frames per second. A host may send fewer. Above 10 a browser view may follow the page's own screencast, which\ncan bring WebP.",
           "format": "uint32",
           "maximum": 60,
           "minimum": 1,
@@ -25747,7 +25747,7 @@
       ]
     },
     "PreviewFrameMime": {
-      "description": "Wire MIME type for live preview frames. v1 had only JPEG, and hosts still send only that.",
+      "description": "Wire MIME type for live preview frames. A browser view that asked for more than 10\nframes a second can get WebP, every other view gets JPEG.",
       "enum": [
         "image/jpeg",
         "image/webp"

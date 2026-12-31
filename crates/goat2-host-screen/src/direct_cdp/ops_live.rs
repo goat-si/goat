@@ -21,7 +21,6 @@ use goat2_contracts::{
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-#[allow(dead_code)] // reason: the live-frames hub follows a cast in the next PR of the stack
 pub(crate) mod cast;
 #[cfg(test)]
 mod cast_tests;
@@ -292,7 +291,7 @@ pub(crate) fn fitting_capture(
 }
 
 /// Scales the viewport image to at most `max_width` CSS pixels and encodes it as
-/// JPEG, lowering quality (55, 40, 28) and then the scale (4 steps of 3/4) until it fits
+/// JPEG, lowering quality (65, 55, 40, 28) and then the scale (4 steps of 3/4) until it fits
 /// [LIVE_FRAME_MAX_BYTES] (pageAdapter.ts screenshotLiveFrame). None when it never fits.
 #[cfg(test)]
 pub(crate) fn encode_live_jpeg(
@@ -365,9 +364,9 @@ pub(crate) fn encode_live_jpeg_with_cap(
     };
     let mut scale = (max_width as f64 / css_width).min(max_scale);
     let initial_quality = quality.clamp(1, 100);
-    let mut quality_ladder = Vec::with_capacity(4);
+    let mut quality_ladder = Vec::with_capacity(5);
     quality_ladder.push(initial_quality);
-    for lower in [55, 40, 28] {
+    for lower in [65, 55, 40, 28] {
         if lower < *quality_ladder.last().unwrap_or(&0) {
             quality_ladder.push(lower);
         }

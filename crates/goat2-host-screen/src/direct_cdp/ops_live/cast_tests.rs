@@ -155,7 +155,13 @@ async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
     started(2).await.unwrap();
     for (run, lead) in [(1, 0), (2, 0), (2, 10_000), (2, 30_000)] {
         send_frame(&browser, (run, asked + lead), page, 3);
-        assert!(next(&mut feed).await.is_none(), "drawn before the look");
+        // Only the page as it was taken since then is shown.
+        if let Some(settled) = next(&mut feed).await {
+            assert_eq!(
+                (settled.look, settled.image.mime),
+                (second, PreviewFrameMime::ImageWebp)
+            );
+        }
     }
     send_frame(&browser, (2, cast::now_micros()), page, 5);
     send_frame(&browser, (2, asked), page, 3);
@@ -172,12 +178,15 @@ async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
     send_frame(&browser, (2, cast::now_micros()), page, 11);
     assert!(next(&mut feed).await.expect("a picture").held);
 
-    // Chrome on macOS can forget the size it was given: not shown, and the cast ends when that lasts.
-    for _ in 0..2 {
-        send_frame(&browser, (2, cast::now_micros()), (1200, 800), 9);
-        assert!(next(&mut feed).await.is_none());
-    }
-    send_frame(&browser, (2, cast::now_micros()), (1200, 800), 9);
+    // Chrome on macOS can forget the size it was given: that is not shown, the page as it is taken then is. The cast
+    // ends when it lasts.
+    feed.look_again();
+    started(3).await.unwrap();
+    send_frame(&browser, (3, cast::now_micros()), (1200, 800), 9);
+    let sharp = next(&mut feed).await.expect("the page as it was taken");
+    assert_eq!(sharp.image.mime, PreviewFrameMime::ImageWebp);
+    while next(&mut feed).await.is_some() {}
+    send_frame(&browser, (3, cast::now_micros()), (1200, 800), 9);
     assert!(!feed.changed().await, "the cast ended");
 
     // Another session took the tab over: what runs on the old one is over too.

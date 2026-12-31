@@ -391,7 +391,6 @@ impl DirectCdpTabPort {
 
     /// The moving picture of an open tab for a person's live view. It does not wait for the call that runs on the
     /// tab, so a long agent action never stops the view.
-    #[allow(dead_code)] // reason: the live-frames hub calls it in the next PR of the stack
     pub(crate) async fn live_cast(
         &self,
         tab: &goat2_contracts::screen_relay::ScreenTabRef,
