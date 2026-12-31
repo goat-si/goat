@@ -51,7 +51,8 @@ impl CellState<'_> {
         if method.is_effecting()
             && let Some(halted_id) = cell_halted_by
         {
-            let response = not_run_response(*halted_id);
+            let response =
+                not_run_response(*halted_id, halts_for_good(*halted_id, halt_lift.as_ref()));
             let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
             reply
                 .as_object_mut()

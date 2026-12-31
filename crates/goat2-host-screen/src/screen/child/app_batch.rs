@@ -34,6 +34,7 @@ impl CellState<'_> {
             pending_batch_size,
             windows_opened,
             cell_halted_by,
+            halt_lift,
             readiness,
             ..
         } = self;
@@ -86,7 +87,8 @@ impl CellState<'_> {
         if let Some(halted_id) = cell_halted_by {
             for item in batch_calls {
                 actions.locked().note_app(item.method);
-                let resp = not_run_response(*halted_id);
+                let resp =
+                    not_run_response(*halted_id, halts_for_good(*halted_id, halt_lift.as_ref()));
                 let mut reply =
                     json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
                 reply
@@ -173,7 +175,7 @@ impl CellState<'_> {
                 let resp = if idx == bad_idx {
                     json!({"error":{"code":"stale_reference","message":"The app target is no longer valid.","effectStarted":false}})
                 } else {
-                    not_run_response(bad_call_id)
+                    not_run_response(bad_call_id, false)
                 };
                 let mut reply =
                     json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
@@ -196,7 +198,7 @@ impl CellState<'_> {
                     .iter()
                     .find(|(id, _)| *id == item.ctx.call_id)
                     .map(|(_, err)| serialize_app_error(err))
-                    .unwrap_or_else(|| not_run_response(item.ctx.call_id));
+                    .unwrap_or_else(|| not_run_response(item.ctx.call_id, false));
                 let mut reply =
                     json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
                 reply
@@ -314,7 +316,7 @@ impl CellState<'_> {
         let last_call = resolved.last().map(|item| item.ctx.call_id);
         for item in resolved {
             if let Some(halted_id) = batch_halted_by {
-                let resp = not_run_response(halted_id);
+                let resp = not_run_response(halted_id, *cell_halted_by == Some(halted_id));
                 let mut reply =
                     json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"]});
                 reply
