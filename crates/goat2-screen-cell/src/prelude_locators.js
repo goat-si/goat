@@ -148,14 +148,44 @@ const __ambiguous = (steps, count, candidates) => {
 };
 const __missing = (steps, waitMs) =>
   new ScreenError('target_missing', 'Nothing matches ' + __describeSteps(steps) + (waitMs > 0 ? ' within ' + waitMs + ' ms' : '') + '; nothing was sent.', true);
-// One text from its masked forms (the page's own, then the one on a single line): a line stays only where both still have it.
+const __CUT = '…[truncated]';
+// Where the text goes on in the one-line form after a secret: at the next lines of 12 characters that stand there once,
+// or at the last lines.
+const __resume = (parts, from, line, at) => {
+  for (let k = from; k < parts.length; k += 1) {
+    let end = k + 1;
+    let run = parts[k];
+    while (run.length < 12 && end < parts.length) run += ' ' + parts[end++];
+    if (run.endsWith(__CUT)) run = run.slice(0, -__CUT.length);
+    const found = run.length < 12 ? (line.endsWith(' ' + run) ? line.length - run.length - 1 : -1) : line.indexOf(' ' + run, Math.max(0, at - 1));
+    if (found >= at - 1 && found >= 0 && line.indexOf(' ' + run, found + 1) < 0) return { k, at: found + 1 };
+  }
+  return undefined;
+};
+// One text from its masked forms (the page's own, a break, the same on one line): what is hidden in either stays hidden.
 const __textOfForms = (forms) => {
-  const [own, line] = Array.isArray(forms) ? forms.map(String) : [];
-  if (own === undefined || line === undefined) return __normNfc(own);
-  const flat = __normNfc(line);
-  // Desktop marks where it cut a text.
-  const kept = (part) => flat.includes(__normNfc(part.replace(/…\[truncated\]$/, '')));
-  return __normNfc(own.split(/[\r\n]+/).map((part) => (kept(part) ? part : '[REDACTED]')).join(' '));
+  const [own, , second] = Array.isArray(forms) ? forms : [];
+  if (typeof second !== 'string') return __normNfc(own);
+  const cut = second.endsWith(__CUT);
+  const line = __normNfc(cut ? second.slice(0, -__CUT.length) : second);
+  const parts = own.split(/[\r\n]+/).map(__normNfc).filter((part) => part !== '');
+  const kept = [];
+  for (let k = 0, at = 0; k < parts.length; k += 1) {
+    // Desktop marks where it cut a text.
+    const part = parts[k].endsWith(__CUT) ? parts[k].slice(0, -__CUT.length) : parts[k];
+    if (line.startsWith(part, at) && (part !== parts[k] || [undefined, ' '].includes(line[at + part.length]))) {
+      kept.push(parts[k]);
+      at += part.length + 1;
+      continue;
+    }
+    if (cut && part.startsWith(line.slice(at))) return [...kept, line.slice(at) + __CUT].join(' ');
+    kept.push('[REDACTED]');
+    const next = __resume(parts, k + 1, line, at);
+    if (next === undefined) break;
+    ({ at } = next);
+    k = next.k - 1;
+  }
+  return kept.join(' ');
 };
 // Asks the page itself, read-only. Answers undefined when nothing matches yet.
 const __askPage = async (page, steps, mode) => {
@@ -164,7 +194,8 @@ const __askPage = async (page, steps, mode) => {
   const matcher = steps.some((step) => __isRegexSpec(step.name ?? step.text ?? step.hasText)) ? __compileLinearRegex.toString() : 'null';
   const answer = await page.call('tab_evaluate', { expression: __LOCATOR_PAGE_FN + '(' + spec + ', ' + matcher + ')' });
   const found = answer ? answer.result : undefined;
-  if (!found || typeof found !== 'object') throw new ScreenError('unknown_outcome', 'Locator evaluation returned an unexpected result.', false);
+  if (!found || !['ok', 'missing', 'ambiguous', 'unreachable', 'invalid_selector'].includes(found.status))
+    throw new ScreenError('unknown_outcome', 'The page gave the locator no readable answer. It may be masked after a secret on the page; use observe().', false);
   if (found.status === 'invalid_selector') throw __locatorProblem('Invalid CSS selector in locator');
   if (found.status === 'ambiguous')
     throw __ambiguous(steps, found.count, (Array.isArray(found.candidates) ? found.candidates : []).map((item) => ({ ...item, name: __textOfForms(item.name) })));

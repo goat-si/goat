@@ -1801,7 +1801,7 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
       ["select", {"selector":".size >> nth=1","value":"L"}, {"v":{},"c":"confirmed"}],
       ["press_key", {"key":"Enter","selector":"#note"}, {"v":{},"c":"confirmed"}],
       ["tab_evaluate", {}, {"v":{"result":{"status":"ok","count":1}}}],
-      ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":["Buy milk\n Cookie: [REDACTED]\nBearer\nabc","Buy milk Cookie: sid=1 Bearer [REDACTED]"]}}}],
+      ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":["Buy milk\n Cookie: [REDACTED]\nBearer\nabc\nCard\n4\n5\nOrder 45 is done","\n","Buy milk Cookie: sid=1 Bearer [REDACTED] Card [REDACTED] Order 45 is done"]}}}],
       ["observe", {}, OBS-CAP],
       ["tab_evaluate", {}, {"v":{"result":{"status":"ok","selector":"html > :nth-child(2) > :nth-child(99)"}}}],
       ["click", {"selector":"html > :nth-child(2) > :nth-child(99)"}, {"v":{},"c":"confirmed"}],
@@ -1829,7 +1829,7 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
             "firstText": "Add to cart",
             "allOk": true,
             "cut": [false, "string", false, "invalid_argument", "invalid_argument"],
-            "todo": [1, "Buy milk [REDACTED] Bearer [REDACTED]"],
+            "todo": [1, "Buy milk [REDACTED] Order 45 is done"],
             "refusedOk": true,
             "optIns": [true, true, true],
         })
