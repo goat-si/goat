@@ -255,7 +255,7 @@ async fn value_met(
     let (Some(wanted), Some(observation)) = (&condition.value, observation) else {
         return true;
     };
-    let known = super::ops::known_secrets(handle)
+    let known = super::ops::known_and_seen_secrets(handle)
         .await
         .map(|k| k.secret_values());
     if value_is_secret(wanted, known.as_deref()) {
@@ -282,6 +282,10 @@ async fn value_met(
     let Some(node) = element["backendNodeId"].as_u64() else {
         return false;
     };
+    let field = &element["field"];
+    if (field.is_null() || field["kind"] == "contenteditable") && !sees_all_dots(handle).await {
+        return element["text"] == wanted.as_str() || field["value"] == wanted.as_str();
+    }
     let answer = handle
         .call_world(
             scripts::MATCH_VALUE_BY_ID_FN,
@@ -301,6 +305,40 @@ async fn value_met(
     }
 }
 
+/// Whether the page script can tell every text that is drawn as dots. Where it cannot, only the masked observation may
+/// answer: what the script says to a guess that holds a part of such a text would tell whether it is right.
+async fn sees_all_dots(handle: &TabHandle) -> bool {
+    let hidden = Box::pin(super::pierce::closed_slot_secrets(handle)).await;
+    hidden.is_some_and(|hidden| hidden.is_empty())
+}
+
+/// What the page answers to a text that it does not hold. A wait that may not ask about its own text says this instead, so
+/// that a right guess of a hidden text reads like a wrong one.
+async fn answer_to_wrong_text(
+    handle: &TabHandle,
+    args: &PageWaitArgs,
+) -> Option<scripts::PageWaitResult> {
+    let mut args = args.clone();
+    args.text.replace("\u{f0000}\u{f0001}".to_owned())?;
+    let args = [serde_json::to_value(&args).ok()?];
+    let answer = handle.call_world(scripts::PAGE_WAIT_FN, &args).await.ok()?;
+    scripts::parse_page_wait_result(&answer)
+}
+
+/// Why a wait for a text ran out, by one rule for every text. Whether a text overlaps a secret decides who looks for it,
+/// and must not show in the answer.
+async fn why_unmet(
+    handle: &TabHandle,
+    condition: &Condition,
+    args: &PageWaitArgs,
+) -> Option<scripts::PageWaitResult> {
+    let status = status_check(handle, condition).await?;
+    if !status.met {
+        return None;
+    }
+    answer_to_wrong_text(handle, args).await
+}
+
 fn shows_text(element: &Value, needle: &str) -> bool {
     !out_of_sight(element)
         && ["text", "name"]
@@ -318,10 +356,13 @@ async fn page_text_in_view(
     needle: &str,
 ) -> Option<bool> {
     let observation = observation?;
-    let known = super::ops::known_secrets(handle)
+    let known = super::ops::known_and_seen_secrets(handle)
         .await
         .map(|k| k.secret_values());
     if text_overlaps_secret(needle, known.as_deref()) {
+        return None;
+    }
+    if !sees_all_dots(handle).await {
         return None;
     }
     let args = PageWaitArgs {
@@ -585,8 +626,23 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
             .and_then(|a| a.text.as_deref())
             .is_some_and(|t| text_overlaps_secret(t, known.as_deref()))
     };
+    let has_text = args.as_ref().is_some_and(|args| args.text.is_some());
+    let invalid = |answer: &scripts::PageWaitResult| {
+        has_text && answer.reason.as_deref() == Some("invalid_selector")
+    };
+    // A broken selector ends every wait at once, whatever its text is.
+    if let Some(args) = args.as_ref().filter(|args| args.selector.is_some())
+        && let Some(answer) = answer_to_wrong_text(handle, args).await.filter(invalid)
+    {
+        let Some(last) = status_check(handle, condition).await else {
+            return refused("tab_closed");
+        };
+        let spent = started.elapsed().min(budget);
+        return timeout_value(&Checked { met: false, ..last }, spent, Some(&answer));
+    }
     if let Some(args) = args.clone()
         && !text_fenced(super::ops::known_secrets(handle).await)
+        && (!has_text || sees_all_dots(handle).await)
     {
         let mut diag = None;
         let mut failures = 0;
@@ -626,13 +682,16 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
                 tokio::time::sleep(Duration::from_millis(25)).await;
                 continue;
             };
+            // Decided before anything in the answer counts: a page can get such a text during the wait.
+            let hides_words = has_text && !sees_all_dots(handle).await;
+            if hides_words || invalid(&res) || text_fenced(super::ops::known_secrets(handle).await)
+            {
+                failures = MAX_IN_PAGE_FAILURES + 1;
+                break;
+            }
             let met = res.met;
             diag = Some(res);
             if !met {
-                break;
-            }
-            if text_fenced(super::ops::known_secrets(handle).await) {
-                failures = MAX_IN_PAGE_FAILURES + 1;
                 break;
             }
             if let Some(again) = status_check(handle, condition).await
@@ -656,11 +715,15 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
             if last.met && args.text.is_some() {
                 return met_value(&last, started.elapsed());
             }
-            return timeout_value(
-                &Checked { met: false, ..last },
-                started.elapsed(),
-                diag.as_ref(),
-            );
+            // Only a text that the page shows to everyone is out of view.
+            let offscreen = |answer: &scripts::PageWaitResult| {
+                answer.reason.as_deref() == Some("text_offscreen")
+            };
+            if has_text && !diag.as_ref().is_some_and(offscreen) {
+                diag = why_unmet(handle, condition, &args).await;
+            }
+            let spent = started.elapsed().min(budget);
+            return timeout_value(&Checked { met: false, ..last }, spent, diag.as_ref());
         }
     }
     let max_polls = budget.as_millis() as u64 / 100 + 2;
@@ -677,7 +740,12 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
         }
         polls += 1;
         if left().is_zero() || polls >= max_polls {
-            return timeout_value(&checked, started.elapsed(), None);
+            let answer = match &args {
+                Some(args) => why_unmet(handle, condition, args).await,
+                None => None,
+            };
+            let spent = started.elapsed().min(budget);
+            return timeout_value(&checked, spent, answer.as_ref());
         }
         tokio::time::sleep(left().min(Duration::from_millis(100))).await;
     }

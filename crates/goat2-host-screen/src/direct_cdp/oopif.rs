@@ -534,7 +534,9 @@ async fn read_frame(
         return None;
     }
     withhold_fenced_subframes(&mut raw, blocked_hosts);
-    let secrets = frame_secrets(on).await?;
+    let mut secrets = frame_secrets(on).await?;
+    let dotted = Box::pin(super::pierce::closed_slot_secrets(on)).await?;
+    secrets.sensitive_values.extend(dotted);
     // The values must come from the document that was walked, not from one that replaced it since.
     scope_is_open(on, on.frame.as_ref()?).ok()?;
     Some(FrameRead { raw, secrets })

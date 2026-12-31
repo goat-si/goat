@@ -1193,6 +1193,14 @@
       "output": "DATABASE_URL=postgresql://app:[REDACTED]@10.0.0.5:5432/app"
     },
     {
+      "input": "+https://deploy:s3cr3tpass@git.example.com/r 12https://git:s3cr3tpass@git.example.com/r",
+      "output": "+https://deploy:[REDACTED]@git.example.com/r 12https://git:[REDACTED]@git.example.com/r"
+    },
+    {
+      "input": "+https://example.com:8080/a@b.example 3git+ssh://git@github.com/org/repo.git",
+      "output": "+https://example.com:8080/a@b.example 3git+ssh://git@github.com/org/repo.git"
+    },
+    {
       "input": "ssh://git@github.com/org/repo.git and https://example.com:8080/user@example.com",
       "output": "ssh://git@github.com/org/repo.git and https://example.com:8080/user@example.com"
     },
