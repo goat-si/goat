@@ -5,6 +5,7 @@ import type {
   CdpLease,
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
+import { isClipboardShortcut } from "../preview/automation/AutomationPort.ts";
 import { retryOnLadder } from "../preview/automation/ActionabilityRetry.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { clickTargetBlocked, scrollClearOfSticky } from "./ScreenTabClickTarget.ts";
@@ -490,22 +491,25 @@ export async function serveExtendedTabOp(input: {
       const key = request["key"];
       const modifiers = parseModifiers(request["modifiers"]);
       const rawTarget = request["target"];
-      const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
+      const target = parseTarget(rawTarget);
       if (typeof key !== "string" || key.length === 0 || key.length > 64 || modifiers === null || (rawTarget !== undefined && !target)) {
         return refused("params_not_allowed");
       }
+      const desc = keyDescriptor(key, modifiers);
+      // The lease refuses these as well, but only after the click.
+      if (isClipboardShortcut({ ...desc, windowsVirtualKeyCode: desc.vk, modifiers })) return refused("params_not_allowed");
       const field = target && target.kind !== "point" ? await resolveFieldNode(port, tabRef, target) : { node: undefined };
       if ("kind" in field) return field;
-      const verifyOpts = verifyTargetOpts(field.node, deadline, now);
+      // The focused element shows what a key does: it moves the caret or the focus.
+      const verifyOpts = verifyTargetOpts(undefined, deadline, now);
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
-      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyOpts);
-      const desc = keyDescriptor(key, modifiers);
+      let before: Awaited<ReturnType<typeof captureActionSnapshot>> = null;
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
-        if (target) {
-          const clicked = await focusTarget(port, lease, tabRef, target, id, steps, field.node);
-          if (clicked.kind !== "ok") return clicked;
-        }
+        const clicked = target ? await focusTarget(port, lease, tabRef, target, id, steps, field.node) : { kind: "ok" as const };
+        if (clicked.kind !== "ok") return clicked;
+        // What the click changed is not evidence of the key.
+        before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { ...verifyOpts, settleMs: target ? POST_ACTION_SETTLE_MS : 0 });
         const command = editingCommand(key, modifiers);
         const keyParams = {
           key: desc.key,
@@ -515,8 +519,7 @@ export async function serveExtendedTabOp(input: {
         };
         const downParams = {
           ...keyParams,
-          type: command ? "rawKeyDown" : "keyDown",
-          ...(command ? { commands: [command] } : {}),
+          ...(command ? { type: "rawKeyDown", commands: [command] } : { type: "keyDown" }),
           ...(desc.text !== undefined ? { text: desc.text, unmodifiedText: desc.text } : {}),
         };
         const down = await sendEffectStep(lease, "Input.dispatchKeyEvent", downParams, id, steps);

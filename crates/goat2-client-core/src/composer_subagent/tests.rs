@@ -150,20 +150,16 @@ fn fold_tree_bridges_hidden_subagent_counts_mixed_fold_and_breaks_cycles() {
         ThreadFoldOptions::default(),
     );
 
-    assert_eq!(
-        res.root_scoped_ids,
-        vec!["local:owner", "local:cyc-a", "local:cyc-b"]
-    );
+    let got = res.root_scoped_ids;
+    assert_eq!(got, vec!["local:owner", "local:cyc-a", "local:cyc-b"]);
     assert_eq!(res.hidden_subagent_ids, vec!["local:sub-hidden"]);
     assert_eq!(res.nested_children.len(), 2);
     // Attention sorts before Working
     assert_eq!(res.nested_children[0].scoped_id, "peer-b:remote-sub");
     assert_eq!(res.nested_children[0].kind, ThreadChildKind::Subagent);
     assert_eq!(res.nested_children[1].scoped_id, "local:launched-via-sub");
-    assert_eq!(
-        res.nested_children[1].kind,
-        ThreadChildKind::LaunchedSubthread
-    );
+    let got = res.nested_children[1].kind;
+    assert_eq!(got, ThreadChildKind::LaunchedSubthread);
 
     assert_eq!(res.summaries.len(), 1);
     let sum = &res.summaries[0];
@@ -177,10 +173,8 @@ fn fold_tree_bridges_hidden_subagent_counts_mixed_fold_and_breaks_cycles() {
         sum.summary_text,
         "1 thread · 1 subagent · 1 running · 1 needs you"
     );
-    assert_eq!(
-        res.lift_by_parent_id.get("local:owner"),
-        Some(&LaunchLift::Approval)
-    );
+    let got = res.lift_by_parent_id.get("local:owner");
+    assert_eq!(got, Some(&LaunchLift::Approval));
 }
 
 #[test]
@@ -257,17 +251,12 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
         true,
     );
     assert_eq!(replaced.text, "🚀 한글 [main.rs](src/main.rs) ");
-    assert_eq!(
-        replaced.cursor_utf16,
-        replaced.text.encode_utf16().count() as u32
-    );
+    let got = replaced.cursor_utf16;
+    assert_eq!(got, replaced.text.encode_utf16().count() as u32);
 
     for money in ["$5", "$10k", "$9.99", "($5)", "€100", "$1e3", "$.50", "$!"] {
-        assert_eq!(
-            mention_at_end(money),
-            None,
-            "expected no skill trigger for {money}"
-        );
+        let got = mention_at_end(money);
+        assert_eq!(got, None, "expected no skill trigger for {money}");
     }
 
     // Valid `$` skill triggers (including paren boundary and Unicode currency symbol)
@@ -279,10 +268,8 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
     // Suppressed inside inline code & fenced code blocks (even inside blockquotes!)
     let inline_code = "Check `$cxc` and `@file:a";
     let pos_inside_inline = "Check `$cxc".len() as u32;
-    assert_eq!(
-        detect_composer_trigger(inline_code, pos_inside_inline, ComposerSurface::Thread),
-        None
-    );
+    let got = detect_composer_trigger(inline_code, pos_inside_inline, ComposerSurface::Thread);
+    assert_eq!(got, None);
     let fenced = "> ```rust\n> @file:a";
     assert_eq!(mention_at_end(fenced), None);
 
@@ -293,19 +280,13 @@ fn trigger_parser_handles_utf16_emoji_korean_currency_code_and_prefixes() {
     assert!(should_fetch_computer_use_targets("safari"));
 
     let pr = "Fix (#123";
-    assert_eq!(
-        mention_at_end(pr).unwrap().kind,
-        ComposerTriggerKind::PullRequest
-    );
-    assert_eq!(
-        detect_composer_trigger(pr, pr.len() as u32, ComposerSurface::BotChat),
-        None
-    );
+    let got = mention_at_end(pr).unwrap().kind;
+    assert_eq!(got, ComposerTriggerKind::PullRequest);
+    let got = detect_composer_trigger(pr, pr.len() as u32, ComposerSurface::BotChat);
+    assert_eq!(got, None);
 
-    assert_eq!(
-        detect_composer_trigger("/usr/bin", 4, ComposerSurface::Thread),
-        None
-    );
+    let got = detect_composer_trigger("/usr/bin", 4, ComposerSurface::Thread);
+    assert_eq!(got, None);
 }
 
 #[test]
@@ -346,18 +327,12 @@ fn slash_menu_and_router_handle_builtins_provider_skills_sidechat_and_botchat() 
         }
     );
     // Inside SideChat, `/side` is NOT intercepted as nested side chat
-    assert_eq!(
-        route_submitted_slash_command("/side nested", &side_ctx),
-        pass("/side nested")
-    );
-    assert_eq!(
-        route_submitted_slash_command("/skill:cxc-loop run tests", &thread_ctx),
-        pass("$cxc-loop run tests")
-    );
-    assert_eq!(
-        route_submitted_slash_command("/clear", &thread_ctx),
-        ComposerSlashRoute::ClearSession
-    );
+    let got = route_submitted_slash_command("/side nested", &side_ctx);
+    assert_eq!(got, pass("/side nested"));
+    let got = route_submitted_slash_command("/skill:cxc-loop run tests", &thread_ctx);
+    assert_eq!(got, pass("$cxc-loop run tests"));
+    let got = route_submitted_slash_command("/clear", &thread_ctx);
+    assert_eq!(got, ComposerSlashRoute::ClearSession);
     assert_eq!(
         route_submitted_slash_command("/goal ship it", &thread_ctx),
         ComposerSlashRoute::ProviderCommand {
@@ -379,10 +354,8 @@ fn slash_menu_and_router_handle_builtins_provider_skills_sidechat_and_botchat() 
 
 #[test]
 fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope() {
-    assert_eq!(
-        canonical_capability_uri(ComposerCapabilityKind::Phone),
-        "goat-context://v1/phone-capability/capability_phone"
-    );
+    let got = canonical_capability_uri(ComposerCapabilityKind::Phone);
+    assert_eq!(got, "goat-context://v1/phone-capability/capability_phone");
 
     let draft = "Use [@Phone](capability:phone) and [Browser](goat-context://v1/capability/capability_browser) with [Studio](goat-context://v1/thread/thr_1)";
     let records = vec![
@@ -405,10 +378,8 @@ fn context_serializer_fixes_phone_uri_validates_records_and_roundtrips_envelope(
     assert_eq!(prepared_start.stripped_record_count, 2);
     assert_eq!(prepared_start.context_record_count, 1);
     assert!(prepared_start.has_remote_thread_context);
-    assert_eq!(
-        prepared_start.remote_thread_machine_names,
-        vec!["Mac Studio"]
-    );
+    let got = prepared_start.remote_thread_machine_names;
+    assert_eq!(got, vec!["Mac Studio"]);
     assert_eq!(prepared_start.bot_target_id, None);
     assert_eq!(
         prepared_start.capabilities,

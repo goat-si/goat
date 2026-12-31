@@ -103,6 +103,13 @@ pub(super) fn ready_for_answer(
     })
 }
 
+/// Read off the async threads. None as well when it cannot be read.
+pub(super) async fn vault_lock_status(host: &Host) -> Option<goat2_contracts::VaultLockStatus> {
+    let dir = host.options().data_dir.join("secrets");
+    let read = move || crate::secrets::ManagedSecretsVault::lock_status(&dir);
+    tokio::task::spawn_blocking(read).await.ok()?
+}
+
 /// Where this host's Vault is, while the host still answers commands.
 #[allow(clippy::result_large_err)] // reason: CommandError is the command router's wire error type
 pub(super) fn vault_place(host: &Host) -> Result<VaultPlace, CommandError> {
