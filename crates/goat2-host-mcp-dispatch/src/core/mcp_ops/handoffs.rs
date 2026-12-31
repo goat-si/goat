@@ -639,6 +639,7 @@ async fn captcha_cell(cell: &str, from: InputSource, end: &'static str) {
         ScreenTabController, ScreenTabEventKind, ScreenTabRequest::*,
     };
     use goat2_contracts::{RunId, RuntimeMode};
+    use goat2_host_core::core::PeerToolSurface as _;
     use std::sync::atomic::AtomicBool;
     crate::screen::test_support::ensure_helper();
     let dir = tempfile::tempdir().unwrap();
@@ -711,7 +712,7 @@ async fn captcha_cell(cell: &str, from: InputSource, end: &'static str) {
     assert!(relay.event_with_controller(desk.seq, &key, &original, &state, None, agent));
     let code = "const tab = await screen.openTab({url:'https://example.org/'}); for (let i=0;i<2;i++) try { await tab.press('Enter') } catch {} return 1";
     if cell == "code" {
-        let service = goat2_host_mcp::Service::for_test(Arc::new(crate::McpSurface(host.clone())));
+        let service = goat2_host_mcp::Service::for_test(crate::surface::McpDispatch.tools(host));
         let breaker =
             goat2_host_mcp::circuit_breaker::McpCircuitBreaker::new(Default::default()).unwrap();
         let grant = McpGrant {
