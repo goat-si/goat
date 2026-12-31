@@ -1172,8 +1172,9 @@ async fn closed_shadow_controls_take_select_select_text_and_checked() {
         ok_parts(run_op(&port, &tab, op).await);
     }
     let check = json!({"op": "click", "target": boxed, "checked": true});
-    let (_, value) = ok_parts(run_op(&port, &tab, check.clone()).await);
-    let value = value.unwrap();
+    let value = ok_parts(run_op(&port, &tab, check.clone()).await)
+        .1
+        .unwrap();
     assert_eq!(value["pressed"], true, "{value}");
     assert_eq!(value["checked"], true, "{value}");
     let (_, again) = ok_parts(run_op(&port, &tab, check).await);
@@ -1337,8 +1338,7 @@ async fn a_checked_click_that_leaves_the_page_reads_nothing_from_the_next_one() 
     .await;
     let tab = open(&port, &server.url("/")).await;
     let set = json!({"op": "click", "target": selector("#box"), "checked": true});
-    let (_, value) = ok_parts(run_op(&port, &tab, set).await);
-    let value = value.unwrap();
+    let value = ok_parts(run_op(&port, &tab, set).await).1.unwrap();
     assert_eq!(value["pressed"], json!(true), "{value}");
     assert!(
         value.get("checked").is_none() && value.get("suspected_noop").is_none(),
