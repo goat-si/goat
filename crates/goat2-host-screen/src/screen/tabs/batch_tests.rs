@@ -180,6 +180,7 @@ async fn batch_enforces_1_to_25_bounds_and_atomic_preflight_refusals() {
         json!({"method": "tab_batch", "args": {"steps": []}}),
         json!({"method": "observe", "args": {"screenshot": true}}),
         json!({"method": "observe", "args": {"annotate": true}}),
+        json!({"method": "press_key", "args": {"key": "cmd+c", "selector": "#ok"}}),
     ] {
         let frame = json!({
             "callId": 4,

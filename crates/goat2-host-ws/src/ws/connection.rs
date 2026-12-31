@@ -478,6 +478,10 @@ pub(super) async fn connection(
                             send(&tx, refused);
                             continue;
                         }
+                        if let Some(refused) = phone::PhoneSession::captcha_done_refusal(&frame, phone.as_ref(), local_window) {
+                            send(&tx, refused);
+                            continue;
+                        }
                         // Lane W2-B12: a chat approval, and a click on a change to GOAT itself, need a listed owner-trust pairing.
                         if let Some(ref p) = phone
                             && phone::policy::needs_owner_trust(&frame)

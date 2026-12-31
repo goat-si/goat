@@ -1,3 +1,4 @@
+import "../../packages/shared/src/testing/gitEnv.setup.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";

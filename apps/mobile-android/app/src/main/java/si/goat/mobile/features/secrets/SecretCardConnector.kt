@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.storage.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.AndroidEncryptedSecretStore
 import si.goat.mobile.core.transport.MachinePinStore
 import si.goat.mobile.core.transport.PersistedPairedHost
@@ -34,6 +36,7 @@ import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.secretproviders.OnePasswordAccount
 import si.goat.mobile.features.settings.secretproviders.OnePasswordAccounts
 import si.goat.mobile.features.settings.secretproviders.liveSecretProvidersClient
+import si.goat.mobile.features.threads.attach.findActivityOrNull
 import si.goat.mobile.features.threads.detail.ThreadPendingSecretRequest
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 import si.goat.mobile.navigation.GoatRoute
@@ -110,6 +113,7 @@ internal fun rememberSecretCardConnections(request: ThreadPendingSecretRequest, 
         val pins = store?.let(::MachinePinStore)
         val seal = DirectSecretSealUniFfi
         val signer = AndroidBiometricApprovalSigner(context)
+        val personCheck = (context.findActivityOrNull() as? FragmentActivity)?.let(::AndroidBiometricApprovalAuthorizer)
         val delivery = LiveEnvelopeDelivery(threadId, runtime::isDirectlyConnected) { transport, params, id ->
             runtime.performCanonicalRpc(transport, "answer_secret_envelope", params, id)
         }
@@ -137,6 +141,7 @@ internal fun rememberSecretCardConnections(request: ThreadPendingSecretRequest, 
                 origin = facts.canonicalOrigin,
             ),
             remoteVault = liveRemoteVaultCalls(runtime, ref?.threadId ?: ids.threadId, coreClient as? LiveViewHostRpc),
+            confirmPerson = personCheck?.let { check -> { title, site, card -> check.authorize(title, site, card) } },
             path = {
                 val (transport, machine) = runtime.answerRoute(ref, ids.environmentId)
                 secretAnswerPath(transport ?: ids.environmentId, machine, runtime.allHostsProvider())

@@ -1939,6 +1939,7 @@ export type * from "./VaultFenceHostStatus.ts";
 export type * from "./VaultItemKind.ts";
 export type * from "./VaultItemKindKnown.ts";
 export type * from "./VaultItemMetadataSummary.ts";
+export type * from "./VaultLockStatus.ts";
 export type * from "./VaultLoginSaved.ts";
 export type * from "./VaultLoginState.ts";
 export type * from "./VaultPageLogin.ts";

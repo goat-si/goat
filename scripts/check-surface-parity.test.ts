@@ -1,5 +1,6 @@
 // RED-first cases for scripts/check-surface-parity.ts: each gate fails on a synthetic drift and passes on clean input,
 // the paired diff runs against a real throw-away git history, and the whole check passes on this repository's tree.
+import "../packages/shared/src/testing/gitEnv.setup.ts";
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

@@ -35787,6 +35787,10 @@
             },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget",
+              "description": "Clicked first. For an element the key goes out only when the focus landed there."
             }
           },
           "required": [
@@ -46488,6 +46492,18 @@
       },
       "type": "object"
     },
+    "VaultLockStatus": {
+      "description": "Whether a Vault that can be locked is locked now.",
+      "properties": {
+        "locked": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "locked"
+      ],
+      "type": "object"
+    },
     "VaultLoginSaved": {
       "description": "What saving a login did. After exists nothing changed: the login has another password, and nobody agreed to replace it.",
       "enum": [
@@ -49569,6 +49585,10 @@
         "vaultItems": {
           "description": "This host answers create_vault_item, change_vault_password, save_vault_login and check_vault_login.",
           "type": "boolean"
+        },
+        "vaultLock": {
+          "$ref": "#/$defs/VaultLockStatus",
+          "description": "Sent when lock_vault works here: the Vault has a passphrase and something in it. Sent again when a person\nlocks or unlocks it."
         },
         "vcsLiveStatus": {
           "description": "True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,\n`subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).\nOmitted when false.",

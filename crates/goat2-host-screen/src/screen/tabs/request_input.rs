@@ -1,5 +1,6 @@
 //! Building the desktop request for the navigation, observe, input and wait tab methods.
 use super::*;
+use crate::screen::child::tab_call::classify_tab_press_key_clipboard_chord;
 use goat2_contracts::screen_relay::{ScreenTabDragPath, ScreenTabDragSteps, ScreenTabObserveQuery};
 
 /// The request for one of the navigation, observe, input and wait methods on a resolved tab.
@@ -431,10 +432,33 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            let Ok(target) = parse_target(args) else {
+                return Err((
+                    invalid_arg(
+                        "Invalid target for press_key; nothing was sent.",
+                        "Pass an observed element handle, CSS selector, point, or omit target.",
+                    ),
+                    false,
+                ));
+            };
+            // The person could copy something while the engine clicks, after the clipboard was checked.
+            let chord = args
+                .as_object()
+                .and_then(classify_tab_press_key_clipboard_chord);
+            if target.is_some() && chord.is_some() {
+                return Err((
+                    invalid_arg(
+                        "A copy, cut or paste key takes no target; nothing was sent.",
+                        "Click the target, then press the key without one.",
+                    ),
+                    false,
+                ));
+            }
             ScreenTabRequest::PressKey {
                 tab_ref: tab_ref.clone(),
                 key,
                 modifiers,
+                target,
             }
         }
         TabMethod::Scroll => {
