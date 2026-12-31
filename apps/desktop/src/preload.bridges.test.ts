@@ -40,6 +40,7 @@ interface ThreadPopoutsBridge {
 interface DesktopBridge extends ExposedUpdatesBridge, ExposedPasskeysBridge {
   readonly preview?: DesktopPreviewBridge;
   readonly threadPopouts?: ThreadPopoutsBridge;
+  readonly loginOffers?: unknown;
   onDeepLink(listener: (link: unknown) => void): () => void;
   getWindowFullscreenState(): boolean;
   getMacosTitlebarMetrics(): unknown;
@@ -164,19 +165,6 @@ describe("preload desktop updater bridge", () => {
     );
   });
 
-  it("withholds all updater methods from untrusted pages", () => {
-    const { desktop } = loadPreload(null);
-    assert.equal(desktop.getUpdateState, undefined);
-    assert.equal(desktop.setUpdateChannel, undefined);
-    assert.equal(desktop.setInstallPolicy, undefined);
-    assert.equal(desktop.checkForUpdate, undefined);
-    assert.equal(desktop.downloadUpdate, undefined);
-    assert.equal(desktop.installUpdate, undefined);
-    assert.equal(desktop.onUpdateState, undefined);
-    assert.equal(desktop.restartHostCore, undefined);
-    assert.equal(desktop.confirmUpdateWorkspace, undefined);
-  });
-
   it("passes the host core state, the app-only choice and Restart host now", async () => {
     const { desktop, invokes, listeners } = loadPreload();
     const received: DesktopUpdateState[] = [];
@@ -254,11 +242,6 @@ describe("preload desktop passkeys bridge", () => {
     emit(validIdle);
     assert.equal(received.length, 2);
   });
-
-  it("withholds passkeys bridge from untrusted pages", () => {
-    const { desktop } = loadPreload(null);
-    assert.equal(desktop.passkeys, undefined);
-  });
 });
 
 describe("preload preview bridges", () => {
@@ -276,31 +259,13 @@ describe("preload preview bridges", () => {
     await preview.downloads.cancel("dl_1");
     await preview.setColorScheme("tab_1", "dark");
 
-    assert.deepEqual(structuredClone(invokes), [
-      {
-        channel: "desktop:preview-get-config",
-        args: [{ environmentId: "local", profileId: "work", incognito: true }],
-      },
-      {
-        channel: "desktop:preview-clear-cookies",
-        args: [{ environmentId: "local", profileId: "work" }],
-      },
-      {
-        channel: "desktop:preview-clear-cache",
-        args: [{ environmentId: "local", incognito: true }],
-      },
-      {
-        channel: "desktop:preview-downloads-list",
-        args: [],
-      },
-      {
-        channel: "desktop:preview-download-cancel",
-        args: [{ downloadId: "dl_1" }],
-      },
-      {
-        channel: "desktop:preview-set-color-scheme",
-        args: [{ tabId: "tab_1", colorScheme: "dark" }],
-      },
+    assert.deepEqual(structuredClone(invokes).map(({ channel, args }) => [channel, ...args]), [
+      ["desktop:preview-get-config", { environmentId: "local", profileId: "work", incognito: true }],
+      ["desktop:preview-clear-cookies", { environmentId: "local", profileId: "work" }],
+      ["desktop:preview-clear-cache", { environmentId: "local", incognito: true }],
+      ["desktop:preview-downloads-list"],
+      ["desktop:preview-download-cancel", { downloadId: "dl_1" }],
+      ["desktop:preview-set-color-scheme", { tabId: "tab_1", colorScheme: "dark" }],
     ]);
 
     const updates: DesktopPreviewDownloadRecord[] = [];
@@ -327,11 +292,6 @@ describe("preload preview bridges", () => {
 
     unsubscribe();
     assert.equal(listeners.has("desktop:preview-download-update"), false);
-  });
-
-  it("withholds preview bridge from untrusted pages", () => {
-    const { desktop } = loadPreload(null);
-    assert.equal(desktop.preview, undefined);
   });
 });
 
@@ -377,17 +337,15 @@ describe("preload thread popouts", () => {
     assert.equal(listeners.has("goat2:thread-popout-closed"), false);
     assert.deepEqual(structuredClone(heard), [{ threadId: "t-1", machineId: null }]);
   });
-
-  it("gives a page main does not trust no popout bridge", () => {
-    const { desktop } = loadPreload(null);
-    assert.equal(desktop.threadPopouts, undefined);
-  });
 });
 
-it("withholds onMenuAction and getWindowZoomFactor from untrusted pages", () => {
+it("gives a page main does not trust none of these bridges", () => {
   const { desktop } = loadPreload(null);
-  assert.equal(desktop.onMenuAction, undefined);
-  assert.equal(desktop.getWindowZoomFactor, undefined);
+  const names = [
+    "getUpdateState", "setUpdateChannel", "setInstallPolicy", "checkForUpdate", "downloadUpdate", "installUpdate", "onUpdateState", "restartHostCore",
+    "confirmUpdateWorkspace", "passkeys", "preview", "threadPopouts", "onMenuAction", "getWindowZoomFactor", "loginOffers",
+  ] satisfies ReadonlyArray<keyof DesktopBridge>;
+  assert.deepEqual(names.filter((name) => desktop[name] !== undefined), []);
 });
 
 it("refcounts permission listeners and announces readiness again after resubscription", () => {

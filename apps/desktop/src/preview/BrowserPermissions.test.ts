@@ -177,29 +177,27 @@ describe("browser permissions", () => {
   });
 });
 
+/** A dock bridge with a listener, numbered request ids and a record of what it asked and settled. */
+const makeDock = (options: Partial<Parameters<typeof createBrowserPermissionDockBridge>[0]> = {}) => {
+  const requests: BrowserPermissionRequest[] = [];
+  const settled: BrowserPermissionSettledEvent[] = [];
+  let idSeq = 1;
+  const bridge = createBrowserPermissionDockBridge({
+    hasDockListener: () => true, onRequest: (req) => requests.push(req), onSettled: (ev) => settled.push(ev), randomId: () => "req-" + idSeq++, ...options,
+  });
+  return { bridge, requests, settled, request: install(bridge.promptPermission).request };
+};
+
 describe("createBrowserPermissionDockBridge", () => {
   it("fails closed immediately when no dock listener is available", async () => {
-    const requests: BrowserPermissionRequest[] = [];
-    const bridge = createBrowserPermissionDockBridge({
-      hasDockListener: () => false,
-      onRequest: (req) => requests.push(req),
-    });
-    const { request } = install(bridge.promptPermission);
+    const { bridge, requests, request } = makeDock({ hasDockListener: () => false });
     assert.equal(await request("geolocation", { requestingUrl: "https://maps.test/" }), false);
     assert.equal(requests.length, 0);
     assert.equal(bridge.listPending().length, 0);
   });
 
   it("coalesces concurrent identical requests and enforces maxPending", async () => {
-    const requests: BrowserPermissionRequest[] = [];
-    let idSeq = 1;
-    const bridge = createBrowserPermissionDockBridge({
-      hasDockListener: () => true,
-      onRequest: (req) => requests.push(req),
-      randomId: () => `req-${idSeq++}`,
-      maxPending: 2,
-    });
-    const { request } = install(bridge.promptPermission);
+    const { bridge, requests, request } = makeDock({ maxPending: 2 });
 
     // Two concurrent media requests for same origin/devices (different order) coalesce into one prompt.
     const m1 = request("media", { securityOrigin: "https://meet.test", mediaTypes: ["video", "audio"] });
@@ -221,14 +219,7 @@ describe("createBrowserPermissionDockBridge", () => {
   });
 
   it("cancels pending requests on requester destroy or cross-origin navigation and cleans up listeners", async () => {
-    const settled: BrowserPermissionSettledEvent[] = [];
-    let idSeq = 1;
-    const bridge = createBrowserPermissionDockBridge({
-      hasDockListener: () => true,
-      onSettled: (ev) => settled.push(ev),
-      randomId: () => `req-${idSeq++}`,
-    });
-    const { request } = install(bridge.promptPermission);
+    const { bridge, settled, request } = makeDock();
 
     // Same-origin navigation keeps request pending; cross-origin navigation cancels it.
     const wc1 = makeFakeRequester(11);
@@ -265,13 +256,8 @@ describe("createBrowserPermissionDockBridge", () => {
   });
 
   it("handles timeout and destroy cleanly", async () => {
-    const settled: BrowserPermissionSettledEvent[] = [];
     const timers: Array<{ cb: () => void; cleared: boolean }> = [];
-    let idSeq = 1;
-    const bridge = createBrowserPermissionDockBridge({
-      hasDockListener: () => true,
-      onSettled: (ev) => settled.push(ev),
-      randomId: () => `req-${idSeq++}`,
+    const { bridge, settled, request } = makeDock({
       timeoutMs: 500,
       setTimeout: (cb) => {
         const entry = { cb, cleared: false };
@@ -282,7 +268,6 @@ describe("createBrowserPermissionDockBridge", () => {
         (handle as { cleared: boolean }).cleared = true;
       },
     });
-    const { request } = install(bridge.promptPermission);
 
     const p1 = request("geolocation", { requestingUrl: "https://timeout.test/" });
     assert.equal(timers.length, 1);
@@ -301,43 +286,21 @@ describe("createBrowserPermissionDockBridge", () => {
   });
 
   it("isolates openExternal coalescing by origin, enforces maxPendingPerOrigin, and cancels pending without destroying bridge", async () => {
-    const requests: BrowserPermissionRequest[] = [];
-    const settled: BrowserPermissionSettledEvent[] = [];
-    let idSeq = 1;
     let dockReady = true;
-    const bridge = createBrowserPermissionDockBridge({
-      hasDockListener: () => dockReady,
-      onRequest: (req) => requests.push(req),
-      onSettled: (ev) => settled.push(ev),
-      randomId: () => `req-${idSeq++}`,
-      maxPending: 10,
-      maxPendingPerOrigin: 2,
-    });
-    const { request } = install(bridge.promptPermission);
+    const { bridge, requests, settled, request } = makeDock({ hasDockListener: () => dockReady, maxPending: 10, maxPendingPerOrigin: 2 });
+    const mail = (page: string, name: string) => request("openExternal", { requestingUrl: page, externalURL: "mailto:" + name + "@example.com" });
 
     // Two distinct origins requesting the same external URL do NOT coalesce into one prompt.
-    const extA = request("openExternal", {
-      requestingUrl: "https://a.test/page",
-      externalURL: "mailto:hi@example.com",
-    });
-    const extB = request("openExternal", {
-      requestingUrl: "https://b.test/page",
-      externalURL: "mailto:hi@example.com",
-    });
+    const extA = mail("https://a.test/page", "hi");
+    const extB = mail("https://b.test/page", "hi");
     assert.equal(requests.length, 2);
     assert.equal(requests[0]?.origin, "https://a.test");
     assert.equal(requests[1]?.origin, "https://b.test");
 
     // Per-origin cap (maxPendingPerOrigin=2) prevents one origin from starving another.
-    const extA2 = request("openExternal", {
-      requestingUrl: "https://a.test/page",
-      externalURL: "mailto:two@example.com",
-    });
+    const extA2 = mail("https://a.test/page", "two");
     assert.equal(requests.length, 3);
-    const extA3 = await request("openExternal", {
-      requestingUrl: "https://a.test/page",
-      externalURL: "mailto:three@example.com",
-    });
+    const extA3 = await mail("https://a.test/page", "three");
     assert.equal(extA3, false);
     assert.equal(requests.length, 3);
 
@@ -408,8 +371,8 @@ describe("agent-controlled browser permissions", () => {
     assert.equal(check(null, "fullscreen", "https://frame.test", { embeddingOrigin: "https://person.test/" }), false);
   });
 
-  it("drops a location, capture or external-app answer that arrives after the agent took the tab", async () => {
-    for (const permission of ["geolocation", "media", "openExternal"]) {
+  it("drops an answer that arrives after the agent took the tab", async () => {
+    for (const permission of ["geolocation", "media", "openExternal", "clipboard-read"]) {
       let agentDrives = false;
       let answer: ((value: "allow-origin") => void) | undefined;
       const { request, check } = install((_requester, _prompt, callback) => { answer = callback; }, "linux", {
@@ -423,22 +386,6 @@ describe("agent-controlled browser permissions", () => {
       agentDrives = false;
       assert.equal(check(tab as never, permission, "https://a.test", { mediaType: "audio" }), false, permission + " is not remembered");
     }
-  });
-
-  it("drops a clipboard answer that arrives after the agent took the tab", async () => {
-    let agentDrives = false;
-    let answer: ((value: "allow-origin") => void) | undefined;
-    const prompt = mock.fn<PromptPermission>((_requester, _prompt, callback) => {
-      answer = callback;
-    });
-    const { request, check } = install(prompt, "linux", { isAgentControlledWebContents: () => agentDrives });
-    const tab = makeFakeRequester();
-    const pending = request("clipboard-read", details, tab);
-    agentDrives = true;
-    answer?.("allow-origin");
-    assert.equal(await pending, false);
-    agentDrives = false;
-    assert.equal(check(tab as never, "clipboard-read", "https://a.test"), false);
   });
 
   it("logs the permission and origin only, once per origin", async () => {

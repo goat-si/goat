@@ -247,7 +247,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     },
   );
   // The host has no command that saves a login yet. Without a writer no page is asked for one.
-  const loginOffers = m.installBrowserLoginOffers({ ipcMain, app, manager: previewManager, trustedInvoke, isAppUrl, contentsOf: (id) => webContents.fromId(id), writer: null, log });
+  const loginOffers = m.installBrowserLoginOffers({ ipcMain, app, platform: process.platform, touchId: systemPreferences, manager: previewManager, trustedInvoke, isAppUrl, contentsOf: (id) => webContents.fromId(id), writer: null, log });
   const screenRelay = createScreenRelay({
     guide: { showPermissionGuide: m.showPermissionGuide, closePermissionGuide: m.closePermissionGuide },
     permissionGuideAvailable: packagedGuideAvailable(process.platform, app.isPackaged),

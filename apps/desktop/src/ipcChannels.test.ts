@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { it } from "node:test";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
+import { LOGIN_OFFER_CHANNELS } from "./preview/loginOfferIpc.ts";
 
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -28,17 +29,18 @@ const MAIN_SOURCES: ReadonlyArray<readonly [path: string, use: RegExp, mayHoldLi
   ["./notifications/desktopNotificationIpc.ts", /(?:ipc\.(?:on|handle)|\.send)\(\s*IPC_CHANNELS\.([A-Z_]+)/gu],
   ["./rpc/mainMessagePortRpc.ts", /\.postMessage\(\s*IPC_CHANNELS\.([A-Z_]+)/gu],
   ["./security/docViewerIsolation.ts", /(?:ipcMain\.handle|owner\.send)\(\s*IPC_CHANNELS\.([A-Z_]+)/gu],
-  ["./preview/loginOfferIpc.ts", MAIN_CALL],
+  ["./preview/loginOfferIpc.ts", /(?:ipcMain\.handle|contents\.send)\(LOGIN_OFFER_CHANNELS\.([A-Z_]+)/gu, true],
   ["./permissions/MacPermissionHelper.ts", /IPC_CHANNELS\.(MAC_PERMISSION_HELPER)/gu, true],
 ];
 
 it("keeps sandboxed preload channels and main handlers in sync", () => {
   const literals = new Set(PRELOADS.flatMap((path) => [...read(path).matchAll(/["'](goat2:[a-z-]+)["']/gu)].map((match) => match[1])));
-  const values = Object.values(IPC_CHANNELS);
+  const channels = { ...IPC_CHANNELS, ...LOGIN_OFFER_CHANNELS };
+  const values = Object.values(channels);
   assert.equal(new Set(values).size, values.length);
   assert.deepEqual([...literals].sort(), [...values].sort());
   const used = new Set(MAIN_SOURCES.flatMap(([path, use]) => [...read(path).matchAll(use)].map((match) => match[1])));
-  assert.deepEqual([...used].sort(), Object.keys(IPC_CHANNELS).sort());
+  assert.deepEqual([...used].sort(), Object.keys(channels).sort());
   for (const [path, , mayHoldLiterals] of MAIN_SOURCES) {
     if (!mayHoldLiterals) assert.doesNotMatch(read(path), /["']goat2:[a-z-]+["']/u, path);
   }

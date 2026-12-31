@@ -407,9 +407,13 @@ export type DesktopPreviewLoginOfferEvent =
   | { readonly type: "offer"; readonly offer: DesktopPreviewLoginOffer }
   | { readonly type: "settled"; readonly offerId: string; readonly outcome: DesktopPreviewLoginOfferOutcome };
 
+export type DesktopPreviewLoginUnlockResult = "unlocked" | "locked" | "cancelled";
+
 export interface DesktopPreviewLoginOffersBridge {
   list: () => Promise<ReadonlyArray<DesktopPreviewLoginOffer>>;
   respond: (offerId: string, response: DesktopPreviewLoginOfferResponse) => Promise<DesktopPreviewLoginOfferResult>;
+  /** Opens the Vault and saves what waits for it. reason completes the system prompt "GOAT is trying to ...". */
+  unlock: (reason: string) => Promise<DesktopPreviewLoginUnlockResult>;
   onEvent: (listener: (event: DesktopPreviewLoginOfferEvent) => void) => () => void;
 }
 

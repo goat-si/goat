@@ -120,6 +120,14 @@ const makeFakeDownloadSession = (): FakeDownloadSession => {
   };
 };
 
+/** A manager that listens to a session of its own. */
+const makeManaged = (options: Parameters<typeof createBrowserDownloadManager>[0]) => {
+  const manager = createBrowserDownloadManager(options);
+  const session = makeFakeDownloadSession();
+  manager.installOnSession(session);
+  return { manager, session };
+};
+
 describe("Downloads path helpers", () => {
   it("sanitizes filenames against traversal, separators, control chars, leading dots, and excessive length", () => {
     assert.equal(sanitizeDownloadFilename("report.pdf"), "report.pdf");
@@ -187,13 +195,11 @@ describe("Downloads path helpers", () => {
 
 describe("createBrowserDownloadManager", () => {
   it("cancels active progressing downloads and rejects unknown or completed downloads", () => {
-    const manager = createBrowserDownloadManager({
+    const { manager, session } = makeManaged({
       getDownloadsDir: () => "/tmp/downloads",
       pathExists: () => false,
       mkdir: () => undefined,
     });
-    const session = makeFakeDownloadSession();
-    manager.installOnSession(session);
 
     const events: Array<DesktopPreviewDownloadRecord> = [];
     manager.onUpdate((record) => events.push(record));
@@ -231,15 +237,13 @@ describe("createBrowserDownloadManager", () => {
 
   it("enforces per-tab concurrency caps, rate limits, policy cancellation, and throttles progress events", () => {
     let clock = 10_000;
-    const manager = createBrowserDownloadManager({
+    const { manager, session } = makeManaged({
       now: () => clock,
       maxConcurrentPerWebContents: 2,
       maxDownloadsPerWindow: 3,
       rateWindowMs: 60_000,
       progressThrottleMs: 250,
     });
-    const session = makeFakeDownloadSession();
-    manager.installOnSession(session);
 
     const emitted: Array<DesktopPreviewDownloadRecord> = [];
     manager.onUpdate((r) => emitted.push(r));
@@ -280,11 +284,9 @@ describe("createBrowserDownloadManager", () => {
     assert.equal(manager.listDownloads().length, 3);
 
     // Explicit policy cancel cancels before tracking.
-    const cancelManager = createBrowserDownloadManager({
+    const { manager: cancelManager, session: session2 } = makeManaged({
       resolveSaveTarget: () => ({ mode: "cancel", reason: "blocked-by-test" }),
     });
-    const session2 = makeFakeDownloadSession();
-    cancelManager.installOnSession(session2);
     const blocked = makeFakeDownloadItem({ url: "https://example.com/bad.exe", filename: "bad.exe" });
     session2.emitWillDownload(blocked, { id: 88 });
     assert.equal(blocked.cancelCalls, 1);
@@ -293,26 +295,10 @@ describe("createBrowserDownloadManager", () => {
 
   it("resolves deterministic traversal-safe per-thread agent download directories matching Rust upload_guard", () => {
     const dataDir = "/data/goat2";
-    assert.equal(
-      resolveAgentDownloadsDir(dataDir, "thr_abc123"),
-      join(dataDir, AGENT_DOWNLOADS_DIR_NAME, "t-thr_abc123-36575414247d"),
-    );
-    assert.equal(
-      resolveAgentDownloadsDir(dataDir, "repl-session:repl-42"),
-      join(dataDir, AGENT_DOWNLOADS_DIR_NAME, "t-repl-session_rep-60d1cf6af9f9"),
-    );
-    assert.equal(
-      resolveAgentDownloadsDir(dataDir, "../../etc/passwd"),
-      join(dataDir, AGENT_DOWNLOADS_DIR_NAME, "t-etc_passwd-3754d6cb3a38"),
-    );
-    assert.equal(
-      resolveAgentDownloadsDir(dataDir, null),
-      join(dataDir, AGENT_DOWNLOADS_DIR_NAME, "unscoped"),
-    );
-    assert.equal(
-      resolveAgentDownloadsDir(dataDir, "   "),
-      join(dataDir, AGENT_DOWNLOADS_DIR_NAME, "unscoped"),
-    );
+    for (const [thread, bucket] of [
+      ["thr_abc123", "t-thr_abc123-36575414247d"], ["repl-session:repl-42", "t-repl-session_rep-60d1cf6af9f9"],
+      ["../../etc/passwd", "t-etc_passwd-3754d6cb3a38"], [null, "unscoped"], ["   ", "unscoped"],
+    ] as const) assert.equal(resolveAgentDownloadsDir(dataDir, thread), join(dataDir, AGENT_DOWNLOADS_DIR_NAME, bucket));
   });
 
   it("isolates per-thread agent downloads, prevents overwrite, blocks symlink/base escapes, and enforces auto-save size cap", () => {
@@ -334,14 +320,12 @@ describe("createBrowserDownloadManager", () => {
       const evilBucket = resolveAgentDownloadsDir(dataDir, "thr_evil");
       symlinkSync(outside, evilBucket);
 
-      const manager = createBrowserDownloadManager({
+      const { manager, session } = makeManaged({
         isAgentOrBackground: (wc) => threadMap.has(wc.id),
         agentDownloadsBaseDir: baseDir,
         getAgentDownloadsDir: (wc) => resolveAgentDownloadsDir(dataDir, threadMap.get(wc.id) ?? null),
         maxAutoSaveBytes: 1_024,
       });
-      const session = makeFakeDownloadSession();
-      manager.installOnSession(session);
 
       // Thread A downloads two files with the same name -> isolated in thread A's bucket, no overwrite.
       const a1 = makeFakeDownloadItem({ url: "https://example.com/a.csv", filename: "../evil/report.csv", totalBytes: 512 });
@@ -380,15 +364,13 @@ describe("createBrowserDownloadManager", () => {
 
       // Auto-save jumping straight to done("completed") above cap without an updated tick -> removed & cancelled.
       const removedPaths: string[] = [];
-      const doneCapManager = createBrowserDownloadManager({
+      const { manager: doneCapManager, session: doneCapSession } = makeManaged({
         isAgentOrBackground: () => true,
         agentDownloadsBaseDir: baseDir,
         getAgentDownloadsDir: () => resolveAgentDownloadsDir(dataDir, "thr_done_cap"),
         maxAutoSaveBytes: 1_024,
         removeFile: (filePath) => removedPaths.push(filePath),
       });
-      const doneCapSession = makeFakeDownloadSession();
-      doneCapManager.installOnSession(doneCapSession);
       let doneReceived = 0;
       const doneTooBig = makeFakeDownloadItem({ url: "https://example.com/burst.bin", filename: "burst.bin", totalBytes: 0 });
       doneTooBig.getReceivedBytes = () => doneReceived;
@@ -400,13 +382,11 @@ describe("createBrowserDownloadManager", () => {
       assert.equal(removedPaths.length, 1);
 
       // Strict child containment: targeting agentDownloadsBaseDir itself (not a thread child bucket) fails closed.
-      const baseSelfManager = createBrowserDownloadManager({
+      const { manager: baseSelfManager, session: baseSelfSession } = makeManaged({
         isAgentOrBackground: () => true,
         agentDownloadsBaseDir: baseDir,
         getAgentDownloadsDir: () => baseDir,
       });
-      const baseSelfSession = makeFakeDownloadSession();
-      baseSelfManager.installOnSession(baseSelfSession);
       const baseSelfItem = makeFakeDownloadItem({ url: "https://example.com/root.txt", filename: "root.txt", totalBytes: 10 });
       baseSelfSession.emitWillDownload(baseSelfItem, { id: 801 });
       assert.equal(baseSelfItem.cancelCalls, 1);
@@ -421,7 +401,7 @@ describe("createBrowserDownloadManager", () => {
       assert.equal(personHuge.cancelCalls, 0);
 
       // Failing mkdir cancels auto-save fail-closed instead of calling setSavePath.
-      const failMkdirManager = createBrowserDownloadManager({
+      const { manager: failMkdirManager, session: s2 } = makeManaged({
         isAgentOrBackground: () => true,
         getAgentDownloadsDir: () => "/tmp/goat2-broken-dir",
         mkdir: () => {
@@ -429,8 +409,6 @@ describe("createBrowserDownloadManager", () => {
         },
         pathExists: () => false,
       });
-      const s2 = makeFakeDownloadSession();
-      failMkdirManager.installOnSession(s2);
       const blocked = makeFakeDownloadItem({ url: "https://example.com/x.txt", filename: "x.txt", totalBytes: 10 });
       s2.emitWillDownload(blocked, { id: 801 });
       assert.equal(blocked.cancelCalls, 1);
@@ -473,9 +451,7 @@ describe("data: URI downloads (Part 4-2 2.9d)", () => {
   });
 
   it("cancels a dangerous, malformed or oversized data: download, even with a preset save path, and keeps safe ones", () => {
-    const manager = createBrowserDownloadManager({ maxDataUriBytes: 64 });
-    const session = makeFakeDownloadSession();
-    manager.installOnSession(session);
+    const { manager, session } = makeManaged({ maxDataUriBytes: 64 });
     const html = makeFakeDownloadItem({ url: "data:text/html,<script>1</script>", filename: "download", totalBytes: 0, initialSavePath: "/tmp/x" });
     session.emitWillDownload(html);
     assert.equal(html.cancelCalls, 1);
@@ -496,14 +472,12 @@ describe("data: URI downloads (Part 4-2 2.9d)", () => {
   it("checks a data: payload's decoded size and program extensions against agent auto-save", () => {
     const dir = mkdtempSync(join(tmpdir(), "goat2-data-uri-"));
     try {
-      const manager = createBrowserDownloadManager({
+      const { manager, session } = makeManaged({
         resolveSaveTarget: () => ({ mode: "auto", dir }),
         maxAutoSaveBytes: 10,
         pathExists: () => false,
         mkdir: () => undefined,
       });
-      const session = makeFakeDownloadSession();
-      manager.installOnSession(session);
       const tooBig = makeFakeDownloadItem({ url: `data:text/plain;base64,${b64("0123456789ABCDEF")}`, filename: "notes.txt", totalBytes: 0 });
       session.emitWillDownload(tooBig);
       assert.equal(tooBig.cancelCalls, 1, "totalBytes 0 never hides the decoded size");
@@ -528,9 +502,7 @@ describe("auto-save program guard and data: byte counting (C-Gate #1)", () => {
     }
     for (const name of ["burst.bin", "stream.bin", "report.csv", "page.html"]) assert.equal(isBlockedAutoSaveExecutable(name), false, name);
 
-    const manager = createBrowserDownloadManager({ isAgentOrBackground: (wc) => wc.id === 700 });
-    const session = makeFakeDownloadSession();
-    manager.installOnSession(session);
+    const { manager, session } = makeManaged({ isAgentOrBackground: (wc) => wc.id === 700 });
     const agentPreset = makeFakeDownloadItem({ url: "https://example.com/t", filename: "tool.js", initialSavePath: "/tmp/agent/tool.js" });
     session.emitWillDownload(agentPreset, { id: 700 });
     assert.equal(agentPreset.cancelCalls, 1);

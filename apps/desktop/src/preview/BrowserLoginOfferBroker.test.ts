@@ -3,6 +3,7 @@ import { it, mock } from "node:test";
 import { calls, flush, makeListenedWebContents, makeTestPort } from "../test-fixtures/previewTestkit.ts";
 import { BrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOfferBroker.ts";
 import { installBrowserLoginOffers } from "./loginOfferIpc.ts";
+import { loginFieldOf, mayHoldLogin } from "./loginFieldRules.ts";
 import type { DesktopPreviewLoginOfferEvent } from "./previewContracts.ts";
 
 // Every copy the broker makes. The received bytes are zeroed at once.
@@ -11,6 +12,8 @@ const alloc = Buffer.alloc;
 mock.method(Buffer, "alloc", (size: number) => { copies.push(alloc(size)); return copies.at(-1)!; });
 const wiped = (...more: Uint8Array[]) => [...copies, ...more].every((bytes) => bytes.every((byte) => byte === 0));
 const bytes = (text: string) => Uint8Array.from(Buffer.from(text));
+const PASSWORD = { type: "password", name: "password" };
+const CODE = { type: "password", autocomplete: "one-time-code" };
 
 const setup = (vault: Partial<VaultLoginWriter> = {}, persistent = true) => {
   copies.length = 0;
@@ -23,7 +26,8 @@ const setup = (vault: Partial<VaultLoginWriter> = {}, persistent = true) => {
   const broker = new BrowserLoginOfferBroker({
     writer: {
       available: () => true, onAvailabilityChange: () => () => undefined,
-      check: async () => "new", save: async ({ username, password }) => { asked.push(username + ":" + password.toString()); return "created"; }, ...vault,
+      check: async () => "new", save: async ({ username, password }) => { asked.push(username + ":" + password.toString()); return "created"; },
+      unlock: async () => true, ...vault,
     },
     isAgentControlled: (id) => agents.has(id), isAgentActive: () => false, emit: (event) => { events.push(event); },
     log: port.log, setTimeout: port.setTimeout, clearTimeout: port.clearTimeout,
@@ -33,14 +37,14 @@ const setup = (vault: Partial<VaultLoginWriter> = {}, persistent = true) => {
   const fromGuest = (channel: string, message: object, senderFrame: unknown = guest.mainFrame) =>
     (ipcListeners.get(channel) as (event: object, raw: object) => void)({ senderFrame }, message);
   const submit = (over: object = {}, frame?: unknown) => {
-    const password = bytes("hunter2!");
-    fromGuest("preview:login-capture", { token: last("arm").token, origin: "https://example.com", username: bytes("ann"), password, ...over }, frame);
-    assert.ok(password.every((byte) => byte === 0));
+    const sent = { token: last("arm").token, origin: "https://example.com", username: bytes("ann"), password: bytes("hunter2!"), usernameField: { type: "email" }, passwordField: PASSWORD, ...over };
+    fromGuest("preview:login-capture", sent, frame);
+    assert.ok(sent.password.every((byte) => byte === 0));
     return copies.length;
   };
   const page = async (state: object, wait = 1_000) => {
     clock.advance(wait);
-    fromGuest("preview:login-state", { request: last("probe").request, passwordVisible: false, error: false, loading: false, ...state });
+    fromGuest("preview:login-state", { request: last("probe").request, error: false, loading: false, fields: [], ...state });
     await flush();
   };
   const fire = (event: string, ...args: unknown[]) => (listeners.get(event) as (...all: unknown[]) => void)({}, ...args);
@@ -50,7 +54,7 @@ const setup = (vault: Partial<VaultLoginWriter> = {}, persistent = true) => {
 it("offers a login that worked without its password, saves it once and wipes it", async () => {
   const h = setup();
   h.submit();
-  await h.page({ passwordVisible: true });
+  await h.page({ fields: [PASSWORD] });
   assert.deepEqual(h.events, []);
   await h.page({}, 2_000);
   const [offer] = h.broker.list();
@@ -62,7 +66,7 @@ it("offers a login that worked without its password, saves it once and wipes it"
 
 it("wipes every login that failed, was agent work, expired or came from the wrong place", async () => {
   const ends: Record<string, (h: ReturnType<typeof setup>) => unknown> = {
-    "wrong password": (h) => h.page({ passwordVisible: true, error: true }),
+    "wrong password": (h) => h.page({ fields: [PASSWORD], error: true }),
     "error without a form": async (h) => { await h.page({ error: true }); assert.equal(h.events.length, 0); h.broker.dispose(); },
     "network error": (h) => h.fire("did-fail-load", -105, "", "", true),
     "HTTP error": (h) => h.fire("did-navigate", "https://example.com/", 401),
@@ -147,17 +151,113 @@ it("takes one late sign-in of the page before, ignores old answers and survives 
   assert.deepEqual([h.broker.list(), h.last("disarm").type, h.submit(), wiped()], [[], "disarm", before, true]);
 });
 
-it("answers the main window only, and arms no page without a writer", () => {
-  const handlers = new Map<string, (event: object, payload?: unknown) => unknown>();
-  let trusted = true;
-  const main = {};
-  const { webContents } = makeListenedWebContents(9);
-  const manager = { mainWindowContents: () => main, subscribeStateChanges: () => () => undefined, isAgentControlledWebContents: () => false };
-  const offers = installBrowserLoginOffers({ ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) }, app: { once: () => undefined }, manager, trustedInvoke: () => trusted, isAppUrl: () => true, contentsOf: () => webContents, writer: null, log: () => undefined } as never);
-  offers.attachGuest(9);
-  assert.equal(calls(webContents.send).length, 0);
-  const ask = (sender: object) => handlers.get("goat2:login-offer-respond")!({ sender }, { offerId: "x", response: { action: "dismiss" } });
-  assert.throws(() => ask({}), /refused/u);
-  trusted = false;
-  assert.throws(() => ask(main), /refused/u);
+it("answers the main window only, asks for Touch ID where the Mac has it, and stays silent for agents and foreign pages", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const install = (writer: VaultLoginWriter | null, over: object = {}) => {
+    const handlers = new Map<string, (event: object, payload?: unknown) => unknown>();
+    const { ipcListeners, webContents } = makeListenedWebContents(9);
+    const guest = Object.assign(webContents, { session: { isPersistent: () => true } });
+    const main = { isDestroyed: () => false, getURL: () => "app", send: mock.fn() };
+    let onTab: (tabId: string, state: object) => void = () => undefined;
+    const manager = { mainWindowContents: () => main, subscribeStateChanges: (listener: typeof onTab) => { onTab = listener; }, isAgentControlledWebContents: () => false };
+    installBrowserLoginOffers({
+      ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) }, app: { once: () => undefined }, manager, writer, platform: "darwin",
+      trustedInvoke: () => true, isAppUrl: () => true, contentsOf: () => guest, log: () => undefined,
+      touchId: { canPromptTouchID: () => true, promptTouchID: async () => { throw new Error("cancelled"); } }, ...over,
+    } as never).attachGuest(9);
+    const signIn = async () => {
+      const message = (channel: string, raw: object) => (ipcListeners.get(channel) as (event: object, raw: object) => void)({ senderFrame: guest.mainFrame }, raw);
+      const { token } = calls(guest.send)[0]![1] as { token: string };
+      message("preview:login-capture", { token, origin: "https://example.com", username: bytes("ann"), password: bytes("hunter2!"), usernameField: { type: "email" }, passwordField: PASSWORD });
+      t.mock.timers.tick(1_000);
+      message("preview:login-state", { request: (calls(guest.send).at(-1)![1] as { request: number }).request, error: false, loading: false, fields: [] });
+      await flush();
+      return calls(main.send).length;
+    };
+    const ask = (channel: string, payload: unknown, sender: object = main) => handlers.get("goat2:login-offer-" + channel)!({ sender }, payload);
+    return { guest, ask, signIn, onTab: (state: object) => onTab("tab", state) };
+  };
+  const writer: VaultLoginWriter = { available: () => true, onAvailabilityChange: () => () => undefined, check: async () => "new", save: async () => "created", unlock: async () => true };
+  assert.equal(calls(install(null).guest.send).length, 0, "no writer, no page is armed");
+  const dismiss = { offerId: "x", response: { action: "dismiss" } };
+  const { ask, signIn } = install(writer);
+  assert.throws(() => ask("respond", dismiss, {}), /refused/u);
+  assert.throws(() => install(writer, { trustedInvoke: () => false }).ask("respond", dismiss), /refused/u);
+  assert.throws(() => ask("unlock", " "), /refused/u);
+  assert.deepEqual([await ask("unlock", "save a login"), await install(writer, { platform: "linux" }).ask("unlock", "save a login")], ["cancelled", "unlocked"]);
+  assert.equal(await signIn(), 1);
+  assert.equal(await install(writer, { isAppUrl: () => false }).signIn(), 0);
+  const driven = install(writer);
+  driven.onTab({ webContentsId: 9, controller: "none", agentActive: true });
+  assert.equal(await driven.signIn(), 0);
+});
+
+it("waits for a one-time code, gives up when the page leaves the site, and uses the name of the step before", async () => {
+  const h = setup();
+  h.submit({ password: bytes("") });
+  h.submit({ username: bytes(""), usernameField: null });
+  await h.page({ fields: [CODE] });
+  h.fire("did-navigate", "https://example.com/done", 200);
+  h.fire("did-stop-loading");
+  assert.equal(h.events.length, 0);
+  await h.page({});
+  assert.deepEqual(h.broker.list().map(({ username }) => username), ["ann"]);
+  h.submit({ username: bytes(""), usernameField: null });
+  await h.page({});
+  assert.equal(h.broker.list()[0]!.username, "", "the name was used");
+  h.submit();
+  await h.page({ fields: [CODE], error: true });
+  assert.equal(wiped(), false);
+  h.fire("did-navigate", "https://elsewhere.test/", 200);
+  assert.ok(wiped());
+  h.submit({ password: bytes("") });
+  h.submit({ username: bytes("eve"), usernameField: { type: "text", label: "Card number or username" } });
+  for (const fields of [Array(101).fill({ type: "text" }), [null], "none"]) await h.page({ fields }, 8_000);
+  assert.deepEqual(h.events.filter(({ type }) => type === "offer").length, 2, "fields main cannot read hold the offer");
+  await h.page({}, 8_000);
+  assert.equal(h.broker.list()[0]!.username, "", "ann belongs to the step before");
+  h.submit();
+  await h.page({ fields: [{ type: "tel", name: "otc", maxLength: 6 }] });
+  const before = copies.length;
+  h.submit({ password: bytes("482913"), passwordField: CODE });
+  assert.equal(wiped(), false, "a code changes nothing");
+  assert.equal(h.submit({ password: bytes("corrected") }), before);
+  assert.ok(wiped(), "two passwords, and no way to tell which one worked");
+  h.submit();
+  h.submit({ username: bytes("bob"), password: bytes("") });
+  await h.page({});
+  h.submit({ username: bytes(""), usernameField: null });
+  await h.page({});
+  assert.equal(h.broker.list()[0]!.username, "bob", "an offer for ann leaves the name bob just gave");
+  const after = copies.length;
+  for (const passwordField of [CODE, { type: "password", label: "CVC" }, { type: "tel", maxLength: 6 }, null]) assert.equal(h.submit({ passwordField }), after);
+});
+
+it("tells a login password from codes, PINs, card fields and search boxes", () => {
+  const may = (hints: object) => mayHoldLogin(loginFieldOf(hints)!);
+  const login = [PASSWORD, { name: "userPassword" }, { label: "비밀번호" }, { label: "パスワード" }, { name: "pwd", id: "login_pw" }, { autocomplete: "username", label: "Email" }, { label: "Shipping" }, { name: "password1", maxLength: 64 }, { id: "login", label: "Code utilisateur" }, { name: "userPw" }, { name: "memberPass" }];
+  const other = [..."otp1 otpcode userOTPField otc smsCode loginCode twoFactorCode verifyCode mpin pin1".split(" ").map((name) => ({ name })), ...["Enter the code", "6-digit code", "Enter the 6-digit code", "2FA code", "이체비밀번호"].map((label) => ({ label })), ...["code", "PINcode", "CVVcode", "txtCVVno"].map((id) => ({ id })), { label: "출금 비밀번호" }, { type: "password", maxLength: 4 }, { name: "otp_code" }, { id: "securityCode" }, { label: "간편 비밀번호 6자리" }, { label: "결제비밀번호" }, { label: "PIN" }, { label: "인증번호" }, { name: "cardNumber" },
+    { autocomplete: "section-a cc-csc" }, { label: "주민등록번호" }, { type: "search" }, { label: "검색" }, { inputMode: "numeric", maxLength: 6 }];
+  assert.deepEqual([login.filter((hints) => !may(hints)), other.filter(may)], [[], []]);
+});
+
+it("unlocks only after the person confirmed, and saves what waited", async () => {
+  let locked = true;
+  let unlocks = 0;
+  const h = setup({ save: async () => (locked ? "locked" : "created"), unlock: async () => { unlocks += 1; locked = false; return true; } });
+  h.submit();
+  await h.page({});
+  const { offerId } = h.broker.list()[0]!;
+  await h.broker.respond(offerId, { action: "save", username: "ann", updateShownFor: null });
+  assert.deepEqual([await h.broker.unlock(async () => false), unlocks, h.broker.list()[0]!.state], ["cancelled", 0, "locked"]);
+  assert.deepEqual([await h.broker.unlock(async () => true), unlocks, h.broker.list(), wiped()], ["unlocked", 1, [], true]);
+  const replaced: boolean[] = [];
+  const known = setup({ check: async () => "changed", save: async (_login, replace) => { replaced.push(replace); return "locked"; } });
+  known.submit();
+  await known.page({});
+  for (const updateShownFor of [null, "ann"]) {
+    await known.broker.respond(known.broker.list()[0]!.offerId, { action: "save", username: "ann", updateShownFor });
+    await known.broker.unlock(async () => true);
+  }
+  assert.deepEqual(replaced, [false, false, true, true], "unlocking adds no consent");
 });
