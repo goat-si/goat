@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Lost words and wrong-chat sends of the dock, whose production file is in navigation/.
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -169,6 +170,119 @@ final class Build31BotDraftTests: XCTestCase {
         model.attachmentsBeingFitted = 1
         model.sendWithComposerTriggers()
         XCTAssertEqual(store.draft(for: try XCTUnwrap(model.draftKey))?.text, "With a photo")
+    }
+
+    // MARK: Words from the dock
+
+    private let dockSuite = "dock-\(UUID().uuidString)"
+
+    private func dock(_ text: String, pressed: ContinuousClock.Instant = .now) throws -> WorkspaceDockDraft {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: dockSuite))
+        addTeardownBlock { [dockSuite] in defaults.removePersistentDomain(forName: dockSuite) }
+        let dock = WorkspaceDockDraft(defaults: defaults)
+        dock[.bots] = text
+        dock.hand(.bots, sends: true, at: pressed)
+        return dock
+    }
+
+    /// The screen while its first chat still loads, with the words of the dock on their way.
+    private func opening(_ dock: WorkspaceDockDraft) async -> (GoatBotFullViewModel, ScriptedGoatBotService, Task<Void, Never>) {
+        let service = ScriptedGoatBotService(bots: bots)
+        for chat in ["thr_main", "thr_main_2"] { await service.setChat(GoatBotChatSnapshot(botID: "env::main", chatID: chat, rows: [])) }
+        await service.hold("loadChat:thr_main")
+        let model = GoatBotFullViewModel(service: service)
+        model.draftStore = store
+        let taking = Task { await model.takeDockMessage(from: dock) }
+        await model.start()
+        await service.arrived("loadChat")
+        return (model, service, taking)
+    }
+
+    func testDockWordsGoOnceToTheChatThatOpened() async throws {
+        let dock = try dock("ship it")
+        let (model, service, taking) = await opening(dock)
+        await service.release("loadChat:thr_main")
+        await taking.value
+        await service.arrived("send")
+        let sent = await service.sent.map(\.text)
+        XCTAssertEqual(sent, ["ship it"])
+        XCTAssertEqual([model.chatID, model.composerText, dock[.bots]], ["thr_main", "", ""])
+    }
+
+    func testDockWordsNeverGoToAChatPickedMeanwhile() async throws {
+        let dock = try dock("ship it")
+        let (model, service, taking) = await opening(dock)
+        model.pickChat("thr_main_2")
+        await model.loadTask?.value
+        await taking.value
+        await service.release("loadChat:thr_main")
+        let sends = await service.count("send")
+        XCTAssertEqual(sends, 0)
+        XCTAssertEqual([model.composerText, dock[.bots]], ["", "ship it"])
+    }
+
+    /// The limit counts from Send, also while the chat loads.
+    func testDockWordsThatCameTooLateWaitInTheComposer() async throws {
+        let dock = try dock("ship it", pressed: .now - WorkspaceDockDraft.sendLimit)
+        let (model, service, taking) = await opening(dock)
+        await service.release("loadChat:thr_main")
+        await taking.value
+        let sends = await service.count("send")
+        XCTAssertEqual(sends, 0)
+        XCTAssertEqual([model.composerText, dock[.bots]], ["ship it", ""])
+    }
+
+    func testDockWordsStayWithoutAChatThatKeepsThem() async throws {
+        let failing = ScriptedGoatBotService(bots: bots)
+        await failing.setError("listBots", GoatBotServiceError.failed("offline"))
+        for service in [ScriptedGoatBotService(bots: []), failing] {
+            let dock = try dock("ship it")
+            let model = await open(service)
+            XCTAssertTrue(model.isChatSettled)
+            let taking = Task { await model.takeDockMessage(from: dock) }
+            await settleNotices()
+            taking.cancel()
+            await taking.value
+            dock.keep()
+            XCTAssertEqual(WorkspaceDockDraft(defaults: try XCTUnwrap(UserDefaults(suiteName: dockSuite)))[.bots], "ship it")
+        }
+        // Back in the list, the person sends again once the computer answers.
+        await failing.setError("listBots", nil)
+        await failing.setChat(GoatBotChatSnapshot(botID: "env::main", chatID: "thr_main", rows: []))
+        let model = await open(failing)
+        await model.takeDockMessage(from: try dock("ship it"))
+        await failing.arrived("send")
+        let sent = await failing.sent.map(\.text)
+        XCTAssertEqual(sent, ["ship it"])
+    }
+
+    /// While a queued message is edited the box is not a draft, so nothing there would keep the words.
+    func testDockWordsWaitForTheEndOfAnEdit() async throws {
+        let dock = try dock("ship it")
+        let model = await editing()
+        let taking = Task { await model.takeDockMessage(from: dock) }
+        await settleNotices()
+        XCTAssertEqual([model.composerText, dock[.bots]], ["Queued, changed", "ship it"])
+        model.cancelQueuedEdit()
+        await taking.value
+        XCTAssertTrue(model.composerText.hasSuffix("ship it"))
+        XCTAssertEqual(store.draft(for: try XCTUnwrap(model.draftKey))?.text, model.composerText)
+    }
+
+    func testDockWordsNeverGoToAnotherBot() async throws {
+        let dock = try dock("ship it")
+        for (bot, computer) in [("ops", nil), (nil, "other")] as [(String?, String?)] {
+            let peer = await open()
+            (peer.requestedBotID, peer.requestedMachineID) = (bot, computer)
+            await peer.takeDockMessage(from: dock)
+            XCTAssertEqual([peer.composerText, dock[.bots]], ["", "ship it"])
+        }
+        // A recipient without words is not an empty box either.
+        let model = await open()
+        try pick("Ops", in: model)
+        model.composerText = ""
+        await model.takeDockMessage(from: dock)
+        XCTAssertEqual([model.composerText, model.addressedBotTarget?.name], ["ship it", "Ops"])
     }
 
     // MARK: A draft for another bot

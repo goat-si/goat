@@ -117,24 +117,23 @@ public struct ThreadsTabView: View {
         let projectOptions = snapshot.projectOptions
         let layout = snapshot.layout
         VStack(spacing: 0) {
-            WorkspaceTabHeader(
-                accountInitials: workspace.accountInitials,
-                trailingSymbol: viewModel.isSearchPresented ? "xmark" : "magnifyingglass",
-                trailingAccessibilityLabel: viewModel.isSearchPresented
-                    ? GoatL10n.string(.actionCancel, locale: effectiveLocale)
-                    : GoatL10n.string(.threadsSearchPlaceholder, locale: effectiveLocale),
-                onAccountTap: { workspace.presentAccountMenu() },
-                onTrailingTap: toggleSearch
-            ) {
-                WorkspaceCompactBrandTitle(
-                    connectionSubtitle: quietConnectionSubtitle,
-                    isDegraded: workspace.connectionIsDegraded,
-                    penChannel: workspace.identity.penChannel,
-                    onStatusTap: workspace.openEnvironmentSettingsAction
-                )
-            }
-            if viewModel.isSearchPresented {
-                ThreadsSearchField(text: $viewModel.searchQuery, onExit: toggleSearch)
+            if !viewModel.isSearchPresented {
+                WorkspaceTabHeader(
+                    accountInitials: workspace.accountInitials,
+                    trailingSymbol: "magnifyingglass",
+                    trailingAccessibilityLabel: GoatL10n.string(.threadsSearchPlaceholder, locale: effectiveLocale),
+                    onAccountTap: { workspace.presentAccountMenu() },
+                    onTrailingTap: toggleSearch
+                ) {
+                    WorkspaceCompactBrandTitle(
+                        connectionSubtitle: quietConnectionSubtitle,
+                        isDegraded: workspace.connectionIsDegraded,
+                        penChannel: workspace.identity.penChannel,
+                        onStatusTap: workspace.openEnvironmentSettingsAction
+                    )
+                }
+            } else {
+                WorkspaceSearchHeader(GoatL10n.string(.threadsSearchPlaceholder, locale: effectiveLocale), text: $viewModel.searchQuery, onClose: toggleSearch)
                 if !viewModel.pager.isPending, let reader = workspace.client as? any ThreadSearchGapsReading {
                     HistorySearchUnavailableHostsView(hosts: reader.searchUnavailableHosts(query: viewModel.searchQuery))
                         .padding(.horizontal, 16)

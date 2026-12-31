@@ -1,5 +1,12 @@
 package si.goat.mobile.navigation
 
+import si.goat.mobile.designsystem.theme.GoatLayout
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Box
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -21,7 +28,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
  * shared [GoatTabHeader] (the iOS header's shape, no divider: pass-2 U1-24). The account avatar leads and opens
  * the account menu, spoken "Account menu" (AccountMenuPopover.tsx:36); the tab's title is centered and one
  * trailing button follows. The title and the trailing button belong to each tab (lane A2: [titleSlot],
- * [trailingAction]); [subRow] is a row under the bar, such as RN's Threads search field (ThreadsTabHeader.tsx:91-116).
+ * [trailingAction]); [search] takes the place of the bar at its height, so the list below stays where it is.
  */
 @Composable
 fun WorkspaceTabHeader(
@@ -29,24 +36,30 @@ fun WorkspaceTabHeader(
     accountInitial: String,
     onOpenAccount: () -> Unit,
     trailingAction: (@Composable () -> Unit)? = null,
-    subRow: (@Composable () -> Unit)? = null,
+    search: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     titleSlot: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier.zIndex(1f).fillMaxWidth().background(GoatTheme.colors.screen)) {
-        GoatTabHeader(
-            leading = {
-                // RN shows one initial (AccountMenuPopover.tsx:25-56).
-                GoatAccountAvatarButton(
-                    initials = accountInitial.trim().take(1).ifEmpty { "G" },
-                    contentDescription = stringResource(R.string.account_menu),
-                    onClick = onOpenAccount,
-                )
-            },
-            trailing = trailingAction,
-            center = { titleSlot?.invoke() ?: GoatHeaderTitle(title) },
-        )
-        subRow?.invoke()
+        if (search != null) {
+            Box(
+                Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).height(GoatLayout.HeaderHeight),
+                contentAlignment = Alignment.CenterStart,
+            ) { search() }
+        } else {
+            GoatTabHeader(
+                leading = {
+                    // RN shows one initial (AccountMenuPopover.tsx:25-56).
+                    GoatAccountAvatarButton(
+                        initials = accountInitial.trim().take(1).ifEmpty { "G" },
+                        contentDescription = stringResource(R.string.account_menu),
+                        onClick = onOpenAccount,
+                    )
+                },
+                trailing = trailingAction,
+                center = { titleSlot?.invoke() ?: GoatHeaderTitle(title) },
+            )
+        }
     }
 }
 

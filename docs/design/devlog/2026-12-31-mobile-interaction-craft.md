@@ -99,6 +99,14 @@ waits for the owner.
 - Android closes the keyboard when a finger drags into it. `imeNestedScroll` also opens the keyboard at the end of a list, so it is not used.
 - Item 6: centered title, close on the leading side, at most one action on the trailing side. Most iOS sheets already look so.
 
+- PR 2, item 1: the dock field takes text in place and opens a page only to send or for its plus. The words stay in the dock, also through
+  a restart, until the opened composer takes them. That composer sends them through its own path, so consent, key warnings, the queue and
+  the default project of New thread (approved by the coordinator) all apply. Words are only filled in, never sent, when the composer
+  already holds a draft, a quote or a file, when a GOAT approval is open, or when the screen is not ready within 10 seconds.
+- PR 2, item 1: New terminal stays a button, because it takes no words.
+- PR 2, item 2: Find takes only the place of the message bar. Open requests stay on the screen. A quote or an edited message closes Find.
+- PR 2, item 9: a new chat uses the header row and the canvas of an open thread. On Android its canvas was white and the thread's was grey.
+
 ## Proofs
 - Observed: `swift test --filter ScratchDoubleConsentTests`, 3 tests, 3 failures, on the baseline.
 - PR 1, baseline `a7112752fe9`:
@@ -147,7 +155,32 @@ waits for the owner.
 - Notification replies, the Inbox and voice calls still take the provider from the thread list first (`ThreadAIProvider.find`), so they can
   name the last provider of a thread and not the next one. Messages in the phone's queue run with the thread's model of that moment.
 - Review P2, for a later PR: the provider lookup does not follow a cancelled caller.
-- Item 1: what sending from the Threads tab does when no project was chosen.
+- PR 2, review P2: a draft for a relayed default computer changes its computer while it loads. The dock counts that as a change, so the words
+  stay in the composer and the person sends them.
+- PR 2, review P2: Android loads the saved drafts at app start. If Find were open before that read ends, a loaded draft would close it.
+- PR 2, design audit P1 (iOS): a message from the Bots dock went to another chat when the person picked one while the first still loaded.
+  Its chat is now the first one that opens, and any other choice ends the send. On both platforms the 10 seconds count from Send. A new
+  thread counts from its own screen, because the person may look for the project a while.
+- PR 2, design audit P1 (iOS): the dock emptied when the list of bots was empty or did not load, and nothing kept the words. The dock now
+  keeps them until a chat stores them as its draft, which it does not do while a queued message is edited. The new thread screen has the
+  same guard. Five tests in `Build31BotDraftTests` cover this, and four of them failed before the fix.
+- PR 2, design audit P1 (Android): Back keeps the view model of a bot chat, so the chat can come back in the middle of an edit. A tab picked
+  then took the words of the dock and sent them. The dock now pins the chat the screen opens with, as on iOS. Two tests in
+  `Beta21BotsWiringTest` drive the real screen, and the one with the other tab failed before the fix.
+- PR 2, review P1 (Android): a page that slides out is still composed and could take the next message of the dock. A screen now only takes
+  the message that waited when it opened. The same words sent twice count as two messages, which the first version of the fix missed. The
+  test failed before each of the two fixes.
+- PR 2, design audit P1 (Android, and iOS found with it): another bot's chat, opened above the one the dock opened while that one still
+  waited, took the message. On Android the message now carries the key of the page the dock opened. On iOS the dock opens the bot without
+  naming it, and a page that names a bot or a computer leaves the message alone. The first version of the iOS check missed the computer.
+- PR 2, design audit P1 (Android and iOS): a recipient picked before, without any words, counted as an empty box, so the message went to that
+  bot. It now stays in the box beside the recipient, and the person sends it.
+- PR 2, review P2 (Android), open: a chat that is already on screen beside the dock, as on a tablet, does not take a new message by itself.
+  The words stay in the dock. A chat whose draft key changes during an edit ends the handover too, and the words stay there as well.
+- PR 2, review P2: a new thread whose stored draft is missing leaves the words in the dock and does not ask again while it is open.
+- For PR 3: the bot chat shows two controls that close Find, one in the header and one in the find bar.
+- Design audit P2, for a later PR: in Android Add project, switching GitHub publishing on while an ordinary add runs can start a second one
+  (`NewTaskDestinations.kt`). Lock the switch meanwhile and share one guard between both ways to submit.
 
 ## PR 5, one double tap acts once (F1, F2, F3, N1, N5)
 - Media Studio ignores the same request within a second while the first runs. Another prompt, or the same one later, still runs. Fork ignores a

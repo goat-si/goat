@@ -214,6 +214,8 @@ internal class BotTypedApprovalComposer(
     var busy by mutableStateOf(false)
         private set
 
+    val isAsked: Boolean get() = shown() != null
+
     /** What [text] would do to the open card; null when it is a normal message. */
     fun word(text: String, hasExtras: Boolean): ChatApprovalWord? =
         if (sender == null || hasExtras || rawThreadId == null || shown() == null) null else BotChatApprovalCodec.classify(text)

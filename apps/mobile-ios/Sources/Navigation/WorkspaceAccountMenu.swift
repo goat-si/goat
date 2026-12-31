@@ -256,6 +256,16 @@ extension WorkspaceViewModel {
         }
     }
 
+    /// Message GOAT and New thread take words in the dock. New terminal is only a button.
+    var dockTakesText: Bool { !usesTerminalComposer }
+
+    /// Opens the screen the words of the dock are for. It takes them once it is ready.
+    func openDockMessage(sends: Bool) {
+        let tab = selectedTab
+        dockComposerTapped()
+        if !navigator.path.isEmpty { WorkspaceDockDraft.shared.hand(tab, sends: sends) }
+    }
+
     /// RN `handleStartNewTask`: a Thread draft becomes the workspace page; Choose project is pushed.
     public func startNewTask() {
         guard canStartNewTask else { return }

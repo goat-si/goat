@@ -201,8 +201,9 @@ extension ThreadDetailViewModel {
     }
 
     /// RN `composerSlotHidden` (`ThreadDetailScreen.tsx:944-947`): a question without a pending approval hides the composer.
+    /// Find takes its place too.
     public var isComposerSlotHidden: Bool {
-        ThreadComposerSlot.isHidden(messages: messages)
+        isFindOpen || ThreadComposerSlot.isHidden(messages: messages)
     }
 }
 

@@ -31,10 +31,9 @@ public enum WorkspaceTabHeaderLayout {
 
     public static func foldsExtraActions(
         containerWidth: CGFloat,
-        extraActionCount: Int,
-        allowFolding: Bool = true
+        extraActionCount: Int
     ) -> Bool {
-        allowFolding && extraActionCount >= 2 && containerWidth > 0 && containerWidth < foldThresholdWidth
+        extraActionCount >= 2 && containerWidth > 0 && containerWidth < foldThresholdWidth
     }
 }
 
@@ -56,8 +55,6 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
     public let trailingVisible: Bool
     /// More buttons before the trailing one. They sit closer together, so three still leave room for the centre.
     public let extraActions: [WorkspaceTabHeaderAction]
-    /// False keeps actions unfolded (e.g. while inline search is open so Cancel stays directly tappable).
-    public let allowExtraActionFolding: Bool
     public let centerAlignment: Alignment
     @ViewBuilder public let center: () -> CenterContent
 
@@ -67,7 +64,6 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         trailingAccessibilityLabel: String,
         trailingVisible: Bool = true,
         extraActions: [WorkspaceTabHeaderAction] = [],
-        allowExtraActionFolding: Bool = true,
         centerAlignment: Alignment = .center,
         onAccountTap: @escaping () -> Void,
         onTrailingTap: @escaping () -> Void,
@@ -78,7 +74,6 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         self.trailingAccessibilityLabel = trailingAccessibilityLabel
         self.trailingVisible = trailingVisible
         self.extraActions = extraActions
-        self.allowExtraActionFolding = allowExtraActionFolding
         self.centerAlignment = centerAlignment
         self.onAccountTap = onAccountTap
         self.onTrailingTap = onTrailingTap
@@ -88,8 +83,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
     public var body: some View {
         let foldExtraActions = WorkspaceTabHeaderLayout.foldsExtraActions(
             containerWidth: measuredWidth,
-            extraActionCount: extraActions.count,
-            allowFolding: allowExtraActionFolding
+            extraActionCount: extraActions.count
         )
         headerRow(foldExtraActions: foldExtraActions)
             .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
@@ -293,25 +287,48 @@ public struct WorkspaceCompactBrandTitle: View {
     }
 }
 
-/// Exact RN `WorkspaceSearchField` (`height: 48`, `cornerRadius: 24`, pill surface directly below the `52pt` header).
-public struct WorkspaceSearchField: View {
+/// Search in the place of a tab's header and as high as it, so the list below stays where it is.
+public struct WorkspaceSearchHeader: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let placeholder: String
+    public let accessibilityLabel: String
     @Binding public var text: String
-    /// RN `autoFocus`: the Threads field focuses as it opens (`ThreadsTabHeader.tsx:102-106`).
-    public let autoFocus: Bool
-    /// What the X does once the field is empty. Nil only puts the keyboard away.
-    public let onExit: (() -> Void)?
+    public let onClose: () -> Void
     @FocusState private var isFocused: Bool
 
-    public init(_ placeholder: String, text: Binding<String>, autoFocus: Bool = false, onExit: (() -> Void)? = nil) {
+    public init(_ placeholder: String, accessibilityLabel: String? = nil, text: Binding<String>, onClose: @escaping () -> Void) {
         self.placeholder = placeholder
+        self.accessibilityLabel = accessibilityLabel ?? placeholder
         self._text = text
-        self.autoFocus = autoFocus
-        self.onExit = onExit
+        self.onClose = onClose
     }
 
     public var body: some View {
+        HStack(spacing: 4) {
+            field
+            Button {
+                isFocused = false
+                onClose()
+            } label: {
+                Text(GoatL10n.string(.actionCancel, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                    .font(GoatTokens.Typography.body)
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .goatMinTouchTarget()
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, GoatTokens.Layout.screenHorizontalPadding)
+        .padding(.trailing, GoatTokens.Layout.screenHorizontalPadding - 8)
+        .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
+        // `.task` runs after the field is in the hierarchy, so the first focus request is not dropped.
+        .task { isFocused = true }
+    }
+
+    private var field: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 18, weight: .medium))
@@ -322,15 +339,14 @@ public struct WorkspaceSearchField: View {
                 .foregroundStyle(palette.foreground.color)
                 .textFieldStyle(.plain)
                 .focused($isFocused)
-                // RN `returnKeyType="search"` + `onSubmitEditing={Keyboard.dismiss}` (`WorkspaceSearchField.tsx:52-55`).
                 .submitLabel(.search)
                 .onSubmit { isFocused = false }
-                .accessibilityLabel(placeholder)
+                .accessibilityLabel(accessibilityLabel)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 #endif
-            GoatSearchClearButton(text: $text, focus: $isFocused, onExit: onExit)
+            GoatSearchClearButton(text: $text, focus: $isFocused, onExit: onClose)
         }
         .padding(.leading, 16)
         .padding(.trailing, 4)
@@ -341,12 +357,6 @@ public struct WorkspaceSearchField: View {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
         )
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.bottom, 8)
-        // `.task` runs after the field is in the hierarchy, so the first focus request is not dropped.
-        .task {
-            if autoFocus { isFocused = true }
-        }
     }
 }
 
