@@ -1,7 +1,7 @@
 // Per-tab serialized chrome.debugger 1.3 manager, Chrome 125+ flat OOPIF sessions,
 // lazy attach + 30s idle detach + turn-end detach, onDetach FSM (COOP Reattaching <= 2s,
 // withheld PDF/internal ownership preservation, explicit user-cancel persistence),
-// extension origin barrier, vault permission gate, and non-focus-stealing tab activation.
+// extension origin barrier, and vault permission gate.
 
 import {
   attachTabLockedHelper,
@@ -43,7 +43,7 @@ import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 import {
   BridgeOperationError,
   toErrorMessage,
-  type CommandEffect,
+  type CallTerms,
   type DetachReason,
 } from "./protocol.ts";
 import { TabCommandQueue, answerDialog } from "./tabCommandQueue.ts";
@@ -85,6 +85,7 @@ export class DebuggerManager {
     number,
     { readonly promise: Promise<boolean>; readonly resolve: (ok: boolean) => void }
   >();
+  private readonly recentLosses = new Map<number, readonly number[]>();
   private nextDialogSeq = 1;
 
   constructor(
@@ -120,6 +121,11 @@ export class DebuggerManager {
 
   getAttachedTabIds(): number[] {
     return [...this.attachedTabs.keys()];
+  }
+
+  /** Whether this tab, or any, lost its debugger and is being taken back. */
+  isReattaching(tabId?: number): boolean {
+    return tabId === undefined ? this.reattachWaiters.size > 0 : this.reattachWaiters.has(tabId);
   }
 
   isAttached(tabId: number): boolean {
@@ -185,6 +191,7 @@ export class DebuggerManager {
     const canceledChanged = this.userCanceledTabs.delete(tabId);
     const withheldChanged = this.withheldTabs.delete(tabId);
     this.withheldUrlByTab.delete(tabId);
+    this.recentLosses.delete(tabId);
     this.tabStates.delete(tabId);
     this.vaultGate?.revokeForTab(tabId);
     if (canceledChanged) {
@@ -223,14 +230,18 @@ export class DebuggerManager {
     await this.queue.run(tabId, () => this.detachLocked(tabId));
   }
 
+  private isHeld(tabId: number): boolean {
+    return ["attached", "reattaching"].includes(this.tabStates.get(tabId) ?? "");
+  }
+
   private async detachLocked(tabId: number): Promise<void> {
     this.vaultGate?.revokeForTab(tabId);
-    if (!this.attachedTabs.has(tabId)) return;
-    if (this.getPendingDialogs(tabId).length === 0) await this.humanYield.removeOverlay(tabId);
+    // An attempt to take the tab back ends too, one that begins during the wait below as well.
+    const isAttached = this.attachedTabs.has(tabId);
+    if (!isAttached && !(this.isHeld(tabId) && this.isReattaching(tabId))) return;
+    if (isAttached && this.getPendingDialogs(tabId).length === 0) await this.humanYield.removeOverlay(tabId);
     this.purgePerTabMaps(tabId);
-    if (this.tabStates.get(tabId) === "attached") {
-      this.tabStates.set(tabId, "detached_idle");
-    }
+    if (this.isHeld(tabId)) this.tabStates.set(tabId, "detached_idle");
     // The tab may already be detached or closed.
     await this.api.detach({ tabId }).catch(() => {});
     this.notifyAttachedChanged();
@@ -251,8 +262,8 @@ export class DebuggerManager {
   }
 
   async detachAll(): Promise<void> {
-    const tabIds = this.getAttachedTabIds();
-    await Promise.all(tabIds.map((id) => this.detachTab(id)));
+    const tabIds = new Set([...this.attachedTabs.keys(), ...this.reattachWaiters.keys()]);
+    await Promise.all([...tabIds].map((id) => this.detachTab(id)));
   }
 
   async notifyTurnEnded(tabIds?: readonly number[]): Promise<void> {
@@ -270,7 +281,7 @@ export class DebuggerManager {
     params?: Record<string, unknown>,
     sessionId?: string,
     effectiveBudgetMs?: number,
-    effect?: CommandEffect,
+    terms?: CallTerms,
   ): Promise<Record<string, unknown>> {
     if (method === "Page.handleJavaScriptDialog") {
       return answerDialog(this.commandContext(), tabId, params, sessionId);
@@ -283,7 +294,7 @@ export class DebuggerManager {
         params,
         sessionId,
         effectiveBudgetMs,
-        effect,
+        terms,
         assertWanted,
       ),
       effectiveBudgetMs,
@@ -319,6 +330,7 @@ export class DebuggerManager {
   }
 
   private async attachAndRearmDomains(tabId: number): Promise<void> {
+    const wantedAt = this.tabEpoch(tabId);
     try {
       await attachWithForeignIframeMitigationHelper(this.sessionContext(), tabId);
     } catch (err) {
@@ -335,11 +347,14 @@ export class DebuggerManager {
       throw new BridgeOperationError({ code: "attach_failed", message: msg, nothingSent: true });
     }
 
-    if (this.userCanceledTabs.has(tabId) || this.humanYield.isPaused(tabId)) {
-      await this.api.detach({ tabId }).catch(() => {});
+    const isTaken = (): boolean => this.userCanceledTabs.has(tabId) || this.humanYield.isPaused(tabId);
+    const isStale = this.tabEpoch(tabId) !== wantedAt;
+    if (isTaken() || this.withheldTabs.has(tabId) || isStale) {
+      // Lost once more and held again, the tab is a newer attempt's.
+      if (!isStale || !this.isHeld(tabId)) await this.api.detach({ tabId }).catch(() => {});
       throw new BridgeOperationError({
-        code: "user_in_control",
-        message: "User cancelled debugging while attach was in flight.",
+        code: isTaken() ? "user_in_control" : this.withheldTabs.has(tabId) ? "tab_withheld" : "attach_failed",
+        message: "The tab was taken, let go or went to a protected page while attach was in flight.",
         nothingSent: true,
       });
     }
@@ -353,20 +368,17 @@ export class DebuggerManager {
     await rearmAttachedDomainsAndOverlayHelper(this.sessionContext(), tabId);
 
     // Close cancel/detach race occurring during domain/overlay setup.
-    if (
-      this.userCanceledTabs.has(tabId) ||
-      this.humanYield.isPaused(tabId) ||
-      this.tabEpoch(tabId) !== epoch ||
-      this.attachedTabs.get(tabId) !== runtime
-    ) {
-      if (this.attachedTabs.get(tabId) === runtime) {
+    const isOurs = this.attachedTabs.get(tabId) === runtime;
+    if (isTaken() || this.tabEpoch(tabId) !== epoch || !isOurs) {
+      // Whoever ended this attachment also detached it. A newer one is not ours to end.
+      if (isOurs) {
         this.purgePerTabMaps(tabId);
+        await this.api.detach({ tabId }).catch(() => {});
+        this.notifyAttachedChanged();
       }
-      await this.api.detach({ tabId }).catch(() => {});
-      this.notifyAttachedChanged();
       throw new BridgeOperationError({
-        code: "user_in_control",
-        message: "Tab debugging was cancelled or interrupted during domain setup.",
+        code: isTaken() ? "user_in_control" : "attach_failed",
+        message: "The tab was taken or lost during domain setup.",
         nothingSent: true,
       });
     }
@@ -464,6 +476,7 @@ export class DebuggerManager {
       clock: this.clock,
       attachedTabs: this.attachedTabs,
       reattachWaiters: this.reattachWaiters,
+      recentLosses: this.recentLosses,
       getTabState: (id) => this.getTabState(id),
       isUserCanceled: (id) => this.userCanceledTabs.has(id),
       recordUserCancel: (id) => this.recordUserCancel(id),

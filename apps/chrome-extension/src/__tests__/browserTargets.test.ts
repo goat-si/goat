@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import pageScripts from "virtual:goat2-page-scripts";
 import { detectBrowserFamilyAndVersion, validateExtensionIdForBrowser } from "../auth.ts";
-import { BridgeController } from "../background.ts";
+import { BridgeController, DEFERRED_RELOAD_ALARM_NAME, SESSION_STATE_KEY } from "../background.ts";
 import { handleLifecycleReqHelper, withCatalogScript } from "../backgroundRoutes.ts";
 import {
   computeAdvertisedCapabilities,
@@ -258,6 +258,49 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     for (const wrong of [{ seq: 132 }, { seq: -1 }, { total: 133 }, { chunkBase64: "A".repeat(360_001) }, { fileName: 1 }]) {
       await expect(send({ ...part, ...wrong })).rejects.toMatchObject({ code: "invalid_params" });
     }
+  });
+
+  it("puts an update off while a person has a tab or one may be attached, over a restart of the worker too", async () => {
+    const session = new Map<string, unknown>([[SESSION_STATE_KEY, { pausedTabIds: [7] }]]);
+    const reload = vi.fn();
+    let foundTargets = (_targets: []): void => {};
+    const start = async () => {
+      const api = bareBrowserApi("a".repeat(32));
+      const updates: Array<() => void> = [];
+      const alarms: Array<(alarm: { name: string }) => void> = [];
+      const area = { get: async () => Object.fromEntries(session), set: async (items: object) => Object.entries(items).forEach(([key, value]) => session.set(key, value)) };
+      const controller = new BridgeController({
+        ...api,
+        debugger: { attach: vi.fn(), sendCommand: vi.fn(), onEvent: { addListener: vi.fn() }, onDetach: { addListener: vi.fn() }, getTargets: () => new Promise((resolve) => { foundTargets = resolve; }) },
+        runtime: { ...api.runtime, reload, onUpdateAvailable: { addListener: (heard: () => void) => updates.push(heard) } },
+        storage: { ...api.storage, session: area },
+        alarms: { ...api.alarms, onAlarm: { addListener: (heard: (alarm: { name: string }) => void) => alarms.push(heard) } },
+      } as unknown as ChromeGlobalApi);
+      const started = controller.start();
+      return { controller, updates, started, wake: async () => { alarms.forEach((heard) => heard({ name: DEFERRED_RELOAD_ALARM_NAME })); await new Promise(setImmediate); } };
+    };
+    const first = await start();
+    first.updates.forEach((heard) => heard());
+    await first.started;
+    await new Promise(setImmediate);
+    expect(session.get(SESSION_STATE_KEY)).toMatchObject({ pausedTabIds: [7], updatePending: true });
+    first.controller.nativePort.disconnect();
+    const second = await start();
+    await second.started;
+    await second.wake();
+    expect(reload).not.toHaveBeenCalled();
+    second.controller.humanYield.handBack(7);
+    await second.wake();
+    // Not before it is known which tabs the worker before this one left attached, nor while one is taken back.
+    expect(reload).not.toHaveBeenCalled();
+    const reattaching = vi.spyOn(second.controller.debuggerManager, "isReattaching").mockReturnValue(true);
+    foundTargets([]);
+    await second.wake();
+    expect(reload).not.toHaveBeenCalled();
+    reattaching.mockRestore();
+    await second.wake();
+    expect(reload).toHaveBeenCalledOnce();
+    second.controller.nativePort.disconnect();
   });
 
   it("advertises optional downloads on Chromium MV3 even when chrome.downloads is undefined before opt-in", () => {

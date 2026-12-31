@@ -394,6 +394,9 @@ export interface DesktopPreviewLoginOffer {
   readonly state: "offered" | "saving" | "locked" | "failed";
 }
 
+/** An offer as the window gets it, with the browser tab it belongs to. */
+export type DesktopPreviewTabLoginOffer = DesktopPreviewLoginOffer & { readonly tabId: string | null };
+
 export type DesktopPreviewLoginOfferResponse =
   /** updateShownFor: the user name the window showed an update for, or null. Only that is consent to replace its password. */
   | { readonly action: "save"; readonly username: string; readonly updateShownFor: string | null }
@@ -407,14 +410,20 @@ export type DesktopPreviewLoginOfferEvent =
   | { readonly type: "offer"; readonly offer: DesktopPreviewLoginOffer }
   | { readonly type: "settled"; readonly offerId: string; readonly outcome: DesktopPreviewLoginOfferOutcome };
 
+export type DesktopPreviewTabLoginOfferEvent =
+  | { readonly type: "offer"; readonly offer: DesktopPreviewTabLoginOffer }
+  | Extract<DesktopPreviewLoginOfferEvent, { readonly type: "settled" }>;
+
 export type DesktopPreviewLoginUnlockResult = "unlocked" | "locked" | "cancelled";
 
 export interface DesktopPreviewLoginOffersBridge {
-  list: () => Promise<ReadonlyArray<DesktopPreviewLoginOffer>>;
+  list: () => Promise<ReadonlyArray<DesktopPreviewTabLoginOffer>>;
   respond: (offerId: string, response: DesktopPreviewLoginOfferResponse) => Promise<DesktopPreviewLoginOfferResult>;
   /** Opens the Vault and saves what waits for it. reason completes the system prompt "GOAT is trying to ...". */
   unlock: (reason: string) => Promise<DesktopPreviewLoginUnlockResult>;
-  onEvent: (listener: (event: DesktopPreviewLoginOfferEvent) => void) => () => void;
+  /** Copies the password of an open offer for 30 seconds. */
+  copyPassword: (offerId: string) => Promise<boolean>;
+  onEvent: (listener: (event: DesktopPreviewTabLoginOfferEvent) => void) => () => void;
 }
 
 export type DesktopPreviewPermissionDecision = "allow-once" | "allow-origin" | "block";

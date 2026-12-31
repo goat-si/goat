@@ -40,7 +40,8 @@ export async function waitForTabReady(harness: ChromeExtensionE2EHarness, tabId:
     `tab ${tabId} document.readyState === complete`,
     async () => {
       const res = await harness.cdpCall(tabId, "Runtime.evaluate", {
-        expression: "document.readyState",
+        // A new tab first shows an empty page, which is complete as well.
+        expression: "location.href === 'about:blank' ? 'loading' : document.readyState",
         readOnly: true,
         returnByValue: true,
       });

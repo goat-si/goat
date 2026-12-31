@@ -68,11 +68,8 @@ import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSession
 import { useSpacePreviewThumbnailCapture } from "../preview/spaceThumbnailCapture";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { deriveThread } from "../host/store";
-import {
-  clearDesktopExplicitHumanTakeover,
-  noteExplicitBrowserTakeover,
-  useExplicitTakeoverTabs,
-} from "./personHold";
+import { clearDesktopExplicitHumanTakeover, noteExplicitBrowserTakeover, useExplicitTakeoverTabs } from "./personHold";
+import { BrowserSaveLoginBar } from "./BrowserSaveLoginBar";
 import { useLocalMachineName } from "./localMachineName";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { RemoteBrowserLiveView, useHostBrowserThread, useRemoteBrowserThread } from "./RemoteBrowserLiveView";
@@ -654,6 +651,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
           </Button>
         </div>
       ) : null}
+      <BrowserSaveLoginBar tabId={runtimeTabId} />
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {runtimeTabId && snapshot && !showEmptyState ? (
           previewBridge ? (
@@ -682,9 +680,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
             </BrowserSurfaceSlot>
           ) : (
             <div className="flex h-full items-center justify-center p-8 text-center">
-              <p className="max-w-sm text-sm text-muted-foreground">
-                {t("browser.desktopTab")}
-              </p>
+              <p className="max-w-sm text-sm text-muted-foreground">{t("browser.desktopTab")}</p>
             </div>
           )
         ) : null}

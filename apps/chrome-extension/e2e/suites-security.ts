@@ -374,7 +374,7 @@ function assertSensitiveRefusal(
   label: string,
 ): void {
   assert.equal(res.ok, false, `${label} must be refused`);
-  assert.equal(res.error?.code, "sensitive_surface", `${label} refusal code`);
+  assert.equal(res.error?.code, "sensitive_surface", `${label} refusal code (${res.error?.message})`);
   assert.equal(res.error?.nothingSent, true, `${label} must not reach the browser`);
 }
 

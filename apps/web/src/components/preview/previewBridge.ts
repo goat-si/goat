@@ -20,7 +20,35 @@ declare module "../../env" {
   interface Goat2DesktopBridge {
     onMenuAction?(listener: (action: string) => void): () => void;
     getWindowZoomFactor?(): number;
+    /** Offers to save a login used in a built-in browser tab. Absent in older desktop apps. */
+    readonly loginOffers?: Goat2LoginOffersBridge;
   }
+}
+
+/** A login the person may save. Electron main keeps its password. */
+export interface Goat2LoginOffer {
+  readonly offerId: string;
+  /** The desktop tab id, as in navigate and onStateChange. */
+  readonly tabId: string | null;
+  readonly origin: string;
+  readonly username: string;
+  /** The Vault has another password for this site and user name. */
+  readonly update: boolean;
+  readonly state: "offered" | "saving" | "locked" | "failed";
+}
+
+export interface Goat2LoginOffersBridge {
+  readonly list: () => Promise<ReadonlyArray<Goat2LoginOffer>>;
+  /** updateShownFor names the user name an update was shown for. Only that lets the Vault replace a password. */
+  readonly respond: (
+    offerId: string,
+    response: { readonly action: "dismiss" } | { readonly action: "save"; readonly username: string; readonly updateShownFor: string | null },
+  ) => Promise<string>;
+  readonly unlock: (reason: string) => Promise<"unlocked" | "locked" | "cancelled">;
+  readonly copyPassword: (offerId: string) => Promise<boolean>;
+  readonly onEvent: (
+    listener: (event: { readonly type: "offer"; readonly offer: Goat2LoginOffer } | { readonly type: "settled"; readonly offerId: string }) => void,
+  ) => () => void;
 }
 
 /** Recording input event forwarded to the compositor, including pointer moves and private notices. */

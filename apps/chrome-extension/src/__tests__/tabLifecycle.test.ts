@@ -141,6 +141,56 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
     expect(h.opLog.slice(-2)).toEqual([`discard:${t2.externalTabId}`, `remove:${t2.externalTabId}`]);
   });
 
+  it("closes the tab it was opening when the host goes away, unless the person went to it", async () => {
+    for (const [lostDuring, watchedDuring] of [["groupTabs"], ["getWindow"], ["groupTabs", "groupTabs"], ["groupTabs", "ungroupTab"]] as const) {
+      const h = createLifecycleHarness();
+      let gone: Promise<void> | undefined;
+      const before = (name: "groupTabs" | "getWindow" | "ungroupTab", happens: () => void): void => {
+        const original = h.api[name] as (value: unknown) => Promise<unknown>;
+        Object.assign(h.api, { [name]: async (value: unknown) => { happens(); return original(value); } });
+      };
+      before(lostDuring, () => { gone = h.manager.handleHostGone(); });
+      if (watchedDuring) before(watchedDuring, () => { const tab = h.tabs.get(100); if (tab) h.tabs.set(100, { ...tab, active: true }); });
+      const opening = h.manager.openTab("thread-a", "https://example.com/1");
+      expect(h.manager.isMakingTab()).toBe(true);
+      await expect(opening).rejects.toMatchObject({ code: "disconnected", nothingSent: false });
+      await gone;
+      expect([h.manager.isMakingTab(), h.tabs.has(100)], `${lostDuring} ${watchedDuring}`).toEqual([false, watchedDuring !== undefined]);
+    }
+  });
+
+  it("tries a tab the person is dragging once more, and gives up on any other refusal", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createLifecycleHarness();
+      const { externalTabId } = await h.manager.openTab("thread-a", "https://example.com/1");
+      const remove = h.api.removeTab;
+      const removeTab = vi.fn(remove).mockRejectedValueOnce(new Error("Tabs cannot be edited right now (user may be dragging a tab)."));
+      Object.assign(h.api, { removeTab });
+      const closing = h.manager.closeTab(externalTabId);
+      await vi.runAllTimersAsync();
+      await closing;
+      expect([removeTab.mock.calls.length, h.tabs.has(externalTabId)]).toEqual([2, false]);
+      const other = await h.manager.openTab("thread-a", "https://example.com/2");
+      removeTab.mockRejectedValueOnce(new Error("No tab with id"));
+      await expect(h.manager.closeTab(other.externalTabId)).rejects.toThrow("No tab with id");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports the address a tab has now, not the one an update waited with", async () => {
+    const h = createLifecycleHarness();
+    const sent: Array<string | undefined> = [];
+    const manager = new TabLifecycleManager(h.api, h.urlGuard, { emitTabUpdated: ({ url }) => sent.push(url), emitTabRemoved: () => {}, onTabDraggedOut: async () => {} });
+    const { externalTabId } = await manager.openTab("thread-a", "https://example.com/1");
+    const seen = h.tabs.get(externalTabId);
+    if (!seen) throw new Error("no tab");
+    h.tabs.set(externalTabId, { ...seen, url: "https://example.com/2" });
+    manager.handleTabUpdated(externalTabId, {}, seen);
+    await vi.waitFor(() => expect(sent).toEqual(["https://example.com/2"]));
+  });
+
   it("says nothing was opened when the browser refuses to create the tab", async () => {
     const h = createLifecycleHarness();
     Object.assign(h.api, { createTab: () => Promise.reject(new Error("No current window")) });
@@ -278,7 +328,7 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
       h.tabs.set(opened.externalTabId, dragged);
       restored.handleTabUpdated(opened.externalTabId, { groupId: -1 }, dragged);
     }
-    expect(draggedAfterRestart).toEqual([opened.externalTabId]);
+    await vi.waitFor(() => expect(draggedAfterRestart).toEqual([opened.externalTabId]));
   });
 
   it("emits tab_dragged_out human yield when user drags an agent tab out of GOAT group", async () => {
@@ -289,11 +339,15 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
 
     if (rawTab) {
       const draggedTab: chrome.tabs.Tab = { ...rawTab, groupId: -1 };
+      // An update from before the grouping, handled after it, is no drag.
+      h.manager.handleTabUpdated(tab.externalTabId, { status: "loading" }, draggedTab);
+      await new Promise(setImmediate);
+      expect(h.draggedOutTabs).toEqual([]);
       h.tabs.set(tab.externalTabId, draggedTab);
       h.manager.handleTabUpdated(tab.externalTabId, { groupId: -1 }, draggedTab);
     }
 
-    expect(h.draggedOutTabs).toEqual([tab.externalTabId]);
+    await vi.waitFor(() => expect(h.draggedOutTabs).toEqual([tab.externalTabId]));
   });
 
   it("listTabs excludes incognito and restricted URLs and never attaches debugger", async () => {
@@ -449,60 +503,5 @@ describe("urlGuard: dual-side fail-closed URL, SSRF, CWS, UNC, blocked-hosts, an
         nothingSent: true,
       });
     }
-  });
-
-  it("activates a tab via updateTab(tabId, { active: true }) without focusing any window and refuses closed/discarded/restricted tabs", async () => {
-    const h = createLifecycleHarness();
-    const updateCalls: Array<{ tabId: number; props: { readonly active?: boolean } }> = [];
-    const apiWithUpdate: TabLifecycleChromeApi = {
-      ...h.api,
-      updateTab: async (tabId, props) => {
-        updateCalls.push({ tabId, props });
-        const existing = h.tabs.get(tabId);
-        if (!existing) return null;
-        const next = { ...existing, ...(props.active !== undefined ? { active: props.active } : {}) };
-        h.tabs.set(tabId, next);
-        return next;
-      },
-    };
-    const mgr = new TabLifecycleManager(apiWithUpdate, h.urlGuard, {
-      emitTabUpdated: () => {},
-      emitTabRemoved: () => {},
-      onTabDraggedOut: async () => {},
-    });
-
-    const opened = await mgr.openTab("thread-focus", "https://example.com/bg");
-    expect(opened.active).toBe(false);
-
-    await mgr.activateTab(opened.externalTabId);
-    expect(updateCalls).toEqual([{ tabId: opened.externalTabId, props: { active: true } }]);
-    expect(h.tabs.get(opened.externalTabId)?.active).toBe(true);
-
-    h.tabs.set(888, {
-      id: 888,
-      windowId: 1,
-      url: "https://example.com/discarded",
-      title: "Discarded",
-      active: false,
-      pinned: false,
-      incognito: false,
-      discarded: true,
-    });
-    await expect(mgr.activateTab(888)).rejects.toMatchObject({ code: "tab_discarded" });
-    await expect(mgr.activateTab(9999)).rejects.toMatchObject({ code: "tab_closed" });
-
-    const failingMgr = new TabLifecycleManager(
-      {
-        ...h.api,
-        updateTab: async () => {
-          throw new Error("Tabs cannot be edited right now");
-        },
-      },
-      h.urlGuard,
-      { emitTabUpdated: () => {}, emitTabRemoved: () => {}, onTabDraggedOut: async () => {} },
-    );
-    await expect(failingMgr.activateTab(opened.externalTabId)).rejects.toMatchObject({
-      code: "cdp_error",
-    });
   });
 });

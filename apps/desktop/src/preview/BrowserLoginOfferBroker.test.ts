@@ -5,6 +5,7 @@ import { BrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOf
 import { installBrowserLoginOffers } from "./loginOfferIpc.ts";
 import { loginFieldOf, mayHoldLogin } from "./loginFieldRules.ts";
 import type { DesktopPreviewLoginOfferEvent } from "./previewContracts.ts";
+import { createSensitiveClipboard } from "./sensitiveClipboard.ts";
 
 // Every copy the broker makes. The received bytes are zeroed at once.
 const copies: Buffer[] = [];
@@ -161,13 +162,15 @@ it("answers the main window only, asks for Touch ID where the Mac has it, and st
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const install = (writer: VaultLoginWriter | null, over: object = {}) => {
     const handlers = new Map<string, (event: object, payload?: unknown) => unknown>();
+    const copied: string[] = [];
     const { ipcListeners, webContents } = makeListenedWebContents(9);
     const guest = Object.assign(webContents, { session: { isPersistent: () => true } });
     const main = { isDestroyed: () => false, getURL: () => "app", send: mock.fn() };
     let onTab: (tabId: string, state: object) => void = () => undefined;
     const manager = { mainWindowContents: () => main, subscribeStateChanges: (listener: typeof onTab) => { onTab = listener; }, isAgentControlledWebContents: () => false };
     installBrowserLoginOffers({
-      ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) }, app: { once: () => undefined }, manager, writer, platform: "darwin",
+      ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) }, app: { on: () => undefined }, manager, writer, platform: "darwin", createClipboardItem: (item: object) => item,
+      clipboard: { write: async ([item]: Array<Record<string, string>>) => { copied.push(item!["text/plain"]!); }, readText: async () => "", clear: () => undefined },
       trustedInvoke: () => true, isAppUrl: () => true, contentsOf: () => guest, log: () => undefined,
       touchId: { canPromptTouchID: () => true, promptTouchID: async () => { throw new Error("cancelled"); } }, ...over,
     } as never).attachGuest(9);
@@ -183,17 +186,22 @@ it("answers the main window only, asks for Touch ID where the Mac has it, and st
       return calls(main.send).length;
     };
     const ask = (channel: string, payload: unknown, sender: object = main) => handlers.get("goat2:login-offer-" + channel)!({ sender }, payload);
-    return { guest, ask, signIn, onTab: (state: object) => onTab("tab", state) };
+    return { guest, ask, signIn, main, copied, onTab: (state: object) => onTab("tab", state) };
   };
   const writer: VaultLoginWriter = { available: () => true, onAvailabilityChange: () => () => undefined, check: async () => "new", save: async () => "created", unlock: async () => true };
   assert.equal(calls(install(null).guest.send).length, 0, "no writer, no page is armed");
   const dismiss = { offerId: "x", response: { action: "dismiss" } };
-  const { ask, signIn } = install(writer);
+  const { ask, signIn, main, copied, onTab } = install(writer);
   assert.throws(() => ask("respond", dismiss, {}), /refused/u);
   assert.throws(() => install(writer, { trustedInvoke: () => false }).ask("respond", dismiss), /refused/u);
   assert.throws(() => ask("unlock", " "), /refused/u);
   assert.deepEqual([await ask("unlock", "save a login"), await install(writer, { platform: "linux" }).ask("unlock", "save a login")], ["cancelled", "unlocked"]);
+  onTab({ webContentsId: 9, controller: "none" });
   assert.equal(await signIn(), 1);
+  const [offer] = await ask("list", undefined) as Array<{ offerId: string; tabId: string }>;
+  assert.deepEqual([offer!.tabId, (calls(main.send)[0]![1] as { offer: object }).offer], ["tab", offer]);
+  assert.deepEqual([await ask("copy-password", offer!.offerId, {}), await ask("copy-password", "x"), copied], [false, false, []]);
+  assert.deepEqual([await ask("copy-password", offer!.offerId), copied], [true, ["hunter2!"]]);
   assert.equal(await install(writer, { isAppUrl: () => false }).signIn(), 0);
   const driven = install(writer);
   driven.onTab({ webContentsId: 9, controller: "none", agentActive: true });
@@ -269,4 +277,52 @@ it("unlocks only after the person confirmed, and saves what waited", async () =>
     await known.broker.unlock(async () => true);
   }
   assert.deepEqual(replaced, [false, false, true, true], "unlocking adds no consent");
+});
+
+it("empties the clipboard after 30 seconds only while it still holds the password", async () => {
+  const { port, clock } = makeTestPort();
+  let held = "";
+  const clipboard = { write: async ([item]: object[]) => { held = (item as Record<string, string>)["text/plain"]!; }, readText: async () => held, clear: () => { held = ""; } };
+  const sensitive = createSensitiveClipboard({ platform: "darwin", clipboard, createItem: (items: object) => items, setTimeout: port.setTimeout, clearTimeout: port.clearTimeout } as never);
+  for (const [later, left] of [["", ""], ["something else", "something else"]] as const) {
+    assert.ok(await sensitive.copy(Buffer.from("hunter2!")));
+    assert.equal(held, "hunter2!");
+    if (later) held = later;
+    clock.advance(30_000);
+    await flush();
+    assert.equal(held, left);
+  }
+  await sensitive.copy(Buffer.from("first"));
+  clock.advance(29_000);
+  await Promise.all([sensitive.copy(Buffer.from("second")), clock.advance(1_000)]);
+  await flush();
+  assert.equal(held, "second", "the timer of the first copy leaves the second");
+  await Promise.all([sensitive.copy(Buffer.from("third")), sensitive.clear()]);
+  assert.equal(held, "", "a quit clears a copy that is still being written");
+  clipboard.readText = async () => { throw new Error("busy"); };
+  await sensitive.copy(Buffer.from("fourth"));
+  await sensitive.clear();
+  assert.equal(held, "");
+  const { write } = clipboard;
+  clipboard.write = async () => { throw new Error("busy"); };
+  assert.equal(await sensitive.copy(Buffer.from("fifth")), false);
+  clipboard.readText = () => new Promise(() => undefined);
+  let land = () => {};
+  clipboard.write = (items) => { void write(items); return new Promise((resolve) => { land = resolve; }); };
+  const stuck = sensitive.copy(Buffer.from("sixth"));
+  await flush();
+  clock.advance(5_000);
+  assert.deepEqual([await stuck, held], [false, "sixth"]);
+  clock.advance(30_000);
+  await flush();
+  clock.advance(5_000);
+  await flush();
+  assert.equal(held, "", "a call that hangs does not hold back the clear");
+  clipboard.readText = async () => held;
+  clipboard.write = write;
+  await sensitive.copy(Buffer.from("seventh"));
+  held = "sixth";
+  land();
+  await flush();
+  assert.equal(held, "", "a write that lands after its clear is cleared at once");
 });

@@ -73,7 +73,8 @@ export interface Observation {
   readonly frames: ReadonlyArray<ObservedFrame>;
   readonly scroll?: ScrollOffset;
   readonly elements: ReadonlyArray<ObservedElement>;
-  readonly truncated: boolean;
+  /** How many of the first elements kept all their words when the shared text budget ran out. */
+  readonly wholeElements?: number; readonly truncated: boolean;
   readonly omitted: { readonly total: number; readonly byReason: Readonly<Partial<Record<OmitReason, number>>> };
   readonly limits: ObservationLimits;
 }
@@ -297,8 +298,6 @@ export function finalizeObservation(
     elements.push(base);
   }
 
-  const kept = elements;
-
   const out: { url: string; title: string; dialog?: { seq?: number; type: ObservedDialog["type"]; message: string }; recentAlerts?: string[] } = { url: draft.url, title: draft.title };
   if (draft.dialog) out.dialog = { ...(typeof draft.dialog.seq === "number" ? { seq: draft.dialog.seq } : {}), type: DIALOG_TYPES.has(draft.dialog.type) ? draft.dialog.type : "alert", message: draft.dialog.message };
   if (draft.recentAlerts && draft.recentAlerts.length > 0) out.recentAlerts = draft.recentAlerts.slice(-4).map((m) => String(m));
@@ -312,7 +311,7 @@ export function finalizeObservation(
     if (frame.id !== undefined) slots.push({ get: () => frame.id as string, set: (value) => (frame.id = value), max: limits.maxNameChars });
   }
   const maxFor = { name: limits.maxNameChars, text: limits.maxRunChars, href: limits.maxUrlChars } as const;
-  for (const element of kept) {
+  for (const element of elements) {
     for (const key of ["name", "text", "href"] as const)
       if (element[key] !== undefined)
         slots.push({ get: () => element[key] as string, set: (value) => (element[key] = value), max: maxFor[key] });
@@ -340,7 +339,7 @@ export function finalizeObservation(
     ...(out.dialog ? { dialog: out.dialog } : {}), ...(out.recentAlerts && out.recentAlerts.length > 0 ? { recentAlerts: out.recentAlerts } : {}),
     frames,
     ...(draft.scroll && Number.isFinite(draft.scroll.x) && Number.isFinite(draft.scroll.y) ? { scroll: { x: draft.scroll.x, y: draft.scroll.y } } : {}),
-    elements: kept,
+    elements,
     truncated,
     omitted: { total, byReason },
     limits,
@@ -372,10 +371,7 @@ export function maskAndCapSlots(
   maskAcrossSlots(slots, mask, masking.replacement);
   let budget = totalChars;
   for (const slot of slots) {
-    if (emptied.has(slot)) {
-      cut = true;
-      continue;
-    }
+    if (emptied.has(slot)) { cut = true; continue; }
     if (budget === 0) {
       emptied.add(slot);
       slot.set("");
@@ -778,21 +774,25 @@ export async function collectSafeOopifObservations(input: {
   }
 }
 
+/** An observation with only some of its elements, which counts anew how many of them are whole. */
+export function keepElements<T extends { readonly elements: ReadonlyArray<object>; readonly wholeElements?: number }>(observation: T, elements: T["elements"]): T {
+  const whole = new Set(observation.elements.slice(0, observation.wholeElements ?? 0));
+  return { ...observation, elements, ...(observation.wholeElements !== undefined ? { wholeElements: elements.filter((el) => whole.has(el)).length } : {}) };
+}
+
 export function scopeObservation(
   observation: Observation,
   options: { readonly rootBackendNodeId?: number; readonly frameId?: string },
 ): Observation {
   let kept = observation.elements;
-  if (options.frameId !== undefined) {
-    kept = kept.filter((el) => el.frameId === options.frameId);
-  }
+  if (options.frameId !== undefined) kept = kept.filter((el) => el.frameId === options.frameId);
   if (options.rootBackendNodeId !== undefined) {
     const root = options.rootBackendNodeId;
     kept = elementSubtree(kept, root, options.frameId ?? frameOfNode(kept, root));
   }
   const usedFrames = new Set(kept.map((el) => el.frameId));
   const frames = observation.frames.filter((frame) => frame.parentFrameId === null || usedFrames.has(frame.frameId));
-  return { ...observation, frames, elements: kept };
+  return { ...keepElements(observation, kept), frames };
 }
 
 function formatElementLine(el: ObservedElement): string {

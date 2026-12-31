@@ -218,6 +218,12 @@ export class BrowserLoginOfferBroker {
     return "unlocked";
   }
 
+  /** Lends the password of an open offer for a copy the person asked for. */
+  async lendPassword(offerId: string, use: (password: Buffer) => Promise<boolean>): Promise<boolean> {
+    const held = [...this.#guests.values()].find((guest) => guest.held?.offer.offerId === offerId)?.held;
+    return held && publicOffer(held) ? withLogin(held, ({ password }) => use(password)) : false;
+  }
+
   dispose(): void {
     this.#offAvailability?.();
     for (const guest of this.#guests.values()) this.#release(guest);

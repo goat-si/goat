@@ -517,6 +517,30 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
     let superseded_val = read_json::<Value>(&mut ext_a).await;
     assert_eq!(superseded_val["code"], "replaced_by_newer_connection");
 
+    // Input and uploads name the page the tab showed last. A frame's own session names none.
+    let frame = json!({"id": "main", "loaderId": "L1", "url": "https://a.test/"});
+    let shown = json!({"v": 1, "t": "cdp.event", "tabId": 42, "method": "Page.frameNavigated", "params": {"frame": frame}});
+    let mut framed = shown.clone();
+    framed["params"]["frame"] = json!({"id": "sub", "parentId": "main", "loaderId": "S1"});
+    for event in [&shown, &framed] {
+        send_json(&mut ext_a2, event).await;
+        while !matches!(events.recv().await, Ok(ChromeBridgeEvent::CdpEvent { .. })) {}
+    }
+    for (session, method, loader) in [
+        (None, "Input.insertText", json!("L1")),
+        (Some("oopif_1"), "Input.insertText", Value::Null),
+        (None, "DOM.setFileInputFiles", json!("L1")),
+    ] {
+        let soon = Instant::now() + Duration::from_secs(5);
+        let typing = handle.send_cdp_call(&key_a2, 42, session, method, json!({}), soon);
+        let (typed, ()) = tokio::join!(typing, async {
+            let request = read_json::<Value>(&mut ext_a2).await;
+            assert_eq!(request["loaderId"], loader);
+            answer(&mut ext_a2, &request, json!({"ok": true, "result": {}})).await;
+        });
+        typed.expect("typed");
+    }
+
     // Send a CDP call and answer with a > 2 MiB chunked response.
     let rpc_handle = handle.clone();
     let call_task = tokio::spawn(async move {
@@ -1165,28 +1189,25 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     // Consent-gated AEAD state handoff on the bridge: unregistered/forged consent rejected,
     // revoked origin rejected, host-registered consent sealed and opened cleanly.
     use crate::direct_cdp::state_handoff::StateHandoffOp;
+    let cookie = |name: &str, value: &str, domain: &str, same_site: &str| BrowserCookieRecord {
+        name: name.into(),
+        value: value.into(),
+        domain: domain.into(),
+        path: "/".into(),
+        secure: true,
+        http_only: true,
+        same_site: Some(same_site.into()),
+        expires: None,
+    };
     let payload = BrowserStatePayload {
         cookies: vec![
-            BrowserCookieRecord {
-                name: "sid".into(),
-                value: "CANARY-BRIDGE-COOKIE-99".into(),
-                domain: "docs.example.test".into(),
-                path: "/".into(),
-                secure: true,
-                http_only: true,
-                same_site: Some("Lax".into()),
-                expires: None,
-            },
-            BrowserCookieRecord {
-                name: "other".into(),
-                value: "CANARY-UNCONSENTED-00".into(),
-                domain: "app.example.test".into(),
-                path: "/".into(),
-                secure: true,
-                http_only: true,
-                same_site: Some("Strict".into()),
-                expires: None,
-            },
+            cookie("sid", "CANARY-BRIDGE-COOKIE-99", "docs.example.test", "Lax"),
+            cookie(
+                "other",
+                "CANARY-UNCONSENTED-00",
+                "app.example.test",
+                "Strict",
+            ),
         ],
         storage: vec![OriginStorageRecords {
             origin: "https://docs.example.test".into(),
@@ -1194,18 +1215,13 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
             session_storage: vec![],
         }],
     };
+    let seal =
+        |id: &str| handle.seal_exported_state(&profile_key, id, &profile_key, 1000, &payload);
+    let open = |id: &str, sealed: &_| {
+        handle.open_imported_state(&profile_key, id, &profile_key, 1000, sealed)
+    };
     // Forged / unregistered consent ID MUST fail closed.
-    assert!(
-        handle
-            .seal_exported_state(
-                &profile_key,
-                "forged-consent-id",
-                &profile_key,
-                1000,
-                &payload
-            )
-            .is_err()
-    );
+    assert!(seal("forged-consent-id").is_err());
 
     let consent = |id: &str, op, origin: &str| StateHandoffConsent {
         consent_id: id.into(),
@@ -1221,11 +1237,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
         .state_consents()
         .register(revoked_consent, 1000)
         .expect("register revoked-origin consent");
-    assert!(
-        handle
-            .seal_exported_state(&profile_key, "c-rev", &profile_key, 1000, &payload)
-            .is_err()
-    );
+    assert!(seal("c-rev").is_err());
 
     let granted_export_consent = consent(
         "c-exp-docs",
@@ -1236,9 +1248,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
         .state_consents()
         .register(granted_export_consent, 1000)
         .expect("register export consent");
-    let exported = handle
-        .seal_exported_state(&profile_key, "c-exp-docs", &profile_key, 1000, &payload)
-        .expect("seal granted origin state");
+    let exported = seal("c-exp-docs").expect("seal granted origin state");
     assert_eq!(exported.cookie_count, 1);
     assert_eq!(exported.storage_entry_count, 1);
     let exported_json = serde_json::to_string(&exported).unwrap();
@@ -1247,17 +1257,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     assert!(!exported_json.contains("CANARY-UNCONSENTED-00"));
 
     // Export consent CANNOT be replayed for import (op mismatch must fail closed).
-    assert!(
-        handle
-            .open_imported_state(
-                &profile_key,
-                "c-exp-docs",
-                &profile_key,
-                1000,
-                &exported.sealed_state
-            )
-            .is_err()
-    );
+    assert!(open("c-exp-docs", &exported.sealed_state).is_err());
 
     let granted_import_consent = consent(
         "c-imp-docs",
@@ -1268,15 +1268,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
         .state_consents()
         .register(granted_import_consent, 1000)
         .expect("register import consent");
-    let imported = handle
-        .open_imported_state(
-            &profile_key,
-            "c-imp-docs",
-            &profile_key,
-            1000,
-            &exported.sealed_state,
-        )
-        .expect("open sealed state");
+    let imported = open("c-imp-docs", &exported.sealed_state).expect("open sealed state");
     assert_eq!(imported.cookies.len(), 1);
     assert_eq!(imported.cookies[0].value, "CANARY-BRIDGE-COOKIE-99");
     assert_eq!(

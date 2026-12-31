@@ -30,6 +30,18 @@ function setInputValue(input: HTMLInputElement, value: string): void {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+async function mountDock(bridge: Goat2PreviewPromptsBridge): Promise<HTMLDivElement> {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  await act(async () => root.render(<BrowserPromptDock bridge={bridge} />));
+  return container;
+}
+
 describe("BrowserPromptDock (R3-A-P0-1)", () => {
   it("subscribes on mount, renders queued prompts, submits OK with edited text, cancels on Escape, and unsubscribes on unmount", async () => {
     let onRequestListener: ((req: Goat2PreviewPromptRequest) => void) | null = null;
@@ -70,17 +82,7 @@ describe("BrowserPromptDock (R3-A-P0-1)", () => {
       }),
     };
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
-
-    await act(async () => {
-      root.render(<BrowserPromptDock bridge={bridge} />);
-    });
+    const container = await mountDock(bridge);
 
     await vi.waitFor(() => {
       const dock = container.querySelector<HTMLElement>("[data-browser-prompt-dock]");
@@ -144,7 +146,7 @@ describe("BrowserPromptDock (R3-A-P0-1)", () => {
     expect(container.querySelector("[data-browser-prompt-dock]")).toBeNull();
 
     // Unmounting detaches both IPC listeners (sending prompt dock inactive to Electron main).
-    cleanup();
+    cleanup!();
     cleanup = null;
     expect(offRequest).toHaveBeenCalledTimes(1);
     expect(offSettled).toHaveBeenCalledTimes(1);
@@ -167,17 +169,7 @@ describe("BrowserPromptDock (R3-A-P0-1)", () => {
       onSettled: vi.fn(() => () => undefined),
     };
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
-
-    await act(async () => {
-      root.render(<BrowserPromptDock bridge={bridge} />);
-    });
+    const container = await mountDock(bridge);
     await vi.waitFor(() => {
       expect(container.querySelector("[data-browser-prompt-dock]")).not.toBeNull();
     });

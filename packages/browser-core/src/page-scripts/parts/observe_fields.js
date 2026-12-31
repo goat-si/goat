@@ -1,3 +1,38 @@
+  // A page can name a form's field parentNode, and the form answers with that: a walk up the page would never end. So
+  // what any element is asked for comes from the prototype.
+  function native(proto, key) {
+    var get = Object.getOwnPropertyDescriptor(proto, key).get;
+    return function (node) { return get.call(node); };
+  }
+  var parentNodeOf = native(Node.prototype, "parentNode");
+  var parentElementOf = native(Node.prototype, "parentElement");
+  var childNodesOf = native(Node.prototype, "childNodes");
+  var shadowRootOf = native(Element.prototype, "shadowRoot");
+  var assignedSlotOf = native(Element.prototype, "assignedSlot");
+  var firstChildOf = native(Node.prototype, "firstChild");
+  var nextSiblingOf = native(Node.prototype, "nextSibling");
+  var nodeTypeOf = native(Node.prototype, "nodeType");
+  var tagNameOf = native(Element.prototype, "tagName");
+  function tagOf(el) {
+    return tagNameOf(el).toUpperCase();
+  }
+  function method(proto, key) {
+    return Function.prototype.call.bind(proto[key]);
+  }
+  var attributeOf = method(Element.prototype, "getAttribute");
+  var hasAttribute = method(Element.prototype, "hasAttribute");
+  var closestOf = method(Element.prototype, "closest");
+  var boxOf = method(Element.prototype, "getBoundingClientRect");
+  var rootNodeOf = method(Node.prototype, "getRootNode");
+  // The root of an element that left the page can be an element.
+  function queryIn(root, selector) {
+    var type = nodeTypeOf(root);
+    var proto = type === 9 ? Document.prototype : type === 1 ? Element.prototype : DocumentFragment.prototype;
+    return proto.querySelector.call(root, selector);
+  }
+  function byId(root, id) {
+    return id ? queryIn(root, "#" + CSS.escape(id)) : null;
+  }
   // Shared scope of observe.js, joined in direct_cdp/scripts.rs.
   var SENSITIVE_AUTOCOMPLETE = /\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name)\b/i;
   var SENSITIVE_HINT = /(?:passw(?:or)?d|passwd|secret|otp|totp|2fa|mfa|verification[-_ ]?code|pin[-_ ]?code|cvv|cvc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|access[-_ ]?token|private[-_ ]?key|비밀\s*번호|패스워드|암호|인증\s*번호|보안\s*문자|보안\s*코드|주민\s*(?:등록\s*)?번호|카드\s*번호|유효\s*기간|간편\s*비밀\s*번호|결제\s*비밀\s*번호|계좌\s*번호|생년\s*월일|passcode|passphrase|\bpass\b|token|one[-_ ]?time[-_ ]?(?:pass)?code|security[-_ ]?code|csc|보안\s*카드|패스\s*코드|비번|密码|验证码|身份证|银行卡|パスワード|暗証番号|パスコード)/i;
@@ -86,18 +121,18 @@
     var security = style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "";
     security = String(security).trim().toLowerCase();
     if (type === "password" || (security !== "" && security !== "none")) return true;
-    var autocomplete = tracker && typeof tracker.readAttr === "function" ? tracker.readAttr(el, "autocomplete") : el.getAttribute("autocomplete");
+    var autocomplete = tracker && typeof tracker.readAttr === "function" ? tracker.readAttr(el, "autocomplete") : attributeOf(el, "autocomplete");
     if (SENSITIVE_AUTOCOMPLETE.test(autocomplete || "")) return true;
-    var hints = ["name", "id", "aria-label", "placeholder", "title"].map(function (key) { return el.getAttribute(key) || ""; });
+    var hints = ["name", "id", "aria-label", "placeholder", "title"].map(function (key) { return attributeOf(el, key) || ""; });
     return hints.concat(allLabelTextsForInput(el, rawText)).some(function (hint) { return SENSITIVE_HINT.test(hint); }) ||
       containsLuhnCardNumber(value);
   }
   function fieldInfo(el, style) {
-    var tag = el.tagName.toUpperCase();
+    var tag = tagOf(el);
     var native = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-    var editable = el.isContentEditable === true || el.getAttribute("role") === "textbox";
+    var editable = el.isContentEditable === true || attributeOf(el, "role") === "textbox";
     if (!native && !editable) return null;
-    var type = tag === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : "";
+    var type = tag === "INPUT" ? (attributeOf(el, "type") || "text").toLowerCase() : "";
     var tracked = isTracked(el);
     if (!tracked && (type === "hidden" || type === "button" || type === "submit" || type === "reset")) return null;
     var value = native && tag !== "SELECT" ? safeReadFieldValue(el, tag) : editable ? el.textContent || "" : "";
@@ -106,7 +141,7 @@
     if (!native && el.isContentEditable !== true && !sensitive) return null;
     var chosen = (tracked ? null : chosenState(el, tag, type)) || { filled: (native ? value : value.trim()).length > 0 };
     var state = { kind: fieldKind(tag, type, tracked), filled: chosen.filled };
-    if (el.required === true || el.getAttribute("aria-required") === "true") state.required = true;
+    if (el.required === true || attributeOf(el, "aria-required") === "true") state.required = true;
     if (chosen.checked !== undefined) state.checked = chosen.checked;
     if (chosen.selected !== undefined) state.selected = chosen.selected;
     var isNumber = state.kind === "number" || state.kind === "range";
@@ -116,28 +151,28 @@
 
   function computeStates(el, rect, style) {
     var states = [];
-    if (el.disabled === true || el.getAttribute("aria-disabled") === "true") states.push("disabled");
-    if (el.checked === true || el.getAttribute("aria-checked") === "true") states.push("checked");
-    if (el.getAttribute("aria-checked") === "mixed" || el.getAttribute("aria-pressed") === "mixed") states.push("mixed");
-    var exp = el.getAttribute("aria-expanded");
+    if (el.disabled === true || attributeOf(el, "aria-disabled") === "true") states.push("disabled");
+    if (el.checked === true || attributeOf(el, "aria-checked") === "true") states.push("checked");
+    if (attributeOf(el, "aria-checked") === "mixed" || attributeOf(el, "aria-pressed") === "mixed") states.push("mixed");
+    var exp = attributeOf(el, "aria-expanded");
     if (exp === "true") states.push("expanded");
     else if (exp === "false") states.push("collapsed");
     else {
-      var tag = el.tagName.toUpperCase();
-      var parent = tag === "SUMMARY" ? el.parentElement : null;
-      var details = tag === "DETAILS" ? el : parent && parent.tagName.toUpperCase() === "DETAILS" ? parent : null;
+      var tag = tagOf(el);
+      var parent = tag === "SUMMARY" ? parentElementOf(el) : null;
+      var details = tag === "DETAILS" ? el : parent && tagOf(parent) === "DETAILS" ? parent : null;
       if (details) states.push(details.open === true ? "expanded" : "collapsed");
     }
-    if (el.getAttribute("aria-pressed") === "true") states.push("pressed");
-    if (el.getAttribute("aria-selected") === "true") states.push("selected");
-    if (el.readOnly === true || el.hasAttribute("readonly") || el.getAttribute("aria-readonly") === "true") states.push("readonly");
-    if (el.required === true || el.hasAttribute("required") || el.getAttribute("aria-required") === "true") states.push("required");
-    var inv = el.getAttribute("aria-invalid");
+    if (attributeOf(el, "aria-pressed") === "true") states.push("pressed");
+    if (attributeOf(el, "aria-selected") === "true") states.push("selected");
+    if (el.readOnly === true || hasAttribute(el, "readonly") || attributeOf(el, "aria-readonly") === "true") states.push("readonly");
+    if (el.required === true || hasAttribute(el, "required") || attributeOf(el, "aria-required") === "true") states.push("required");
+    var inv = attributeOf(el, "aria-invalid");
     if (inv && inv !== "false") states.push("invalid");
-    if (el.getAttribute("aria-modal") === "true") states.push("modal");
-    var cur = el.getAttribute("aria-current");
+    if (attributeOf(el, "aria-modal") === "true") states.push("modal");
+    var cur = attributeOf(el, "aria-current");
     if (cur && cur !== "false") states.push("active");
-    var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : frame.doc;
+    var rootNode = rootNodeOf(el);
     if (frame.doc.activeElement === el || (rootNode && rootNode.activeElement === el)) states.push("focused");
     if (style && style.cursor === "pointer") states.push("pointer");
     if (rect.width === 0 && rect.height === 0) {
