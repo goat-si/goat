@@ -179,8 +179,9 @@ export function secretReceipt(input: {
     : { type: "delivered" };
 }
 
-/** Saving is for one value that will still work tomorrow, never a login, a card or a one-time code. */
-export function canSaveSecretToVault(kind: string | undefined): boolean {
+/** Saving is for what will still work tomorrow, never a one-time code. Only some hosts can save a login or a card. */
+export function canSaveSecretToVault(kind: string | undefined, vaultTakesItems: boolean): boolean {
+  if (kind === "login" || kind === "card") return vaultTakesItems;
   return kind === undefined || kind === "secret";
 }
 

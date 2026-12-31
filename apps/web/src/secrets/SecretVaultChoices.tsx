@@ -40,7 +40,8 @@ export function SecretVaultChoices({
             disabled={disabled}
             onClick={() => onUse(choice)}
           >
-            <span className="min-w-0 truncate font-medium">{choice.name}</span>
+            {/* In full: two items can differ only at the end of their names. */}
+            <span className="min-w-0 whitespace-normal break-all font-medium">{choice.name}</span>
             {choice.username ? <span className="min-w-0 truncate text-muted-foreground">{choice.username}</span> : null}
             {choice.origin ? (
               <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{choice.origin}</span>

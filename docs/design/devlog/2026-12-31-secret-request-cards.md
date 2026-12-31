@@ -13,9 +13,15 @@ The card in a thread that asks for a password, a code or a payment card.
 - **Only a code of three or four digits can be sent.** The host refuses anything else before it reads the command, and the card would
   wait 15 seconds for a reply.
 
+- **A typed login or card can be saved with `create_vault_item`**, where the host reports `vaultItems`. Saving is off until the person turns
+  it on. The command has no field for a security code, and the form says that it is not saved.
+- **The value is saved before the request gets it**, as for a single value. A second press after a failed answer does not save it twice.
+- **Names of saved items are shown in full**, because two of them can differ only at the end.
+
 ## Known limits
 
-- A login or a card that is typed here cannot be saved in the Vault from the card yet.
+- A login or a card for another machine cannot be saved there, because `create_vault_item` cannot name a machine.
+- When the Vault is locked, nothing is saved or sent and the card says so. It does not keep the value to save it later.
 - A code that the host refuses gets the general message that the request could not be submitted.
 - For a card the page says "Multiple accounts are saved for this site" when several cards fit.
 - No host sends the reason `sandbox_bypass`. The page still hides the saved items for it, as the native apps do. Taking it out has to

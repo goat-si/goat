@@ -105,7 +105,10 @@ async function click(selector: string) {
 const clickDecline = () => act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent === "Decline")!.click());
 
 function type(value = VALUE) {
-  const input = find<HTMLInputElement>('[data-secret-request-card] input[type="password"]')!;
+  typeInto(find<HTMLInputElement>('[data-secret-request-card] input[type="password"]')!, value);
+}
+
+function typeInto(input: HTMLInputElement, value: string) {
   act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
 }
 
@@ -467,7 +470,7 @@ describe("saving a new value", () => {
     value: { secret: { id: "v1", name: body.name, scope: "global", source: "local_vault", createdAt: "2026-12-23T00:00:00.000Z" } },
   });
 
-  it("is off by default, and is offered for a single value only", async () => {
+  it("is off by default, and on an older host is offered for a single value only", async () => {
     const host = makeHost({ secrets: true });
     await mount(host);
     await typeAndSubmit();
@@ -488,6 +491,37 @@ describe("saving a new value", () => {
     expect(host.sent.map((body) => body.type)).toEqual(["create_secret", "answer_secret_request"]);
     expect(host.of("create_secret")[0]).toMatchObject({ name: "DEPLOY_KEY", domain: "app.example", value: VALUE, machine: STUDIO });
     expect(sfind("receipt")?.dataset.secretReceipt).toBe("saved_to_vault");
+  });
+
+  it("saves a typed card without its security code, and a login with its setup key", async () => {
+    const reasons = ["vault_locked", "already_exists"];
+    const create: Handler = () => (reasons.length > 0 ? { ok: false, error: { reason: reasons.shift()!, message: "" } } : { ok: true });
+    const typed: Record<string, readonly string[]> = { card: ["4111111111111111", "12", "2030", "123", "Mina Kim"], login: ["mina", VALUE, "JBSWY3DPEHPK3PXP"] };
+    const contents: unknown[] = [];
+    for (const kind of ["card", "login"]) {
+      const host = makeHost({ secrets: true, vaultItems: true }, { create_vault_item: create });
+      await mount(host, { kind, siteOrigin: ORIGIN });
+      typed[kind]!.forEach((value, index) => typeInto(document.querySelectorAll<HTMLInputElement>("[data-secret-request-card] input")[index]!, value));
+      await click("[data-secret-save-toggle]");
+      if (kind === "card") {
+        for (const said of ["is locked", "already has DEPLOY_KEY"]) {
+          await submit();
+          expect([find('[role="alert"]')?.textContent, answers(host)]).toEqual([expect.stringContaining(said), []]);
+        }
+      }
+      await submit();
+      expect(host.sent.slice(-2).map((body) => body.type)).toEqual(["create_vault_item", "answer_secret_request"]);
+      expect(sfind("receipt")?.dataset.secretReceipt).toBe("saved_to_vault");
+      contents.push(host.of("create_vault_item").at(-1)!.item);
+    }
+    const item = { name: "DEPLOY_KEY", domain: "app.example", description: "Saved from a request" };
+    expect(contents).toEqual([
+      { ...item, content: { type: "payment_card", number: "4111111111111111", expiryMonth: "12", expiryYear: "2030", name: "Mina Kim" } },
+      { ...item, content: { type: "login", username: "mina", password: VALUE, authenticatorSetupKey: "JBSWY3DPEHPK3PXP" } },
+    ]);
+    // The command cannot name another machine.
+    await mount(makeHost({ secrets: true, remoteSecrets: true, vaultItems: true }), { kind: "login" }, STUDIO);
+    expect(sfind("save-toggle")).toBeNull();
   });
 
   it("is not offered for another machine whose vault cannot be reached", async () => {

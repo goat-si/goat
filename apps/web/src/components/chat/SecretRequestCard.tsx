@@ -100,6 +100,7 @@ const ERROR_KEYS: Readonly<Partial<Record<SecretSendError, WebTranslationKey>>> 
   route_locked: "secret.error.routeLocked",
   name_taken: "secret.error.nameTaken",
   save_failed: "secret.error.save",
+  vault_locked: "secret.skip.vaultLocked",
   decline_failed: "secret.error.decline",
   answer_failed: "secret.error.submit",
   answer_failed_after_save: "secret.error.savedNotSent",
@@ -300,12 +301,13 @@ function SecretRequestCardContent({
   const canEnter = canInteract && !actions.inputLocked;
   const reference = kind === "secret" || kind === "code" ? readReference(draft.secret, account) : null;
   const isReference = reference !== null;
-  // The timeline does not know the exact kind, so only a card with the host's own facts offers to save.
+  // The timeline does not know the exact kind, so only a request with the host's own facts offers to save.
   const offersSave =
     hostFacts !== undefined &&
-    canSaveSecretToVault(kind) &&
+    canSaveSecretToVault(kind, actions.canSaveItems) &&
     actions.canSave &&
     !isReference &&
+    !savedCard &&
     vaultSkip !== "sandbox_bypass";
   const saves = offersSave && saveOn;
   const suggested = suggestedVaultChoice({
@@ -326,7 +328,7 @@ function SecretRequestCardContent({
     setSubmitting(true);
     setError(null);
     const result = await actions.send(answer, {
-      ...(saves && answer.type === "save"
+      ...(saves
         ? { save: { name: vaultName.trim(), description: t("secret.vault.savedDescription") } }
         : {}),
       ...(vaultItemName ? { vaultItemName } : {}),
@@ -537,6 +539,7 @@ function SecretRequestCardContent({
                 aria-invalid={!saveNameValid || error === "name_taken" || undefined}
                 onChange={(event) => setVaultName(event.currentTarget.value)}
               />
+              {kind === "card" ? <p className="mt-1 text-xs text-muted-foreground">{t("secret.vault.codeNotSaved")}</p> : null}
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">{t("secret.vault.onceNote")}</p>
