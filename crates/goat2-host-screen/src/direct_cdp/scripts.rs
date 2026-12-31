@@ -4,13 +4,23 @@ use serde_json::{Value, json};
 
 /// The walk with its field and naming helpers in one scope around it.
 pub(crate) const OBSERVE_FN: &str = concat!(
-    "(function (opts) {\n",
+    "(function (opts, node) {\n",
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_fields.js"),
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_names.js"),
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_read.js"),
     "return (\n",
     include_str!("../../../../packages/browser-core/src/page-scripts/observe.js"),
-    "\n)(opts);\n})"
+    "\n)(opts, node);\n})"
+);
+/// The replace steps, with the walk's own judgement of what a secret field is around them.
+pub(crate) const REPLACE_FIELD_FN: &str = concat!(
+    "(function (opts, node) {\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_fields.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_names.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/secret_field.js"),
+    "return (\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/replace_field.js"),
+    "\n)(opts, node);\n})"
 );
 pub(crate) const QUERY_SELECTOR_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/query_selector.js");

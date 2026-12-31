@@ -14,7 +14,7 @@ import {
 describe("@goat2/browser-core", () => {
   it("catalogs every page script file once, each script under its file's name", () => {
     const files = readdirSync(new URL("../page-scripts", import.meta.url), { recursive: true }).map(String).filter((file) => file.endsWith(".js"));
-    expect(Object.values(PAGE_SCRIPT_FILES).flat().sort()).toEqual(files.map((file) => file.replaceAll("\\", "/")).sort());
+    expect([...new Set(Object.values(PAGE_SCRIPT_FILES).flat())].sort()).toEqual(files.map((file) => file.replaceAll("\\", "/")).sort());
     for (const [id, own] of Object.entries(PAGE_SCRIPT_FILES)) expect(own.at(-1)).toBe(id + ".js");
   });
 

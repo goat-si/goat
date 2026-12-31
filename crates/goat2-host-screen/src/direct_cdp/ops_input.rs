@@ -6,9 +6,11 @@
 //! Effect semantics follow the TS: a refusal before anything touched the page, `unknown
 //! lost_channel` once the effect may have started (scrolling an element into view counts).
 
-use super::outcome::{lost_channel, refused};
+use super::ops::race_with_dialog;
+use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::tab::TabHandle;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 mod actions;
 mod checked;
@@ -22,8 +24,8 @@ pub(crate) use {
     landing::HOLDS_FOCUS_FN, target::FRAMES_OF_ELEMENT_FN,
 };
 
-use dispatch::{click_at, dispatch, expired, mouse};
-use landing::{HitTest, Landing, resolve_point};
+use dispatch::{click_at, dispatch, expired, mouse, press_combo};
+use landing::{Element, HitTest, Landing, resolve_point};
 #[cfg(test)]
 pub(crate) use target::parse_role_selector;
 pub(crate) use target::{
@@ -86,6 +88,72 @@ impl Click<'_> {
     }
 }
 
+/// Replaces the text of a field with one insert, and says ok only when the field then holds something new. Until the
+/// click nothing is sent. After it, text goes out only while the same field has the focus and is no secret.
+async fn replace_field(
+    handle: &TabHandle,
+    target: Option<Target>,
+    text: &str,
+    effect: &mut Effect,
+) -> Value {
+    let Some(target) =
+        target.filter(|t| !matches!(t, Target::Point(..) | Target::ScreenshotPoint(..)))
+    else {
+        return refused("params_not_allowed");
+    };
+    let (on, id) = match resolve_element(handle, &target).await {
+        Ok(found) => found,
+        Err(o) => return o,
+    };
+    let element = match Element::admitted(&on, id) {
+        Ok(element) => element,
+        Err(o) => return o,
+    };
+    // A dialog the page opens ends a step without an answer, and no step follows it.
+    let step = async |phase: &str| {
+        let args = json!({"key": &handle.request_id, "phase": phase, "text": text});
+        let call = element.call(&on, super::scripts::REPLACE_FIELD_FN, args);
+        match race_with_dialog(&on, call).await {
+            Ok(Some(Value::String(said))) => said,
+            _ => String::new(),
+        }
+    };
+    match step("looks").await.as_str() {
+        "ok" => {}
+        why @ ("field_mismatch" | "redaction_refused") => return refused(why),
+        // Judging the field changes nothing in the page.
+        _ => return refused("unavailable"),
+    }
+    if let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), effect).await {
+        return o;
+    }
+    match step("marks").await.as_str() {
+        "ok" if !expired(&on) => {}
+        "focus_mismatch" => return refused("focus_mismatch"),
+        "redaction_refused" => return json!({"kind": "unknown", "reason": "redaction_refused"}),
+        _ => return lost_channel(),
+    }
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text: String = text.nfc().collect();
+    let sent = async {
+        // Some editors cancel an insert of nothing.
+        if text.is_empty() {
+            press_combo(&on, "Backspace", &[]).await
+        } else {
+            dispatch(&on, "Input.insertText", json!({"text": text})).await
+        }
+    };
+    if !matches!(race_with_dialog(&on, sent).await, Ok(Some(_))) {
+        return lost_channel();
+    }
+    match step("took").await.as_str() {
+        "ok" => dispatched_ok(&handle.request_id, None),
+        // The page formats or cuts what it is given.
+        "differs" => dispatched_ok(&handle.request_id, Some(json!({"matches": false}))),
+        _ => lost_channel(),
+    }
+}
+
 /// Resolves and clicks a trigger target for `Page.fileChooserOpened` interception.
 pub(crate) async fn click_target_for_chooser(
     handle: &TabHandle,
@@ -125,10 +193,7 @@ pub(crate) async fn run(
 }
 
 #[cfg(test)]
-use {
-    dispatch::parse_modifiers, serde_json::json, tokio::time::Instant,
-    unicode_normalization::UnicodeNormalization,
-};
+use {dispatch::parse_modifiers, tokio::time::Instant};
 
 #[cfg(test)]
 #[path = "ops_input_tests.rs"]

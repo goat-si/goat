@@ -183,6 +183,25 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     assert.equal(await evaluate("dup.selectedIndex"), 0);
   });
 
+  it("replaces the text of a field and says when the page did not take it", async () => {
+    await open("/forms");
+    await evaluate(`document.body.insertAdjacentHTML("beforeend", '<input id="plain" value="old"><input id="back" value="old" oninput="this.value = \\'old\\'"><input id="caps" value="old" oninput="this.value = this.value.toUpperCase()"><input id="turns" value="old">')`);
+    const step = async (id: string, phase: "looks" | "marks" | "took") => helpers.replaceStep(TAB, await nodeId(id), { key: id, phase, text: "new" });
+    for (const [id, took, holds] of [["plain", "ok", "new"], ["back", "not_replaced", "old"], ["caps", "differs", "NEW"]] as const) {
+      assert.equal(await step(id, "looks"), "ok", id);
+      assert.equal(await step(id, "marks"), "focus_mismatch", "nothing is selected before the field has the focus");
+      await evaluate(`${id}.focus()`);
+      assert.equal(await step(id, "marks"), "ok", id);
+      await page.sendCommand("Input.insertText", { text: "new" });
+      assert.equal(await step(id, "took"), took, id);
+      assert.equal(await evaluate(`${id}.value`), holds);
+    }
+    assert.equal(await step("turns", "looks"), "ok");
+    await evaluate("turns.focus(), turns.type = 'password'");
+    assert.equal(await step("turns", "marks"), "redaction_refused", "a field that turned secret takes no text");
+    assert.equal(await step("mask", "looks"), "redaction_refused");
+  });
+
   it("pastes into fields without a text selection and leaves a field that rejects the text unchanged", async () => {
     await open("/forms");
     const paste = async (id: string, text: string) => {

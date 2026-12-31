@@ -281,11 +281,11 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   readTabFavicon?(ref: AgentTabRef): { readonly origin: string; readonly dataUrl: string } | null;
   querySelector(ref: AgentTabRef, selector: string): Promise<{ readonly backendNodeId: number | null } | AutomationRefusal>;
   selectOption(
-    requestId: string,
-    ref: AgentTabRef,
-    backendNodeId: number,
+    requestId: string, ref: AgentTabRef, backendNodeId: number,
     options: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly index?: number; readonly frameId?: string; readonly deadlineAt?: number },
   ): Promise<AutomationReceipt>;
+  /** One step of a text replacement in the page: what it said, or null when the page gave no answer or opened a dialog. */
+  replaceStep?(ref: AgentTabRef, backendNodeId: number, step: import("./AutomationPortsContract.ts").ReplaceStep): Promise<{ readonly said: string | null } | AutomationRefusal>;
   selectText(
     requestId: string,
     ref: AgentTabRef,

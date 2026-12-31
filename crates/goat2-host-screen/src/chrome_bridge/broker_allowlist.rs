@@ -36,6 +36,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("page_witness", scripts::PAGE_WITNESS_FN),
     ("print_text", scripts::PRINT_TEXT_FN),
     ("query_selector", scripts::QUERY_SELECTOR_FN),
+    ("replace_field", scripts::REPLACE_FIELD_FN),
     ("select_option_by_id", scripts::SELECT_OPTION_BY_ID_FN),
     ("select_text_by_id", scripts::SELECT_TEXT_BY_ID_FN),
     ("sensitive_history", scripts::HISTORY_FN),

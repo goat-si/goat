@@ -368,11 +368,12 @@ pub(super) fn input_request(
                     false,
                 ));
             };
-            let Ok(target) = parse_target(args) else {
+            let replace = args.get("replace").map_or(Some(false), Value::as_bool);
+            let (Ok(target), Some(replace)) = (parse_target(args), replace) else {
                 return Err((
                     invalid_arg(
-                        "Invalid target for type_text; nothing was sent.",
-                        "Pass an observed element handle, CSS selector, or omit target.",
+                        "Invalid target or replace for type_text; nothing was sent.",
+                        "Pass an observed element handle, CSS selector, or omit target. replace is true or false.",
                     ),
                     false,
                 ));
@@ -381,7 +382,7 @@ pub(super) fn input_request(
                 tab_ref: tab_ref.clone(),
                 text,
                 target,
-                replace: None,
+                replace: replace.then_some(true),
             }
         }
         TabMethod::PressKey => {

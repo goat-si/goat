@@ -163,7 +163,7 @@ pub(super) async fn run_hover(
 
 /// Puts the caret into a target with a click that lands on it. Refused when something else holds the focus
 /// afterwards: the keys that follow would go there.
-async fn focus_by_click(
+pub(super) async fn focus_by_click(
     handle: &TabHandle,
     target: &Target,
     effect: &mut Effect,
@@ -199,13 +199,15 @@ pub(super) async fn run_type_text(
     let Some(text) = text_param(request) else {
         return refused("params_not_allowed");
     };
-    let target = match request.get("target") {
-        None => None,
-        Some(raw) => match parse_target(Some(raw)) {
-            Some(t) => Some(t),
-            None => return refused("params_not_allowed"),
-        },
+    let raw = request.get("target");
+    let target = raw.and_then(|raw| parse_target(Some(raw)));
+    let replace = request.get("replace").map_or(Some(false), Value::as_bool);
+    let (Some(replace), true) = (replace, target.is_some() == raw.is_some()) else {
+        return refused("params_not_allowed");
     };
+    if replace {
+        return super::replace_field(handle, target, &text, effect).await;
+    }
     let mut on = handle.clone();
     if let Some(target) = target {
         on = match focus_by_click(handle, &target, effect).await {

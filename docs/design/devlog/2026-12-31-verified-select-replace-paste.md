@@ -19,8 +19,19 @@ options silently took the first. A desktop from before this work ignores `replac
   `unsupported_op` under the lock that queues the frame. The desktop lists it only in the last part.
 - `paste` and `collect` count as effects. `extract` and `collect` stop when the person takes the site away.
 
+## Part 2: replace
+
+- `replace_field.js` runs in three calls: it judges the field before the click, selects all of it after the click, and reads it
+  back after one insert. Both browser engines run it, each with its own rules for what a secret field is.
+- Text goes out only while the clicked field has the focus, holds no secret and is selected whole. A listener checks this again
+  as the insert arrives, and cancels it when the page moved the focus or the selection.
+- A field that kept its text, was emptied, or holds the new text beside the old answers unknown. A field that cut or formatted
+  the text answers ok with `matches: false`.
+- Code editors, and editors that hold a field or another editor, are refused.
+
 ## What changes for an agent
 
+- `type_text` takes `replace: true` with an element or a selector, and then says whether the field holds the new text.
 - `select` focuses the list first.
 - A list the page puts back answers unknown, and the tab wants an observation before the next change. This includes a menu
   that acts and then resets itself.
