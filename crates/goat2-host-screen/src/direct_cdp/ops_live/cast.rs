@@ -21,6 +21,9 @@ use tokio::time::Instant;
 /// Chrome draws no more than three pictures ahead of their acknowledgements. Held back this long, they come
 /// evenly at 45 to 60 a second.
 const ACK_DELAY: Duration = Duration::from_millis(33);
+/// How long a page rests before it is taken sharp, and the longest that grows to while that shows nothing new.
+const REST: Duration = Duration::from_millis(200);
+const MOST_REST: Duration = Duration::from_millis(1_600);
 const CHECK_EVERY: Duration = Duration::from_millis(500);
 /// Pictures of a wrong size for longer than this end the cast.
 const STRAYS_LAST: Duration = Duration::from_secs(1);
@@ -28,6 +31,9 @@ const STRAYS_LAST: Duration = Duration::from_secs(1);
 pub(crate) const DISPLAY_LEAD: Duration = Duration::from_millis(50);
 const CALL_BUDGET: Duration = Duration::from_secs(1);
 const JPEG_QUALITY: u8 = 65;
+const WEBP_QUALITY: u8 = 80;
+/// Of a resting page that is made smaller for its viewer.
+const REST_JPEG_QUALITY: u8 = 85;
 const MAX_HEIGHT: u32 = 4_096;
 
 static NEXT_PICTURE: AtomicU64 = AtomicU64::new(1);
@@ -141,6 +147,9 @@ pub(crate) fn open(browser: &Arc<Browser>, tab: &ScreenTabRef, width: u32) -> Op
             drawn_since: 0,
             acks: VecDeque::new(),
             stray_since: None,
+            settle_at: None,
+            patience: REST,
+            last: String::new(),
         };
         let feed = slot.feed(asks_tx);
         entry.live.cast = Some(slot);
@@ -159,6 +168,9 @@ struct TabNow {
     size: (u32, u32),
     held: bool,
     held_until: u64,
+    /// The page answers no capture while a dialog is open.
+    has_dialog: bool,
+    op_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl TabNow {
@@ -192,6 +204,8 @@ impl TabNow {
                 .unwrap_or(DEFAULT_VIEWPORT),
             held: tab.live.active,
             held_until: tab.live.held_until,
+            has_dialog: tab.dialog.is_some(),
+            op_lock: tab.op_lock.clone(),
         })
     }
 }
@@ -211,6 +225,10 @@ struct CastTask {
     /// Frames to acknowledge, and when.
     acks: VecDeque<(Instant, i64)>,
     stray_since: Option<Instant>,
+    settle_at: Option<Instant>,
+    patience: Duration,
+    /// The last frame, as Chrome sent it.
+    last: String,
 }
 
 impl CastTask {
@@ -229,6 +247,9 @@ impl CastTask {
                     true
                 }
                 event = self.events.recv() => self.event(event.flatten()).await,
+                () = tokio::time::sleep_until(self.settle_at.unwrap_or(check_at)), if self.settle_at.is_some() => {
+                    self.settle().await
+                }
                 () = tokio::time::sleep_until(check_at) => self.now().is_some(),
             };
             if !goes_on {
@@ -280,6 +301,8 @@ impl CastTask {
         }
         self.acks.clear();
         self.stray_since = None;
+        self.last.clear();
+        self.patience = REST;
         if self.now().is_none() {
             return false;
         }
@@ -290,6 +313,7 @@ impl CastTask {
         let start = json!({
             "format": "jpeg", "quality": JPEG_QUALITY, "maxWidth": self.width, "maxHeight": MAX_HEIGHT,
         });
+        self.settle_at = Some(Instant::now() + REST);
         self.call("Page.startScreencast", start).await.is_some()
     }
 
@@ -333,12 +357,58 @@ impl CastTask {
         }
         self.drawn_since = drawn_at;
         if size != tab.size {
-            // Chrome on macOS can draw a new page in the size of its window.
+            // Chrome on macOS can draw a new page in the size of its window. Taking a picture sets that right.
             let since = *self.stray_since.get_or_insert(now);
+            self.settle_at.get_or_insert(now + REST);
             return now.duration_since(since) <= STRAYS_LAST;
         }
         self.stray_since = None;
+        // A capture makes Chrome send the page once more: the sharp picture stays then.
+        if data == self.last {
+            return true;
+        }
+        if self.acks.len() > 1 {
+            self.patience = REST;
+        }
+        self.settle_at = Some(now + self.patience);
+        self.last.clone_from(&data);
         self.show(data, ImageFormat::Jpeg, &tab, drawn_at).await;
+        true
+    }
+
+    /// Takes the resting page as it is, sharper than a moving picture and with what Chrome dropped of it.
+    async fn settle(&mut self) -> bool {
+        self.settle_at = None;
+        let Some(tab) = self.now() else {
+            return false;
+        };
+        // The capture gives the page the size it began with again: never while a call may change that.
+        let quiet = tab.op_lock.try_lock().ok().filter(|_| !tab.has_dialog);
+        let Some(quiet) = quiet else {
+            self.settle_at = Some(Instant::now() + REST);
+            return true;
+        };
+        self.patience = (self.patience * 2).min(MOST_REST);
+        let taken_at = now_micros();
+        let shot = json!({
+            "format": "webp", "quality": WEBP_QUALITY, "captureBeyondViewport": false, "fromSurface": true,
+        });
+        let shot = self.call("Page.captureScreenshot", shot).await;
+        drop(quiet);
+        while let Ok(event) = self.events.try_recv() {
+            if !self.event(event).await {
+                return false;
+            }
+        }
+        let Some(tab) = self.now() else {
+            return false;
+        };
+        // Else something newer came meanwhile, and rests later.
+        if self.settle_at.is_none()
+            && let Some(Value::String(data)) = shot.map(|mut shot| shot["data"].take())
+        {
+            self.show(data, ImageFormat::WebP, &tab, taken_at).await;
+        }
         true
     }
 
@@ -385,17 +455,14 @@ pub(crate) async fn fitted(
             height,
         });
     }
+    let quality = match format {
+        ImageFormat::WebP => REST_JPEG_QUALITY,
+        _ => JPEG_QUALITY,
+    };
     let smaller = move || {
         let picture = crate::screen::bounded_image::decode_as(&encoded, format).ok()?;
         let (css, width) = (u64::from(size.0), u64::from(max_width));
-        encode_live_jpeg_with_cap(
-            &picture,
-            css,
-            width,
-            JPEG_QUALITY,
-            3.0,
-            LIVE_FRAME_MAX_BYTES,
-        )
+        encode_live_jpeg_with_cap(&picture, css, width, quality, 3.0, LIVE_FRAME_MAX_BYTES)
     };
     let frame = tokio::task::spawn_blocking(smaller).await.ok()??;
     Some(CastImage {

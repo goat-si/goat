@@ -35,7 +35,7 @@ use axum::routing::{get, post};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    LiveAccessMode, LiveViewInputEvent, PreviewFrameEvent, PreviewFrameNoPicture,
+    LiveAccessMode, LiveViewInputEvent, PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture,
     PreviewFrameSurface, ThreadId, screen_relay::ScreenRelayTabId,
 };
 use serde::{Deserialize, Serialize};

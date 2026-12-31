@@ -40,6 +40,11 @@ pub const HD_FULL_MIN_BYTES: usize = 192 * 1_024;
 pub const MAX_BROWSER_STREAM_BYTES_PER_SEC: usize = 2_048 * 1_024;
 /// Maximum allowed browser live FPS cap (matches [MIN_BROWSER_INTERVAL_MS]).
 pub const MAX_BROWSER_FPS: u32 = 10;
+/// Most pictures a second of a viewer that asks for more than [MAX_BROWSER_FPS]: it follows the page's own cast
+/// where there is one, and polls as any other viewer elsewhere.
+pub const MAX_CAST_FPS: u32 = 60;
+/// Most a cast sends one viewer, counted on real pictures: 52 a second at the usual 117 KB, 24 at the largest size.
+pub const MAX_CAST_BYTES_PER_SEC: usize = 6_144 * 1_024;
 /// Minimum supported DPR factor.
 pub const MIN_BROWSER_DPR: f32 = 1.0;
 /// Maximum supported DPR factor.
@@ -54,7 +59,7 @@ pub struct BrowserFrameCap {
     pub dpr: f32,
     /// Optional per-frame byte budget (clamped to `1024..=PREVIEW_FRAME_MAX_BYTES`).
     pub max_bytes: Option<usize>,
-    /// Optional maximum frame rate (clamped to `1..=10` fps).
+    /// Optional maximum frame rate. Above 10 the viewer follows a cast, unless `max_bytes` is below the limit.
     pub max_fps: Option<u32>,
 }
 
@@ -67,6 +72,8 @@ pub struct BrowserViewerAsk {
     /// Set for a viewer that sent a `frameCap`: the page may be captured at this many device pixels per
     /// CSS pixel.
     pub dpr: Option<PreviewFrameDpr>,
+    /// Set for a viewer that follows a cast: the least time between two pictures. `frame_interval_ms` is for polling.
+    pub cast_interval_ms: Option<u32>,
 }
 
 impl BrowserViewerAsk {
@@ -100,6 +107,7 @@ impl BrowserViewerAsk {
                 .clamp(MIN_BROWSER_INTERVAL_MS, MAX_BROWSER_INTERVAL_MS),
             max_bytes: limits::PREVIEW_FRAME_MAX_BYTES,
             dpr: None,
+            cast_interval_ms: None,
         }
     }
 
@@ -120,7 +128,12 @@ impl BrowserViewerAsk {
             .max_bytes
             .unwrap_or(limits::PREVIEW_FRAME_MAX_BYTES)
             .clamp(MIN_BROWSER_FRAME_BYTES, limits::PREVIEW_FRAME_MAX_BYTES);
+        let cast_interval_ms = cap
+            .max_fps
+            .filter(|fps| *fps > MAX_BROWSER_FPS && max_bytes == limits::PREVIEW_FRAME_MAX_BYTES)
+            .map(|fps| 1_000 / fps.min(MAX_CAST_FPS));
         let max_fps = cap.max_fps.map(|fps| fps.clamp(1, MAX_BROWSER_FPS));
+        let max_fps = max_fps.filter(|_| cast_interval_ms.is_none());
 
         let desired_width = match (cap.css_width, max_width) {
             (Some(css), Some(explicit_max)) => scale_width_by_dpr(css, dpr).min(explicit_max),
@@ -155,6 +168,7 @@ impl BrowserViewerAsk {
             frame_interval_ms: interval_ms,
             max_bytes,
             dpr: PreviewFrameDpr::new(f64::from(dpr)),
+            cast_interval_ms,
         }
     }
 }

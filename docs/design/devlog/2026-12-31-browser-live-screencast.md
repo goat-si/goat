@@ -6,15 +6,21 @@ call on the tab, so a page that scrolled was shown at 4 to 10 pictures a second,
 ## Decisions
 
 - A tab has one `Page.startScreencast`, owned by one task (`direct_cdp/ops_live/cast.rs`). It holds each
-  acknowledgement back for 33 ms, runs while somebody watches and never takes the tab's call lock for a picture.
+  acknowledgement back for 33 ms, runs while somebody watches and never takes the tab's call lock for a moving picture.
 - Nobody watching stops the screencast. The upstream project withholds the acknowledgements instead. Stopping sends
   just as little and leaves no old picture for whoever comes back.
 - A viewer that asks for a new look gets only pictures taken after that. Chrome's own number of a frame cannot tell:
   it is read when the frame is encoded, so a slow frame of an older start carries the new number. Its time can, with
   care: it is when Chrome expects to show the frame, up to a display interval ahead. So a new start waits 60 ms after
   the stop is confirmed, and frames timed less than 50 ms after the stop are not shown.
-- A viewer opts in with `frameCap.maxFps` above 10. Every other viewer keeps the polled JPEG.
+- A viewer opts in with `frameCap.maxFps` above 10 and the full 256 KiB a frame. Every other viewer keeps the polled JPEG.
 - Chrome 160 refuses a second start, so every restart stops first.
+- A page at rest is taken once more as a WebP that Chrome encodes, under the tab's call lock and never while a dialog is
+  open. One over the size limit, or wider than its viewer, is sent as a JPEG of at most quality 85, because the image library writes only lossless WebP.
+- The hub follows a cast for its viewers and reads the privacy gate before it asks for a picture, so nothing drawn before
+  a gate change passes it. When there is no cast or no picture within a second, they poll for five seconds.
+- The browser gives a tab back a moment after the hub knows. A picture marked as a person's is asked for once more before
+  its viewers go back to polling.
 
 ## Stack
 
@@ -29,9 +35,10 @@ call on the tab, so a page that scrolled was shown at 4 to 10 pictures a second,
 Observed on Linux with Chromium 160, page of 1440x900:
 
 - Raw protocol: 45 to 60 pictures a second moving, 57 to 60 on scroll, about 25 with an acknowledgement after 100 ms.
-- `a_cast_moves_evenly_and_ends_with_its_last_viewer` in an unoptimized test build, counted from the first picture: 44, 46,
+- `a_cast_moves_evenly_rests_sharp_and_ends_with_its_last_viewer` in an unoptimized test build, counted from the first picture: 44, 46,
   47, 56 and 57 a second, on a machine with a load of 20 on 16 cores. The rate is printed there, never asserted.
-- The cast tests passed 50 of 50 runs with every core kept busy.
+- The tests of the cast and of the hub that follows it passed 50 of 50 runs with every core kept busy, with the code of
+  the second part of the stack.
 - The test of older frames fails without the 50 ms margin, and without the check of a frame's time.
 
 NOT RUN: any of this on macOS or Windows. The wrong page size of Chrome on macOS is covered by a scripted browser only.

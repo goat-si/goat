@@ -493,8 +493,13 @@ fn spawn_frame_producer(
                 let mut cadence = AdaptiveCadence::new();
                 let mut seq: u32 = 0;
                 let mut last_viewport: Option<(u32, u32)> = None;
+                let mut last_gate = None;
                 let started = Instant::now();
                 while let Some((event, gate_gen, carry_private)) = rx.next_stamped().await {
+                    // The picture before a gate change may never have been sent: the same one counts anew.
+                    if last_gate.replace(gate_gen) != Some(gate_gen) {
+                        cadence.reset();
+                    }
                     forward_preview_event(
                         &queue,
                         &mut cadence,
@@ -558,6 +563,7 @@ pub(super) fn forward_preview_event(
             height,
             viewport_width,
             viewport_height,
+            mime,
             data,
             ..
         } => {
@@ -599,7 +605,10 @@ pub(super) fn forward_preview_event(
             let height_u16 = height.min(u32::from(u16::MAX)) as u16;
             if let Ok(env) = ControlMediaFrameEnvelope::media(
                 surface,
-                ControlMediaCodec::Jpeg,
+                match mime {
+                    PreviewFrameMime::ImageJpeg => ControlMediaCodec::Jpeg,
+                    PreviewFrameMime::ImageWebp => ControlMediaCodec::Webp,
+                },
                 flags,
                 *seq,
                 width_u16,

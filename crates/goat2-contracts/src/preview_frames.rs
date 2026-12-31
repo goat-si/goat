@@ -101,7 +101,8 @@ pub struct PreviewFrameCap {
     #[ts(optional)]
     #[schemars(with = "u32", range(min = 1024, max = 262144))]
     pub max_bytes: Option<u32>,
-    /// Most frames per second. A host may send fewer.
+    /// Most frames per second. A host may send fewer. Above 10 a browser view may follow the page's own screencast, which
+    /// can bring WebP.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -128,7 +129,8 @@ pub enum PreviewFrameNoPicture {
     CaptureFailed,
 }
 
-/// Wire MIME type for live preview frames. v1 had only JPEG, and hosts still send only that.
+/// Wire MIME type for live preview frames. A browser view that asked for more than 10
+/// frames a second can get WebP, every other view gets JPEG.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 pub enum PreviewFrameMime {
     #[serde(rename = "image/jpeg")]

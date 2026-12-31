@@ -34,8 +34,10 @@ use tokio::time::Instant;
 use super::headless_browser::FallbackTabPort;
 use super::live_control::LiveControlTable;
 use super::relay::{TabOwner, TabPort, TabSend};
+use crate::direct_cdp::ops_live::cast::CastFeed;
 
 mod control_api;
+mod follow_cast;
 mod frame_cap;
 pub use self::frame_cap::*;
 
@@ -110,6 +112,15 @@ pub trait BrowserLiveFramePort: Send + Sync {
         request: ScreenTabRequest,
         deadline: Instant,
     ) -> TabSend;
+    /// The moving picture of the tab, at most `width` pixels wide. None: its viewers poll.
+    async fn live_cast(
+        &self,
+        _thread_id: &ThreadId,
+        _tab: &ScreenTabRef,
+        _width: u32,
+    ) -> Option<CastFeed> {
+        None
+    }
     fn subscribe_desktop_owners(&self) -> Option<tokio::sync::broadcast::Receiver<TabOwner>> {
         None
     }
@@ -153,6 +164,15 @@ impl BrowserLiveFramePort for FallbackTabPort {
         deadline: Instant,
     ) -> TabSend {
         TabPort::send(self, thread_id, request, deadline).await
+    }
+
+    async fn live_cast(
+        &self,
+        thread_id: &ThreadId,
+        tab: &ScreenTabRef,
+        width: u32,
+    ) -> Option<CastFeed> {
+        FallbackTabPort::live_cast(self, thread_id, tab, width).await
     }
 
     fn subscribe_desktop_owners(&self) -> Option<tokio::sync::broadcast::Receiver<TabOwner>> {
@@ -248,6 +268,10 @@ struct ViewerEntry {
     queue: Arc<ViewerQueue>,
     next_due_at: Option<Instant>,
     last_unavailable: Option<PreviewFrameNoPicture>,
+    /// The cast's picture it had last, and the gate generation that one passed.
+    cast_shown: Option<(u64, u64)>,
+    /// It polls until then.
+    cast_after: Option<Instant>,
 }
 
 struct OwnerWatcherGuard(Option<tokio::task::JoinHandle<()>>);
@@ -271,6 +295,8 @@ pub struct BrowserLiveFramesHub {
     human_takeover: Mutex<HashSet<(String, String)>>,
     control: LiveControlTable,
     wake: Notify,
+    /// Told to every follower of a cast, where `wake` reaches the worker alone.
+    viewers_changed: tokio::sync::watch::Sender<()>,
     worker_running: AtomicBool,
 }
 
@@ -295,6 +321,7 @@ impl BrowserLiveFramesHub {
             human_takeover: Mutex::new(HashSet::new()),
             control: LiveControlTable::default(),
             wake: Notify::new(),
+            viewers_changed: tokio::sync::watch::Sender::new(()),
             worker_running: AtomicBool::new(false),
         })
     }
@@ -436,10 +463,13 @@ impl BrowserLiveFramesHub {
                     queue: queue.clone(),
                     next_due_at: None,
                     last_unavailable: None,
+                    cast_shown: None,
+                    cast_after: None,
                 },
             );
         }
         self.ensure_worker_started();
+        self.viewers_changed.send_replace(());
         self.wake.notify_one();
         BrowserLiveFramesRx {
             hub: Arc::clone(self),
@@ -470,6 +500,7 @@ impl BrowserLiveFramesHub {
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         viewers.remove(&viewer_id);
         drop(viewers);
+        self.viewers_changed.send_replace(());
         self.wake.notify_one();
     }
 
@@ -554,8 +585,6 @@ impl BrowserLiveFramesHub {
 }
 
 mod worker;
-#[cfg(test)]
-use self::worker::validate_live_frame_value;
 
 /// Subscription handle returned by [BrowserLiveFramesHub::subscribe].
 pub struct BrowserLiveFramesRx {

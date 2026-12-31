@@ -2,6 +2,7 @@
 //! backend.
 
 use super::*;
+use crate::direct_cdp::ops_live::cast::CastFeed;
 use crate::direct_cdp::{DirectCdpConfig, DirectCdpTabPort};
 use goat2_contracts::screen_relay::ScreenBrowserPolicy;
 
@@ -96,6 +97,15 @@ impl HeadlessBrowser {
                     HeadlessReadiness::BrowserNotInstalled
                 }
             }
+        }
+    }
+
+    /// The moving picture of a tab this browser holds (ops_live/cast.rs).
+    async fn live_cast(&self, tab: &ScreenTabRef, width: u32) -> Option<CastFeed> {
+        match &self.inner.backend {
+            Backend::Direct(direct) => direct.live_cast(tab, width).await,
+            #[cfg(test)]
+            Backend::Scripted(_) => None,
         }
     }
 
@@ -277,5 +287,22 @@ impl HeadlessBrowser {
             Backend::Scripted(scripted) => scripted.policy(),
             Backend::Direct(_) => None,
         }
+    }
+}
+
+impl FallbackTabPort {
+    /// The moving picture of a headless tab of `thread`, under the policy of now. None for every other tab.
+    pub(crate) async fn live_cast(
+        &self,
+        thread: &ThreadId,
+        tab: &ScreenTabRef,
+        width: u32,
+    ) -> Option<CastFeed> {
+        let headless = self.headless.as_ref().filter(|h| !h.is_closed())?;
+        if self.desktop.thread_key(thread)?.as_str() != tab.thread_id.as_str() {
+            return None;
+        }
+        crate::screen::admission::host_owned(self.apply_browser_policy()).await;
+        headless.live_cast(tab, width).await
     }
 }

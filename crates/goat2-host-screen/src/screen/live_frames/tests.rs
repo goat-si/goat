@@ -1,4 +1,5 @@
 use super::*;
+use crate::direct_cdp::ops_live::cast::{CastImage, CastPicture};
 use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenRelayValue};
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
@@ -14,6 +15,7 @@ pub(super) struct FakeBrowserPort {
     owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
     slow_started: Notify,
     release: Notify,
+    cast: Mutex<Option<CastFeed>>,
 }
 
 impl FakeBrowserPort {
@@ -29,6 +31,7 @@ impl FakeBrowserPort {
             owners_tx: tokio::sync::broadcast::channel(32).0,
             slow_started: Notify::new(),
             release: Notify::new(),
+            cast: Mutex::new(None),
         })
     }
 }
@@ -74,6 +77,10 @@ impl BrowserLiveFramePort for FakeBrowserPort {
         handler(&request)
     }
 
+    async fn live_cast(&self, _: &ThreadId, _: &ScreenTabRef, _: u32) -> Option<CastFeed> {
+        self.cast.lock().unwrap().take()
+    }
+
     fn subscribe_desktop_owners(&self) -> Option<tokio::sync::broadcast::Receiver<TabOwner>> {
         Some(self.owners_tx.subscribe())
     }
@@ -112,12 +119,50 @@ fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     })
 }
 
+fn unavailable(reason: PreviewFrameNoPicture) -> PreviewFrameEvent {
+    PreviewFrameEvent::Unavailable { reason }
+}
+
 pub(super) fn watch(thread: &str, ask: BrowserViewerAsk) -> BrowserPreviewWatch {
     BrowserPreviewWatch {
         thread_id: ThreadId::new(thread),
         tab_id: Some("tab-1".into()),
         ask,
     }
+}
+
+fn is_jpeg(event: &PreviewFrameEvent) -> bool {
+    let jpeg = PreviewFrameMime::ImageJpeg;
+    matches!(event, PreviewFrameEvent::Frame { mime, .. } if *mime == jpeg)
+}
+
+type Shown = tokio::sync::watch::Sender<Option<Arc<CastPicture>>>;
+
+/// A tab with a cast, the looks its viewers ask for, and where its pictures come from.
+fn cast_port() -> (
+    Arc<FakeBrowserPort>,
+    tokio::sync::mpsc::UnboundedReceiver<u64>,
+    Shown,
+) {
+    let port = FakeBrowserPort::new(Some(sample_tab()), |_| frame(valid_jpeg_b64(), 640, 400));
+    let (asks, asked) = tokio::sync::mpsc::unbounded_channel();
+    let (shown, pictures) = tokio::sync::watch::channel(None);
+    let looks = Arc::default();
+    *port.cast.lock().unwrap() = Some(CastFeed {
+        asks,
+        looks,
+        pictures,
+    });
+    (port, asked, shown)
+}
+
+fn cast_ask(max_width: u32) -> BrowserViewerAsk {
+    let max_fps = Some(60);
+    let cap = PreviewFrameCap {
+        max_fps,
+        ..PreviewFrameCap::default()
+    };
+    BrowserViewerAsk::negotiated(Some(max_width), None, Some(cap))
 }
 
 pub(super) async fn next(rx: &mut BrowserLiveFramesRx) -> (PreviewFrameEvent, u64, bool) {
@@ -147,33 +192,22 @@ async fn delivers_redacted_jpeg_frame_and_stops_when_viewer_drops() {
         ask: BrowserViewerAsk::clamped(Some(720), Some(100)),
     });
 
-    let (event, _gen, carry_private) =
-        tokio::time::timeout(Duration::from_secs(2), rx.next_stamped())
-            .await
-            .expect("frame timeout")
-            .expect("stream ended");
+    let (event, _gen, carry_private) = next(&mut rx).await;
     assert!(!carry_private);
-    match event {
-        PreviewFrameEvent::Frame {
-            seq,
-            mime,
-            width,
-            height,
-            data,
-            captured_at,
-            age_ms,
-            ..
-        } => {
-            assert_eq!(seq, 1);
-            assert_eq!(mime, PreviewFrameMime::ImageJpeg);
-            assert_eq!(width, 720);
-            assert_eq!(height, 450);
-            assert_eq!(data, expected_b64);
-            assert_eq!(captured_at, Some(12345));
-            assert!(age_ms.is_some());
-        }
-        other => panic!("expected frame, got {other:?}"),
-    }
+    let PreviewFrameEvent::Frame {
+        seq: 1,
+        data,
+        captured_at,
+        age_ms,
+        width,
+        height,
+        ..
+    } = &event
+    else {
+        panic!("expected the first frame, got {event:?}");
+    };
+    assert!(is_jpeg(&event) && *data == expected_b64 && age_ms.is_some());
+    assert_eq!((*width, *height, *captured_at), (720, 450, Some(12345)));
 
     drop(rx);
     tokio::time::sleep(Duration::from_millis(40)).await;
@@ -196,14 +230,11 @@ async fn redaction_refused_bumps_generation_and_emits_sticky_private() {
     let mut rx = hub.subscribe(watch("t-1", BrowserViewerAsk::clamped(None, Some(100))));
 
     let (event, gen1, carry_private) = next(&mut rx).await;
-    assert_eq!(
-        event,
-        PreviewFrameEvent::Unavailable {
-            reason: PreviewFrameNoPicture::Private
-        }
-    );
+    assert_eq!(event, unavailable(PreviewFrameNoPicture::Private));
     assert!(carry_private);
     assert!(gen1 > gen0);
+    // The same refusal again wipes again, and leaves the gate of every other view alone.
+    assert_eq!(next(&mut rx).await, (event, gen1, true));
 }
 
 #[tokio::test]
@@ -216,70 +247,49 @@ async fn user_in_control_pauses_until_human_takeover_lease_enabled() {
         _ => refused(ScreenTabRefusalReason::UserInControl),
     });
     let hub = BrowserLiveFramesHub::new(port);
-    let mut rx = hub.subscribe(watch(
-        "t-1",
-        BrowserViewerAsk::clamped(Some(640), Some(100)),
-    ));
+    let ask = BrowserViewerAsk::clamped(Some(640), Some(100));
+    let mut rx = hub.subscribe(watch("t-1", ask));
 
     let (ev1, _, _) = next(&mut rx).await;
-    assert_eq!(
-        ev1,
-        PreviewFrameEvent::Unavailable {
-            reason: PreviewFrameNoPicture::Paused
-        }
-    );
+    assert_eq!(ev1, unavailable(PreviewFrameNoPicture::Paused));
 
     hub.set_human_takeover(&ThreadId::new("t-1"), Some("tab-1"), true);
     let (ev2, _, _) = next(&mut rx).await;
     assert!(matches!(ev2, PreviewFrameEvent::Frame { width: 640, .. }));
 }
 
-#[tokio::test]
-async fn rejects_oversized_non_jpeg_and_out_of_bounds_dimensions_fail_closed() {
-    let validate = |base64: String, width: u32, height: u32, captured_at: u64, max_width| {
-        let value = json!({
-            "mimeType": "image/jpeg",
-            "base64": base64,
-            "width": width,
-            "height": height,
+#[test]
+fn a_live_frame_outside_the_limits_of_its_viewer_is_refused() {
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let jpeg = |len: usize| encode(&[&[0xFF, 0xD8], &vec![0xAA; len - 2][..]].concat());
+    let value = |data: String, width: u32, captured_at: u64| {
+        json!({
+            "mimeType": "image/jpeg", "base64": data, "width": width, "height": 450,
             "capturedAt": captured_at,
-        });
-        validate_live_frame_value(&value, 1, 0, max_width)
+        })
     };
-    let mut huge = vec![0xAAu8; limits::PREVIEW_FRAME_MAX_BYTES + 1];
-    huge[0] = 0xFF;
-    huge[1] = 0xD8;
-    let huge_b64 = base64::engine::general_purpose::STANDARD.encode(&huge);
-    assert!(validate(huge_b64, 720, 450, 1, 960).is_none());
-
-    let png_b64 = base64::engine::general_purpose::STANDARD.encode([0x89, 0x50, 0x4E, 0x47]);
-    assert!(validate(png_b64, 720, 450, 1, 960).is_none());
-
-    assert!(
-        validate(
-            valid_jpeg_b64(),
-            limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH + 1,
-            450,
-            1,
-            960
-        )
-        .is_none()
-    );
-
-    // Width exceeding the subscribed target max_width fails closed.
-    assert!(validate(valid_jpeg_b64(), 720, 450, 1, 480).is_none());
-
-    // capturedAt above MAX_SAFE_WIRE_INTEGER fails closed so safe_u64_nonnull never drops it.
-    assert!(
-        validate(
-            valid_jpeg_b64(),
-            480,
-            300,
-            limits::MAX_SAFE_WIRE_INTEGER + 1,
-            480
-        )
-        .is_none()
-    );
+    let (widest, latest) = (HD_BROWSER_MAX_WIDTH, limits::MAX_SAFE_WIRE_INTEGER);
+    let polled = limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH;
+    let most = limits::PREVIEW_FRAME_MAX_BYTES;
+    for (data, width, captured_at, max_width, is_shown) in [
+        (jpeg(most), 720, 1, 960, true),
+        (jpeg(most + 1), 720, 1, 960, false),
+        (encode(&[0x89, 0x50, 0x4E, 0x47]), 720, 1, 960, false),
+        (valid_jpeg_b64(), 720, 1, 480, false),
+        (valid_jpeg_b64(), widest, 1, widest, true),
+        (valid_jpeg_b64(), polled, 1, polled, true),
+        (valid_jpeg_b64(), polled + 1, 1, polled, false),
+        (valid_jpeg_b64(), widest + 1, 1, widest + 100, false),
+        (valid_jpeg_b64(), 480, latest, 480, true),
+        (valid_jpeg_b64(), 480, latest + 1, 480, false),
+    ] {
+        let value = value(data, width, captured_at);
+        let shown = worker::validate_live_frame_value_with_len(&value, 1, 0, max_width);
+        let has_width =
+            matches!(shown, Some((PreviewFrameEvent::Frame { width: w, .. }, _)) if w == width);
+        assert_eq!(has_width, is_shown, "{width}, {captured_at}, {max_width}");
+        assert_eq!(shown.is_some(), is_shown);
+    }
 }
 
 #[tokio::test]
@@ -290,9 +300,7 @@ async fn desktop_tab_close_owner_event_bumps_generation_and_emits_window_gone() 
     let hub = BrowserLiveFramesHub::new(port.clone());
     let mut rx = hub.subscribe(watch("t-1", BrowserViewerAsk::clamped(None, Some(5_000))));
     // Consume initial CaptureFailed.
-    let _ = tokio::time::timeout(Duration::from_secs(2), rx.next_stamped())
-        .await
-        .expect("timeout");
+    next(&mut rx).await;
     let gen_before = hub.state_signal().generation();
 
     let _ = port.owners_tx.send(TabOwner::for_test(
@@ -303,45 +311,25 @@ async fn desktop_tab_close_owner_event_bumps_generation_and_emits_window_gone() 
     ));
 
     let (ev, gen_after, _) = next(&mut rx).await;
-    assert_eq!(
-        ev,
-        PreviewFrameEvent::Unavailable {
-            reason: PreviewFrameNoPicture::WindowGone
-        }
-    );
+    assert_eq!(ev, unavailable(PreviewFrameNoPicture::WindowGone));
     assert!(gen_after > gen_before);
 }
 
 #[tokio::test]
 async fn mid_flight_desktop_owner_events_fence_immediately_and_discard_late_jpeg() {
+    use BrowserTabOwner::{Indeterminate, Person};
+    use PreviewFrameNoPicture::{Paused, WindowGone};
     for (case_name, owner_kind, closed, expected_reason) in [
-        (
-            "local_person_takeover",
-            BrowserTabOwner::Person,
-            false,
-            PreviewFrameNoPicture::Paused,
-        ),
-        (
-            "tab_closed",
-            BrowserTabOwner::Indeterminate,
-            true,
-            PreviewFrameNoPicture::WindowGone,
-        ),
-        (
-            "indeterminate_fail_closed",
-            BrowserTabOwner::Indeterminate,
-            false,
-            PreviewFrameNoPicture::Paused,
-        ),
+        ("local_person_takeover", Person, false, Paused),
+        ("tab_closed", Indeterminate, true, WindowGone),
+        ("indeterminate_fail_closed", Indeterminate, false, Paused),
     ] {
         let port = FakeBrowserPort::new(Some(sample_tab()), |_| frame(valid_jpeg_b64(), 640, 400));
         let hub = BrowserLiveFramesHub::new(port.clone());
         let started = port.slow_started.notified();
         tokio::pin!(started);
-        let mut rx = hub.subscribe(watch(
-            "t-slow",
-            BrowserViewerAsk::clamped(Some(640), Some(5_000)),
-        ));
+        let ask = BrowserViewerAsk::clamped(Some(640), Some(5_000));
+        let mut rx = hub.subscribe(watch("t-slow", ask));
 
         // Wait until send_live_frame is actively blocked mid-flight.
         tokio::time::timeout(Duration::from_secs(2), started)
@@ -360,17 +348,8 @@ async fn mid_flight_desktop_owner_events_fence_immediately_and_discard_late_jpeg
 
         // Unavailable event MUST arrive immediately while send_live_frame is STILL blocked,
         // and state_signal().generation() MUST have advanced immediately.
-        let (ev, gen_after, _) = tokio::time::timeout(Duration::from_secs(1), rx.next_stamped())
-            .await
-            .expect("expected immediate fence delivery while capture blocked")
-            .expect("stream ended");
-        assert_eq!(
-            ev,
-            PreviewFrameEvent::Unavailable {
-                reason: expected_reason
-            },
-            "{case_name}"
-        );
+        let (ev, gen_after, _) = next(&mut rx).await;
+        assert_eq!(ev, unavailable(expected_reason), "{case_name}");
         assert!(
             gen_after > gen_before,
             "{case_name}: generation must advance immediately"
@@ -402,4 +381,80 @@ async fn slow_tab_does_not_head_of_line_block_healthy_tab() {
     let mut rx_fast = hub.subscribe(watch("t-fast", ask));
     let (ev, _, _) = next(&mut rx_fast).await;
     assert!(matches!(ev, PreviewFrameEvent::Frame { width: 640, .. }));
+}
+
+#[tokio::test]
+async fn a_cast_passes_a_gate_only_with_pictures_drawn_after_it_and_a_held_tab_is_polled() {
+    let (port, mut asks, shown) = cast_port();
+    let show = |id: u64, look: u64, held: bool| {
+        shown.send_replace(Some(Arc::new(CastPicture {
+            id,
+            look,
+            held,
+            image: CastImage {
+                mime: PreviewFrameMime::ImageWebp,
+                base64: id.to_string(),
+                width: 1440,
+                height: 900,
+            },
+            viewport: (1440, 900),
+            captured_at: 1,
+        })));
+    };
+    let is_picture = |event: &PreviewFrameEvent, id: u64| matches!(event, PreviewFrameEvent::Frame { data, mime: PreviewFrameMime::ImageWebp, .. } if *data == id.to_string());
+    let ask = cast_ask(960);
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let mut rx = hub.subscribe(watch("t-1", ask));
+    let first = asks.recv().await.unwrap();
+    show(1, first, false);
+    assert!(is_picture(&next(&mut rx).await.0, 1));
+
+    hub.notify_state_change();
+    let second = asks.recv().await.unwrap();
+    show(2, first, false);
+    let late = tokio::time::timeout(Duration::from_millis(100), rx.next_stamped()).await;
+    assert!(late.is_err(), "drawn before the gate moved: {late:?}");
+    show(3, second, false);
+    let (event, gate, _) = next(&mut rx).await;
+    assert!(is_picture(&event, 3) && gate == hub.state_signal().generation());
+    // Somebody who joins a page at rest has its picture at once.
+    let mut joined = hub.subscribe(watch("t-1", ask));
+    assert!(is_picture(&next(&mut joined).await.0, 3));
+    // The answer of a poll that was still under way does not stay over the cast.
+    let failed = PreviewFrameNoPicture::CaptureFailed;
+    hub.deliver_unavailable(&[rx.viewer_id], failed, false, Instant::now());
+    assert_eq!(next(&mut rx).await.0, unavailable(failed));
+    assert!(is_picture(&next(&mut rx).await.0, 3));
+
+    // Drawn while the person was giving the tab back: the page is looked at once more, and nobody polls.
+    show(4, second, true);
+    let third = tokio::time::timeout(Duration::from_secs(5), asks.recv());
+    let third = third.await.expect("looked at again").unwrap();
+    show(5, third, false);
+    assert!(is_picture(&next(&mut rx).await.0, 5));
+    assert_eq!(port.calls.load(Ordering::Acquire), 0, "nobody polled");
+
+    // A viewer of another width is never shown this one's pictures.
+    let mut other = hub.subscribe(watch("t-1", cast_ask(640)));
+    assert!(is_jpeg(&next(&mut other).await.0));
+    drop(other);
+
+    // A person took the tab without a lease here: polling says so, as for any viewer.
+    *port.outcome.lock().unwrap() = Box::new(|_| refused(ScreenTabRefusalReason::UserInControl));
+    show(6, third, true);
+    let paused = unavailable(PreviewFrameNoPicture::Paused);
+    assert_eq!(next(&mut rx).await.0, paused);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cast_without_a_picture_is_polled_though_the_gate_keeps_moving() {
+    let (port, _asked, _shown) = cast_port();
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let mut rx = hub.subscribe(watch("t-1", cast_ask(960)));
+    for _ in 0..20 {
+        hub.notify_state_change();
+        tokio::time::advance(Duration::from_millis(100)).await;
+    }
+    assert!(port.calls.load(Ordering::Acquire) > 0, "never polled again");
+    assert!(is_jpeg(&next(&mut rx).await.0));
 }
