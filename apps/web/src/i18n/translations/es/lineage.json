@@ -1,4 +1,5 @@
 {
+  "lineage.all": "Todos",
   "lineage.collapsePreviousAria": "Contraer la lista de agentes anteriores",
   "lineage.doneCount": "{count} terminados",
   "lineage.expandPreviousAria": "Expandir la lista de agentes anteriores",
@@ -12,6 +13,7 @@
   "lineage.launcherAria": "Hilo iniciador",
   "lineage.mergeBack": "Fusionar con el origen",
   "lineage.mergeFailed": "No se pudo fusionar. Inténtalo de nuevo.",
+  "lineage.noActive": "No hay agentes activos",
   "lineage.noPrevious": "Aún no hay agentes anteriores.",
   "lineage.openAgentsAria": "Abrir Agentes en el panel derecho",
   "lineage.openParentAria": "Abrir hilo principal: {title}",
@@ -27,6 +29,7 @@
   "lineage.showMore": "Mostrar {count} más",
   "lineage.status.done": "Hecho",
   "lineage.status.running": "En ejecución",
+  "lineage.subBadge": "SUB",
   "lineage.title": "Linaje",
   "lineage.titleRunning": "Linaje · {count} en ejecución",
   "lineage.totalCount": "{count} en total",

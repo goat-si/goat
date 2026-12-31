@@ -1,4 +1,5 @@
 {
+  "lineage.all": "전체",
   "lineage.collapsePreviousAria": "이전 에이전트 목록 접기",
   "lineage.doneCount": "완료 {count}개",
   "lineage.expandPreviousAria": "이전 에이전트 목록 펼치기",
@@ -12,6 +13,7 @@
   "lineage.launcherAria": "시작한 스레드",
   "lineage.mergeBack": "원본에 병합",
   "lineage.mergeFailed": "병합하지 못했습니다. 다시 시도하세요.",
+  "lineage.noActive": "진행 중인 워커가 없습니다",
   "lineage.noPrevious": "아직 이전 에이전트가 없어요.",
   "lineage.openAgentsAria": "오른쪽 패널에서 에이전트 열기",
   "lineage.openParentAria": "상위 스레드 열기: {title}",
@@ -27,6 +29,7 @@
   "lineage.showMore": "{count}개 더 보기",
   "lineage.status.done": "완료",
   "lineage.status.running": "실행 중",
+  "lineage.subBadge": "SUB",
   "lineage.title": "계보",
   "lineage.titleRunning": "계보 · 실행 중 {count}개",
   "lineage.totalCount": "총 {count}개",

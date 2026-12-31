@@ -1,4 +1,5 @@
 {
+  "lineage.all": "すべて",
   "lineage.collapsePreviousAria": "以前のエージェントの一覧を折りたたむ",
   "lineage.doneCount": "完了 {count}",
   "lineage.expandPreviousAria": "以前のエージェントの一覧を展開",
@@ -12,6 +13,7 @@
   "lineage.launcherAria": "起動元スレッド",
   "lineage.mergeBack": "元にマージ",
   "lineage.mergeFailed": "マージできませんでした。もう一度お試しください。",
+  "lineage.noActive": "実行中のワーカーはいません",
   "lineage.noPrevious": "以前のエージェントはまだありません。",
   "lineage.openAgentsAria": "右パネルでエージェントを開く",
   "lineage.openParentAria": "親スレッドを開く: {title}",
@@ -27,6 +29,7 @@
   "lineage.showMore": "さらに {count} 件表示",
   "lineage.status.done": "完了",
   "lineage.status.running": "実行中",
+  "lineage.subBadge": "SUB",
   "lineage.title": "系譜",
   "lineage.titleRunning": "系譜 · 実行中 {count}",
   "lineage.totalCount": "合計 {count}",

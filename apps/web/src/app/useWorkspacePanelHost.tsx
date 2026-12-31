@@ -72,7 +72,7 @@ export function useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, 
     const openWorker = (id: string) => setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true });
     return threadId === null ? null : (
       <Suspense fallback={null}>
-        <LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openWorker}
+        <LazyAgentsPanel key={threadId} threadId={threadId} watchOwner={threadId !== botPanelThreadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openWorker}
           onOpenAgent={(agent) => agent.childThreadId ? openWorker(agent.viewThreadId ?? agent.childThreadId) : setUi({ mode: "threads", threadId, nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } })} />
       </Suspense>
     );

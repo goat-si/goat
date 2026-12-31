@@ -1,4 +1,5 @@
 {
+  "lineage.all": "Todos",
   "lineage.collapsePreviousAria": "Recolher a lista de agentes anteriores",
   "lineage.doneCount": "{count} concluídos",
   "lineage.expandPreviousAria": "Expandir a lista de agentes anteriores",
@@ -12,6 +13,7 @@
   "lineage.launcherAria": "Conversa iniciadora",
   "lineage.mergeBack": "Mesclar na origem",
   "lineage.mergeFailed": "Não foi possível mesclar. Tente novamente.",
+  "lineage.noActive": "Nenhum agente ativo",
   "lineage.noPrevious": "Ainda não há agentes anteriores.",
   "lineage.openAgentsAria": "Abrir Agentes no painel direito",
   "lineage.openParentAria": "Abrir conversa principal: {title}",
@@ -27,6 +29,7 @@
   "lineage.showMore": "Mostrar mais {count}",
   "lineage.status.done": "Concluído",
   "lineage.status.running": "Em execução",
+  "lineage.subBadge": "SUB",
   "lineage.title": "Linhagem",
   "lineage.titleRunning": "Linhagem · {count} em execução",
   "lineage.totalCount": "{count} no total",

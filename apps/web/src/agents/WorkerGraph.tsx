@@ -1,13 +1,14 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ThreadCard } from "@goat2/contracts-rs";
+import { ThreadDetailsSection } from "../components/chat/ThreadDetailsSection.tsx";
 import { ThreadDetailsControl } from "../components/chat/ThreadDetailsControl.tsx";
-import { LayersIcon, MaximizeIcon } from "../components/solar";
-import { Dialog, DialogHeader, DialogPopup, DialogTitle, DialogTrigger } from "../components/ui/dialog";
+import { ChevronRightIcon } from "../components/solar";
 import { Spinner } from "../components/ui/spinner";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover.tsx";
 import { useCardsSelector, useClient } from "../host/HostProvider.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
-import { observeResize } from "../lib/observeResize";
+import { cn } from "../lib/utils";
 import { useProviderEntries } from "../providers/context";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -24,148 +25,153 @@ interface Props {
   onOpenThread: (key: string) => void;
 }
 
-export function WorkerGraph(props: Props) {
-  const t = useWebT();
-  const [open, setOpen] = useState(false);
-  const closeDetails = useCloseThreadDetails();
-  return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger render={<ThreadDetailsControl size="sm" variant="ghost" />}>
-      <LayersIcon aria-hidden />
-      <span className="flex-1 text-left">{t("lineage.workerGraph")}</span>
-      <MaximizeIcon aria-hidden className="text-muted-foreground" />
-    </DialogTrigger>
-    <DialogPopup className="h-[min(82dvh,48rem)] max-w-6xl overflow-hidden max-sm:h-[calc(100dvh-3rem)]">
-      <WorkerGraphBody key={props.threadId} {...props} onNavigate={() => { setOpen(false); closeDetails(); }} />
-    </DialogPopup>
-  </Dialog>;
+const filters = ["lineage.all", "lineage.launched.title", "chat.subagent"] as const;
+type Filter = typeof filters[number];
+interface Row {
+  node: WorkerNode;
+  parent: WorkerNode;
+  sub: boolean;
+  status: string;
+  children: Row[];
 }
 
-function workerLabels({ agent, card, key }: WorkerNode, root: boolean, t: ReturnType<typeof useWebT>) {
-  const title = card?.title.trim() || agent?.title?.trim() || card?.id || agent?.subagentId || key;
-  const kind = root ? t("lineage.orchestrator")
-    : !card ? t("agents.fallbackName")
-    : card.parent || card.launchedBy?.via === "delegate_task" ? t("agents.detail.delegatedTask")
-    : t("lineage.launched.title");
-  const status = card ? cardLineageStatus(card, agent) : agent ? agentLineageStatus(agent) : "idle";
-  const label = agent?.lifecycle === "unknown" && !card && !agent.needsYou
-    ? t("agents.status.unavailable") : lineageStatusLabel(status, t);
-  return { title, kind, status, label };
-}
+const title = ({ card, agent, key }: WorkerNode) => card?.title.trim() || agent?.title?.trim() || card?.id || agent?.subagentId || key;
 
-function HeldPages({ card, empty }: { card: ThreadCard; empty: boolean }) {
-  const t = useWebT();
-  const pager = useClient().projectPages;
-  const nodeId = card.machine?.nodeId;
-  const workers = useSyncExternalStore(pager.subscribe, () => pager.subagentPage(card.id, nodeId));
-  const launches = useSyncExternalStore(pager.subscribe, () => pager.launchPage(card.id, nodeId));
-  if (!workers?.remaining && !launches?.remaining) {
-    return empty ? <p role="status" className="mt-2 text-center text-muted-foreground">{t("agents.surface.emptyTitle")}</p> : null;
+function graphRows(tree: WorkerNode, filter: Filter) {
+  const active: Row[] = [], previous: Row[] = [];
+  const owners = new Set([tree.key]);
+  const matches = (sub: boolean) => filter === filters[0] || filter === (sub ? filters[2] : filters[1]);
+  function visit(parent: WorkerNode, visible: Row[]) {
+    for (const node of parent.children) {
+      const { card, agent } = node;
+      if (card) owners.add(node.key);
+      const sub = !card || !!card.parent || card.launchedBy?.via === "delegate_task";
+      const status = card ? cardLineageStatus(card, agent) : agent ? agentLineageStatus(agent) : "idle";
+      const live = status === "running" || status === "waiting" || status === "queued";
+      const row: Row = { node, parent, sub, status, children: [] };
+      const show = matches(sub);
+      if (show) (live ? visible : previous).push(row);
+      // A finished or filtered parent can still own a running worker. Keep the real parent for navigation.
+      visit(node, live && show ? row.children : visible);
+    }
   }
-  return [workers, launches].map(page => {
-    if (!page?.remaining) return null;
-    const group = page.subagents ? t("agents.surfaceAria") : t("lineage.launched.title");
-    const action = page.loading ? t("agents.surface.loading") : page.failed ? t("agents.detail.retry")
-      : t("lineage.showMore", { count: page.remaining });
-    return <div key={group} className="mt-1 text-center">
-      {page.failed && <p role="alert">{page.subagents ? t("lineage.workerError") : t("lineage.launchError")}</p>}
-      <button type="button" disabled={page.loading} aria-label={t("lineage.labelTitle", { label: card.title || card.id, title: group + " · " + action })}
-        className="min-h-8 cursor-pointer rounded-(--radius-control) px-2 hover:bg-(--surface-row-hover) focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => void (page.subagents ? pager.loadSubagents(card.id, nodeId) : pager.nextChildren(card.id, nodeId))}>
-        {group} · {action}
-      </button>
-    </div>;
-  });
+  visit(tree, active);
+  return { active, previous, owners, matches };
 }
 
-// Each child occupies the height of its entire subtree. Measure in layout space so popup scaling
-// and canvas scrolling never shift a link away from its endpoints.
-function connectWorkers(svg: SVGSVGElement | null) {
-  const list = svg?.nextElementSibling;
-  if (!svg || !(list instanceof HTMLUListElement)) return;
-  const rows = Array.from(list.children) as HTMLLIElement[];
-  const draw = () => {
-    const height = list.offsetHeight;
-    if (!height) return;
-    const ends = rows.map(row => (row.offsetTop + row.offsetHeight / 2) * 100 / height);
-    ends.forEach((y, index) => svg.children[index]?.setAttribute("d", `M0 50 C48 50 52 ${y} 100 ${y}`));
+function WorkerButton({ row, visibleParent, threadId, onOpenThread }: Pick<Props, "threadId" | "onOpenThread"> & {
+  row: Row;
+  visibleParent: WorkerNode;
+}) {
+  const t = useWebT();
+  const closeDetails = useCloseThreadDetails();
+  const providers = useProviderEntries();
+  const { node, parent, sub, status } = row;
+  const { agent, card: thread, key } = node;
+  const instance = thread?.engine.providerInstanceId ?? agent?.providerInstanceId;
+  const provider = providers?.find(entry => entry.instanceId === instance) ?? null;
+  const kind = !sub ? t("lineage.launched.title") : thread ? t("agents.detail.delegatedTask") : t("agents.detail.providerSubagent");
+  const label = agent?.lifecycle === "unknown" && !thread && !agent.needsYou ? t("agents.status.unavailable") : lineageStatusLabel(status, t);
+  const open = () => {
+    if (!sub) onOpenThread(key);
+    else useRightPanelStore.getState().openAgents(rightPanelThreadRef(threadId), agent?.key ?? "thread:" + key,
+      thread && parent.key !== threadId ? parent.key : undefined);
+    closeDetails();
   };
-  draw();
-  return observeResize(rows, draw);
+  return <button type="button" disabled={!thread && !agent?.canOpenDetail} onClick={open} className={cn(
+    "flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-(--radius-control) px-2 text-left hover:bg-(--surface-row-hover) focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+    sub ? "min-h-8 bg-(--surface-code-well) py-1" : "min-h-10 border border-(--border-subtle) bg-(--surface-row-active) py-1.5")}>
+    <span aria-hidden className="shrink-0"><V1AgentProviderIcon provider={provider} driver={provider?.driver ?? agent?.driver ?? instance ?? null} /></span>
+    <span className="min-w-0 flex-1">
+      <span className="block wrap-anywhere font-medium text-(--fg-primary)">{title(node)}</span>
+      <span className="flex flex-wrap items-center gap-x-1 text-(--fg-muted)">
+        {sub && <span aria-hidden className="rounded bg-(--surface-row-selected) px-1 font-semibold">{t("lineage.subBadge")}</span>}
+        <span className={sub ? "sr-only" : undefined}>{kind}</span>
+        {status === "running" && <Spinner size="xs" aria-hidden />}
+        <span className={status === "waiting" ? "font-semibold text-(--signal-needs)" : undefined}>{label}</span>
+        {thread?.machine && <span className="truncate">{thread.machine.name || thread.machine.nodeId}</span>}
+      </span>
+      {parent !== visibleParent && <span className="block truncate text-(--fg-muted)">
+        {t("lineage.labelTitle", { label: t(parent.card ? "thread.parentFallbackTitle" : "lineage.orchestrator"), title: title(parent) })}
+      </span>}
+    </span>
+  </button>;
 }
 
-function centerOnRoot(viewport: HTMLDivElement | null) {
-  if (viewport) viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) / 2;
-}
-
-function WorkerGraphBody({ threadId, card, onOpenThread, onNavigate }: Props & { onNavigate: () => void }) {
+export function WorkerGraph({ threadId, card, onOpenThread }: Props) {
   const t = useWebT();
   const client = useClient();
-  const providers = useProviderEntries();
   const projection = useAgents(client, threadId);
   const { error, retry } = useAgentHistory(client, threadId);
-  // ThreadMode's quiet card selection deliberately ignores updates to grandchildren.
   const cards = useCardsSelector(s => s.state.cards, Object.is);
   const tree = workerTree(cards[threadId] ?? card, cards, projection.entries, useLocalNodeId());
+  const [filter, setFilter] = useState<Filter>(filters[0]);
+  const [limit, setLimit] = useState(0);
+  const id = useId();
+  const { active, previous, owners, matches } = graphRows(tree, filter);
+  const pager = client.projectPages;
+  const launches = useSyncExternalStore(pager.subscribe, pager.getLaunchSnapshot);
+  const subagents = useSyncExternalStore(pager.subscribe, pager.getSubagentSnapshot);
+  const held = [...subagents, ...launches].flatMap(page => {
+    const parent = page.parentThreadId;
+    if (!page.remaining || !parent || !matches(!!page.subagents)) return [];
+    const ownerKey = threadKey(parent, page.nodeId ? { nodeId: page.nodeId } : null);
+    return owners.has(ownerKey) ? [{ page, parent, owner: cards[ownerKey] }] : [];
+  });
+  const count = previous.length + held.reduce((total, { page }) => total + page.remaining, 0);
+  if (!tree.children.length && !count && !error && filter === filters[0]) return null;
 
-  function branch(node: WorkerNode): ReactNode {
-    const { agent, card: thread, key, children } = node;
-    const root = node === tree;
-    const { title, kind, status, label } = workerLabels(node, root, t);
-    const instanceId = thread?.engine.providerInstanceId ?? agent?.providerInstanceId;
-    const provider = providers?.find(entry => entry.instanceId === instanceId) ?? null;
-    const content = <>
-      <span className="flex flex-wrap items-center justify-between gap-1 text-xs text-(--fg-muted)">
-        <span className="flex items-center gap-1.5">
-          <span aria-hidden><V1AgentProviderIcon provider={provider} driver={provider?.driver ?? agent?.driver ?? instanceId ?? null} /></span>
-          <span>{kind}</span>
-        </span>
-        <span className={status === "waiting" ? "text-(--signal-needs) font-semibold" : "inline-flex items-center gap-1"}>
-          {status === "running" && <Spinner size="xs" aria-hidden />}{label}
-        </span>
-      </span>
-      <span className="block text-sm font-semibold">{title}</span>
-      {thread?.machine && <span className="block text-xs text-(--fg-muted)">{thread.machine.name || thread.machine.nodeId}</span>}
-    </>;
-    const style = "block w-full space-y-2 rounded-(--radius-card) border border-(--border-subtle) px-4 py-3 text-left whitespace-normal text-(--fg-primary)";
-    return <>
-      <div className="w-64 shrink-0 wrap-anywhere">
-        {root || (!thread && !agent?.canOpenDetail)
-          ? <div className={style + " bg-(--surface-row-selected)"}>{content}</div>
-          : <button type="button" title={title} className={style + " cursor-pointer bg-(--surface-row-active) hover:bg-(--surface-row-hover) focus-visible:ring-2 focus-visible:ring-ring"}
-              onClick={() => {
-                if (thread) onOpenThread(key);
-                else useRightPanelStore.getState().openAgents(rightPanelThreadRef(threadId), key);
-                onNavigate();
-              }}>{content}</button>}
-        {thread && <HeldPages card={thread} empty={root && !children.length && projection.complete && !projection.stale && !error} />}
-      </div>
-      {children.length > 0 && <div className="relative shrink-0 pl-20">
-        <svg aria-hidden key={JSON.stringify(children.map(child => child.key))} ref={connectWorkers}
-          className="pointer-events-none absolute top-0 left-0 h-full w-20 text-(--fg-faint)"
-          viewBox="0 0 100 100" preserveAspectRatio="none" fill="none" stroke="currentColor" strokeWidth="1.5">
-          {children.map(child => <path key={child.key} vectorEffect="non-scaling-stroke" />)}
-        </svg>
-        <ul role="list" aria-label={title} className="relative m-0 list-none p-0">
-          {children.map(child => <li key={child.key} className="flex items-center py-2.5">{branch(child)}</li>)}
-        </ul>
-      </div>}
-    </>;
+  const worker = (row: Row, visibleParent = tree) =>
+    <WorkerButton row={row} visibleParent={visibleParent} threadId={threadId} onOpenThread={onOpenThread} />;
+  function branches(rows: Row[], parent: WorkerNode, depth = 0): ReactNode {
+    if (!rows.length) return null;
+    return <ul aria-label={title(parent)} className={cn("m-0 min-w-0 list-none p-0", depth < 3 ? "ps-1.5" : "-ms-3")}>
+      {rows.map((row, i) => <li key={row.node.key} className="relative min-w-0 ps-3 pt-1">
+        <span aria-hidden className={cn("pointer-events-none absolute start-0 top-0 h-6 w-3 rounded-es-md border-b border-s border-(--fg-faint)", row.sub && "border-dashed")} />
+        {i + 1 < rows.length && <span aria-hidden className={cn("absolute start-0 top-5 bottom-0 border-s border-(--fg-faint)", row.sub && "border-dashed")} />}
+        {worker(row, parent)}
+        {branches(row.children, row.node, depth + 1)}
+      </li>)}
+    </ul>;
   }
 
-  return <>
-    <DialogHeader className="shrink-0 pe-12">
-      <DialogTitle>{t("lineage.workerGraph")}</DialogTitle>
-      {error && <p role="alert" className="wrap-anywhere text-sm">{t("agents.surface.loadError", { message: error })}{" "}
-        <button type="button" className="min-h-8 underline" onClick={retry}>{t("agents.surface.retryHistory")}</button>
-      </p>}
-      <div role="status" className="text-xs text-muted-foreground">
-        {projection.stale && <p>{t("agents.surface.stale")}</p>}
-        {projection.loading ? t("agents.surface.loading") : !error && !projection.complete && t("agents.surface.historyIncomplete")}
+  return <ThreadDetailsSection data-thread-relationships-panel="workers" headingId={id} title={t("lineage.workerGraph")}>
+    <div className="min-w-0 space-y-1 px-1 text-xs wrap-anywhere">
+      <div role="group" aria-label={t("agents.filterAria")} className="flex flex-wrap items-center gap-0.5">
+        {filters.map(value => <button key={value} type="button" aria-pressed={filter === value} onClick={() => { setFilter(value); setLimit(0); }}
+          className="min-h-7 min-w-0 flex-auto cursor-pointer rounded-(--radius-control) px-1.5 text-(--fg-muted) hover:bg-(--surface-row-hover) focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-(--surface-row-selected) aria-pressed:font-medium aria-pressed:text-(--fg-primary)">
+          {t(value)}
+        </button>)}
       </div>
-    </DialogHeader>
-    <div role="region" aria-label={t("lineage.workerGraph")} tabIndex={0} ref={centerOnRoot}
-      className="min-h-0 flex-1 overflow-auto overscroll-contain bg-(--surface-code-well) text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
-      <div className="flex min-h-full w-max min-w-full items-center justify-center p-6">{branch(tree)}</div>
+      <div className="truncate font-medium">{t("lineage.labelTitle", { label: t("lineage.orchestrator"), title: title(tree) })}</div>
+      {projection.stale && <p role="status">{t("agents.surface.stale")}</p>}
+      {!error && !projection.loading && !projection.complete && (projection.nativeAgentsTruncated || !held.length) &&
+        <p role="status" className="text-(--fg-muted)">{t("agents.surface.historyIncomplete")}</p>}
+      {error && <p role="alert">{t("agents.surface.loadError", { message: error })} <button type="button" className="min-h-8 underline" onClick={retry}>{t("agents.surface.retryHistory")}</button></p>}
+      {branches(active, tree) ?? <p role="status" className="py-1 text-(--fg-muted)">{t(projection.loading ? "agents.surface.loading" : "lineage.noActive")}</p>}
+      {count > 0 && <ThreadDetailsControl size="sm" variant="ghost" tone="muted" aria-expanded={!!limit} aria-controls={limit ? id + "-past" : undefined} onClick={() => setLimit(limit ? 0 : 6)}>
+        <ChevronRightIcon aria-hidden className={limit ? "rotate-90" : undefined} />
+        <span className="min-w-0 truncate">{t("lineage.previousAgents")}</span>
+        <span className="ms-auto tabular-nums">{count}</span>
+      </ThreadDetailsControl>}
+      {limit > 0 && count > 0 && <div id={id + "-past"} className="space-y-1">
+        {previous.slice(0, limit).map(row => <div key={row.node.key}>{worker(row)}</div>)}
+        {previous.length > limit && <ThreadDetailsControl size="sm" variant="ghost" onClick={() => setLimit(limit + 12)}>
+          {t("lineage.showMore", { count: Math.min(12, previous.length - limit) })}
+        </ThreadDetailsControl>}
+        {held.map(({ page, parent, owner }) => {
+          const group = page.subagents ? t("chat.subagent") : t("lineage.launched.title");
+          const action = page.loading ? t("agents.surface.loading") : page.failed ? t("agents.detail.retry") : t("lineage.showMore", { count: page.remaining });
+          const name = t("lineage.labelTitle", { label: owner?.title || parent, title: group + " · " + action });
+          return <div key={JSON.stringify([page.nodeId, parent, page.subagents])}>
+            {page.failed && <p role="alert">{t(page.subagents ? "lineage.workerError" : "lineage.launchError")}</p>}
+            <ThreadDetailsControl size="sm" variant="ghost" aria-label={name} multiline className="whitespace-normal text-left"
+              disabled={page.loading} onClick={() => void (page.subagents ? pager.loadSubagents(parent, page.nodeId) : pager.nextChildren(parent, page.nodeId))}>
+              {name}
+            </ThreadDetailsControl>
+          </div>;
+        })}
+      </div>}
     </div>
-  </>;
+  </ThreadDetailsSection>;
 }

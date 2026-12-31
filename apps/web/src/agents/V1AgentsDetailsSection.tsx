@@ -514,19 +514,68 @@ function PreviousAgentRow({
   );
 }
 
-export function V1AgentsDetailsSection({
-  threadId,
-  card,
-  cards,
-  onOpenThread,
-  onClose,
-}: {
+function LauncherLink({ origin, owner, onOpen }: {
+  readonly origin: CardLaunchedBy;
+  readonly owner: ThreadCard | undefined;
+  readonly onOpen: (key: string) => void;
+}) {
+  const t = useWebT();
+  const delegated = origin.via === "delegate_task";
+  const promoted = origin.kind === "promotion";
+  const Icon = promoted ? CornerLeftUpIcon : LayersIcon;
+  const title = owner?.title ?? origin.title ?? origin.threadTitle ?? origin.threadId;
+  const label = t(delegated ? "agents.delegatedFrom" : promoted ? "lineage.promotedFrom" : "lineage.launchedBy");
+  const aria = delegated ? t("agents.delegatedFromAria", { title }) : t("lineage.labelTitle", { label, title });
+  const environment = origin.environmentLabel ?? (!delegated && owner ? peerLabelOf(owner) : null);
+  return (
+    <ul aria-label={t(delegated ? "agents.delegatedFromFallback" : "lineage.launcherAria")}
+      data-lineage-delegated-from={delegated ? "" : undefined} className="m-0 list-none p-0">
+      <li className="group relative flex items-center rounded-lg">
+        <ThreadDetailsControl
+          size="sm"
+          variant="ghost"
+          part="row"
+          multiline
+          disabled={!owner}
+          title={owner ? undefined : t("lineage.relatedUnavailable")}
+          aria-label={owner ? aria : t("lineage.unavailableAria", { label: aria })}
+          onClick={() => owner && onOpen(threadKey(owner.id, owner.machine))}
+        >
+          {delegated
+            ? <StatusBadgedIcon icon={CornerLeftUpIcon} status={owner ? cardLineageStatus(owner) : null} />
+            : <Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />}
+          <span className="min-w-0 flex-1 text-left">
+            <span className="block text-xs text-muted-foreground">{label}</span>
+            <span className="block truncate text-[13px] font-medium leading-4 text-(--fg-primary)">{title}</span>
+            {environment && <span className="block truncate text-xs text-muted-foreground">{environment}</span>}
+          </span>
+          <ArrowRightIcon
+            aria-hidden
+            className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
+          />
+        </ThreadDetailsControl>
+      </li>
+    </ul>
+  );
+}
+
+export interface V1AgentsDetailsSectionProps {
+  readonly foldWorkers?: boolean;
   readonly threadId: string;
   readonly card: ThreadCard;
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly onOpenThread: (threadId: string) => void;
   readonly onClose?: () => void;
-}) {
+}
+
+export function V1AgentsDetailsSection({
+  foldWorkers = false,
+  threadId,
+  card,
+  cards,
+  onOpenThread,
+  onClose,
+}: V1AgentsDetailsSectionProps) {
   const closePopover = useCloseThreadDetails();
   const close = () => {
     onClose?.();
@@ -540,12 +589,14 @@ export function V1AgentsDetailsSection({
   const heldLaunches = useHeldLaunches(client?.projectPages, card);
   const projection = useAgents(client, threadId);
   const previousListId = useId();
+  const [showWorkers, setShowWorkers] = useState(!foldWorkers);
   const [prevThreadId, setPrevThreadId] = useState(threadId);
   const [activeVisibleCount, setActiveVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
   const [previousExpanded, setPreviousExpanded] = useState(false);
   const [previousVisibleCount, setPreviousVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
   if (threadId !== prevThreadId) {
     setPrevThreadId(threadId);
+    setShowWorkers(!foldWorkers);
     setActiveVisibleCount(THREAD_LINEAGE_INITIAL_COUNT);
     setPreviousExpanded(false);
     setPreviousVisibleCount(THREAD_LINEAGE_INITIAL_COUNT);
@@ -605,23 +656,10 @@ export function V1AgentsDetailsSection({
   const parentRef = card.parent;
   const parentCardKey = parentRef ? threadKey(parentRef.threadId, card.machine) : null;
   const parentCard = parentCardKey ? cards[parentCardKey] : undefined;
-  const delegatedFrom = readDelegatedFrom(card);
-  const delegatedFromKey = delegatedFrom ? resolveLauncherOwnerKey(card, delegatedFrom, cards, localNodeId) : null;
-  const delegatedFromCard = delegatedFromKey ? cards[delegatedFromKey] : undefined;
-  const delegatedFromTitle =
-    delegatedFromCard?.title ??
-    delegatedFrom?.title ??
-    delegatedFrom?.threadTitle ??
-    delegatedFrom?.threadId ??
-    "";
-  const launchedBy = readLaunchedBy(card);
-  const launchedByKey = launchedBy ? resolveLauncherOwnerKey(card, launchedBy, cards, localNodeId) : null;
-  const showLaunchedBy = launchedByKey !== null && launchedByKey !== parentCardKey;
-  const launcherCard = launchedByKey ? cards[launchedByKey] : undefined;
-  const launcherTitle =
-    launcherCard?.title ?? launchedBy?.title ?? launchedBy?.threadTitle ?? launchedBy?.threadId ?? "";
-  const LauncherIcon = launchedBy?.kind === "promotion" ? CornerLeftUpIcon : LayersIcon;
-  const launcherLabel = webT(launchedBy?.kind === "promotion" ? "lineage.promotedFrom" : "lineage.launchedBy");
+  const origin = readDelegatedFrom(card) ?? readLaunchedBy(card);
+  const originKey = origin ? resolveLauncherOwnerKey(card, origin, cards, localNodeId) : null;
+  const showOrigin = origin && (origin.via === "delegate_task" || (originKey !== null && originKey !== parentCardKey));
+  const hasWorkers = subagentEntries.length + launchedRows.length + heldLaunches.count > 0;
 
   const visibleActiveAgents = activeAgents.slice(0, activeVisibleCount);
   const hiddenActiveCount = activeAgents.length - visibleActiveAgents.length;
@@ -638,14 +676,14 @@ export function V1AgentsDetailsSection({
     close();
   };
 
-  if (!delegatedFrom && !showLaunchedBy && !parentRef && !card.forkedFrom && activeAgents.length === 0 && previousAgents.length === 0 && launchedRows.length + heldLaunches.count === 0) return null;
+  if (!showOrigin && !parentRef && !card.forkedFrom && !hasWorkers) return null;
 
   return (
     <ThreadDetailsSection
       headingId="thread-details-lineage-heading"
-      title={runningCount > 0 ? webT("lineage.titleRunning", { count: runningCount }) : webT("lineage.title")}
-      actions={
-        subagentEntries.length > 0 ? (
+      title={showWorkers && runningCount > 0 ? webT("lineage.titleRunning", { count: runningCount }) : webT("lineage.title")}
+      actions={<>
+        {subagentEntries.length > 0 ? (
           <button
             type="button"
             data-lineage-open-agents=""
@@ -655,81 +693,16 @@ export function V1AgentsDetailsSection({
           >
             {webT("agents.surfaceAria")}
           </button>
-        ) : undefined
-      }
+        ) : null}
+        {foldWorkers && hasWorkers &&
+          <ThreadDetailsControl part="icon" size="sm" variant="ghost" aria-label={webT("lineage.title")} aria-expanded={showWorkers} onClick={() => setShowWorkers(!showWorkers)}>
+            <ChevronRightIcon aria-hidden className={showWorkers ? "rotate-90" : undefined} />
+          </ThreadDetailsControl>}
+      </>}
       data-thread-relationships-panel=""
     >
       {card.forkedFrom && <MergeBackControl threadId={threadKey(card.id, card.machine)} card={card} onOpen={openThreadAndClose} />}
-      {delegatedFrom ? (
-        <ul aria-label={webT("agents.delegatedFromFallback")} data-lineage-delegated-from="" className="m-0 list-none p-0">
-          <li className="group relative flex items-center rounded-lg">
-            <ThreadDetailsControl
-              size="sm"
-              variant="ghost"
-              part="row"
-              multiline
-              disabled={!delegatedFromCard}
-              title={!delegatedFromCard ? webT("lineage.relatedUnavailable") : undefined}
-              aria-label={delegatedFromCard ? webT("agents.delegatedFromAria", { title: delegatedFromTitle }) : webT("lineage.unavailableAria", { label: webT("agents.delegatedFromAria", { title: delegatedFromTitle }) })}
-              onClick={() => delegatedFromCard && openThreadAndClose(threadKey(delegatedFromCard.id, delegatedFromCard.machine))}
-            >
-              <StatusBadgedIcon
-                icon={CornerLeftUpIcon}
-                status={delegatedFromCard ? cardLineageStatus(delegatedFromCard) : null}
-              />
-              <span className="min-w-0 flex-1 text-left">
-                <span className="block text-xs text-muted-foreground">{webT("agents.delegatedFrom")}</span>
-                <span className="block truncate text-[13px] font-medium leading-4 text-(--fg-primary)">
-                  {delegatedFromTitle}
-                </span>
-                {delegatedFrom.environmentLabel ? (
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {delegatedFrom.environmentLabel}
-                  </span>
-                ) : null}
-              </span>
-              <ArrowRightIcon
-                aria-hidden
-                className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
-              />
-            </ThreadDetailsControl>
-          </li>
-        </ul>
-      ) : null}
-
-      {showLaunchedBy && launchedBy ? (
-        <ul aria-label={webT("lineage.launcherAria")} className="m-0 list-none p-0">
-          <li className="group relative flex items-center rounded-lg">
-            <ThreadDetailsControl
-              size="sm"
-              variant="ghost"
-              part="row"
-              multiline
-              disabled={!launcherCard}
-              title={!launcherCard ? webT("lineage.relatedUnavailable") : undefined}
-              aria-label={launcherCard ? webT("lineage.labelTitle", { label: launcherLabel, title: launcherTitle }) : webT("lineage.unavailableAria", { label: webT("lineage.labelTitle", { label: launcherLabel, title: launcherTitle }) })}
-              onClick={() => launcherCard && openThreadAndClose(threadKey(launcherCard.id, launcherCard.machine))}
-            >
-              <LauncherIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-              <span className="min-w-0 flex-1 text-left">
-                <span className="block text-xs text-muted-foreground">{launcherLabel}</span>
-                <span className="block truncate text-[13px] font-medium leading-4 text-(--fg-primary)">
-                  {launcherTitle}
-                </span>
-                {(launchedBy.environmentLabel ?? (launcherCard ? peerLabelOf(launcherCard) : null)) ? (
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {launchedBy.environmentLabel ?? (launcherCard ? peerLabelOf(launcherCard) : null)}
-                  </span>
-                ) : null}
-              </span>
-              <ArrowRightIcon
-                aria-hidden
-                className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
-              />
-            </ThreadDetailsControl>
-          </li>
-        </ul>
-      ) : null}
+      {showOrigin && <LauncherLink origin={origin} owner={originKey ? cards[originKey] : undefined} onOpen={openThreadAndClose} />}
 
       {parentRef ? (
         <ul aria-label={webT("thread.parentFallbackTitle")} className="m-0 list-none p-0">
@@ -761,7 +734,7 @@ export function V1AgentsDetailsSection({
         </ul>
       ) : null}
 
-      {activeAgents.length > 0 ? (
+      {showWorkers && activeAgents.length > 0 ? (
         <div data-lineage-active-agents="">
           <ul
             aria-label={webT("lineage.runningAgents")}
@@ -787,7 +760,7 @@ export function V1AgentsDetailsSection({
         </div>
       ) : null}
 
-      {previousAgents.length > 0 ? <div data-lineage-previous-group="">
+      {showWorkers && previousAgents.length > 0 ? <div data-lineage-previous-group="">
         <div
           role="group"
           aria-label={webT("lineage.previousAgents")}
@@ -898,7 +871,7 @@ export function V1AgentsDetailsSection({
         ) : null}
       </div> : null}
 
-      <LaunchedThreadGroup threadId={threadId} rows={launchedRows} held={heldLaunches} onOpenThread={openThreadAndClose} />
+      {showWorkers && <LaunchedThreadGroup threadId={threadId} rows={launchedRows} held={heldLaunches} onOpenThread={openThreadAndClose} />}
     </ThreadDetailsSection>
   );
 }

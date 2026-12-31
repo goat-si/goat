@@ -613,7 +613,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           } : {})}
           agentsSurface={ui.threadId === null ? undefined : (key, revision, sourceThreadId) => {
             const threadId = sourceThreadId ?? ui.threadId;
-            return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={(agent) => openAgent(agent, sourceThreadId)} /></Suspense>;
+            return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} watchOwner={threadId !== ui.threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={(agent) => openAgent(agent, sourceThreadId)} /></Suspense>;
           }}
           onAsk={threadComposer && jobId === null && cloudRef === null ? (page) => threadComposer.insert(askText(page)) : undefined}
           sideChat={sideChatAvailable ? (id: string) => (
@@ -704,7 +704,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={canvasKey} threadId={canvasKey} card={selected} cards={threadCards} stamp={stamp}
               {...(selected ? { workerGraph: <WorkerGraph threadId={canvasKey} card={selected} onOpenThread={openThreadKey} />,
-                agents: <V1AgentsDetailsSection threadId={canvasKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} /> } : {})}>
+                agents: <V1AgentsDetailsSection foldWorkers threadId={canvasKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} /> } : {})}>
             <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onOpenThreadKey={openThreadKey} onDeleteThread={() => deleteThread(canvasKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(boardHere ? { onOpenBoard: () => toggleThreadBoard(ui.threadId) } : {})}
             {...(selected === null ? { pendingThread: { id: threadKeyParts(canvasKey)?.threadId ?? canvasKey, machine: pendingMachine } } : {})}

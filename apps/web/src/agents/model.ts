@@ -1,4 +1,5 @@
-import type { WorkflowRunSnapshot } from '@goat2/contracts-rs'
+import type { LiveWorkItem, NativeAgentSummary, WorkflowRunSnapshot } from '@goat2/contracts-rs'
+import { liveWorkDriver, type SubagentItem } from '@goat2/client/ending-work'
 
 export type AgentOrigin = 'app_owned' | 'provider_native'
 export type AgentLifecycle = 'queued' | 'running' | 'done' | 'failed' | 'interrupted' | 'unknown'
@@ -23,6 +24,7 @@ export interface AgentEntry {
   model: string | null
   effort: string | null
   lifecycle: AgentLifecycle
+  waiting?: true
   needsYou: boolean
   createdAt: number | null
   updatedAt: number | null
@@ -53,6 +55,8 @@ export interface NativeAgentRecord {
   firstItemId?: string | undefined
   itemAliases?: readonly string[]
   workflow?: WorkflowRunSnapshot | undefined
+  live?: LiveWorkItem
+  ending?: boolean
   runId?: string | null
   ordinal?: number | null
   driver: string
@@ -70,8 +74,21 @@ export interface NativeAgentRecord {
   lastAt: number
 }
 
+export const nativeRecordKey = (driver: string, id: string) => JSON.stringify([driver, id])
+
 export const nativeRunKey = (driver: string | null, runId: string | null | undefined, id: string) =>
   JSON.stringify([driver, runId, id])
+
+/** The store resolves the ACP slug against the thread's engine at the time of the item. */
+export function nativeItemDriver(item: SubagentItem, seq: number, summaries?: readonly NativeAgentSummary[]) {
+  if (item.driver !== 'acpRegistry' || !summaries) return item.driver
+  const candidates = summaries.filter(a => typeof a.driver === 'object' && a.subagentId === item.subagentId)
+  const anchor = candidates.find(a => a.firstSeq === seq || a.lastSeq === seq)
+  if (anchor) return liveWorkDriver(anchor)
+  const owners = candidates.filter(a => a.runId === item.runId && (!seq || (a.firstSeq < seq && seq < a.lastSeq)))
+  const [owner, ambiguous] = owners
+  return owner && !ambiguous ? liveWorkDriver(owner) : item.driver
+}
 
 /** First item is thread-wide for request matching. Graph edges only use items of the selected run. */
 export class NativeItemAliases {

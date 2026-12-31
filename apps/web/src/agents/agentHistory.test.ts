@@ -1,46 +1,30 @@
 import { describe, expect, it, vi } from 'vitest'
-import { HostClient } from '../host/client.ts'
+import { connectClient, ScriptedTransport } from '../host/__tests__/clientFixtures.ts'
 import { blankCard, item, line } from '../host/fakeHost.ts'
-import { memoryStorage } from '../host/outbox.ts'
 import { threadKey } from '../host/threadIdentity.ts'
-import type { ConnectionState, Transport } from '../host/transport.ts'
-import type { ClientFrame, HostFrame, LogLine } from '../host/wire.ts'
+import type { ClientFrame, LogLine } from '../host/wire.ts'
 import { AgentHistoryRecovery } from './agentHistory.ts'
 import { getAgentProjectionStore } from './projectionStore.ts'
 import { workerTree } from './workerTree.ts'
 
 const at = '2026-11-30T00:00:00Z'
 const end = (seq: number, runId = 'r'): LogLine => ({ v: 1, seq, at, type: 'run.finished', runId, outcome: 'completed' })
-const agent = (seq: number, id = String(seq), status: 'running' | 'completed' = 'completed'): LogLine => ({
+const agent = (seq: number, id = String(seq), status: 'running' | 'completed' = 'completed', driver = 'codex'): LogLine => ({
   v: 1, seq, at, type: 'item.completed', runId: 'r', engineLocator: null,
-  item: { ...item('p', 'r', `item-${seq}`, at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: id,
+  item: { ...item('p', 'r', `item-${seq}`, at, { type: 'subagent', origin: 'provider_native', driver, subagentId: id,
     providerInstanceId: 'provider', childThreadId: null, prompt: `task ${seq}`, result: null }), status },
 })
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve() }
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = 'connecting'
-  sent: ClientFrame[] = []
-  private frames = new Set<(frame: HostFrame) => void>()
-  private states = new Set<(state: ConnectionState) => void>()
-  send(frame: ClientFrame) { this.sent.push(frame) }
-  onFrame(cb: (frame: HostFrame) => void) { this.frames.add(cb); return () => { this.frames.delete(cb) } }
-  onState(cb: (state: ConnectionState) => void) { this.states.add(cb); return () => { this.states.delete(cb) } }
-  emit(frame: HostFrame) { for (const cb of this.frames) cb(frame) }
-  open() { this.state = 'open'; for (const cb of this.states) cb('open') }
-  close() { this.state = 'closed'; for (const cb of this.states) cb('closed') }
-  pages() { return this.sent.filter((f): f is Extract<ClientFrame, { type: 'read_page' }> => f.type === 'read_page') }
+class HistoryTransport extends ScriptedTransport {
+  pages() { return this.sentFrames('read_page') }
 }
 
 function fixture() {
-  const transport = new ScriptedTransport()
-  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null })
-  transport.open()
+  const { client, transport } = connectClient(new HistoryTransport())
   const stopThread = client.watchThread('p')
-  const sub = transport.sent.findLast(f => f.type === 'subscribe_thread')!
-  if (sub.type !== 'subscribe_thread') throw new Error('missing subscription')
-  const cards = transport.sent.find(f => f.type === 'subscribe_cards')!
-  if (cards.type !== 'subscribe_cards') throw new Error('missing cards')
+  const sub = transport.firstFrame('subscribe_thread')
+  const cards = transport.firstFrame('subscribe_cards')
   transport.emit({ type: 'cards_caught_up', subId: cards.subId, cursor: { epoch: 'cards', cardSeq: 0 } })
   const caughtUp = (epoch = 'e', seq = 301) => transport.emit({ type: 'thread_caught_up', subId: sub.subId, threadId: 'p',
     cursor: { epoch, seq }, nativeAgents: [], nativeAgentsFrom: 2, nativeAgentsTruncated: 300 })
@@ -72,7 +56,8 @@ function remote({ client, transport }: ReturnType<typeof fixture>, nodeId: strin
 }
 
 describe('detached native agent recovery', () => {
-  it.each([null, 'peer'])('recovers all 11 workflow members and intermediate parent items on %s', async peer => {
+  it.each([null, 'peer', 'summary'])('recovers all 11 workflow members and intermediate parent items on %s', async source => {
+    const peer = source === 'summary' ? null : source
     const f = fixture(), owner = peer ? remote(f, peer) : f
     const machine = peer ? { nodeId: peer, name: peer } : undefined
     const root = { ...blankCard('p', 'user', 'Root', at, { botId: null, parent: null, model: 'm', cwd: '/' }), ...(machine && { machine }) }
@@ -87,12 +72,28 @@ describe('detached native agent recovery', () => {
       await flush()
     }
     try {
+      if (source === 'summary') {
+        const summary = (id: string, seq: number, driver: 'codex' | 'claudeAgent' = 'codex', firstSeq = seq) => ({
+          driver, subagentId: id, runId: 'r', status: 'completed' as const, itemId: `item-${seq}`, firstSeq, lastSeq: seq, firstAt: at, lastAt: at,
+        })
+        f.transport.emit({ type: 'thread_caught_up', subId: f.sub.subId, threadId: 'p', cursor: { epoch: 'e', seq: 301 },
+          nativeAgentsFrom: 1, nativeAgentsTruncated: 0, nativeAgents: [
+            summary('wf', 2), summary('wf', 4, 'claudeAgent'), summary('child', 5), summary('parent', 6, 'codex', 1),
+          ] })
+      }
       const views = f.client.getSnapshot().state.threads
       owner.recovery.start()
+      if (source === 'summary') {
+        expect(f.transport.pages().map(p => p.before)).toEqual([7])
+        await page([], false)
+        expect(owner.errors).toHaveBeenCalledOnce()
+        expect(owner.store.getSnapshot().complete).toBe(false)
+        owner.recovery.retry()
+      }
       await page([agent(6, 'parent'), completed(5, 'child', { parentItemId: 'item-3' })], true)
       await page([agent(1, 'parent'), completed(2, 'wf', { workflow }), agent(3, 'parent'), completed(4, 'wf', { driver: 'claudeAgent' })], false)
       const projection = owner.store.getSnapshot()
-      expect(owner.errors).not.toHaveBeenCalled()
+      expect(owner.errors).toHaveBeenCalledTimes(source === 'summary' ? 1 : 0)
       expect(projection).toMatchObject({ complete: true, counts: { total: 15, done: 15 } })
       const roots = workerTree(root, {}, projection.entries, null).children
       const group = roots.find(node => node.agent?.isWorkflow)
@@ -142,28 +143,11 @@ describe('detached native agent recovery', () => {
     } finally { owner.dispose(); if (peer) f.dispose() }
   })
 
-  it('keeps completed older workers when a second surface closes after a slower partial page', async () => {
-    vi.useFakeTimers()
+  it('shares one detached page walk, deduplicates over 256 records and keeps completed history after a surface closes', async () => {
     const f = fixture(), second = new AgentHistoryRecovery(f.client, 'p')
-    try {
-      f.recovery.start(); second.start()
-      const [first, ...duplicates] = f.transport.pages()
-      f.answer(first!, [agent(1, 'older'), agent(2, 'recent')], false)
-      await flush()
-      for (const request of duplicates) f.answer(request, [agent(2, 'recent')], true)
-      await flush()
-      second.close()
-      vi.advanceTimersByTime(1000)
-      expect(f.store.getSnapshot()).toMatchObject({ complete: true, nativeAgentsDropped: 0, counts: { total: 2 } })
-      expect(f.transport.pages()).toHaveLength(1)
-    } finally { second.close(); f.dispose(); vi.useRealTimers() }
-  })
-
-  it('pages over 256 records once at a time, deduplicates, interrupts ended runs and completes without transcript pollution', async () => {
-    const f = fixture()
     const view = f.client.getSnapshot().state.threads.p
     const notify = vi.fn(); const unlisten = f.client.subscribe(notify)
-    f.recovery.start(); f.recovery.start()
+    f.recovery.start(); f.recovery.start(); second.start()
     expect(f.transport.pages()).toHaveLength(1)
     expect(f.transport.pages()[0]).toMatchObject({ before: 301, limit: 256 })
     expect(f.store.getSnapshot()).toMatchObject({ complete: false, nativeAgentsDropped: 300 })
@@ -175,6 +159,8 @@ describe('detached native agent recovery', () => {
     expect(f.store.getSnapshot().complete).toBe(false)
     f.answer(f.transport.pages()[1]!, [end(2, 'unrelated'), ...Array.from({ length: 44 }, (_, i) => agent(i + 1, String(i + 1), i === 0 ? 'running' : 'completed'))], false)
     await flush()
+    second.close()
+    expect(f.transport.pages()).toHaveLength(2)
     const result = f.store.getSnapshot()
     expect(result.complete).toBe(true)
     expect(result.nativeAgentsDropped).toBe(0)
@@ -262,6 +248,17 @@ describe('detached native agent recovery', () => {
     f.transport.emit({ type: 'thread_caught_up', subId: f.sub.subId, threadId: 'p', cursor: { epoch: 'e', seq: 301 },
       nativeAgents: [], nativeAgentsFrom: 2, nativeAgentsTruncated: 301 })
     expect(f.transport.pages()).toHaveLength(2)
+    const driver = { acpRegistry: { agentId: 'example' } }
+    const refresh = () => f.transport.emit({ type: 'thread_caught_up', subId: f.sub.subId, threadId: 'p', cursor: { epoch: 'e', seq: 310 },
+      nativeAgentsFrom: 1, nativeAgents: [{ driver, subagentId: 'new', runId: 'r', status: 'completed',
+        firstSeq: 305, lastSeq: 305, firstAt: at, lastAt: at }] })
+    refresh()
+    expect(f.transport.pages()[2]).toMatchObject({ before: 306, limit: 1 })
+    f.answer(f.transport.pages()[2]!, [agent(305, 'new', 'completed', 'acpRegistry')], true)
+    await flush()
+    expect(f.store.getSnapshot()).toMatchObject({ complete: true, entries: [{ driver: JSON.stringify(driver), task: 'task 305' }] })
+    refresh()
+    expect(f.transport.pages()).toHaveLength(3)
     f.dispose()
   })
 

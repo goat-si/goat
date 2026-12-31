@@ -1,5 +1,6 @@
 // The agents surface of the thread right panel and the native subagent main view (split from ThreadMode.tsx).
 import { useAgentHistory } from "../../agents/useAgentHistory.ts";
+import { useThread } from "../../host/HostProvider.tsx";
 import { V1Boundary } from "../../surfaces.ts";
 import { useProviderEntries } from "../../providers/context.tsx";
 import { FENCED_TEXT } from "../../host/store.ts";
@@ -17,10 +18,13 @@ import { type HostClient } from "../../host/client.ts";
 import "../../i18n/groups/threadView.ts";
 import { webT } from "../../i18n/index.ts";
 
-export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
+export function AgentsPanel({ threadId, watchOwner, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
+  watchOwner: boolean;
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
   selectionRevision: number | undefined; onOpenThread: (threadId: string) => void; onOpenAgent: (agent: AgentEntry) => void;
 }) {
+  // A nested worker's owning thread may have no open chat column.
+  useThread(watchOwner ? threadId : null);
   const projection = useAgents(client, threadId);
   const stopAgents = createStopAgentsPort(client, threadId);
   const providers = useProviderEntries();

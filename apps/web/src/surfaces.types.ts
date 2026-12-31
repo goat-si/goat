@@ -797,12 +797,7 @@ export declare function reopenClosedRightPanelView(
 ): string | null;
 /** True when a closed right-panel tab is waiting to be reopened. */
 export declare function hasClosedRightPanelViews(): boolean;
-export declare const V1AgentsDetailsSection: ComponentType<{
-  readonly threadId: string;
-  readonly card: import("@goat2/contracts-rs").ThreadCard;
-  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
-  readonly onOpenThread: (threadId: string) => void;
-}>;
+export declare const V1AgentsDetailsSection: ComponentType<import("./agents/V1AgentsDetailsSection.tsx").V1AgentsDetailsSectionProps>;
 export declare function openThreadFindForId(threadId: string): void;
 export declare function openThreadFindQueryForId(threadId: string, query: string): void;
 export declare function closeThreadFindForSurface(): void;

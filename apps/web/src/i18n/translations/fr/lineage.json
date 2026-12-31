@@ -1,4 +1,5 @@
 {
+  "lineage.all": "Tous",
   "lineage.collapsePreviousAria": "Réduire la liste des agents précédents",
   "lineage.doneCount": "{count} terminés",
   "lineage.expandPreviousAria": "Développer la liste des agents précédents",
@@ -12,6 +13,7 @@
   "lineage.launcherAria": "Fil de lancement",
   "lineage.mergeBack": "Fusionner avec la source",
   "lineage.mergeFailed": "Échec de la fusion. Réessayez.",
+  "lineage.noActive": "Aucun agent actif",
   "lineage.noPrevious": "Aucun agent précédent pour l’instant.",
   "lineage.openAgentsAria": "Ouvrir les agents dans le panneau de droite",
   "lineage.openParentAria": "Ouvrir le fil parent : {title}",
@@ -27,6 +29,7 @@
   "lineage.showMore": "Afficher {count} de plus",
   "lineage.status.done": "Terminé",
   "lineage.status.running": "En cours",
+  "lineage.subBadge": "SUB",
   "lineage.title": "Lignée",
   "lineage.titleRunning": "Lignée · {count} en cours",
   "lineage.totalCount": "{count} au total",

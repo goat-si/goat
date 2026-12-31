@@ -1,4 +1,5 @@
 {
+  "lineage.all": "全部",
   "lineage.collapsePreviousAria": "收起之前的代理列表",
   "lineage.doneCount": "{count} 个已完成",
   "lineage.expandPreviousAria": "展开之前的代理列表",
@@ -12,6 +13,7 @@
   "lineage.launcherAria": "启动线程",
   "lineage.mergeBack": "合并回原会话",
   "lineage.mergeFailed": "无法合并。请重试。",
+  "lineage.noActive": "暂无活跃工作线程",
   "lineage.noPrevious": "还没有之前的代理。",
   "lineage.openAgentsAria": "在右侧面板中打开代理",
   "lineage.openParentAria": "打开父线程：{title}",
@@ -27,6 +29,7 @@
   "lineage.showMore": "再显示 {count} 个",
   "lineage.status.done": "已完成",
   "lineage.status.running": "运行中",
+  "lineage.subBadge": "SUB",
   "lineage.title": "谱系",
   "lineage.titleRunning": "谱系 · {count} 个运行中",
   "lineage.totalCount": "共 {count} 个",

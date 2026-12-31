@@ -1,5 +1,4 @@
-// http://localhost:5733/?fake=worker-graph opens Atlas release. In Thread details, expand Worker graph,
-// then open Tab order under Browser QA to read the completed worker's reply.
+// ?fake=worker-graph opens Atlas release. Expand the graph's history to inspect the completed Tab order worker.
 import { DEMO_NOW } from "./demoWorld.ts";
 import { blankCard, item, line, type FakeThread, type FakeWorld } from "./fakeHost.ts";
 

@@ -51,5 +51,5 @@ export function lineageStatusLabel(status: string, t: Translate): string {
 }
 
 export function agentLineageStatus(agent: AgentEntry): string {
-  return agent.needsYou ? "waiting" : lineageStatus(agent.lifecycle);
+  return agent.needsYou || agent.waiting ? "waiting" : lineageStatus(agent.lifecycle);
 }

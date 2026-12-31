@@ -1,4 +1,5 @@
 {
+  "lineage.all": "Все",
   "lineage.collapsePreviousAria": "Свернуть список предыдущих агентов",
   "lineage.doneCount": "Готово: {count}",
   "lineage.expandPreviousAria": "Развернуть список предыдущих агентов",
@@ -12,6 +13,7 @@
   "lineage.launcherAria": "Тред-инициатор",
   "lineage.mergeBack": "Объединить с исходной веткой",
   "lineage.mergeFailed": "Не удалось объединить. Повторите попытку.",
+  "lineage.noActive": "Нет активных агентов",
   "lineage.noPrevious": "Предыдущих агентов пока нет.",
   "lineage.openAgentsAria": "Открыть агентов на правой панели",
   "lineage.openParentAria": "Открыть родительский тред: {title}",
@@ -27,6 +29,7 @@
   "lineage.showMore": "Показать ещё {count}",
   "lineage.status.done": "Готово",
   "lineage.status.running": "В работе",
+  "lineage.subBadge": "SUB",
   "lineage.title": "Происхождение",
   "lineage.titleRunning": "Происхождение · выполняется: {count}",
   "lineage.totalCount": "Всего: {count}",

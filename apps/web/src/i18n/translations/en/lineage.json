@@ -1,4 +1,5 @@
 {
+  "lineage.all": "All",
   "lineage.collapsePreviousAria": "Collapse previous agents list",
   "lineage.doneCount": "{count} done",
   "lineage.expandPreviousAria": "Expand previous agents list",
@@ -12,6 +13,7 @@
   "lineage.launcherAria": "Launcher thread",
   "lineage.mergeBack": "Merge back",
   "lineage.mergeFailed": "Could not merge back. Try again.",
+  "lineage.noActive": "No active workers",
   "lineage.noPrevious": "No previous agents yet.",
   "lineage.openAgentsAria": "Open Agents in right panel",
   "lineage.openParentAria": "Open parent thread: {title}",
@@ -27,6 +29,7 @@
   "lineage.showMore": "Show {count} more",
   "lineage.status.done": "Done",
   "lineage.status.running": "Running",
+  "lineage.subBadge": "SUB",
   "lineage.title": "Lineage",
   "lineage.titleRunning": "Lineage · {count} running",
   "lineage.totalCount": "{count} total",

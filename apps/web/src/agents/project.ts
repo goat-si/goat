@@ -7,9 +7,9 @@ import { threadKey, threadKeyParts } from '../host/threadIdentity.ts'
 import type { ThreadCard, TurnItem } from '../host/wire.ts'
 import { cardNeedsYouCount } from '../requests/needsYouCount.ts'
 import { agentLifecycle as lifecycle, childLifecycle } from './lineageStatus.ts'
-import { liveWorkDriver } from '@goat2/client/runtime/state/liveWork'
+import { currentWork, liveWorkDriver } from '@goat2/client/runtime/state/liveWork'
 import { nativeAgentKey, workflowAgentsOf } from './workflowAgents.ts'
-import type { AgentEntry, AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
+import { NativeItemAliases, nativeItemDriver, nativeRecordKey, type AgentEntry, type AgentProjection, type NativeAgentRecord, type RecoveredNativeSnapshot } from './model.ts'
 
 const isRemoteDelegatedChildOf = (card: ThreadCard, parentThreadId: string): boolean => {
   if ((!card.machine && card.id === parentThreadId) || card.parent !== null) return false
@@ -30,7 +30,6 @@ const time = (value: string | null | undefined): number | null => {
   return Number.isFinite(result) ? result : null
 }
 const terminal = (status: string) => ['done', 'failed', 'interrupted'].includes(lifecycle(status))
-const keyOf = (driver: string, id: string) => JSON.stringify([driver, id])
 /** Earliest of two start times where 0 means unknown. */
 const earliest = (a: number, b: number) => a > 0 && b > 0 ? Math.min(a, b) : a || b
 type ExtendedChildCounts = { total: number; running: number; needsYou: number; failed: number; done: number }
@@ -46,6 +45,7 @@ function mergeNativeRecord(old: NativeAgentRecord | undefined, record: NativeAge
     && (!old.itemId || !record.itemId || old.itemId === record.itemId)) {
     return {
       ...old,
+      workflow: old.workflow ?? record.workflow,
       parentItemId: old.parentItemId ?? record.parentItemId ?? null,
       itemId: old.itemId || record.itemId,
       firstItemId: old.firstItemId || record.firstItemId,
@@ -145,10 +145,12 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   const appEntryCount = entries.length
   const cards = new Set(entries.map(entry => entry.childThreadId))
   const candidates = new Map<string, NativeAgentRecord>()
+  const aliases = new NativeItemAliases()
   const itemKeys = new Map<string, string>()
   const add = (record: NativeAgentRecord) => {
     if (!valid || record.epoch !== epoch) return
-    const key = keyOf(record.driver, record.subagentId)
+    aliases.add(record)
+    const key = nativeRecordKey(record.driver, record.subagentId)
     candidates.set(key, mergeNativeRecord(candidates.get(key), record))
   }
   if (valid && snapshotNative?.epoch === epoch) for (const record of snapshotNative.entries.values()) add(record)
@@ -156,8 +158,9 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   const fromItem = (item: TurnItem, seq: number): NativeAgentRecord | null => {
     if (!isKnownTurnItem(item) || item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== parentId) return null
     if (!epoch) return null
-    return { epoch, nativeKey: keyOf(item.driver, item.subagentId), itemId: item.id, parentItemId: item.parentItemId, runId: item.runId, ordinal: item.ordinal, driver: item.driver, subagentId: item.subagentId,
-      childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt, provider: item.providerInstanceId, model: item.model ?? null, summary: item.result ?? item.progress ?? null,
+    const driver = nativeItemDriver(item, seq, view?.nativeAgents)
+    return { epoch, nativeKey: nativeRecordKey(driver, item.subagentId), itemId: item.id, parentItemId: item.parentItemId, runId: item.runId, ordinal: item.ordinal, driver, subagentId: item.subagentId,
+      childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt, provider: item.providerInstanceId, model: item.model ?? null, summary: item.result ?? item.progress ?? null, workflow: item.workflow,
       firstSeq: seq, lastSeq: seq, firstAt: time(item.startedAt) ?? time(item.updatedAt) ?? 0, lastAt: time(item.updatedAt) ?? 0 }
   }
   if (valid && view) for (const line of view.lines) if (line.type === 'item.completed') {
@@ -167,7 +170,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   if (valid && running?.epoch === epoch) for (const item of Object.values(running.items)) {
     const record = fromItem(item, 0)
     if (!record) continue
-    const old = candidates.get(keyOf(record.driver, record.subagentId))
+    const old = candidates.get(record.nativeKey)
     const currentRun = !!record.runId && record.runId === state.cards[parentThreadId]?.activeRunId
     const newItem = !!old?.itemId && !!record.itemId && old.itemId !== record.itemId
     const advancesCurrentRun = old != null && currentRun && newItem && lifecycle(record.status) === 'running'
@@ -175,27 +178,26 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     const reopensSameItem = !!old && old.status === 'completed' && lifecycle(record.status) === 'running'
       && !!record.itemId && record.itemId === old.itemId && record.runId === old.runId && record.lastAt > old.lastAt
     if (old && !advancesCurrentRun && !reopensSameItem && (terminal(old.status) || newItem || (old.runId && record.runId && old.runId !== record.runId) || old.lastAt > record.lastAt)) continue
-    candidates.set(keyOf(record.driver, record.subagentId), old ? { ...record, firstItemId: old.firstItemId || old.itemId, firstSeq: old.firstSeq, lastSeq: old.lastSeq, firstAt: old.firstAt } : record)
+    aliases.add(record)
+    candidates.set(record.nativeKey, old ? { ...record, firstItemId: old.firstItemId || old.itemId, firstSeq: old.firstSeq, lastSeq: old.lastSeq, firstAt: old.firstAt } : record)
   }
   // The host lists what runs now, also after its run ended, where the log and the running items know nothing of it.
-  const workflowAgents = valid && view ? workflowAgentsOf({ threadId: parentThreadId, providerInstanceId: state.cards[parentThreadId]?.engine.providerInstanceId ?? null,
-    liveWork: view.liveWork, endingWork: view.endingWork, running: running?.epoch === epoch ? running.items : {}, lines: view.lines }) : null
-  const ending = new Set<string>()
-  for (const { work, ending: ended } of epoch && workflowAgents ? workflowAgents.current : []) {
-    if (workflowAgents?.memberIds.has(work.taskId)) continue
-    const driver = liveWorkDriver(work), nativeKey = keyOf(driver, work.taskId), at = time(work.updatedAt) ?? 0
+  const current = valid && view ? currentWork(view) : []
+  for (const { work, ending } of current) {
+    const driver = liveWorkDriver(work), nativeKey = nativeRecordKey(driver, work.taskId), at = time(work.updatedAt) ?? 0
     const known = candidates.get(nativeKey)
     // An engine may use an agent's id again: what the earlier call was asked and did is not this call's.
-    const old = known && isItemOfWork(work, { id: known.itemId, runId: known.runId ?? null }) ? known : undefined
+    const old = known && isItemOfWork(work, { id: known.itemId, runId: known.runId ?? null, driver }) ? known : undefined
     if (old && terminal(old.status) && old.lastAt >= at) continue
-    if (ended) ending.add(work.taskId)
     candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', firstItemId: known?.firstItemId || known?.itemId, ordinal: old?.ordinal ?? null,
+      workflow: work.workflow ?? old?.workflow, live: work, ending,
       ...(work.parentTaskId ? { parentTaskId: work.parentTaskId } : {}), parentItemId: old?.parentItemId ?? null,
       runId: work.runId ?? old?.runId ?? null, driver, subagentId: work.taskId, childThreadId: old?.childThreadId ?? null, status: work.status,
       title: work.workflow?.workflowName ?? work.title ?? old?.title ?? null, task: old?.task ?? null,
       provider: old?.provider ?? state.cards[parentThreadId]?.engine.providerInstanceId ?? null, model: old?.model ?? null, summary: work.progress ?? work.lastToolSummary ?? old?.summary ?? null,
       firstSeq: old?.firstSeq ?? 0, lastSeq: old?.lastSeq ?? 0, firstAt: earliest(old?.firstAt ?? 0, time(work.startedAt) ?? 0), lastAt: at })
   }
+  const members = workflowAgentsOf(parentThreadId, state.cards[parentThreadId]?.engine.providerInstanceId ?? null, candidates.values())
   const derived = valid ? deriveThreadCached(view) : null
   const requestItems = new Set((derived?.openRequests ?? []).flatMap(request => {
     const item = request.item ?? derived?.requestItems[request.requestId]
@@ -204,16 +206,20 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   const requestKeys = new Set([...requestItems].map(id => itemKeys.get(id)).filter((key): key is string => !!key))
   for (const record of candidates.values()) {
     if (record.childThreadId && cards.has(record.childThreadId)) continue
-    const workflow = workflowAgents?.workflows.get(record.subagentId)
+    if (members.represented.has(record)) continue
+    const workflow = record.workflow
+    const itemAliases = aliases.of(record)
     entries.push({ key: nativeAgentKey(parentThreadId, record.driver, record.subagentId), ...(workflow ? { isWorkflow: true as const } : {}), origin: 'provider_native', parentThreadId,
       ...(record.parentItemId ? { parentItemId: record.parentItemId } : {}),
+      ...(itemAliases.length ? { itemAliases } : {}),
       ...(record.parentTaskId ? { parentTaskId: record.parentTaskId } : {}),
-      childThreadId: record.childThreadId, itemId: record.itemId || null, runId: record.runId || null, driver: record.driver, subagentId: record.subagentId, title: workflow?.run.workflowName ?? record.title,
+      ...(record.status === 'waiting' ? { waiting: true as const } : {}),
+      childThreadId: record.childThreadId, itemId: record.itemId || null, runId: record.runId || null, driver: record.driver, subagentId: record.subagentId, title: workflow?.workflowName ?? record.title,
       // A workflow's prompt is its script.
-      task: workflow ? null : record.task, providerInstanceId: record.provider, model: record.model, effort: null, lifecycle: lifecycle(record.status), needsYou: (!!record.itemId && requestItems.has(record.itemId)) || (!!record.firstItemId && requestItems.has(record.firstItemId)) || requestKeys.has(keyOf(record.driver, record.subagentId)),
-      createdAt: record.firstAt > 0 && (lifecycle(record.status) === 'running' || record.firstAt < record.lastAt) ? record.firstAt : null, updatedAt: record.lastAt, summary: record.summary ?? null, canOpen: false, canStop: !!record.runId && !ending.has(record.subagentId) && ['pending', 'running', 'waiting'].includes(record.status), canOpenDetail: true })
+      task: workflow ? null : record.task, providerInstanceId: record.provider, model: record.model, effort: null, lifecycle: lifecycle(record.status), needsYou: (!!record.itemId && requestItems.has(record.itemId)) || (!!record.firstItemId && requestItems.has(record.firstItemId)) || requestKeys.has(nativeRecordKey(record.driver, record.subagentId)),
+      createdAt: record.firstAt > 0 && (lifecycle(record.status) === 'running' || record.firstAt < record.lastAt) ? record.firstAt : null, updatedAt: record.lastAt, summary: record.summary ?? null, canOpen: false, canStop: !!record.runId && !record.ending && ['pending', 'running', 'waiting'].includes(record.status), canOpenDetail: true })
   }
-  if (workflowAgents) entries.push(...workflowAgents.entries)
+  entries.push(...members.entries)
   const nativeAgentsDropped = valid && recoveredNative.epoch === epoch ? recoveredNative.truncatedCount : 0
   const nativeEntries = entries.slice(appEntryCount)
   const counts = { total: appCounts.total + nativeEntries.length, running: appCounts.running + nativeEntries.filter(e => e.lifecycle === 'running').length,

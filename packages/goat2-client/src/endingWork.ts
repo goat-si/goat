@@ -27,11 +27,20 @@ export function loggedNativeSubagents(lines: ReadonlyArray<LogLine>): ReadonlyMa
 /** Tasks one thread keeps between the end of their live row and their stored item. */
 const ENDING_WORK_MAX = 64;
 
+/** Registry summaries and live work carry a driver object, including the registry agent id. */
+export const liveWorkDriver = (work: Pick<LiveWorkItem, "driver">): string =>
+  typeof work.driver === "string" ? work.driver : JSON.stringify(work.driver);
+
 /**
  * Whether an item is of this very call. An engine may use an agent's id again for a later one, also in the same run. The
- * host stores an end for each started item, so the run decides only where an item id is not known.
+ * driver and run scope an item id. Within the same run two known item ids must agree.
  */
-export function isItemOfWork(work: Pick<LiveWorkItem, "itemId" | "runId">, item: { readonly id: string; readonly runId: string | null }): boolean {
+export function isItemOfWork(work: Pick<LiveWorkItem, "itemId" | "runId" | "driver">, item: Pick<SubagentItem, "id" | "runId" | "driver">): boolean {
+  if (work.runId !== undefined && item.runId !== null && work.runId !== item.runId) return false;
+  if (liveWorkDriver(work) !== item.driver) {
+    // A stored ACP body has just the slug. Require the same run and call before it can settle a registry task.
+    return typeof work.driver === "object" && item.driver === "acpRegistry" && work.runId === item.runId && work.itemId === item.id;
+  }
   if (work.itemId !== undefined && item.id !== "") return item.id === work.itemId;
   return work.runId === undefined || item.runId === work.runId;
 }

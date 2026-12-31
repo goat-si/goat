@@ -1,4 +1,5 @@
 {
+  "lineage.all": "Alle",
   "lineage.collapsePreviousAria": "Liste früherer Agenten einklappen",
   "lineage.doneCount": "{count} fertig",
   "lineage.expandPreviousAria": "Liste früherer Agenten ausklappen",
@@ -12,6 +13,7 @@
   "lineage.launcherAria": "Startender Thread",
   "lineage.mergeBack": "Zurückführen",
   "lineage.mergeFailed": "Zusammenführen fehlgeschlagen. Versuche es erneut.",
+  "lineage.noActive": "Keine aktiven Worker",
   "lineage.noPrevious": "Noch keine früheren Agenten.",
   "lineage.openAgentsAria": "Agenten im rechten Bereich öffnen",
   "lineage.openParentAria": "Übergeordneten Thread öffnen: {title}",
@@ -27,6 +29,7 @@
   "lineage.showMore": "{count} weitere anzeigen",
   "lineage.status.done": "Fertig",
   "lineage.status.running": "Aktiv",
+  "lineage.subBadge": "SUB",
   "lineage.title": "Herkunft",
   "lineage.titleRunning": "Herkunft · {count} aktiv",
   "lineage.totalCount": "{count} insgesamt",
