@@ -2257,6 +2257,7 @@
   "src/timeline/widgetViewportLru.ts",
   "src/timeline/workGroupRows.generatedImage.test.ts",
   "src/timeline/workSummary.runtime.test.ts",
+  "src/timeline/workflow/WorkflowTimelineCard.tsx",
   "src/typographySettings.test.tsx",
   "src/uiHelpersEntry.ts",
   "src/uiHelpersEntry.types.ts",

@@ -55,7 +55,8 @@ import { useSidebarSyncStatus } from "./sidebarSyncStatus.ts";
 import { askText, NEW_THREAD_COMPOSER, useMainComposer } from "./mainComposer.ts";
 import { useAgentsSelect } from "../agents/useAgents.ts";
 import { useWebLocale, webT, useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
+import { findAgentEntry } from "../agents/workflowAgents.ts";
+import { useAgentHistory } from "../agents/useAgentHistory.ts";
 import { agentName as agentTitleName } from "../agents/agentTitle.ts";
 import type { AgentEntry } from "../agents/model.ts";
 import { EMPTY_CARDS } from "./thread-mode/constants.ts";
@@ -318,18 +319,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const nativeKey = nativePlace?.key ?? null;
   const panelAgents = useAgentsSelect(client, ui.threadId, (projection) => ({
     total: projection.counts.total,
-    complete: projection.complete,
-    nativeAgent: nativeKey === null ? undefined : projection.entries.find(entry => entry.key === nativeKey && entry.origin === "provider_native"),
+    complete: !projection.nativeHistoryPending,
+    nativeAgent: nativeKey === null ? undefined : findAgentEntry(projection.entries, nativeKey),
   }), (a, b) => a.total === b.total && a.complete === b.complete && a.nativeAgent === b.nativeAgent);
-  const nativeAgent = panelAgents.nativeAgent;
-  const [nativeHistoryError, setNativeHistoryError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!nativePlace) return;
-    setNativeHistoryError(null);
-    const recovery = new AgentHistoryRecovery(client, nativePlace.parentThreadId, error => setNativeHistoryError(error.message));
-    recovery.start();
-    return () => recovery.close();
-  }, [client, nativePlace?.parentThreadId]);
+  const nativeAgent = panelAgents.nativeAgent?.origin === "provider_native" ? panelAgents.nativeAgent : undefined;
+  const { error: nativeHistoryError } = useAgentHistory(client, nativePlace?.parentThreadId ?? null);
   useLayoutEffect(() => {
     if (nativePlace || parentScroll.current?.threadId !== ui.threadId || parentScroll.current.atEnd) return;
     const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
@@ -705,7 +699,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           : canvasKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={canvasKey} threadId={canvasKey} card={selected} cards={threadCards} stamp={stamp}
-              {...(selected ? { agents: <V1AgentsDetailsSection threadId={canvasKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} /> } : {})}>
+              {...(selected ? { agents: <Suspense fallback={null}><V1AgentsDetailsSection threadId={canvasKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} /></Suspense> } : {})}>
             <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onOpenThreadKey={openThreadKey} onDeleteThread={() => deleteThread(canvasKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(boardHere ? { onOpenBoard: () => toggleThreadBoard(ui.threadId) } : {})}
             {...(selected === null ? { pendingThread: { id: threadKeyParts(canvasKey)?.threadId ?? canvasKey, machine: pendingMachine } } : {})}
@@ -719,7 +713,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
           </V1StartedThreadCanvas>)}
         </div>
-        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <PanelThreadContext value={ui.threadId}><LazyNativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /></PanelThreadContext> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
+        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <PanelThreadContext value={ui.threadId}><LazyNativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /></PanelThreadContext> : <div role="status">{nativeHistoryError ?? webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
         <V1ThreadTerminal threadId={drawerThread} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>

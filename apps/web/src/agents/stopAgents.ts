@@ -1,3 +1,4 @@
+import type { EngineDriver } from '@goat2/contracts-rs'
 import type { AgentEntry } from './model'
 import { webT } from '../i18n/index.ts'
 import type { HostClient } from '../host/client.ts'
@@ -5,7 +6,7 @@ import type { ClientFrame } from '../host/wire.ts'
 
 export type StopTarget =
   | { kind: 'thread'; threadId: string; expectedRunId: string }
-  | { kind: 'native'; driver: string; subagentId: string; expectedRunId: string }
+  | { kind: 'native'; driver: string | EngineDriver; subagentId: string; expectedRunId: string }
 
 export type StopStatus = 'stopped' | 'stopping' | 'not_running' | 'unsupported' | 'failed'
 export interface StopResult { key: string; status: StopStatus; message?: string }
@@ -28,7 +29,9 @@ export function createStopAgentsPort(client: HostClient, parentThreadId: string)
       const keys = expected.kind === 'thread' ? ['kind', 'threadId', 'expectedRunId'] : ['kind', 'driver', 'subagentId', 'expectedRunId']
       if (!result || typeof result !== 'object' || Object.keys(result).some(key => !['target', 'status', 'runId'].includes(key))) throw new Error(`stop_agents: malformed result ${index}`)
       if (!target || typeof target !== 'object' || Object.keys(target).length !== keys.length ||
-          keys.some(key => (target as unknown as Record<string, unknown>)[key] !== (expected as unknown as Record<string, unknown>)[key])) {
+          keys.some(key => key === 'driver' && target.kind === 'native' && expected.kind === 'native'
+            ? JSON.stringify(target.driver) !== JSON.stringify(expected.driver)
+            : (target as unknown as Record<string, unknown>)[key] !== (expected as unknown as Record<string, unknown>)[key])) {
         throw new Error(`stop_agents: target mismatch at result ${index}`)
       }
       if (!['stopped', 'stopping', 'not_running', 'unsupported', 'failed'].includes(result.status) ||
@@ -48,7 +51,7 @@ export function stopTarget(entry: AgentEntry): StopTarget | null {
     return entry.childThreadId ? { kind: 'thread', threadId: entry.childThreadId, expectedRunId: entry.runId } : null
   }
   return entry.driver && entry.subagentId
-    ? { kind: 'native', driver: entry.driver, subagentId: entry.subagentId, expectedRunId: entry.runId }
+    ? { kind: 'native', driver: entry.registryDriver ?? entry.driver, subagentId: entry.subagentId, expectedRunId: entry.runId }
     : null
 }
 

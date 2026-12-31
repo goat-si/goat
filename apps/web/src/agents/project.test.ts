@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { blankCard, item } from '../host/fakeHost.ts'
+import { blankCard, item, line } from '../host/fakeHost.ts'
 import { apply, emptyState, emptyThread } from '../host/store.ts'
 import type { NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
+import { workerTree } from './workerTree.ts'
 import { projectAgents } from './project.ts'
 
 const at = '2026-11-30T00:00:00Z'
@@ -11,6 +12,48 @@ const state = () => ({ ...emptyState(), cardsCaughtUp: true, threads: { p: { ...
 const project = (s: ReturnType<typeof state>, recoveredNative: RecoveredNativeSnapshot, running?: { epoch: string; items: Record<string, ReturnType<typeof item>> }) => projectAgents({ state: s, parentThreadId: 'p', recoveredNative, ...(running ? { running } : {}) })
 
 describe('projectAgents', () => {
+  it('keeps children under a native spawn through a live wait and its completion', () => {
+    const root = { ...blankCard('p', 'user', 'Root', at, { botId: null, parent: null, model: 'm', cwd: '/' }), epoch: 'e', activeRunId: 'r' }
+    const s = { ...state(), cards: { p: root } }
+    const spawn = item('p', 'r', 'spawn', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's',
+      providerInstanceId: 'p', childThreadId: null, prompt: 'task', result: null })
+    const wait = { ...spawn, id: 'wait', ordinal: 2 }
+    const done = (seq: number, value: typeof spawn) => line(seq, at, { type: 'item.completed', runId: 'r', engineLocator: null, item: value })
+    const child = { ...spawn, subagentId: 'child', id: 'c', parentItemId: 'spawn' }
+    s.threads.p.lines.push(done(1, spawn), done(2, child))
+    const tree = (running?: Parameters<typeof project>[2]) => workerTree(root, s.cards, project(s, snapshot([]), running).entries, null)
+    expect(tree({ epoch: 'e', items: { wait: { ...wait, status: 'running' } } }).children).toMatchObject([
+      { agent: { itemId: 'wait', lifecycle: 'running' }, children: [{ agent: { subagentId: 'child' } }] },
+    ])
+    s.threads.p.lines.push(done(3, wait))
+    expect(tree().children).toMatchObject([{ agent: { itemId: 'wait', lifecycle: 'done' }, children: [{ agent: { subagentId: 'child' } }] }])
+  })
+  it('only resolves a unique item owner in the same driver, run and machine', () => {
+    const root = blankCard('p', 'user', 'Root', at, { botId: null, parent: null, model: 'm', cwd: '/' })
+    const child = record({ subagentId: 'child', itemId: 'c', parentItemId: 'spawn' })
+    const parent = record({ firstItemId: 'spawn', itemId: 'wait', lastSeq: 3 })
+    const entries = (...parents: NativeAgentRecord[]) => project(state(), snapshot([child, ...parents])).entries
+    const nested = (list: ReturnType<typeof entries>) => workerTree(root, { p: root }, list, null).children
+      .filter(node => node.children.length).map(node => node.agent?.subagentId)
+    const reused = record({ subagentId: 'second', itemId: 'spawn' })
+    expect(nested(entries(parent, { ...reused, driver: 'other' }, { ...reused, runId: 'other' }))).toEqual(['s'])
+    expect(nested(entries(parent, reused))).toEqual([])
+    expect(nested(entries(reused, parent))).toEqual([])
+    expect(nested(entries({ ...parent, runId: 'old' }, record({ itemId: 'new', lastSeq: 4 })))).toEqual([])
+    expect(nested(entries(parent).map(e => e.subagentId === 's' ? { ...e, parentThreadId: ':remote:["peer","p"]' } : e))).toEqual([])
+  })
+  it('nests historical subagents by item within a run and retains orphaned and cyclic workers', () => {
+    const root = blankCard('p', 'user', 'Root', at, { botId: null, parent: null, model: 'm', cwd: '/' })
+    const projection = project(state(), snapshot([
+      record({ subagentId: 'child', itemId: 'c', parentItemId: 'i', status: 'completed' }),
+      record({ subagentId: 'other', runId: 'other', itemId: 'o', parentItemId: 'i' }),
+      record({ subagentId: 'self', itemId: 'x', parentItemId: 'x' }),
+      record(),
+    ]))
+    const tree = workerTree(root, { p: root }, projection.entries, null)
+    expect(tree.children.map(node => node.agent?.subagentId)).toEqual(['other', 'self', 's'])
+    expect(tree.children[2]?.children[0]?.agent).toMatchObject({ subagentId: 'child', lifecycle: 'done' })
+  })
   it('keeps the delegated task when a later round re-registers the child (GOAT 1 subagent prompt), timing from the current round', () => {
     // The host records child.started again for each thread.send and each message typed into the child (goat2-host-core
     // mcp_ops.rs thread.send, actor.rs human follow-up), with that message as its task (owner bug 2026-12-05: "ㄱㄱ").
@@ -45,6 +88,10 @@ describe('projectAgents', () => {
     first.threads.p.lines.push({ v: 1, seq: 1, at, type: 'request.opened', requestId: 'q', runId: 'r', itemId: 'first', kind: 'approval', summary: 'Review' })
     expect(project(first, records).counts.needsYou).toBe(1)
     expect(project(first, snapshot([record({ itemId: '' })])).counts.needsYou).toBe(0)
+    const other = record({ itemId: 'first', subagentId: 'other' })
+    const shared = record({ itemId: 'latest', firstItemId: 'first', itemAliases: [] })
+    for (const order of [[shared, other], [other, shared]])
+      expect(project(first, snapshot(order)).entries.filter(e => e.needsYou).map(e => e.subagentId)).toEqual(['other'])
   })
   it('takes the real run times from the loaded item over the snapshot log times (no "Completed 1ms")', () => {
     // The native summary's firstAt/lastAt are when the fold logged the agent (1 ms apart); the same item's
@@ -112,6 +159,10 @@ describe('projectAgents', () => {
     const old = snapshot([record({ itemId: 'old-item', firstItemId: 'first', runId: 'old-run', status: 'completed', lastAt: Date.parse(at) })])
     const live = { ...item('p', 'new-run', 'new-item', '2026-11-30T00:00:01Z', { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'new', result: null }), status: 'running' as const }
     const next = { ...live, id: 'next-item', ordinal: 2, updatedAt: '2026-11-30T00:00:02Z' }
+    const open = line(1, at, { type: 'request.opened', requestId: 'q', runId: 'new-run', itemId: live.id, kind: 'approval', summary: 'Review' })
+    const pending = { ...current, threads: { p: { ...s.threads.p, lines: [open] } } }
+    expect(project(pending, snapshot([]), { epoch: 'e', items: { live, next } }).entries)
+      .toMatchObject([{ itemId: 'next-item', itemAliases: ['new-item'], needsYou: true }])
     const result = project(current, old, { epoch: 'e', items: { live, next } })
     expect(result.entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'next-item', runId: 'new-run', needsYou: true })
     expect(result.counts).toMatchObject({ running: 1, done: 0 })
@@ -130,6 +181,21 @@ describe('projectAgents', () => {
     const oldRunning = snapshot([record({ itemId: 'old-item', runId: 'old-run', status: 'running', lastAt: Date.parse(at) })])
     expect(project(current, oldRunning, { epoch: 'e', items: { live } }).entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'new-item', runId: 'new-run' })
     expect(project(current, oldRunning, { epoch: 'e', items: { live: { ...live, runId: 'stale' } } }).entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'old-item', runId: 'old-run' })
+  })
+  it('keeps the newest call and its running details while a reused task is ending', () => {
+    const s = state()
+    const later = '2026-11-30T00:00:02Z'
+    const prior = { driver: 'codex', taskId: 's', kind: 'subagent', status: 'running', runId: 'old', itemId: 'i', startedAt: at, updatedAt: at } as const
+    const current = { ...prior, runId: 'r', startedAt: later, updatedAt: later, progress: 'working' }
+    const running = item('p', 'r', 'i', later, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: 's',
+      providerInstanceId: 'p', childThreadId: null, prompt: 'current', model: 'm', parentItemId: 'parent', status: 'running', result: null })
+    s.threads.p.endingWork = [prior]
+    for (const items of [[], [current], [current, { ...prior, runId: 'r', itemId: 'earlier' }]]) {
+      s.threads.p.liveWork = { revision: 1, total: items.length, items }
+      expect(project(s, snapshot([]), { epoch: 'e', items: { i: running } }).entries).toMatchObject([
+        { runId: 'r', itemId: 'i', task: 'current', model: 'm', parentItemId: 'parent', canStop: true, summary: items.length ? 'working' : null },
+      ])
+    }
   })
   it('prefers newer completed log entries over recovered records', () => {
     const s = state()
@@ -399,6 +465,8 @@ describe('projectAgents', () => {
       snapshot([]),
     )
 
+    const scoped = { ...s, cards: { p: parent, child: remoteRunning } }
+    expect(projectAgents({ state: scoped, parentThreadId: 'p', localNodeId: 'other', recoveredNative: snapshot([]) }).entries).toEqual([])
     const remoteKey = `thread::remote:${JSON.stringify(['peer-studio', 'remote-run'])}`
     const failedKey = `thread::remote:${JSON.stringify(['peer-linux', 'remote-fail'])}`
     expect(result.entries.map(e => e.key)).toEqual(['thread:local-1', remoteKey, failedKey])

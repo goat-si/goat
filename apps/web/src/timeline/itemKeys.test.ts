@@ -5,7 +5,8 @@ import type { HostClient } from "../host/client.ts";
 import { fetchTurnItemDetail } from "./hostItems.ts";
 import type { HostFrame, LogLine } from "../host/wire.ts";
 import { commandOutputSource } from "./commandOutput.ts";
-import { hostItemRef, parseItemKey, qualifiedItemId } from "./itemKeys.ts";
+import { hostItemRef, matchesWorkflowWork, parseItemKey, qualifiedItemId } from "./itemKeys.ts";
+import { qualifyHistoryId, qualifyHistoryItemId } from "./projectThread.ts";
 
 // Owner P1 2026-11-30: a row of a later run that reused an item id reads its own run's output.
 describe("command output of an item id reused by later runs", () => {
@@ -19,6 +20,15 @@ describe("command output of an item id reused by later runs", () => {
   it("parses a row id back to the host's item id and its run", () => {
     expect(parseItemKey(T)).toEqual({ itemId: T, runId: null });
     expect(parseItemKey(qualifiedItemId(T, "r2"))).toEqual({ itemId: T, runId: "r2" });
+    const work = { driver: "claudeAgent", taskId: "wf", runId: "r2", itemId: T } as const;
+    const local = { threadId: "child", driver: work.driver, subagentId: work.taskId, runId: "r2", id: T };
+    const fork = (source: string) => ({ ...local, threadId: source, id: qualifyHistoryItemId(source, T, "r2"), runId: qualifyHistoryId(source, "r2") });
+    const reused = { ...local, id: qualifiedItemId(T, "r2") };
+    expect([local, reused, fork("child"), fork("parent")].map(row => matchesWorkflowWork("child", row, work))).toEqual([true, true, true, false]);
+    for (const other of [{ ...work, driver: "codex" as const }, { ...work, taskId: "other" }, { ...work, runId: "r1" }, { ...work, itemId: "other" }]) {
+      expect(matchesWorkflowWork("child", reused, other)).toBe(false);
+      expect(matchesWorkflowWork("child", fork("child"), other)).toBe(false);
+    }
   });
 
   it("each run's row shows that run's logged output; the plain id is the first run's", () => {
