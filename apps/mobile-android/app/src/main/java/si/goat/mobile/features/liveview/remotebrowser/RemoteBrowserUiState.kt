@@ -46,6 +46,8 @@ data class RemoteBrowserUiState(
     val leaveRequested: Boolean = false,
     val pendingReleaseCount: Int = 0,
     val takeInFlight: Boolean = false,
+    /** Control goes back for good while the agent hears that its step is done. */
+    val isHandingBack: Boolean = false,
     /** The tab a close is under way for; one close runs at a time (web hostBrowserTabClose.ts:7). */
     val closingTabId: String? = null,
     val knownUrlsByTabId: Map<String, String> = emptyMap(),
@@ -82,7 +84,7 @@ data class RemoteBrowserUiState(
         get() = phoneMayOperate && hostAdvertisesControl && liveAccess == RemoteBrowserLiveAccess.CONTROL &&
             control.controller != RemoteBrowserController.ANOTHER_VIEWER && !hasControlLease &&
             !takeControlBlocked && !desktopStopped && !stopInFlight &&
-            pendingReleaseCount == 0 && !takeInFlight && !addressOpening
+            pendingReleaseCount == 0 && !takeInFlight && !addressOpening && !isHandingBack
 
     /** RN BrowserPreviewRouteScreen.tsx:760: Release control disables while release, open, or stop is in flight. */
     val canReleaseControl: Boolean

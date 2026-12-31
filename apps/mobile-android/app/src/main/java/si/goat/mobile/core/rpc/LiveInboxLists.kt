@@ -32,6 +32,7 @@ internal data class InboxResolutionMeta(
     /** Its text says that one call is approved. That can be a call of a script, and the list never says which. */
     val isSingleCall: Boolean = false,
     val handoffKind: InboxHandoffKind = InboxHandoffKind.STEP, val handoffLocation: String? = null,
+    val handoffNeed: String? = null, val handoffTabId: String? = null,
     val secretKind: InboxSecretKind = InboxSecretKind.SECRET, val secretPlaceholder: String? = null, val secretPendingHandoff: Boolean = false,
     val remoteMachineNodeId: String? = null, val remoteMachineName: String? = null,
 )

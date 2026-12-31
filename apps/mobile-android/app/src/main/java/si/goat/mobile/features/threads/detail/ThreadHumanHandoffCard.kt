@@ -63,6 +63,8 @@ fun ThreadHumanHandoffCard(
     onDecline: () -> Unit,
     onCancel: () -> Unit,
     onAllowAlways: (() -> Unit)? = null,
+    /** Opens the agent's browser tab for the step. */
+    onSolve: (() -> Unit)? = null,
     errorMessage: String? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -87,7 +89,15 @@ fun ThreadHumanHandoffCard(
             ThreadHandoffTargetKind.OTHER -> R.string.inbox_queue_handoff
         },
     )
-    val metaLabel = target + " · " + stringResource(if (request.opened) R.string.b33_handoff_opened else R.string.b23_acct_pending)
+    val need = when (request.need) {
+        "captcha" -> R.string.w4c_need_captcha
+        "auth_wall", "oauth" -> R.string.w4c_need_sign_in
+        "two_factor" -> R.string.w4c_need_two_factor
+        "payment" -> R.string.w4c_need_payment
+        else -> null
+    }
+    val metaLabel = (need?.let { stringResource(it) } ?: target) + " · " +
+        stringResource(if (request.opened) R.string.b33_handoff_opened else R.string.b23_acct_pending)
     val details = request.humanDetails ?: if (request.opened && !request.location.isNullOrBlank()) {
         ThreadHandoffHumanDetails(location = request.location)
     } else {
@@ -138,10 +148,10 @@ fun ThreadHumanHandoffCard(
                     Text(text = stringResource(guidance), style = PendingNoteStyle, color = colors.foregroundMuted)
                 }
                 GoatPrimaryButton(
-                    text = stringResource(if (responding) R.string.b33_opening else R.string.inbox_handoff_review),
+                    text = stringResource(if (responding) R.string.b33_opening else if (onSolve != null) R.string.w4c_handoff_solve else R.string.inbox_handoff_review),
                     enabled = enabled,
                     fullWidth = true,
-                    onClick = onReview,
+                    onClick = onSolve ?: onReview,
                 )
             } else {
                 details?.let { human ->
@@ -232,6 +242,9 @@ fun ThreadHumanHandoffCard(
                     request.isAppRequest -> stringResource(R.string.inbox_handoff_session)
                     request.isSignIn -> stringResource(R.string.inbox_approve)
                     else -> stringResource(R.string.inbox_handoff_completed)
+                }
+                if (onSolve != null) {
+                    GoatSecondaryButton(text = stringResource(R.string.w4c_handoff_solve), enabled = enabled, fullWidth = true, onClick = onSolve)
                 }
                 GoatPrimaryButton(
                     text = if (responding) tr("Updating…") else completeLabel,

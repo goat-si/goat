@@ -192,7 +192,7 @@ internal class LiveInboxAndThreadsActions(
                 decisionOptions = decisionOptions,
                 decisionRecommended = meta?.recommended,
                 handoffActions = handoffActions,
-                handoffLocation = meta?.handoffLocation,
+                handoffLocation = meta?.handoffLocation, handoffNeed = meta?.handoffNeed, handoffTabId = meta?.handoffTabId,
                 handoffKind = meta?.handoffKind ?: InboxHandoffKind.STEP,
                 handoffCanTarget = true,
                 secretKind = meta?.secretKind ?: InboxSecretKind.SECRET,
