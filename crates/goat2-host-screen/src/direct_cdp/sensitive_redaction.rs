@@ -276,14 +276,40 @@ pub(crate) fn redact_cross_frame_fragments(
 
     let mut flagged: HashSet<(usize, FieldSlot)> = HashSet::new();
     let is_label = |slot: &FieldSlot| matches!(slot, FieldSlot::Selected(_) | FieldSlot::Option(_));
-    // The labels of a list and the names of elements stand between the texts around them, which can hold the two halves of
-    // a secret.
-    let all: fn(&FieldSlot) -> bool = |_| true;
-    let no_labels = |slot: &FieldSlot| !is_label(slot);
-    let texts = |slot: &FieldSlot| matches!(slot, FieldSlot::Text | FieldSlot::FieldValue);
-    let kinds: [&dyn Fn(&FieldSlot) -> bool; 3] = [&all, &no_labels, &texts];
+    let ids = elements.iter().enumerate();
+    let ids = ids.filter_map(|(at, el)| Some((el["backendNodeId"].as_u64()?, at)));
+    let places: HashMap<u64, usize> = ids.collect();
+    let up = |at: &usize| {
+        places
+            .get(&elements[*at]["parentBackendNodeId"].as_u64()?)
+            .copied()
+    };
+    let around = |at: &usize| std::iter::successors(up(at), up).take(128);
+    let is_words = |at: usize| elements[at]["nameFrom"] == "words";
+    // The elements whose words other rows in them give too.
+    let mut repeats: HashSet<usize> = HashSet::new();
+    for (at, slot, _) in &segments {
+        if *slot == FieldSlot::Text || *slot == FieldSlot::Name && is_words(*at) {
+            repeats.extend(around(at));
+        }
+        if *slot == FieldSlot::Text {
+            repeats.insert(*at);
+        }
+    }
+    // The labels of a list stand between the texts around it, which can hold the two halves of a secret. So does a name
+    // that the page does not draw, and one that repeats the texts in it.
+    let once = |at: usize, slot: &FieldSlot| {
+        let from = &elements[at]["nameFrom"];
+        *slot != FieldSlot::Name || from != "extra" && !(from == "words" && repeats.contains(&at))
+    };
+    let kinds: [&dyn Fn(usize, &FieldSlot) -> bool; 4] = [
+        &|_, _| true,
+        &|_, slot| !is_label(slot),
+        &once,
+        &|at, slot| !is_label(slot) && once(at, slot),
+    ];
     for (sep, is_read) in kinds.iter().flat_map(|kind| [("", kind), (" ", kind)]) {
-        let segments = segments.iter().filter(|(_, slot, _)| is_read(slot));
+        let segments = segments.iter().filter(|(at, slot, _)| is_read(*at, slot));
         let mut joined = String::new();
         let mut ranges: Vec<(usize, usize, usize, FieldSlot)> = Vec::new();
         for (seg_i, (elem_idx, slot, text)) in segments.enumerate() {
@@ -349,28 +375,35 @@ pub(crate) fn redact_cross_frame_fragments(
     if flagged.is_empty() {
         return false;
     }
-    // The name of a button or an option repeats the texts in it.
-    let ids = elements.iter().enumerate();
-    let ids = ids.filter_map(|(at, el)| Some((el["backendNodeId"].as_u64()?, at)));
-    let places: HashMap<u64, usize> = ids.collect();
-    let mut around = Vec::new();
-    for (idx, slot, text) in &segments {
-        if *slot != FieldSlot::Text || !flagged.contains(&(*idx, *slot)) {
-            continue;
+    // A name can repeat what was found, on the element itself, around it and inside it.
+    let mut found: HashMap<usize, Vec<&str>> = HashMap::new();
+    for (at, slot, text) in &segments {
+        if matches!(slot, FieldSlot::Text | FieldSlot::Name) && flagged.contains(&(*at, *slot)) {
+            found.entry(*at).or_default().push(text);
         }
-        let up = |at: &usize| {
-            places
-                .get(&elements[*at]["parentBackendNodeId"].as_u64()?)
-                .copied()
-        };
-        for at in std::iter::successors(up(idx), up).take(128) {
-            let name = elements[at]["name"].as_str().unwrap_or_default();
-            if normalize_for_secret_match(name).contains(text.as_str()) {
-                around.push((at, FieldSlot::Name));
+    }
+    let names = segments
+        .iter()
+        .filter(|(_, slot, _)| *slot == FieldSlot::Name);
+    let names: HashMap<usize, &str> = names.map(|(at, _, name)| (*at, name.as_str())).collect();
+    let mut repeating = Vec::new();
+    for (at, texts) in &found {
+        for near in around(at).chain([*at]) {
+            if names
+                .get(&near)
+                .is_some_and(|name| texts.iter().any(|text| name.contains(text)))
+            {
+                repeating.push((near, FieldSlot::Name));
             }
         }
     }
-    flagged.extend(around);
+    for (at, name) in &names {
+        let mut outer = around(at).filter_map(|up| found.get(&up)).flatten();
+        if outer.any(|text| name.contains(text)) {
+            repeating.push((*at, FieldSlot::Name));
+        }
+    }
+    flagged.extend(repeating);
 
     for (elem_idx, slot) in flagged {
         if let Some(el) = elements.get_mut(elem_idx) {

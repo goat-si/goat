@@ -494,23 +494,21 @@ async fn a_page_has_these_rows() {
 /// A name repeats words, so it holds nothing that a row hides, and never stands between the halves of a secret.
 #[tokio::test]
 async fn names_never_give_away_what_rows_hide() {
-    let hand = "<div style=cursor:pointer>";
     let digits = "<i role=textbox aria-label=OTP>zq</i><i role=textbox aria-label=OTP>7</i>";
     let pin = "<x-p>zq7pin</x-p><script>for (const h of document.querySelectorAll('x-p')) h.attachShadow({mode: 'open'}).innerHTML = '****'</script>";
-    let split = [
-        format!("<i>zebra</i>{hand}<i>fish</i><i>copy</i></div>"),
-        format!("<i>ze</i>{hand}<i>bra</i><i>fi</i></div><i>sh</i>"),
-        "<b>zebra</b><input type=submit><b>fish</b>".into(),
-        "<b title=x tabindex=0>zebra</b><b>fish</b>".into(),
-        "<b>zebra</b><div role=option><i>fish</i> <i>x</i></div>".into(),
-        "<div role=option><i>Go</i> <i>zebra</i></div><b>fish</b>".into(),
-    ];
+    let split = "<i>zebra</i><p style=cursor:pointer><i>fish</i><i>copy</i>|<i>ze</i><p style=cursor:pointer><i>bra</i><i>fi</i><p>sh|\
+        <b>zebra</b><input type=submit><b>fish</b>|<b title=x tabindex=0>zebra</b><b>fish</b>|<h3>zebra</h3><input type=image><a href=/x>fish</a>|\
+        <b>zebra</b><p role=option><i>fish</i> <i>x</i>|<p role=option><i>Go</i> <i>zebra</i><p>fish|<p>zebra<p role=menuitem><a href=/x>fish</a>|\
+        <p role=option>zebra</p><button title=Copy></button><p role=option>fish|<p>zebra<p role=tab>fish<sup>new</sup>|\
+        <div role=tab><i>x</i><h4>zebra</h4></div><h4>fish</h4>|<h3>zebra</h3><label><input type=file hidden></label><p>fish|\
+        <i aria-label=zebra tabindex=0></i><input type=reset><p role=option><i>fish</i> <i>x</i>";
+    let split = split.split('|');
     let split = split.map(|body| format!("<input type=password value=zebrafish>{body}"));
     let hidden = ["div role=option", "button", "div style=cursor:pointer", "label"].map(|tag| {
         // What stands after the name of an end tag does not count.
         format!("<{tag}><p>Code</p>{digits}<input type=checkbox hidden></{tag}><{tag}>Code <i style=opacity:0>zq7clear</i>{pin}</{tag}>")
     });
-    for body in split.into_iter().chain(hidden) {
+    for body in split.chain(hidden) {
         let Some(seen) = seen(body).await else { return };
         assert_absent(&seen, "zebra|fish|\"bra|\"sh\"|zq7|zq 7");
     }
@@ -604,7 +602,7 @@ async fn text_drawn_as_dots_is_never_read() {
 <h2>Code <x-s>zq</x-s><style> </style><x-s>7</x-s><i><x-s>v</x-s>w</i></h2><h3>Code<x-s>zq7</x-s></h3><h4>Code<x-s>q
 7</x-s></h4><h5>Code<x-s>q&#xfdd0;8</x-s></h5><select id=t size=4 style=appearance:base-select><option selected>Pin<x-s>zq</x-s><x-s>7</x-s></select><p>Code <x-s id=s>zq6xs</x-s></p><button><x-s id=n>zq7named</x-s></button><details class=q open><summary>More</summary>zq7inside</details><img class=d alt=zq7pic src=x>
 <select size=3><option class=d>zq7option</option><optgroup class=d label=g><option selected>zq7group</option></optgroup></select>
-<select><option>x<b class=d>zq7part</b></option></select><table><tr class=d><td>zq77kx<td>zq78kx</table><p class=d>a<span style="-webkit-text-security:none">Shown</span></p></main>
+<select><option>x<b class=d>zq7part</b><i style=display:none>zq7none</i></option></select><table><tr class=d><td>zq77kx<td>zq78kx</table><p class=d>a<span style="-webkit-text-security:none">Shown</span></p></main>
 <script>o.attachShadow({mode:"open"}).innerHTML="<p class=d style='-webkit-text-security:square'><slot></slot></p>";
 const g = document.body.appendChild(document.createElement("iframe")).contentDocument, k = g.body.appendChild(g.createElement("x-s"));
 k.textContent = "zq7inner"; for (const h of [...document.querySelectorAll("x-s"), k]) h.attachShadow({mode:"closed"}).innerHTML="<b class=e><slot></slot><slot name=x>-</slot></b><slot name=y>\\n</slot><style>.e{-webkit-text-security:disc}</style>";

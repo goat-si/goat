@@ -512,6 +512,9 @@ pub(crate) fn finalize_observation(
                 }
             }
         }
+        if ["words", "extra"].iter().any(|from| e["nameFrom"] == *from) {
+            v["nameFrom"] = e["nameFrom"].clone();
+        }
         if let Some(f) = e["field"].as_object() {
             let kind = field_kind(f.get("kind").unwrap_or(&Value::Null));
             let mut field = serde_json::Map::new();
@@ -589,6 +592,9 @@ pub(crate) fn finalize_observation(
     if let Some(redactor) = redactor {
         let _ =
             redact_cross_frame_fragments(&mut elements, &redactor.secret_values(), "[REDACTED]");
+    }
+    for element in elements.iter_mut().filter_map(Value::as_object_mut) {
+        element.remove("nameFrom");
     }
     let total: usize = reasons.values().fold(0usize, |a, b| a.saturating_add(*b));
     let reference = json!({"threadId":clean(raw["ref"]["threadId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"tabId":clean(raw["ref"]["tabId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"generation":raw["ref"]["generation"].as_u64().unwrap_or(0)});

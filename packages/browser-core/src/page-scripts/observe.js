@@ -240,8 +240,9 @@
 
     // A picture, an icon button or a box with a label reads as its name.
     function addName(el, tag, role, parentId) {
-      var name = isActing(el, role) ? nameOf(el, tag, role) : "";
-      if (name) addText(el, parentId, " " + name + " ");
+      var named = isActing(el, role) ? nameOf(el, tag, role) : { from: "extra" };
+      var name = named.name;
+      if (named.from !== "extra") addText(el, parentId, " " + name + " ");
     }
 
     function walk(node, parentId, inField, depth, fromSlot) {
@@ -316,7 +317,7 @@
     // The title of a whole picture is the name of its row.
     function isPictureTitle(el) {
       var up = tagOf(el) === "TITLE" ? parentElementOf(el) : null;
-      return Boolean(up) && tagOf(up) === "SVG";
+      return Boolean(up) && !reading && tagOf(up) === "SVG" && isActing(up, computeRole(up));
     }
     // The picture on a button says what the button's name says.
     function isIcon(el, parentId) {
@@ -332,14 +333,21 @@
         if (fInfo.sensitive) {
           entry.sensitive = true;
         } else {
-          var fieldLabel = (control && labelText(current)) || labelForInput(control || current);
-          if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
+          var pair = control && nameOfPair(current, control);
+          var fieldLabel = pair ? pair.name : labelForInput(current);
+          if (pair && pair.from) entry.nameFrom = pair.from;
+          if (!fieldLabel && fInfo.field.kind === "file") {
+            fieldLabel = "Choose File";
+            entry.nameFrom = "extra";
+          }
           if (fieldLabel) entry.name = fieldLabel;
           listOptions(current, entry.field);
         }
       } else {
-        var name = nameOf(current, tag, entry.role);
+        var named = nameOf(current, tag, entry.role);
+        var name = named.name;
         if (name) entry.name = name;
+        if (name && named.from) entry.nameFrom = named.from;
         if (ownText && ownText !== unmarked(name)) entry.text = ownText;
         if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
       }

@@ -116,10 +116,11 @@
     return INPUT_KINDS.indexOf(type) >= 0 ? type : "other";
   }
   function optionLabel(option) {
-    var label = drawnWords(option.label || option.textContent || "", option).trim();
-    // An option can hold elements, and some of them can be dots or in a slot. The marks say so to the host.
-    var shown = attributeOf(option, "label") ? "" : visibleText(option);
-    return shown.indexOf("••••••••") >= 0 || shown.indexOf(MARK) >= 0 ? shown : label;
+    // An option can hold elements, and some of them can be hidden, dots or in a slot. The marks say so to the host.
+    for (var child = attributeOf(option, "label") ? null : firstChildOf(option); child; child = nextSiblingOf(child)) {
+      if (nodeTypeOf(child) === 1) return visibleText(option);
+    }
+    return drawnWords(option.label || option.textContent || "", option).trim();
   }
   var MAX_OPTIONS = 50;
   // An option as it is listed, by its place in el.options, which selecting by index counts in too, or null when hidden.

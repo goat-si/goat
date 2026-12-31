@@ -94,7 +94,7 @@
   // points at it, so everything in a hidden root counts.
   function visibleText(root) {
     var ofElement = nodeTypeOf(root) === 1;
-    if (ofElement && (FIELD_TAGS[tagOf(root)] || root.isContentEditable === true)) return "";
+    if (ofElement && isField(root)) return "";
     var rootStyle = ofElement ? frame.win.getComputedStyle(root) : null;
     var rootHidden = ofElement && (!isDisplayed(root, rootStyle) || isHiddenSelf(rootStyle));
     var pieces = [];
@@ -187,16 +187,16 @@
     return all.length > 0 ? all[0] : "";
   }
 
-  // The name of an element that is no field.
+  // The name of an element that is no field. from is "words" when it repeats the texts in the element and "extra" when
+  // the page draws no such text there: a secret split over what stands around it is searched for without it.
   function nameOf(el, tag, role) {
-    var name = labelledByText(el, labelText) || (attributeOf(el, "aria-label") || "").trim();
-    if (!name && tag === "IMG") name = drawnWords(attributeOf(el, "alt") || "", el).trim();
-    if (!name && tag === "INPUT") name = buttonWords(el);
-    if (!name && tag === "SVG") name = titleOf(el);
-    if (!name && NAMED_BY_WORDS.test(role)) {
-      name = visibleText(el);
-    }
-    return name || (isActing(el, role) ? attributeOf(el, "title") || "" : "").trim();
+    var given = labelledByText(el, labelText) || (attributeOf(el, "aria-label") || "").trim();
+    if (!given && tag === "IMG") given = drawnWords(attributeOf(el, "alt") || "", el).trim();
+    if (given) return { name: given };
+    var words = NAMED_BY_WORDS.test(role) ? visibleText(el) : "";
+    if (words) return { name: words, from: "words" };
+    var extra = (tag === "INPUT" && buttonWords(el)) || (tag === "SVG" && titleOf(el)) || (isActing(el, role) && attributeOf(el, "title")) || "";
+    return { name: extra.trim(), from: "extra" };
   }
   var NAMED_BY_WORDS = /^(?:button|link|heading|option|tab|menuitem(?:checkbox|radio)?|switch|checkbox|radio)$/;
   // What a button made of an input says. The browser fills in the usual words.
@@ -214,18 +214,18 @@
     return "";
   }
 
-  // The search for hidden controls may take 500 ms from its start.
-  var searchUntil = 0;
+  // How many elements the search for hidden controls may look at in all.
+  var searchLeft = 40000;
   var ACTS = /^(?:button|link|checkbox|radio|switch|tab|menuitem(?:checkbox|radio)?|option|combobox|listbox|slider|spinbutton|textbox|searchbox)$/;
   function acts(el) {
     return Boolean(FIELD_TAGS[tagOf(el)]) || ACTS.test(computeRole(el)) || hasAttribute(el, "onclick") || el.tabIndex >= 0;
   }
   // Whether a label holds something to use besides its own control, or too much to tell.
   function othersIn(label, control) {
-    searchUntil = searchUntil || Date.now() + 500;
     var all = label.ownerDocument.createTreeWalker(label, NodeFilter.SHOW_ELEMENT);
     for (var count = 0, el = all.nextNode(); el; count += 1, el = all.nextNode()) {
-      if (count >= 400 || Date.now() > searchUntil || (el !== control && acts(el))) return true;
+      searchLeft -= 1;
+      if (count >= 400 || searchLeft < 0 || (el !== control && acts(el))) return true;
     }
     return false;
   }
@@ -236,6 +236,12 @@
     if (!control || tagOf(control) !== "INPUT") return null;
     if (!/^(?:file|checkbox|radio)$/.test((attributeOf(control, "type") || "").toLowerCase())) return null;
     return control.checkVisibility({ visibilityProperty: true }) || othersIn(label, control) ? null : control;
+  }
+  // The label's own words, or the name its control has by itself when that says more, as beside a mere icon.
+  function nameOfPair(label, control) {
+    var words = labelText(label);
+    var given = labelledByText(control, labelText) || (attributeOf(control, "aria-label") || attributeOf(control, "title") || "").trim();
+    return given.length > unmarked(words).length ? { name: given } : { name: words, from: "words" };
   }
 
   var TAG_ROLES = {
